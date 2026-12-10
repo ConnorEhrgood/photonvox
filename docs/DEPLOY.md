@@ -88,6 +88,17 @@ host's `.env`; then the steps below, in order.
   (`/v1/me/apps?organization=guardtest`, from vox.photonind.com) answered 200 with the account's six products; reloading again made no
   further trip (no loop). The QA account has no PhotonVox role, so it sees "No access to PhotonVox" and not the switcher itself.
 
+- 2026-12-10 about 15:37 UTC, 4937fb6 (the demo rollout, Connor's go; DEMO.md P1, P3-P5): no migration (production is at **0010**, read
+  in the database: the 2026-11-27 deploy did run it, so "no migration" there was wrong). Backup `/opt/photon/backups-manual/pre-vox-demo-20261210T153545Z/`
+  (38 tables of data). About 25 s of 503. api, worker, web healthy, no errors; HUEPC ready, version 3. Then the demo (photon-suite DEMO.md):
+  mgmtnet gateway `vox-staging` (CT 610, 10.2.2.3, brings 10.10.0.60/32; grant console -> tcp/5432, 8780; hub applied and confirmed; mgmtnet 80a6619),
+  CT 610's `wg-mgmt` (key made there), its iptables line and `pg_hba` line for 10.2.1.5 (backups `*.bak-20261210-*`), and on this host
+  `/etc/wireguard/wg-mgmt.conf` AllowedIPs += 10.10.0.60/32 (backup `.bak-20261210`; set live with `wg set` and a route). `manage add-instance demo-sim
+  vox-staging sipp-upstream=895b6ff4-... simulated` (instance c0b5a2bd), `set-agent demo-sim http://10.10.0.60:8780` (22 registrations seen), the dev
+  stack's demo removed first, then `manage demo seed demo-sim`: version 1 ready, 12 of 12 checks; no emergency number or carrier request for the demo.
+  The simulator restarted with the new logins (22 phones registered) and `reset` (5,488 calls back-filled). The production dashboard reads the demo.
+  **P2 (CT 600: vox-agent with `live` and no-record checks, `VOX_AGENT_DOMAINS`, the voicemail grant) is not done:** it waits for Connor's approval of
+  each command; until then Hickory's dashboard has no live view and each publish leaves one or two check records.
 - 2026-11-27 about 20:21 UTC, 51b9510 (audit 2026-11-17 fixes, incl. VOX-A-1, and photon-ui 031c370; Connor's go): no migration, nothing
   on CT 600. Checked first: `.env` has `OIDC_WEB_CLIENT_ID`; HUEPC ready, version 3, protections on, nothing queued or publishing; no
   hours span past 24:00 in the draft or any published version. Backup `/opt/photon/backups-manual/pre-vox-audit-20261127T202014Z/vox-db.dump`

@@ -157,7 +157,7 @@ must read well then too (no empty charts: "A quiet day so far").
 | P2 | CT 600 (Hickory's dashboard data): vox-agent with the `live` operation (read-only) and publish checks that leave no call record (2026-11-27: until then every publish adds a "missed call" or two to Hickory's dashboard), `VOX_AGENT_OPERATIONS` += `live`; `grant select (voicemail_message_uuid, domain_uuid, voicemail_uuid, created_epoch, message_status) on v_voicemail_messages to photonvox_ro`. No FusionPBX row, no restart of FreeSWITCH. | The previous `vox_agent.py` and env (kept as `.bak`); `revoke` the grant |
 | P3 | The path production → CT 610: CT 610 joins mgmtnet as a gateway (mgmtnet's own process, its auto-revert and confirm), grant `console` → it tcp/5432,8780; CT 610's iptables and `pg_hba` admit 10.2.1.5 (one line each, as on CT 600). | Remove the grant and the lines |
 | P4 | Register the instance `demo-sim` (CT 610, `simulated: true`, upstream the SIPp carrier only); `manage demo seed` (the tenant from the directory's ids; publish to CT 610; back-fill). | `manage demo remove`; remove the instance |
-| P5 | `scripts/demo-sim.sh up` on LXC 800, then `reset` once. (On dev since 2026-11-27: P5 changes nothing but which PhotonVox reads the demo.) | `scripts/demo-sim.sh remove` |
+| P5 | `scripts/demo-sim.sh up` on LXC 800, then `reset` once. **Done 2026-12-10, with P1, P3 and P4 (DEPLOY.md); P2 waits for Connor.** | `scripts/demo-sim.sh remove` |
 
 P1 and P2 serve Hickory Church too and can go before the demo. Live doors (PhotonEntry) need `door-calls` in the same operations list
 later; it is not part of this.
