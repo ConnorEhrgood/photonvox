@@ -14,7 +14,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 |---|---|---|
 | `photonvox_ro` (GATE 1c, `engine/live/gate-1c.sql`) | Postgres on CT 600, `pg_hba` from 10.2.1.5 only | read 15 tables, column by column, every domain (no SIP passwords, PINs or gateway logins) |
 | `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql` is the proposed fix, not applied) |
-| vox-agent 0.1.0 | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing only FusionPBX's cache (`engine/live/vox-agent-live.conf`) | `status`, `cache/delete`, `check` only (`engine/live/vox-agent-live.env`) |
+| vox-agent (eccbea08, 2026-12-10) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing only FusionPBX's cache (`engine/live/vox-agent-live.conf`) | `status`, `cache/delete`, `check`, `live`, HUEPC's domain only (`engine/live/vox-agent-live.env`) |
 
 - **Credentials:** sealed in PhotonVox's database (`SECRETS_KEY`). Copies of record with Connor. The runner still had plaintext copies in
   `~/.config/photonvox/` on 2026-11-17 (audit VOX-B-13): to delete or rotate.
@@ -97,8 +97,12 @@ host's `.env`; then the steps below, in order.
   vox-staging sipp-upstream=895b6ff4-... simulated` (instance c0b5a2bd), `set-agent demo-sim http://10.10.0.60:8780` (22 registrations seen), the dev
   stack's demo removed first, then `manage demo seed demo-sim`: version 1 ready, 12 of 12 checks; no emergency number or carrier request for the demo.
   The simulator restarted with the new logins (22 phones registered) and `reset` (5,488 calls back-filled). The production dashboard reads the demo.
-  **P2 (CT 600: vox-agent with `live` and no-record checks, `VOX_AGENT_DOMAINS`, the voicemail grant) is not done:** it waits for Connor's approval of
-  each command; until then Hickory's dashboard has no live view and each publish leaves one or two check records.
+  **P2 done the same day (about 17:20 UTC), each command approved by Connor:** on CT 600 the agent `eb232f10` -> `eccbea08` (backup
+  `vox_agent.py.bak-20261210`), `/etc/vox-agent.env` (backup `.bak-20261210`): operations `status,cache/delete,check,live`,
+  `VOX_AGENT_DOMAINS=huepc.pbx-pa.photoninfra.xyz` (audit VOX-B-3, -7 closed); restarted (the call in progress unaffected); `grant select
+  (voicemail_message_uuid, domain_uuid, voicemail_uuid, created_epoch, message_status) on v_voicemail_messages to photonvox_ro` (`photonvox_rw`
+  inherits it; undo: the matching `revoke`). Checked from production: Hickory's dashboard has every part (7 of 10 phones online, trunk ok,
+  voicemail counted). Rollback: the two backups and `systemctl restart vox-agent`.
 - 2026-11-27 about 20:21 UTC, 51b9510 (audit 2026-11-17 fixes, incl. VOX-A-1, and photon-ui 031c370; Connor's go): no migration, nothing
   on CT 600. Checked first: `.env` has `OIDC_WEB_CLIENT_ID`; HUEPC ready, version 3, protections on, nothing queued or publishing; no
   hours span past 24:00 in the draft or any published version. Backup `/opt/photon/backups-manual/pre-vox-audit-20261127T202014Z/vox-db.dump`
