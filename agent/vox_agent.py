@@ -12,8 +12,9 @@ Operations (JSON over HTTP, on the management network only):
     POST /v1/door-calls      {"domain_name", "extension", "since": unix seconds}: what a door station's calls logged since then (read only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
-                             until it must register again; never its address), its calls' channels, and every gateway's health
-                             (PhotonVox's dashboard)
+                             until it must register again; never its address), its calls' channels, every gateway's health
+                             (PhotonVox's dashboard), and its parked calls, `parked: [{"slot", "since"}]` from the domain's valet lot
+                             (vox-gateway's park and presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
                              post-publish check; answers {"found": "reached 301" | "<route> <gateways> <number sent>" | "blocked <category>" | null}
 
@@ -292,7 +293,7 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     name for itself (its User-Agent, cut to 80 characters), seconds until it must register again, whether it answers FreeSWITCH's pings.
     Never its network address. Channels whose call is in the domain (its context, first or now, its account code or its presence): each
     leg's direction, whether it is on a gateway, its numbers, state and start. Every gateway's state, status and call counts since
-    FreeSWITCH started (no names, logins or addresses besides the gateway's id)."""
+    FreeSWITCH started (no names, logins or addresses besides the gateway's id). The domain's parked calls: slot and since (`_parked`)."""
     domain = _domain(cfg, body)
     profiles = [line.split()[0] for line in esl_api(cfg, "sofia status").splitlines()
                 if len(line.split()) >= 4 and line.split()[1] == "profile" and "RUNNING" in line and PROFILE.match(line.split()[0])]
@@ -322,6 +323,7 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
                          "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "cid_num": c.get("cid_num") or "",
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
                          "presence": (c.get("presence_id") or "").partition("@")[0], "created": _num(int, c.get("created_epoch"))})
+    parked = _parked(cfg, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
     gateways = []
     try:
         for g in ET.fromstring(esl_api(cfg, "sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
@@ -330,7 +332,42 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
             gateways.append(gw)
     except ET.ParseError:
         pass
-    return {"registrations": registrations, "channels": channels, "gateways": gateways}
+    return {"registrations": registrations, "channels": channels, "gateways": gateways, "parked": parked}
+
+
+SLOT = re.compile(r"\*?([0-9]{1,10})")
+MAX_PARKED = 100                                  # a lot holds 99 slots (*5901-*5999, SPIKES §2e)
+TRANSFERRED = re.compile(r"([0-9]{9,11}):")       # transfer_source: "<unix seconds>:<uuid>:bl_xfer:<destination>/<context>/<dialplan>"
+
+
+def _parked(cfg: Config, domain: str, started: Dict[str, Optional[int]]) -> List[Dict[str, Any]]:
+    """The domain's parked calls (A1-PLAN §12.4). FusionPBX parks a domain's calls in the valet lot `park@<domain>` (*5900 the next free
+    slot, *5901-*5999 the slots: SPIKES §2e), which `valet_info park@<domain>` lists as
+    `<lots><lot name="park@<domain>"><extension uuid="<channel>">5901</extension></lot></lots>`. Only that lot is read: valet_info is asked
+    for it, and any other lot in the answer is left out. `slot` is the position as the lot keys it, without a leading `*`; `since` is when
+    the call was parked, in unix seconds: the time of its channel's last transfer (a park is a transfer into the lot, from a phone's park key
+    or from vox-gateway), else the channel's start, else null. Never the channel's id, its numbers or an address. Sorted by slot."""
+    lot = f"park@{domain}"
+    try:
+        root = ET.fromstring(esl_api(cfg, f"valet_info {lot}").strip() or "<lots/>")
+    except ET.ParseError:                         # mod_valet_parking not loaded: "-ERR valet_info Command not found!"
+        return []
+    found: Dict[str, str] = {}
+    for held in root.iter("lot"):
+        if (held.get("name") or "").lower() != lot:
+            continue
+        for x in held.iter("extension"):
+            m = SLOT.fullmatch((x.text or "").strip())
+            if m:
+                found.setdefault(m.group(1), x.get("uuid") or "")
+    parked = []
+    for slot in sorted(found, key=lambda s: (int(s), s))[:MAX_PARKED]:
+        uuid, since = found[slot], None
+        if UUID.fullmatch(uuid):                  # only a well-formed channel id is ever put in a command
+            m = TRANSFERRED.match(esl_api(cfg, f"uuid_getvar {uuid} transfer_source").strip())
+            since = int(m.group(1)) if m else None
+        parked.append({"slot": slot, "since": since if since is not None else started.get(uuid)})
+    return parked
 
 
 def _tail(path: str, size: int = 512 * 1024) -> str:

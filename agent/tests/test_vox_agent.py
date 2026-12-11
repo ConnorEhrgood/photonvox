@@ -16,6 +16,7 @@ import vox_agent as va  # noqa: E402
 
 SECRET = "s" * 40
 UUID1 = "6f3212f7-3e30-496b-96b6-2d6b083a4d87"
+PARKED = "7d0c5a10-0000-4000-8000-000000000001"          # a call parked in x.test's lot, by a transfer at 1794674300
 REPLIES = {
     "version": "FreeSWITCH Version 1.11.1-release+git~20260526T204126Z~c2c59645f6~64bit\n",
     "uptime s": "3600\n",
@@ -40,6 +41,18 @@ REPLIES = {
          "initial_context": "public", "cid_num": "3105550199", "dest": "2125550400", "callstate": "RINGING", "created_epoch": "1794674263"},
         {"uuid": "c1", "call_uuid": "c1", "direction": "inbound", "name": "sofia/internal/100@y.test", "context": "y.test", "presence_id": "100@y.test",
          "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"}]}),
+    # FreeSWITCH's valet lots as `valet_info` prints them (mod_valet_parking): asked for one lot, it answers that lot. The y.test lot is here
+    # as if it had not filtered, to show the agent reads only the asked domain's lot either way.
+    "valet_info park@x.test": f"""<lots>
+  <lot name="park@x.test">
+    <extension uuid="{PARKED}">*5901</extension>
+  </lot>
+  <lot name="park@y.test">
+    <extension uuid="7d0c5a10-0000-4000-8000-0000000000f1">5907</extension>
+  </lot>
+</lots>
+""",
+    f"uuid_getvar {PARKED} transfer_source": f"1794674300:{PARKED}:bl_xfer:*5900/x.test/XML\n",
     "sofia xmlstatus gateway": f"""<gateways><gateway><name>{UUID1}</name><profile>external</profile><username>secretuser</username>
 <password>yes</password><state>NOREG</state><status>UP</status><pingtime>0.00</pingtime><uptime-usec>79396114739</uptime-usec><calls-in>4</calls-in>
 <calls-out>155</calls-out><failed-calls-in>0</failed-calls-in><failed-calls-out>2</failed-calls-out></gateway></gateways>""",
@@ -258,9 +271,11 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
         ("b1", "b1", "inbound", True, "RINGING", "", 1794674263)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
                               "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
+    assert r["parked"] == [{"slot": "5901", "since": 1794674300}]           # x.test's lot only; the channel's id never leaves
     text = json.dumps(r)
-    assert "192.0.2" not in text and "secretuser" not in text and "y.test" not in text
-    assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json"} <= set(FakeESL.commands)
+    assert "192.0.2" not in text and "secretuser" not in text and "y.test" not in text and PARKED not in text and "5907" not in text
+    assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json",
+            "valet_info park@x.test", f"uuid_getvar {PARKED} transfer_source"} <= set(FakeESL.commands)
     for bad in ({}, {"domain_name": "x.test; hupall"}, {"domain_name": "*"}):
         assert call(agent, "POST", "/v1/live", bad)[0] == 400
 
@@ -269,7 +284,55 @@ def test_live_with_nothing_registered_and_no_calls(agent, monkeypatch):
     monkeypatch.setitem(REPLIES, "show channels as json", '{"row_count": 0}')
     monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", "")
     monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "not xml")
-    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (200, {"registrations": [], "channels": [], "gateways": []})
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots>\n</lots>\n")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (200, {"registrations": [], "channels": [], "gateways": [],
+                                                                            "parked": []})
+
+
+def test_parked_calls_are_the_domains_lot_only_with_when_each_was_parked(agent, monkeypatch):
+    """A1-PLAN §12.4, SPIKES §2e: the lot is park@<domain>. `since` is the channel's last transfer (a park is one), else the channel's start
+    from the channel list, else null. Positions that are not digits are left out; a channel id that is not a UUID is never put in a command."""
+    P2, P3 = "7d0c5a10-0000-4000-8000-000000000002", "7d0c5a10-0000-4000-8000-000000000003"
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", f"""<lots>
+  <lot name="park@other.test"><extension uuid="{P2}">5950</extension></lot>
+  <lot name="PARK@X.TEST">
+    <extension uuid="{P3}">5910</extension>
+    <extension uuid="{PARKED}">*5903</extension>
+    <extension uuid="{P2}">5901</extension>
+    <extension uuid="not-a-uuid; hupall">5920</extension>
+    <extension uuid="{P3}">59 01</extension>
+    <extension uuid="{P3}">*</extension>
+    <extension>5930</extension>
+  </lot>
+</lots>""")
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P2} transfer_source", "_undef_")       # parked without a transfer: the channel's start
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P3} transfer_source", "-ERR No such channel!\n")   # gone between the two reads
+    rows = json.loads(REPLIES["show channels as json"])["rows"] + [
+        {"uuid": P2, "call_uuid": P2, "direction": "inbound", "name": "sofia/internal/101@x.test", "context": "x.test", "cid_num": "101",
+         "dest": "*5901", "callstate": "ACTIVE", "presence_id": "101@x.test", "created_epoch": "1794674290"}]
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": len(rows), "rows": rows}))
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    assert code == 200 and r["parked"] == [{"slot": "5901", "since": 1794674290}, {"slot": "5903", "since": 1794674300},
+                                           {"slot": "5910", "since": None}, {"slot": "5920", "since": None},
+                                           {"slot": "5930", "since": None}]
+    getvars = [c for c in FakeESL.commands if c.startswith("uuid_getvar")]
+    assert sorted(getvars) == sorted(f"uuid_getvar {u} transfer_source" for u in (P2, PARKED, P3))
+    assert not any("hupall" in c for c in FakeESL.commands)
+
+
+def test_without_valet_parking_nothing_is_parked(agent, monkeypatch):
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "-ERR valet_info Command not found!\n")
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    assert code == 200 and r["parked"] == [] and r["registrations"]
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"] == []
+
+
+def test_at_most_a_lots_worth_of_parked_calls_is_read(agent, monkeypatch):
+    monkeypatch.setattr(va, "MAX_PARKED", 2)
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots><lot name='park@x.test'>" +
+                        "".join(f"<extension uuid='{PARKED}'>{n}</extension>" for n in (5903, 5901, 5902)) + "</lot></lots>")
+    assert [p["slot"] for p in call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"]] == ["5901", "5902"]
 
 
 def test_a_line_written_just_before_the_log_rotated_is_still_read(tmp_path):
@@ -496,3 +559,4 @@ def test_a_first_install_writes_the_secret_bind_and_operations(tmp_path):
     secret = (tmp_path / "home" / ".config" / "photonvox" / "agent-engine.secret").read_text().strip()
     assert lines == [f"VOX_AGENT_SECRET={secret}", "VOX_AGENT_BIND=10.10.0.60:8780", "VOX_AGENT_OPERATIONS=status,check"]
     assert (envfile.parent.parent / "opt" / "vox-agent" / "vox_agent.py").exists()
+
