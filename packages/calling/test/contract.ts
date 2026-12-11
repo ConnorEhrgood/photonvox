@@ -16,6 +16,8 @@ export interface ContractFolder {
 declare module 'vitest' {
   export interface ProvidedContext {
     contract: { calling: ContractFolder; gateway: ContractFolder }
+    /** vitest.testbed.ts: where vox-gateway-testbed listens, or why it is not running. */
+    testbed: { url: string; answer: string; deviceId: string } | { skip: string }
   }
 }
 

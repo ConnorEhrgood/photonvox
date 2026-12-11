@@ -27,6 +27,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
+    // Starts vox-gateway-testbed for test/web/e2e.gateway.test.ts when it is built (P6); the test is skipped, saying why, otherwise.
+    globalSetup: ['./vitest.testbed.ts'],
     provide: { contract: { calling: folder('calling/v1'), gateway: folder('gateway/v1') } },
     // Coverage is a ratchet: raise these, never lower them to pass a change. The CRITICAL modules (docs/A1-PLAN.md P7) are held to 100%
     // each: the emergency route, the call machine, the protocol guard and device signing.

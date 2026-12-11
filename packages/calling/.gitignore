@@ -1,2 +1,4 @@
 node_modules/
 coverage/
+# vox-gateway-testbed, built by make test-calling for test/web/e2e.gateway.test.ts
+.testbed/
