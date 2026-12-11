@@ -13,7 +13,7 @@ case "$HOST" in prod|*144.202.2.169*) echo "refused: $HOST is production" >&2; e
 ssh "$HOST" 'test ! -e /opt/photon' || { echo "refused: $HOST has /opt/photon (a production host), or did not answer" >&2; exit 1; }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 tar --exclude=node_modules --exclude=coverage --exclude=screenshots --exclude=dist --exclude='.env' --exclude=__pycache__ --exclude=tests \
-    -czf "$TMP/r.tgz" api web docker-compose.yml docker-compose.prod.yml deploy
+    -czf "$TMP/r.tgz" api web packages .dockerignore docker-compose.yml docker-compose.prod.yml deploy
 ssh "$HOST" "rm -rf $DIR && mkdir -p $DIR" && scp -q "$TMP/r.tgz" "$HOST:$DIR/" || exit 1
 
 ssh "$HOST" "KEEP=${KEEP:-} bash -s" <<'REMOTE'

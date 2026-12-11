@@ -1,0 +1,23 @@
+{
+  "name": "@photonvox/calling",
+  "private": true,
+  "version": "0.1.0",
+  "description": "PhotonVox's calling engine: the call state machine, the signaling client and route(), shared by the web, desktop and mobile apps (docs/A1-PLAN.md §11). No runtime dependencies.",
+  "type": "module",
+  "exports": {
+    ".": "./src/core/index.ts",
+    "./web": "./src/web/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^5.1.0",
+    "ajv": "^8.20.0",
+    "fake-indexeddb": "6.2.8",
+    "typescript": "~6.0.2",
+    "vitest": "^5.1.0"
+  }
+}

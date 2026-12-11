@@ -1,8 +1,11 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
+import { callingAlias } from './vite.config'
 
 export default defineConfig({
   plugins: [react()],
+  // @photonvox/calling from source, as in the dev server and the build (vite.config.ts).
+  resolve: { alias: callingAlias },
   // Test files are kept out of tsconfig.app.json (the production build), so say how to compile JSX here.
   esbuild: { jsx: 'automatic' },
   test: {

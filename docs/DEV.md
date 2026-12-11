@@ -5,9 +5,11 @@
 | What | Where | How |
 |---|---|---|
 | API pure-logic tests | the runner | `~/.venvs/photonvox` (`python3 -m venv ~/.venvs/photonvox && ~/.venvs/photonvox/bin/pip install -r api/requirements-dev.txt`), then `cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit` |
-| API full suite (needs Postgres) | LXC 800 | `scripts/remote-test.sh [pytest args]`; `COVERAGE=1` adds branch coverage and the critical-module check. Folder `/root/vox-test`, Compose project `photonvox-test`, taken down after each run |
-| The whole stack | LXC 800 | `scripts/smoke-stack.sh`: builds and boots `docker-compose.yml` as project `photonvox-smoke`, checks it, removes everything it made |
-| Web | the runner | `cd web && npm install`, `npx vitest run`, `npx tsc --noEmit -p tsconfig.app.json`, `npm run dev` (port **5183**) |
+| API full suite (needs Postgres) | LXC 800 | `scripts/remote-test.sh [pytest args]`; `COVERAGE=1` adds branch coverage and the critical-module check. Compose project `photonvox-test` in folder `/root/vox-test/suite` (both can be changed: below), taken down after each run |
+| The whole stack | LXC 800 | `scripts/smoke-stack.sh`: builds `docker-compose.yml` (the web image from the repo root, as in production) and boots it as project `photonvox-test-smoke` in `/root/vox-test/smoke`, checks the API and that the web answers on 8080, removes everything it made |
+| vox-gateway (Go) | the runner | `make test-gateway`: Go **1.27.4** at `~/.local/go` (the suite's pin; anything else is refused, and `GOTOOLCHAIN=local` stops Go fetching another), `go vet`, the tests under `-race` with coverage, then `gateway/scripts/cover-gate.sh` (100% of statements on the packages and file it lists; a listed target may be missing only while `internal/` holds nothing but P0's `internal/config`, so once P5 adds a package every target must exist) |
+| `@photonvox/calling` | the runner | `make test-calling`: `npm ci` in `packages/calling` if needed, `tsc` twice (`tsconfig.core.json`: no DOM, `src/core` and every test and fake under `test/`; `tsconfig.web.json`: with the DOM, `src/web` and `test/web/`), `scripts/check-typed.sh` (fails if a `.ts` file under `src/` or `test/` is in neither), `vitest run --coverage`. Tests and fakes go flat in `test/`; a test that needs the DOM goes in `test/web/` |
+| Web | the runner | `cd web && npm ci`, `npx vitest run`, `npx tsc --noEmit -p tsconfig.app.json`, `npm run dev` (port **5183**). The web app reads `@photonvox/calling` from `packages/calling/src` through aliases (`vite.config.ts`, `vitest.config.ts`, `tsconfig.app.json` `paths`; `src/calling/package.ts` puts the `paths` through tsc until P10's code imports the package); its image builds from the repo root (`web/Dockerfile`, root `.dockerignore`). The dev server listens on the LAN and may serve only `web/` and `packages/calling/src` (`server.fs.allow`) |
 | Screenshots | the runner | `cd web && node scripts/screenshots.mjs [name]`: every page at 1440×900, 820×1180 and 390×844 into `web/screenshots/` (git-ignored), then look at them |
 | Everything | | `scripts/test-all.sh [--no-api] [--smoke]` |
 
@@ -15,9 +17,25 @@ Dev ports: web **5183**, API **8113** (taken by nobody else: 5175, 5180–5182 a
 
 ## LXC 800 is shared
 
-Its disk is small and d2 and d3 use it too. Never `docker system prune` or prune images globally. The test image `photonvox-test-tests` (about
-630 MB) is kept between runs to make them quick; remove it when you stop for a while: `ssh lxc800 docker image rm photonvox-test-tests` and
-`rm -rf /root/vox-test`. The smoke script removes its own image every time.
+Its disk is small and d2 and d3 use it too. Never `docker system prune` or prune images globally. The test image `<project>-tests` (about
+630 MB, mostly layers every project shares) is kept between runs to make them quick. When you stop for a while, remove your own image and
+folder: `docker image rm <project>-tests` (e.g. `photonvox-test-p4-tests`) and `rm -rf /root/vox-test/<your folder>`. Never remove all of
+`/root/vox-test`: other runs' folders and `scripts/sipp.sh`'s `/root/vox-test/sipp` live there. Clear the whole tree only when no run is
+active (at the end of A1). The smoke script removes its own images and folder every time.
+
+**Runs side by side.** `scripts/remote-test.sh` and `scripts/smoke-stack.sh` take two settings, so several agents can use LXC 800 at once:
+
+| Setting | Rule | Default |
+|---|---|---|
+| `VOX_TEST_PROJECT` | Matches `^photonvox-test(-[a-z0-9]+)?$`. It names the Compose project, the containers, network and volumes, the uploads in `/tmp`, the systemd unit, the test image (`<project>-tests`) and, for the smoke, the image tag (`IMAGE_TAG`) and the ports. | `photonvox-test` (tests), `photonvox-test-smoke` (smoke) |
+| `VOX_TEST_DIR` | A folder under `/root/vox-test/` (letters, digits, `.`, `_`, `-`; no `..`), never `/root/vox-test/sipp` (`scripts/sipp.sh`'s). It is replaced at the start of a run. | follows the project: `/root/vox-test/<name>` for `photonvox-test-<name>`, `/root/vox-test/suite` for `photonvox-test` (so `/root/vox-test/smoke` for the smoke) |
+
+Anything else is refused before the runner reaches LXC 800 (`scripts/tests/test_lxc800_guards.sh`). Give each concurrent run its own
+project; its folder follows, e.g. for A1's package P4: `VOX_TEST_PROJECT=photonvox-test-p4 scripts/remote-test.sh` runs in `/root/vox-test/p4`
+(setting `VOX_TEST_DIR=/root/vox-test/p4` as well is the same). A test run and a smoke run must not use the same project at the same time.
+Each test run carries an id in its `run.done`: if another run took the folder meanwhile, the run fails rather than report the other's
+result. The smoke passes only when it ends with `smoke: every check passed`. The smoke's ports come from the project's name (API
+18200–19198, web the next port) and are checked free before it starts.
 
 ## The shell and the directory client are vendored
 

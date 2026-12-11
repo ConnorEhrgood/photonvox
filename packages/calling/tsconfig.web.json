@@ -1,0 +1,10 @@
+{
+  // The browser adapters (src/web): the core's options plus the DOM. Electron (A2) reuses them.
+  "extends": "./tsconfig.core.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src/web/**/*.ts", "test/web/**/*.ts"],
+  // Not the core's exclude (which would drop test/web/).
+  "exclude": []
+}

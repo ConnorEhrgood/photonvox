@@ -1,10 +1,14 @@
 # The PhotonVox web app: the static bundle built with Node, served by unprivileged nginx (the PhotonID directory's pattern). Nothing Node-related
-# ships in the final image. The context is this folder alone: the design system is vendored into src/ (photon-ui's scripts/sync-vendored.mjs).
+# ships in the final image. The context is the repo root (docker-compose.yml), so the build can read @photonvox/calling's source beside web/
+# (docs/A1-PLAN.md D17, option B); the root .dockerignore lets in only web/ and packages/calling/src. The design system is vendored into
+# web/src/ (photon-ui's scripts/sync-vendored.mjs).
 FROM node:22.23.3-slim AS build
-WORKDIR /app
-COPY package.json package-lock.json ./
+WORKDIR /app/web
+COPY web/package.json web/package-lock.json ./
 RUN npm ci
-COPY . .
+COPY web/ ./
+# web/vite.config.ts and web/tsconfig.app.json resolve @photonvox/calling to ../packages/calling/src.
+COPY packages/calling/src /app/packages/calling/src
 # Vite bakes these into the bundle at build time, not at run time. They are public values (they end up in the page).
 ARG VITE_API_URL
 ARG VITE_OIDC_ISSUER
@@ -24,8 +28,8 @@ ARG VITE_OIDC_ISSUER
 ARG VITE_DIRECTORY_API_URL=https://api.account.photonind.com
 ARG BUILD_SHA=unknown
 LABEL org.opencontainers.image.revision=$BUILD_SHA org.opencontainers.image.title="PhotonVox web"
-COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/web/dist /usr/share/nginx/html
+COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 # The Content-Security-Policy allows calls only to the API's own origin, PhotonID (sign-in) and the directory's API (the app switcher's list);
 # all known only at build time.
 USER root

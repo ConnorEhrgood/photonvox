@@ -148,8 +148,8 @@ The critical path is **P0 → P1 → P5 → P6 → P9 → L1 → L2**. P2/P3, P4
 - `gateway/go.mod`: module `github.com/ConnorEhrgood/photonvox/gateway`, `go 1.27`, requiring `github.com/emiago/sipgo v1.7.5` and `github.com/coder/websocket v1.8.16` (the versions the spike proved).
 - `gateway/cmd/vox-gateway/main.go`, which prints its version (`-ldflags -X …/internal/config.Version=<sha>`).
 - `packages/calling/package.json`: `@photonvox/calling`, private, `"type": "module"`, no `dependencies`. devDependencies: `typescript ~6.0.2`, `vitest ^5`, `@vitest/coverage-v8 ^5`, `ajv ^8`, `fake-indexeddb` (pinned). It has its own `package-lock.json`.
-- `packages/calling/tsconfig.core.json`: strict, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noUnusedLocals/Parameters`, `lib: ["ES2022"]` with no DOM, covering `src/core/**` and its tests.
-- `packages/calling/tsconfig.web.json`: the same plus DOM, covering `src/web/**`.
+- `packages/calling/tsconfig.core.json`: strict, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noUnusedLocals/Parameters`, `lib: ["ES2022"]` with no DOM, covering `src/core/**` and everything under `test/` except `test/web/`.
+- `packages/calling/tsconfig.web.json`: the same plus DOM, covering `src/web/**` and `test/web/**` (tests that need the DOM). `scripts/check-typed.sh` fails if a `.ts` file under `src/` or `test/` is in neither.
 - `packages/calling/vitest.config.ts` (environment `node`) and `packages/calling/src/core/index.ts` exporting `VERSION`.
 - `contract/calling/v1/README.md` and `contract/gateway/v1/README.md` (stubs filled in by P1).
 
@@ -163,7 +163,7 @@ The critical path is **P0 → P1 → P5 → P6 → P9 → L1 → L2**. P2/P3, P4
 - In both `web/vite.config.ts` and `web/vitest.config.ts`, `resolve.alias`:
   - `'@photonvox/calling'` → `../packages/calling/src/core/index.ts`
   - `'@photonvox/calling/web'` → `../packages/calling/src/web/index.ts`
-- `web/vite.config.ts` gets `server.fs.allow: ['..']`.
+- `web/vite.config.ts` gets `server.fs.allow: ['.', '../packages/calling/src']`. (The first draft said `['..']`; with `host: true` that let the LAN dev server serve the whole repo root, so P0 narrowed it.)
 - `web/tsconfig.app.json` gets the matching `paths`.
 - Web's tsc will type-check the package source under web's options, so the package follows them.
 
@@ -1028,8 +1028,9 @@ packages/calling/
     wsTransport.ts               Transport over WebSocket
   test/                          FakeTransport, FakeGateway (scripted), FakePeer, FakeClock, MemoryKeyStore
                                  (non-test modules, so they are type-checked); contract, machine table, client,
-                                 engine, route table and generated tests, webcrypto (real, in Node), idb (fake-indexeddb),
-                                 e2e.gateway.test.ts (against vox-gateway-testbed)
+                                 engine, route table and generated tests, e2e.gateway.test.ts (against vox-gateway-testbed);
+                                 type-checked by tsconfig.core.json (no DOM)
+  test/web/                      tests that need the DOM: webcrypto (real, in Node), idb (fake-indexeddb); tsconfig.web.json
 ```
 
 ### 11.2 Interfaces (platform-neutral)

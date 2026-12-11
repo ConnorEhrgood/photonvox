@@ -23,7 +23,11 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "paths": {
+      "@photonvox/calling": ["../packages/calling/src/core/index.ts"],
+      "@photonvox/calling/web": ["../packages/calling/src/web/index.ts"]
+    }
   },
   "include": [
     "src"

@@ -1,0 +1,3 @@
+# build output and coverage profiles (scripts/build.sh, make test-gateway)
+/bin/
+*.out

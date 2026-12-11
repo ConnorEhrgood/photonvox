@@ -21,10 +21,10 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | Staging | CT 610 `vox-staging` (ENGINE.md), never reaches a carrier. Also the demo's engine |
 | The demo | Organization `demo` on staging, driven by the simulator on LXC 800 and read by the dev PhotonVox there (`scripts/dev-stack.sh`, `scripts/demo-sim.sh`). Not in production: DEMO.md §5, P2–P5, on Connor's go |
 | Step 2 (production items), 4 (Grandstream GDMS), 5 (Console), 6 (pilot) | Open. Step 4 waits for a GDMS API key and test phones (GATE 0c); the rest for Connor (the asks are in the last BUILD-LOG entry) |
-| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a; A1 can start on staging |
+| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a. **A1 in progress (docs/A1-PLAN.md)** |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
-| Repo | `main`, pushed to origin. Tests: `scripts/test-all.sh` (API on LXC 800, web, agent, sim) |
+| Repo | `main`, pushed to origin. Tests: `scripts/test-all.sh` (API on LXC 800, web, agent, sim, and since A1's P0 the gateway and `@photonvox/calling`) |
 
 **Dev ports** (they collide with no other agent): web **5183**, API **8113**.
 
@@ -102,7 +102,7 @@ photonvox/
   deploy/       caddy/, compose overlays, backup hooks
   scripts/      test-all.sh, remote-test.sh, dev-tools.sh, inventory/ (read-only SQL for the live engine)
   docs/         ARCHITECTURE.md, BUILD-GUIDE.md, BUILD-LOG.md, DEV.md, SPIKES.md, ENGINE.md, DEPLOY.md, GDMS.md, OPERATIONS.md (from Step 1)
-  (phase A)     packages/calling/, gateway/, apps/mobile/, apps/desktop/, contract/calling/
+  (phase A)     packages/calling/, gateway/, apps/mobile/, apps/desktop/, contract/calling/, contract/gateway/
   docker-compose.yml, docker-compose.test.yml, Makefile, .env.example
 ```
 
@@ -342,7 +342,8 @@ One app on iOS, Android, macOS and Windows, and the browser softphone, on one ca
 (about 4–5 months in all).
 
 Repo additions: `packages/calling/` (the TypeScript engine), `gateway/` (vox-gateway, Go), `apps/mobile/` (React Native), `apps/desktop/`
-(Electron), `contract/calling/` (the signaling messages, validated from TypeScript and Go).
+(Electron), `contract/calling/` (the signaling messages, validated from TypeScript and Go), `contract/gateway/` (vox-api's registry push to
+the gateway). The first two exist as skeletons since A1's P0 (`make test-gateway`, `make test-calling`; docs/DEV.md).
 
 **A0: spikes** (needs **GATE A0a**: test devices (an iPhone, an Android phone) and, for iOS, Connor's Mac or an Xcode Cloud workflow; **GATE
 A0b**: the staging instance from Step 0.6). Findings with numbers in `docs/SPIKES.md`:
@@ -370,10 +371,14 @@ mgmtnet grants: production changes when they reach the live instance).
 - `contract/calling/`: connect (device-signed), call offer/answer/candidates, ring, answer, hang up, hold, DTMF, transfer (blind,
   attended), park and pick up, presence; validated on both sides.
 - `vox-gateway`: device registry (pushed from vox-api; works when vox-api is down), per-device registration to FreeSWITCH with the extension's
-  credential (encrypted at rest), SIP over TLS to FreeSWITCH, SDP pass-through, TURN credentials per call, transfer and park by SIP, presence
-  from vox-agent, rate limits, metrics; the push sender (used from A3).
+  credential (encrypted at rest), SIP on a WebSocket on 127.0.0.1 to the instance's `apps` sofia profile (SPIKES §2b), SDP pass-through,
+  TURN credentials per call, transfer and park by SIP, presence from vox-agent, rate limits, metrics; the push sender (used from A3).
+  *(Changed 2026-12-11: this said "SIP over TLS to FreeSWITCH";
+  [SPIKES §2b](SPIKES.md#2b-the-gateway-prototype-decisions-21-22-proven-on-staging), A1-PLAN D1.)*
 - `@photonvox/calling`: the call state machine and the signaling client, unit-tested without a browser; the browser softphone in the web app
-  (dialer, incoming call, active call, transfer, park, history from the CDR copy, voicemail from R2's voicemail work).
+  (dialer, incoming call, active call, transfer, park, history, voicemail from R2's voicemail work). History: this session's calls in A1;
+  server history with the CDR copy (§5 `call`). *(Changed 2026-12-11: this said "history from the CDR copy", which is not built; A1-PLAN
+  D20.)*
 - Device enrollment in vox-api: device keys, the device list, sign-out, the QR pairing for phone users without a PhotonID account.
 - "Where calls ring" (everywhere / app only / desk only) in the document and the compiler.
 
