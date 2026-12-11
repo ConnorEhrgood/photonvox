@@ -673,3 +673,55 @@ def test_a_first_install_writes_the_secret_bind_and_operations(tmp_path):
     assert lines == [f"VOX_AGENT_SECRET={secret}", "VOX_AGENT_BIND=10.10.0.60:8780", "VOX_AGENT_OPERATIONS=status,check"]
     assert (envfile.parent.parent / "opt" / "vox-agent" / "vox_agent.py").exists()
 
+
+def test_a_first_install_with_the_gateway_writes_its_secret_and_operations(tmp_path):
+    """A1-PLAN §12.4: on staging, agent/install.sh gains the two lines. The gateway's secret is made on the runner (0600) and never printed."""
+    envfile, run = _installer(tmp_path)
+    r = run("10.10.0.60:8780", "status,check,live", "--gateway")
+    assert r.returncode == 0, r.stderr
+    folder = tmp_path / "home" / ".config" / "photonvox"
+    secret, gw = (folder / "agent-engine.secret").read_text().strip(), (folder / "agent-gateway-engine.secret").read_text().strip()
+    assert len(gw) == 64 and gw != secret and (folder / "agent-gateway-engine.secret").stat().st_mode & 0o777 == 0o600
+    lines = envfile.read_text().splitlines()
+    assert lines == [f"VOX_AGENT_SECRET={secret}", "VOX_AGENT_BIND=10.10.0.60:8780", "VOX_AGENT_OPERATIONS=status,check,live",
+                     f"VOX_AGENT_GATEWAY_SECRET={gw}", "VOX_AGENT_GATEWAY_OPERATIONS=live"]
+    assert secret not in r.stdout + r.stderr and gw not in r.stdout + r.stderr and "live only" in r.stdout
+    cfg = va.Config({**dict(x.split("=", 1) for x in lines), "VOX_AGENT_ESL_PASSWORD": "pw"})      # the agent starts with that file
+    assert cfg.gateway_secret == gw and cfg.gateway_operations == {("POST", "/v1/live")}
+
+
+def test_an_update_adds_the_gateway_once_keeps_it_and_takes_it_away(tmp_path):
+    envfile, run = _installer(tmp_path)
+    live = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_BIND=10.10.0.21:8781\nVOX_AGENT_OPERATIONS=status,cache/delete,check,live\nVOX_AGENT_DOMAINS=x.test\n"
+    envfile.write_text(live)
+    r = run("--gateway")
+    assert r.returncode == 0, r.stderr
+    gw_file = tmp_path / "home" / ".config" / "photonvox" / "agent-gateway-engine.secret"
+    gw = gw_file.read_text().strip()
+    with_gateway = live + f"VOX_AGENT_GATEWAY_SECRET={gw}\nVOX_AGENT_GATEWAY_OPERATIONS=live\n"
+    assert envfile.read_text() == with_gateway and gw not in r.stdout + r.stderr
+    assert not (tmp_path / "home" / ".config" / "photonvox" / "agent-engine.secret").exists()     # an update needs no main secret here
+    assert run("--gateway").returncode == 0 and envfile.read_text() == with_gateway                 # a rerun repeats nothing, same secret
+    envfile.write_text(live + "VOX_AGENT_GATEWAY_SECRET=" + "o" * 64 + "\nVOX_AGENT_GATEWAY_OPERATIONS=live\n")
+    assert run("--gateway").returncode == 0 and envfile.read_text() == with_gateway                 # the runner's copy is the one set
+    r = run("", "status,check,live")                                                                 # an update without the flag keeps them
+    assert r.returncode == 0, r.stderr
+    kept = envfile.read_text()
+    assert f"VOX_AGENT_GATEWAY_SECRET={gw}\n" in kept and "VOX_AGENT_GATEWAY_OPERATIONS=live\n" in kept
+    assert "VOX_AGENT_OPERATIONS=status,check,live\n" in kept and gw not in r.stdout + r.stderr
+    r = run("--gateway-off")
+    assert r.returncode == 0, r.stderr
+    assert "GATEWAY" not in envfile.read_text() and envfile.read_text() == kept.replace(
+        f"VOX_AGENT_GATEWAY_SECRET={gw}\nVOX_AGENT_GATEWAY_OPERATIONS=live\n", "")
+    assert gw_file.read_text().strip() == gw                                                         # the local copy is kept
+
+
+def test_the_installers_gateway_options_are_checked_before_anything_is_touched(tmp_path):
+    envfile, run = _installer(tmp_path)
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\n")
+    for args in (("--gateway", "--gateway-off"), ("--gatway",), ("--gateway", "", "status,reboot"), ("--gateway-off", "nonsense")):
+        r = run(*args)
+        assert r.returncode != 0, args
+    assert envfile.read_text() == "VOX_AGENT_SECRET=" + "k" * 64 + "\n"
+    assert not (tmp_path / "home" / ".config").exists()
+    assert not (tmp_path / "engine" / "opt").exists()
