@@ -10,9 +10,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGETS=(internal/devauth internal/registry internal/limits internal/session/revoke.go)
-# P0 ships the gate before the code: these targets do not exist yet and are listed as "not built yet". P5 builds them and sets this to 0;
-# from then on a missing target fails the gate.
-ALLOW_MISSING=1
+# P0 ships the gate before the code. A target may be missing only while internal/ holds no Go package but P0's own (P0_PACKAGES): as soon
+# as any other package appears (P5's work), every target must exist. So code built under another name (internal/limit, or
+# internal/session/revocation.go) fails the gate instead of being skipped, and nobody has to remember to switch the allowance off.
+P0_PACKAGES=(internal/config)
+
+# allow_missing <module root>: prints 1 while every Go package under <root>/internal is one of P0_PACKAGES, else 0.
+allow_missing() {
+  local root=$1 d p known
+  while IFS= read -r d; do
+    known=0
+    for p in "${P0_PACKAGES[@]}"; do [ "$d" = "$p" ] && known=1; done
+    [ $known = 1 ] || { echo 0; return; }
+  done < <(cd "$root" && find internal -name '*.go' -printf '%h\n' 2>/dev/null | sort -u)
+  echo 1
+}
 
 # gate <profile> <module root> <allow missing: 0|1> <target>...: prints one line per target and returns 1 if any fails.
 gate() {
@@ -23,7 +35,7 @@ gate() {
   local fail=0 t total covered pct
   while read -r t total covered; do
     if [ ! -e "$root/$t" ]; then
-      if [ "$allow" = 1 ]; then echo "skip  $t (not built yet)"; continue; fi
+      if [ "$allow" = 1 ]; then echo "skip  $t (not built yet: internal/ holds only P0's packages)"; continue; fi
       echo "FAIL  $t is missing"; fail=1; continue
     fi
     if [ "$total" = 0 ]; then echo "FAIL  $t has no statements in the profile (no tests ran for it?)"; fail=1; continue; fi
@@ -85,6 +97,25 @@ self_test() {
   expect 1 "a missing target fails once not allowed"        "$full" "$tmp" 0 internal/a internal/notyet
   expect 1 "a target with no statements fails"              "$full" "$tmp" 0 internal/empty
   expect 1 "a missing profile fails"                        "$tmp/none.out" "$tmp" 0 internal/a
+  # allow_missing: missing targets are allowed only while internal/ holds nothing but P0's packages.
+  local g="$tmp/gw" a
+  mkdir -p "$g/internal/config" && echo "module $m" > "$g/go.mod" && touch "$g/internal/config/version.go"
+  check_allow() {   # check_allow <want> <name>
+    cases=$((cases + 1)); a=$(allow_missing "$g")
+    [ "$a" = "$1" ] || { echo "FAIL  $2 (allow_missing gave $a, want $1)"; bad=1; }
+  }
+  check_allow 1 "only P0's internal/config: targets may be missing"
+  mkdir -p "$g/internal/config/sub" && touch "$g/internal/config/sub/x.go"
+  check_allow 0 "a package below internal/config is a new package"
+  rm -r "$g/internal/config/sub"
+  mkdir -p "$g/internal/limit" && touch "$g/internal/limit/limit.go"
+  check_allow 0 "internal/limit (not the target internal/limits) ends the allowance"
+  expect 1 "so internal/limits missing then fails"          "$full" "$g" "$(allow_missing "$g")" internal/limits
+  rm -r "$g/internal/limit"; mkdir -p "$g/internal/session" && touch "$g/internal/session/revocation.go"
+  check_allow 0 "internal/session without revoke.go ends the allowance"
+  expect 1 "so internal/session/revoke.go missing then fails" "$full" "$g" "$(allow_missing "$g")" internal/session/revoke.go
+  rm -r "$g/internal/session"; mkdir -p "$g/internal/empty"
+  check_allow 1 "a folder with no Go files is not a package"
   [ $bad = 0 ] && echo "cover-gate self-test: $cases cases ok"
   return $bad
 }
@@ -105,4 +136,4 @@ case "${1:-}" in
   -*) echo "usage: scripts/cover-gate.sh [profile | --self-test]" >&2; exit 2 ;;
   *) PROFILE=$1 ;;
 esac
-gate "$PROFILE" . "$ALLOW_MISSING" "${TARGETS[@]}"
+gate "$PROFILE" . "$(allow_missing .)" "${TARGETS[@]}"
