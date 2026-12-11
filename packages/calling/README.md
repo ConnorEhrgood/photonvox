@@ -1,0 +1,89 @@
+# @photonvox/calling
+
+**Status:** built in P7 (2026-12-11). The spec is [docs/A1-PLAN.md §11](../../docs/A1-PLAN.md#11-photonvoxcalling-packagescalling); §11.6
+lists what the build settled. The wire contract is [contract/calling/v1](../../contract/calling/v1/README.md).
+
+The PhotonVox app's calling engine: one TypeScript package for the browser softphone (P10), the desktop app (A2, Electron) and the mobile
+apps (A3, React Native). **No runtime dependencies.**
+
+| Entry | What | Types |
+|---|---|---|
+| `@photonvox/calling` (`src/core`) | the protocol guard, device signing, the signaling client, the call state machine and engine, `route()` | ES2022 only: no DOM, no Node |
+| `@photonvox/calling/web` (`src/web`) | the browser's adapters: WebCrypto keys, IndexedDB, WebSocket, RTCPeerConnection, the clock | with the DOM |
+
+The web app reads both from source through aliases (D17; `web/vite.config.ts`, `web/vitest.config.ts`, `web/tsconfig.app.json`).
+
+## How the pieces fit
+
+```
+route(dialed, device, config)  ─ handoff (A3: the phone's dialer) | refuse | voip | voip911 (an emergency call)
+        │
+CallingEngine ── step(call, event) → {call, effects}      call/machine.ts: pure; every (state, event) pair tested
+   │      │
+   │      └── MediaAdapter / Peer                          web: browserMedia (RTCPeerConnection, getUserMedia, RTCDTMFSender)
+   └── SignalingClient ── Transport / Socket                web: wsTransport (WebSocket, subprotocol photonvox.calling.v1)
+          └── Signer (connect signature)                   web: webCryptoKeys / webSigner (P-256, never extractable)
+KeyStore {device_id, gateway_url, keys, created_at}        web: IdbKeyStore (photonvox-calling / devices / <tenant_id>:<user_key>)
+```
+
+## Using it in the browser
+
+```ts
+import { BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SignalingClient, VERSION, enrollProof, slotOf } from '@photonvox/calling'
+import { IdbKeyStore, browserMedia, randomUuid, systemClock, webCryptoKeys, wsTransport } from '@photonvox/calling/web'
+
+const keys = webCryptoKeys()
+const store = new IdbKeyStore()
+const slot = slotOf(tenantId, userKey)
+
+// Enrollment (P2's POST /tenants/{tid}/me/devices): a new key, its proof, then keep what vox-api answered.
+const pair = await keys.generate()
+const signer = await keys.signer(pair)
+const proof = await enrollProof(signer, tenantId, userKey, Math.floor(Date.now() / 1000))
+// … POST {user_key, public_key: base64url(signer.publicKeySpki()), key_alg: 'ES256', platform: 'browser', proof} → {device_id, gateway_url}
+await store.put(slot, { device_id, gateway_url, keys: pair, created_at: new Date().toISOString() })
+
+// Calling.
+const client = new SignalingClient({ transport: wsTransport(), url: gateway_url, deviceId: device_id, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
+const engine = new CallingEngine({ client, media: browserMedia(), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE,
+                                   route: { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] } })
+engine.on({ calls: render, tone: play, notice: show, wipe: () => void store.remove(slot) })
+client.on({ state: showConnection })
+client.start()
+engine.dial('9-911')  // { ok: true, call, kind: 'emergency' }: a browser always places 911 over PhotonVox (voip911)
+```
+
+**What the app must do with the events:**
+
+| Event | Meaning |
+|---|---|
+| engine `wipe` | The gateway signed this device out (4410 or `signed_out`). Remove the key now: `store.remove(slot)`. It waits for any emergency call to end first. |
+| client `state: not_recognized` | 4401 for 60 s. **Never a wipe** (4401 proves nothing). Offer to sign in again; `client.start()` retries. |
+| client `state: replaced` | A newer session of this device (another tab) took over (4409). Offer "use here", which calls `client.start()`. |
+| engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed`, `park_failed`, `parked` (with `slot`). |
+| engine `tone` | `ring`, `waiting` (a call rings while another is up), `ringback`, `off`. |
+
+`dial()` returns `offline` when the client has stopped for good, even for 911: the UI must then say to call 911 from another phone.
+
+## The rules it keeps
+
+- **911:** `route()` is pure and synchronous, and never refuses or delays an emergency, 933 or test number (`test/route.generated.test.ts`).
+  An emergency call bypasses the call limit, is never put on hold for call waiting, and never ends on a sign-out or a lost session.
+- **No SIP credential** reaches a device; the only credential is a TURN credential inside an ICE server.
+- **The connect signature binds the host of the URL stored at enrollment**, never anything the gateway says (D9).
+- **Every frame in and out is checked by the contract's guard**, so the device never sends what the gateway would refuse.
+
+## Tests
+
+`make test-calling` (from the repo root): both type checks, `scripts/check-typed.sh`, then vitest with coverage. `src/core/emergency/**`,
+`call/machine.ts`, `protocol/guard.ts` and `device/sign.ts` are held to 100%; the rest to 95% (a ratchet).
+
+| Test | What |
+|---|---|
+| `test/route.test.ts`, `route.generated.test.ts` | the hand table; every DeviceState enum × about 40 number forms, and 10,000 seeded random strings |
+| `test/machine.test.ts` | the full state × event table, and the machine's properties on every pair |
+| `test/client.test.ts` | the handshake (the contract vector's signature), acks, keepalive, reconnect, every close code |
+| `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |
+| `test/sign.test.ts`, `test/web/webcrypto.test.ts` | the contract's vectors byte for byte; real WebCrypto signatures that verify |
+| `test/web/idbKeyStore.test.ts`, `wsTransport.test.ts`, `browserMedia.test.ts` | the browser adapters, on fake-indexeddb and fakes of WebSocket and RTCPeerConnection |
+| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6), when it is built; skipped, saying why, until then |
