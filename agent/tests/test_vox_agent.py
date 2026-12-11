@@ -69,6 +69,8 @@ class FakeESL(socketserver.StreamRequestHandler):
     commands: list = []
     connections = 0
     password = "ClueCon"
+    delay = 0.0                 # seconds before each api answer (a slow engine)
+    hang = False                # after the password, read commands and never answer them (a hung engine) until the agent hangs up
 
     def handle(self):
         FakeESL.connections += 1
@@ -87,6 +89,9 @@ class FakeESL(socketserver.StreamRequestHandler):
             assert line.startswith("api "), line
             cmd = line.strip()[4:]
             FakeESL.commands.append(cmd)
+            if FakeESL.hang:
+                continue
+            time.sleep(FakeESL.delay)
             if cmd.startswith("originate"):
                 token = cmd.split("photonvox_token=")[1].split(",")[0]
                 with open(os.environ["FAKE_LOG"], "a") as f:
@@ -97,7 +102,7 @@ class FakeESL(socketserver.StreamRequestHandler):
 
 @pytest.fixture()
 def agent(tmp_path, monkeypatch):
-    FakeESL.commands, FakeESL.connections = [], 0
+    FakeESL.commands, FakeESL.connections, FakeESL.delay, FakeESL.hang = [], 0, 0.0, False
     esl = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeESL)
     threading.Thread(target=esl.serve_forever, daemon=True).start()
     log = tmp_path / "freeswitch.log"
@@ -653,6 +658,40 @@ def test_a_line_written_just_before_the_log_rotated_is_still_read(tmp_path):
     assert va._tail(str(log), 9) == "new line\n"                          # the current file alone when it is long enough
     (tmp_path / "freeswitch.log.1").unlink()
     assert va._tail(str(log), 4096) == "new line\n"
+
+
+def test_a_hung_engine_answers_the_monitors_reads_with_its_own_failure_within_the_monitors_wait(agent):
+    """STEP5-PLAN WP3 (round 2): FreeSWITCH takes the password, then answers nothing. `status` and `live` answer 500 TimeoutError, the
+    engine's own failure, within READ_WITHIN_S, under the monitor's 10 s: through the monitor's own client it is an answer, never the
+    monitor's AgentTimeout (silence). Before, the event socket was waited on for 30 s and the monitor gave up first."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "api"))
+    from app.engine.agent import MONITOR_TIMEOUT_S, AgentError, AgentTimeout, MonitorAgent, engine_failure
+    assert va.READ_WITHIN_S <= MONITOR_TIMEOUT_S - 2 and va.ESL_WAIT_S == 30          # publishing's waits stay as they were
+    FakeESL.hang = True
+    m = MonitorAgent(agent["url"], SECRET)
+    for read in (m.status, lambda: m.live("x.test")):
+        started = time.monotonic()
+        with pytest.raises(AgentError) as e:
+            read()
+        took = time.monotonic() - started
+        assert not isinstance(e.value, AgentTimeout) and (e.value.code, e.value.reason) == (500, "TimeoutError")
+        assert engine_failure(e.value) == "TimeoutError" and va.READ_WITHIN_S - 0.5 <= took < MONITOR_TIMEOUT_S, took
+
+
+def test_the_monitors_reads_are_bounded_whole_and_publishings_waits_are_not(agent, monkeypatch):
+    """READ_WITHIN_S bounds `status` and `live` from the event socket's connect to their last answer, not each wait: an engine that
+    answers every command slowly fails them once the whole is spent. Publishing's operations keep their 30 s for each answer."""
+    monkeypatch.setattr(va, "READ_WITHIN_S", 0.5)
+    FakeESL.delay = 0.2                                                  # status asks 6 commands: 1.2 s in all, each well within its wait
+    for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/live", {"domain_name": "x.test"})):
+        started = time.monotonic()
+        assert call(agent, method, path, body) == (500, {"error": "TimeoutError"})
+        assert time.monotonic() - started < 1.0
+    monkeypatch.setattr(va, "READ_WITHIN_S", 0.1)
+    assert call(agent, "POST", "/v1/reloadacl", {}) == (200, {"result": "+OK acl reloaded"})       # 0.2 s for its one answer: fine
+    FakeESL.delay = 0.0
+    monkeypatch.setattr(va, "READ_WITHIN_S", 7.0)
+    assert call(agent, "GET", "/v1/status")[0] == 200
 
 
 def test_a_wrong_event_socket_password_is_an_error(agent):

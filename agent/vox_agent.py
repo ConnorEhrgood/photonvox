@@ -139,18 +139,36 @@ def esl_password(path: str) -> str:
 
 # ---- FreeSWITCH's event socket (inbound mode, localhost) ----
 
+ESL_WAIT_S = 30.0       # the wait for each of FreeSWITCH's answers in publishing's operations (rescan, reloadacl, check)
+READ_WITHIN_S = 7.0     # `status` and `live`, whole: under PhotonVox's monitor's 10 s read (api/app/engine/agent.py MONITOR_TIMEOUT_S, 5 s of it
+                        # to connect), so a hung engine answers 500 TimeoutError, the engine's own failure, and never silence (STEP5-PLAN WP3)
+
+
 @contextlib.contextmanager
-def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], str]]:
+def esl_session(cfg: Config, timeout: float = ESL_WAIT_S, within: Optional[float] = None) -> Iterator[Callable[[str], str]]:
     """One authenticated event socket connection, as a function that runs one `api` command on it and returns its body. FreeSWITCH answers
-    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each."""
+    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each. `timeout` bounds
+    each wait for FreeSWITCH; `within`, when given, the whole session from its connect on: each wait is cut to what is left of it, and once
+    nothing is left the next one fails at once. Either way a FreeSWITCH that does not answer is a TimeoutError."""
     if not cfg.esl_password:
         raise ConnectionError("no event socket password configured")
-    with socket.create_connection(cfg.esl, timeout=timeout) as s:
+    end = None if within is None else time.monotonic() + within
+
+    def wait() -> float:
+        if end is None:
+            return timeout
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"event socket: no answer within {within:g} s")
+        return min(timeout, left)
+
+    with socket.create_connection(cfg.esl, timeout=wait()) as s:
         f = s.makefile("rb")
 
         def read() -> Tuple[Dict[str, str], bytes]:
             headers: Dict[str, str] = {}
             while True:
+                s.settimeout(wait())
                 line = f.readline()
                 if not line:
                     raise ConnectionError("event socket closed")
@@ -161,8 +179,10 @@ def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], 
                     continue
                 k, _, v = line.partition(":")
                 headers[k.strip()] = v.strip()
-            body = f.read(int(headers["Content-Length"])) if "Content-Length" in headers else b""
-            return headers, body
+            if "Content-Length" not in headers:
+                return headers, b""
+            s.settimeout(wait())
+            return headers, f.read(int(headers["Content-Length"]))
 
         read()                                           # auth/request
         s.sendall(f"auth {cfg.esl_password}\n\n".encode())
@@ -180,7 +200,7 @@ def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], 
         yield api
 
 
-def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
+def esl_api(cfg: Config, command: str, timeout: float = ESL_WAIT_S) -> str:
     """Run one `api` command on a connection of its own and return its body."""
     with esl_session(cfg, timeout) as api:
         return api(command)
@@ -214,8 +234,9 @@ def status(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
     """The engine as a whole, read only, over one event socket connection: FreeSWITCH's version and uptime, each SIP profile's state,
     each gateway's state, the engine-wide registration and call counts (`calls`: `show calls count`, the engine's load), and what this
     agent allows: `operations` (the names PhotonVox's API may call here) and `domains_limited` (whether VOX_AGENT_DOMAINS is set; never
-    the list). Names only, never an address: a profile's or a gateway's address in FreeSWITCH's listing is not read."""
-    with esl_session(cfg) as api:
+    the list). Names only, never an address: a profile's or a gateway's address in FreeSWITCH's listing is not read. The whole read takes
+    READ_WITHIN_S at most: a FreeSWITCH that stops answering is a 500 TimeoutError within the monitor's own wait."""
+    with esl_session(cfg, within=READ_WITHIN_S) as api:
         version = api("version").strip()
         uptime = api("uptime s").strip()
         profiles, gateways = [], []
@@ -348,9 +369,10 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     context, first or now, its account code or its presence): each leg's direction, whether it is on a gateway, its SIP profile (0.3.0,
     `_channel_profile`), its numbers, state and start. Every gateway's state, status and call counts since FreeSWITCH started (no names,
     logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since (`_parked`). Every command goes over
-    one event socket connection: vox-gateway reads this every few seconds while presence is watched."""
+    one event socket connection: vox-gateway reads this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at
+    most, as `status` does."""
     domain = _domain(cfg, body)
-    with esl_session(cfg) as api:
+    with esl_session(cfg, within=READ_WITHIN_S) as api:
         return _live(api, domain)
 
 
