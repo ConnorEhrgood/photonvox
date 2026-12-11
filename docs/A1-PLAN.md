@@ -219,6 +219,23 @@ Every command is a read on CT 610. Record each answer with its command in a new 
 
 **Done when:** the three suites validate every good sample, refuse every invalid one with the field named, and reproduce every vector.
 
+**Built (2026-12-11).** [contract/calling/v1/README.md](../contract/calling/v1/README.md) and
+[contract/gateway/v1/README.md](../contract/gateway/v1/README.md) now hold the contract in detail; where they are more exact than §6, they win.
+What P1 settled or changed:
+- The Go decoder (`gateway/internal/protocol`: `Decode`, `Encode`, the message types and constants) reads each object with a walker that
+  marks every key it reads and refuses the rest, naming the field. It does not use encoding/json's `DisallowUnknownFields`, which matches keys
+  case-insensitively and does not say which nested object held the unknown key. The TypeScript guard (`src/core/protocol/guard.ts`, 100%
+  lines and branches from P1 on) is built the same way and checks both directions.
+- A parking slot is 1–4 digits, not 1–3 (§6.2 above). Feature names are a pattern, so an older device never refuses a newer `hello`.
+- An ack's result is told apart by its first field (`session`, `servers`, `sdp`, `slot`, `states`, else empty). A line's `reason` is one of
+  `registry_stale`, `credential_refused`, `no_credential`, `engine_unavailable`, present exactly when the line is unavailable.
+- Every time carries milliseconds, the registry's `until` too. A registry `public_key` is the uncompressed 91-byte P-256 SPKI only.
+- Vectors come from `contract/make_vectors.py` (RFC 6979 signatures, so Python and Go reproduce them byte for byte; WebCrypto verifies).
+  They add strict base64url (Go's decoder skips `\r\n` even in `Strict()`), the connect host from a URL, and pairing-code normalization that
+  refuses non-ASCII before upper-casing (`ß` upper-cases to `SS` in Python and JavaScript, not in Go).
+- `packages/calling` tests get the contract files through vitest's `provide` (no `@types/node`). `gateway/scripts/cover-gate.sh` still
+  allows its targets to be missing while `internal/` holds only `internal/config` and `internal/protocol`.
+
 ### P2: vox-api links, devices and pairing (spec §7, §8.1–8.3)
 
 **Files:**
@@ -414,7 +431,7 @@ Either can slip to A3 without blocking GATE A1.
 | `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces: call_id}` (attended; both calls this device's) | `{}` once the REFER is accepted | `transfer` |
 | `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?}` | `{}` | `transfer` |
 | `park` | D→G | `{call_id}` | `{slot: string\|null}` | `park` |
-| `pickup` | D→G | `{call_id, slot: ^[0-9]{1,3}$, sdp}` | like `call` | `park` |
+| `pickup` | D→G | `{call_id, slot: ^[0-9]{1,4}$, sdp}` (P1, 2026-12-11: 1–4 digits, because FusionPBX's slots are `*5901`–`*5999`, SPIKES §2e) | like `call` | `park` |
 | `line` | G→D | `{user, extension, name, ring, state, reason?}` when the registry changes this device's line | `{}` | core |
 | `presence_watch` | D→G | `{}` (own domain) | `{states: [...], parked: [...]}` | `presence` |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
@@ -498,7 +515,7 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
   ],
   "devices": [
     {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "wake": "none", "state": "active"},
-    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "state": "signed_out", "until": "2027-01-14T00:00:00Z"}
+    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "state": "signed_out", "until": "2027-01-14T00:00:00.000Z"}
   ]
 }
 ```
