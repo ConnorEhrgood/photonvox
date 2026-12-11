@@ -50,13 +50,13 @@ func TestADeviceGoneFromTheRegistryIsRemoved(t *testing.T) {
 
 func TestEveryRequestChecksTheRegistry(t *testing.T) {
 	b := newBed(t)
-	ada, cy := b.add("u-ada"), b.add("u-cy")
+	ada := b.add("u-ada")
+	b.add("u-cy")
 	b.push(domain)
 	c, _ := b.connect(ada)
 	ada.state = "signed_out"
 	// The store changes, and no Changed call comes (a push whose reconcile has not run yet): the next request finds it.
 	b.put(domain)
-	_ = cy
 	c.send(protocol.Call{CallID: callID, To: "202", SDP: "v=0"})
 	if m := c.next("signed_out"); m.Body.(protocol.SignedOut).Reason != "signed_out" {
 		t.Fatalf("%+v", m)
