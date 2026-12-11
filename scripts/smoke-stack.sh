@@ -27,9 +27,11 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 tar --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.env' --exclude=node_modules --exclude=coverage --exclude=dist \
     --exclude=screenshots -czf "$TMP/smoke.tgz" api web packages .dockerignore docker-compose.yml .env.example
-scp -q "$TMP/smoke.tgz" "$HOST":/tmp/$PROJECT-smoke.tgz
-ssh "$HOST" bash -s <<REMOTE
+# The steps over there go as a file, never on ssh's stdin: `docker compose exec` passes its stdin on, so it would swallow the rest of a
+# script fed through `bash -s` and end the run early with a false success.
+cat > "$TMP/smoke.sh" <<REMOTE
 set -euo pipefail
+rm -f /tmp/$PROJECT-smoke.sh
 if ss -Hltn "( sport = :$PORT or sport = :$WEB_PORT )" 2>/dev/null | grep -q .; then
   echo "ports $PORT or $WEB_PORT are in use on $HOST: is another run of $PROJECT up?" >&2; rm -f /tmp/$PROJECT-smoke.tgz; exit 1
 fi
@@ -57,13 +59,20 @@ echo "readyz:  \$(curl -sS http://127.0.0.1:$PORT/readyz)"
 echo "me without a token: \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/me)"
 echo "migration: \$(docker compose -p $PROJECT ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | grep '^migrate')"
 # The web image, built from the repo root: nginx answers on 8080 inside its container and on WEB_PORT outside, with the security headers.
+web_code=\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$WEB_PORT/ || true)
+web_index=\$(curl -s http://127.0.0.1:$WEB_PORT/ | grep -c 'id=.root.' || true)
+web_headers=\$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -ci '^\(content-security-policy\|permissions-policy\|x-frame-options\):' || true)
 echo "web on 8080 (inside): \$([ \$web_ok = 1 ] && echo answers || echo 'no answer')"
-echo "web from outside: \$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$WEB_PORT/)  index: \$(curl -s http://127.0.0.1:$WEB_PORT/ | grep -c 'id=.root.')"
-echo "web headers: \$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -ci '^\(content-security-policy\|permissions-policy\|x-frame-options\):')"
+echo "web from outside: \$web_code  index: \$web_index  security headers: \$web_headers of 3"
 sleep 35
 docker compose -p $PROJECT ps --format '{{.Service}} {{.State}} {{.Health}}'
 echo "api user: \$(docker compose -p $PROJECT exec -T api id -u)  read-only root: \$(docker compose -p $PROJECT exec -T api sh -c 'touch /app/x 2>&1 || true' | grep -c 'Read-only')"
 echo "web user: \$(docker compose -p $PROJECT exec -T web id -u)  read-only root: \$(docker compose -p $PROJECT exec -T web sh -c 'touch /usr/share/nginx/html/x 2>&1 || true' | grep -c 'Read-only')"
 [ \$ok = 1 ] || { docker compose -p $PROJECT logs --tail 40 api; exit 1; }
-[ \$web_ok = 1 ] || { docker compose -p $PROJECT logs --tail 40 web; exit 1; }
+[ \$web_ok = 1 ] && [ "\$web_code" = 200 ] && [ "\$web_index" = 1 ] && [ "\$web_headers" = 3 ] \\
+  || { echo "the web check failed" >&2; docker compose -p $PROJECT logs --tail 40 web; exit 1; }
+echo "smoke: every check passed"
 REMOTE
+scp -q "$TMP/smoke.tgz" "$HOST":/tmp/$PROJECT-smoke.tgz
+scp -q "$TMP/smoke.sh" "$HOST":/tmp/$PROJECT-smoke.sh
+ssh -n "$HOST" "bash /tmp/$PROJECT-smoke.sh"
