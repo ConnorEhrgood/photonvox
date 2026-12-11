@@ -1,0 +1,481 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/netip"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/devauth"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
+)
+
+// Errors a Request may end with.
+var (
+	ErrNoAck  = errors.New("session: the device did not ack in time")
+	ErrClosed = errors.New("session: the session closed")
+)
+
+var (
+	errTooLarge = errors.New("session: a frame over 64 KiB")
+	errNotText  = errors.New("session: a binary frame")
+)
+
+// featureOf is the feature a message type needs announced; core messages need none.
+var featureOf = map[string]string{"reoffer": protocol.FeatureHold, "dtmf": protocol.FeatureDTMF, "transfer": protocol.FeatureTransfer,
+	"park": protocol.FeaturePark, "pickup": protocol.FeaturePark, "presence_watch": protocol.FeaturePresence,
+	"presence_unwatch": protocol.FeaturePresence}
+
+// Session is one socket: before connect, a challenge; after it, a device's session.
+type Session struct {
+	hub  *Hub
+	conn *websocket.Conn
+	ip   netip.Addr
+
+	// Set once at connect, before the session is registered; read-only afterwards.
+	id, device, domain, user, org, phoneSystem, platform string
+
+	ctx       context.Context // ends when the session starts to close
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	done      chan struct{} // closed when the socket is closed
+	final     atomic.Bool   // signed_out or going_away has gone out
+
+	seq      atomic.Uint64
+	lastRead atomic.Int64 // wall clock, unix ns
+	bucket   limits.Bucket
+	inbox    chan protocol.Message
+
+	mu      sync.Mutex
+	pending map[string]chan protocol.Ack
+	acks    map[string]*protocol.Ack // nil while the first copy is being handled
+	order   []string
+	line    protocol.Line
+	revoked string
+}
+
+func newSession(h *Hub, conn *websocket.Conn, ip netip.Addr) *Session {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Session{hub: h, conn: conn, ip: ip, ctx: ctx, cancel: cancel, done: make(chan struct{}), inbox: make(chan protocol.Message, InboxSize),
+		pending: map[string]chan protocol.Ack{}, acks: map[string]*protocol.Ack{}}
+	s.lastRead.Store(time.Now().UnixNano())
+	return s
+}
+
+// ID is the session's id (ready.session).
+func (s *Session) ID() string { return s.id }
+
+// Device is the device's id.
+func (s *Session) Device() string { return s.device }
+
+// Domain is the device's phone system's FusionPBX domain.
+func (s *Session) Domain() string { return s.domain }
+
+// User is the device's line's user key.
+func (s *Session) User() string { return s.user }
+
+// Org is the device's organization (tenant id).
+func (s *Session) Org() string { return s.org }
+
+// PhoneSystem is the device's phone system id.
+func (s *Session) PhoneSystem() string { return s.phoneSystem }
+
+// Platform is the device's platform as the registry has it.
+func (s *Session) Platform() string { return s.platform }
+
+// Context ends when the session starts to close.
+func (s *Session) Context() context.Context { return s.ctx }
+
+// Line is the line the device was last sent.
+func (s *Session) Line() protocol.Line {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.line
+}
+
+// Revoked says the device was signed out while an emergency call kept its session open (D15): new calls are refused.
+func (s *Session) Revoked() bool { return s.RevokedReason() != "" }
+
+// RevokedReason is why the device was signed out (signed_out or removed), or "".
+func (s *Session) RevokedReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revoked
+}
+
+func (s *Session) markRevoked(reason string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked != "" {
+		return false
+	}
+	s.revoked = reason
+	return true
+}
+
+func (s *Session) bind(v registry.View) {
+	s.device, s.domain, s.user, s.org, s.phoneSystem, s.platform = v.Device.ID, v.Domain, v.Line.User, v.TenantID, v.PhoneSystemID, v.Device.Platform
+}
+
+// close starts the close handshake with code; the first close or drop wins.
+func (s *Session) close(code websocket.StatusCode, reason string) {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		go func() {
+			s.conn.Close(code, reason)
+			close(s.done)
+		}()
+	})
+}
+
+// drop closes the socket without a handshake (a dead link).
+func (s *Session) drop() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		go func() {
+			s.conn.CloseNow()
+			close(s.done)
+		}()
+	})
+}
+
+// run is the socket's life: hello, connect, ready, then messages until it closes.
+func (s *Session) run() {
+	h := s.hub
+	defer func() {
+		s.drop()
+		<-s.done
+	}()
+	ch, err := devauth.NewChallenge(h.random, h.now())
+	if err != nil {
+		h.log.Error("no nonce", "event", "nonce_failed", "err", err)
+		return
+	}
+	hello := protocol.Hello{Protocol: 1, Nonce: ch.Nonce(), ServerTime: protocol.Timestamp(h.now()), ExpiresInS: int(devauth.NonceTTL / time.Second),
+		Features: h.Features()}
+	if s.send(hello) != nil {
+		return
+	}
+	timer := time.AfterFunc(h.t.Connect, func() { s.close(protocol.CloseNoConnect, "no connect") })
+	frame, err := s.read()
+	if !timer.Stop() {
+		return // closing with 4408
+	}
+	if err != nil {
+		s.readFailed(err)
+		return
+	}
+	m, derr := protocol.Decode(frame, protocol.ToGateway)
+	c, isConnect := m.Body.(protocol.Connect)
+	if derr != nil || !isConnect {
+		h.authFailed(s, h.now())
+		return
+	}
+	v, ok := h.connect(s, c, ch)
+	if !ok {
+		return
+	}
+	s.ready(v, m.ID, c.Resume)
+}
+
+// ready answers connect and serves the session until it closes.
+func (s *Session) ready(v registry.View, connectID string, resume []string) {
+	h := s.hub
+	now := h.now()
+	ice, err := h.ice(now)
+	if err == nil {
+		s.id, err = h.randomID(16)
+	}
+	if err != nil {
+		h.log.Error("no session", "event", "ready_failed", "device", logx.Device(s.device), "err", err)
+		return
+	}
+	line := h.lineOf(v, now)
+	s.mu.Lock()
+	s.line = line // set before the session is registered, so a recheck sends a line only when it differs from this one
+	s.mu.Unlock()
+	h.register(s)
+	calls := h.engine.Calls(s.device)
+	if calls == nil {
+		calls = []protocol.ResumedCall{}
+	}
+	ready := protocol.Ready{Session: s.id, Line: line, Features: h.Features(), ICE: ice, Calls: calls,
+		Limits: protocol.Limits{Calls: protocol.MaxCalls, MessageBytes: protocol.MaxFrameBytes}}
+	s.ack(connectID, ready, nil)
+	go s.worker()
+	go s.pinger()
+	h.engine.Attach(s, resume)
+	h.log.Info("connected", "event", "connected", "device", logx.Device(s.device), "org_id", s.org, "request_id", s.id,
+		"platform", s.platform, "line_state", line.State, "resumed", len(resume))
+	s.readLoop()
+	if h.unregister(s) {
+		h.engine.Detach(s.device)
+		h.log.Info("disconnected", "event", "disconnected", "device", logx.Device(s.device), "request_id", s.id)
+	}
+}
+
+// read reads one frame: text, at most MaxFrameBytes (it stops reading one byte past that).
+func (s *Session) read() ([]byte, error) {
+	typ, r, err := s.conn.Reader(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(r, protocol.MaxFrameBytes+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case len(b) > protocol.MaxFrameBytes:
+		return nil, errTooLarge
+	case typ != websocket.MessageText:
+		return nil, errNotText
+	}
+	return b, nil
+}
+
+func (s *Session) readFailed(err error) {
+	switch {
+	case errors.Is(err, errTooLarge):
+		s.close(protocol.CloseTooLarge, "message too large")
+	case errors.Is(err, errNotText):
+		s.close(protocol.CloseBadMessage, "text frames only")
+	}
+	// anything else: the socket is gone
+}
+
+// readLoop reads the device's frames: acks are matched at once, everything else is limited, deduplicated and queued for the worker.
+func (s *Session) readLoop() {
+	h := s.hub
+	rate := limits.PerSecond(MessagesPerSec, MessageBurst)
+	for {
+		frame, err := s.read()
+		if err != nil {
+			s.readFailed(err)
+			return
+		}
+		s.lastRead.Store(time.Now().UnixNano())
+		if !rate.Take(&s.bucket, h.now()) {
+			h.counters.RateLimited.Add(h.now())
+			h.log.Warn("too many messages", "event", "rate_limited", "device", logx.Device(s.device))
+			s.close(protocol.CloseTooMany, "too many messages")
+			return
+		}
+		m, err := protocol.Decode(frame, protocol.ToGateway)
+		if err != nil {
+			var fe *protocol.FieldError
+			errors.As(err, &fe)
+			h.log.Info("bad message", "event", "bad_message", "device", logx.Device(s.device), "field", fe.Field, "why", fe.Reason)
+			s.close(protocol.CloseBadMessage, "bad message")
+			return
+		}
+		if a, ok := m.Body.(protocol.Ack); ok {
+			s.acked(a)
+			continue
+		}
+		if a, dup := s.duplicate(m.ID); dup {
+			if a != nil {
+				s.send(*a)
+			}
+			continue
+		}
+		select {
+		case s.inbox <- m:
+		default:
+			h.counters.RateLimited.Add(h.now())
+			s.close(protocol.CloseTooMany, "too many messages")
+			return
+		}
+	}
+}
+
+// worker handles the device's requests one at a time, in order.
+func (s *Session) worker() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case m := <-s.inbox:
+			s.handle(m)
+		}
+	}
+}
+
+// handle answers one request. The device's state is checked first, every time, so a revocation applies to an open session at once.
+func (s *Session) handle(m protocol.Message) {
+	h := s.hub
+	now := h.now()
+	if v, st := h.store.Lookup(s.device, now); st != registry.Active || v.Domain != s.domain {
+		h.revoke(s, reasonFor(st))
+		if s.ctx.Err() != nil {
+			return
+		}
+	}
+	result, perr := s.answer(m, now)
+	s.ack(m.ID, result, perr)
+}
+
+func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult, *protocol.Error) {
+	h := s.hub
+	switch m.Body.(type) {
+	case protocol.ICERequest:
+		ice, err := h.ice(now)
+		if err != nil {
+			return nil, &protocol.Error{Code: protocol.ErrInternal, Detail: "No ICE servers could be made."}
+		}
+		return ice, nil
+	case protocol.Connect:
+		return nil, &protocol.Error{Code: protocol.ErrBadRequest, Detail: "This session is already connected."}
+	}
+	if f := featureOf[m.Type]; f != "" && !slices.Contains(h.cfg.Features, f) {
+		return nil, &protocol.Error{Code: protocol.ErrNotSupported, Detail: "This gateway does not offer that yet."}
+	}
+	return h.engine.Handle(s.ctx, s, m)
+}
+
+// pinger sends ping every Timings.Ping, drops a link silent for Timings.Idle, and sends the line again when its state changed (the
+// registry went stale, the engine lost the line).
+func (s *Session) pinger() {
+	h := s.hub
+	t := time.NewTicker(h.t.Ping)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if time.Since(time.Unix(0, s.lastRead.Load())) > h.t.Idle {
+			h.log.Info("link lost", "event", "link_lost", "device", logx.Device(s.device))
+			s.drop()
+			return
+		}
+		s.send(protocol.Ping{})
+		now := h.now()
+		if v, st := h.store.Lookup(s.device, now); st == registry.Active && v.Domain == s.domain {
+			s.updateLine(h.lineOf(v, now))
+		}
+	}
+}
+
+// updateLine sends l if it differs from the line the device has.
+func (s *Session) updateLine(l protocol.Line) {
+	s.mu.Lock()
+	same := l == s.line
+	s.line = l
+	s.mu.Unlock()
+	if !same {
+		s.send(l)
+	}
+}
+
+func (s *Session) nextID() string { return "g-" + strconv.FormatUint(s.seq.Add(1), 10) }
+
+// Send sends the device a message it acks; it does not wait for the ack.
+func (s *Session) Send(body protocol.Body) error { return s.send(body) }
+
+func (s *Session) send(body protocol.Body) error { return s.write(s.nextID(), body) }
+
+func (s *Session) write(id string, body protocol.Body) error {
+	frame, err := protocol.Encode(protocol.Message{ID: id, TS: protocol.Timestamp(s.hub.now()), Body: body}, protocol.ToDevice)
+	if err != nil {
+		s.hub.log.Error("a message the device would refuse", "event", "encode_failed", "type", body.MessageType(), "err", err)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.hub.t.Write)
+	defer cancel()
+	return s.conn.Write(ctx, websocket.MessageText, frame)
+}
+
+// sendOnce sends the session's last message (signed_out or going_away), once; it reports whether this call sent it.
+func (s *Session) sendOnce(body protocol.Body) bool {
+	if !s.final.CompareAndSwap(false, true) {
+		return false
+	}
+	s.send(body)
+	return true
+}
+
+// Request sends the device a message and waits for its ack (at most Timings.Ack).
+func (s *Session) Request(ctx context.Context, body protocol.Body) (protocol.Ack, error) {
+	id := s.nextID()
+	ch := make(chan protocol.Ack, 1)
+	s.mu.Lock()
+	s.pending[id] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+	}()
+	if err := s.write(id, body); err != nil {
+		return protocol.Ack{}, err
+	}
+	t := time.NewTimer(s.hub.t.Ack)
+	defer t.Stop()
+	select {
+	case a := <-ch:
+		return a, nil
+	case <-t.C:
+		return protocol.Ack{}, ErrNoAck
+	case <-ctx.Done():
+		return protocol.Ack{}, ctx.Err()
+	case <-s.ctx.Done():
+		return protocol.Ack{}, ErrClosed
+	}
+}
+
+// acked hands an ack to the Request waiting for it; an ack nobody waits for (a ping's) is dropped.
+func (s *Session) acked(a protocol.Ack) {
+	s.mu.Lock()
+	ch := s.pending[a.Ack]
+	s.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- a:
+		default:
+		}
+	}
+}
+
+// duplicate says whether the device sent id before in this session, with the ack to send again (nil while the first copy is being
+// handled). A new id is recorded; the oldest of RememberedAcks is forgotten.
+func (s *Session) duplicate(id string) (*protocol.Ack, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a, ok := s.acks[id]; ok {
+		return a, true
+	}
+	s.acks[id] = nil
+	s.order = append(s.order, id)
+	if len(s.order) > RememberedAcks {
+		delete(s.acks, s.order[0])
+		s.order = s.order[1:]
+	}
+	return nil, false
+}
+
+// ack answers message id and keeps the answer for a resent id.
+func (s *Session) ack(id string, result protocol.AckResult, perr *protocol.Error) {
+	a := protocol.Ack{Ack: id, OK: perr == nil, Error: perr}
+	if perr == nil {
+		a.Result = result
+		if result == nil {
+			a.Result = protocol.Empty{}
+		}
+	}
+	s.mu.Lock()
+	if _, ok := s.acks[id]; ok {
+		s.acks[id] = &a
+	}
+	s.mu.Unlock()
+	s.send(a)
+}
