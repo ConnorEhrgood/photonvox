@@ -150,4 +150,8 @@ These are the comparison week's **intended** differences (STEP5-PLAN §8 C6); an
 - Inbound minutes by the dialed number's carrier, where the old poller used `network_addr`. A number Photon does not hold for the
   organization counts on no trunk.
 - `active_call_count` and `trunk_<key>_channels_in_use` have no production baseline (the production shim reports no channels).
+- `concurrent_calls_peak_month` and `trunk_<key>_channels_peak_month` take the higher of the call-record sweep and `activeCalls` /
+  `channelsInUse`. The old poller's code does the same, but in production it never had a live count, so its peaks are the sweep alone. While
+  calls in progress set a new high for the month (common early in a month), the new device reads higher until those calls end and the sweep
+  catches up.
 - Display names of trunk points created after the switch use the feed's trunk name.
