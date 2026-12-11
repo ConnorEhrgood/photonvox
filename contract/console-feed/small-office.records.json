@@ -1,0 +1,34 @@
+{
+  "now": "2026-12-11T14:57:30Z",
+  "v_extensions": [
+    {"extension": "100", "enabled": true},
+    {"extension": "101", "enabled": true},
+    {"extension": "102", "enabled": true},
+    {"extension": "199", "enabled": false},
+    {"extension": "200", "enabled": true}
+  ],
+  "held_numbers": [
+    {"number": "+17245550100", "carrier": "htc"},
+    {"number": "+17245550110", "carrier": "htc"},
+    {"number": "+17245550123", "carrier": "htc"}
+  ],
+  "v_xml_cdr": [
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000001", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-11T14:00:00Z", "end_stamp": "2026-12-11T14:05:00Z", "billsec": 270, "last_app": "bridge", "last_arg": "user/100@cedar.vox.example", "caller_destination": "+17245550100", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000002", "leg": "b", "direction": "inbound", "start_stamp": "2026-12-11T14:00:05Z", "end_stamp": "2026-12-11T14:05:00Z", "billsec": 270, "last_app": null, "last_arg": null, "caller_destination": "+17245550100", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000003", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-11T13:00:00Z", "end_stamp": "2026-12-11T13:10:00Z", "billsec": 570, "last_app": "bridge", "last_arg": "sofia/gateway/5b0c8f3e-2a71-5d94-8e6b-3f1a7c9d2e40/17245550199", "caller_destination": "17245550199", "destination_number": "17245550199"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000004", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-11T13:05:00Z", "end_stamp": "2026-12-11T13:08:00Z", "billsec": 170, "last_app": "bridge", "last_arg": "sofia/gateway/5b0c8f3e-2a71-5d94-8e6b-3f1a7c9d2e40/18005550142", "caller_destination": "18005550142", "destination_number": "18005550142"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000005", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-03T16:00:00Z", "end_stamp": "2026-12-03T16:20:00Z", "billsec": 1170, "last_app": "bridge", "last_arg": "sofia/gateway/5b0c8f3e-2a71-5d94-8e6b-3f1a7c9d2e40/14125550177", "caller_destination": "14125550177", "destination_number": "14125550177"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000006", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-08T15:00:00Z", "end_stamp": "2026-12-08T15:03:00Z", "billsec": 150, "last_app": "bridge", "last_arg": "user/102@cedar.vox.example", "caller_destination": "+17245550123", "destination_number": "102"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000007", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-10T22:00:00Z", "end_stamp": "2026-12-10T22:00:30Z", "billsec": 0, "last_app": "bridge", "last_arg": "user/100@cedar.vox.example", "caller_destination": "+17245550100", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000008", "leg": "a", "direction": "local", "start_stamp": "2026-12-10T15:00:00Z", "end_stamp": "2026-12-10T15:02:00Z", "billsec": 110, "last_app": "bridge", "last_arg": "user/101@cedar.vox.example", "caller_destination": "101", "destination_number": "101"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-000000000009", "leg": "a", "direction": "local", "start_stamp": "2026-12-04T14:57:30Z", "end_stamp": "2026-12-04T14:58:00Z", "billsec": 25, "last_app": "bridge", "last_arg": "user/100@cedar.vox.example", "caller_destination": "100", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-00000000000a", "leg": "a", "direction": "local", "start_stamp": "2026-12-11T14:02:00Z", "end_stamp": "2026-12-11T14:04:00Z", "billsec": 100, "last_app": "bridge", "last_arg": "user/200@cedar.vox.example", "caller_destination": "200", "destination_number": "200"},
+    {"xml_cdr_uuid": "c0a10001-0000-4000-8000-00000000000b", "leg": "a", "direction": "outbound", "start_stamp": "2026-11-30T20:00:00Z", "end_stamp": "2026-11-30T20:10:00Z", "billsec": 590, "last_app": "bridge", "last_arg": "sofia/gateway/5b0c8f3e-2a71-5d94-8e6b-3f1a7c9d2e40/17245550199", "caller_destination": "17245550199", "destination_number": "17245550199"}
+  ],
+  "registrations": [
+    {"extension": "100", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:58:12) EXPSECS(3600)", "ping": "Reachable"},
+    {"extension": "101", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:51:40) EXPSECS(3200)", "ping": "Reachable"},
+    {"extension": "101", "class": "soft", "status": "Registered(TLS)(unknown) EXP(2026-12-11 10:12:09) EXPSECS(850)", "ping": "Reachable"},
+    {"extension": "102", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:30:00) EXPSECS(2010)", "ping": "Unreachable"}
+  ]
+}

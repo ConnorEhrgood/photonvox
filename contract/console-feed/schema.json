@@ -1,0 +1,253 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vox.photonind.com/contract/console-feed/v1.schema.json",
+  "title": "GET https://api.vox.photonind.com/integrations/console/v1/phone-systems[?timezone=<IANA>] (PhotonVox, for PhotonConsole; contract/console-feed/README.md)",
+  "description": "An organization's phone systems as PhotonVox last read them, for PhotonConsole's photonvox poller. Authorized by a per-organization token with scope vox:read (Bearer pvx_console_...), made in PhotonVox and pasted into PhotonConsole; Cache-Control: no-store; served only from PhotonVox's stored readings, never by reading an engine. `timezone` must be one of the organization's sites' timezones (the main site's by default) and sets the day and month windows. Null means \"not known\", never false or zero: PhotonConsole writes no reading for a null, so its stale rule fires instead of a false alarm. A figure whose source is not ok is null (the rules at the end of this schema). PhotonConsole refuses a document whose organization.consoleTenantId is not the tenant the source was added for. Rules JSON Schema cannot say are in check.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "organization", "generatedAt", "sources", "phoneSystems"],
+  "properties": {
+    "contract": {"const": "photonvox.console-feed/v1"},
+    "organization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name", "consoleTenantId"],
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid", "description": "The organization's id in the PhotonID directory."},
+        "name": {"$ref": "#/$defs/name"},
+        "consoleTenantId": {"$ref": "#/$defs/uuid", "description": "The PhotonConsole tenant this organization is: the same id as `id` (PhotonConsole's tenant ids are the directory's)."}
+      }
+    },
+    "generatedAt": {"$ref": "#/$defs/time"},
+    "sources": {
+      "type": "object", "additionalProperties": false,
+      "required": ["engine", "usage", "gdms"],
+      "properties": {
+        "engine": {"$ref": "#/$defs/source", "description": "The engine's live readings through vox-agent: registrations, calls in progress, trunk channels, and the verdicts and problems made from them. ok when the phone systems' last live read is fresh (60 s)."},
+        "usage": {"$ref": "#/$defs/source", "description": "The figures from the engine's database: call records, extensions, minutes and peaks (every 300 s). ok when computed within the last 10 minutes."},
+        "gdms": {"$ref": "#/$defs/gdmsSource", "description": "Grandstream GDMS (Step 4). not_connected until then."}
+      }
+    },
+    "phoneSystems": {
+      "description": "An array so a later release can hold more; today at most one (decision 4: one phone system per organization).",
+      "type": "array", "maxItems": 1,
+      "items": {"$ref": "#/$defs/phoneSystem"}
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"sources": {"properties": {"engine": {"properties": {"state": {"const": "ok"}}}}}}},
+      "then": {"properties": {"phoneSystems": {"items": {"$ref": "#/$defs/engineKnown"}}}},
+      "else": {"properties": {"phoneSystems": {"items": {"$ref": "#/$defs/engineUnknown"}}}}
+    },
+    {
+      "if": {"properties": {"sources": {"properties": {"usage": {"properties": {"state": {"const": "ok"}}}}}}},
+      "then": {"properties": {"phoneSystems": {"items": {"$ref": "#/$defs/usageKnown"}}}},
+      "else": {"properties": {"phoneSystems": {"items": {"$ref": "#/$defs/usageUnknown"}}}}
+    },
+    {
+      "if": {"properties": {"sources": {"properties": {"gdms": {"properties": {"state": {"const": "ok"}}}}}}},
+      "else": {"properties": {"phoneSystems": {"items": {"$ref": "#/$defs/gdmsUnknown"}}}}
+    }
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "uuidOrNull": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"},
+    "timeOrNull": {"type": ["string", "null"], "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\x00-\\x1f\\x7f]+$"},
+    "count": {"type": "integer", "minimum": 0},
+    "countOrNull": {"type": ["integer", "null"], "minimum": 0},
+    "minutesOrNull": {"type": ["number", "null"], "minimum": 0, "description": "round(sum(billsec) / 60, 1) as Python rounds a float (half to even on an exact tie)."},
+    "verdict": {
+      "description": "STEP5-PLAN §3.6. unknown: live status not available; no_phone: no fixed phone has connected yet; working; site_offline: the site's internet or power; offline: the phone, its cable or its power; config_problem: on but cannot sign in (needs GDMS); app_only: only the PhotonVox app is connected.",
+      "enum": ["unknown", "no_phone", "working", "site_offline", "offline", "config_problem", "app_only"]
+    },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "collectedAt"],
+      "properties": {
+        "state": {"enum": ["ok", "stale", "unavailable"], "description": "stale: not read for longer than its freshness window (PhotonVox's monitor is behind or stopped). unavailable: the last attempts failed, or it was never read."},
+        "collectedAt": {"$ref": "#/$defs/timeOrNull", "description": "When the data in this document was read; null when it never was."}
+      },
+      "if": {"properties": {"state": {"enum": ["ok", "stale"]}}},
+      "then": {"properties": {"collectedAt": {"$ref": "#/$defs/time"}}}
+    },
+    "gdmsSource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "collectedAt"],
+      "properties": {
+        "state": {"enum": ["not_connected", "ok", "stale", "unavailable"]},
+        "collectedAt": {"$ref": "#/$defs/timeOrNull"}
+      },
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "not_connected"}}}, "then": {"properties": {"collectedAt": {"type": "null"}}}},
+        {"if": {"properties": {"state": {"enum": ["ok", "stale"]}}}, "then": {"properties": {"collectedAt": {"$ref": "#/$defs/time"}}}}
+      ]
+    },
+    "phoneSystem": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name", "status", "windows", "totals", "extensions", "trunks", "phones", "sites", "problems"],
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid"},
+        "name": {"$ref": "#/$defs/name", "description": "Its display name: today the organization's name (a phone system has no name of its own)."},
+        "status": {"enum": ["new", "publishing", "ready", "failed", "changed"], "description": "phone_system.status: new (nothing published yet), publishing, ready, failed (the last publish failed; the previous version runs), changed (edited outside PhotonVox)."},
+        "windows": {
+          "type": "object", "additionalProperties": false,
+          "required": ["timezone", "dayStart", "monthStart"],
+          "properties": {
+            "timezone": {"type": "string", "pattern": "^(UTC|[A-Z][A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2})$", "description": "The timezone asked for (?timezone=), or the main site's."},
+            "dayStart": {"$ref": "#/$defs/timeOrNull", "description": "Local midnight of the day the usage figures were worked out, in `timezone`."},
+            "monthStart": {"$ref": "#/$defs/timeOrNull", "description": "Local midnight of the first of that month, in `timezone`."}
+          }
+        },
+        "totals": {
+          "type": "object", "additionalProperties": false,
+          "required": ["cdrCount7d", "enabledExtensions", "totalExtensions", "registeredExtensions", "activeCalls", "concurrentCallsPeakMonth"],
+          "properties": {
+            "cdrCount7d": {"$ref": "#/$defs/countOrNull", "description": "Every v_xml_cdr row of the domain that started in the last 7 days (strictly after now - 7 days): every leg, unanswered calls included."},
+            "enabledExtensions": {"$ref": "#/$defs/countOrNull", "description": "v_extensions rows of the domain with enabled = 'true'."},
+            "totalExtensions": {"$ref": "#/$defs/countOrNull", "description": "Every v_extensions row of the domain."},
+            "registeredExtensions": {"$ref": "#/$defs/countOrNull", "description": "How many extensions[] have registered true."},
+            "activeCalls": {"$ref": "#/$defs/countOrNull", "description": "This organization's calls in progress, from the last live read."},
+            "concurrentCallsPeakMonth": {"$ref": "#/$defs/countOrNull", "description": "The most rows of the domain in progress at once among finished rows since monthStart (+1 at each start, -1 at each end, ends first on a tie). Rows, not calls: a call recorded with a b-leg counts twice, as PhotonConsole counts today. PhotonConsole folds in activeCalls."}
+          }
+        },
+        "extensions": {
+          "description": "Every extension of the domain (v_extensions), and every extension of the published document that is not there yet (its `enabled` then null).",
+          "type": "array", "maxItems": 2000,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["extension", "siteId", "kind", "enabled", "registered", "registrations", "monitored", "verdict", "since"],
+            "properties": {
+              "extension": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^\\x00-\\x1f\\x7f]+$"},
+              "siteId": {"$ref": "#/$defs/uuidOrNull", "description": "The directory site of the user or door it belongs to; null for kind other."},
+              "kind": {"enum": ["user", "door", "other"], "description": "user or door: in the published document; other: on the engine only (hand-built, a fax, a feature)."},
+              "enabled": {"type": ["boolean", "null"], "description": "v_extensions.enabled = 'true'; null when it is not in v_extensions (or usage is not ok)."},
+              "registered": {"type": ["boolean", "null"], "description": "PhotonConsole's rule: some registration on it, of any class, is registered and its raw ping status is Reachable."},
+              "registrations": {
+                "description": "Its registrations by class (STEP5-PLAN decision 6). fixed: desk, door and unknown User-Agents; soft: known softphones; app: the PhotonVox app.",
+                "type": ["object", "null"], "additionalProperties": false,
+                "required": ["fixed", "soft", "app"],
+                "properties": {"fixed": {"$ref": "#/$defs/count"}, "soft": {"$ref": "#/$defs/count"}, "app": {"$ref": "#/$defs/count"}}
+              },
+              "monitored": {"type": "boolean", "description": "A fixed phone has been seen on it, or an admin set it to expected (and not to not monitored)."},
+              "verdict": {"anyOf": [{"$ref": "#/$defs/verdict"}, {"type": "null"}], "description": "Null for kind other only."},
+              "since": {"$ref": "#/$defs/timeOrNull", "description": "Since when the verdict holds."}
+            },
+            "if": {"properties": {"kind": {"const": "other"}}},
+            "then": {"properties": {"siteId": {"type": "null"}, "monitored": {"const": false}, "verdict": {"type": "null"}, "since": {"type": "null"}}},
+            "else": {"properties": {"siteId": {"$ref": "#/$defs/uuid"}, "verdict": {"$ref": "#/$defs/verdict"}}}
+          }
+        },
+        "trunks": {
+          "description": "The organization's carrier trunks: the instance's upstreams, or its own gateways.",
+          "type": "array", "maxItems": 20,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "engineGatewayId", "name", "minutesToday", "minutesMonth", "minutesMonthInbound", "minutesMonthOutbound", "inboundAttribution", "channelsInUse", "channelsPeakMonth"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$", "description": "The upstream's key or the own gateway's key (htc). PhotonConsole names its points by its own key for it (device.config.trunk_keys)."},
+              "engineGatewayId": {"$ref": "#/$defs/uuid", "description": "The gateway's uuid on the engine (upstreams.gateway_uuid, or own_gateways' value), for PhotonConsole's one-time key map."},
+              "name": {"$ref": "#/$defs/name"},
+              "minutesToday": {"$ref": "#/$defs/minutesOrNull", "description": "Answered (billsec > 0) trunk calls that started since dayStart."},
+              "minutesMonth": {"$ref": "#/$defs/minutesOrNull", "description": "Answered trunk calls that started since monthStart."},
+              "minutesMonthInbound": {"$ref": "#/$defs/minutesOrNull"},
+              "minutesMonthOutbound": {"$ref": "#/$defs/minutesOrNull"},
+              "inboundAttribution": {"const": "dialed_number_carrier", "description": "How inbound calls are given to a trunk: the carrier of the organization's number the caller dialed (README, How the figures are worked out)."},
+              "channelsInUse": {"$ref": "#/$defs/countOrNull", "description": "Its channels in use, from the last live read; null until vox-agent 0.2.0 and the instance's trunk_profiles."},
+              "channelsPeakMonth": {"$ref": "#/$defs/countOrNull", "description": "concurrentCallsPeakMonth's sweep limited to this trunk's rows. PhotonConsole folds in channelsInUse."}
+            }
+          }
+        },
+        "phones": {
+          "description": "Devices with their own points: door stations before Step 4 (ids equal to their endpoint ids); desk phones (Step 4) and app devices (A1) later, under their own ids.",
+          "type": "array", "maxItems": 2000,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "kind", "name", "siteId", "extension", "registered", "online", "verdict", "lastSeenAt"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Stable for the device's life; its points are phone_<id>_*."},
+              "kind": {"enum": ["door", "desk", "app"]},
+              "name": {"$ref": "#/$defs/name"},
+              "siteId": {"$ref": "#/$defs/uuidOrNull"},
+              "extension": {"type": ["string", "null"], "minLength": 1, "maxLength": 64},
+              "registered": {"type": ["boolean", "null"], "description": "From the engine, by the same rule as extensions[].registered."},
+              "online": {"type": ["boolean", "null"], "description": "From GDMS; null until Step 4, and for devices GDMS does not know."},
+              "verdict": {"$ref": "#/$defs/verdict"},
+              "lastSeenAt": {"$ref": "#/$defs/timeOrNull"}
+            }
+          }
+        },
+        "sites": {
+          "description": "Every site with an extension or a phone of this phone system.",
+          "type": "array", "maxItems": 500,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "name", "phonesTotal", "phonesOffline", "outage"],
+            "properties": {
+              "id": {"$ref": "#/$defs/uuid"},
+              "name": {"$ref": "#/$defs/name"},
+              "phonesTotal": {"$ref": "#/$defs/count", "description": "The site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones (STEP5-PLAN §3.5)."},
+              "phonesOffline": {"$ref": "#/$defs/countOrNull"},
+              "outage": {"type": ["boolean", "null"], "description": "A site outage is open: its phones went offline together (one site_offline problem)."}
+            }
+          }
+        },
+        "problems": {
+          "description": "The open problems the organization is told about, worst first, then the oldest. Photon's own (an engine PhotonVox cannot see, an upstream down) are never here.",
+          "type": "array", "maxItems": 500,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["code", "severity", "message", "siteId", "since"],
+            "properties": {
+              "code": {"enum": ["site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_call", "emergency_address_invalid", "fraud_breaker"],
+                       "description": "STEP5-PLAN §3.7's customer kinds; fraud_breaker is reserved (Step 2)."},
+              "severity": {"enum": ["error", "warning", "info"]},
+              "message": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\x00-\\x1f\\x7f]+$", "description": "Plain words; never an address, and an outside number by its last 4 digits only."},
+              "siteId": {"$ref": "#/$defs/uuidOrNull"},
+              "since": {"$ref": "#/$defs/time"}
+            },
+            "if": {"properties": {"code": {"enum": ["site_offline", "phone_offline", "emergency_address_invalid"]}}},
+            "then": {"properties": {"siteId": {"$ref": "#/$defs/uuid"}}}
+          }
+        }
+      }
+    },
+    "engineKnown": {
+      "properties": {
+        "totals": {"properties": {"registeredExtensions": {"type": "integer"}, "activeCalls": {"type": "integer"}}},
+        "extensions": {"items": {"properties": {"registered": {"type": "boolean"}, "registrations": {"type": "object"}}}},
+        "sites": {"items": {"properties": {"phonesOffline": {"type": "integer"}, "outage": {"type": "boolean"}}}}
+      }
+    },
+    "engineUnknown": {
+      "properties": {
+        "totals": {"properties": {"registeredExtensions": {"type": "null"}, "activeCalls": {"type": "null"}}},
+        "extensions": {"items": {"properties": {"registered": {"type": "null"}, "registrations": {"type": "null"}, "verdict": {"enum": ["unknown", null]}}}},
+        "trunks": {"items": {"properties": {"channelsInUse": {"type": "null"}}}},
+        "phones": {"items": {"properties": {"registered": {"type": "null"}, "verdict": {"const": "unknown"}}}},
+        "sites": {"items": {"properties": {"phonesOffline": {"type": "null"}, "outage": {"type": "null"}}}}
+      }
+    },
+    "usageKnown": {
+      "properties": {
+        "windows": {"properties": {"dayStart": {"type": "string"}, "monthStart": {"type": "string"}}},
+        "totals": {"properties": {"cdrCount7d": {"type": "integer"}, "enabledExtensions": {"type": "integer"}, "totalExtensions": {"type": "integer"}, "concurrentCallsPeakMonth": {"type": "integer"}}},
+        "trunks": {"items": {"properties": {"minutesToday": {"type": "number"}, "minutesMonth": {"type": "number"}, "minutesMonthInbound": {"type": "number"}, "minutesMonthOutbound": {"type": "number"}, "channelsPeakMonth": {"type": "integer"}}}}
+      }
+    },
+    "usageUnknown": {
+      "properties": {
+        "windows": {"properties": {"dayStart": {"type": "null"}, "monthStart": {"type": "null"}}},
+        "totals": {"properties": {"cdrCount7d": {"type": "null"}, "enabledExtensions": {"type": "null"}, "totalExtensions": {"type": "null"}, "concurrentCallsPeakMonth": {"type": "null"}}},
+        "extensions": {"items": {"properties": {"enabled": {"type": "null"}}}},
+        "trunks": {"items": {"properties": {"minutesToday": {"type": "null"}, "minutesMonth": {"type": "null"}, "minutesMonthInbound": {"type": "null"}, "minutesMonthOutbound": {"type": "null"}, "channelsPeakMonth": {"type": "null"}}}}
+      }
+    },
+    "gdmsUnknown": {
+      "properties": {
+        "phones": {"items": {"properties": {"online": {"type": "null"}}}}
+      }
+    }
+  }
+}

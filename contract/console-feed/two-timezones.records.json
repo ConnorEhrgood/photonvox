@@ -1,0 +1,32 @@
+{
+  "now": "2026-12-11T14:57:30Z",
+  "v_extensions": [
+    {"extension": "100", "enabled": true},
+    {"extension": "101", "enabled": true},
+    {"extension": "102", "enabled": true},
+    {"extension": "300", "enabled": true},
+    {"extension": "301", "enabled": true},
+    {"extension": "302", "enabled": true}
+  ],
+  "held_numbers": [
+    {"number": "+16145550172", "carrier": "htc"},
+    {"number": "+13125550170", "carrier": "htc"},
+    {"number": "+13125550171", "carrier": "backup"}
+  ],
+  "v_xml_cdr": [
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000001", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-11T13:00:00Z", "end_stamp": "2026-12-11T13:07:00Z", "billsec": 400, "last_app": "bridge", "last_arg": "user/301@ridge.vox.example", "caller_destination": "+13125550171", "destination_number": "301"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000002", "leg": "b", "direction": "inbound", "start_stamp": "2026-12-11T13:00:00Z", "end_stamp": "2026-12-11T13:07:00Z", "billsec": 400, "last_app": null, "last_arg": null, "caller_destination": "+13125550171", "destination_number": "301"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000003", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-11T05:30:00Z", "end_stamp": "2026-12-11T05:40:00Z", "billsec": 590, "last_app": "bridge", "last_arg": "user/300@ridge.vox.example", "caller_destination": "+13125550170", "destination_number": "300"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000004", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-01T05:30:00Z", "end_stamp": "2026-12-01T05:35:00Z", "billsec": 290, "last_app": "bridge", "last_arg": "sofia/gateway/9f40cd72-6eb5-5bd8-82af-7d5ebf3a6c84/13125550133", "caller_destination": "13125550133", "destination_number": "13125550133"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000005", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-09T16:00:00Z", "end_stamp": "2026-12-09T16:20:00Z", "billsec": 1180, "last_app": "bridge", "last_arg": "sofia/gateway/8e3fbc61-5da4-5ac7-b19e-6c4dae2f5b73/16145550144", "caller_destination": "16145550144", "destination_number": "16145550144"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000006", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-09T16:20:00Z", "end_stamp": "2026-12-09T16:25:00Z", "billsec": 290, "last_app": "bridge", "last_arg": "sofia/gateway/8e3fbc61-5da4-5ac7-b19e-6c4dae2f5b73/16145550145", "caller_destination": "16145550145", "destination_number": "16145550145"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000007", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-10T15:00:00Z", "end_stamp": "2026-12-10T15:02:00Z", "billsec": 100, "last_app": "bridge", "last_arg": "user/100@ridge.vox.example", "caller_destination": "+13125550999", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000008", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-10T14:00:00Z", "end_stamp": "2026-12-10T14:03:00Z", "billsec": 170, "last_app": "bridge", "last_arg": "user/100@ridge.vox.example", "caller_destination": "+16145550172", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a40001-0000-4000-8000-000000000009", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-08T20:00:00Z", "end_stamp": "2026-12-08T20:01:00Z", "billsec": 55, "last_app": "bridge", "last_arg": "user/100@ridge.vox.example", "caller_destination": null, "destination_number": "6145550172"}
+  ],
+  "registrations": [
+    {"extension": "100", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:40:00) EXPSECS(2550)", "ping": "Reachable"},
+    {"extension": "101", "class": "soft", "status": "Registered(TLS)(unknown) EXP(2026-12-11 10:05:41) EXPSECS(450)", "ping": "Reachable"},
+    {"extension": "102", "class": "app", "status": "Registered(WSS-NAT)(unknown) EXP(2026-12-11 10:03:10) EXPSECS(300)", "ping": "Reachable"}
+  ]
+}
