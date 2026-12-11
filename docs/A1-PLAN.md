@@ -318,6 +318,51 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - The fuzz targets `FuzzDecode`, `FuzzParseSPKI`, `FuzzVerifyConnect`, `FuzzSignatureHeader` and `FuzzOpenRegistry` each run 30 s with no finding.
 - `govulncheck ./...` is clean, or recorded as open if it cannot be installed pinned under `~/.local`.
 
+**Built (2026-12-11, branch `a1/p5`).** `gateway/internal/{config, devauth, registry, admin, session, limits, turn, status, logx, push}` and
+`cmd/vox-gateway` serving them; the done-when results are below. Where the build settled or changed §10:
+- **The seam for P6.** The hub hands every call message to a `session.Engine` (`internal/session/engine.go`: `Attach`, `Detach`, `Calls`,
+  `Handle`, `Revoke`, `LineReason`, `Changed`), and the engine calls `Hub.CallsEnded` when a device's calls end. `NoEngine` stands in: every
+  line is `unavailable` with `engine_unavailable`, every call message gets that error. Requests are handled in order by one worker per session
+  while its reader matches acks, so `Session.Request` may wait on the device from inside `Handle`. P6 also takes over the status's `fs` and
+  `calls` (zero in `cmd/vox-gateway/serve.go` until then) and admits calls with `limits.CallLimits`.
+- **Limits after the upgrade.** The subprotocol (400), the Origin (403) and the drain (503) are refused before the upgrade. A blocked address,
+  30 upgrades a minute, 20 sockets per address and `MAX_SESSIONS` are refused just after it, with close 4429, so a device can read the code
+  (a browser cannot see an HTTP status). More than 64 queued requests also closes 4429.
+- **Close codes.** Any failure before `ready` (a frame that fails `Decode`, such as a DER `sig`, or a first frame that is not `connect`) is
+  4401, like a bad signature. After `ready`, a frame that fails `Decode` or is binary closes 4400. A socket silent for 60 s is dropped without
+  a close handshake. The line is computed again on every ping and sent when it changed (the registry went stale, the engine lost the line),
+  not only at connect.
+- **`signed_out` reasons.** The registry does not say who signed a device out, so a tombstone gets `signed_out` and a device gone from the
+  registry (its domain deleted, its line removed) gets `removed`; `revoked` is never sent. A tombstone past its `until` counts as unknown
+  (4401). A push's reconcile (`Hub.Changed`) runs beside the admin API's answer, so a slow device never holds a push up.
+- **Registry store.** `GET /v1/registry` lists the snapshots held, not a DELETE's kept revision or a file that did not open. A file that does
+  not open at start keeps its revision when the envelope or DELETE body can still be read, so no older push is taken. The status's
+  `registry.devices` counts active devices. The max-silence clock survives a restart: the last admin contact is kept in
+  `$STATE_DIRECTORY/last-contact` at most once a minute; a gateway never contacted counts as stale.
+- **Admin API.** The header, a nonce already used and the route are judged before the body is read, and those refusals close the
+  connection, so net/http never waits for a body. The previous secret verifies a signature too, as it opens a seal. A header with a key
+  twice is refused (vox_agent takes the last). A domain in the URL that is not in the contract's form is 400 at `/domain`.
+- **Configuration.** Any `VOX_GATEWAY_` variable the gateway does not know refuses to start, so a credential in the environment (or a
+  misspelling) is never ignored. A credential file is one line (a final newline is dropped) of 32 or more characters with no control
+  characters; `turn-secret` and `agent-secret` are required, as the table says. Defaults where the plan's value holds everywhere:
+  `FS_WS ws://127.0.0.1:5091`, park `*5900`, pickup `*{slot}`, TURN TTL 4 h, max silence 168 h, drain 300 s, 5000 sessions, `info`;
+  `RUNTIME_DIRECTORY` defaults to `/run/vox-gateway`. `vox-gateway -check` checks the configuration and the TLS pair without serving (for
+  P9's installer).
+- **Emergency numbers** are also recognized after a leading feature code (`*67911`); the match stays broad and never changes a route.
+- **Both listeners speak HTTP/1.1 only** (WebSockets upgrade over it), which keeps the HTTP/2 server off the public port.
+- **Open for P9: certificate renewal.** systemd copies `LoadCredential=` files once, at start, so the 60 s mtime reload sees a renewal only
+  if the unit reads `tls.crt` and `tls.key` from a path systemd does not snapshot (for example `BindReadOnlyPaths=`); otherwise a renewal
+  needs a restart in a quiet window.
+- **Open: govulncheck.** v1.10.0, pinned at `~/.local/bin/govulncheck`, reports two standard-library advisories reachable in go1.27.4 and
+  fixed in go1.27.5: GO-2026-7052 (`net/http/internal/http2`, kept off the public port above) and GO-2026-7038 (`encoding/json` memory on
+  error-heavy input; device frames are at most 64 KiB, admin bodies are read only for a plausible signature and decoded only after its MAC).
+  Clearing them needs the suite's pin raised to 1.27.5 (§17 #16).
+
+*Done when, as run (2026-12-11):* `make test-gateway` passes under `-race`, with `cover-gate.sh` at 100.0% of statements for
+`internal/devauth` (42), `internal/registry` (345), `internal/limits` (119) and `internal/session/revoke.go` (31); every other gateway package
+is at 100% but `internal/session` (99.5%) and `cmd/vox-gateway` (92%). `FuzzDecode`, `FuzzParseSPKI`, `FuzzVerifyConnect`,
+`FuzzSignatureHeader` and `FuzzOpenRegistry` each ran 30 s with no finding. `govulncheck` is installed pinned and not clean (above).
+
 ### P6: vox-gateway SIP, calls and harness (spec §10.5–10.6, 10.10)
 
 **Packages:** `internal/sipua`, `internal/calls`, `internal/agentclient` (for park slots), and the test-only `internal/fakefs` and `internal/fakedevice`.
