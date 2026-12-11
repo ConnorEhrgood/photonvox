@@ -145,8 +145,8 @@ export class SignalingClient {
     return this.features.has(f)
   }
 
-  /** The engine's side: one per client. */
-  serve(s: Served): void {
+  /** The engine's side: one per client (undefined: none, so every call message is an unknown call). */
+  serve(s: Served | undefined): void {
     this.served = s
   }
 

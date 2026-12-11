@@ -57,10 +57,6 @@ export class Acks {
     this.clock = clock
   }
 
-  get size(): number {
-    return this.waiting.size
-  }
-
   /** Waits for the ack of message `id`: its result, or a RequestError (the gateway's error, or `timeout` after `ms`). */
   wait(id: string, ms = ACK_TIMEOUT_MS): Promise<AckResult> {
     return new Promise<AckResult>((resolve, reject) => {

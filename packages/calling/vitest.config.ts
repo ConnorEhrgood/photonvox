@@ -28,13 +28,17 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.ts'],
     provide: { contract: { calling: folder('calling/v1'), gateway: folder('gateway/v1') } },
-    // Coverage is a ratchet: raise these, never lower them to pass a change. P7 adds 100% per-file thresholds for the other CRITICAL modules.
+    // Coverage is a ratchet: raise these, never lower them to pass a change. The CRITICAL modules (docs/A1-PLAN.md P7) are held to 100%
+    // each: the emergency route, the call machine, the protocol guard and device signing.
     coverage: {
       provider: 'v8',
       include: ['src/**'],
       thresholds: {
         lines: 95, functions: 95, branches: 95, statements: 95,
+        'src/core/emergency/**': { lines: 100, functions: 100, branches: 100, statements: 100, perFile: true },
+        'src/core/call/machine.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/protocol/guard.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
+        'src/core/device/sign.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
       },
     },
   },

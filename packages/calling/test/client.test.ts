@@ -124,6 +124,65 @@ describe('the handshake', () => {
   })
 })
 
+describe('handshake edges', () => {
+  it('a connect refused with an error ack is abandoned and retried', async () => {
+    const t = setup({ onConnect: (_c, n) => (n === 0 ? 'silent' : 'ready') })
+    t.client.start()
+    await settle()
+    t.gw.send('ack', { ack: t.gw.of('connect')[0]?.id as string, ok: false, error: { code: 'internal', detail: 'No.' } })
+    await settle()
+    expect(t.client.state).toBe('waiting')
+    await t.clock.advance(1000)
+    expect(t.client.state).toBe('ready')
+  })
+
+  it('an answer that comes after the session dropped is not sent', async () => {
+    const t = await up()
+    let answer: (r: AckResult) => void = () => undefined
+    t.client.serve({ resume: () => [], message: () => new Promise<AckResult>((r) => { answer = r }) })
+    const id = t.gw.send('progress', { call_id: CALL, state: 'trying' })
+    await settle()
+    const socket = t.gw.socket
+    socket?.drop(1006)
+    answer({})
+    await settle()
+    expect(t.gw.acks.has(id)).toBe(false)
+  })
+
+  it('frames on a socket it has let go, and a signature that comes after, change nothing', async () => {
+    let release: () => void = () => undefined
+    const slow = vectorSigner()
+    const signer = { publicKeySpki: slow.publicKeySpki, sign: (b: Uint8Array) => new Promise<Uint8Array>((r) => { release = () => void slow.sign(b).then(r) }) }
+    const t = setup({}, { signer })
+    t.client.start()
+    await settle()
+    const old = t.gw.socket
+    old?.drop(1006)
+    release()
+    await settle()
+    expect(t.gw.of('connect')).toHaveLength(0)
+    old?.deliver({ id: 'g-old', type: 'ping', ts: '2026-12-15T14:03:11.402Z', body: {} })
+    await settle()
+    expect(old?.sent).toEqual([])
+  })
+
+  it('a line that comes before the ready is passed on', async () => {
+    const t = setup({ onConnect: () => 'silent' })
+    t.client.start()
+    await settle()
+    t.gw.send('line', LINE)
+    await settle()
+    expect([t.events.at(-1), t.client.current]).toEqual(['line:ready', undefined])
+  })
+
+  it('stopping twice says stopped once', async () => {
+    const t = await up()
+    t.client.stop()
+    t.client.stop()
+    expect(t.events.filter((e) => e === 'state:stopped')).toHaveLength(1)
+  })
+})
+
 describe('requests', () => {
   it('resolve to the ack result, or reject with the gateway error and SIP status', async () => {
     const t = await up({ answer: (m) => (m.type === 'call' && m.body.to === '486' ? { error: 'busy', sip_status: 486 } : undefined) })
