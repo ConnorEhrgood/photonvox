@@ -141,7 +141,7 @@ def connect_monitor(instance: PbxInstance) -> Iterator[Tuple[Engine, ReadAgent]]
                                        connect_args={"client_encoding": "utf8", "connect_timeout": MONITOR_DB_CONNECT_S,
                                                      "application_name": MONITOR_APPLICATION,
                                                      "options": "-c lock_timeout=5s -c default_transaction_read_only=on"}),
-                         str(instance.id))
+                         str(instance.id), MONITOR_DB_CONNECT_S)
     a = instance.agent or {}
     agent: ReadAgent = MonitorAgent(a["url"], crypto.unseal(instance.agent_secret_sealed)) \
         if a.get("kind") == "http" and instance.agent_secret_sealed else NoAgent()
