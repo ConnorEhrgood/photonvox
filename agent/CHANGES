@@ -1,0 +1,15 @@
+vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
+raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
+
+0.2.0 (2026-12-11, A1 P8; not installed anywhere yet)
+- A second, optional client secret for vox-gateway on the same engine: VOX_AGENT_GATEWAY_SECRET (32+ characters, not the main secret).
+  A request signed with it may call only VOX_AGENT_GATEWAY_OPERATIONS, whose default and only allowed value is `live`; any other value
+  refuses to start. Everything else signed with it is refused as if it did not exist (404). VOX_AGENT_OPERATIONS and VOX_AGENT_DOMAINS
+  limit it as they limit the API. Its requests are marked `client=gateway` in the agent's log.
+- `live` gains `parked: [{"slot", "since"}]`: the domain's valet lot `park@<domain>` from `valet_info`, that lot only. `slot` is the
+  position as the lot keys it, without a leading `*`; `since` is unix seconds (the channel's last transfer, else its start, else null).
+- agent/install.sh: `--gateway` makes or reuses the gateway's secret on the runner and sets the two lines; `--gateway-off` removes them.
+
+0.1.0 (Step 3 to 2026-12-10; eccbea08 runs on CT 600 since 2026-12-10)
+- The signed operations status, cache/delete, rescan, reloadacl, seed-domain, sound, door-calls, live and check; VOX_AGENT_OPERATIONS
+  and VOX_AGENT_DOMAINS; check calls that leave no call record. The version was not raised while these were added.

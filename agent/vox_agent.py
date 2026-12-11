@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most

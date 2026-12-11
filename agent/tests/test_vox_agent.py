@@ -429,6 +429,14 @@ def test_the_gateways_settings_that_start():
     assert va.GATEWAY_OPERATIONS == {"live"}
 
 
+def test_the_changes_file_names_this_version():
+    """Agent versions are raised in merge order and agent/CHANGES records each (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4)."""
+    import re
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CHANGES")
+    versions = re.findall(r"^(\d+\.\d+\.\d+) \(", open(path).read(), re.M)
+    assert versions and versions[0] == va.VERSION and len(set(versions)) == len(versions)
+
+
 def test_a_line_written_just_before_the_log_rotated_is_still_read(tmp_path):
     log = tmp_path / "freeswitch.log"
     (tmp_path / "freeswitch.log.1").write_text("old " * 10 + "PhotonVox-synthetic token=abc reached=100\n")
