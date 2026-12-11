@@ -274,6 +274,47 @@ What P1 settled or changed:
 
 **Done when:** `make test-unit` passes, and `COVERAGE=1 scripts/remote-test.sh` passes on LXC 800 with `check_critical` at 100% (including `app/devices.py` and `app/deps.py`).
 
+**Built (2026-12-11, branch `a1/p2`).** Migration `0011_app_devices.py`, the four models and the three `PbxInstance` fields, `app/devices.py`,
+`app/routes/devices.py` (routers `tenant`, `me`, `pair`), `deps.require(…, while_suspended=True)` with `deps.WHILE_SUSPENDED`, and every
+bookkeeping item above. `service.serves_apps` now reads the `gateway` column (P4 left `getattr`). Where the build differs from §7 and §8.1–8.3,
+or says what they left open:
+- **Keys.** `parse_public_key(b64url)` returns the key and its SPKI DER, and accepts only the 91-byte uncompressed P-256 SPKI, the form
+  `contract/gateway/v1` carries (README "The snapshot"), not any SPKI up to 200 characters. The two TEST-ONLY keys of
+  `contract/calling/v1/vectors.json` are refused (422): their private halves are published. A key that does not parse is a 422 from the body's
+  validation, so `may_enroll`'s codes stay the plan's eleven.
+- **`line_state(line)`** sits beside `may_enroll` in `devices.py` (the same rule table): `/me/lines` shows it, and making a pairing code is
+  refused (409 with the state) for a line a device could not use (`not_published`, `adopted`, `no_credential`, `no_gateway`), so an admin is
+  never handed a code that can only fail.
+- **Answers.** Refusals are `{code, detail}`: 403 for `suspended` (as `organization_suspended`), `not_linked` and `site_not_reached`; 409 for
+  the line's states, `too_many_devices` and `key_in_use`; 422 for `bad_proof` and `stale_proof`. Lists are wrapped: `{lines}`, `{people}`,
+  `{devices}`, `{codes}`, and `GET …/phone-system/links` answers `{users, people}`, where `people` are the direct members who can be linked
+  (the admin UI's choice list). A device is shown with `key_hint` (the first 8 hex digits of `key_sha256`), never its key.
+- **Links.** A link held by a partner grant counts for nothing (`_my_links`): partner staff see no lines and no directory, and enrolling is
+  `not_linked`, whatever a row says. Ending a link (DELETE, or PUT to another person) signs out **every** active device of the line, paired
+  ones too (`link_removed`). PUT to the same person changes nothing and records nothing. There is no bulk "link all suggested" route: the UI
+  sends one PUT per user. The person linked must be someone the admin sees (`sees_member`).
+- **Your lines and directory.** `/me/lines` leaves out a line at a site your grant does not reach (the route narrows; it is not shown as a
+  state), and shows a linked user no longer published as `not_published` with `extension`, `name` and `site_id` null. `/me/directory` answers
+  only a person with a link in the organization, and only the users at sites their access reaches.
+- **Pairing** needs no link (the admin who made the code for that user vouches): `linked` and `site_reached` are passed as true, the rest is
+  the enrollment's table, and every refusal is logged at info with the code's id (never the code) before the uniform 404. A malformed body is
+  a 422, after the throttles (they are a dependency, so they count before the body is read). The hint is the code's first 4 characters. The
+  payload's origin is the first `CORS_ORIGINS` entry (the web app's, required in production), `http://localhost:5183` when none is set.
+- **Concurrency.** Enrollments and pairings on one line serialize on a transaction-scoped advisory lock (`hashtextextended` of the phone
+  system and user key), so the 10-device cap holds; making codes serializes per organization (the 50 cap and "a new code cancels the
+  earlier one"). A replaced code is audited `pairing_code.canceled` with `reason: replaced`.
+- **Who writes.** Enrollment and admin actions go through the person's own session (row-level security: `app_device_self_insert`,
+  `_team`); pairing (no person) and `DELETE /me/devices/{id}` are written as the system. The sign-out filters on `person_id` itself, so a
+  person whose access to that organization has ended can still sign out (the audit insert policy needs live access); it is audited with
+  `actor_source` `direct`.
+- **Migration extras.** Two more named checks, `ck_app_device_how` (enrolled with PhotonID ⇔ a person and no code; paired ⇔ a code and no
+  person) and `ck_app_device_revoked` (revoked exactly when there is a reason), and the indexes `ix_app_device_person_id` and
+  `ix_app_device_line`. `ck_app_device_wake` holds only `none`; A3 widens it with push.
+- **Throttles** live in `routes/devices.THROTTLES` (`pair_ip`, `pair_all`, `pairing_make`, `enroll`); `conftest.clean()` clears them all.
+- **Left for P3:** the immediate push after an enrollment or a revocation (§8.4, a `BackgroundTasks` push in these routes), the revocation
+  hooks of §8.5 (until then a person removed by the directory keeps their links and devices), and refreshing `app_device.site_id` at
+  publish. **For P10:** `GET /tenants/{tid}/devices` is the device list that narrows the "app only" note to people with no active device (§9.6).
+
 ### P3: registry, push and revocation (spec §8.4–8.6)
 
 **Files:**
@@ -786,7 +827,7 @@ It never publishes an admin's unfinished draft. A test asserts the two versions 
   `{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(apps/${dialed_user}@${dialed_domain})}`.
   `check_dial_string()` accepts only `None` and that string, exactly (the default spelled out, `''` and every other profile are refused).
 - **NULL for the default.** Every row on staging holds NULL (SPIKES §2e), so the builder names `dial_string = None` on every non-adopted extension. The first publish after this change rewrites no existing row (an API test proves it). `tests/api/fpbx.py` needed no change: the sample build now carries the column.
-- **Only where the engine serves the app (A1 lands dormant, §1).** `Context.apps` comes from `service.serves_apps(instance)`, which is true only when the instance has a gateway (`pbx_instance.gateway`, §8.1, set by `manage set-gateway`). Elsewhere a non-default `ring` is the same `ring_not_available` problem as on an adopted phone system, so it is never published. The column arrives with migration 0011: until P2 merges, `serves_apps` reads it with `getattr`, so on main no instance serves the app. P2 or P3 should read the column directly once it exists. A version queued while the engine served the app fails without touching the engine if the gateway is turned off before the worker publishes it (an API test proves this).
+- **Only where the engine serves the app (A1 lands dormant, §1).** `Context.apps` comes from `service.serves_apps(instance)`, which is true only when the instance has a gateway (`pbx_instance.gateway`, §8.1, set by `manage set-gateway`). Elsewhere a non-default `ring` is the same `ring_not_available` problem as on an adopted phone system, so it is never published. The column arrives with migration 0011; P2 switched `serves_apps` from `getattr` to the column (2026-12-11). No instance has a gateway until an operator sets one, so no instance serves the app on its own. A version queued while the engine served the app fails without touching the engine if the gateway is turned off before the worker publishes it (an API test proves this).
 - **`adopted` and `apps` in the phone-system summary.** `GET /tenants/{tid}/phone-system` gains `adopted` (`ps.adoption is not None`) and `apps` (`serves_apps`). The Users page shows the "Where calls ring" column only where it is a choice (`apps` and not `adopted`). Elsewhere it shows the column only while a user holds a refused value, offering only the way back, so production's Users page is unchanged. On an adopted phone system, "everywhere" shows as "As set on the engine", because a dial string set by hand there is kept (D11). A problem on a user's `ring` shows under their choice.
 - **A 911 call-back must reach the desk phone.** A user's `caller_id`, or else their site's emergency number, is what their 911 calls show, so it is the number a PSAP calls back. "App only" still lets the desk phone place calls, 911 included. Validation therefore refuses `ring == "app"` with `Problem("users.<uid>.ring", "ring_emergency_callback", …)` for a user whom a number rings directly (open or closed) when that number is a call-back number: any site's emergency number, or any user's `caller_id`. A call-back through a ring group or a menu reaches others too and is not refused. The mirror case, a desk-only user who called 911 from the app, is left for Connor (§17 #19).
 - **App only does not hold for ring groups and pages yet (open; L2 settles it).** FusionPBX 5.5's `app/ring_groups/index.lua` dials a member that is an extension with `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so **a ring group still rings an app-only member's desk phones**. `page.lua` originates `user/<ext>@<domain>`, which does use the dial string, so **a page reaches only the app**, and the gateway refuses pages (D16). An app-only person then gets no pages anywhere. The builder writes such members as bare extensions, like any other member (`test_engine_build.py` pins this). L2 proves both on staging (proof 9) and settles the fix before GATE A1a:
