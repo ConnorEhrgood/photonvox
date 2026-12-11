@@ -9,10 +9,14 @@ export const callingAlias = [
   { find: /^@photonvox\/calling\/web$/, replacement: fileURLToPath(new URL('../packages/calling/src/web/index.ts', import.meta.url)) },
 ]
 
+// What the dev server may serve under /@fs/: web/ itself and @photonvox/calling's source (docs/A1-PLAN.md P0).
+export const devServerAllow = ['.', '../packages/calling/src']
+
 // 5183 is PhotonVox's dev port: the sister products' dev servers use 5175 and 5180-5182, so none collide.
 export default defineConfig({
   plugins: [react()],
   resolve: { alias: callingAlias },
-  // The dev server may serve files from the repo root: the package's source lives beside web/.
-  server: { port: 5183, strictPort: true, host: true, fs: { allow: ['..'] } },
+  // The dev server listens on the LAN (host: true), so it may serve only web/ and the package's source beside it, never the repo root
+  // (api/, engine/, env files). Paths are relative to web/. src/calling/devServer.test.ts holds this.
+  server: { port: 5183, strictPort: true, host: true, fs: { allow: devServerAllow } },
 })
