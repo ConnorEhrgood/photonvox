@@ -4,12 +4,13 @@ decoder (gateway/internal/protocol) and the device's guard (packages/calling/src
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
 import pathlib
 import re
-from typing import Any, Dict, Iterable, Iterator, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 import pytest
@@ -88,11 +89,112 @@ def walk(node: Any, path: str = "#") -> Iterator[Tuple[str, Dict[str, Any]]]:
             yield from walk(v, f"{path}/{i}")
 
 
-def test_every_object_refuses_fields_it_does_not_list():
-    for path, node in walk(SCHEMA):
-        assert "patternProperties" not in node and "unevaluatedProperties" not in node, path
-        if "properties" in node and not re.search(r"/(if|then|else)$", path):
-            assert node.get("type") == "object" and node.get("additionalProperties") is False, path
+KNOWN_KEYWORDS = {"$schema", "$id", "title", "description", "$defs", "$ref", "oneOf", "type", "properties", "required", "additionalProperties",
+                  "propertyNames", "if", "then", "else", "enum", "const", "pattern", "minLength", "maxLength", "minimum", "maximum", "minItems",
+                  "maxItems", "uniqueItems", "items"}
+SCALARS = {"string", "integer", "number", "boolean", "null"}
+DISPATCHERS = {"#/$defs/result"}
+
+
+def loose_places(schema: Dict[str, Any], dispatchers: Iterable[str] = (), maps: bool = False) -> List[str]:
+    """Every place where a document could carry something no rule names, as "<path>: why"; [] for a closed schema. A closed node is `false`,
+    a $ref (the $def it names is walked in its own right), a oneOf of closed nodes, an enum or const of plain values, a scalar type, an array
+    with closed `items`, or an object that refuses fields it does not list (`additionalProperties: false`, its properties closed). The two
+    exceptions are named: a dispatcher (`dispatchers`, an object told apart by a field, each if/then/else branch a $ref to a $def that closes
+    it) and, with `maps`, an object whose keys follow `propertyNames` and whose values follow a closed `additionalProperties`. A keyword
+    this walk does not know is a loose place too, so it is taught before it is trusted. if/then/else beside `additionalProperties: false`
+    only narrow, so they are not walked."""
+    out: List[str] = []
+
+    def dispatcher(n: Dict[str, Any], path: str) -> None:
+        while True:
+            if set(n) - {"type", "description", "if", "then", "else"} or set(n.get("if", {})) != {"required"} or set(n.get("then", {})) != {"$ref"}:
+                out.append(f"{path}: a dispatcher branch that is not `if: {{required}}, then: {{$ref}}`")
+                return
+            n, path = n.get("else", {}), f"{path}/else"
+            if set(n) == {"$ref"}:
+                return
+
+    def node(n: Any, path: str) -> None:
+        if n is False:
+            return
+        if not isinstance(n, dict):
+            out.append(f"{path}: {n!r} takes anything")
+            return
+        if set(n) - KNOWN_KEYWORDS:
+            out.append(f"{path}: keywords this walk does not know: {sorted(set(n) - KNOWN_KEYWORDS)}")
+        for name, d in n.get("$defs", {}).items():
+            node(d, f"{path}/$defs/{name}")
+        if "$ref" in n:
+            return
+        if "oneOf" in n:
+            for i, v in enumerate(n["oneOf"]):
+                node(v, f"{path}/oneOf/{i}")
+            return
+        if path in dispatchers:
+            dispatcher(n, path)
+            return
+        if "enum" in n or "const" in n:
+            if not all(v is None or isinstance(v, (str, int, float, bool)) for v in n.get("enum", [n.get("const")])):
+                out.append(f"{path}: an enum or const that is not plain values")
+            return
+        types = set(n["type"]) if isinstance(n.get("type"), list) else {n.get("type")}
+        if types - SCALARS - {"object", "array"}:
+            out.append(f"{path}: no type, or one this walk does not know: {n.get('type')!r}")
+        if "object" in types:
+            if "properties" in n or n.get("additionalProperties") is False:
+                if n.get("additionalProperties") is not False:
+                    out.append(f"{path}: an object that does not refuse fields it does not list")
+                for k, v in n.get("properties", {}).items():
+                    node(v, f"{path}/properties/{k}")
+            elif maps and "propertyNames" in n and isinstance(n.get("additionalProperties"), dict):
+                node(n["propertyNames"], f"{path}/propertyNames")
+                node(n["additionalProperties"], f"{path}/additionalProperties")
+            else:
+                out.append(f"{path}: an object that lists no fields, so it takes any")
+        if "array" in types:
+            if "items" in n:
+                node(n["items"], f"{path}/items")
+            else:
+                out.append(f"{path}: an array without items, so it takes anything")
+
+    node(schema, "#")
+    return out
+
+
+def test_every_place_in_the_schema_is_closed():
+    """No object takes a field it does not list, at any depth: the ground test_no_device_message_can_carry_a_sip_password stands on."""
+    assert loose_places(SCHEMA, DISPATCHERS) == []
+    assert DISPATCHERS == {p for p, n in walk(SCHEMA) if n.get("type") == "object" and "if" in n and "properties" not in n}
+
+
+def _open_parked_call(s):
+    s["$defs"]["parked_call"] = {"type": "object", "required": ["slot", "since"]}
+
+
+def _call_body_with(name, value):
+    return lambda s: s["$defs"]["call"]["properties"]["body"]["properties"].__setitem__(name, value)
+
+
+@pytest.mark.parametrize("change, where", [
+    (_open_parked_call, "#/$defs/parked_call"),
+    (_call_body_with("meta", {"type": "object"}), "#/$defs/call/properties/body/properties/meta"),
+    (_call_body_with("tags", {"type": "array"}), "#/$defs/call/properties/body/properties/tags"),
+    (_call_body_with("extra", {"description": "no type"}), "#/$defs/call/properties/body/properties/extra"),
+    (_call_body_with("extra", True), "#/$defs/call/properties/body/properties/extra"),
+    (_call_body_with("extra", {"type": "object", "patternProperties": {".*": {}}, "additionalProperties": False}),
+     "#/$defs/call/properties/body/properties/extra"),
+    (lambda s: s["$defs"]["result"]["else"].__setitem__("then", {"type": "object"}), "#/$defs/result/else"),
+    (lambda s: s["$defs"]["error"].pop("additionalProperties"), "#/$defs/error"),
+], ids=["open parked_call", "a map with no rule", "an array with no items", "no type", "true", "an unknown keyword",
+        "a dispatcher branch", "additionalProperties dropped"])
+def test_the_closed_check_finds_an_open_place(change, where):
+    """The check above would fail on each of these (a probe in review: an open parked_call passed the old check and let
+    presence.parked[0].sip_password through)."""
+    s = copy.deepcopy(SCHEMA)
+    change(s)
+    found = loose_places(s, DISPATCHERS)
+    assert found and all(f.startswith(where) for f in found), found
 
 
 def test_every_message_type_is_in_the_top_level_one_of_and_each_direction_lists_only_messages():
@@ -111,8 +213,9 @@ FORBIDDEN = ("password", "secret", "authorization", "digest")
 
 def test_no_device_message_can_carry_a_sip_password():
     """Walk every message $def (following $refs) and every property name it allows. None may be a password, secret, Authorization or digest
-    field, under any spelling; `credential` appears only inside ice.servers[] (a short-lived TURN credential). Objects allow nothing they do
-    not list (test above), so this is everything a frame can carry."""
+    field, under any spelling; `credential` appears only inside ice.servers[] (a short-lived TURN credential). Every place in the schema is
+    closed (test_every_place_in_the_schema_is_closed: no object takes a field it does not list, there is no map, and every array has items),
+    so these names are every field a frame can carry."""
     defs = SCHEMA["$defs"]
     seen_credential = []
 

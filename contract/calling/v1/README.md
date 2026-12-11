@@ -20,7 +20,7 @@ They are checked from three languages, each with its own JSON Schema validator a
 
 | Language | Tests | Holds to the files |
 |---|---|---|
-| Python | `api/tests/unit/test_calling_contract.py` (jsonschema `Draft202012Validator`) | the schema, samples, invalid cases, vectors (RFC 6979 signatures reproduced byte for byte), and that `make_vectors.py` writes exactly the committed files |
+| Python | `api/tests/unit/test_calling_contract.py` (jsonschema `Draft202012Validator`) | the schema, samples, invalid cases, vectors (RFC 6979 signatures reproduced byte for byte), and that `make_vectors.py` writes exactly the committed files. It also walks the schema for any place a frame could carry a field no rule names (an object without `additionalProperties: false`, an array without `items`, a node without a type; `$defs/result` is the one dispatcher), so `test_no_device_message_can_carry_a_sip_password` covers every field |
 | Go | `gateway/internal/protocol/contract_test.go`, `vectors_test.go` (santhosh-tekuri/jsonschema/v6, test only) | `protocol.Decode` accepts a sample exactly where the schema does, encodes it back to itself, and refuses each invalid case naming the same field; the patterns, enums and codes are the schema's; the vectors (signatures reproduced byte for byte) |
 | TypeScript | `packages/calling/test/contract.test.ts` (ajv 2020, strict), `test/guard.test.ts`, `test/web/vectors.test.ts` (WebCrypto) | the same for `guardToDevice`/`guardToGateway` (`src/core/protocol/guard.ts`, 100% lines and branches); WebCrypto checks the signatures (it signs at random, so it does not reproduce them) |
 

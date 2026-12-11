@@ -1,0 +1,20 @@
+{
+  "why": "a parked call carries a field it does not list (any object at any depth refuses one, so no frame can carry a SIP password)",
+  "direction": "to_device",
+  "field": "/body/parked/0/sip_password",
+  "message": {
+    "id": "g-0018",
+    "type": "presence",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "changes": [],
+      "parked": [
+        {
+          "slot": "5902",
+          "since": "2026-12-15T14:03:11.402Z",
+          "sip_password": "not-a-real-password"
+        }
+      ]
+    }
+  }
+}

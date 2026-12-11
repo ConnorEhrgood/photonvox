@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from jsonschema import Draft202012Validator
 
 from app.engine.agent import sign
-from tests.unit.test_calling_contract import VECTORS as CALLING, b64u, b64u_strict, fields, walk
+from tests.unit.test_calling_contract import VECTORS as CALLING, b64u, b64u_strict, fields, loose_places, walk
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 ROOT = REPO / "contract/gateway/v1"
@@ -48,15 +48,13 @@ def test_there_are_exactly_the_three_schemas_and_each_is_2020_12():
         Draft202012Validator.check_schema(s)
 
 
-def test_every_object_refuses_fields_it_does_not_list_except_the_two_maps():
+def test_every_place_is_closed_and_the_only_maps_are_the_two_answers():
+    """As the calling contract (loose_places): no object takes a field it does not list, every array has items. The two maps (keys are
+    domains or device ids, values revisions or times) are the only objects without a field list."""
     for name, schema in SCHEMAS.items():
-        for path, node in walk(schema):
-            assert "patternProperties" not in node and "unevaluatedProperties" not in node, path
-            if "properties" in node and not re.search(r"/(if|then|else)$", path):
-                assert node.get("type") == "object" and node.get("additionalProperties") is False, f"{name} {path}"
-            if node.get("type") == "object" and "properties" not in node:
-                # A map: keys are domains or device ids, values revisions or times.
-                assert "propertyNames" in node and isinstance(node.get("additionalProperties"), dict), f"{name} {path}"
+        assert loose_places(schema, maps=True) == [], name
+    maps = {(name, p) for name, schema in SCHEMAS.items() for p, n in walk(schema) if n.get("type") == "object" and "properties" not in n}
+    assert maps == {("envelope.schema.json", "#/$defs/registry_answer/properties/domains"), ("envelope.schema.json", "#/$defs/seen_answer")}
 
 
 def where(path: pathlib.Path):
