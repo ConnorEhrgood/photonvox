@@ -625,6 +625,103 @@ production.**
 **Done when:** `cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_monitor_*.py --cov=app/monitor --cov-branch` shows 100% for
 both modules.
 
+**As built (branch `s5/wp1`).** `rules.py`, `classify.py` and `useragent.py` are at 100% line and branch coverage and all three are in
+`tests/check_critical.py`. Where the build departs from §3.4–§3.8, the code is the spec for WP4–WP7 (the review of 2026-12-11 is folded in):
+- **The customer `engine_down` comes only from the engine's own word, and waits for the grace.** After 2 broken status reads (a required
+  profile not RUNNING, or an event-socket error) the instance is `engine_down`, and staff get a platform row at once: kind `engine_down`,
+  subject `instance:<id>`, no tenant. The per-organization rows (`engine:<instance>:<tenant>`) open once the trouble has lasted
+  `ENGINE_GRACE_S`, and then stay while the instance is `engine_down`. Each row's `since` is when the trouble started. The plan's replay
+  ("one staff problem, no customer problem") needs the grace: SPIKES §2a says the hung profile never came back, so `status` read it as
+  missing for 2 minutes. Within the minute, the pane still says "Photon's phone engine isn't working right" through `phone_verdict`.
+- **While PhotonVox cannot see the engine, its `engine_down` rows are held.** When the instance is `blind` or `unknown`, or its latest status
+  read went unanswered, the staff and customer `engine_down` rows are neither opened, cleared nor closed: no recovery email for an outage
+  that may still be going on. `track()` accepts a `(kind, subject)` pair in `frozen` for this, so `monitoring_blind` still opens on
+  `instance:<id>`.
+- **A restart seen while the instance is `engine_down` or `blind` is part of that problem.** The problem's data gets `restarted_at`, and it
+  stays open through the restart's grace. No separate `engine_restarted` opens.
+- **PhotonVox's inferences never reach customers** (decision 7: customers hear only what the engine itself reports). Each holds the site
+  rule for at most `ENGINE_GRACE_S` from its start and opens the staff `registrations_drop` on `instance:<id>`; after the hold each site's own
+  rule judges.
+  - **A registration collapse** counts only when phones are going offline at two or more sites (any organizations). At one site it is that
+    site losing its internet, which its own rule tells within the minute, on an engine of one organization (CT 600) as on any other. It
+    needs at least `ENGINE_DROP_MIN` (3) registrations lost, and a drop on the same read as a restart or a broken engine is not counted.
+    Its staff row stays until the count recovers or the phones come back.
+  - **Sites of two or more organizations going all-offline together** (`orgs_together`) never becomes a customer `engine_down`. **This departs
+    from §3.4** ("if it lasts beyond `ENGINE_GRACE_S`, it becomes `engine_down`"), which conflicts with decision 7: two customers on one ISP
+    would otherwise tell every customer on the engine that it is broken. **For the lead to confirm.** Its staff row reads "Sites of two or
+    more organizations went offline together: the engine, or a network they share." and stays while they are down together.
+- **A drop is judged only once a `status` read in the same cycle or later showed the engine well.** A failing engine shows in its phones up to
+  `STATUS_EVERY_S` before `status` says so (2026-12-11). Until that read, the site reads `unknown` and nothing opens. It costs at most one
+  status interval. With `status` read every other 15 s cycle, the two-read rule loses nothing, and the three-way ping's one-read rule loses at
+  most 15 s.
+- **A site or phone problem that began at most `ENGINE_FOLD_S` (60 s) before the engine reported itself broken is the engine's.** This covers
+  a status read taken a moment before the hang in the same cycle as the live read after it. The engine's own word is `event_socket`,
+  `profile_down` or `restarted`, not an unanswered read. The problem closes with the reason "folded into the engine's problem". If the
+  phones are still offline after the event, the site rule opens it again with its original `since`.
+- **During an engine event, a site's problems clear once every phone there reads working.** They do not wait for the event (a restart's
+  300 s grace) to end. Nothing opens during an event.
+- **During an engine event, only phones that would go offline read unknown.** Working phones stay working, and phones already offline stay
+  offline. Their pending bad reads are kept, so a phone that did not come back goes offline as soon as the event ends, with the time of its
+  first bad read.
+- **After a site outage, phones still offline get their own problems once the site's problem has closed** (§3.5's "then"), not while it
+  recovers. Their `since` is their original one. So a phone still booting is never a per-phone alert, and WP7 may count
+  `phone_offline_min` from `since`.
+- **A renumbered extension's problem closes as "extension changed"** even when it is expected and offline again at once. The new number's
+  problem opens a cycle later with its own `since`.
+- **An expected carrier gateway that the engine no longer lists is `MISSING`, which is down.** This covers an `upstreams` key, or any
+  system's `carrier_gateways`, absent from `live.gateways` (its profile stopped, or the gateway removed). It follows the same two-read rule
+  and does not recover by vanishing. Both must hold the names the engine lists (FusionPBX gateway uuids), or every one reads `MISSING`.
+- **A phone system whose `live` read keeps failing while the engine answers** (a domain outside `VOX_AGENT_DOMAINS`, say) opens a staff
+  `monitoring_blind` with subject `system:<phone system id>` and that organization's `tenant_id`, after `BLIND_AFTER_S`. It is held while
+  the instance is not `ok`. §3.7's subject list gains `system:<id>`.
+- **`cycle()` owns only `CYCLE_KINDS`** (site, phone, engine, trunk, upstream, restart, blind and drop). Any other open problem passed in
+  `Snapshot.problems` (911, a rejected address, the breaker) is carried through untouched and never appears in `Cycle.tracked`. Their own
+  code paths call `track()` for them.
+- **`EngineEvent` reasons:** `status_failed` (unanswered), `event_socket`, `profile_down`, `restarted`, `registrations_drop` and
+  `orgs_together`. `own_event()` gives the first four.
+- **`cycle()` composes everything for one instance and one round of reads.** WP5's collector calls it and does only the I/O. The pure core
+  also has these:
+  - `expected_endpoints()`, which reads `doc.users` and `doc.doors`, because `dashboard.shape()` drops the document keys the ids need;
+  - `endpoint_id()`, with a fixed namespace;
+  - `StatusRead.from_answer()`, `Snapshot`, `System` and `LiveRead`.
+- **WP5 must:**
+  - stamp every read of a cycle (`StatusRead.at`, `LiveRead.at`) with that cycle's `now`, as the tests do. "A status read in the same cycle
+    or later" depends on it;
+  - read `status` on its first cycle, since sites read `unknown` until a status read has shown the engine well;
+  - read `pbx_instance.monitor.live_every_s` through `MonitorSettings`, which keeps it between 10 and 30 s. Slower would turn every phone
+    unknown between reads, because `STALE_AFTER_S` is 60.
+- **What WP4 must store** (the next cycle needs it, so a collector restart, a deploy or the advisory-lock handover must not lose it). §3.9's
+  columns hold only part of it. The simplest home is a JSONB `rules_state` column on `instance_health` (the whole `InstanceState` and the
+  `GatewayState`s) and on `system_status` (that system's `live_at` and `live_failing`):
+  - `Problem.since`: the trouble's own start, which can be earlier than `opened_at`;
+  - `Endpoint.pinged` and `Endpoint.expires_s`: the longest registration expiry seen, which sets the window where nothing pings (the other
+    `Endpoint` fields are §3.9's `endpoint_status` columns);
+  - `InstanceState`: `last` (the latest read: `at`, `answered`, `error`), `last_answer_at`, `fail_since`, `bad_reads`, `bad_since`, `why`,
+    `uptime_s`, `registrations`, `restarted_at`, `restart_folded`, `drop_at`, `drop_from`;
+  - `GatewayState`: `down`, `bad_reads`, `bad_since`, `since` (§3.9's `gateways` shape has only `since`);
+  - `Snapshot.sites` (each site's last state, so a site's `status_event` is written on a change only), `live_at` and `live_failing`.
+
+  Rebuilt from nothing, the cost is this. A broken engine is debounced again, and the instance's `state_since` restarts (open problems keep
+  their own `since`). A restart already folded into `engine_down` or `blind` opens a separate `engine_restarted`. A registration-drop hold
+  is lost. Every site writes one `status_event`. Sites read `unknown` until the first status read. Site, phone and `engine_down` problems
+  already open are held until a status read shows the engine clear. Gateway and blindness problems may read cleared for a few reads before
+  they come back within their hold. That closes nothing, so no recovery is mailed by mistake.
+- **The alert constants** (`NOTIFY_AFTER`, `REANNOUNCE_AFTER`, the ceilings, the setting ranges) are in `rules.py`. WP7 imports them.
+- **WP7 must also know:**
+  - `emergency_call` has no hold. Its own path calls `track()`, and the problem closes on the first call that no longer wants it, so a 911
+    problem can open and close at once and must still be mailed.
+  - A problem folded into a site's or the engine's problem closes with the reason "folded into the site's problem" or "folded into the
+    engine's problem", not "recovered". It gets no recovery email.
+- **Phone actions:** acknowledge is offered on the phone page, and snooze stays a site action. A door station has no "where calls go" and no
+  "move". An action the person lacks the capability for is left out.
+- **What is stored of a User-Agent** (`classify.scrub`) has every IPv4 or IPv6 address and every MAC (colon, dash or 12 bare hex digits)
+  blanked, whatever letters or "_" are next to it (a fifth number makes it a version). Where the text reaches vox-agent's 80-character
+  cut, whatever the cut left of an address at the end is blanked too. An IP-shaped firmware is kept only for Grandstream, Yealink and Snom,
+  whose firmware has that shape. vox-agent passes the User-Agent through as the phone sent it, so this is the only guard.
+- **The replay fixture** is `api/tests/unit/fixtures/demo-outage-2026-12-11.json`. No monitor ran that day, so it is reconstructed, in two
+  readings of the hang: the profile missing, and the agent silent. A second test replays the hang at every alignment of `status` and `live`
+  (6 status phases, 3 hang offsets), for agent 0.1.0 and for 0.2.0's three-way ping.
+
 ### WP2: the Console feed contract (contract first, BUILD-GUIDE §4 item 4)
 - `contract/console-feed/schema.json`.
 - Samples, all fictional:
