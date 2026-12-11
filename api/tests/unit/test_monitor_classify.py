@@ -2,7 +2,8 @@
 table row by row, the class order, the instance's monitoring settings, and that nothing stored holds an address."""
 import pytest
 
-from app.monitor.classify import (CLASSES, FIXED, Device, MonitorSettings, classify_registration, describe, ping_state, scrub)
+from app.monitor.classify import (CLASSES, FIXED, UA_MAX, Device, MonitorSettings, classify_registration, describe, firmware, ping_state,
+                                  scrub)
 from app.monitor.useragent import KINDS, TABLE, UserAgent, parse_user_agent
 
 APP_DEVICE = "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"
@@ -113,11 +114,47 @@ def test_the_three_way_ping_is_read_and_anything_else_is_other(value, want):
     assert ping_state({} if value is None else {"ping": value}) == want
 
 
-def test_scrub_blanks_ipv4_ipv6_and_mac_but_keeps_versions():
-    assert scrub("Asterisk 18.2.0 192.0.2.10:5060") == "Asterisk 18.2.0 …:5060"
-    assert scrub("phone 2001:db8::7 mac 00:15:65:aa:bb:cc") == "phone … mac …"
-    assert scrub("Grandstream GXP2170 1.0.11.23", keep="1.0.11.23") == "Grandstream GXP2170 1.0.11.23"
-    assert scrub(None) == "" and scrub("build 12:30") == "build 12:30"
+@pytest.mark.parametrize("ua,keep,stored", [
+    ("Asterisk 18.2.0 192.0.2.10:5060", None, "Asterisk 18.2.0 …:5060"),
+    ("phone 2001:db8::7 mac 00:15:65:aa:bb:cc", None, "phone … mac …"),
+    ("Grandstream GXP2170 1.0.11.23", "1.0.11.23", "Grandstream GXP2170 1.0.11.23"),
+    ("build 12:30", None, "build 12:30"),
+    (None, None, ""),
+    # letters or "_" right before an address, or a "." right after it, do not protect it (review, 2026-12-11)
+    ("Dev_192.168.1.20", None, "Dev_…"),
+    ("Yealink SIP-T46U 108.86.0.20 ip192.168.1.5", "108.86.0.20", "Yealink SIP-T46U 108.86.0.20 ip…"),
+    ("MyPhone v2 at 192.168.1.50.", None, "MyPhone v2 at …."),
+    ("phone ip2001:db8::42", None, "phone ip…"),
+    ("ver 1.2.3.4.5", None, "ver 1.2.3.4.5"),                                   # five numbers: a version, not an address
+    ("Z 5.6.6 v2.10.20.4", "5.6.6", "Z 5.6.6 v…"),                              # shaped like one: blanked to be safe
+    # MACs: colon, dash and bare (Fanvil sends its own); a UUID's last group is not one
+    ("Fanvil X4U 2.10.2.6887 0c383e2a0b1c", "2.10.2.6887", "Fanvil X4U 2.10.2.6887 …"),
+    ("Dev 00-15-65-AA-BB-CC", None, "Dev …"),
+    ("PhotonVox-Gateway/0.3.1 device=6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "0.3.1",
+     "PhotonVox-Gateway/0.3.1 device=6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"),
+    # what vox-agent's 80-character cut leaves of an address at the end
+    ("x" * 70 + " 203.0.113.99", None, "x" * 70 + " …"),
+    ("x" * 72 + " 2001:db8::1", None, "x" * 72 + " …"),
+    ("x" * 76 + " 1.2", None, "x" * 76 + " …"),
+    ("x" * 60 + " 203.0.113", None, "x" * 60 + " 203.0.113"),                   # shorter than the cut: a version, kept
+])
+def test_scrub_blanks_ipv4_ipv6_and_mac_but_keeps_versions(ua, keep, stored):
+    assert scrub(ua, keep) == stored
+    assert len(scrub(ua, keep)) <= UA_MAX
+
+
+@pytest.mark.parametrize("vendor,found,kept", [
+    ("Yealink", "108.86.0.20", "108.86.0.20"), ("Grandstream", "1.0.11.23", "1.0.11.23"), ("Snom", "10.1.54.13", "10.1.54.13"),
+    ("Fanvil", "203.0.113.9", None),                                            # never shaped so: it may be an address
+    (None, "203.0.113.9", None), ("Fanvil", "2.12.1", "2.12.1"), ("Poly", "6.4.3.5018", "6.4.3.5018"), ("Fanvil", None, None),
+])
+def test_an_ip_shaped_firmware_is_kept_only_for_vendors_whose_firmware_is(vendor, found, kept):
+    assert firmware(vendor, found) == kept
+
+
+def test_describe_drops_an_ip_shaped_firmware_from_a_vendor_whose_firmware_never_is():
+    d = describe(reg(agent="Fanvil X4 203.0.113.9"), SETTINGS, DOORS)
+    assert (d.vendor, d.model, d.firmware, d.ua) == ("Fanvil", "X4", None, "Fanvil X4 …")
 
 
 def test_settings_from_stored_json_with_defaults_and_bad_values():
@@ -133,6 +170,7 @@ def test_settings_from_stored_json_with_defaults_and_bad_values():
                                      "required_profiles": None, "live_every_s": True})
     assert bad == MonitorSettings()
     assert MonitorSettings.from_json({"live_every_s": 30}).live_every_s == 30
+    assert MonitorSettings.from_json({"live_every_s": 90}).live_every_s == 30      # never as slow as STALE_AFTER_S: phones would flap
     assert MonitorSettings.from_json(s.to_json()) == s
     assert s.to_json()["trunk_profiles"] == {"htc": "htc"}
 

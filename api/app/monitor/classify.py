@@ -12,7 +12,8 @@ model therefore still counts (the demo's `PhotonVox-demo-sim` is one). `app` and
 off a site outage.
 
 What is kept of a registration (`Device`) never holds a network address: vox-agent never returns the phone's address, and anything shaped
-like one in the User-Agent is blanked (the firmware the pattern read is kept: Yealink's "108.86.0.20" is a firmware, not an address).
+like one in the User-Agent is blanked (`scrub`). vox-agent passes the User-Agent through as the phone sent it, so this is the only guard. An
+IP-shaped firmware is kept only for the vendors whose firmware has that shape (Yealink's "108.86.0.20" is a firmware, not an address).
 """
 from __future__ import annotations
 
@@ -27,13 +28,19 @@ FIXED = frozenset({"desk", "door", "unknown"})
 PING_STATES = ("reachable", "unreachable", "other")
 PROFILE = re.compile(r"^[a-z0-9_-]{1,40}$")          # vox-agent's own pattern for a SIP profile's name
 UA_MAX = 80                                           # vox-agent cuts the User-Agent to 80 characters
-IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
-IPV6 = re.compile(r"(?<![\w:])(?=[:0-9a-f]*[0-9a-f])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])", re.IGNORECASE)   # a MAC too
+# Letters or "_" before an address and a "." after it do not protect it ("ip192.168.1.5", "at 192.168.1.50."); a fifth number does (a version).
+IPV4 = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)")
+IPV6 = re.compile(r"(?<![0-9a-f:])(?=[:0-9a-f]*[0-9a-f])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![0-9a-f:])", re.IGNORECASE)  # colon MACs too
+MAC = re.compile(r"(?<![0-9a-f-])(?:[0-9a-f]{12}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})(?![0-9a-f-])", re.IGNORECASE)   # bare (Fanvil) or dashed
+# What the 80-character cut can leave of an address at the very end ("... 203.0.113", "... 2001:db8")
+CUT_TAIL = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{0,3}){1,3}$|(?<![0-9a-f:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){1,7}$", re.IGNORECASE)
+DOTTED_FIRMWARE = frozenset({"Grandstream", "Yealink", "Snom"})   # vendors whose firmware is shaped like an IPv4 address (1.0.11.23)
 
 DEFAULT_APP_PROFILES = ("apps",)
 DEFAULT_REQUIRED_PROFILES = ("internal",)
 LIVE_EVERY_S = 15
 LIVE_EVERY_MIN_S = 10
+LIVE_EVERY_MAX_S = 30      # below rules.STALE_AFTER_S (60): a slower read would turn every phone unknown between reads
 
 
 def _profiles(v: Any, default: Collection[str] = ()) -> FrozenSet[str]:
@@ -48,7 +55,7 @@ class MonitorSettings:
     - trunk_profiles: profile -> trunk key, for trunk legs named by their profile (`sofia/htc/...` on CT 600).
     - app_profiles: the profiles the PhotonVox app registers on (default `apps`).
     - required_profiles: the profiles that must be RUNNING for the engine to be well (default `internal`).
-    - live_every_s: how often each phone system is read (default 15 s, at least 10 s)."""
+    - live_every_s: how often each phone system is read (default 15 s, from 10 to 30 s)."""
     pinging_profiles: FrozenSet[str] = frozenset()
     trunk_profiles: Tuple[Tuple[str, str], ...] = ()
     app_profiles: FrozenSet[str] = frozenset(DEFAULT_APP_PROFILES)
@@ -67,7 +74,8 @@ class MonitorSettings:
             if isinstance(trunks, Mapping) else (),
             app_profiles=_profiles(d.get("app_profiles"), DEFAULT_APP_PROFILES),
             required_profiles=_profiles(d.get("required_profiles"), DEFAULT_REQUIRED_PROFILES),
-            live_every_s=max(LIVE_EVERY_MIN_S, every) if isinstance(every, int) and not isinstance(every, bool) else LIVE_EVERY_S,
+            live_every_s=min(LIVE_EVERY_MAX_S, max(LIVE_EVERY_MIN_S, every)) if isinstance(every, int) and not isinstance(every, bool)
+            else LIVE_EVERY_S,
         )
 
     def to_json(self) -> Dict[str, Any]:
@@ -108,11 +116,19 @@ def ping_state(reg: Mapping[str, Any]) -> Optional[str]:
 
 
 def scrub(ua: Optional[str], keep: Optional[str] = None) -> str:
-    """The User-Agent as stored: at most 80 characters, with anything shaped like an IPv4 or IPv6 address (or a MAC) blanked, except `keep`
-    (the firmware the pattern read)."""
+    """The User-Agent as stored: at most 80 characters, with anything shaped like an IPv4 or IPv6 address or a MAC (colon, dash or 12 bare
+    hex digits) blanked except `keep` (the firmware the pattern read, when `firmware()` allows it), and, when the text reaches the
+    80-character cut, whatever the cut left at its end that could be part of an address."""
     text = (ua or "")[:UA_MAX]
-    text = IPV4.sub(lambda m: m.group(0) if m.group(0) == keep else "…", text)
-    return IPV6.sub("…", text)
+    out = MAC.sub("…", IPV6.sub("…", IPV4.sub(lambda m: m.group(0) if m.group(0) == keep else "…", text)))
+    if len(text) >= UA_MAX:
+        out = CUT_TAIL.sub("…", out)
+    return out
+
+
+def firmware(vendor: Optional[str], found: Optional[str]) -> Optional[str]:
+    """The firmware the pattern read, unless it is shaped like an IPv4 address from a vendor whose firmware never is (then it may be one)."""
+    return None if found and IPV4.fullmatch(found) and vendor not in DOTTED_FIRMWARE else found
 
 
 def classify_registration(reg: Mapping[str, Any], settings: MonitorSettings, doors: Collection[str]) -> str:
@@ -130,7 +146,8 @@ def describe(reg: Mapping[str, Any], settings: MonitorSettings, doors: Collectio
     ua = parse_user_agent(reg.get("agent"))
     expires = reg.get("expires_s")
     reachable = reg.get("reachable")
+    fw = firmware(ua.vendor, ua.firmware)
     return Device(cls=classify_registration(reg, settings, doors), profile=str(reg.get("profile") or ""), ping=ping_state(reg),
                   reachable=reachable if isinstance(reachable, bool) else None,
                   expires_s=expires if isinstance(expires, int) and not isinstance(expires, bool) else None,
-                  vendor=ua.vendor, model=ua.model, firmware=ua.firmware, ua=scrub(reg.get("agent"), ua.firmware), device=ua.device)
+                  vendor=ua.vendor, model=ua.model, firmware=fw, ua=scrub(reg.get("agent"), fw), device=ua.device)
