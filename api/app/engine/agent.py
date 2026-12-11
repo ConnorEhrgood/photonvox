@@ -20,7 +20,7 @@ import httpx
 
 MONITOR_TIMEOUT_S = 10.0       # a monitoring read, whole: never the 310 s a publish may wait (STEP5-PLAN §3.2)
 MONITOR_CONNECT_S = 5.0        # of which reaching the agent
-MONITOR_WAITING_MAX = 2        # reads of one agent still running past their deadline; past this, a read fails at once (no thread piles up)
+MONITOR_WAITING_MAX = 2        # reads of one agent given up on and still running; at this many, a read fails at once (no thread piles up)
 
 
 class Agent(Protocol):
@@ -152,10 +152,11 @@ class MonitorAgent:
     answered within `timeout_s` (MONITOR_TIMEOUT_S, 10 s) or fails with AgentTimeout, whatever the agent or the network does: httpx's own
     timeouts (5 s to connect, 10 s for each read) bound one step of a request, not the whole of it, and an agent that answers byte by byte
     or a transport that never returns would hold the monitor's one thread. So each read runs on a thread of its own and is waited for
-    `timeout_s` at most. A read that ran over keeps its thread until httpx's timeouts end it; while MONITOR_WAITING_MAX of them are still
-    running for this agent, a further read fails at once rather than adding a thread. An answer that is not a JSON object is an AgentError."""
+    `timeout_s` at most. A read given up on keeps its thread until httpx's timeouts end it; while MONITOR_WAITING_MAX of them are still
+    running for this agent, a further read fails at once rather than adding a thread (reads that are within their deadline are not
+    limited). An answer that is not a JSON object is an AgentError."""
 
-    _running: ClassVar[Dict[str, int]] = {}        # agent URL -> its reads still running (finished or not within their deadline)
+    _overdue: ClassVar[Dict[str, int]] = {}        # agent URL -> its reads given up on (past their deadline) and still running
     _lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(self, url: str, secret: str, client: Optional[httpx.Client] = None, timeout_s: float = MONITOR_TIMEOUT_S,
@@ -175,29 +176,33 @@ class MonitorAgent:
 
     def _read(self, path: str, ask: Callable[[], Any]) -> Dict[str, Any]:
         with MonitorAgent._lock:
-            if MonitorAgent._running.get(self.url, 0) >= MONITOR_WAITING_MAX:
-                raise AgentTimeout(f"vox-agent {path}: earlier reads are still waiting for an answer")
-            MonitorAgent._running[self.url] = MonitorAgent._running.get(self.url, 0) + 1
+            if MonitorAgent._overdue.get(self.url, 0) >= MONITOR_WAITING_MAX:
+                raise AgentTimeout(f"vox-agent {path}: earlier reads are still running past their deadline")
         box: Dict[str, Any] = {}
         done = threading.Event()
 
         def run() -> None:
             try:
                 box["answer"] = ask()
-            except BaseException as e:  # noqa: BLE001 - handed to the caller, which is waiting for it
+            except BaseException as e:  # noqa: BLE001 - handed to the caller, if it is still waiting
                 box["error"] = e
             finally:
                 with MonitorAgent._lock:
-                    left = MonitorAgent._running.get(self.url, 1) - 1
-                    if left > 0:
-                        MonitorAgent._running[self.url] = left
-                    else:
-                        MonitorAgent._running.pop(self.url, None)
-                done.set()
+                    done.set()
+                    if box.get("overdue"):
+                        left = MonitorAgent._overdue[self.url] - 1
+                        if left:
+                            MonitorAgent._overdue[self.url] = left
+                        else:
+                            del MonitorAgent._overdue[self.url]
 
         threading.Thread(target=run, name=f"vox-agent {path}", daemon=True).start()
         if not done.wait(self.timeout_s):
-            raise AgentTimeout(f"vox-agent {path}: no answer within {self.timeout_s:g} s")
+            with MonitorAgent._lock:
+                if not done.is_set():               # (it may have finished between the wait and the lock: then its answer counts)
+                    box["overdue"] = True
+                    MonitorAgent._overdue[self.url] = MonitorAgent._overdue.get(self.url, 0) + 1
+                    raise AgentTimeout(f"vox-agent {path}: no answer within {self.timeout_s:g} s")
         if "error" in box:
             raise box["error"]
         if not isinstance(box["answer"], dict):

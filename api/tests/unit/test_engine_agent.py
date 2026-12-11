@@ -169,7 +169,7 @@ def test_the_monitors_client_passes_on_refusals_and_failures_and_wants_an_object
         m.status()
     with pytest.raises(agent.AgentError, match="not a JSON object"):
         m.live("x.test")
-    assert agent.MonitorAgent._running.get(m.url) is None                          # nothing left counted as running
+    assert agent.MonitorAgent._overdue.get(m.url) is None                          # nothing left counted as running
 
 
 def test_an_agent_that_never_answers_fails_the_monitoring_call_within_11_s():
@@ -195,8 +195,9 @@ def test_an_agent_that_never_answers_fails_the_monitoring_call_within_11_s():
 
 
 def test_reads_stuck_past_their_deadline_are_bounded_per_agent():
-    """A read that ran over keeps its thread until httpx's timeouts end it; with MONITOR_WAITING_MAX of them still running for one agent, the
-    next read fails at once instead of starting another thread. Another agent is not affected, and once one finishes, reads work again."""
+    """A read given up on keeps its thread until httpx's timeouts end it; with MONITOR_WAITING_MAX of them still running for one agent, the
+    next read fails at once instead of starting another thread. Another agent is not affected, and once they finish, reads work again.
+    Reads within their deadline are not limited: several at once for one agent all answer."""
     import threading
     import time
     release, entered = threading.Event(), threading.Semaphore(0)
@@ -212,7 +213,7 @@ def test_reads_stuck_past_their_deadline_are_bounded_per_agent():
             with pytest.raises(agent.AgentTimeout, match="no answer within 0.2 s"):
                 m.status()
         started = time.monotonic()
-        with pytest.raises(agent.AgentTimeout, match="earlier reads are still waiting"):
+        with pytest.raises(agent.AgentTimeout, match="earlier reads are still running past their deadline"):
             m.live("x.test")
         assert time.monotonic() - started < 0.1 and entered.acquire(timeout=1) and entered.acquire(timeout=1)
         assert not entered.acquire(timeout=0.3)                                     # the refused read never reached the transport
@@ -222,11 +223,19 @@ def test_reads_stuck_past_their_deadline_are_bounded_per_agent():
     finally:
         release.set()
     deadline = time.monotonic() + 5
-    while agent.MonitorAgent._running.get(m.url) and time.monotonic() < deadline:
+    while agent.MonitorAgent._overdue.get(m.url) and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert agent.MonitorAgent._running.get(m.url) is None
+    assert agent.MonitorAgent._overdue.get(m.url) is None
     fresh = _monitor(lambda r: httpx.Response(200, json={"agent": "0.3.0"}))
     assert fresh.status() == {"agent": "0.3.0"}
+    slow = _monitor(lambda r: time.sleep(0.2) or httpx.Response(200, json={"agent": "0.3.0"}), timeout_s=5)
+    answers = []
+    readers = [threading.Thread(target=lambda: answers.append(slow.status())) for _ in range(agent.MONITOR_WAITING_MAX + 3)]
+    for t in readers:
+        t.start()
+    for t in readers:
+        t.join(5)
+    assert answers == [{"agent": "0.3.0"}] * (agent.MONITOR_WAITING_MAX + 3)          # several at once within their deadline: all answer
 
 
 def _sealed(monkeypatch):

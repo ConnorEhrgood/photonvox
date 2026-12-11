@@ -776,8 +776,9 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
   - `Agent` gains `status()`. `ReadAgent` (`status`, `live`) is what the monitor gets.
   - `MonitorAgent` reads `status` and `live` only, and has no method that writes. Each read runs on a thread of its own and is waited for
     10 s at most (`MONITOR_TIMEOUT_S`; httpx gets 10 s per read and 5 s to connect). httpx's timeouts bound one step of a request, not the
-    whole of it, and a transport that never returns ignores them, which the done-when test proves. A read that runs over keeps its thread
-    until httpx ends it. While two such reads are still running for one agent (`MONITOR_WAITING_MAX`), the next read fails at once.
+    whole of it, and a transport that never returns ignores them, which the done-when test proves. A read given up on keeps its thread
+    until httpx ends it. While two such reads are still running for one agent (`MONITOR_WAITING_MAX`), the next read fails at once. Reads
+    within their deadline are not limited.
   - Errors are `AgentTimeout` (an `AgentError`) and `AgentError` with `code` (the HTTP status) and `reason` (the agent's `error`).
     `NoAgentError` is a `RuntimeError`: `NoAgent` raises it for every operation, `status` and `live` included.
   - **For WP5's `StatusRead`:** an `AgentError` with `code == 500` is an answer that the engine failed. Use
