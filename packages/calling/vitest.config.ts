@@ -1,15 +1,38 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
+
+// The contracts (contract/calling/v1, contract/gateway/v1) reach the tests through `provide` (test/contract.ts injects them): the tests are
+// type-checked without Node's types (tsconfig.core.json, tsconfig.web.json), so they cannot list a folder themselves. This file runs in Node.
+const CONTRACT = fileURLToPath(new URL('../../contract/', import.meta.url))
+
+function folder(rel: string) {
+  const dir = join(CONTRACT, rel)
+  const read = (p: string): unknown => JSON.parse(readFileSync(join(dir, p), 'utf8'))
+  const json = (sub: string) => readdirSync(join(dir, sub)).filter((f) => f.endsWith('.json')).sort()
+  return {
+    schemas: Object.fromEntries(json('.').filter((f) => f.endsWith('.schema.json')).map((f) => [f, read(f)])),
+    samples: json('samples').map((f) => ({ name: f.slice(0, -'.json'.length), data: read(join('samples', f)) })),
+    invalid: json('invalid').map((f) => ({ name: f.slice(0, -'.json'.length), data: read(join('invalid', f)) })),
+    vectors: read('vectors.json'),
+  }
+}
 
 // Node, not jsdom: the core never touches the DOM, and the browser adapters get explicit fakes (fake-indexeddb, Node's WebCrypto).
 export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
-    // Coverage is a ratchet: raise these, never lower them to pass a change. P7 adds 100% per-file thresholds for the CRITICAL modules.
+    provide: { contract: { calling: folder('calling/v1'), gateway: folder('gateway/v1') } },
+    // Coverage is a ratchet: raise these, never lower them to pass a change. P7 adds 100% per-file thresholds for the other CRITICAL modules.
     coverage: {
       provider: 'v8',
       include: ['src/**'],
-      thresholds: { lines: 95, functions: 95, branches: 95, statements: 95 },
+      thresholds: {
+        lines: 95, functions: 95, branches: 95, statements: 95,
+        'src/core/protocol/guard.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
+      },
     },
   },
 })
