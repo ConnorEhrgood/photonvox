@@ -1,0 +1,30 @@
+{
+  "config": {"trunk_keys": {"htc": "sip"}},
+  "trunk_keys": {"htc": "sip"},
+  "legacy": {
+    "cdr_count_7d": {"value": 3.0, "data_type": "number", "display_name": "Calls (7 days)", "unit": null},
+    "enabled_extension_count": {"value": 3.0, "data_type": "number", "display_name": "Enabled Extensions", "unit": null},
+    "total_extension_count": {"value": 3.0, "data_type": "number", "display_name": "Total Extensions", "unit": null},
+    "concurrent_calls_peak_month": {"value": 1.0, "data_type": "number", "display_name": "Peak Concurrent Calls This Month", "unit": null},
+    "trunk_sip_minutes_today": {"value": 5.5, "data_type": "number", "display_name": "PhotonVox Trunking Minutes Today", "unit": "min"},
+    "trunk_sip_minutes_month": {"value": 9.2, "data_type": "number", "display_name": "PhotonVox Trunking Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_inbound": {"value": 5.5, "data_type": "number", "display_name": "PhotonVox Trunking Inbound Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_outbound": {"value": 3.7, "data_type": "number", "display_name": "PhotonVox Trunking Outbound Minutes This Month", "unit": "min"},
+    "trunk_sip_channels_peak_month": {"value": 1.0, "data_type": "number", "display_name": "PhotonVox Trunking Peak Channels This Month", "unit": null}
+  },
+  "new": {
+    "cdr_count_7d": {"value": 3.0, "data_type": "number", "display_name": "Calls (7 days)", "unit": null},
+    "enabled_extension_count": {"value": 3.0, "data_type": "number", "display_name": "Enabled Extensions", "unit": null},
+    "total_extension_count": {"value": 3.0, "data_type": "number", "display_name": "Total Extensions", "unit": null},
+    "concurrent_calls_peak_month": {"value": 1.0, "data_type": "number", "display_name": "Peak Concurrent Calls This Month", "unit": null},
+    "trunk_sip_minutes_today": {"value": 5.5, "data_type": "number", "display_name": "PhotonVox Trunking Minutes Today", "unit": "min"},
+    "trunk_sip_minutes_month": {"value": 9.2, "data_type": "number", "display_name": "PhotonVox Trunking Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_inbound": {"value": 5.5, "data_type": "number", "display_name": "PhotonVox Trunking Inbound Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_outbound": {"value": 3.7, "data_type": "number", "display_name": "PhotonVox Trunking Outbound Minutes This Month", "unit": "min"},
+    "trunk_sip_channels_peak_month": {"value": 1.0, "data_type": "number", "display_name": "PhotonVox Trunking Peak Channels This Month", "unit": null}
+  },
+  "proposed": {
+    "alert_count": {"value": 0.0, "data_type": "number", "display_name": "Open Problems", "unit": null},
+    "alert_worst": {"value": "none", "data_type": "text", "display_name": "Worst Open Problem", "unit": null}
+  }
+}
