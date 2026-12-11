@@ -82,6 +82,17 @@ class NoAgentError(RuntimeError):
     """The instance has no vox-agent to ask (app.engine.service.NoAgent): Platform says "no agent", not that the engine is down."""
 
 
+def engine_failure(e: BaseException) -> Optional[str]:
+    """What kind of failure the engine reported, when a read's error is vox-agent answering that the engine failed: a 500 with its own
+    `{"error": <kind>}` (e.g. "ConnectionError" or "TimeoutError" from its event socket). None for every other error: no answer
+    (AgentTimeout, httpx's errors), a refusal (401, 404 for an operation the engine does not allow), NoAgentError, and a 500 that is not
+    vox-agent's own (a proxy's page, an empty body), which says nothing about the engine. WP5's `StatusRead` is answered only when this is
+    not None (docs/STEP5-PLAN.md WP3 as built)."""
+    if isinstance(e, AgentError) and not isinstance(e, AgentTimeout) and e.code == 500 and e.reason:
+        return e.reason
+    return None
+
+
 def sign(secret: str, method: str, path: str, body: bytes, t: Optional[int] = None, nonce: Optional[str] = None) -> str:
     """vox-agent's signature: time, a fresh nonce (it refuses one seen before), method, path and body under the instance's secret."""
     t = int(time.time()) if t is None else t
@@ -154,7 +165,7 @@ class MonitorAgent:
     or a transport that never returns would hold the monitor's one thread. So each read runs on a thread of its own and is waited for
     `timeout_s` at most. A read given up on keeps its thread until httpx's timeouts end it; while MONITOR_WAITING_MAX of them are still
     running for this agent, a further read fails at once rather than adding a thread (reads that are within their deadline are not
-    limited). An answer that is not a JSON object is an AgentError."""
+    limited). A 200 whose body is not JSON, or not a JSON object, is an AgentError with code 200 and no reason."""
 
     _overdue: ClassVar[Dict[str, int]] = {}        # agent URL -> its reads given up on (past their deadline) and still running
     _lock: ClassVar[threading.Lock] = threading.Lock()
@@ -204,6 +215,8 @@ class MonitorAgent:
                     MonitorAgent._overdue[self.url] = MonitorAgent._overdue.get(self.url, 0) + 1
                     raise AgentTimeout(f"vox-agent {path}: no answer within {self.timeout_s:g} s")
         if "error" in box:
+            if isinstance(box["error"], ValueError):     # httpx's r.json() on a 200 that is not JSON (a proxy's page, a cut body)
+                raise AgentError(f"vox-agent {path}: the answer is not JSON", 200) from box["error"]
             raise box["error"]
         if not isinstance(box["answer"], dict):
             raise AgentError(f"vox-agent {path}: the answer is not a JSON object", 200)

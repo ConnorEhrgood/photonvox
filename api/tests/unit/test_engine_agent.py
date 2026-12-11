@@ -172,6 +172,32 @@ def test_the_monitors_client_passes_on_refusals_and_failures_and_wants_an_object
     assert agent.MonitorAgent._overdue.get(m.url) is None                          # nothing left counted as running
 
 
+def test_an_answer_that_is_not_json_is_an_agent_error_and_only_the_agents_own_500_says_the_engine_failed():
+    """A 200 whose body is not JSON is an AgentError (code 200), as one that is not an object is. Only vox-agent's own 500 (`{"error":
+    <kind>}`) is the engine's failure (`engine_failure`, which WP5 marks answered); a 500 that is not its own, a refusal and every
+    kind of silence say nothing about the engine."""
+    from app.engine.service import NoAgent
+    replies = iter([httpx.Response(200, text="<html>ok</html>"), httpx.Response(200, content=b"\xff\xfe{"),
+                    httpx.Response(500, text="<html>proxy</html>"), httpx.Response(500), httpx.Response(500, json={"error": "TimeoutError"}),
+                    httpx.Response(401, json={"error": "bad signature"}), httpx.Response(404, json={"error": "no such operation"})])
+    m = _monitor(lambda r: next(replies))
+    for _ in range(2):
+        with pytest.raises(agent.AgentError, match="the answer is not JSON") as e:
+            m.status()
+        assert (e.value.code, e.value.reason) == (200, "") and agent.engine_failure(e.value) is None
+    failures = []
+    for _ in range(5):
+        with pytest.raises(agent.AgentError) as e:
+            m.live("x.test")
+        failures.append((e.value.code, agent.engine_failure(e.value)))
+    assert failures == [(500, None), (500, None), (500, "TimeoutError"), (401, None), (404, None)]
+    with pytest.raises(agent.NoAgentError) as e:
+        NoAgent().status()
+    assert agent.engine_failure(e.value) is None and agent.engine_failure(httpx.ConnectError("refused")) is None
+    assert agent.engine_failure(agent.AgentTimeout("no answer within 10 s", 500, "TimeoutError")) is None
+    assert agent.MonitorAgent._overdue.get(m.url) is None
+
+
 def test_an_agent_that_never_answers_fails_the_monitoring_call_within_11_s():
     """STEP5-PLAN WP3: a transport that never returns (MockTransport ignores httpx's timeouts, as a peer sending a byte now and then defeats
     them) still fails the monitor's read within its 10 s, so one hung engine never stalls the collection of the others."""
