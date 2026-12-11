@@ -185,7 +185,11 @@ func TestAKeyNotOnTheCurveIsRefused(t *testing.T) {
 	b.push(domain)
 	// A public key whose point is off the curve: the registry's form allows it, the connect refuses it even with the key's signature.
 	spki := []byte(ada.spki())
-	spki[len(spki)-2] ^= 1
+	if spki[40] == 'A' { // a character inside the point's X: still the registry's form, no longer the key's point
+		spki[40] = 'B'
+	} else {
+		spki[40] = 'A'
+	}
 	ada.pub = string(spki)
 	b.push(domain)
 	if code := b.refused(func(c *client) protocol.Body {
@@ -247,6 +251,11 @@ func TestFramesThatCloseTheSession(t *testing.T) {
 	}
 	if !strings.Contains(b.logs.String(), `"field":"/body/x"`) {
 		t.Error("the bad field is logged")
+	}
+	c, _ = b.connect(ada)
+	c.raw([]byte(`{"id":"m-9","type":"ice","ts":"2026-12-15T14:03:11.402Z","body":{"` + strings.Repeat("k", 500) + `":1}}`))
+	if code := c.closed(); code != protocol.CloseBadMessage || !strings.Contains(b.logs.String(), `"field":"/body/`+strings.Repeat("k", 94)+`"`) {
+		t.Errorf("a long made-up key is cut in the log: %d", code)
 	}
 	c, _ = b.connect(ada)
 	ctx := context.Background()

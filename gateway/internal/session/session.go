@@ -271,8 +271,11 @@ func (s *Session) readLoop() {
 		}
 		m, err := protocol.Decode(frame, protocol.ToGateway)
 		if err != nil {
-			var fe *protocol.FieldError
+			fe := &protocol.FieldError{}
 			errors.As(err, &fe)
+			if len(fe.Field) > 100 { // a key the device made up is named in the field: keep the line short
+				fe.Field = fe.Field[:100]
+			}
 			h.log.Info("bad message", "event", "bad_message", "device", logx.Device(s.device), "field", fe.Field, "why", fe.Reason)
 			s.close(protocol.CloseBadMessage, "bad message")
 			return

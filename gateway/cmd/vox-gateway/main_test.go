@@ -140,6 +140,18 @@ func TestRunWhenItCannotListen(t *testing.T) {
 	}
 }
 
+// waitFor waits up to 5 s for the log to hold want.
+func waitFor(t *testing.T, logs *syncBuffer, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the log never held %s", want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -286,17 +298,11 @@ func TestServeEndToEnd(t *testing.T) {
 	// A renewed certificate is taken without a restart; a broken one is reported and the old one kept.
 	future := time.Now().Add(time.Minute)
 	os.Chtimes(filepath.Join(g.creds, "tls.crt"), future, future)
-	for !strings.Contains(logs.String(), `"event":"tls_reloaded"`) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, logs, `"event":"tls_reloaded"`)
 	os.WriteFile(filepath.Join(g.creds, "tls.key"), []byte("garbage"), 0o600)
-	for !strings.Contains(logs.String(), `"event":"tls_reload_failed"`) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, logs, `"event":"tls_reload_failed"`)
 	os.RemoveAll(g.run) // the heartbeat cannot be written: reported
-	for !strings.Contains(logs.String(), `"event":"heartbeat_failed"`) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, logs, `"event":"heartbeat_failed"`)
 	os.Mkdir(g.run, 0o700)
 
 	// Signed out in vox-api: the push reaches the open session within the second.

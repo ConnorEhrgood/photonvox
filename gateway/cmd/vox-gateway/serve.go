@@ -81,8 +81,9 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	go status.Heartbeat(background, filepath.Join(cfg.RuntimeDir, "status.json"), heartbeatEvery, statusNow, func(err error) {
 		log.Warn("the status file was not written", "event", "heartbeat_failed", "err", err)
 	})
+	prune := pruneEvery
 	go func() {
-		t := time.NewTicker(pruneEvery)
+		t := time.NewTicker(prune)
 		defer t.Stop()
 		for {
 			select {
