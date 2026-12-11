@@ -28,6 +28,16 @@ UA_ROWS = [
     ("Jitsi2.10.5550Windows 10", "unknown", None, None, None),          # no word break after "Jitsi": not matched
     ("Jitsi 2.10.5550", "soft", "Jitsi", "Jitsi", "2.10.5550"),
     ("3CXPhone for Windows 18.3.1", "soft", "3CX", "3CX", "18.3.1"),
+    # review 2026-12-11 (round 2): softphones that read as unknown, so as fixed phones
+    ("Telephone 1.6", "soft", "64 Characters", "Telephone", "1.6"),
+    ("baresip v2.0.0 (x86_64/Linux)", "soft", "baresip", "baresip", "2.0.0"),
+    ("Blink 5.1.7 (MacOSX)", "soft", "AG Projects", "Blink", "5.1.7"),
+    ("PhonerLite 3.18", "soft", "PhonerLite", "PhonerLite", "3.18"),
+    ("Phoner 3.21", "soft", "PhonerLite", "PhonerLite", "3.21"),
+    ("Sipdroid/4.3/Pixel", "soft", "Sipdroid", "Sipdroid", "4.3"),
+    ("CSipSimple_mako-23/r2457", "soft", "CSipSimple", "CSipSimple", None),
+    ("Jami Daemon 13.4.0 (linux)", "soft", "Jami", "Jami", "13.4.0"),
+    ("Twinkle/1.10.2", "soft", "Twinkle", "Twinkle", "1.10.2"),
     ("Grandstream GXP2170 1.0.11.23", "desk", "Grandstream", "GXP2170", "1.0.11.23"),
     ("Grandstream GRP2614 1.0.5.15", "desk", "Grandstream", "GRP2614", "1.0.5.15"),
     ("Grandstream WP820 1.0.7.81", "desk", "Grandstream", "WP820", "1.0.7.81"),
@@ -84,13 +94,14 @@ def reg(ext="101", agent="Grandstream GXP2170 1.0.11.23", profile="internal", **
     (reg(profile="apps"), "app"),                                                     # the app profile wins over a desk User-Agent
     (reg(agent=f"PhotonVox-Gateway/0.3.1 device={APP_DEVICE}"), "app"),
     (reg(ext="150", agent="Grandstream GDS3710 1.0.11.6"), "door"),                   # a door station in the document
-    (reg(ext="150", agent="Zoiper rv2.8.106"), "door"),                               # its extension decides, not the User-Agent
+    (reg(ext="150", agent="AcmeDoor 2"), "door"),                                     # its extension decides for a desk or unknown device
+    (reg(ext="150", agent="Zoiper rv2.8.106"), "soft"),                               # but a softphone there is not the door station
     (reg(agent="Zoiper rv2.8.106"), "soft"),
     (reg(), "desk"),
     (reg(agent="PhotonVox-demo-sim"), "unknown"),
     ({"extension": "101"}, "unknown"),
 ])
-def test_classes_in_order_app_door_soft_desk_unknown(r, cls):
+def test_classes_in_order_app_soft_door_desk_unknown(r, cls):
     assert classify_registration(r, SETTINGS, DOORS) == cls
     assert cls in CLASSES and (cls in FIXED) == (cls in ("desk", "door", "unknown"))
 

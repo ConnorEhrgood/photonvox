@@ -11,9 +11,9 @@ from app.demo import ORG, document
 from app.document.model import PhoneSystem
 from app.monitor import rules as r
 from app.monitor.classify import Device, MonitorSettings
-from app.monitor.rules import (Endpoint, EndpointSpec, EngineEvent, InstanceState, Obs, StatusRead, StepCtx, Want, actions_for, engine_event,
-                               gateway_step, instance_step, observe, orgs_together, own_event, phone_verdict, site_verdict, step,
-                               track)
+from app.monitor.rules import (Endpoint, EndpointSpec, EngineEvent, Inference, InstanceState, Obs, StatusRead, StepCtx, Want, actions_for,
+                               gateway_step, infer, instance_step, kept_by_unknown, observe, orgs_together, own_event, phone_verdict,
+                               site_verdict, step, track)
 
 T0 = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
 
@@ -48,19 +48,23 @@ def test_the_constants():
     assert r.LIVE_EVERY_MAX_S < r.STALE_AFTER_S
     assert (r.STALE_AFTER_S, r.CONFIRM_GAP_S, r.SITE_WINDOW_S, r.SITE_WINDOW_MAX_S) == (60, 10, 180, 3600)
     assert (r.ENGINE_GRACE_S, r.ENGINE_DROP_RATIO, r.ENGINE_DROP_MIN, r.BLIND_AFTER_S, r.ENGINE_FOLD_S) == (300, 0.5, 3, 180, 60)
+    assert (r.STATUS_FAILED_HOLD_S, r.COMPANIONS_MAX) == (60, 4)
     assert (r.SITE_CONFIRM_MIN, r.SITE_CONFIRM_RANGE, r.PHONE_OFFLINE_RANGE) == (5, (1, 15), (5, 1440))
     assert (r.NOTIFY_AFTER, r.RECOVER_AFTER, r.REANNOUNCE_AFTER) == (timedelta(minutes=5), timedelta(minutes=5), timedelta(hours=1))
     assert (r.PER_HOUR, r.PER_DAY, r.ALL_PER_HOUR, r.EXTRA_EMAILS_MAX, r.EVENT_RETENTION_DAYS) == (6, 20, 200, 5, 90)
 
 
 def test_the_problem_kinds_and_who_they_are_for():
-    assert set(r.KINDS) == {"site_offline", "phone_offline", "engine_down", "trunk_trouble", "upstream_down", "engine_restarted",
-                            "monitoring_blind", "registrations_drop", "emergency_call", "emergency_address_invalid", "fraud_breaker"}
+    assert set(r.KINDS) == {"site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_route_down", "upstream_down",
+                            "engine_restarted", "monitoring_blind", "registrations_drop", "emergency_call", "emergency_address_invalid",
+                            "fraud_breaker"}
+    assert r.CYCLE_KINDS == set(r.KINDS) - {"emergency_call", "emergency_address_invalid", "fraud_breaker"}
     for k in r.KINDS.values():
         assert k.audience in r.AUDIENCES and k.whose in r.WHOSE and k.severity in ("error", "warning")
     staff = {n for n, k in r.KINDS.items() if k.audience == "staff"}
     assert staff == {"upstream_down", "engine_restarted", "monitoring_blind", "registrations_drop", "fraud_breaker"}
     assert r.KINDS["emergency_call"].hold == timedelta(0) and r.KINDS["site_offline"].hold == r.RECOVER_AFTER
+    assert (r.KINDS["emergency_route_down"].audience, r.KINDS["emergency_route_down"].whose) == ("customer", "carrier")
 
 
 # ---- endpoints from the document ----
@@ -239,6 +243,51 @@ def test_during_an_engine_event_a_phone_that_would_go_offline_reads_unknown_and_
     assert (exp.state, exp.remembered_state) == ("unknown", "never_seen")
 
 
+def test_a_phone_that_went_offline_with_the_engine_is_the_engines_and_stays_marked_until_it_is_back():
+    """Review 2026-12-11 (round 2): the phones show a hang before `status` does. One confirmed offline then (the three-way ping needs one
+    read) reads unknown once the engine reports itself broken, and if it is still offline when the event ends it is marked as gone with the
+    engine, not blamed on its cable."""
+    off = ep(state="offline", reason="unreachable", state_since=at(0), first_seen_at=at(-600))
+    event = StepCtx(engine=EngineEvent("profile_down", at(r.ENGINE_FOLD_S)))     # it went offline exactly ENGINE_FOLD_S before
+    e, ev = step(off, ABSENT, event, at(60))
+    assert (e.state, e.reason, e.remembered_state, e.remembered_since, ev[0].to_state) == ("unknown", "engine", "offline", at(0), "unknown")
+    assert step(e, ABSENT, event, at(75))[0].state_since == at(60)               # still held: its unknown since is kept
+    gap, _ = step(off, None, replace(event, last_read_at=at(50)), at(60))        # the event came between its phone system's reads
+    assert (gap.state, gap.reason) == ("unknown", "engine")
+    assert step(replace(off, state_since=at(-1)), ABSENT, event, at(60))[0].state == "offline"    # before the fold window: its own
+    assert step(off, ABSENT, StepCtx(engine=EngineEvent("orgs_together", at(30))), at(60))[0].state == "offline"   # an inference: its own
+    after, _ = step(e, ABSENT, StepCtx(), at(400))
+    assert (after.state, after.state_since, after.engine_drop) == ("offline", at(0), True)
+    assert step(after, ABSENT, StepCtx(), at(415))[0].engine_drop                # kept while it stays offline
+    back, _ = step(after, UP, StepCtx(), at(430))
+    assert (back.state, back.state_since, back.engine_drop) == ("working", at(430), False)
+    w = ep(state="working", state_since=at(-600), first_seen_at=at(-600))
+    held, _ = step(w, STRONG, event, at(60))
+    assert (held.state, held.reason) == ("unknown", "engine")
+    assert step(held, ABSENT, StepCtx(), at(400))[0].engine_drop                  # confirmed while the engine's word held it
+    inferred, _ = step(w, STRONG, StepCtx(engine=EngineEvent("orgs_together", at(30))), at(60))
+    assert (inferred.state, inferred.reason) == ("unknown", "held")
+    assert not step(inferred, ABSENT, StepCtx(), at(400))[0].engine_drop         # PhotonVox's inference is not the engine's word
+
+
+def test_an_unrecognized_device_seen_beside_a_known_desk_phone_is_remembered_as_a_second_device():
+    """Review 2026-12-11 (round 2): a softphone the table does not know is classed unknown, a fixed device. Seen registered beside a known
+    desk phone it is a second device, so it does not keep the extension holding off a site outage once the desk phone has gone."""
+    desk, soft = dev(), Device("unknown", "internal", None, True, 300, ua="SoftFone 9.9")
+    e, _ = step(ep(), Obs("up", devices=(desk, soft), pinged=True), StepCtx(), at(0))
+    assert e.companions == ("SoftFone 9.9",) and not kept_by_unknown(e)
+    alone, _ = step(e, Obs("up", devices=(soft,), pinged=True), StepCtx(), at(15))
+    assert alone.state == "working" and kept_by_unknown(alone)                   # it still works: only the site rule sees through it
+    acme = Device("unknown", "internal", None, True, 300, ua="AcmePhone 2000")
+    swapped, _ = step(ep(), Obs("up", devices=(acme,), pinged=True), StepCtx(), at(0))
+    assert swapped.companions == () and not kept_by_unknown(swapped)             # an unknown model alone is the phone
+    many = tuple(Device("unknown", ua=f"x{i}") for i in range(6))
+    assert len(step(ep(), Obs("up", devices=(desk,) + many), StepCtx(), at(0))[0].companions) == r.COMPANIONS_MAX
+    assert step(e, ABSENT, StepCtx(renumbered=True), at(30))[0].companions == ()
+    door, _ = step(ep(), Obs("up", devices=(Device("door", "internal", None, True, 300), soft), pinged=True), StepCtx(), at(0))
+    assert door.companions == ("SoftFone 9.9",)
+
+
 def test_blind_makes_everything_unknown():
     e, ev = step(ep(state="working", state_since=at(-600), first_seen_at=at(-600)), UP, StepCtx(blind=True), at(0))
     assert (e.state, e.reason, ev[0].detail) == ("unknown", "blind", "blind")
@@ -292,11 +341,13 @@ def health(*reads, settings=SETTINGS, start=None):
 def test_status_answers_parse_from_the_agent_and_failures_keep_only_a_type_name():
     rd = StatusRead.from_answer(at(0), {"agent": "0.2.0", "freeswitch": "FreeSWITCH Version 1.10.12", "uptime_s": 1234, "registrations": 22,
                                          "profiles": [{"name": "internal", "state": "RUNNING"}, "junk"], "operations": ["status", "live"],
-                                         "calls": 3, "domains_limited": True})
-    assert (rd.answered, rd.error, rd.profiles, rd.uptime_s, rd.registrations, rd.agent, rd.operations, rd.calls) == (
-        True, None, (("internal", "RUNNING"),), 1234, 22, "0.2.0", ("status", "live"), 3)
+                                         "calls": 3, "domains_limited": True,
+                                         "gateways": [{"profile": "external", "gateway": "gw-1", "state": "FAIL_WAIT"}, "junk"]})
+    assert (rd.answered, rd.error, rd.profiles, rd.uptime_s, rd.registrations, rd.agent, rd.operations, rd.calls, rd.gateways) == (
+        True, None, (("internal", "RUNNING"),), 1234, 22, "0.2.0", ("status", "live"), 3, (("gw-1", "external", "FAIL_WAIT"),))
     old = StatusRead.from_answer(at(0), {"agent": "0.1.0", "uptime_s": None, "registrations": True})
-    assert (old.operations, old.calls, old.uptime_s, old.registrations, old.freeswitch, old.profiles) == (None, None, None, None, None, ())
+    assert (old.operations, old.calls, old.uptime_s, old.registrations, old.freeswitch, old.profiles, old.gateways) == (
+        None, None, None, None, None, (), None)
     assert StatusRead.failed(at(0), "ReadTimeout").answered is False
     assert StatusRead.failed(at(0), "x" * 200, answered=True).error == "x" * 80
     assert StatusRead.failed(at(0), "").error == "Error"
@@ -322,7 +373,7 @@ def test_engine_down_after_two_broken_reads_since_the_first(bad, why):
     assert (h.state, h.state_since, h.bad_reads) == ("engine_down", at(30), 2)
     assert ev[-1].to_state == "engine_down" and ev[-1].detail == why
     h, ev = instance_step(h, ok_read(90), SETTINGS, at(90))
-    assert (h.state, h.state_since, h.bad_reads, h.why) == ("ok", at(90), 0, None)
+    assert (h.state, h.state_since, h.bad_reads, h.trouble_since, h.why) == ("ok", at(90), 0, at(30), why)   # well, but the trouble goes on
 
 
 def test_required_profiles_come_from_the_settings():
@@ -350,7 +401,70 @@ def test_blind_when_the_agent_has_not_answered_for_blind_after():
 def test_an_unanswered_read_between_broken_ones_keeps_engine_down():
     broken_read = ok_read(30, profiles=())
     h, _ = health(ok_read(0), broken_read, replace(broken_read, at=at(60)), StatusRead.failed(at(90), "ReadTimeout"))
-    assert (h.state, h.bad_reads) == ("engine_down", 0)
+    assert (h.state, h.bad_reads) == ("engine_down", 2)
+
+
+def test_an_unanswered_read_neither_breaks_nor_ends_a_run_of_broken_reads():
+    """Review 2026-12-11 (round 2): `status` alternating between "the profile is down" and a timeout is a broken engine, not a well one."""
+    broken_read = ok_read(30, profiles=())
+    h, ev = health(ok_read(0), broken_read, StatusRead.failed(at(60), "ReadTimeout"), replace(broken_read, at=at(90)))
+    assert (h.state, h.state_since, h.bad_reads, h.trouble, h.trouble_since) == ("engine_down", at(30), 2, "profile_down", at(30))
+    assert own_event(h, at(90)) == EngineEvent("profile_down", at(30)) and ev[-1].detail == "profile internal not running"
+    esl, _ = health(ok_read(0), StatusRead.failed(at(30), "ConnectionRefusedError", answered=True),
+                    StatusRead.failed(at(60), "ConnectionRefusedError", answered=True))
+    assert esl.trouble == "event_socket"
+
+
+def test_the_trouble_lasts_until_the_engine_has_read_well_for_the_grace_with_no_restart():
+    """Review 2026-12-11 (round 2): a flapping engine (broken, broken, well, ...) is one trouble from its first broken read. One well read
+    between broken ones neither ends it nor starts it again; the engine's own word holds the sites meanwhile."""
+    down = ok_read(0, profiles=())
+    h, _ = health(ok_read(-30), down, replace(down, at=at(30)))
+    assert (h.state, h.trouble, h.trouble_since, h.why) == ("engine_down", "profile_down", at(0), "profile internal not running")
+    h, _ = instance_step(h, ok_read(60), SETTINGS, at(60))
+    assert (h.state, h.state_since, h.trouble_since, h.why) == ("ok", at(60), at(0), "profile internal not running")   # well, not over
+    assert own_event(h, at(60)) == EngineEvent("profile_down", at(0))
+    flap, _ = health(replace(down, at=at(90)), replace(down, at=at(120)), start=h)
+    assert (flap.state, flap.state_since, flap.trouble_since) == ("engine_down", at(90), at(0))
+    still, _ = instance_step(h, ok_read(60 + 299), SETTINGS, at(60 + 299))
+    assert still.trouble_since == at(0)
+    over, _ = instance_step(still, ok_read(60 + 300), SETTINGS, at(60 + 300))
+    assert (over.trouble, over.trouble_since, over.why, over.looping) == (None, None, None, False)
+    assert own_event(over, at(360)) is None
+
+
+def test_silence_after_the_engine_reported_itself_broken_is_the_trouble_going_on():
+    """Review 2026-12-11 (round 2): a hung engine reports itself broken and then its agent stops answering. It stays engine_down, so the pane
+    keeps saying so and customers are told; it is not merely blind. Silence before the trouble is over does the same."""
+    down = ok_read(0, profiles=())
+    h, _ = health(ok_read(-30), down, replace(down, at=at(30)))
+    h, _ = health(*[StatusRead.failed(at(t), "ReadTimeout") for t in range(60, 300, 30)], start=h)
+    assert (h.state, h.state_since, h.trouble_since) == ("engine_down", at(0), at(0)) and r._silent(h)
+    assert own_event(h, at(270)) == EngineEvent("profile_down", at(0))
+    well, _ = instance_step(h, ok_read(300), SETTINGS, at(300))
+    assert (well.state, well.trouble_since) == ("ok", at(0))
+    quiet, ev = health(*[StatusRead.failed(at(t), "ReadTimeout") for t in range(330, 540, 30)], start=well)
+    assert (quiet.state, quiet.state_since, ev[-1].to_state, ev[-1].detail) == ("engine_down", at(330), "engine_down",
+                                                                                "profile internal not running")
+
+
+def test_freeswitch_restarting_again_within_the_grace_is_the_engine_in_trouble():
+    """Review 2026-12-11 (round 2): a crash loop. One restart is a grace; another within ENGINE_GRACE_S of it is the engine in trouble from
+    the first, until it has run ENGINE_GRACE_S with no restart."""
+    h, _ = health(ok_read(0), ok_read(30, uptime=10))
+    assert (h.restarted_at, h.looping, h.trouble, h.restart_folded) == (at(20), False, None, None)
+    h, _ = health(ok_read(60, uptime=40), ok_read(90, uptime=5), start=h)
+    assert (h.restarted_at, h.looping, h.trouble, h.trouble_since, h.why, h.restart_folded) == (
+        at(85), True, "restarted", at(20), r.LOOP_WHY, "engine_down")
+    assert own_event(h, at(90)) == EngineEvent("restarted", at(20)) and own_event(h, at(90)).reported
+    still, _ = instance_step(h, ok_read(384, uptime=299), SETTINGS, at(384))
+    assert (still.trouble, still.why) == ("restarted", r.LOOP_WHY)
+    over, _ = instance_step(still, ok_read(385, uptime=300), SETTINGS, at(385))
+    assert (over.trouble, over.looping) == (None, False)
+    apart, _ = health(ok_read(0), ok_read(30, uptime=10), ok_read(325, uptime=5))
+    assert (apart.restarted_at, apart.looping, apart.trouble) == (at(320), False, None)    # ENGINE_GRACE_S apart: two restarts, not a loop
+    near, _ = health(ok_read(0), ok_read(30, uptime=10), ok_read(324, uptime=5))
+    assert (near.restarted_at, near.looping, near.trouble_since) == (at(319), True, at(20))
 
 
 def test_a_restart_is_seen_from_the_uptime_and_folded_when_the_engine_was_already_down():
@@ -374,6 +488,8 @@ def test_registrations_collapse_by_half_and_at_least_three():
     h3, _ = instance_step(h, ok_read(60, regs=30), SETTINGS, at(60))
     assert (h3.drop_at, h3.drop_from) == (None, None)                              # recovered
     assert health(ok_read(0, regs=4), ok_read(30, regs=2))[0].drop_at is None       # half, but two phones are not a collapse
+    assert health(ok_read(0, regs=6), ok_read(30, regs=3))[0].drop_at == at(30)     # exactly half and exactly ENGINE_DROP_MIN
+    assert health(ok_read(0, regs=6), ok_read(30, regs=4))[0].drop_at is None
     assert health(ok_read(0, regs=40), ok_read(30, regs=25))[0].drop_at is None
     assert health(ok_read(0, regs=40), ok_read(30, regs=0, uptime=10))[0].drop_at is None   # a restart explains it
     assert health(ok_read(0, regs=40), ok_read(30, regs=0, profiles=()))[0].drop_at is None  # a broken engine explains it
@@ -385,43 +501,71 @@ def test_registrations_collapse_by_half_and_at_least_three():
     assert restart_clears.drop_at is None
 
 
-def test_engine_events():
-    assert engine_event(InstanceState("i1"), at(0)) is None
+def test_the_engines_own_events():
+    assert own_event(InstanceState("i1"), at(0)) is None
     h, _ = health(ok_read(0), StatusRead.failed(at(30), "ReadTimeout"))
-    assert engine_event(h, at(30)) == own_event(h, at(30)) == EngineEvent("status_failed", at(30))
-    assert not engine_event(h, at(30)).reported                                   # PhotonVox's silence, not the engine's word
+    assert own_event(h, at(30)) == EngineEvent("status_failed", at(30)) and not own_event(h, at(30)).reported
+    assert own_event(h, at(30 + r.STATUS_FAILED_HOLD_S - 1)) is not None
+    assert own_event(h, at(30 + r.STATUS_FAILED_HOLD_S)) is None                # then `live` alone judges the sites
     h, _ = health(ok_read(0), StatusRead.failed(at(30), "ConnectionRefusedError", answered=True))
-    assert engine_event(h, at(30)) == EngineEvent("event_socket", at(30)) and engine_event(h, at(30)).reported
+    assert own_event(h, at(30)) == EngineEvent("event_socket", at(30)) and own_event(h, at(30)).reported
     h, _ = health(ok_read(0), ok_read(30, profiles=()))
-    assert engine_event(h, at(30)) == EngineEvent("profile_down", at(30)) and engine_event(h, at(30)).reported
+    assert own_event(h, at(30)) == EngineEvent("profile_down", at(30)) and own_event(h, at(30)).reported
     h, _ = health(ok_read(0), ok_read(30, uptime=20))
-    assert engine_event(h, at(30)) == EngineEvent("restarted", at(10)) and engine_event(h, at(30)).reported
-    assert engine_event(h, at(10 + 299)) is not None and engine_event(h, at(10 + 300)) is None
+    assert own_event(h, at(30)) == EngineEvent("restarted", at(10)) and own_event(h, at(30)).reported
+    assert own_event(h, at(10 + 299)) is not None and own_event(h, at(10 + 300)) is None
+    quiet, _ = health(ok_read(0), ok_read(30, uptime=20), StatusRead.failed(at(60), "ReadTimeout"))
+    assert own_event(quiet, at(120)) == EngineEvent("restarted", at(10))       # silence past its hold: the restart's grace still holds
 
 
-def test_a_registration_collapse_is_an_event_only_across_two_sites_and_for_the_grace_at_most():
+def test_a_registration_collapse_holds_only_the_sites_dropping_and_for_the_grace_at_most():
     h, _ = health(ok_read(0, regs=40), ok_read(30, regs=10))
-    assert own_event(h, at(60)) is None
-    assert engine_event(h, at(60)) == EngineEvent("registrations_drop", at(30))   # `cycle` passes the sites it sees dropping
-    assert engine_event(h, at(60), spread=1) is None                              # one site: that site's own outage
-    assert engine_event(h, at(330)) is None                                       # the hold lasts ENGINE_GRACE_S at most
+    inf = infer(h, [], {"s1", "s2"}, at(60))
+    assert (dict(inf.held), inf.wide, inf.collapse, inf.together) == (
+        {"s1": EngineEvent("registrations_drop", at(30)), "s2": EngineEvent("registrations_drop", at(30))}, {"s1", "s2"}, True, None)
+    assert infer(h, [], {"s1"}, at(60)) == Inference()                           # one site: that site's own outage
+    late = infer(h, [], {"s1", "s2"}, at(30 + 300))
+    assert (dict(late.held), late.wide, late.collapse) == ({}, {"s1", "s2"}, True)   # judged, in words that do not blame the site
+    assert infer(InstanceState("i1"), [], {"s1", "s2"}, at(60)) == Inference()      # no collapse seen
     assert not EngineEvent("registrations_drop", at(30)).reported
+    both = infer(h, [("t1", "s1", at(40)), ("t2", "s3", at(45))], {"s1", "s2"}, at(60))
+    assert dict(both.held) == {"s1": EngineEvent("registrations_drop", at(30)), "s2": EngineEvent("registrations_drop", at(30)),
+                               "s3": EngineEvent("orgs_together", at(45))}
 
 
-def test_organizations_together_hold_for_the_grace_at_most():
+def test_sites_of_two_organizations_together_are_each_held_for_the_grace_from_their_own_drop():
+    """Review 2026-12-11 (round 2): a rolling series of drops (a regional ISP, say) never holds a site beyond its own drop + ENGINE_GRACE_S,
+    whatever later drops do."""
     ok, _ = health(ok_read(0))
-    assert engine_event(ok, at(0), [("t1", at(-10)), ("t2", at(0))]) == EngineEvent("orgs_together", at(-10))
-    assert engine_event(ok, at(0), [("t1", at(-10)), ("t1", at(0))]) is None
-    assert engine_event(ok, at(289), [("t1", at(-10)), ("t2", at(0))]) is not None
-    assert engine_event(ok, at(290), [("t1", at(-10)), ("t2", at(0))]) is None     # then each site's own rule judges
+    drops = [("t1", "s1", at(0)), ("t2", "s2", at(100)), ("t3", "s3", at(200)), ("t4", "s4", at(300))]
+    inf = infer(ok, drops, (), at(350))
+    assert dict(inf.held) == {"s2": EngineEvent("orgs_together", at(100)), "s3": EngineEvent("orgs_together", at(200)),
+                              "s4": EngineEvent("orgs_together", at(300))}      # s1 dropped 350 s ago: its own rule judges it
+    assert (inf.wide, inf.together, inf.collapse) == ({"s1", "s2", "s3", "s4"}, at(0), False)
+    assert infer(ok, [("t1", "s1", at(-10)), ("t1", "s1b", at(0))], (), at(0)) == Inference()   # one organization: never
     assert not EngineEvent("orgs_together", at(0)).reported
 
 
 def test_two_organizations_together_within_the_site_window():
-    assert orgs_together([]) is None
-    assert orgs_together([("t1", at(0)), ("t2", at(180))]) == at(0)
-    assert orgs_together([("t1", at(0)), ("t2", at(181))]) is None
-    assert orgs_together([("t1", at(-7200)), ("t2", at(0)), ("t3", at(-60))]) == at(-60)
+    assert orgs_together([]) == {}
+    assert orgs_together([("t1", "s1", at(0)), ("t2", "s2", at(180))]) == {"s1": at(0), "s2": at(180)}
+    assert orgs_together([("t1", "s1", at(0)), ("t2", "s2", at(181))]) == {}
+    assert orgs_together([("t1", "s1", at(-7200)), ("t2", "s2", at(0)), ("t3", "s3", at(-60))]) == {"s2": at(0), "s3": at(-60)}
+    assert orgs_together([("t1", "s1", at(0)), ("t1", "s1b", at(10))]) == {}
+
+
+def test_a_site_takes_part_in_a_collapse_only_with_a_material_share_of_its_phones_around_it():
+    """Review 2026-12-11 (round 2): one phone unplugged at another site is not a second site, nor is a drop long after the collapse."""
+    def site(*ms):
+        return (None, list(ms), None)
+    raw = {"big": site(*[member(i, "offline", 0) for i in range(1, 4)], member(4)),               # 3 of 4: at least ENGINE_DROP_MIN
+           "office": site(member(5, "offline", 0), member(6)),                                     # one of two: a phone, not the site
+           "small": site(member(7, "offline", 10), member(8, "offline", -600)),                    # every phone that was up went
+           "late": site(member(9, "offline", 181), member(10, "offline", 200)),                     # after the window around it
+           "edge": site(member(13, "offline", 180), member(14, "offline", -180)),                   # exactly at its two ends
+           "pending": site(replace(member(11), pending_state="offline", pending_since=at(5)),
+                           replace(member(12, "offline", 0), first_seen_at=None))}                 # never connected: did not drop
+    assert r._dropping(raw, at(0)) == {"big", "small", "pending", "edge"}
 
 
 # ---- carrier gateways ----
@@ -467,22 +611,44 @@ def test_unknown_while_an_engine_event_holds_or_a_member_is_unknown():
 
 def test_outage_when_all_are_offline_and_at_least_two_dropped_together():
     v = site_verdict([member(1, "offline", 0), member(2, "offline", 30), member(3, "offline", 170)], None)
-    assert (v.state, v.since, v.total, v.window_s, len(v.offline)) == ("outage", at(0), 3, 180, 3)
+    assert (v.state, v.since, v.total, v.window_s, len(v.offline), v.together) == ("outage", at(0), 3, 180, 3, ("e1", "e2", "e3"))
+    edge = site_verdict([member(1, "offline", 0), member(2, "offline", 180)], None)
+    assert (edge.state, edge.since) == ("outage", at(0))                          # exactly SITE_WINDOW_S apart is together
+    apart = site_verdict([member(1, "offline", 0), member(2, "offline", 181)], None)
+    assert (apart.state, apart.since, apart.together) == ("phone_or_site", at(181), ("e2",))
 
 
-def test_a_phone_offline_for_days_does_not_block_an_outage():
+def test_a_phone_offline_for_days_does_not_block_an_outage_and_is_not_part_of_it():
     v = site_verdict([member(1, "offline", -3 * 86400), member(2, "offline", 0), member(3, "offline", 20)], None)
-    assert (v.state, v.since) == ("outage", at(0))
+    assert (v.state, v.since, v.together, v.total) == ("outage", at(0), ("e2", "e3"), 3)
 
 
-def test_all_offline_but_not_together_is_one_phone_problem_each():
+def test_the_last_working_phone_dropping_after_the_others_is_the_phone_or_the_site():
+    """Review 2026-12-11 (round 2): every phone is offline but only one dropped recently: that phone, or the site's internet or power."""
     v = site_verdict([member(1, "offline", -3 * 86400), member(2, "offline", 0)], None)
-    assert (v.state, v.since, v.offline) == ("some_offline", at(-3 * 86400), ("e1", "e2"))
+    assert (v.state, v.since, v.offline, v.together) == ("phone_or_site", at(0), ("e1", "e2"), ("e2",))
+
+
+def test_an_expected_extension_no_phone_has_used_is_offline_but_never_a_drop():
+    """Review 2026-12-11 (round 2): renumbering an expected site (or publishing one before its phones arrive) is not a site outage."""
+    never = [replace(member(i, "offline", 0), first_seen_at=None) for i in (1, 2, 3)]
+    assert site_verdict(never, None).state == "some_offline"
+    v = site_verdict(never[:1] + [member(2, "offline", 0), member(3, "offline", 10)], None)
+    assert (v.state, v.together, v.total) == ("outage", ("e2", "e3"), 3)
+
+
+def test_a_phone_kept_up_only_by_a_second_unrecognized_device_does_not_hold_off_an_outage():
+    soft = Device("unknown", "internal", None, True, 300, ua="SoftFone 9.9")
+    home = replace(member(1), devices=(soft,), companions=("SoftFone 9.9",))
+    v = site_verdict([home, member(2, "offline", 0), member(3, "offline", 10)], None)
+    assert (v.state, v.together, v.offline, v.total) == ("outage", ("e2", "e3"), ("e2", "e3"), 3)
+    assert site_verdict([replace(home, companions=()), member(2, "offline", 0), member(3, "offline", 10)], None).state == "some_offline"
+    assert site_verdict([home, member(2)], None).state == "ok"
 
 
 def test_one_endpoint_all_offline_is_the_phone_or_the_site():
     v = site_verdict([member(1, "offline", 10)], None)
-    assert (v.state, v.since, v.offline) == ("phone_or_site", at(10), ("e1",))
+    assert (v.state, v.since, v.offline, v.together) == ("phone_or_site", at(10), ("e1",), ("e1",))
 
 
 def test_some_offline_and_ok():
@@ -492,7 +658,7 @@ def test_some_offline_and_ok():
 
 def test_the_window_widens_to_the_longest_registration_expiry_where_the_profile_does_not_ping():
     drops = [member(1, "offline", 0, expires_s=900), member(2, "offline", 600, expires_s=600)]
-    assert site_verdict(drops, None, pinging=True).state == "some_offline"          # 600 s apart: not together where pings show drops
+    assert site_verdict(drops, None, pinging=True).state == "phone_or_site"         # 600 s apart: not together where pings show drops
     v = site_verdict([replace(e, pinged=False) for e in drops], None)
     assert (v.state, v.window_s) == ("outage", 900)
     capped = site_verdict([replace(e, pinged=False, expires_s=7200) for e in drops], None)
@@ -509,7 +675,12 @@ def phone(state="working", reason=None, apps=False, soft=False, since=0):
 
 
 @pytest.mark.parametrize("ep_,gdms,site,instance,code,tone,whose,words", [
-    (phone(), None, "ok", "blind", "unknown", "neutral", "photon", "We can't see the phone system right now."),
+    (phone("unknown", "blind"), None, "unknown", "blind", "unknown", "neutral", "photon", "We can't see the phone system right now."),
+    (phone("offline"), None, "outage", "blind", "site_offline", "error", "site", "The site's internet or power is down."),   # live still read
+    (phone("unknown", "held"), None, "unknown", "ok", "unknown", "neutral", None, r.HELD_WORDS),
+    (phone("offline"), None, "unknown", "ok", "unknown", "neutral", None, r.HELD_WORDS),          # not judged yet: never blamed
+    (replace(phone("offline"), engine_drop=True), None, "outage", "ok", "offline", "error", "photon",
+     "Not connected since Photon's phone engine had trouble."),
     (phone(), None, "ok", "unknown", "unknown", "neutral", "photon", "We can't see the phone system right now."),
     (phone(), None, "ok", "engine_down", "unknown", "warning", "photon", "Photon's phone engine isn't working right. Photon is on it."),
     (phone("unknown", "stale"), "online", "unknown", "ok", "unknown", "neutral", None, "Live status isn't available right now."),
@@ -549,15 +720,18 @@ def test_phone_verdict_rows(ep_, gdms, site, instance, code, tone, whose, words)
 
 
 def test_phone_verdict_every_combination_has_one_valid_verdict():
-    endpoints = [phone(s, reason, apps, soft) for s in r.ENDPOINT_STATES for reason in (None, "engine", "stale")
-                 for apps, soft in ((False, False), (True, False), (False, True))]
+    endpoints = [replace(phone(s, reason, apps, soft), engine_drop=drop) for s in r.ENDPOINT_STATES
+                 for reason in (None, "engine", "held", "stale", "blind") for apps, soft in ((False, False), (True, False), (False, True))
+                 for drop in (False, True)]
     n = 0
     for e, gdms, site, instance in itertools.product(endpoints, r.GDMS_STATES, r.SITE_STATES, r.INSTANCE_STATES):
         v = phone_verdict(e, gdms, site, instance)
         assert v.code in r.VERDICTS and v.tone in r.TONES and (v.whose is None or v.whose in r.WHOSE)
         assert v.words and v.words.endswith(".") and (v.action is None or v.code == "config_problem")
-        if instance != "ok":
+        if instance in ("engine_down", "unknown") or (instance == "blind" and e.state == "unknown"):
             assert (v.code, v.whose) == ("unknown", "photon")
+        elif instance == "blind":
+            assert v == phone_verdict(e, gdms, site, "ok")                           # a phone its `live` reads is shown as read
         if gdms in (None, "unknown", "stale") and instance == "ok":
             assert v == phone_verdict(e, None, site, instance)                       # GDMS unknown or stale: the engine-only row
         n += 1
