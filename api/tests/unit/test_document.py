@@ -209,3 +209,38 @@ def test_where_calls_ring_is_a_choice_only_where_the_engine_serves_the_app_and_p
         assert [(p.path, p.code, p.message) for p in problems(chosen, VALID, adopted=True, apps=apps)] == NOT_AVAILABLE
     for adopted in (False, True):
         assert problems(doc(), VALID, adopted=adopted) == []          # everywhere is today's behavior: fine anywhere
+
+
+CALLBACK = ("ring_emergency_callback", "A 911 call-back number rings this user, so their calls must also ring their desk phone: it may be the phone "
+                                      "that called 911.")
+
+
+def ringing(d, apps=True):
+    return [(p.path, p.code, p.message) for p in problems(d, VALID, apps=apps) if p.path.endswith(".ring")]
+
+
+def test_app_only_is_refused_for_a_user_whom_their_own_911_call_back_number_rings():
+    """A user's caller ID is what their 911 calls show, so the PSAP calls it back. Ringing it in the app only could miss the desk phone that
+    called 911 (the desk phone still places calls under "app only"): BUILD-GUIDE §8."""
+    own = {"users__u-pastor__ring": "app", "users__u-pastor__caller_id": "+17245550123"}   # his direct number, which rings him
+    assert ringing(doc(**own)) == [("users.u-pastor.ring", *CALLBACK)]
+    assert ringing(doc(**{**own, "users__u-pastor__ring": "desk"})) == []                   # desk phones ring: the call-back reaches them
+    assert ringing(doc(**{**own, "users__u-pastor__ring": "everywhere"})) == []
+    assert ringing(doc(**{"users__u-pastor__ring": "app"})) == []           # a direct number that is not his 911 caller ID is his to ring as he likes
+    assert ringing(doc(**own), apps=False) == [("users.u-pastor.ring", "ring_not_available", NOT_AVAILABLE[0][2])]   # one problem, not two
+
+
+def test_app_only_is_refused_for_a_user_whom_a_sites_emergency_number_rings_open_or_closed():
+    s2 = {"users__u-cy__ring": "app", "numbers__+17245550110__open": {"user": "u-cy"}}       # what the annex's 911 calls show rings Cy
+    assert ringing(doc(**s2)) == [("users.u-cy.ring", *CALLBACK)]
+    closed = {"users__u-ada__ring": "app", "numbers__+17245550100__closed": {"user": "u-ada"}}   # the main site's, after hours
+    assert ringing(doc(**closed)) == [("users.u-ada.ring", *CALLBACK)]
+    # Through a ring group or a menu the call-back reaches others too (and ring groups ring every profile today: docs/A1-PLAN.md §9.6).
+    assert ringing(doc(**{"users__u-cy__ring": "app"})) == [] and ringing(doc(**{"users__u-ada__ring": "app"})) == []
+
+
+def test_the_call_back_rule_reads_only_numbers_the_document_holds_and_users_it_has():
+    d = doc(**{"users__u-pastor__ring": "app", "users__u-pastor__caller_id": "+17245550999"})       # not held: its own problem
+    assert ringing(d) == [] and ("users.u-pastor.caller_id", "not_held") in codes(d)
+    d = doc(**{"numbers__+17245550110__open": {"user": "u-gone"}})
+    assert ringing(d) == [] and ("numbers.+17245550110.open", "unknown_user") in codes(d)

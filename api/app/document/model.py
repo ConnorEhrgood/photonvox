@@ -124,8 +124,9 @@ class User(Strict):
     caller_id: Optional[str] = Field(None, pattern=E164)
     # Where this user's calls ring (ARCHITECTURE §18a, decision 20; docs/A1-PLAN.md D10). "everywhere": every phone and app of the extension at
     # once (today's behavior). "app": the PhotonVox app only (the extension's dial string reaches only the engine's `apps` profile). "desk": the
-    # desk phones only (the app's gateway does not register the user's devices; outgoing calls from the app still work). Not on a phone system
-    # taken over in place (D11: validation refuses it there).
+    # desk phones only (the app's gateway does not register the user's devices; outgoing calls from the app still work). Validation refuses
+    # anything but everywhere on an engine without the app's gateway and on a phone system taken over in place (D11), and app only for a user
+    # whom a 911 call-back number rings (docs/A1-PLAN.md §9.6, where ring groups and pages are also noted: they do not follow app only yet).
     ring: Literal["everywhere", "app", "desk"] = "everywhere"
 
 

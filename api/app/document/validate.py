@@ -4,7 +4,8 @@ Everything here is checked before the compiler runs and before anything reaches 
 the integrator sees each problem by its path ("numbers.+17245550100.open") in words. The rules are ARCHITECTURE §8 and §11: every reference
 resolves; every site has a validated emergency location and an emergency number the organization holds (so a PSAP's call back rings something);
 caller ID only from held numbers; extensions unique and never colliding with service codes or a site's outside-line prefix; no loop of automatic
-forwards; where calls ring changed only where the engine serves the PhotonVox app (docs/A1-PLAN.md D10, D11).
+forwards; where calls ring changed only where the engine serves the PhotonVox app, and never so that a 911 call-back misses the desk phone
+(docs/A1-PLAN.md D10, D11).
 """
 from __future__ import annotations
 
@@ -65,6 +66,21 @@ def _loops(doc: PhoneSystem) -> List[Problem]:
             reported.update(cycle)
             out.append(Problem(f"{start.split(':')[0]}s.{start.split(':')[1]}", "loop",
                                "Calls would go round " + " → ".join(cycle + [node]) + " forever. Send one of them somewhere that ends."))
+    return out
+
+
+def _called_back_in_the_app_only(doc: PhoneSystem) -> Set[str]:
+    """The users whose calls ring in the app only and whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back
+    the number a 911 call showed: a user's own caller ID, else the site's emergency number (the compiler's `emergency_caller_id_number`; every
+    site's emergency number counts, as the number registered at its 911 address). "App only" still lets the desk phone place calls, 911
+    included, so such a call-back could miss the phone that called 911 (BUILD-GUIDE §8; docs/A1-PLAN.md D10)."""
+    callbacks = {s.emergency_number for s in doc.sites.values()} | {u.caller_id for u in doc.users.values() if u.caller_id}
+    out: Set[str] = set()
+    for num in callbacks & set(doc.numbers):
+        n = doc.numbers[num]
+        for t in (n.open, n.closed):
+            if isinstance(t, ToUser) and t.user in doc.users and doc.users[t.user].ring == "app":
+                out.add(t.user)
     return out
 
 
@@ -130,6 +146,7 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
 
     by_ext: Dict[str, str] = {}
     by_direct: Dict[str, str] = {}
+    called_back = _called_back_in_the_app_only(doc)
     for uid, u in doc.users.items():
         p = f"users.{uid}"
         if u.site not in doc.sites:
@@ -158,6 +175,10 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
             # taken over in place: its extensions' SIP passwords are not PhotonVox's (decision 32), and a dial string set by hand there must
             # never be written over (D11).
             out.append(Problem(f"{p}.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."))
+        elif uid in called_back:
+            out.append(Problem(f"{p}.ring", "ring_emergency_callback",
+                               "A 911 call-back number rings this user, so their calls must also ring their desk phone: it may be the phone that "
+                               "called 911."))
 
     for did, d in doc.doors.items():
         p = f"doors.{did}"
