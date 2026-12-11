@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
@@ -15,6 +15,9 @@ function folder(rel: string) {
     schemas: Object.fromEntries(json('.').filter((f) => f.endsWith('.schema.json')).map((f) => [f, read(f)])),
     samples: json('samples').map((f) => ({ name: f.slice(0, -'.json'.length), data: read(join('samples', f)) })),
     invalid: json('invalid').map((f) => ({ name: f.slice(0, -'.json'.length), data: read(join('invalid', f)) })),
+    semantic: existsSync(join(dir, 'semantic'))
+      ? json('semantic').map((f) => ({ name: f.slice(0, -'.json'.length), data: read(join('semantic', f)) }))
+      : [],
     vectors: read('vectors.json'),
   }
 }

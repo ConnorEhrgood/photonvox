@@ -2,7 +2,7 @@
 // every invalid case is refused by both, and the guard names the same field the case names (ajv's errors name it too). The guard's forms,
 // enums and codes are the schema's, character for character. gateway/internal/protocol and api/tests/unit hold Go and Python to the same files.
 import Ajv2020 from 'ajv/dist/2020'
-import type { ErrorObject, ValidateFunction } from 'ajv'
+import type { ValidateFunction } from 'ajv'
 import { describe, expect, it } from 'vitest'
 import {
   BYE_REASONS, CANCEL_REASONS, CLOSE, DECLINE_REASONS, ERROR_CODES, FEATURES, LINE_REASONS, MAX_CALLS, MAX_LISTED_CALLS, MAX_SDP, PLATFORMS,
@@ -10,7 +10,7 @@ import {
 } from '../src/core/protocol/messages'
 import { FORMS, RECEIVED, decodeFrame, guardToDevice, guardToGateway } from '../src/core/protocol/guard'
 import type { Direction, Form, Guarded } from '../src/core/protocol/guard'
-import { at, calling, pointer } from './contract'
+import { ajvFields, at, calling } from './contract'
 
 const folder = calling()
 const schema = folder.schemas['calling.schema.json'] as Record<string, unknown>
@@ -38,18 +38,6 @@ function defsByType(direction: Direction): Map<string, string> {
   for (const r of at(schema, `#/$defs/${direction}/oneOf`) as { $ref: string }[]) {
     const def = r.$ref.replace('#/$defs/', '')
     out.set(at(schema, `#/$defs/${def}/properties/type/const`) as string, def)
-  }
-  return out
-}
-
-/** Every field ajv's errors name: a missing or unknown property names itself, as the Go and Python tests count. */
-function fields(errors: readonly ErrorObject[] | null | undefined): Set<string> {
-  const out = new Set<string>()
-  for (const e of errors ?? []) {
-    const p = e.params as { missingProperty?: string; additionalProperty?: string }
-    if (e.keyword === 'required') out.add(pointer(e.instancePath, p.missingProperty as string))
-    else if (e.keyword === 'additionalProperties') out.add(pointer(e.instancePath, p.additionalProperty as string))
-    else out.add(e.instancePath)
   }
   return out
 }
@@ -105,7 +93,7 @@ describe('invalid cases', () => {
       } else {
         const v = validator(def)
         expect(v(tc.message)).toBe(false)
-        expect([...fields(v.errors)]).toContain(tc.field)
+        expect([...ajvFields(v.errors)]).toContain(tc.field)
       }
       const got = guards[tc.direction](tc.message)
       expect(got.ok).toBe(false)

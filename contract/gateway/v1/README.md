@@ -21,8 +21,9 @@ listens for it on a wildcard or public address.
 
 Checked from Python (`api/tests/unit/test_gateway_contract.py`, which makes the header with `app.engine.agent.sign` itself and, where
 `agent/` is beside it, checks it with vox-agent's own `verify` and `plausible`), Go (`gateway/internal/protocol/decode_test.go` for the
-schemas, `vectors_test.go` for the vectors) and TypeScript (`packages/calling/test/web/vectors.test.ts`, WebCrypto, vectors only). The
-registry's decoder in the gateway is P5's `internal/registry`, which runs against the same files.
+schemas, `vectors_test.go` for the vectors) and TypeScript (`packages/calling/test/gateway-contract.test.ts`, ajv 2020 strict, for the
+schemas, samples, invalid cases and the semantic cases' schemas; `test/web/vectors.test.ts`, WebCrypto, for the vectors). The registry's
+decoder in the gateway is P5's `internal/registry`, which runs against the same files.
 
 ## Signature
 

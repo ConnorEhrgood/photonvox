@@ -207,7 +207,7 @@ Every command is a read on CT 610. Record each answer with its command in a new 
 **Tests in three languages:**
 - Python: `api/tests/unit/test_calling_contract.py` and `test_gateway_contract.py` (`Draft202012Validator`, as `test_entry.py` does).
 - Go: `gateway/internal/protocol/contract_test.go`, with `santhosh-tekuri/jsonschema/v6` as a test-only dependency and a strict `DisallowUnknownFields` decoder that must agree with the schema on every sample.
-- TS: `packages/calling/test/contract.test.ts` (ajv; the runtime guard must agree with ajv on every sample).
+- TS: `packages/calling/test/contract.test.ts` (ajv; the runtime guard must agree with ajv on every sample), and `test/gateway-contract.test.ts` (ajv over the gateway contract's samples and invalid cases; P1 fix, 2026-12-11).
 
 **Vectors** are reproduced byte-exact in each language:
 - connect, enroll and pair signing strings, with a valid P1363 signature from a **TEST-ONLY** key and negative cases (one bit flipped, a DER encoding, another key, the wrong label, another host);
