@@ -28,6 +28,18 @@ SITE_AWARE = {
     ("GET", T + "/numbers"): "the organization's assigned numbers (needed to give one to their site)",
     ("GET", T + "/members"): "only people who share a site where they may see members",
     ("GET", T + "/dashboard"): "only the sites where they may view",
+    # The PhotonVox app (docs/A1-PLAN.md §8.3): your own lines, and admins' devices, links and codes, each kept to the user's site.
+    ("GET", T + "/me/lines"): "only your linked users at sites your access reaches",
+    ("GET", T + "/me/directory"): "only the published users at sites your access reaches",
+    ("POST", T + "/me/devices"): "your grant must reach the line's site (site_not_reached)",
+    ("GET", T + "/devices"): "only devices of users at sites where they may enroll phones",
+    ("DELETE", T + "/devices/{device_id}"): "404 for a device at a site where they may not enroll phones",
+    ("GET", T + "/phone-system/links"): "only published users at sites where they may enroll phones",
+    ("PUT", T + "/phone-system/users/{user_key}/link"): "404 for a user at a site where they may not enroll phones",
+    ("DELETE", T + "/phone-system/users/{user_key}/link"): "404 for a user at a site where they may not enroll phones",
+    ("POST", T + "/phone-system/users/{user_key}/pairing-codes"): "404 for a user at a site where they may not enroll phones",
+    ("GET", T + "/phone-system/pairing-codes"): "only codes for users at sites where they may enroll phones",
+    ("DELETE", T + "/phone-system/pairing-codes/{code_id}"): "404 for a code for a user at a site where they may not enroll phones",
 }
 
 

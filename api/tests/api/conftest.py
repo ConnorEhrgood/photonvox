@@ -26,7 +26,7 @@ from app.deps import get_directory, get_verifier, resolve_throttle  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.oidc import TokenVerifier  # noqa: E402
-from app.routes import directory_notify  # noqa: E402
+from app.routes import devices as device_routes, directory_notify  # noqa: E402
 from tests.fake_directory import FakeDirectory  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -50,6 +50,8 @@ def clean(schema):
         c.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
     resolve_throttle.hits.clear()
     directory_notify.notify_throttle.hits.clear()
+    for throttle in device_routes.THROTTLES.values():          # pair_ip, pair_all, pairing_make, enroll (docs/A1-PLAN.md §8.3)
+        throttle.hits.clear()
 
 
 @pytest.fixture()
