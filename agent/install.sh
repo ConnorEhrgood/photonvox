@@ -1,21 +1,81 @@
 #!/usr/bin/env bash
-# Install or update vox-agent on an engine:   agent/install.sh <user@host> <ssh key> [bind address:port] [operations]
+# Install or update vox-agent on an engine:   agent/install.sh <user@host> <ssh key> [bind address:port] [operations] [--gateway|--gateway-off]
 #   e.g. agent/install.sh root@10.10.0.60 ~/.ssh/vox_staging 127.0.0.1:8780
 #        agent/install.sh root@10.10.0.60 ~/.ssh/vox_staging 10.10.0.60:8780 status,cache/delete,check
+#        agent/install.sh root@10.10.0.60 ~/.ssh/vox_staging --gateway          (A1, staging: vox-gateway may read `live`)
 # A first install makes the shared secret, kept on the engine in /etc/vox-agent.env (root:www-data, 0640) and on this machine in
 # ~/.config/photonvox/agent-<host>.secret (0600) for registering the instance in PhotonVox (where it is sealed). It is never printed.
 # An update (the engine already has /etc/vox-agent.env) keeps that file as it is: its secret, bind address, operations list
 # (VOX_AGENT_OPERATIONS) and domains (VOX_AGENT_DOMAINS) all stay, and no local secret is needed. A bind address or operations list given
 # on the command line replaces only that line, and is said so. (Audit VOX-B-7: an update once rewrote the file with the secret and bind
 # only, which switched every operation back on.) The live engine's settings are tracked in engine/live/vox-agent-live.env.
+# vox-gateway's own secret (docs/A1-PLAN.md D19, §12.4): `--gateway` sets VOX_AGENT_GATEWAY_SECRET and VOX_AGENT_GATEWAY_OPERATIONS=live in
+# the engine's file, from ~/.config/photonvox/agent-gateway-<host>.secret on this machine (made once, 0600, never printed; vox-gateway's
+# installer gives the same file to the gateway as its `agent-secret`). `--gateway-off` removes the two lines and keeps the local file.
+# Without either, an update leaves those lines as they are. On the live engine (CT 600) `--gateway` is GATE A1a: Connor's go first.
+# A secret file on this machine is checked before anything on the engine is touched, with the agent's own Config: one line of 32 or more
+# letters, digits, '-' or '_', and the gateway's not the main one (checked again on the engine against its VOX_AGENT_SECRET before the line
+# is written). An agent restarted with a secret it refuses stays down until someone fixes the file by hand; an empty gateway line would
+# quietly turn the gateway off. The gateway may call only what VOX_AGENT_OPERATIONS also allows: without `live` there, `--gateway` warns.
 set -euo pipefail
 cd "$(dirname "$0")"
+GATEWAY='' ARGS=()
+for a in "$@"; do
+  case $a in
+    --gateway|--gateway-off)
+      [ -z "$GATEWAY" ] || { echo "give --gateway or --gateway-off once" >&2; exit 2; }
+      GATEWAY=$a ;;
+    --*) echo "unknown option $a (known: --gateway, --gateway-off)" >&2; exit 2 ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+set -- "${ARGS[@]}"
+[ $# -ge 2 ] || { echo "usage: agent/install.sh <user@host> <ssh key> [bind address:port] [operations] [--gateway|--gateway-off]" >&2; exit 2; }
 DEST=$1 KEY=$2 BIND=${3:-} OPS=${4:-}
 HOST=${DEST#*@}
 LOCAL=~/.config/photonvox/agent-$HOST.secret
+GWLOCAL=~/.config/photonvox/agent-gateway-$HOST.secret
 [[ -z "$BIND" || "$BIND" =~ ^[0-9.]+:[0-9]+$ ]] || { echo "bind must be address:port" >&2; exit 2; }
 [[ -z "$OPS" || "$OPS" =~ ^[a-z/,-]+$ ]] || { echo "operations: a comma-separated list such as status,cache/delete,check" >&2; exit 2; }
 python3 -c "import sys, vox_agent as v; v.Config({'VOX_AGENT_SECRET': 'x' * 32, 'VOX_AGENT_ESL_PASSWORD': 'x', **({'VOX_AGENT_OPERATIONS': sys.argv[1]} if sys.argv[1] else {})})" "$OPS"
+
+# A secret file on this machine, made once and whole: written under another name and moved, so a run cut short never leaves it empty.
+make_secret() {
+  [ ! -f "$1" ] || return 0
+  mkdir -p ~/.config/photonvox && chmod 700 ~/.config/photonvox
+  (umask 077; python3 -c "import secrets; print(secrets.token_hex(32))" > "$1.new") && mv "$1.new" "$1"
+}
+# check_secret main|gateway <file>: the file's secret as the agent will take it from its line (never printed). A gateway secret is also
+# compared with this machine's copy of the main one, when there is a usable one; the engine compares it with its own below.
+check_secret() {
+  python3 - "$1" "$2" "$LOCAL" <<'PY' || exit 2
+import os, re, sys
+import vox_agent as v
+kind, path, main_path = sys.argv[1:]
+def held(p):
+    value = open(p).read().rstrip("\n")
+    return value if re.fullmatch(r"[0-9A-Za-z_-]{32,}", value) else None
+value = held(path)
+if value is None:
+    sys.exit(f"{path}: must hold one line of 32 or more letters, digits, '-' or '_' (this script makes 64 hex digits); fix or remove it")
+main = value if kind == "main" else (held(main_path) if os.path.isfile(main_path) else None) or "." * 32
+try:
+    v.Config({"VOX_AGENT_SECRET": main, "VOX_AGENT_ESL_PASSWORD": "x", **({"VOX_AGENT_GATEWAY_SECRET": value} if kind == "gateway" else {})})
+except SystemExit as e:
+    sys.exit(f"{path}: {e}")
+PY
+}
+# The gateway's secret is the runner's file; the engine compares it with its own VOX_AGENT_SECRET (when it has a file yet) before anything
+# is written, reading the secret from the connection's input, never from a command line.
+gateway_line() { printf 'VOX_AGENT_GATEWAY_SECRET=%s\n' "$(cat "$GWLOCAL")"; }
+if [ "$GATEWAY" = --gateway ]; then
+  make_secret "$GWLOCAL"
+  check_secret gateway "$GWLOCAL"
+  gateway_line | ssh -i "$KEY" "$DEST" "f=/etc/vox-agent.env; IFS= read -r line; [ -f \$f ] || exit 0
+    main=\$(sed -n 's/^VOX_AGENT_SECRET=//p' \$f | tail -n 1)
+    [ \"\${line#VOX_AGENT_GATEWAY_SECRET=}\" != \"\$main\" ] || { echo 'the gateway secret equals this engine VOX_AGENT_SECRET' >&2; exit 3; }" \
+    || { echo "$HOST: $GWLOCAL was refused (the reason is above): nothing on the engine was changed" >&2; exit 2; }
+fi
 
 if ssh -i "$KEY" "$DEST" 'test -f /etc/vox-agent.env'; then
   echo "updating: /etc/vox-agent.env on $HOST is kept${BIND:+, bind set to $BIND}${OPS:+, operations set to $OPS}"
@@ -27,10 +87,36 @@ if ssh -i "$KEY" "$DEST" 'test -f /etc/vox-agent.env'; then
     cat \$f.new > \$f; rm -f \$f.new
     grep '^VOX_AGENT_OPERATIONS=' \$f || echo '(no VOX_AGENT_OPERATIONS line: this engine allows every operation)'"
 else
-  mkdir -p ~/.config/photonvox && chmod 700 ~/.config/photonvox
-  [ -f "$LOCAL" ] || (umask 077; python3 -c "import secrets; print(secrets.token_hex(32))" > "$LOCAL")
+  make_secret "$LOCAL"
+  check_secret main "$LOCAL"
   { echo "VOX_AGENT_SECRET=$(cat "$LOCAL")"; echo "VOX_AGENT_BIND=${BIND:-127.0.0.1:8780}"; [ -z "$OPS" ] || echo "VOX_AGENT_OPERATIONS=$OPS"; } \
     | ssh -i "$KEY" "$DEST" 'umask 027; cat > /etc/vox-agent.env && chown root:www-data /etc/vox-agent.env'
+fi
+# The gateway's two lines: whatever the file held for them is dropped first, so a rerun never repeats them. The secret goes over the
+# connection's input, never on a command line, and the file keeps its owner and mode (it is rewritten in place, as above). The engine then
+# answers whether its operations list (the last VOX_AGENT_OPERATIONS line, as systemd reads it; none means every operation) allows `live`.
+if [ "$GATEWAY" = --gateway ]; then
+  live=$(gateway_line | ssh -i "$KEY" "$DEST" "set -e; umask 077; f=/etc/vox-agent.env
+    IFS= read -r line
+    awk '!/^VOX_AGENT_GATEWAY_(SECRET|OPERATIONS)=/' \$f > \$f.new
+    printf '%s\nVOX_AGENT_GATEWAY_OPERATIONS=live\n' \"\$line\" >> \$f.new
+    cat \$f.new > \$f; rm -f \$f.new
+    awk '/^VOX_AGENT_OPERATIONS=/ { seen = 1; ok = 0; v = \$0; sub(/^[^=]*=/, \"\", v); n = split(v, ops, \",\")
+           for (i = 1; i <= n; i++) { gsub(/^[ \t]+|[ \t]+\$/, \"\", ops[i]); if (ops[i] == \"live\") ok = 1 } }
+         END { print (seen && !ok) ? \"refused\" : \"allowed\" }' \$f") \
+    || { echo "$HOST: vox-gateway's lines were not written (the reason is above); the agent was not restarted" >&2; exit 1; }
+  if [ "$live" = allowed ]; then
+    echo "vox-gateway's agent secret set on $HOST from $GWLOCAL: it may read live only (give the same file to the gateway as agent-secret)"
+  else
+    echo "vox-gateway's agent secret set on $HOST from $GWLOCAL (give the same file to the gateway as agent-secret)"
+    echo "warning: $HOST's VOX_AGENT_OPERATIONS leaves out live, so the agent refuses the gateway everything (404) until live is added:" \
+      "agent/install.sh $DEST $KEY '' <that list>,live" >&2
+  fi
+elif [ "$GATEWAY" = --gateway-off ]; then
+  ssh -i "$KEY" "$DEST" "set -e; umask 077; f=/etc/vox-agent.env
+    awk '!/^VOX_AGENT_GATEWAY_(SECRET|OPERATIONS)=/' \$f > \$f.new
+    cat \$f.new > \$f; rm -f \$f.new"
+  echo "vox-gateway's agent secret removed from $HOST (the copy in $GWLOCAL is kept)"
 fi
 ssh -i "$KEY" "$DEST" 'mkdir -p /opt/vox-agent'
 scp -q -i "$KEY" vox_agent.py "$DEST:/opt/vox-agent/vox_agent.py"

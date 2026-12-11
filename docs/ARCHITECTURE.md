@@ -235,8 +235,9 @@ active/active is needed (§16).
 - **vox-agent** (one per instance) offers fixed operations only, signed (`X-PhotonVox-Signature: t=…,v1=…`, five minutes' skew, no replays)
   and over mgmtnet: status (version, profiles, gateway states, registrations), cache deletes, gateway rescans, ACL reloads, seeding a new
   domain, the post-publish check's synthetic calls; channels and hanging up a call arrive with monitoring (Step 5). The event socket never
-  leaves localhost. Built in Step 3 (`agent/`): Python 3's standard library only, run by systemd as `www-data` with the system read-only
-  except FusionPBX's cache and FreeSWITCH's own directories, no capabilities.
+  leaves localhost. From A1, vox-gateway on the same engine may hold a second agent secret that reaches only the read-only `live`
+  (registrations, channels and parked calls; A1-PLAN D19, §12.4). Built in Step 3 (`agent/`): Python 3's standard library only, run by
+  systemd as `www-data` with the system read-only except FusionPBX's cache and FreeSWITCH's own directories, no capabilities.
 
 ### Several instances (decision 3)
 

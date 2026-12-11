@@ -12,8 +12,9 @@ Operations (JSON over HTTP, on the management network only):
     POST /v1/door-calls      {"domain_name", "extension", "since": unix seconds}: what a door station's calls logged since then (read only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
-                             until it must register again; never its address), its calls' channels, and every gateway's health
-                             (PhotonVox's dashboard)
+                             until it must register again; never its address), its calls' channels, every gateway's health
+                             (PhotonVox's dashboard), and its parked calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's
+                             valet lot (vox-gateway's park and presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
                              post-publish check; answers {"found": "reached 301" | "<route> <gateways> <number sent>" | "blocked <category>" | null}
 
@@ -21,13 +22,19 @@ Every request carries `X-PhotonVox-Signature: t=<unix seconds>,n=<random hex non
 "<t>.<n>.<METHOD>.<path>.<body>")>`. A signature older or newer than five minutes, or whose nonce was seen before, is refused. Nothing the caller sends reaches a shell: values are checked against fixed patterns and
 passed to FreeSWITCH or to programs as arguments.
 
+Two clients may sign. PhotonVox's API signs with VOX_AGENT_SECRET and may call every operation this engine allows. vox-gateway, on the same
+engine, may hold its own secret, VOX_AGENT_GATEWAY_SECRET, which reaches only `live` (A1-PLAN D19): any other operation signed with it is
+refused as if it did not exist. The main secret is tried first, then the gateway's.
+
 Configuration (environment, from /etc/vox-agent.env): VOX_AGENT_SECRET (required, 32+ characters), VOX_AGENT_BIND (default 127.0.0.1:8780),
 and optionally VOX_AGENT_ESL (host:port), VOX_AGENT_ESL_PASSWORD (default: read from FreeSWITCH's event_socket.conf.xml; when neither gives
 one, every operation that needs the event socket fails rather than trying FreeSWITCH's well-known default), VOX_AGENT_CACHE, VOX_AGENT_LOG,
 VOX_AGENT_FUSIONPBX, VOX_AGENT_PHP, VOX_AGENT_OPERATIONS: the operations this engine allows, comma-separated (default all), and
 VOX_AGENT_DOMAINS: the domains PhotonVox manages here, comma-separated (default any); `check`, `sound`, `live` and `door-calls` refuse any
 other. An engine PhotonVox only adopted (decision 32) allows "status,cache/delete,check": it never seeds a domain, rescans profiles, reloads
-the ACL or takes a greeting; anything else is refused as if it did not exist.
+the ACL or takes a greeting; anything else is refused as if it did not exist. For vox-gateway (A1): VOX_AGENT_GATEWAY_SECRET (optional, 32+
+characters, not the main secret) and VOX_AGENT_GATEWAY_OPERATIONS (default and only allowed value: `live`; anything else refuses to start).
+The gateway's operations are also limited by VOX_AGENT_OPERATIONS and its requests by VOX_AGENT_DOMAINS, as the API's are.
 
 Whatever the caller asks, a synthetic call is never placed to an emergency or service number (911, 933, 988, N11, with or without a leading
 1 or an outside-line digit): the operator's rule, kept here too so a mistake in the caller cannot place one (audit VOX-B-3).
@@ -35,6 +42,7 @@ Whatever the caller asks, a synthetic call is never placed to an emergency or se
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -46,9 +54,9 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -64,6 +72,7 @@ SOUND = re.compile(r"^photonvox-[0-9a-f]{32}\.wav$")
 # The digits of a number no synthetic call may go to: 911, 933 (emergency), 988 (crisis line), N11 service codes, each also after a 1 or an
 # outside-line digit (9911, 1911, 8933...). The same list as engine/live/test_calls.sh.
 NEVER_DIALED = re.compile(r"1?[0-9]?(?:911|933|988|[2-8]11)")
+GATEWAY_OPERATIONS = frozenset({"live"})        # all that vox-gateway's own secret may ever call (A1-PLAN D19); read only
 FOUND = re.compile(r"PhotonVox-synthetic token=(\w+) (?:reached=([^\s)]+)|route=([^\s)]+) gateways=([^\s)]+) dial=([^\s)]*))"
                    r"|PhotonVox blocked (\w+) .* token=(\w+)")
 
@@ -100,6 +109,17 @@ class Config:
         if unknown or not wanted:
             raise SystemExit(f"VOX_AGENT_OPERATIONS: unknown operation {', '.join(unknown) or '(none listed)'}; known: {', '.join(sorted(names))}")
         self.operations = frozenset(names[w] for w in wanted)
+        # A second, optional client: vox-gateway on this engine (docs/A1-PLAN.md D19, §12.4), with its own secret, which may call only the
+        # operations in GATEWAY_OPERATIONS (`live`: presence and park slots), and only those this engine allows at all.
+        self.gateway_secret = e.get("VOX_AGENT_GATEWAY_SECRET", "")
+        if self.gateway_secret and len(self.gateway_secret) < 32:
+            raise SystemExit("VOX_AGENT_GATEWAY_SECRET must be 32 characters or more when it is set")
+        if self.gateway_secret and hmac.compare_digest(self.gateway_secret.encode(), self.secret.encode()):
+            raise SystemExit("VOX_AGENT_GATEWAY_SECRET must differ from VOX_AGENT_SECRET")
+        gateway = {w.strip() for w in e.get("VOX_AGENT_GATEWAY_OPERATIONS", ",".join(GATEWAY_OPERATIONS)).split(",") if w.strip()}
+        if not gateway or not gateway <= GATEWAY_OPERATIONS:
+            raise SystemExit(f"VOX_AGENT_GATEWAY_OPERATIONS: only {', '.join(sorted(GATEWAY_OPERATIONS))} may be given to vox-gateway")
+        self.gateway_operations = frozenset(names[w] for w in gateway)
 
 
 def esl_password(path: str) -> str:
@@ -116,8 +136,10 @@ def esl_password(path: str) -> str:
 
 # ---- FreeSWITCH's event socket (inbound mode, localhost) ----
 
-def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
-    """Run one `api` command and return its body."""
+@contextlib.contextmanager
+def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], str]]:
+    """One authenticated event socket connection, as a function that runs one `api` command on it and returns its body. FreeSWITCH answers
+    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each."""
     if not cfg.esl_password:
         raise ConnectionError("no event socket password configured")
     with socket.create_connection(cfg.esl, timeout=timeout) as s:
@@ -144,9 +166,21 @@ def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
         h, _ = read()
         if not h.get("Reply-Text", "").startswith("+OK"):
             raise ConnectionError("event socket refused the password")
-        s.sendall(f"api {command}\n\n".encode())
-        _, body = read()
-        return body.decode("utf-8", "replace")
+
+        def api(command: str) -> str:
+            s.sendall(f"api {command}\n\n".encode())
+            h, body = read()
+            if h.get("Content-Type") != "api/response":   # e.g. text/disconnect-notice as FreeSWITCH stops: never taken for an answer
+                raise ConnectionError("event socket: not an api reply")
+            return body.decode("utf-8", "replace")
+
+        yield api
+
+
+def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
+    """Run one `api` command on a connection of its own and return its body."""
+    with esl_session(cfg, timeout) as api:
+        return api(command)
 
 
 # ---- the operations ----
@@ -292,14 +326,20 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     name for itself (its User-Agent, cut to 80 characters), seconds until it must register again, whether it answers FreeSWITCH's pings.
     Never its network address. Channels whose call is in the domain (its context, first or now, its account code or its presence): each
     leg's direction, whether it is on a gateway, its numbers, state and start. Every gateway's state, status and call counts since
-    FreeSWITCH started (no names, logins or addresses besides the gateway's id)."""
+    FreeSWITCH started (no names, logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since
+    (`_parked`). Every command goes over one event socket connection: vox-gateway reads this every few seconds while presence is watched."""
     domain = _domain(cfg, body)
-    profiles = [line.split()[0] for line in esl_api(cfg, "sofia status").splitlines()
+    with esl_session(cfg) as api:
+        return _live(api, domain)
+
+
+def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
+    profiles = [line.split()[0] for line in api("sofia status").splitlines()
                 if len(line.split()) >= 4 and line.split()[1] == "profile" and "RUNNING" in line and PROFILE.match(line.split()[0])]
     registrations = []
     for p in profiles:
         try:
-            root = ET.fromstring(esl_api(cfg, f"sofia xmlstatus profile {p} reg").strip() or "<profile/>")
+            root = ET.fromstring(api(f"sofia xmlstatus profile {p} reg").strip() or "<profile/>")
         except ET.ParseError:
             continue
         for r in root.iter("registration"):
@@ -310,7 +350,7 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
             registrations.append({"extension": user, "agent": (r.findtext("agent") or "")[:80], "expires_s": int(m.group(1)) if m else None,
                                   "reachable": (r.findtext("ping-status") or "") == "Reachable", "profile": p})
     try:
-        rows = json.loads(esl_api(cfg, "show channels as json") or "{}").get("rows") or []
+        rows = json.loads(api("show channels as json") or "{}").get("rows") or []
     except ValueError:
         rows = []
     channels = []
@@ -322,15 +362,54 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
                          "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "cid_num": c.get("cid_num") or "",
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
                          "presence": (c.get("presence_id") or "").partition("@")[0], "created": _num(int, c.get("created_epoch"))})
+    parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
     gateways = []
     try:
-        for g in ET.fromstring(esl_api(cfg, "sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
+        for g in ET.fromstring(api("sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
             gw = {"gateway": g.findtext("name") or "", "profile": g.findtext("profile") or ""}
             gw.update({k.replace("-", "_"): _num(kind, g.findtext(k)) for k, kind in GATEWAY_FIELDS.items()})
             gateways.append(gw)
     except ET.ParseError:
         pass
-    return {"registrations": registrations, "channels": channels, "gateways": gateways}
+    return {"registrations": registrations, "channels": channels, "gateways": gateways, "parked": parked}
+
+
+SLOT = re.compile(r"\*?[0-9]{1,10}")
+MAX_PARKED = 100                                  # a lot holds 99 slots (*5901-*5999, SPIKES §2e)
+TRANSFERRED = re.compile(r"([0-9]{9,11}):")       # transfer_source: "<unix seconds>:<uuid>:bl_xfer:<destination>/<context>/<dialplan>"
+
+
+def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[int]]) -> List[Dict[str, Any]]:
+    """The domain's parked calls (A1-PLAN §12.4). FusionPBX parks a domain's calls in the valet lot `park@<domain>` (*5900 the next free
+    slot, *5901-*5999 the slots: SPIKES §2e), which `valet_info park@<domain>` lists as
+    `<lots><lot name="park@<domain>"><extension uuid="<channel>">*5901</extension></lot></lots>`. Only that lot is read: valet_info is asked
+    for it, and any other lot in the answer is left out. Each `<extension>` is one call: `lot_key` is the lot's own key for it, as printed
+    (`*5901` or `5901`: a direct park and valet's `auto in` may key the same position both ways, §12.8 item 10, and both are listed);
+    `slot` is that key without its leading `*`, so two calls may share a `slot`. `since` is when the call was parked, in unix seconds: the
+    time of its channel's last transfer (a park is a transfer into the lot, from a phone's park key or from vox-gateway), else the channel's
+    start, else null. An entry never carries the channel's id, its numbers or an address (the channel itself is in `live`'s `channels`, as
+    every channel in the domain is). Sorted by slot, then key."""
+    lot = f"park@{domain}"
+    try:
+        root = ET.fromstring(api(f"valet_info {lot}").strip() or "<lots/>")
+    except ET.ParseError:                         # mod_valet_parking not loaded: "-ERR valet_info Command not found!"
+        return []
+    found: Dict[str, str] = {}                    # the lot's key (unique in the lot) -> the channel's id
+    for held in root.iter("lot"):
+        if (held.get("name") or "").lower() != lot:
+            continue
+        for x in held.iter("extension"):
+            key = (x.text or "").strip()
+            if SLOT.fullmatch(key):
+                found.setdefault(key, x.get("uuid") or "")
+    parked = []
+    for key in sorted(found, key=lambda k: (int(k.lstrip("*")), k))[:MAX_PARKED]:
+        uuid, since = found[key], None
+        if UUID.fullmatch(uuid):                  # only a well-formed channel id is ever put in a command
+            m = TRANSFERRED.match(api(f"uuid_getvar {uuid} transfer_source").strip())
+            since = int(m.group(1)) if m else None
+        parked.append({"slot": key.lstrip("*"), "lot_key": key, "since": since if since is not None else started.get(uuid)})
+    return parked
 
 
 def _tail(path: str, size: int = 512 * 1024) -> str:
@@ -430,6 +509,17 @@ def verify(secret: str, header: str, method: str, path: str, body: bytes, replay
     return hmac.compare_digest(want, given) and replay.first(nonce, now)
 
 
+def client(cfg: Config, header: str, method: str, path: str, body: bytes, replay: Replay, now: Optional[float] = None) -> Optional[str]:
+    """Who signed the request: "api" (VOX_AGENT_SECRET, PhotonVox's API), "gateway" (VOX_AGENT_GATEWAY_SECRET, vox-gateway on this
+    engine), or None. The main secret is tried first. A nonce is spent only by the secret that signed it, so one replay set serves both."""
+    now = time.time() if now is None else now
+    if verify(cfg.secret, header, method, path, body, replay, now):
+        return "api"
+    if cfg.gateway_secret and verify(cfg.gateway_secret, header, method, path, body, replay, now):
+        return "gateway"
+    return None
+
+
 # ---- the HTTP side ----
 
 def make_handler(cfg: Config, replay: Replay):
@@ -438,8 +528,9 @@ def make_handler(cfg: Config, replay: Replay):
         sys_version = ""
         timeout = 30          # a client that stops sending is dropped
 
-        def log_message(self, fmt: str, *args: Any) -> None:     # one line per request, never bodies
-            print(f"{self.address_string()} {self.command} {self.path} {args[1] if len(args) > 1 else ''}", flush=True)
+        def log_message(self, fmt: str, *args: Any) -> None:     # one line per request, never bodies; vox-gateway's are marked
+            who = " client=gateway" if getattr(self, "who", None) == "gateway" else ""
+            print(f"{self.address_string()} {self.command} {self.path} {args[1] if len(args) > 1 else ''}{who}", flush=True)
 
         def _send(self, code: int, payload: Dict[str, Any]) -> None:
             data = json.dumps(payload).encode()
@@ -450,6 +541,7 @@ def make_handler(cfg: Config, replay: Replay):
             self.wfile.write(data)
 
         def _handle(self) -> None:
+            self.who: Optional[str] = None
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -462,9 +554,12 @@ def make_handler(cfg: Config, replay: Replay):
             if not plausible(signature):          # nothing is read for a request that cannot be signed (VOX-B-11)
                 return self._send(401, {"error": "bad signature"})
             body = self.rfile.read(length) if length else b""
-            if not verify(cfg.secret, signature, self.command, self.path, body, replay):
+            self.who = client(cfg, signature, self.command, self.path, body, replay)
+            if self.who is None:
                 return self._send(401, {"error": "bad signature"})
-            op = ROUTES.get((self.command, self.path)) if (self.command, self.path) in cfg.operations else None
+            # vox-gateway's secret reaches only its own operations, and only those this engine allows at all; anything else does not exist
+            allowed = cfg.operations if self.who == "api" else cfg.operations & cfg.gateway_operations
+            op = ROUTES.get((self.command, self.path)) if (self.command, self.path) in allowed else None
             if op is None:
                 return self._send(404, {"error": "no such operation"})
             try:

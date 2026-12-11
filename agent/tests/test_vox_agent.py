@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import vox_agent as va  # noqa: E402
 
 SECRET = "s" * 40
+GATEWAY = "g" * 40                  # vox-gateway's own secret (VOX_AGENT_GATEWAY_SECRET): `live` only
 UUID1 = "6f3212f7-3e30-496b-96b6-2d6b083a4d87"
+PARKED = "7d0c5a10-0000-4000-8000-000000000001"          # a call parked in x.test's lot, by a transfer at 1794674300
 REPLIES = {
     "version": "FreeSWITCH Version 1.11.1-release+git~20260526T204126Z~c2c59645f6~64bit\n",
     "uptime s": "3600\n",
@@ -30,7 +32,7 @@ REPLIES = {
 <registration><user>100@y.test</user><agent>other</agent><status>Registered(UDP) expsecs(9)</status><network-ip>192.0.2.8</network-ip></registration>
 </registrations></profile>""",
     "sofia xmlstatus profile external reg": "<profile><registrations></registrations></profile>",
-    "show channels as json": json.dumps({"row_count": 4, "rows": [
+    "show channels as json": json.dumps({"row_count": 5, "rows": [
         {"uuid": "a1", "call_uuid": "a1", "direction": "inbound", "name": "sofia/internal/100@x.test", "context": "x.test", "initial_context": "x.test",
          "cid_num": "100", "dest": "2125550123", "callee_num": "", "callstate": "ACTIVE", "presence_id": "100@x.test", "accountcode": "x.test",
          "created_epoch": "1794674261", "ip_addr": "192.0.2.7"},
@@ -39,7 +41,22 @@ REPLIES = {
         {"uuid": "b1", "call_uuid": "b1", "direction": "inbound", "name": "sofia/external/3105550199@10.0.0.1", "context": "x.test",
          "initial_context": "public", "cid_num": "3105550199", "dest": "2125550400", "callstate": "RINGING", "created_epoch": "1794674263"},
         {"uuid": "c1", "call_uuid": "c1", "direction": "inbound", "name": "sofia/internal/100@y.test", "context": "y.test", "presence_id": "100@y.test",
-         "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"}]}),
+         "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"},
+        # the parked call's own leg: an outside caller that 100 parked on *5901 (a transfer into the lot), so its context is the domain's
+        {"uuid": PARKED, "call_uuid": PARKED, "direction": "inbound", "name": "sofia/external/3105550123@10.0.0.1", "context": "x.test",
+         "initial_context": "public", "cid_num": "3105550123", "dest": "*5901", "callstate": "ACTIVE", "created_epoch": "1794674250"}]}),
+    # FreeSWITCH's valet lots as `valet_info` prints them (mod_valet_parking): asked for one lot, it answers that lot. The y.test lot is here
+    # as if it had not filtered, to show the agent reads only the asked domain's lot either way.
+    "valet_info park@x.test": f"""<lots>
+  <lot name="park@x.test">
+    <extension uuid="{PARKED}">*5901</extension>
+  </lot>
+  <lot name="park@y.test">
+    <extension uuid="7d0c5a10-0000-4000-8000-0000000000f1">5907</extension>
+  </lot>
+</lots>
+""",
+    f"uuid_getvar {PARKED} transfer_source": f"1794674300:{PARKED}:bl_xfer:*5900/x.test/XML\n",
     "sofia xmlstatus gateway": f"""<gateways><gateway><name>{UUID1}</name><profile>external</profile><username>secretuser</username>
 <password>yes</password><state>NOREG</state><status>UP</status><pingtime>0.00</pingtime><uptime-usec>79396114739</uptime-usec><calls-in>4</calls-in>
 <calls-out>155</calls-out><failed-calls-in>0</failed-calls-in><failed-calls-out>2</failed-calls-out></gateway></gateways>""",
@@ -47,10 +64,13 @@ REPLIES = {
 
 
 class FakeESL(socketserver.StreamRequestHandler):
+    """FreeSWITCH's event socket in inbound mode: auth, then any number of `api` commands on the one connection, each answered in turn."""
     commands: list = []
+    connections = 0
     password = "ClueCon"
 
     def handle(self):
+        FakeESL.connections += 1
         self.wfile.write(b"Content-Type: auth/request\n\n")
         line = self.rfile.readline().decode().strip()
         self.rfile.readline()
@@ -58,20 +78,25 @@ class FakeESL(socketserver.StreamRequestHandler):
         self.wfile.write(f"Content-Type: command/reply\nReply-Text: {'+OK accepted' if ok else '-ERR invalid'}\n\n".encode())
         if not ok:
             return
-        cmd = self.rfile.readline().decode().strip()[4:]
-        self.rfile.readline()
-        FakeESL.commands.append(cmd)
-        if cmd.startswith("originate"):
-            token = cmd.split("photonvox_token=")[1].split(",")[0]
-            with open(os.environ["FAKE_LOG"], "a") as f:
-                f.write(f"x log(NOTICE PhotonVox-synthetic token={token} reached=301)\n")
-        body = REPLIES.get(cmd, "+OK\n").encode()
-        self.wfile.write(f"Content-Type: api/response\nContent-Length: {len(body)}\n\n".encode() + body)
+        while True:
+            line = self.rfile.readline().decode()
+            if not line:
+                return                                   # the agent hung up
+            self.rfile.readline()
+            assert line.startswith("api "), line
+            cmd = line.strip()[4:]
+            FakeESL.commands.append(cmd)
+            if cmd.startswith("originate"):
+                token = cmd.split("photonvox_token=")[1].split(",")[0]
+                with open(os.environ["FAKE_LOG"], "a") as f:
+                    f.write(f"x log(NOTICE PhotonVox-synthetic token={token} reached=301)\n")
+            body = REPLIES.get(cmd, "+OK\n").encode()
+            self.wfile.write(f"Content-Type: api/response\nContent-Length: {len(body)}\n\n".encode() + body)
 
 
 @pytest.fixture()
 def agent(tmp_path, monkeypatch):
-    FakeESL.commands = []
+    FakeESL.commands, FakeESL.connections = [], 0
     esl = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeESL)
     threading.Thread(target=esl.serve_forever, daemon=True).start()
     log = tmp_path / "freeswitch.log"
@@ -85,7 +110,8 @@ def agent(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     conf = tmp_path / "event_socket.conf.xml"
     conf.write_text('<configuration><settings><param name="password" value="ClueCon"/></settings></configuration>')
-    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_BIND": "127.0.0.1:0", "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
+    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_BIND": "127.0.0.1:0",
+                     "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
                      "VOX_AGENT_ESL_CONF": str(conf), "VOX_AGENT_CACHE": str(cache), "VOX_AGENT_LOG": str(log),
                      "VOX_AGENT_FUSIONPBX": str(tmp_path), "VOX_AGENT_PHP": str(php)})
     srv = va.serve(cfg)
@@ -255,12 +281,16 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
                                    "profile": "internal"}]
     assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["callstate"], c["presence"], c["created"]) for c in r["channels"]] == [
         ("a1", "a1", "inbound", False, "ACTIVE", "100", 1794674261), ("a2", "a1", "outbound", True, "ACTIVE", "", 1794674262),
-        ("b1", "b1", "inbound", True, "RINGING", "", 1794674263)]
+        ("b1", "b1", "inbound", True, "RINGING", "", 1794674263), (PARKED, PARKED, "inbound", True, "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
                               "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}]           # x.test's lot only
+    # A parked call's entry carries no channel id, number or address. Its channel is still in `channels`, as every channel in the domain is.
+    assert PARKED not in json.dumps(r["parked"]) and "3105550123" not in json.dumps(r["parked"])
     text = json.dumps(r)
-    assert "192.0.2" not in text and "secretuser" not in text and "y.test" not in text
-    assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json"} <= set(FakeESL.commands)
+    assert "192.0.2" not in text and "10.0.0.1" not in text and "secretuser" not in text and "y.test" not in text and "5907" not in text
+    assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json",
+            "valet_info park@x.test", f"uuid_getvar {PARKED} transfer_source"} <= set(FakeESL.commands)
     for bad in ({}, {"domain_name": "x.test; hupall"}, {"domain_name": "*"}):
         assert call(agent, "POST", "/v1/live", bad)[0] == 400
 
@@ -269,7 +299,181 @@ def test_live_with_nothing_registered_and_no_calls(agent, monkeypatch):
     monkeypatch.setitem(REPLIES, "show channels as json", '{"row_count": 0}')
     monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", "")
     monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "not xml")
-    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (200, {"registrations": [], "channels": [], "gateways": []})
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots>\n</lots>\n")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (200, {"registrations": [], "channels": [], "gateways": [],
+                                                                            "parked": []})
+
+
+def test_parked_calls_are_the_domains_lot_only_with_when_each_was_parked(agent, monkeypatch):
+    """A1-PLAN §12.4, SPIKES §2e: the lot is park@<domain>. `since` is the channel's last transfer (a park is one), else the channel's start
+    from the channel list, else null. Positions that are not digits are left out; a channel id that is not a UUID is never put in a command."""
+    P2, P3 = "7d0c5a10-0000-4000-8000-000000000002", "7d0c5a10-0000-4000-8000-000000000003"
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", f"""<lots>
+  <lot name="park@other.test"><extension uuid="{P2}">5950</extension></lot>
+  <lot name="PARK@X.TEST">
+    <extension uuid="{P3}">5910</extension>
+    <extension uuid="{PARKED}">*5903</extension>
+    <extension uuid="{P2}">5901</extension>
+    <extension uuid="not-a-uuid; hupall">5920</extension>
+    <extension uuid="{P3}">59 01</extension>
+    <extension uuid="{P3}">*</extension>
+    <extension>5930</extension>
+  </lot>
+</lots>""")
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P2} transfer_source", "_undef_")       # parked without a transfer: the channel's start
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P3} transfer_source", "-ERR No such channel!\n")   # gone between the two reads
+    rows = json.loads(REPLIES["show channels as json"])["rows"] + [
+        {"uuid": P2, "call_uuid": P2, "direction": "inbound", "name": "sofia/internal/101@x.test", "context": "x.test", "cid_num": "101",
+         "dest": "*5901", "callstate": "ACTIVE", "presence_id": "101@x.test", "created_epoch": "1794674290"}]
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": len(rows), "rows": rows}))
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "5901", "since": 1794674290},
+                                           {"slot": "5903", "lot_key": "*5903", "since": 1794674300},
+                                           {"slot": "5910", "lot_key": "5910", "since": None}, {"slot": "5920", "lot_key": "5920", "since": None},
+                                           {"slot": "5930", "lot_key": "5930", "since": None}]
+    getvars = [c for c in FakeESL.commands if c.startswith("uuid_getvar")]
+    assert sorted(getvars) == sorted(f"uuid_getvar {u} transfer_source" for u in (P2, PARKED, P3))
+    assert not any("hupall" in c for c in FakeESL.commands)
+
+
+def test_without_valet_parking_nothing_is_parked(agent, monkeypatch):
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "-ERR valet_info Command not found!\n")
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    assert code == 200 and r["parked"] == [] and r["registrations"]
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"] == []
+
+
+def test_at_most_a_lots_worth_of_parked_calls_is_read(agent, monkeypatch):
+    monkeypatch.setattr(va, "MAX_PARKED", 2)
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots><lot name='park@x.test'>" +
+                        "".join(f"<extension uuid='{PARKED}'>{n}</extension>" for n in (5903, 5901, 5902)) + "</lot></lots>")
+    assert [p["slot"] for p in call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"]] == ["5901", "5902"]
+
+
+def test_a_call_keyed_with_a_star_and_one_keyed_without_are_both_listed(agent, monkeypatch):
+    """5.5.12 may key a direct park as `*5901` and an auto park (valet's `auto in 5901 5999`) as `5901` in the same lot (§12.8 item 10). They
+    are two calls: both are listed, each with the lot's own key, so the gateway can build the exact pickup."""
+    P2 = "7d0c5a10-0000-4000-8000-000000000002"
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test",
+                        f"<lots><lot name='park@x.test'><extension uuid='{P2}'>5901</extension><extension uuid='{PARKED}'>*5901</extension>"
+                        "</lot></lots>")
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P2} transfer_source", f"1794674310:{P2}:bl_xfer:*5900/x.test/XML\n")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"] == [
+        {"slot": "5901", "lot_key": "*5901", "since": 1794674300}, {"slot": "5901", "lot_key": "5901", "since": 1794674310}]
+
+
+def test_live_uses_one_event_socket_connection_however_many_calls_are_parked(agent, monkeypatch):
+    """vox-gateway polls `live` every few seconds while someone watches presence (§10.1): a full lot must not cost a connection per call."""
+    uuids = [f"7d0c5a10-0000-4000-8000-{n:012d}" for n in range(5901, 6000)]
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots><lot name='park@x.test'>" +
+                        "".join(f"<extension uuid='{u}'>*{n}</extension>" for n, u in zip(range(5901, 6000), uuids)) + "</lot></lots>")
+    for n, u in zip(range(5901, 6000), uuids):
+        monkeypatch.setitem(REPLIES, f"uuid_getvar {u} transfer_source", f"{1794670000 + n}:{u}:bl_xfer:*5900/x.test/XML\n")
+    FakeESL.connections, FakeESL.commands = 0, []
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    assert code == 200 and len(r["parked"]) == 99 and r["parked"][-1] == {"slot": "5999", "lot_key": "*5999", "since": 1794675999}
+    assert FakeESL.connections == 1 and len([c for c in FakeESL.commands if c.startswith("uuid_getvar")]) == 99
+
+
+# ---- vox-gateway's own secret (A1-PLAN D19, §12.4) ----
+
+def test_the_gateways_secret_reads_live_and_nothing_else(agent):
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and r["registrations"]
+    before = list(FakeESL.commands)
+    check = {"kind": "route", "number": "19005550100", "domain_name": "x.sip.test", "domain_uuid": UUID1, "token": "0123456789abcdef"}
+    for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]}),
+                               ("POST", "/v1/rescan", {"profiles": ["external"], "kill": [UUID1]}), ("POST", "/v1/reloadacl", {}),
+                               ("POST", "/v1/seed-domain", {}), ("POST", "/v1/check", check),
+                               ("POST", "/v1/door-calls", {"domain_name": "x.test", "extension": "701", "since": 0}),
+                               ("POST", "/v1/sound", {"domain_name": "x.test", "name": "photonvox-" + "e" * 32 + ".wav", "data": ""})):
+        assert call(agent, method, path, body, secret=GATEWAY) == (404, {"error": "no such operation"}), path
+    assert FakeESL.commands == before                                  # nothing reached FreeSWITCH
+    assert (agent["cache"] / "dialplan.x.test").exists() and not (agent["tmp"] / "php.ran").exists()
+    assert call(agent, "GET", "/v1/status")[0] == 200                  # the API's secret still reaches everything
+
+
+def test_a_wrong_secret_is_refused_and_the_gateways_only_where_it_is_configured(agent):
+    for secret in ("x" * 40, GATEWAY[:-1] + "h", SECRET + GATEWAY):
+        assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=secret) == (401, {"error": "bad signature"})
+    agent["cfg"].gateway_secret = ""                                   # an engine without the gateway's line
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY) == (401, {"error": "bad signature"})
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[0] == 200
+
+
+def test_a_gateway_signature_cannot_be_replayed_or_moved(agent):
+    data = json.dumps({"domain_name": "x.test"}).encode()
+    sig = va.sign(GATEWAY, "POST", "/v1/live", data)
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=sig)[0] == 200
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=sig)[0] == 401          # the same signature twice
+    assert call(agent, "POST", "/v1/live", {"domain_name": "y.test"}, sig=va.sign(GATEWAY, "POST", "/v1/live", data))[0] == 401
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, t=int(time.time()) - 400, secret=GATEWAY)[0] == 401
+    # one replay set for both clients: a nonce the API spent cannot be spent again under the gateway's secret
+    t, nonce = int(time.time()), "ab" * 12
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=va.sign(SECRET, "POST", "/v1/live", data, t, nonce))[0] == 200
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=va.sign(GATEWAY, "POST", "/v1/live", data, t, nonce))[0] == 401
+
+
+def test_who_signed(agent):
+    cfg, replay, body = agent["cfg"], va.Replay(), b"{}"
+    assert va.client(cfg, va.sign(SECRET, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) == "api"
+    assert va.client(cfg, va.sign(GATEWAY, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) == "gateway"
+    assert va.client(cfg, va.sign("z" * 40, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) is None
+    assert va.client(cfg, "nonsense", "POST", "/v1/live", body, replay) is None
+
+
+def test_the_gateway_is_held_to_the_engines_operations_and_domains(agent):
+    cfg = agent["cfg"]
+    cfg.domains = frozenset({"x.test"})
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "other.test"}, secret=GATEWAY)
+    assert code == 400 and "not a domain PhotonVox manages" in r["error"]
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test; hupall"}, secret=GATEWAY)[0] == 400
+    cfg.operations = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_OPERATIONS": "status,check"}).operations
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY) == (404, {"error": "no such operation"})
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (404, {"error": "no such operation"})
+
+
+def test_the_gateways_requests_are_marked_in_the_log_and_the_secret_never_is(agent, capsys):
+    call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    call(agent, "POST", "/v1/reloadacl", {}, secret=GATEWAY)
+    call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    lines = [x for x in capsys.readouterr().out.splitlines() if "/v1/" in x]
+    assert [x.split(" ", 1)[1] for x in lines] == ["POST /v1/live 200 client=gateway", "POST /v1/reloadacl 404 client=gateway",
+                                                   "POST /v1/live 200"]
+    assert GATEWAY not in "\n".join(lines) and SECRET not in "\n".join(lines)
+
+
+@pytest.mark.parametrize("env,refusal", [
+    ({"VOX_AGENT_GATEWAY_SECRET": "g" * 31}, "VOX_AGENT_GATEWAY_SECRET must be 32"),
+    ({"VOX_AGENT_GATEWAY_SECRET": SECRET}, "must differ from VOX_AGENT_SECRET"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": "status"}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": "live,check"}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": ""}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": " , "}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_OPERATIONS": "sound"}, "VOX_AGENT_GATEWAY_OPERATIONS"),           # refused even before a secret is set
+])
+def test_the_gateways_settings_that_refuse_to_start(env, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", **env})
+
+
+def test_the_gateways_settings_that_start():
+    base = {"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"}
+    cfg = va.Config(base)
+    assert cfg.gateway_secret == "" and cfg.gateway_operations == {("POST", "/v1/live")}       # no second client unless a secret is set
+    for ops in (None, "live", " live ", "live,live"):
+        cfg = va.Config({**base, "VOX_AGENT_GATEWAY_SECRET": GATEWAY, **({} if ops is None else {"VOX_AGENT_GATEWAY_OPERATIONS": ops})})
+        assert cfg.gateway_secret == GATEWAY and cfg.gateway_operations == {("POST", "/v1/live")}
+    assert va.GATEWAY_OPERATIONS == {"live"}
+
+
+def test_the_changes_file_names_this_version():
+    """Agent versions are raised in merge order and agent/CHANGES records each (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4)."""
+    import re
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CHANGES")
+    versions = re.findall(r"^(\d+\.\d+\.\d+) \(", open(path).read(), re.M)
+    assert versions and versions[0] == va.VERSION and len(set(versions)) == len(versions)
 
 
 def test_a_line_written_just_before_the_log_rotated_is_still_read(tmp_path):
@@ -300,6 +504,28 @@ def test_an_event_socket_that_closes_is_an_error_and_blank_lines_between_message
     srv.shutdown()
 
 
+def test_a_message_that_is_not_an_api_reply_is_an_error(tmp_path):
+    """One connection carries several commands (`live`), so whatever FreeSWITCH sends that is not an api reply (its disconnect notice as it
+    stops) must fail the operation, never be read as the next command's answer."""
+    class Stopping(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.wfile.write(b"Content-Type: auth/request\n\n")
+            self.rfile.readline(), self.rfile.readline()
+            self.wfile.write(b"Content-Type: command/reply\nReply-Text: +OK accepted\n\n")
+            self.rfile.readline(), self.rfile.readline()
+            body = b"Disconnected, goodbye.\nSee you at ClueCon! http://www.cluecon.com/\n"
+            self.wfile.write(b"Content-Type: text/disconnect-notice\nContent-Length: %d\n\n" % len(body) + body)
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Stopping)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL": f"127.0.0.1:{srv.server_address[1]}", "VOX_AGENT_ESL_PASSWORD": "pw"})
+    with pytest.raises(ConnectionError, match="not an api reply"):
+        va.esl_api(cfg, "valet_info park@x.test")
+    with pytest.raises(ConnectionError):
+        va.live(cfg, {"domain_name": "x.test"})
+    srv.shutdown()
+
+
 def test_the_password_is_read_from_the_event_socket_configuration(tmp_path):
     conf = tmp_path / "c.xml"
     conf.write_text('<c><settings><param name="listen-ip" value="127.0.0.1"/><param name="password" value="Secret1"/></settings></c>')
@@ -322,6 +548,25 @@ def test_photonvoxs_own_client_speaks_to_this_agent(agent):
         a.check("route", "911", "x.sip.test", UUID1, "fedcba9876543211")
     with pytest.raises(AgentError, match="401"):
         HttpAgent(agent["url"], "x" * 40).reload_acl()
+
+
+def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
+    """The same HttpAgent (api/app/engine/agent.py) holding the gateway's secret, as vox-gateway's Go client will sign: `live` answers,
+    with `parked`; every other operation is refused as absent, and a wrong secret is refused."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "api"))
+    from app.engine.agent import AgentError, HttpAgent
+    a = HttpAgent(agent["url"], GATEWAY)
+    r = a.live("x.test")
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
+    for refused in (a.status, a.reload_acl, a.seed_domain, lambda: a.clear_cache(["dialplan.x.test"]),
+                    lambda: a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543212"),
+                    lambda: a.door_calls("x.test", "701", 0)):
+        with pytest.raises(AgentError, match="404"):
+            refused()
+    assert not any(c.startswith("originate") for c in FakeESL.commands)
+    with pytest.raises(AgentError, match="401"):
+        HttpAgent(agent["url"], "x" * 40).live("x.test")
+    assert HttpAgent(agent["url"], SECRET).live("x.test")["parked"] == r["parked"]        # the API's own secret reads the same
 
 
 def test_a_spoken_greeting_is_written_whole_into_the_domains_recordings(agent, tmp_path):
@@ -496,3 +741,93 @@ def test_a_first_install_writes_the_secret_bind_and_operations(tmp_path):
     secret = (tmp_path / "home" / ".config" / "photonvox" / "agent-engine.secret").read_text().strip()
     assert lines == [f"VOX_AGENT_SECRET={secret}", "VOX_AGENT_BIND=10.10.0.60:8780", "VOX_AGENT_OPERATIONS=status,check"]
     assert (envfile.parent.parent / "opt" / "vox-agent" / "vox_agent.py").exists()
+
+
+def test_a_first_install_with_the_gateway_writes_its_secret_and_operations(tmp_path):
+    """A1-PLAN §12.4: on staging, agent/install.sh gains the two lines. The gateway's secret is made on the runner (0600) and never printed."""
+    envfile, run = _installer(tmp_path)
+    r = run("10.10.0.60:8780", "status,check,live", "--gateway")
+    assert r.returncode == 0, r.stderr
+    folder = tmp_path / "home" / ".config" / "photonvox"
+    secret, gw = (folder / "agent-engine.secret").read_text().strip(), (folder / "agent-gateway-engine.secret").read_text().strip()
+    assert len(gw) == 64 and gw != secret and (folder / "agent-gateway-engine.secret").stat().st_mode & 0o777 == 0o600
+    lines = envfile.read_text().splitlines()
+    assert lines == [f"VOX_AGENT_SECRET={secret}", "VOX_AGENT_BIND=10.10.0.60:8780", "VOX_AGENT_OPERATIONS=status,check,live",
+                     f"VOX_AGENT_GATEWAY_SECRET={gw}", "VOX_AGENT_GATEWAY_OPERATIONS=live"]
+    assert secret not in r.stdout + r.stderr and gw not in r.stdout + r.stderr and "live only" in r.stdout
+    cfg = va.Config({**dict(x.split("=", 1) for x in lines), "VOX_AGENT_ESL_PASSWORD": "pw"})      # the agent starts with that file
+    assert cfg.gateway_secret == gw and cfg.gateway_operations == {("POST", "/v1/live")}
+
+
+def test_an_update_adds_the_gateway_once_keeps_it_and_takes_it_away(tmp_path):
+    envfile, run = _installer(tmp_path)
+    live = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_BIND=10.10.0.21:8781\nVOX_AGENT_OPERATIONS=status,cache/delete,check,live\nVOX_AGENT_DOMAINS=x.test\n"
+    envfile.write_text(live)
+    r = run("--gateway")
+    assert r.returncode == 0, r.stderr
+    gw_file = tmp_path / "home" / ".config" / "photonvox" / "agent-gateway-engine.secret"
+    gw = gw_file.read_text().strip()
+    with_gateway = live + f"VOX_AGENT_GATEWAY_SECRET={gw}\nVOX_AGENT_GATEWAY_OPERATIONS=live\n"
+    assert envfile.read_text() == with_gateway and gw not in r.stdout + r.stderr
+    assert not (tmp_path / "home" / ".config" / "photonvox" / "agent-engine.secret").exists()     # an update needs no main secret here
+    assert run("--gateway").returncode == 0 and envfile.read_text() == with_gateway                 # a rerun repeats nothing, same secret
+    envfile.write_text(live + "VOX_AGENT_GATEWAY_SECRET=" + "o" * 64 + "\nVOX_AGENT_GATEWAY_OPERATIONS=live\n")
+    assert run("--gateway").returncode == 0 and envfile.read_text() == with_gateway                 # the runner's copy is the one set
+    r = run("", "status,check,live")                                                                 # an update without the flag keeps them
+    assert r.returncode == 0, r.stderr
+    kept = envfile.read_text()
+    assert f"VOX_AGENT_GATEWAY_SECRET={gw}\n" in kept and "VOX_AGENT_GATEWAY_OPERATIONS=live\n" in kept
+    assert "VOX_AGENT_OPERATIONS=status,check,live\n" in kept and gw not in r.stdout + r.stderr
+    r = run("--gateway-off")
+    assert r.returncode == 0, r.stderr
+    assert "GATEWAY" not in envfile.read_text() and envfile.read_text() == kept.replace(
+        f"VOX_AGENT_GATEWAY_SECRET={gw}\nVOX_AGENT_GATEWAY_OPERATIONS=live\n", "")
+    assert gw_file.read_text().strip() == gw                                                         # the local copy is kept
+
+
+@pytest.mark.parametrize("held", ["", "short", "\n", "g" * 31, "g" * 40 + " " + "g" * 23, "g" * 32 + "\n" + "g" * 32, "k" * 64, "m" * 64])
+def test_the_installer_refuses_a_gateway_secret_the_agent_would_refuse_before_anything_is_touched(tmp_path, held):
+    """The runner's file is checked before any ssh with the agent's own Config (empty, short, not one line of letters and digits), and on the
+    engine against VOX_AGENT_SECRET (`k` * 64 here). `m` * 64 is the runner's own copy of the main secret. A restart with a secret the agent
+    refuses would leave the engine without an agent until someone fixed the file by hand; an empty one would turn the gateway off."""
+    envfile, run = _installer(tmp_path)
+    engine = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=status,check,live\n"
+    envfile.write_text(engine)
+    folder = tmp_path / "home" / ".config" / "photonvox"
+    folder.mkdir(parents=True)
+    (folder / "agent-engine.secret").write_text("m" * 64 + "\n")
+    (folder / "agent-gateway-engine.secret").write_text(held)
+    r = run("--gateway", "", "status,check,live,door-calls")
+    assert r.returncode != 0 and "agent-gateway-engine.secret" in r.stderr, r.stdout + r.stderr
+    assert envfile.read_text() == engine and not (tmp_path / "engine" / "opt").exists()          # nothing written (not even the list)
+    assert "secret set" not in r.stdout and not any(part in r.stdout + r.stderr for part in held.split() if len(part) >= 32)   # never printed
+    assert (folder / "agent-gateway-engine.secret").read_text() == held                         # the runner's file is never replaced
+
+
+def test_the_installer_says_when_the_engine_does_not_allow_live(tmp_path):
+    """The gateway may call only what both lists allow (VOX_AGENT_OPERATIONS and VOX_AGENT_GATEWAY_OPERATIONS): without `live` on the engine
+    it is refused everything, and the installer says so instead of "it may read live only"."""
+    envfile, run = _installer(tmp_path)
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=status,check\n")
+    r = run("--gateway")
+    assert r.returncode == 0, r.stderr
+    assert "live only" not in r.stdout and "leaves out live" in r.stderr and "VOX_AGENT_GATEWAY_OPERATIONS=live" in envfile.read_text()
+    r = run("--gateway", "", "status,check,live")                                  # the operations given on the same run count
+    assert r.returncode == 0 and "live only" in r.stdout and "leaves out live" not in r.stderr, r.stdout + r.stderr
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=live,status\nVOX_AGENT_OPERATIONS= status , check\n")
+    r = run("--gateway")                                                           # the last line counts, as it does for systemd
+    assert r.returncode == 0 and "leaves out live" in r.stderr, r.stdout + r.stderr
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\n")                    # no list: every operation
+    r = run("--gateway")
+    assert r.returncode == 0 and "live only" in r.stdout and "leaves out live" not in r.stderr, r.stdout + r.stderr
+
+
+def test_the_installers_gateway_options_are_checked_before_anything_is_touched(tmp_path):
+    envfile, run = _installer(tmp_path)
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\n")
+    for args in (("--gateway", "--gateway-off"), ("--gatway",), ("--gateway", "", "status,reboot"), ("--gateway-off", "nonsense")):
+        r = run(*args)
+        assert r.returncode != 0, args
+    assert envfile.read_text() == "VOX_AGENT_SECRET=" + "k" * 64 + "\n"
+    assert not (tmp_path / "home" / ".config").exists()
+    assert not (tmp_path / "engine" / "opt").exists()

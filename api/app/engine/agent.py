@@ -38,7 +38,8 @@ class Agent(Protocol):
         """A door station's calls since then, as its dial plan logged them: {"call", "started", "answered", "callee"} (read only)."""
 
     def live(self, domain_name: str) -> Dict[str, Any]:
-        """The domain right now (read only): {"registrations": [...], "channels": [...], "gateways": [...]} (vox-agent's /v1/live)."""
+        """The domain right now (read only): {"registrations": [...], "channels": [...], "gateways": [...], "parked": [...]} (vox-agent's
+        /v1/live; `parked`, entries {"slot", "lot_key", "since"}, from agent 0.2.0 on, so absent on older agents)."""
 
 
 class AgentError(Exception):

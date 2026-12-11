@@ -1,0 +1,19 @@
+vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
+raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
+
+0.2.0 (2026-12-11, A1 P8; not installed anywhere yet)
+- A second, optional client secret for vox-gateway on the same engine: VOX_AGENT_GATEWAY_SECRET (32+ characters, not the main secret).
+  A request signed with it may call only VOX_AGENT_GATEWAY_OPERATIONS, whose default and only allowed value is `live`; any other value
+  refuses to start. Everything else signed with it is refused as if it did not exist (404). VOX_AGENT_OPERATIONS and VOX_AGENT_DOMAINS
+  limit it as they limit the API. Its requests are marked `client=gateway` in the agent's log.
+- `live` gains `parked: [{"slot", "lot_key", "since"}]`: the domain's valet lot `park@<domain>` from `valet_info`, that lot only, one
+  entry per call. `lot_key` is the lot's own key (`*5901` or `5901`: both forms are listed); `slot` is that key without a leading `*`, so
+  two entries may share it; `since` is unix seconds (the channel's last transfer, else its start, else null).
+- `live` runs all its event socket commands over one connection (before: one connection per command, so one more per parked call).
+- agent/install.sh: `--gateway` makes or reuses the gateway's secret on the runner and sets the two lines; `--gateway-off` removes them.
+  Before anything on the engine is touched, the runner's file is checked with the agent's own Config, and the engine refuses one equal to
+  its VOX_AGENT_SECRET. It warns when the engine's VOX_AGENT_OPERATIONS leaves out `live`. Runner secret files are written whole.
+
+0.1.0 (Step 3 to 2026-12-10; eccbea08 runs on CT 600 since 2026-12-10)
+- The signed operations status, cache/delete, rescan, reloadacl, seed-domain, sound, door-calls, live and check; VOX_AGENT_OPERATIONS
+  and VOX_AGENT_DOMAINS; check calls that leave no call record. The version was not raised while these were added.
