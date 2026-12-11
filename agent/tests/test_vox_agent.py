@@ -24,6 +24,7 @@ REPLIES = {
     "sofia status": "  Name  Type  Data  State\n  external  profile  sip:mod_sofia@10.10.0.60:5080  RUNNING (0)\n  internal  profile  sip:mod_sofia@10.10.0.60:5060  RUNNING (0)\n",
     "sofia status gateway": f"Profile::Gateway-Name\tData\tState\n external::{UUID1}\tsip:x@10.10.0.80:5071\tNOREG\t0.00\n",
     "show registrations count": "2 total.\n",
+    "show calls count": "1 total.\n",
     "reloadacl": "+OK acl reloaded\n",
     "sofia xmlstatus profile internal reg": """<?xml version="1.0"?><profile><registrations>
 <registration><user>100@x.test</user><contact>&lt;sip:100@192.0.2.7:5101&gt;</contact><agent>Grandstream GRP2614 1.0.11.7</agent>
@@ -133,10 +134,14 @@ def call(a, method, path, body=None, secret=SECRET, t=None, sig=None):
 
 
 def test_status_reports_freeswitch_profiles_gateways_and_registrations(agent):
+    FakeESL.connections = 0
     code, s = call(agent, "GET", "/v1/status")
     assert code == 200 and s["agent"] == va.VERSION and "1.11.1" in s["freeswitch"] and s["uptime_s"] == 3600
     assert s["profiles"] == [{"name": "external", "state": "RUNNING"}, {"name": "internal", "state": "RUNNING"}]
     assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG"}] and s["registrations"] == 2
+    # 0.3.0 (STEP5-PLAN §3.10): the engine's load, and what this agent allows (every operation here; domains not limited)
+    assert s["calls"] == 1 and s["operations"] == sorted(path[4:] for _m, path in va.ROUTES) and s["domains_limited"] is False
+    assert FakeESL.connections == 1                                     # every command over one event socket connection
 
 
 def test_cache_entries_are_deleted_by_name_only(agent):
@@ -278,10 +283,13 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
     assert code == 200
     assert r["registrations"] == [{"extension": "100", "agent": "Grandstream GRP2614 1.0.11.7", "expires_s": 648, "reachable": True,
-                                   "profile": "internal"}]
-    assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["callstate"], c["presence"], c["created"]) for c in r["channels"]] == [
-        ("a1", "a1", "inbound", False, "ACTIVE", "100", 1794674261), ("a2", "a1", "outbound", True, "ACTIVE", "", 1794674262),
-        ("b1", "b1", "inbound", True, "RINGING", "", 1794674263), (PARKED, PARKED, "inbound", True, "ACTIVE", "", 1794674250)]
+                                   "ping": "reachable", "profile": "internal"}]
+    assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["profile"], c["callstate"], c["presence"], c["created"])
+            for c in r["channels"]] == [
+        ("a1", "a1", "inbound", False, "internal", "ACTIVE", "100", 1794674261),
+        ("a2", "a1", "outbound", True, "external", "ACTIVE", "", 1794674262),
+        ("b1", "b1", "inbound", True, "external", "RINGING", "", 1794674263),
+        (PARKED, PARKED, "inbound", True, "external", "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
                               "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
     assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}]           # x.test's lot only
@@ -302,6 +310,167 @@ def test_live_with_nothing_registered_and_no_calls(agent, monkeypatch):
     monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots>\n</lots>\n")
     assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (200, {"registrations": [], "channels": [], "gateways": [],
                                                                             "parked": []})
+
+
+# ---- 0.3.0: what PhotonVox's monitor reads (STEP5-PLAN §3.10). Read only; every field an older client reads is still sent ----
+
+def _registrations(*rows):
+    return "<profile><registrations>" + "".join(rows) + "</registrations></profile>"
+
+
+def test_each_registration_says_whether_it_answers_pings_three_ways(agent, monkeypatch):
+    """`ping` from FreeSWITCH's raw ping-status: reachable, unreachable, or other for anything else or nothing. A profile that does not ping
+    still reads "Reachable": PhotonVox reads `ping` with its own `pinging_profiles`. `reachable` is kept as 0.1.0 and 0.2.0 sent it."""
+    found = [("101", "Reachable"), ("102", "Unreachable"), ("103", None), ("104", ""), ("105", "Pinging"), ("106", " Unreachable\n"),
+             ("107", "reachable")]
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", _registrations(*(
+        f"<registration><user>{e}@x.test</user><agent>Yealink SIP-T54W 96.86.0.100</agent><status>Registered(UDP) expsecs(300)</status>"
+        + ("" if p is None else f"<ping-status>{p}</ping-status>") + "</registration>" for e, p in found)))
+    r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
+    assert [(x["extension"], x["ping"], x["reachable"]) for x in r["registrations"]] == [
+        ("101", "reachable", True), ("102", "unreachable", False), ("103", "other", False), ("104", "other", False),
+        ("105", "other", False), ("106", "unreachable", False), ("107", "other", False)]
+
+
+def test_registrations_on_every_running_profile_carry_their_profile(agent, monkeypatch):
+    """The app's profile (`apps`, SPIKES §2b) and a trunk's own profile are read like `internal`; a stopped profile is not read."""
+    monkeypatch.setitem(REPLIES, "sofia status", REPLIES["sofia status"] + "  apps  profile  sip:mod_sofia@127.0.0.1:5090  RUNNING (0)\n"
+                        "  htc  profile  sip:mod_sofia@10.10.0.60:5082  DOWN (0)\n")
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus profile apps reg", _registrations(
+        "<registration><user>101@x.test</user><agent>PhotonVox-Gateway/0.1.0 device=4b1c</agent><status>Registered(TCP) expsecs(60)</status>"
+        "<ping-status>Reachable</ping-status></registration>"))
+    r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
+    assert [(x["extension"], x["profile"], x["ping"]) for x in r["registrations"]] == [("100", "internal", "reachable"),
+                                                                                       ("101", "apps", "reachable")]
+    assert "sofia xmlstatus profile htc reg" not in FakeESL.commands
+
+
+@pytest.mark.parametrize("name,profile,gateway", [
+    ("sofia/internal/101@x.test", "internal", False),
+    ("sofia/htc/+17245550100", "htc", False),             # CT 600 takes HTC on its own profile: PhotonVox maps it (trunk_profiles)
+    ("sofia/external/+12125550123", "external", True),
+    (f"sofia/gateway/{UUID1}/+12125550123", None, True),  # FreeSWITCH's dial form, not a profile
+    ("loopback/101-a", None, False),
+    ("loopback/101-b", None, False),
+    ("sofia/192.0.2.7/101", None, False),                 # never an address, whatever a name holds
+    ("sofia/[2001:db8::7]/101", None, False),
+    ("sofia/Internal/101@x.test", None, False),           # not shaped like a profile's name
+    ("sofia/internal", None, False),
+    ("sofia//101", None, False),
+    ("", None, False),
+    (None, None, False),
+])
+def test_each_channel_names_its_sip_profile_never_an_address(agent, monkeypatch, name, profile, gateway):
+    row = {"uuid": "z1", "call_uuid": "z1", "direction": "inbound", "name": name, "context": "x.test", "cid_num": "101", "dest": "102",
+           "callstate": "ACTIVE", "created_epoch": "1794674261"}
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": 1, "rows": [row]}))
+    channels = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["channels"]
+    assert [(c["profile"], c["gateway"]) for c in channels] == [(profile, gateway)]
+
+
+def test_status_says_which_operations_are_allowed_and_whether_domains_are_limited_never_which(agent, monkeypatch):
+    limited = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_OPERATIONS": "status,cache/delete,check,live",
+                         "VOX_AGENT_DOMAINS": "huepc.pbx-pa.example.test"})
+    agent["cfg"].operations, agent["cfg"].domains = limited.operations, limited.domains       # CT 600's settings (engine/live/vox-agent-live.env)
+    code, s = call(agent, "GET", "/v1/status")
+    assert code == 200 and s["operations"] == ["cache/delete", "check", "live", "status"] and s["domains_limited"] is True
+    assert "huepc" not in json.dumps(s)
+    monkeypatch.setitem(REPLIES, "show calls count", "-ERR no reply\n")
+    monkeypatch.setitem(REPLIES, "show registrations count", "")
+    s = call(agent, "GET", "/v1/status")[1]
+    assert s["calls"] is None and s["registrations"] is None
+
+
+def test_every_field_an_older_client_reads_is_still_sent(agent):
+    """Backward compatible (STEP5-PLAN §3.10): 0.3.0 only adds. These are the fields 0.1.0 and 0.2.0 sent, and the API's dashboard, the
+    operator's `set-agent` and vox-gateway read."""
+    s = call(agent, "GET", "/v1/status")[1]
+    assert {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} <= set(s)
+    assert set(s) - {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} == {"operations", "domains_limited", "calls"}
+    r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
+    assert set(r) == {"registrations", "channels", "gateways", "parked"}
+    assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping"}
+    assert {frozenset(c) for c in r["channels"]} == {frozenset({"uuid", "call", "direction", "gateway", "cid_num", "dest", "callee_num",
+                                                                "callstate", "presence", "created", "profile"})}
+
+
+ADDRESSES = ("192.0.2.7", "192.0.2.8", "198.51.100.9", "203.0.113.5", "10.10.0.60", "10.0.0.1", "2001:db8::7", "2001:db8:0:1::5", "fe80::1")
+
+
+def _addresses(answer):
+    """Every piece of text in an answer that reads as an IPv4 or IPv6 address, with where it is, the phones' own User-Agents left out (each
+    is passed on as the phone sent it; what PhotonVox stores of one is scrubbed by api/app/monitor/classify.scrub)."""
+    import ipaddress
+    import re
+    found = []
+
+    def walk(v, where):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if not (k == "agent" and where.startswith(".registrations[")):
+                    walk(x, f"{where}.{k}")
+        elif isinstance(v, list):
+            for i, x in enumerate(v):
+                walk(x, f"{where}[{i}]")
+        elif isinstance(v, str):
+            for token in re.split(r"[^0-9A-Fa-f.:]+", v):
+                for t in {token, token.strip(".:")}:
+                    try:
+                        ipaddress.ip_address(t)
+                        found.append((where, t))
+                    except ValueError:
+                        pass
+    walk(answer, "")
+    return found
+
+
+def test_no_answer_carries_an_ip_shaped_string(agent, monkeypatch):
+    """The engine's listings are full of addresses (a profile's, a gateway's proxy and contact, a phone's contact, network address and
+    Call-ID, a channel's name and address). None reaches an answer: `status`, `live` (`profile` included), `door-calls`, a refusal, an
+    engine failure. The fixtures hold IPv4 and IPv6 both."""
+    monkeypatch.setitem(REPLIES, "sofia status", "  Name  Type  Data  State\n"
+                        "  external  profile  sip:mod_sofia@10.10.0.60:5080  RUNNING (0)\n"
+                        "  internal  profile  sip:mod_sofia@[2001:db8:0:1::5]:5060  RUNNING (0)\n"
+                        "  10.10.0.60  alias  internal  ALIASED\n  2001:db8:0:1::5  alias  internal  ALIASED\n"
+                        "  htc  profile  sip:mod_sofia@203.0.113.5:5082  RUNNING (2)\n")
+    monkeypatch.setitem(REPLIES, "sofia status gateway", f"Profile::Gateway-Name\tData\tState\n external::{UUID1}\tsip:x@198.51.100.9:5071\tREGED\t0.01\n"
+                        f" htc::{UUID1[:-1]}2\tsip:y@[fe80::1]:5060\tNOREG\t0.00\n")
+    reg = ("<registration><call-id>8f1@{ip}</call-id><user>{ext}@x.test</user><contact>&lt;sip:{ext}@{host}:5060;transport=udp&gt;</contact>"
+           "<agent>Grandstream GRP2614 1.0.11.7</agent><status>Registered(UDP)(unknown) exp(2026-12-11 16:48:35) expsecs(600)</status>"
+           "<ping-status>Reachable</ping-status><ping-time>12.30</ping-time><host>staging-engine</host><network-ip>{ip}</network-ip>"
+           "<network-port>5061</network-port><sip-auth-user>{ext}</sip-auth-user><sip-auth-realm>x.test</sip-auth-realm></registration>")
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus profile internal reg", _registrations(
+        reg.format(ip="192.0.2.7", host="192.0.2.7", ext="101"), reg.format(ip="2001:db8::7", host="[2001:db8::7]", ext="102")))
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus profile htc reg", _registrations())
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": 3, "rows": [
+        {"uuid": "c1", "call_uuid": "c1", "direction": "inbound", "name": "sofia/internal/101@192.0.2.7:5060", "context": "x.test",
+         "cid_num": "101", "dest": "4125550190", "callstate": "ACTIVE", "presence_id": "101@x.test", "ip_addr": "192.0.2.7",
+         "created_epoch": "1794674261", "hostname": "staging-engine"},
+        {"uuid": "c2", "call_uuid": "c1", "direction": "outbound", "name": "sofia/htc/+14125550190@203.0.113.5", "context": "x.test",
+         "cid_num": "+14125550100", "dest": "+14125550190", "callstate": "ACTIVE", "ip_addr": "203.0.113.5", "created_epoch": "1794674262"},
+        {"uuid": "c3", "call_uuid": "c3", "direction": "inbound", "name": "sofia/internal/102@[2001:db8::7]:5060", "context": "x.test",
+         "cid_num": "102", "dest": "101", "callstate": "RINGING", "presence_id": "102@x.test", "ip_addr": "2001:db8::7",
+         "created_epoch": "1794674263"}]}))
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", f"""<gateways><gateway><name>{UUID1}</name><profile>external</profile>
+<scheme>Digest</scheme><realm>198.51.100.9</realm><username>secretuser</username><password>yes</password><from>&lt;sip:x@198.51.100.9&gt;</from>
+<contact>&lt;sip:gw+{UUID1}@10.10.0.60:5080;transport=udp;gw={UUID1}&gt;</contact><exten>x</exten><to>sip:x@198.51.100.9</to>
+<proxy>sip:198.51.100.9:5071</proxy><context>public</context><expires>3600</expires><freq>3600</freq><ping>0</ping><pingfreq>0</pingfreq>
+<state>REGED</state><status>UP</status><pingtime>0.00</pingtime><uptime-usec>1</uptime-usec><calls-in>0</calls-in><calls-out>1</calls-out>
+<failed-calls-in>0</failed-calls-in><failed-calls-out>0</failed-calls-out></gateway></gateways>""")
+    answers = {"status": call(agent, "GET", "/v1/status"), "live": call(agent, "POST", "/v1/live", {"domain_name": "x.test"}),
+               "door-calls": call(agent, "POST", "/v1/door-calls", {"domain_name": "x.test", "extension": "701", "since": 0}),
+               "refused": call(agent, "POST", "/v1/live", {"domain_name": "x.test@192.0.2.7"})}
+    assert answers["status"][1]["profiles"] == [{"name": "external", "state": "RUNNING"}, {"name": "internal", "state": "RUNNING"},
+                                                {"name": "htc", "state": "RUNNING"}]
+    live = answers["live"][1]
+    assert [c["profile"] for c in live["channels"]] == ["internal", "htc", "internal"] and len(live["registrations"]) == 2
+    agent["cfg"].esl = ("127.0.0.1", 1)                    # the event socket down: the engine failed, said by its kind only
+    answers["failed"] = call(agent, "GET", "/v1/status")
+    assert answers["failed"] == (500, {"error": "ConnectionRefusedError"}) and answers["refused"][0] == 400
+    for what, (_code, answer) in answers.items():
+        assert _addresses(answer) == [], what
+        assert not [a for a in ADDRESSES if a in json.dumps(answer)], what
+        assert "secretuser" not in json.dumps(answer) and "staging-engine" not in json.dumps(answer), what
 
 
 def test_parked_calls_are_the_domains_lot_only_with_when_each_was_parked(agent, monkeypatch):
