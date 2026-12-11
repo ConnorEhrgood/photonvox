@@ -1,0 +1,61 @@
+// What a person dialed, read the way route() needs it (docs/A1-PLAN.md §11.4 rules 1–3; ARCHITECTURE §18a part 4, layer 1). Pure and
+// synchronous. CRITICAL: 100% lines and branches.
+//
+// Normalizing is deliberately forgiving, because no form of an emergency number may be refused: every space (any Unicode whitespace) and
+// each of -().  is dropped, and a decimal digit in any script (full-width, Arabic-Indic…) counts as its ASCII digit. What is left must be
+// the contract's dialed form, `^\+?[0-9*#]{1,32}$`, or the input is invalid.
+
+/** 911 is always an emergency number, whatever the configuration says (rule 4). */
+export const EMERGENCY_911 = '911'
+/** The address read-back test (ARCHITECTURE decision 23): it follows 911's path, without a Kari's Law notification. */
+export const ADDRESS_TEST_933 = '933'
+/**
+ * The list an app passes as `RouteConfig.emergency` unless it has its own (ARCHITECTURE §18a part 4: "911 always, 112 and the other common
+ * ones"). 112 is the GSM emergency number; US carriers route it to 911.
+ */
+export const COMMON_EMERGENCY: readonly string[] = ['911', '112']
+
+/** The contract's form of a dialed number (contract/calling/v1 `to`). */
+export const DIALED_FORM = /^\+?[0-9*#]{1,32}$/u
+
+const DROPPED = /^[\s\-().]$/u
+const DECIMAL = /^\p{Nd}$/u
+
+export interface Dialed {
+  /** The number as it would be sent: digits, `*`, `#` and a leading `+`. Empty when nothing was left. */
+  readonly text: string
+  /** `text` is the contract's dialed form. */
+  readonly valid: boolean
+  /** `text` without its leading `+`. */
+  readonly core: string
+  /** A feature code: `core` starts with `*` or `#` (rule 2), so `*911` is not an emergency number. */
+  readonly feature: boolean
+}
+
+/**
+ * The ASCII digit for a decimal digit in any script. Unicode encodes every decimal digit (Nd) in runs of ten, 0 to 9 in order (a stability
+ * policy), and adjacent runs are whole, so a digit's value is the number of Nd code points right before it, modulo 10.
+ */
+export function asciiDigit(ch: string): string {
+  if (!DECIMAL.test(ch)) return ch
+  const cp = ch.codePointAt(0) as number
+  let before = 0
+  while (DECIMAL.test(String.fromCodePoint(cp - before - 1))) before++
+  return String(before % 10)
+}
+
+/** Rule 1: drop the formatting, keep digits, `*`, `#` and a leading `+`. Anything else makes the input invalid, not shorter. */
+export function normalize(dialed: string): Dialed {
+  let text = ''
+  for (const ch of typeof dialed === 'string' ? dialed : '') {
+    if (!DROPPED.test(ch)) text += asciiDigit(ch)
+  }
+  const core = text.startsWith('+') ? text.slice(1) : text
+  return { text, valid: DIALED_FORM.test(text), core, feature: core.startsWith('*') || core.startsWith('#') }
+}
+
+/** A configured number or prefix as plain ASCII digits, or undefined when it is not one (ignored, never an error). */
+export function digitsOf(configured: string): string | undefined {
+  const d = normalize(configured)
+  return d.valid && /^[0-9]+$/u.test(d.core) ? d.core : undefined
+}
