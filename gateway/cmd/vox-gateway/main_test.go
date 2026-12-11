@@ -256,6 +256,12 @@ func TestServeEndToEnd(t *testing.T) {
 		t.Fatalf("ready %+v", ready)
 	}
 
+	// The device port speaks HTTP/1.1 only: a client that offers HTTP/2 first still gets HTTP/1.1.
+	h2 := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: g.pool}, ForceAttemptHTTP2: true}}
+	if resp, err := h2.Get("https://" + g.public.Addr().String() + "/v1/device"); err != nil || resp.ProtoMajor != 1 {
+		t.Fatalf("%v %v", err, resp)
+	}
+
 	code, st := call("GET", "/v1/status", nil)
 	if code != 200 || st["sessions"] != float64(1) || st["registry"].(map[string]any)["devices"] != float64(1) ||
 		st["turn"].(map[string]any)["issued_5m"] != float64(1) || st["registry"].(map[string]any)["stale"] != false {

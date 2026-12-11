@@ -57,13 +57,14 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		Handler: &admin.Server{Secrets: cfg.Secrets(), Store: store, Changed: func(d string) { go hub.Changed(d) }, Status: statusNow,
 			Seen: hub.Seen, Version: config.Version, Now: time.Now, Log: log},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
-		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn), Protocols: http1Only(),
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /v1/device", hub)
 	publicSrv := &http.Server{
 		Handler: mux, TLSConfig: &tls.Config{GetCertificate: cert.GetCertificate, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+		Protocols: http1Only(), // WebSockets upgrade over HTTP/1.1; offering nothing else keeps the HTTP/2 server off the public port
 	}
 	errs := make(chan error, 2)
 	go func() { errs <- adminSrv.Serve(adminLn) }()
@@ -115,4 +116,11 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		return failed
 	}
 	return nil
+}
+
+// http1Only is HTTP/1.1 alone, for both listeners.
+func http1Only() *http.Protocols {
+	p := new(http.Protocols)
+	p.SetHTTP1(true)
+	return p
 }
