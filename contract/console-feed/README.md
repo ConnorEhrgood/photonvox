@@ -1,0 +1,153 @@
+Contract for R1 Step 5 (STEP5-PLAN §3.11, WP2), written 2026-12-11 before the route that serves it (WP10) and before PhotonConsole's poller (§8, GATE 5)
+
+# The PhotonConsole feed
+
+PhotonConsole stops reading FusionPBX itself (`photon_ro` and the shim on CT 600) and reads this feed instead (ARCHITECTURE §14, decision 14).
+The feed carries the point keys PhotonConsole's FusionPBX poller writes today, with the same values, so a device converted in place keeps its
+points, their history and the rules on them. It adds points per door station now, and per desk phone and app device later.
+
+`GET https://api.vox.photonind.com/integrations/console/v1/phone-systems?timezone=<IANA>`
+- **Auth:** `Authorization: Bearer pvx_console_…`, a per-organization `integration_token` with scope `vox:read`, made by the organization's
+  admins (`vox.console.manage`) under Settings → PhotonConsole, shown once and revocable.
+- **Caching:** `Cache-Control: no-store`; cached 15 s per organization; at most 30 requests a minute per token.
+- **Served only from PhotonVox's stored readings** (the monitor's snapshots). Answering never reads an engine.
+- **`timezone`** must be one of the organization's sites' timezones; the main site's is the default. PhotonConsole passes its own site's
+  timezone, so its day and month windows match exactly.
+- **The tenant check:** `organization.consoleTenantId` is the organization's directory id, which PhotonConsole's tenant ids are too.
+  PhotonConsole refuses a document naming another tenant, when the source is added and on every poll (`points.check_linked`).
+
+## Files
+
+| File | What it is |
+|---|---|
+| `schema.json` | The JSON Schema (draft 2020-12), with the source rules below |
+| `*.sample.json` | Fictional answers: `small-office`, `engine-unavailable`, `with-door`, `two-timezones` |
+| `*.records.json` | The fictional engine rows each sample's figures come from (call records, extensions, held numbers, registrations) |
+| `*.points.json` | Each sample's golden readings: the config used, the trunk keys, and the readings in `legacy` and `new` mode, plus the `proposed` ones |
+| `points.py` | **The reference mapper**, feed to PhotonConsole readings. PhotonConsole's poller copies it (§8 C4) |
+| `figures.py` | The figures worked out in Python from engine rows, with PhotonConsole's semantics: what PhotonVox's usage SQL (WP5) must equal |
+| `check.py` | The rules JSON Schema cannot say (the tenant id, counts that must agree, no addresses or full numbers, the windows) |
+| `invalid/` | Invalid answers, each a valid sample with one defect; `invalid/index.json` says what is wrong and which check refuses it |
+
+The test is `api/tests/unit/test_console_feed_contract.py` (`cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_console_feed_contract.py`).
+
+## The document
+
+```
+{contract: "photonvox.console-feed/v1", organization: {id, name, consoleTenantId}, generatedAt,
+ sources: {engine, usage, gdms: {state, collectedAt}},
+ phoneSystems: [{id, name, status, windows: {timezone, dayStart, monthStart},
+                 totals: {cdrCount7d, enabledExtensions, totalExtensions, registeredExtensions, activeCalls, concurrentCallsPeakMonth},
+                 extensions: [{extension, siteId, kind, enabled, registered, registrations: {fixed, soft, app}, monitored, verdict, since}],
+                 trunks: [{id, engineGatewayId, name, minutesToday, minutesMonth, minutesMonthInbound, minutesMonthOutbound,
+                           inboundAttribution, channelsInUse, channelsPeakMonth}],
+                 phones: [{id, kind, name, siteId, extension, registered, online, verdict, lastSeenAt}],
+                 sites: [{id, name, phonesTotal, phonesOffline, outage}],
+                 problems: [{code, severity, message, siteId, since}]}]}
+```
+
+**Null means "not known", never false or zero.** PhotonConsole then writes no reading, and its stale rule fires instead of a false alarm.
+
+**Each figure has a source, and a figure whose source is not `ok` is null** (the schema enforces this, and `points.py` ignores such a figure
+even when it is present):
+
+| Source | Its figures | `ok` when |
+|---|---|---|
+| `engine` | `registered`, `registrations`, `registeredExtensions`, `activeCalls`, `channelsInUse`, the phones' `registered`, the sites' `phonesOffline` and `outage`. Verdicts read `unknown` | the phone systems' last `live` read is fresh (60 s) |
+| `usage` | `windows`' starts, `cdrCount7d`, `enabledExtensions`, `totalExtensions`, `concurrentCallsPeakMonth`, `enabled`, the trunks' minutes and `channelsPeakMonth` | computed within the last 10 minutes (every 300 s) |
+| `gdms` | the phones' `online` | Step 4; `not_connected` until then |
+
+`stale` means PhotonVox has not read the source for longer than its freshness window (its monitor is behind or stopped). `unavailable` means
+the last attempts failed, or it was never read. While the engine cannot be seen, problems are neither opened nor closed, and the customer is
+never told their phones are down: that is Photon's problem (STEP5-PLAN decision 7).
+
+**Field notes:**
+- **`phoneSystems`** is an array so a later release can hold more. Today it holds at most one (decision 4: `phone_system.tenant_id` is
+  unique). Its `name` is the organization's name, since a phone system has no name of its own.
+- **`extensions[]`** lists every extension in `v_extensions` (the whole domain, as the legacy counts do), plus any extension of the published
+  document not there yet (its `enabled` then null). An extension outside the document has kind `other`, a null `siteId`, `monitored` false and
+  a null verdict.
+- **`registered`** follows PhotonConsole's rule exactly: true when some registration on the extension, of any class, is registered and its raw
+  ping status is `Reachable`.
+- **`registrations`** counts them by class (decision 6): `fixed` (desk, door and unknown User-Agents), `soft` (known softphones) and `app`
+  (the PhotonVox app). The mapper can then apply another rule later.
+- **`phones[]`** holds door stations only before Step 4, with ids equal to their endpoint ids (32 hex). Step 4 adds desk phones and A1 adds app
+  devices, under their own ids.
+- **`trunks[].id`** is the upstream's key or the own gateway's key (`htc`). `engineGatewayId` is `upstreams.gateway_uuid(instance, key)` or
+  the `own_gateways` value, used once for PhotonConsole's key map (§8 C6).
+- **`sites[].phonesTotal`** counts the site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones
+  (STEP5-PLAN §3.5).
+- **`problems[]`** holds the customer kinds of STEP5-PLAN §3.7, worst first, then the oldest: `site_offline`, `phone_offline`,
+  `engine_down`, `trunk_trouble`, `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). Severity is
+  `error`, `warning` or `info` (the web's tones). Messages never carry an address, and show an outside number by its last 4 digits only.
+- Photon's platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token. It is a later feed
+  with its own scope, `vox:platform:read` (STEP5-PLAN §9 7g).
+
+## How the figures are worked out
+
+PhotonConsole's semantics (photon `api/app/pollers/fusionpbx.py`), as `figures.py` states them in code. PhotonVox's usage SQL (WP5) must equal
+`figures.py` on the samples' records; the comparison week then checks it against the old poller on real data.
+
+- **`cdrCount7d`:** every `v_xml_cdr` row of the domain with `start_stamp > now() - interval '7 days'`. No leg filter and unanswered calls
+  included, unlike the dashboard's `coalesce(leg, 'a') = 'a'`.
+- **`enabledExtensions` / `totalExtensions`:** `v_extensions` rows with `enabled = 'true'` / all of them.
+- **The windows:** `date_trunc('day'|'month', now() at time zone tz) at time zone tz` for the timezone asked for.
+- **`concurrentCallsPeakMonth`:** over the rows with `start_stamp >= monthStart` and `end_stamp` set, +1 at each start and −1 at each end,
+  ends first on a tie, then the highest running total. Rows, not calls: a call recorded with a b-leg counts twice, as today.
+- **Trunk minutes:** `round(sum(billsec) / 60, 1)` over the trunk's rows with `billsec > 0` since `dayStart` (today) or `monthStart` (the
+  month, and the month split by `direction`). **PhotonConsole rounds in Python**, `round(float(seconds) / 60, 1)`, which is half to even on an
+  exact tie (1215 s is 20.2). Postgres' `round()` would say 20.3, so PhotonVox rounds in Python too.
+- **A trunk's rows:**
+  - **outbound:** `direction = 'outbound'`, `last_app = 'bridge'` and `last_arg like 'sofia/gateway/<engineGatewayId>/%'`, as today;
+  - **inbound** (`inboundAttribution: dialed_number_carrier`): `direction = 'inbound'`, the **a-leg** (`coalesce(leg, 'a') = 'a'`), and the
+    number the caller dialed is one of the organization's `HeldNumber`s whose `carrier` is the trunk's id. The dialed number is
+    `caller_destination` (the number as dialed), else `destination_number` (which the inbound route may have rewritten to an extension), each
+    cut to its last 10 digits, the first that is a held number.
+
+  PhotonConsole matched inbound calls by the carrier's source address (`network_addr`). That column is withheld from PhotonVox (GATE 1c),
+  and only the carrier's own leg had that address. A b-leg toward a phone carries the dialed number too, so the a-leg rule keeps its minutes
+  from counting twice. This is the same as today for HUEPC, where HTC is the only carrier.
+- **`channelsPeakMonth`:** the peak sweep limited to the trunk's rows.
+- **`activeCalls` and `channelsInUse`** come from the last `live` read. A leg is a trunk leg when vox-agent flags it as a gateway leg or its
+  profile is one of the instance's `monitor.trunk_profiles`. `channelsInUse` is null until agent 0.2.0 and `trunk_profiles` are in place.
+
+## The points (`points.py`)
+
+`readings_for(body, config)` returns PhotonConsole `PointReading`s as dicts (`key`, `value`, `data_type`, `display_name`, `unit`). `config`
+is the PhotonConsole device's `config`: `trunk_keys`, `ext_mode` (`legacy`, the default, or `new`), `proposed_points` (false by default) and,
+only if an organization ever has several phone systems, `phone_system_id`.
+
+| PhotonConsole key (unchanged) | From | Semantics (PhotonConsole `pollers/fusionpbx.py`) |
+|---|---|---|
+| `ext_<slug>_registered` | `extensions[].registered` | slug: every character that is not a letter or digit becomes `_`, then leading and trailing `_` go (`*97` → `97`). **Legacy mode** (the default, and the comparison week's) writes it only for an extension with a registration (`fixed + soft + app > 0`), exactly as today. **New mode** also writes false for a monitored extension with none. Connor chooses the mode at the switch (STEP5-PLAN §9 7c) |
+| `registered_extension_count` | `totals.registeredExtensions` | the number of true. **Missing from ARCHITECTURE §14; kept** |
+| `enabled_extension_count`, `total_extension_count` | `totals` | `v_extensions` with `enabled = 'true'` / all. **`total_` is missing from §14; kept** |
+| `cdr_count_7d` | `totals.cdrCount7d` | every row in a rolling 7 days, no leg filter, unanswered calls included |
+| `concurrent_calls_peak_month` | `totals.concurrentCallsPeakMonth` | the sweep, then the higher of it and `activeCalls` (calls in progress are not in the records yet). Left out when the sweep is null |
+| `active_call_count` | `totals.activeCalls` | left out when null. Production has no baseline: the old shim reports no channels |
+| `trunk_<key>_minutes_today` / `_month` / `_month_inbound` / `_month_outbound` | `trunks[]` | as above; unit `min`; rounded to 0.1 |
+| `trunk_<key>_channels_in_use` | `channelsInUse` | left out when null |
+| `trunk_<key>_channels_peak_month` | `channelsPeakMonth` | the higher of it and `channelsInUse` |
+| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; `online` only once GDMS is `ok`. At most 49 characters |
+| proposed: `site_<id>_outage`, `site_<id>_phones_offline`, `alert_count`, `alert_worst` | `sites[]`, `problems[]` | with `proposed_points` only. `<id>` is the site's uuid without dashes; `alert_worst` is `none`, `info`, `warning` or `error`. The PhotonBoard precedent, for PhotonConsole's own rules |
+
+- **`<key>`** is PhotonConsole's own trunk key (`sip`, `sip2`, …) from `config.trunk_keys[trunks[].id]`. A trunk without one gets the next free
+  of `sip`, `sip2`, `sip3`… in the order of the trunks' ids (`trunk_keys_for`, which the poller saves when it changed). A key stays taken after
+  its trunk goes, so a later trunk never inherits another's history. At the conversion, `trunk_keys` is seeded from the old device's
+  `trunks[].gateway_uuid` matched to `engineGatewayId` (§8 C6).
+- **Display names** are the old poller's (`Calls (7 days)`, `<trunk name> Minutes Today`, `Extension 101 Registered`, `Total SIP
+  Registrations`…). PhotonConsole sets a point's name only when it creates the point, so a converted device keeps its old names.
+- **A key is written once per fetch**: the first wins, as PhotonConsole's `sync_device` skips a repeat. No key is longer than `Point.key`'s
+  100 characters. A value of the wrong type is not written.
+- **The tenant check:** `check_linked(body, tenant_id)` refuses a document whose `consoleTenantId` is missing or names another tenant.
+  `readings_for` refuses another contract version. Both raise `FeedError`, whose words are meant for the person who set the source up.
+
+## What differs from the old poller
+
+These are the comparison week's **intended** differences (STEP5-PLAN §8 C6); anything else is unexplained and must not happen:
+- `ext_*` in new mode: false for a monitored extension with no registration, where the old poller wrote nothing.
+- Registrations on every profile, where the old shim read only `internal`.
+- Inbound minutes by the dialed number's carrier, where the old poller used `network_addr`. A number Photon does not hold for the
+  organization counts on no trunk.
+- `active_call_count` and `trunk_<key>_channels_in_use` have no production baseline (the production shim reports no channels).
+- Display names of trunk points created after the switch use the feed's trunk name.
