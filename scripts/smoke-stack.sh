@@ -2,23 +2,28 @@
 # Boot the whole stack (docker-compose.yml) on LXC 800 in a throwaway Compose project, check it from outside, and take everything away again:
 # containers, the database volume, the network and the images it built. Never prunes Docker globally (LXC 800 is shared and short of disk).
 #   scripts/smoke-stack.sh
-#   VOX_TEST_DIR=/root/vox-test/p4 VOX_TEST_PROJECT=photonvox-test-p4 scripts/smoke-stack.sh      a run of its own, beside other runs
-# VOX_TEST_DIR      the folder on LXC 800, removed afterwards; it must be under /root/vox-test/ (default /root/vox-test/smoke).
+#   VOX_TEST_PROJECT=photonvox-test-p4 scripts/smoke-stack.sh      a run of its own, beside other runs (in /root/vox-test/p4)
 # VOX_TEST_PROJECT  the Compose project; it must match ^photonvox-test(-[a-z0-9]+)?$ (default photonvox-test-smoke, so it never meets a test
 #                   run's default photonvox-test). It also names the images (photonvox-api:<project>, photonvox-web:<project>), the
 #                   database container, the upload and the ports, so runs with different projects never touch each other. A test run
 #                   (scripts/remote-test.sh) and a smoke run must not use the same project at the same time.
+# VOX_TEST_DIR      the folder on LXC 800, removed afterwards; it must be under /root/vox-test/ and not /root/vox-test/sipp (scripts/sipp.sh).
+#                   Its default follows the project as in remote-test.sh: /root/vox-test/<name> for photonvox-test-<name> (so
+#                   /root/vox-test/smoke by default), /root/vox-test/suite for photonvox-test.
+# The run passes only if it ends with "smoke: every check passed", so a run cut short can never pass silently.
 # Ships api/, web/, packages/ and the root .dockerignore: the web image builds from the repo root, as in production (docs/A1-PLAN.md P0).
 # Passwords are made on LXC 800 for this run only and never printed. The stack runs as "development" (no directory to connect to yet).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${VOX_TEST_SSH:-lxc800}
-DIR=${VOX_TEST_DIR:-/root/vox-test/smoke}
 PROJECT=${VOX_TEST_PROJECT:-photonvox-test-smoke}
 # Never production (audit VOX-B-15): this removes $DIR, a compose project's volumes and two images on the host it is given.
 case "$HOST" in prod|*144.202.2.169*) echo "refused: $HOST is production" >&2; exit 1;; esac
-[[ $DIR =~ ^/root/vox-test(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ ]] || { echo "refused: VOX_TEST_DIR must be a folder under /root/vox-test/" >&2; exit 1; }
 [[ $PROJECT =~ ^photonvox-test(-[a-z0-9]+)?$ ]] || { echo "refused: VOX_TEST_PROJECT must match ^photonvox-test(-[a-z0-9]+)?\$" >&2; exit 1; }
+NAME=${PROJECT#photonvox-test}; NAME=${NAME#-}
+DIR=${VOX_TEST_DIR:-/root/vox-test/${NAME:-suite}}
+[[ $DIR =~ ^/root/vox-test(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ ]] || { echo "refused: VOX_TEST_DIR must be a folder under /root/vox-test/" >&2; exit 1; }
+case "$DIR" in /root/vox-test/sipp|/root/vox-test/sipp/*) echo "refused: VOX_TEST_DIR $DIR belongs to scripts/sipp.sh" >&2; exit 1;; esac
 # Ports from the project's name, so runs with different projects do not collide: the API on an even port in 18200-19198, the web on the next.
 N=$(( $(printf '%s' "$PROJECT" | cksum | cut -d' ' -f1) % 500 ))
 PORT=$((18200 + 2 * N)); WEB_PORT=$((PORT + 1))
@@ -75,4 +80,9 @@ echo "smoke: every check passed"
 REMOTE
 scp -q "$TMP/smoke.tgz" "$HOST":/tmp/$PROJECT-smoke.tgz
 scp -q "$TMP/smoke.sh" "$HOST":/tmp/$PROJECT-smoke.sh
-ssh -n "$HOST" "bash /tmp/$PROJECT-smoke.sh"
+rc=0
+ssh -n "$HOST" "bash /tmp/$PROJECT-smoke.sh" | tee "$TMP/smoke.out" || rc=$?
+[ "$rc" = 0 ] || exit "$rc"
+# A status of 0 is not enough: the first version of this script ended early with 0 and printed nothing (see the note above smoke.sh).
+grep -qx 'smoke: every check passed' "$TMP/smoke.out" \
+  || { echo "failed: the smoke run ended without its last line (smoke: every check passed)" >&2; exit 1; }
