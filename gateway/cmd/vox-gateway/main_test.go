@@ -332,6 +332,24 @@ func TestServeEndToEnd(t *testing.T) {
 	if !strings.Contains(string(b), `"draining":true`) {
 		t.Fatalf("the last heartbeat says draining: %s", b)
 	}
+
+	// A restart with vox-api away: the registry is served from disk, with no push, and the last contact is remembered.
+	g.admin, _ = net.Listen("tcp", g.admin.Addr().String())
+	g.public, err = net.Listen("tcp", g.public.Addr().String())
+	if err != nil {
+		t.Skipf("the public port was not free again: %v", err)
+	}
+	ctx, stop = context.WithCancel(context.Background())
+	go func() { done <- serve(ctx, cfg, cert, logx.New(logs, slog.LevelDebug), g.admin, g.public) }()
+	conn = dial()
+	// Not registry_stale: the connect comes before any admin request since the restart, so the contact was kept on disk.
+	if ready := connect(conn).Body.(protocol.Ack).Result.(protocol.Ready); ready.Line.Extension != "201" || ready.Line.Reason != "engine_unavailable" {
+		t.Fatalf("after a restart: %+v", ready)
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	out := logs.String()
 	for _, want := range []string{`"event":"start"`, `"event":"connected"`, `"event":"signed_out"`, `"event":"drain_start"`, `"event":"stop"`,
 		`"service":"vox-gateway"`} {
