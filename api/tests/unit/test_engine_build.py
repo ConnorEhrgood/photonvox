@@ -344,3 +344,104 @@ def test_a_crafted_name_that_slipped_past_the_document_is_escaped_not_obeyed():
     root = ET.fromstring(xml)
     assert [a.get("application") for a in root.iter("action")] == ["ring_ready", "set", "lua"]
     assert root.find("condition").get("expression").startswith("^group\\-x\\$")
+
+
+# ---- where calls ring: the extension's dial string (docs/A1-PLAN.md D10, D11, §9.3; the template read on staging: docs/SPIKES.md §2e) ----
+
+def test_the_app_only_dial_string_is_fusionpbxs_default_with_only_its_contact_limited_to_the_apps_profile():
+    assert fusionpbx.DEFAULT_DIAL_STRING == ("{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}"
+                                             "${sofia_contact(*/${dialed_user}@${dialed_domain})}")     # v_default_settings domain/dial_string
+    assert fusionpbx.APP_DIAL_STRING == fusionpbx.DEFAULT_DIAL_STRING.replace("${sofia_contact(*/", "${sofia_contact(apps/")
+    assert fusionpbx.APP_DIAL_STRING.count("apps/") == 1 and "*/" not in fusionpbx.APP_DIAL_STRING
+
+
+def test_each_extensions_dial_string_follows_where_its_calls_ring():
+    from tests.unit.test_compiler import APP_USERS
+    by = {r["extension"]: r for r in built(APP_USERS).rows["v_extensions"]}
+    assert (by["100"]["dial_string"], by["101"]["dial_string"], by["102"]["dial_string"]) == (None, fusionpbx.APP_DIAL_STRING, None)
+    # Named on every row PhotonVox builds, as none (FusionPBX's default: NULL, what every row on staging holds), so a user switched back
+    # from app only gets the default again; the sample's rows all ring everywhere.
+    assert all("dial_string" in r and r["dial_string"] is None for r in built().rows["v_extensions"])
+
+
+def test_an_app_only_member_of_a_ring_group_or_a_page_is_written_as_any_other_member():
+    """Open until L2 (docs/A1-PLAN.md §9.6, §12.8 item 4). FusionPBX 5.5's ring_groups/index.lua dials a member that is an extension with
+    `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so a group still rings an app-only member's desk phones.
+    page.lua originates `user/<ext>@<domain>`, which does use it, so a page reaches only the app, and the gateway refuses pages (D16). The
+    builder writes such a member like any other, as a bare extension, and only the extension's own row carries "app only": this is the
+    output L2 starts from when it proves and settles both on staging."""
+    from tests.unit.test_compiler import APP_USERS
+    d = copy.deepcopy(APP_USERS)
+    site = next(iter(d["sites"]))
+    d["pages"] = {"all": {"name": "Everyone", "site": site, "extension": "300", "members": ["u-ada", "u-ben", "u-cy"]}}
+    b = built(d)
+    assert [r["destination_number"] for r in b.rows["v_ring_group_destinations"]] == ["100", "101", "102"]
+    assert "app.lua ring_groups" in dp(b, "photonvox.group.office")["dialplan_xml"]
+    assert 'data="destinations=100,101,102"' in dp(b, "photonvox.page.all")["dialplan_xml"]
+    assert [r["extension"] for r in b.rows["v_extensions"] if r["dial_string"] == fusionpbx.APP_DIAL_STRING] == ["101"]
+    d["users"]["u-ben"]["ring"] = "everywhere"
+    every = built(d)
+    assert every.rows["v_ring_group_destinations"] == b.rows["v_ring_group_destinations"]
+    assert dp(every, "photonvox.page.all") == dp(b, "photonvox.page.all")
+
+
+def test_desk_only_writes_nothing_for_the_engine():
+    """D10: desk only is the gateway's (it does not register that user's app devices); the engine's rows are as for everywhere."""
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-ben"]["ring"] = "desk"
+    assert built(d).manifest() == built().manifest()
+    d["users"]["u-ben"]["ring"] = "app"
+    changed = {(m["table"], m["uuid"]) for m in built(d).manifest()} ^ {(m["table"], m["uuid"]) for m in built().manifest()}
+    assert changed == set() and built(d).manifest() != built().manifest()
+    assert rows(built(d), "v_extensions", extension="101")[0]["dial_string"] == fusionpbx.APP_DIAL_STRING
+
+
+def test_a_domain_taken_over_in_place_never_gets_a_dial_string_written():
+    """D11: an adopted extension keeps the dial string the engine has (here one set by hand), even when the extension is regenerated, and a
+    new extension there names no dial string at all; also for a plan that says "app" past validation (which refuses it there)."""
+    from app.compiler.compile import Context, compile_plan
+    from app.document.model import PhoneSystem
+    from app.engine import importer, takeover
+    from tests import takeover_fixture as F
+    from tests.unit.test_takeover import PS as ADOPTED, SITE
+
+    hand = "{presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(*/${dialed_user}@${dialed_domain})},loopback/7245550199"
+    export = F.hand_built()
+    next(x for x in export["tables"]["v_extensions"] if x["extension"] == "101")["dial_string"] = hand
+    proof = takeover.prove(export, ADOPTED, SITE, "htc")
+    imp = importer.import_domain(export, SITE)
+    adoption = fusionpbx.Adoption(imp.objects, imp.rows, imp.ids, proof["adoption"]["meanings"], fresh=proof["adoption"]["fresh"])
+    doc = copy.deepcopy(imp.document)
+    doc["users"]["u-101"]["name"] = "Senior Pastor"                    # extension 101 is regenerated over its live columns
+    doc["users"]["u-103"] = {"name": "New Person", "site": SITE, "extension": "103"}
+    p = compile_plan(PhoneSystem.model_validate(doc), Context(domain=F.DOMAIN, timezones={SITE: "America/New_York"}, upstreams={"national": ["htc"]},
+                                                              emergency_gateway="htc", assigned_numbers=set(doc["numbers"]), adopted=True))
+    for crafted in (False, True):
+        if crafted:
+            for x in p["extensions"]:
+                x["ring"] = "app"
+        b = fusionpbx.build(p, Target(ADOPTED, F.D, {"htc": F.GATEWAY}, adoption=adoption))
+        ext = {r["extension"]: r for r in b.rows["v_extensions"]}
+        assert ext["101"]["effective_caller_id_name"] == "Senior Pastor" and ext["101"]["dial_string"] == hand
+        assert "dial_string" not in ext["103"] and "dial_string" not in ext["100"]
+        assert not any(r.get("dial_string") == fusionpbx.APP_DIAL_STRING for r in b.rows["v_extensions"])
+
+
+@pytest.mark.parametrize("value", [
+    fusionpbx.DEFAULT_DIAL_STRING,                                                         # the default is written as none, never spelled out
+    "",
+    fusionpbx.APP_DIAL_STRING + "\n",
+    fusionpbx.APP_DIAL_STRING.replace("apps/", "internal/"),
+    fusionpbx.APP_DIAL_STRING + ",sofia/gateway/0b5e8c1a-0000-4000-8000-0000000000a1/7245550199",
+    fusionpbx.APP_DIAL_STRING + "|loopback/7245550199",
+    "{execute_on_answer=system id}" + fusionpbx.APP_DIAL_STRING,
+    "{api_on_answer=system id,sip_invite_domain=${domain_name}}${sofia_contact(apps/${dialed_user}@${dialed_domain})}",
+    "user/100@k3x9q2.sip.photoninfra.xyz",
+])
+def test_no_dial_string_but_none_or_the_app_only_one_is_ever_written(value):
+    with pytest.raises(ValueError, match="never anything else"):
+        fusionpbx.check_dial_string(value)
+
+
+def test_none_and_the_app_only_dial_string_pass_the_check():
+    assert fusionpbx.check_dial_string(None) is None and fusionpbx.check_dial_string(fusionpbx.APP_DIAL_STRING) is None

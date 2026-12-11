@@ -13,8 +13,11 @@ from app.document.model import PhoneSystem
 from tests.unit.test_document import S1, S2, SAMPLE, VALID
 
 GOLDEN = pathlib.Path(__file__).resolve().parents[1] / "golden/small-office.plan.json"
+APP_USERS = json.loads((pathlib.Path(__file__).resolve().parents[3] / "contract/phone-system/app-users.sample.json").read_text())
+APP_GOLDEN = pathlib.Path(__file__).resolve().parents[1] / "golden/app-users.plan.json"
+# An engine that serves the PhotonVox app (`apps`: it has a gateway), so where calls ring may be chosen; it changes nothing else in a plan.
 CTX = Context(domain="k3x9q2.sip.photoninfra.xyz", timezones={S1: "America/New_York", S2: "America/New_York"},
-              upstreams={"national": ["htc"], "international": ["upstream-b", "htc"]}, emergency_gateway="htc", validated_locations=VALID)
+              upstreams={"national": ["htc"], "international": ["upstream-b", "htc"]}, emergency_gateway="htc", validated_locations=VALID, apps=True)
 
 
 def plan(d=None, ctx=CTX):
@@ -233,3 +236,58 @@ def test_an_upstream_that_wants_ten_digits_gets_ten_digits():
     assert route(p, "national")["send"] == "$1" and route(p, "toll_free")["send"] == "$1"
     p = plan(ctx=dataclasses.replace(CTX, dial_formats={"nobody": "nanp10"}))
     assert route(p, "national")["send"] == "+1$1"
+
+
+# ---- where calls ring (docs/A1-PLAN.md D10, D11) ----
+
+def test_the_app_users_sample_compiles_to_its_reviewed_golden_plan():
+    assert json.loads(json.dumps(plan(APP_USERS), sort_keys=True)) == json.loads(APP_GOLDEN.read_text())
+
+
+def test_ring_is_in_the_plan_only_when_it_is_not_everywhere():
+    exts = {x["user"]: x for x in plan(APP_USERS)["extensions"]}
+    assert "ring" not in exts["u-ada"] and exts["u-ben"]["ring"] == "app" and exts["u-cy"]["ring"] == "desk"
+    assert not any("ring" in x for x in plan()["extensions"])            # documents that never say keep their plans byte for byte
+
+
+@pytest.mark.parametrize("ring", ["app", "desk"])
+def test_a_users_ring_choice_changes_only_that_users_extension(ring):
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-ben"]["ring"] = ring
+    before, after = plan(), plan(d)
+    changed = [k for k in before if before[k] != after[k]]
+    assert changed == ["extensions"]
+    diff = [(a, b) for a, b in zip(before["extensions"], after["extensions"]) if a != b]
+    assert len(diff) == 1 and {**diff[0][0], "ring": ring} == diff[0][1] and diff[0][1]["user"] == "u-ben"
+
+
+def test_where_calls_ring_is_not_compiled_for_an_engine_without_the_apps_gateway():
+    """docs/A1-PLAN.md §1: A1 lands dormant. On an engine with no gateway nothing registers on `apps`, so "app only" would ring no phone."""
+    import dataclasses
+    no_apps = dataclasses.replace(CTX, apps=False)
+    with pytest.raises(CompileError) as e:
+        plan(APP_USERS, no_apps)
+    assert [(p.path, p.code) for p in e.value.problems] == [("users.u-ben.ring", "ring_not_available"), ("users.u-cy.ring", "ring_not_available")]
+    assert plan(None, no_apps) == plan()                                # everything else compiles as it did
+
+
+def test_an_engine_serves_the_app_only_once_its_instance_has_a_gateway():
+    """`Context.apps` comes from `service.serves_apps`: the instance's gateway (docs/A1-PLAN.md §8.1, set by `manage set-gateway`). Main has no
+    such column yet (migration 0011, P2), so there no instance serves the app."""
+    from types import SimpleNamespace
+    from app.engine import service
+    from app.models import PbxInstance
+    assert service.serves_apps(PbxInstance(name="colo-a")) is False
+    assert service.serves_apps(SimpleNamespace(gateway={})) is False                 # 0011's default, and `set-gateway off`
+    assert service.serves_apps(SimpleNamespace(gateway={"kind": "http", "admin_url": "http://10.10.0.60:8782"})) is True
+
+
+def test_a_phone_system_taken_over_in_place_cannot_change_where_calls_ring():
+    import dataclasses
+    d = copy.deepcopy(APP_USERS)
+    with pytest.raises(CompileError) as e:
+        plan(d, dataclasses.replace(CTX, adopted=True))
+    assert [(p.path, p.code) for p in e.value.problems] == [("users.u-ben.ring", "ring_not_available"), ("users.u-cy.ring", "ring_not_available")]
+    for u in d["users"].values():
+        u["ring"] = "everywhere"
+    assert not any("ring" in x for x in plan(d, dataclasses.replace(CTX, adopted=True))["extensions"])

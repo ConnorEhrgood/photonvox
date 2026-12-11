@@ -10,7 +10,9 @@ Rows and XML copy what FusionPBX 5.5.12's own pages write (docs/SPIKES.md §1), 
 - the block route (decision 29) rejects with CALL_REJECTED and records its category in the call record (`photonvox_blocked`);
 - one `call_direction-outbound` dial plan per domain, not one per route;
 - dial plans are written as XML (what FreeSWITCH reads), with detail rows only where FusionPBX's editor would regenerate the XML from them
-  (outbound routes, inbound numbers, time conditions) so a re-save in FusionPBX's screens does not erase them.
+  (outbound routes, inbound numbers, time conditions) so a re-save in FusionPBX's screens does not erase them;
+- an extension's dial string is FusionPBX's default (none) unless its user's calls ring in the PhotonVox app only (docs/A1-PLAN.md D10), and is
+  never written on a domain taken over in place (D11).
 Secrets (SIP passwords, voicemail PINs) are not built here: the writer keeps the engine's value or generates one on first write.
 """
 from __future__ import annotations
@@ -79,6 +81,24 @@ US_FEDERAL = (
     ("thanksgiving", {"mon": "11", "mday": "22-28", "wday": "5"}), ("christmas", {"mon": "12", "mday": "25"}),
 )
 WDAY = {"sun": 1, "mon": 2, "tue": 3, "wed": 4, "thu": 5, "fri": 6, "sat": 7}
+
+
+# Where calls ring (docs/A1-PLAN.md D10, §9.3). FusionPBX 5.5.12 dials an extension with its row's `dial_string` verbatim when it is not empty,
+# else with the default setting `domain/dial_string` (read on staging: docs/SPIKES.md §2e), whose `*/` reaches the extension's contacts on
+# every sofia profile: desk phones and apps ring together. "App only" is that default with the contact part limited to the `apps` profile,
+# where only vox-gateway registers. The variables are FreeSWITCH's, expanded when the extension is dialed, so the string is the same for every
+# extension. Every other user's row holds NULL, as every row on staging does (none holds ''), so publishing this changes no existing row.
+DEFAULT_DIAL_STRING = ("{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}"
+                       "${sofia_contact(*/${dialed_user}@${dialed_domain})}")
+APP_DIAL_STRING = ("{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}"
+                   "${sofia_contact(apps/${dialed_user}@${dialed_domain})}")
+
+
+def check_dial_string(value: Optional[str]) -> None:
+    """The only dial strings PhotonVox writes: none (FusionPBX's default) or the app-only one, exactly. A dial string is FreeSWITCH's own
+    language (a bridge to anywhere, a variable that runs a command), so nothing else ever reaches the engine (the C1 rule, as `check_xml`)."""
+    if value is not None and value != APP_DIAL_STRING:
+        raise ValueError("an extension's dial string is FusionPBX's default (none) or the app-only one, never anything else")
 
 
 class Secret(str):
@@ -350,6 +370,12 @@ class _Builder:
     def extension(self, x: Mapping[str, Any]) -> None:
         ext = x["extension"]
         none = x["unreachable"] == "hangup"
+        dial = APP_DIAL_STRING if x.get("ring") == "app" else None
+        check_dial_string(dial)
+        # Written on every row PhotonVox builds, so a user switched back from "app only" gets the default again (the writer writes only the
+        # columns a row names). Never on an adopted domain (D11): it keeps the dial string the engine has, and adopt() would write a column
+        # missing from the adoption's fresh rows over a hand-set one.
+        ring = {} if self.a else {"dial_string": dial}
         self.row("v_extensions", extension_uuid=self.uid("extension:" + ext), extension=ext, password=Secret("sip"), accountcode=self.domain,
                  effective_caller_id_name=x["name"], effective_caller_id_number=ext, outbound_caller_id_name=None,
                  outbound_caller_id_number=x["caller_id_number"], emergency_caller_id_name=None,
@@ -357,7 +383,7 @@ class _Builder:
                  directory_exten_visible=False, limit_max="5", limit_destination="!USER_BUSY", user_context=self.domain,
                  toll_allow=f"door:{ext}" if x.get("door") else ":".join(x["toll_allow"]), call_timeout=30, call_screen_enabled=False, extension_dialect="us",
                  extension_voice="callie", extension_type="default", enabled=True, description="PhotonVox", force_ping=False,
-                 forward_user_not_registered_enabled=none, forward_user_not_registered_destination=HANGUP if none else None)
+                 forward_user_not_registered_enabled=none, forward_user_not_registered_destination=HANGUP if none else None, **ring)
         if not x.get("door"):                       # a door station has no voicemail box at all
             self.voicemail(ext, x["name"], x.get("email"), "extension:" + ext, x.get("voicemail", True))
         self.cache(f"directory.{ext}@{self.domain}")
@@ -445,6 +471,9 @@ class _Builder:
                  ring_group_forward_enabled=False, ring_group_strategy=g["strategy"], ring_group_timeout_app=app, ring_group_timeout_data=data,
                  ring_group_call_screen_enabled=False, ring_group_call_forward_enabled=False, ring_group_follow_me_enabled=False,
                  ring_group_context=self.domain, ring_group_enabled=True, ring_group_description="PhotonVox", dialplan_uuid=dp)
+        # A member whose calls ring in the app only is written like any other: FusionPBX's ring group dials an extension's contacts on every
+        # profile (`sofia_contact */`) and never reads its dial string, so the group rings that member's desk phones too (docs/A1-PLAN.md §9.6,
+        # open until L2 proves a fix on staging).
         for m in g["members"]:
             self.row("v_ring_group_destinations", ring_group_destination_uuid=self.uid(f"ring_group:{key}:{m}"), ring_group_uuid=rg,
                      destination_number=m, destination_delay=0, destination_timeout=g["ring_seconds"], destination_enabled=True)
@@ -525,7 +554,9 @@ class _Builder:
     def page(self, pg: Mapping[str, Any]) -> None:
         """A paging group, as FusionPBX's own page dial plan does it: page.lua calls every member with auto-answer into a conference where they
         are muted (one way). No PIN; any phone of the domain may page (a door station never gets here: its own dial plan runs first). The group's
-        name never goes into the dial plan (FreeSWITCH would expand "${...}" in it): the phones show "Page"."""
+        name never goes into the dial plan (FreeSWITCH would expand "${...}" in it): the phones show "Page". page.lua calls each member as
+        `user/<ext>@<domain>`, which follows the extension's dial string, so a member whose calls ring in the app only is paged in the app alone,
+        and the gateway refuses pages (docs/A1-PLAN.md D16, §9.6: open until L2 and Connor settle it)."""
         ext = pg["extension"]
         body = (f'\t<condition field="destination_number" expression={_exact(ext)}>\n' + _act("set", "caller_id_name=Page")
                 + _act("set", "destinations=" + ",".join(pg["members"])) + _act("set", "mute=true") + _act("set", "moderator=false")

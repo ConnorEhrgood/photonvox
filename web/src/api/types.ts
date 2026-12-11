@@ -75,7 +75,9 @@ export interface Problem { path: string; code: string; message: string }
 
 export type PhoneSystemStatus = 'new' | 'publishing' | 'ready' | 'failed' | 'changed'
 
-export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null }
+/** Where a user's calls ring (docs/A1-PLAN.md D10): every phone and app at once (the default), the PhotonVox app only, or desk phones only. */
+export type Ring = 'everywhere' | 'app' | 'desk'
+export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null; ring?: Ring }
 
 /** The document being built (api/app/document/model.py). A target is one of {user}, {group}, {menu}, {voicemail}. */
 export type DraftTarget = Record<string, string>
@@ -110,6 +112,10 @@ export interface PhoneSystemSummary {
   domain: string
   instance: string
   published_version: number | null
+  /** Taken over in place (decision 32): where calls ring can't be changed there yet (docs/A1-PLAN.md D11). */
+  adopted: boolean
+  /** The engine serves the PhotonVox app (its instance has a gateway): only then is where calls ring a choice (D10; A1 lands dormant). */
+  apps: boolean
   draft: Draft
   draft_updated_at: string
   problems: Problem[]

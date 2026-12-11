@@ -50,7 +50,7 @@ def _who(ctx: Ctx) -> Dict[str, Any]:
 
 def _problems(db: Session, ps: PhoneSystem, doc: Document) -> List[Dict[str, str]]:
     ctx = service.context(db, ps, _instance(ps))
-    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers)
+    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
     return [{"path": p.path, "code": p.code, "message": p.message} for p in found]
 
 
@@ -74,7 +74,12 @@ def _version(v: PhoneSystemVersion) -> Dict[str, Any]:
 def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
     doc = Document.model_validate(ps.draft)
     drift = ps.drift or {}
-    return {"id": str(ps.id), "status": ps.status, "domain": ps.domain_name, "instance": _instance(ps).name,
+    instance = _instance(ps)
+    return {"id": str(ps.id), "status": ps.status, "domain": ps.domain_name, "instance": instance.name,
+            # Taken over in place (decision 32): some choices are not offered there yet (where calls ring: docs/A1-PLAN.md D11).
+            "adopted": ps.adoption is not None,
+            # The engine serves the PhotonVox app (it has a gateway): only then is where calls ring a choice (D10; A1 lands dormant, §1).
+            "apps": service.serves_apps(instance),
             "published_version": ps.published_version, "draft": ps.draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
             "problems": _problems(db, ps, doc),
             "drift": {"checked_at": drift.get("checked_at"), "changed": len(drift.get("changed", [])), "missing": len(drift.get("missing", [])),

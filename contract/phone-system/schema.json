@@ -668,6 +668,16 @@
           ],
           "default": null,
           "title": "Caller Id"
+        },
+        "ring": {
+          "default": "everywhere",
+          "enum": [
+            "everywhere",
+            "app",
+            "desk"
+          ],
+          "title": "Ring",
+          "type": "string"
         }
       },
       "required": [

@@ -181,3 +181,66 @@ def test_a_number_key_with_a_trailing_newline_is_refused():
     d["numbers"]["+17245550100\n"] = d["numbers"].pop(next(iter(d["numbers"])))
     with pytest.raises(ValidationError):
         PhoneSystem.model_validate(d)
+
+
+# ---- where calls ring (docs/A1-PLAN.md D10, D11) ----
+
+def test_calls_ring_everywhere_unless_the_document_says_otherwise():
+    assert {u.ring for u in doc().users.values()} == {"everywhere"}
+    assert doc(**{"users__u-ada__ring": "app", "users__u-cy__ring": "desk"}).users["u-ada"].ring == "app"
+    for bad in ("mobile", "", "APP", None):
+        d = copy.deepcopy(SAMPLE)
+        d["users"]["u-ada"]["ring"] = bad
+        with pytest.raises(ValidationError):
+            PhoneSystem.model_validate(d)
+
+
+NOT_AVAILABLE = [("users.u-ada.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."),
+                 ("users.u-cy.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet.")]
+
+
+def test_where_calls_ring_is_a_choice_only_where_the_engine_serves_the_app_and_photonvox_built_the_phone_system():
+    chosen = doc(**{"users__u-ada__ring": "app", "users__u-cy__ring": "desk", "users__u-ben__ring": "everywhere"})
+    assert problems(chosen, VALID, apps=True) == [] and problems(chosen, VALID, adopted=False, apps=True) == []
+    # Lands dormant (docs/A1-PLAN.md §1): no engine has the app's gateway until L1, and "app only" there would reach no phone at all.
+    assert [(p.path, p.code, p.message) for p in problems(chosen, VALID)] == NOT_AVAILABLE
+    # Taken over in place (D11): not in A1, gateway or not.
+    for apps in (False, True):
+        assert [(p.path, p.code, p.message) for p in problems(chosen, VALID, adopted=True, apps=apps)] == NOT_AVAILABLE
+    for adopted in (False, True):
+        assert problems(doc(), VALID, adopted=adopted) == []          # everywhere is today's behavior: fine anywhere
+
+
+CALLBACK = ("ring_emergency_callback", "A 911 call-back number rings this user, so their calls must also ring their desk phone: it may be the phone "
+                                      "that called 911.")
+
+
+def ringing(d, apps=True):
+    return [(p.path, p.code, p.message) for p in problems(d, VALID, apps=apps) if p.path.endswith(".ring")]
+
+
+def test_app_only_is_refused_for_a_user_whom_their_own_911_call_back_number_rings():
+    """A user's caller ID is what their 911 calls show, so the PSAP calls it back. Ringing it in the app only could miss the desk phone that
+    called 911 (the desk phone still places calls under "app only"): BUILD-GUIDE §8."""
+    own = {"users__u-pastor__ring": "app", "users__u-pastor__caller_id": "+17245550123"}   # his direct number, which rings him
+    assert ringing(doc(**own)) == [("users.u-pastor.ring", *CALLBACK)]
+    assert ringing(doc(**{**own, "users__u-pastor__ring": "desk"})) == []                   # desk phones ring: the call-back reaches them
+    assert ringing(doc(**{**own, "users__u-pastor__ring": "everywhere"})) == []
+    assert ringing(doc(**{"users__u-pastor__ring": "app"})) == []           # a direct number that is not his 911 caller ID is his to ring as he likes
+    assert ringing(doc(**own), apps=False) == [("users.u-pastor.ring", "ring_not_available", NOT_AVAILABLE[0][2])]   # one problem, not two
+
+
+def test_app_only_is_refused_for_a_user_whom_a_sites_emergency_number_rings_open_or_closed():
+    s2 = {"users__u-cy__ring": "app", "numbers__+17245550110__open": {"user": "u-cy"}}       # what the annex's 911 calls show rings Cy
+    assert ringing(doc(**s2)) == [("users.u-cy.ring", *CALLBACK)]
+    closed = {"users__u-ada__ring": "app", "numbers__+17245550100__closed": {"user": "u-ada"}}   # the main site's, after hours
+    assert ringing(doc(**closed)) == [("users.u-ada.ring", *CALLBACK)]
+    # Through a ring group or a menu the call-back reaches others too (and ring groups ring every profile today: docs/A1-PLAN.md §9.6).
+    assert ringing(doc(**{"users__u-cy__ring": "app"})) == [] and ringing(doc(**{"users__u-ada__ring": "app"})) == []
+
+
+def test_the_call_back_rule_reads_only_numbers_the_document_holds_and_users_it_has():
+    d = doc(**{"users__u-pastor__ring": "app", "users__u-pastor__caller_id": "+17245550999"})       # not held: its own problem
+    assert ringing(d) == [] and ("users.u-pastor.caller_id", "not_held") in codes(d)
+    d = doc(**{"numbers__+17245550110__open": {"user": "u-gone"}})
+    assert ringing(d) == [] and ("numbers.+17245550110.open", "unknown_user") in codes(d)

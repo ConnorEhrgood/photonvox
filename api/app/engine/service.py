@@ -89,9 +89,16 @@ def apply_instance(instance: PbxInstance, connect: Connect = connect) -> Dict[st
     return {"gateways": sorted(up["gateways"]), "removed": len(up["kill"]), "email": bool(instance.email.get("host"))}
 
 
+def serves_apps(instance: PbxInstance) -> bool:
+    """Whether the instance's engine serves the PhotonVox app: it has a gateway (`pbx_instance.gateway`, set by `manage set-gateway` once the
+    gateway and the `apps` profile are installed: docs/A1-PLAN.md §8.1, §8.6, §12). Only then can where calls ring be changed (D10). The
+    column comes with migration 0011 (A1-PLAN P2); until it exists no instance serves the app, so on main every user's calls ring everywhere."""
+    return bool(getattr(instance, "gateway", None))
+
+
 def context(db: Session, ps: PhoneSystem, instance: PbxInstance) -> Context:
     """What the compiler needs from outside the document: the sites' time zones (the directory copy), the validated emergency locations, the
-    instance's upstreams in Photon's order and 911's upstream."""
+    instance's upstreams in Photon's order and 911's upstream, and whether its engine serves the PhotonVox app."""
     sites = db.execute(select(Site).where(Site.tenant_id == ps.tenant_id)).scalars().all()
     locs = db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()
     validated: Dict[str, set] = {}
@@ -100,7 +107,7 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance) -> Context:
     assigned = set(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == ps.tenant_id)).scalars())
     return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=dict(instance.routing or {}),
                    emergency_gateway=instance.emergency_upstream, validated_locations=validated, assigned_numbers=assigned,
-                   adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}))
+                   adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance))
 
 
 def get_speech() -> Optional[Speech]:

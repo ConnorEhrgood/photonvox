@@ -166,6 +166,25 @@ def test_the_first_publish_writes_nothing_and_registers_no_911_numbers(client, w
     assert got["status"] == "ready"
 
 
+def test_where_calls_ring_is_not_offered_on_a_phone_system_taken_over_in_place(client, world, instance, eng, connect, monkeypatch):
+    """docs/A1-PLAN.md D11: the summary says the phone system was adopted; a draft may say otherwise (saving never stops on a problem) but
+    shows the problem, and it is not published, even on an engine that serves the app."""
+    assert adopt(client, world, instance).status_code == 201
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
+    a = f"/tenants/{world.a}"
+    got = client.get(f"{a}/phone-system", headers=auth("a-owner")).json()
+    assert got["adopted"] is True and got["apps"] is True
+    d = got["draft"]
+    d["users"]["u-101"]["ring"] = "app"
+    r = client.put(f"{a}/phone-system/draft", headers=auth("a-owner"), json={"document": d})
+    assert r.status_code == 200 and [(p["path"], p["code"]) for p in r.json()["problems"] if p["code"] != "emergency_location_unvalidated"] == [
+        ("users.u-101.ring", "ring_not_available")]                         # (its 911 address is the engine's own until the protections)
+    before = snapshot(eng)
+    r = client.post(f"{a}/phone-system/publish", headers=auth("a-owner"))
+    assert r.status_code == 422 and [p["code"] for p in r.json()["detail"]["problems"]] == ["ring_not_available"]
+    assert run(connect) == 0 and snapshot(eng) == before
+
+
 def test_hand_edits_are_found_on_adopted_and_hand_built_rows(client, world, instance, eng, connect):
     adopt(client, world, instance)
     client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("a-owner"))

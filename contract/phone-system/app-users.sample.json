@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "sites": {
+    "11111111-1111-4111-8111-111111111111": {"emergency_location": "loc-main", "emergency_number": "+17245550100", "caller_id": "+17245550100"}
+  },
+  "numbers": {
+    "+17245550100": {"site": "11111111-1111-4111-8111-111111111111", "open": {"group": "office"}}
+  },
+  "groups": {
+    "office": {"members": ["u-ada", "u-ben", "u-cy"], "then": {"voicemail": "u-ada"}}
+  },
+  "users": {
+    "u-ada": {"name": "Ada Everywhere", "site": "11111111-1111-4111-8111-111111111111", "extension": "100", "ring": "everywhere"},
+    "u-ben": {"name": "Ben App", "site": "11111111-1111-4111-8111-111111111111", "extension": "101", "ring": "app"},
+    "u-cy": {"name": "Cy Desk", "site": "11111111-1111-4111-8111-111111111111", "extension": "102", "ring": "desk"}
+  }
+}

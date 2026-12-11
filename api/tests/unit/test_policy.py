@@ -85,6 +85,17 @@ def test_site_limited_people_change_only_their_sites():
     assert policy.touched_sites(BASE, door) == {S2} and "another site" in policy.refusal(BASE, door, OWNER, False, {S1})
 
 
+@pytest.mark.parametrize("ring", ["app", "desk"])
+def test_where_a_users_calls_ring_is_that_users_sites_change_and_opens_nothing_up(ring):
+    """docs/A1-PLAN.md §9.2: policy.py needs no rule for it. The change is the user's site's, so an admin of that site may make it and an admin
+    of another site may not; nor is it a widening of calling (an admin, not only an owner, may make it)."""
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-cy"]["ring"] = ring                               # u-cy is at S2
+    cy = PhoneSystem.model_validate(d)
+    assert policy.touched_sites(BASE, cy) == {S2} and policy.widened(BASE, cy) == []
+    assert policy.refusal(BASE, cy, ADMIN, False, {S2}) == "" and "another site" in policy.refusal(BASE, cy, ADMIN, False, {S1})
+
+
 @pytest.mark.parametrize("path,value", [
     ("groups", {'x"/><action application="system"': {"members": ["u-ada"]}}),
     ("menus", {"Main Menu": {"greeting": "Hi", "timeout": {"user": "u-ada"}}}),

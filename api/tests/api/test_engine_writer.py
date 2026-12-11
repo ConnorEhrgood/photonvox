@@ -119,6 +119,34 @@ def test_another_domains_rows_are_never_changed_or_removed(eng):
         assert c.execute(text(f"select count(*) from {table} where {key} = :u and domain_uuid = :o"), {"u": victim["uuid"], "o": OTHER}).scalar() == 1
 
 
+def test_where_calls_ring_writes_the_dial_string_and_switching_back_clears_it(eng):
+    """docs/A1-PLAN.md D10 and §9.3: "app only" writes the app-only dial string on that extension's row; back to everywhere writes NULL again
+    (FusionPBX's default), because the builder names the column on every row."""
+    first = write(eng)
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-ben"]["ring"] = "app"
+    app = write(eng, d, previous=first.manifest)
+    assert app.updated == 1 and app.inserted == 0 and app.removed == 0 and "directory.101@k3x9q2.sip.photoninfra.xyz" in app.cache
+    with eng.connect() as c:
+        dial = dict(c.execute(text("select extension, dial_string from v_extensions")).all())
+    assert dial == {"100": None, "101": fusionpbx.APP_DIAL_STRING, "102": None, "200": None}
+    back = write(eng, previous=app.manifest)
+    assert back.updated == 1
+    with eng.connect() as c:
+        assert c.execute(text("select dial_string from v_extensions where extension = '101'")).scalar() is None
+
+
+def test_rows_written_before_where_calls_ring_existed_are_not_rewritten(eng):
+    """Every PhotonVox-built row on staging holds NULL (docs/SPIKES.md §2e): the first publish after this change writes nothing new on them."""
+    old = fusionpbx.build(plan(), TARGET)
+    for r in old.rows["v_extensions"]:
+        r.pop("dial_string")                   # the builder before docs/A1-PLAN.md P4 never named the column
+    with eng.begin() as c:
+        first = writer.write(c, old, DOMAIN)
+    again = write(eng, previous=first.manifest)
+    assert again.updated == 0 and again.inserted == 0 and again.unchanged == first.inserted
+
+
 def test_a_build_row_outside_the_domain_is_refused_before_anything_is_written(eng):
     b = fusionpbx.build(plan(), TARGET)
     b.rows["v_dialplans"][3]["domain_uuid"] = OTHER

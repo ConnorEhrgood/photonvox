@@ -27,7 +27,7 @@
 - Migration 0011 only adds tables and columns.
 - No instance in production has a gateway, so no line is callable there.
 - The softphone shows only when a line has a gateway.
-- `ring` defaults to today's behavior, and the compiler emits it only when it is not the default.
+- `ring` defaults to today's behavior, and the compiler emits it only when it is not the default. Any other value is refused (and the Users page does not offer it) unless the phone system's instance has a gateway, so on main every user's calls ring everywhere (§9.6).
 - The gateway is installed nowhere until L1, and only on staging.
 
 ## 2. Decisions this plan takes
@@ -45,7 +45,7 @@ The lead may overturn any of these. Items marked **Connor** are listed again in 
 | D7 | **A PhotonID person is linked to a phone user by an explicit `phone_user_link` row**, set by an admin. Email is only a suggestion. Only a person with a **direct** (not partner) access row in the organization can be linked. **Connor: confirm the partner rule.** | Email matching (`routes/integrations._answered_by`) would hand an extension to anyone with a matching directory email. The link sits outside the document, so undo never re-links anyone. | 1, 3 (not 2's email rule) |
 | D8 | **No new capability.** Your own lines and devices use `vox.self.manage`; admins' devices, links and pairing codes use `vox.phone.enroll`. | `roles.py` and `catalog_hash()` stay unchanged, so nothing is republished to the production directory. | all three |
 | D9 | **Device keys are ECDSA P-256.** Public keys are SPKI DER in base64url; signatures are IEEE P1363 (raw r‖s, 64 bytes) in base64url. The connect signature binds the device, a per-socket nonce and the **host the device dialed**, taken from its own stored URL, not from the gateway's hello. | The Secure Enclave, StrongBox/Keystore and WebCrypto all hold non-exportable P-256 keys, and WebCrypto signs P1363 natively (A3 converts from DER). Taking the host from the device's own URL means a relay cannot reuse a signature. | 2's host rule; encoding from all |
-| D10 | **Where calls ring:** *everywhere* is today's behavior. *App only* writes the extension's `dial_string` so it reaches `apps` contacts only. *Desk only* means the gateway does not register that line's devices (outgoing calls still work). **Connor: confirm.** | Desk-only needs no assumption about which profiles desk phones use (CT 600 also has IPv6 twin profiles). App-only can only be done in FreeSWITCH. | 2, 3 (not 1's desk dial string) |
+| D10 | **Where calls ring:** *everywhere* is today's behavior. *App only* writes the extension's `dial_string` so it reaches `apps` contacts only. *Desk only* means the gateway does not register that line's devices (outgoing calls still work). Validation refuses *app only* for a user whom a 911 call-back number rings directly, because the desk phone still places 911 calls (§9.6). **Connor: confirm**, both. | Desk-only needs no assumption about which profiles desk phones use (CT 600 also has IPv6 twin profiles). App-only can only be done in FreeSWITCH. | 2, 3 (not 1's desk dial string) |
 | D11 | **Adopted phone systems (HUEPC) get no app lines in A1.** Validation refuses a non-default `ring` on them, and the builder never emits `dial_string` on adopted targets. | They have no `engine_secret` (decision 32), and `adopt()` would write `NULL` over a hand-set dial string (checked in `fusionpbx.py`: a column missing from `fresh` is always written). | 1 |
 | D12 | **Browser devices are registered at FreeSWITCH only while connected, plus 60 s of grace.** Devices that can be woken by push (A3) stay registered. | A closed tab must not hold calls. "Not registered" then routes to voicemail as designed. | all three |
 | D13 | **QR pairing is built in A1** (API, admin UI showing the code and its payload, test harness). The QR image is drawn in A3, when the first scanner exists. The browser softphone enrolls with PhotonID only. | Decision 25. No QR dependency before something can scan one. The harness pairs headless devices without OIDC. | 1, 2 |
@@ -306,7 +306,7 @@ What P1 settled or changed:
 - `make test-web` passes.
 - The Users page screenshots at 1440×900, 820×1180 and 390×844 have been looked at.
 
-Until L0 has read the template, `APP_DIAL_STRING` carries a marked placeholder and one test is skipped. The placeholder is replaced before L2.
+*(Built 2026-12-11, branch `a1/p4`; review fixes the same day.)* L0 read the template first (SPIKES §2e), so `APP_DIAL_STRING` has no placeholder and no test is skipped. §9.6 lists what the build changed from §9, including the gate on a gateway, the 911 call-back rule, and the ring-group and page gap left open for L2.
 
 ### P5: vox-gateway core (spec §10.1–10.4, 10.7–10.9)
 
@@ -779,6 +779,22 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 4. Audit `phone_user.ring_changed`.
 
 It never publishes an admin's unfinished draft. A test asserts the two versions differ in exactly that field.
+
+### 9.6 Built (P4, 2026-12-11): where it differs from 9.1–9.4
+
+- **One app-only dial string for every extension.** L0's template (SPIKES §2e) uses FreeSWITCH's own `${dialed_user}@${dialed_domain}`, expanded when the extension is dialed, so `APP_DIAL_STRING` is a constant, not a `.format(ext=…, domain=…)` rendering:
+  `{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(apps/${dialed_user}@${dialed_domain})}`.
+  `check_dial_string()` accepts only `None` and that string, exactly (the default spelled out, `''` and every other profile are refused).
+- **NULL for the default.** Every row on staging holds NULL (SPIKES §2e), so the builder names `dial_string = None` on every non-adopted extension. The first publish after this change rewrites no existing row (an API test proves it). `tests/api/fpbx.py` needed no change: the sample build now carries the column.
+- **Only where the engine serves the app (A1 lands dormant, §1).** `Context.apps` comes from `service.serves_apps(instance)`, which is true only when the instance has a gateway (`pbx_instance.gateway`, §8.1, set by `manage set-gateway`). Elsewhere a non-default `ring` is the same `ring_not_available` problem as on an adopted phone system, so it is never published. The column arrives with migration 0011: until P2 merges, `serves_apps` reads it with `getattr`, so on main no instance serves the app. P2 or P3 should read the column directly once it exists. A version queued while the engine served the app fails without touching the engine if the gateway is turned off before the worker publishes it (an API test proves this).
+- **`adopted` and `apps` in the phone-system summary.** `GET /tenants/{tid}/phone-system` gains `adopted` (`ps.adoption is not None`) and `apps` (`serves_apps`). The Users page shows the "Where calls ring" column only where it is a choice (`apps` and not `adopted`). Elsewhere it shows the column only while a user holds a refused value, offering only the way back, so production's Users page is unchanged. On an adopted phone system, "everywhere" shows as "As set on the engine", because a dial string set by hand there is kept (D11). A problem on a user's `ring` shows under their choice.
+- **A 911 call-back must reach the desk phone.** A user's `caller_id`, or else their site's emergency number, is what their 911 calls show, so it is the number a PSAP calls back. "App only" still lets the desk phone place calls, 911 included. Validation therefore refuses `ring == "app"` with `Problem("users.<uid>.ring", "ring_emergency_callback", …)` for a user whom a number rings directly (open or closed) when that number is a call-back number: any site's emergency number, or any user's `caller_id`. A call-back through a ring group or a menu reaches others too and is not refused. The mirror case, a desk-only user who called 911 from the app, is left for Connor (§17 #19).
+- **App only does not hold for ring groups and pages yet (open; L2 settles it).** FusionPBX 5.5's `app/ring_groups/index.lua` dials a member that is an extension with `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so **a ring group still rings an app-only member's desk phones**. `page.lua` originates `user/<ext>@<domain>`, which does use the dial string, so **a page reaches only the app**, and the gateway refuses pages (D16). An app-only person then gets no pages anywhere. The builder writes such members as bare extensions, like any other member (`test_engine_build.py` pins this). L2 proves both on staging (proof 9) and settles the fix before GATE A1a:
+  - for groups, a likely fix is to write an app-only member as the non-extension destination `user/<ext>@<domain>`. `ring_groups/index.lua` passes that through as a dial string, so the dial string applies. But that member then skips the script's do-not-disturb, forwarding and not-registered handling, and the whole group gets `ignore_early_media`;
+  - for pages, whether an app-only member's desk phone should take pages is for Connor (§17 #20).
+- **The note under "app only" follows where unanswered calls go.** The note reads "Calls will go to voicemail until this person sets up the app." only when the site sends unreachable calls to voicemail and the user's voicemail is on. Otherwise it reads "Calls will go unanswered until this person sets up the app." (the site hangs up, or there is no box to take the call). The warnings themselves wait for P2: "app only with no device" and "desk only with no desk phone" need the device list (§8.3). Until then the API returns no warning, and the note shows under every app-only choice. P2 or P10 narrows it to people with no active device.
+- **Desk only stays the gateway's.** The plan carries `"ring": "desk"` and the builder writes nothing for it. P3's registry build must leave a desk-only user's devices unregistered (D10).
+- **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result.
 
 ---
 
@@ -1297,7 +1313,7 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 1. A **WS** (not WSS) registration on 127.0.0.1:5091 still gets a full WebRTC offer from FreeSWITCH. If it does not, fall back to WSS on 127.0.0.1 with a pinned self-signed certificate.
 2. `sofia profile apps start` works with no FreeSWITCH restart and does not disturb `internal`'s registrations or the demo's calls.
 3. The default dial string rings contacts on **both** profiles (`sofia_contact */…`); ring groups and pages reach `apps` contacts too.
-4. `ring=app` rings only the app. `ring=app` with no app registered falls to `forward_user_not_registered` and voicemail. `ring=desk` rings only the desk phone.
+4. `ring=app` rings only the app, for a direct call and **through a ring group and a page** (§9.6: the ring group dials `sofia_contact */…` and ignores the dial string, and `page.lua` uses it, so today a group rings the desk phones and a page reaches only the app). `ring=app` with no app registered goes where the site sends unreachable calls: voicemail when the user's voicemail is on (unanswered when it is off), or, at a site with `unreachable: none`, the `forward_user_not_registered` hang-up. `ring=desk` rings only the desk phone.
 5. Two devices registered over one WS connection get separate INVITE forks (Request-URI user `pv-<id>`).
 6. Unauthenticated REGISTER and INVITE on 127.0.0.1:5091 get 401/407, and 5090/5091 are unreachable from LXC 800.
 7. fail2ban and the event guard never ban or count 127.0.0.1 on digest challenges.
@@ -1452,14 +1468,14 @@ Record: connect to ready (ms), INVITE to `ring`, answer to 200, outgoing time to
 | 6 | Park, then pickup from another device | audio after pickup; slot reported |
 | 7 | Sign-out (self and admin): time from the API call to 4410, unregister and BYE | **p95 under 5 s over 20 tries**; the reconnect is refused |
 | 8 | Dev API stopped: calls in and out work. The gateway restarted while the API is down serves from disk. | calls connect |
-| 9 | `ring=app` (202): desk silent; tab closed goes to voicemail. `ring=desk` (204): browser not rung. | as stated |
+| 9 | `ring=app` (202): desk silent for a direct call, a ring-group call and a page; tab closed goes to voicemail (and is hung up at a site whose unreachable calls are hung up). `ring=desk` (204): browser not rung. | as stated; the ring-group and page results settle §9.6's open item before GATE A1a |
 | 10 | A page to a group with 201 | the browser is not rung (480 counted) |
 | 11 | Relay only (`iceTransportPolicy: relay`) over TCP and TLS through coturn on CT 610; an allocation toward 10.10.0.80 | connected through relay; the allocation refused |
 | 12 | A captured `connect` replayed on a new socket; a signature by another key; a wrong host | 4401 each |
 | 13 | From the browser: a blocked class and an international number refused by the engine; a transfer to an outside number obeys the transferor's class (SIPp upstream numbers only; **never an emergency or service number**) | refused as on a desk phone |
 | 14 | `limit_max` with a desk phone and three browsers; ICE restart after a forced network drop | recorded as found |
 | 15 | The web softphone: dev web (localhost:5183) against the dev API (dev Zitadel at 10.10.0.80:8085, or REST answered as `dashboard-shots.mjs` does) and the real gateway, in headless Chromium | screenshots of a real incoming and a real active call look right |
-| 16 | Operational: `install.sh --when-idle` during a call waits and restarts after it; SIGTERM drains; `--rollback` works; `set-gateway … off` drops every device in one push and the desk phone is unaffected; `seed-domain` leaves `apps` unchanged; 200 fake devices (`fakedevice` swarm on LXC 800) plus 8 browser calls, with memory and CPU recorded | as stated |
+| 16 | Operational: `install.sh --when-idle` during a call waits and restarts after it; SIGTERM drains; `--rollback` works; `set-gateway … off` drops every device in one push and the desk phone is unaffected, and an app-only user's desk phone rings again as P3 settles it (§9.6); `seed-domain` leaves `apps` unchanged; 200 fake devices (`fakedevice` swarm on LXC 800) plus 8 browser calls, with memory and CPU recorded | as stated |
 
 **Then clean up:**
 - `webrtc.sh restore-spike`;
@@ -1601,6 +1617,8 @@ P12 writes these files as proposals. Nothing runs without Connor's go, per comma
 | 16 | Go toolchain: build with the suite pin 1.27.4, not the spike's 1.27.5 | Confirm, or bump the shared pin across repos |
 | 17 | The time of any FreeSWITCH restart on CT 610 (it takes the production demo down) | Avoided if `start` works; else a quiet hour he names |
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
+| 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
+| 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
 
 ## 18. Not in A1
 

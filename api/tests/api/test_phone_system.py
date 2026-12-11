@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from app import crypto, emergency
 from app.config import settings
 from app.db import SystemSession
-from app.engine import service
+from app.engine import fusionpbx, service
 from app.models import CarrierRequest, EmergencyNumber, EngineObject, EngineSecret, PhoneSystem, PhoneSystemVersion
 from tests.api import fpbx
 from tests.api.conftest import auth
@@ -298,6 +298,54 @@ def test_hand_edits_are_found_and_the_next_publish_replaces_them(client, world, 
         assert c.execute(text("select effective_caller_id_name from v_extensions where extension = '100'")).scalar() == "Ada Front"
         assert c.execute(text("select dialplan_enabled from v_dialplans where dialplan_name = 'eavesdrop'")).scalar() is False
     assert ps_row(world).status == "ready" and ps_row(world).drift == {}
+
+
+def test_where_calls_ring_is_not_a_choice_until_the_engine_serves_the_app(client, world, built, connect, agent, eng, monkeypatch):
+    """docs/A1-PLAN.md §1: A1 lands dormant. An instance without a gateway has nothing on its `apps` profile, so "app only" there would ring no
+    phone: the draft says so and is not published. A version queued while the engine served the app fails, untouched, if it no longer does
+    (the gateway turned off in between)."""
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["apps"] is False and got["adopted"] is False
+    d = got["draft"]
+    d["users"]["u-ben-office"]["ring"] = "desk"
+    r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    assert r.status_code == 200 and [(p["path"], p["code"]) for p in r.json()["problems"]] == [("users.u-ben-office.ring", "ring_not_available")]
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 422 and [p["code"] for p in r.json()["detail"]["problems"]] == ["ring_not_available"]
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
+    assert client.get(f"{built}/phone-system", headers=auth("tech")).json()["problems"] == []
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
+    monkeypatch.setattr(service, "serves_apps", lambda instance: False)
+    run(connect)
+    v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v["state"] == "failed" and v["error"].startswith("not publishable") and agent.calls == []
+    with eng.connect() as c:
+        assert c.execute(text("select count(*) from v_extensions")).scalar() == 0
+
+
+def test_a_dial_string_set_by_hand_is_a_hand_edit_and_app_only_is_published_as_built(client, world, built, connect, eng, monkeypatch):
+    """docs/A1-PLAN.md §9.3: the dial string is PhotonVox's column on the extensions it builds, so a hand edit of it shows as drift and the
+    next publish puts the document's back. (The engine serves the app here: its instance has a gateway.)"""
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["adopted"] is False and got["apps"] is True
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-ben-office"]["ring"] = "app"
+    r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    assert r.status_code == 200 and r.json()["problems"] == [] and r.json()["draft"]["users"]["u-ben-office"]["ring"] == "app"
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    assert ps_row(world).status == "ready"
+    with eng.begin() as c:
+        assert c.execute(text("select dial_string from v_extensions where extension = '101'")).scalar() == fusionpbx.APP_DIAL_STRING
+        c.execute(text("update v_extensions set dial_string = 'loopback/7245550199' where extension = '100'"))
+    with SystemSession() as s:
+        found = service.check_drift(s, s.get(PhoneSystem, ps_row(world).id), connect)
+    assert [(x["table"], x["columns"]) for x in found["changed"]] == [("v_extensions", ["dial_string"])] and ps_row(world).status == "changed"
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    with eng.connect() as c:
+        assert dict(c.execute(text("select extension, dial_string from v_extensions")).all()) == {"100": None, "101": fusionpbx.APP_DIAL_STRING}
 
 
 # ---- 911 addresses with the carrier (decision 31) ----
