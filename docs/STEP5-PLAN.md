@@ -1,0 +1,984 @@
+Plan for R1 Step 5 (PhotonVox side), 2026-12-11; nothing in it is built yet
+
+# PhotonVox R1 Step 5: the monitoring pane and PhotonConsole (build plan)
+
+Made from two draft plans (one written for correctness first, one written for the operator first) and three read-only surveys. Wherever the
+drafts disagreed, the doubtful claims were checked against the repositories before choosing. Nothing was edited or run to write it. No host,
+engine or database was contacted.
+
+**Read with:** ARCHITECTURE §11a, §12, §14 and §18a; BUILD-GUIDE "Step 5", §3, §4 item 4, §5, §7 and §9; BUILD-LOG 2026-11-27 and 2026-12-11;
+DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
+
+**Constraints:**
+- **GDMS is not available.** There is no API key, and Step 4 waits for one. GDMS is therefore an optional second source. Everything here works
+  without it, and when it arrives it adds information without changing any shape.
+- **PhotonConsole (`~/projects/photon`) is not changed.** §8 describes its side only as a proposal, which needs Connor's go-ahead (GATE 5).
+- **Phase A1 is being built at the same time in the same repository.** It takes migrations 0011–0014 and adds app devices. Step 5 provides a
+  hook for app devices and imports nothing from A1.
+- **Production belongs to Connor.** No command runs on `py`, on CT 600 or on any production instance without his go-ahead for that command,
+  read-only commands included. Staging never reaches a carrier. **Nobody places a 911 call.** The 911 alert is proven with fixtures and with
+  a written call record. 933 appears only in Connor's own test calls after a production change, as the house rules require.
+
+---
+
+## 0. In short
+
+- **What Step 5 builds:**
+  - A collector that reads every engine through vox-agent and stores what it reads.
+  - Pure rules that turn those readings into problems, each saying whose problem it is.
+  - Built-in email alerts.
+  - The pane at its four levels. The customer level is the existing Dashboard.
+  - The PhotonConsole feed, served from the same stored readings.
+- **Order of work:**
+  - WP0: isolation from A1.
+  - WP1: the pure rules.
+  - WP2: the feed contract.
+  - WP3: the agent, the client and the simulator.
+  - WP4: the migration.
+  - WP5: the collector.
+  - WP6: the customer level. This is the first point worth deploying.
+  - WP7: alerts.
+  - WP8: the extension and phone level.
+  - WP9: all customers and Platform.
+  - WP10: the Console feed.
+  - WP11: the docs and the full test run.
+  - Then the staging verification (§6).
+- **What runs without Connor:** WP0–WP11 and the staging verification. They touch only the runner, LXC 800 and staging. Staging's agent also
+  serves production's demo pane, so any work there is announced first.
+- **What needs Connor:** the deploys, a few read-only looks at CT 600, agent 0.2.0 on CT 600, the alert recipients and policy, and GATE 5
+  (the Console change). The full list is §9.
+
+---
+
+## 1. The starting point (checked 2026-12-11)
+
+| Fact | Where |
+|---|---|
+| **`live` is allowed on the live engine.** Agent eccbea08 has run on CT 600 since 2026-12-10. Its operations are `status,cache/delete,check,live`, and `VOX_AGENT_DOMAINS` is HUEPC's domain alone. Two things say otherwise and are wrong: the BUILD-GUIDE status table ("0.1.0, no `live`") and one survey's risk note. The agent still reports `VERSION = "0.1.0"` because that constant has never been raised. | DEPLOY.md P2; `engine/live/vox-agent-live.env`; `agent/vox_agent.py:51` |
+| Step 5 can start collecting with no change to any engine. `status` and `live` are read-only and allowed on both engines. | `vox_agent.py` `status()`, `live()` |
+| **Nothing stores status.** The dashboard reads the engine on each request and caches it for 10 s. `/v1/summary` always says "phones not monitored yet". Nothing writes `PbxInstance.versions`. | `dashboard.py`, `routes/summary.py`, `models.py` |
+| `dashboard._phones` counts an extension as online if it has any registration, and ignores `reachable`. A registration outlives a pulled cable until it expires. | `dashboard.py` |
+| Hickory's dashboard reads "7 of 10 phones online". Whether the other 3 users have phones at all is unknown. | DEPLOY.md 2026-12-10 |
+| **Every PhotonVox engine connection on live-a uses `photonvox_rw`**, which is limited to 4 connections and shared by the dashboard, door-calls, drift and publishing. `photonvox_ro` has its own limit of 4 and no running service uses it. Both roles have a 15 s statement timeout. `photonvox_ro` cannot read `v_xml_cdr.network_addr`. | `engine/live/gate-1c.sql`, `gate-rw.sql`; `service.connect` |
+| The worker is one process (its docstring says to keep it so) on a 15 s tick. Its healthcheck fails once the heartbeat is older than 120 s. `HttpAgent` defaults to a 310 s read timeout. A publish with its checks can take tens of seconds. | `worker.py`, `docker-compose.yml`, `engine/agent.py` |
+| **Gateway legs are named `sofia/<profile>/…`.** The agent's own test fixture has an outbound gateway leg named `sofia/external/+1212…`. So a gateway id can rarely be read from a channel name. CT 600 takes HTC on its own `htc` profile (5082), so an HTC leg is probably `sofia/htc/…`, which the agent's `gateway` flag (only `sofia/gateway/` and `sofia/external/`) misses. | `agent/tests/test_vox_agent.py:37`; ENGINE.md L17 |
+| **The simulator does not answer SIP OPTIONS.** Its answering scenario receives only INVITE, and every demo phone sends the User-Agent `PhotonVox-demo-sim`. One SIPp answers for all 22 phones. The conference room is left offline on purpose. | `sim/scenarios.py`; BUILD-LOG 2026-11-27 |
+| **The 2026-12-11 demo outage** lasted about 3 minutes: a profile restart hung, FreeSWITCH was restarted, and all 22 phones came back. It becomes a recorded test fixture (WP1). | BUILD-LOG 2026-12-11 |
+| Token machinery exists: the `integration_token` table with a `scope` column, the entry-token routes, `entry_tenant()`, the capability `vox.console.manage`, and the Settings → PhotonConsole tab (still a placeholder). **BUILD-GUIDE §5's `console_token` table is not needed.** | `routes/integrations.py`, `roles.py`, `Soon.tsx` |
+| Console reads CT 600 directly today, through `photon_ro` and the shim on port 8780. The production shim reports no channels, so `active_call_count` and `trunk_*_channels_in_use` are not emitted in production now. | Console BUILD-LOG 2026-12-10 |
+| Staff should already get a daily summary of unconfirmed 911 numbers (ARCHITECTURE §11a), but **it is not built**. | `emergency.py` |
+| The email precedent BUILD-GUIDE §3 names is `photonboard/api/app/alerts.py`. It has NOTIFY_AFTER and RECOVER_AFTER of 5 min, REANNOUNCE_AFTER of 1 h, one email per person per sweep, ceilings of 6 an hour and 20 a day per person and 200 an hour for the whole installation, and it records what it will announce before any mail goes out. | read |
+| `scripts/remote-test.sh` hard-codes the compose project `photonvox-test`; only the directory can be overridden. `web/scripts/screenshots.mjs` hard-codes port 5183 with `--strictPort`. **A1 uses both.** | read |
+
+---
+
+## 2. Key decisions, and why (where the drafts differed)
+
+1. **Collection runs in its own `monitor` service**, the same image started with `python -m app.monitor`. It does not run in the worker.
+   - A publish with its checks can take tens of seconds. Inside the worker, that would starve monitoring and turn phones "unknown" during every
+     publish.
+   - A hung engine could delay publishes and 911 carrier requests.
+   - The worker's single-process rule stays as it is.
+   - The cost is one more container, about 128 MB, which goes on Connor's deploy list.
+   - A Postgres advisory lock keeps it to one collector, deploy overlaps included. The worker watches it (point 9).
+2. **Cadence:**
+   - `live` for each published phone system every 15 s. An instance can override this (`pbx_instance.monitor.live_every_s`, at least 10).
+   - Engine-wide `status` every 30 s.
+   - Call-record figures every 300 s over one connection.
+   - A 60 s look at recent call records for 911 calls.
+3. **The monitor reads each engine's database as `photonvox_ro` when it is sealed for that instance.** It falls back to the instance's normal
+   login. This gives the monitor a separate connection budget and the least privilege it needs. It never holds more than one engine
+   connection per instance.
+4. **Presence depends on whether the engine pings.**
+   - `pbx_instance.monitor.pinging_profiles` is set by staff once OPTIONS pinging has been checked on that engine.
+   - Where the profile pings, a phone that does not answer is offline.
+   - Where it does not ping, presence means "registered", the pane says that detection waits for the registration to expire, and the site rule
+     widens its "together" window to match.
+   - This avoids false "offline" readings for every HUEPC phone if CT 600 turns out not to ping.
+5. **The unit before Step 4 is the endpoint:** each user's extension and each door station in the published document.
+   - Its id is deterministic: `uuid5(phone_system:kind:doc_key)`.
+   - An extension is monitored **once a fixed device has been seen on it**. After that it stays monitored, even if it stays offline for weeks.
+   - An admin can set an extension to "expected" (monitored from the start) or "not monitored".
+   - An extension never seen reads "no phone connected", not "offline". The demo's seed marks every demo endpoint "expected", so the conference
+     room still reads offline.
+   - (One draft dropped phones unseen for 7 days. That would quietly hide a phone that died. This plan does not do that.)
+6. **How registrations are classified:**
+   - `app`: the profile is one of the instance's app profiles (`apps`, SPIKES §2b), or the User-Agent starts with `PhotonVox-Gateway/`.
+   - `door`: the extension belongs to a door station in the document.
+   - `soft`: a known softphone User-Agent, such as Zoiper, Linphone, MicroSIP, Bria or Groundwire.
+   - `desk`: a known desk-phone vendor.
+   - `unknown`: anything else.
+
+   **`unknown` counts as a fixed phone**, so an unrecognized model still takes part in the site rule. `app` and `soft` never make a desk phone
+   look online and never prevent a site outage. The demo's `PhotonVox-demo-sim` reads as `unknown`, so it counts, with no fake vendor string
+   needed. Unknown User-Agents go into the staff daily summary, so the vendor list grows from evidence.
+7. **Who is told what:**
+   - **Customers (through their partner) are told only what the engine itself reports:**
+     - a site's phones all offline;
+     - the engine reporting itself broken (a required profile down, an event-socket error, or registrations collapsing);
+     - outside calling down (all of the organization's carrier gateways down, or its last 3 outbound calls failed);
+     - a 911 call;
+     - a rejected emergency address;
+     - optionally, one phone offline for N minutes.
+   - **PhotonVox being unable to reach an engine is Photon's problem:** staff are told, and customers are never told their phones are down.
+   - This follows ARCHITECTURE §14, which sends "an instance or an upstream down" to the partner. One draft kept those for staff only.
+8. **The email precedent is photonboard's `alerts.py`.**
+   - **Hold before emailing:** a site outage is mailed after the site's confirm time, 5 min by default (1–15 per site). Engine and carrier
+     problems are mailed to partners after 5 min, and to staff at once.
+   - **One email per person per sweep**, covering everything that changed. Ten customers on one failed engine make one email.
+   - **Recovery** is mailed after 5 min stable, and only if the start was mailed. A problem that comes back within 1 h of its recovery notice
+     is not announced again.
+   - **Ceilings:** 6 an hour and 20 a day per person, 200 an hour for the installation.
+   - **911 is exempt from every one of these.**
+   - The pane shows the problem within a minute either way. Whether GATE 5's "and sends the alert" means within that same minute is asked in
+     §9.
+9. **Nothing watches itself alone.**
+   - The monitor writes `monitor_state.last_cycle_at`.
+   - The worker emails staff "monitoring stopped" when that is more than 5 minutes old: once, then hourly.
+   - While the snapshot is stale, the pane and the feed say so. Nothing opens and nothing closes.
+10. **The dashboard's Phones card reads the monitor's stored state**, so the pane, the alerts and the feed always agree. Calls in progress stay a
+    request-time `live` read, as today, so no calls or caller numbers are stored.
+11. **vox-agent 0.2.0 keeps the trunk mapping out of the engine's environment.**
+    - The agent only adds facts: each channel's `profile`, a three-way `ping` state on each registration, and on `status` the list of enabled
+      operations, `domains_limited` and an engine-wide call count.
+    - Which profiles are trunks (`htc` → the `htc` trunk) is PhotonVox's own setting, `pbx_instance.monitor.trunk_profiles`.
+    - So CT 600 needs only `agent/install.sh`, with no change to its environment file.
+12. **The phone level before Step 4 is honestly an extension.**
+    - The web address is `phones/ext/:extension`: the extension, its devices from the engine, and their history.
+    - Step 4's GDMS phones get `phones/:phoneId` and are listed on the extension page.
+    - The Console feed's `phone_<id>` points stay limited to door stations until Step 4, so no point ever changes identity.
+13. **A small set of operator controls** makes "never cries wolf" workable:
+    - acknowledge a problem with a note ("ISP ticket 123"), which stops re-announcements;
+    - snooze a site's alerts until a set time;
+    - a staff-set maintenance window on an instance, which holds partner email but not staff email.
+
+    All three are audited. They are not a rule engine.
+14. **Migrations are 0015_monitor and 0016_alerts.** The numbers are provisional: chain to A1's head at merge, and a test makes sure there is
+    exactly one head. The Console token needs no migration.
+
+---
+
+## 3. Design
+
+### 3.1 What people see (the 3 a.m. test)
+
+| Event | The pane (within a minute) | Partner email | Photon staff |
+|---|---|---|---|
+| One desk phone unplugged | Dashboard: "6 of 7 phones online · Pastor (101) offline since 3:02 a.m.: the phone, its cable or its power" | None (the per-phone alert is off by default) | None |
+| A site's internet or power fails | **One** problem: "Main campus lost its connection: all 7 phones went offline at 3:02 a.m. Usually the site's internet or power." | One email after the confirm time, and one recovery email | None |
+| The engine reports itself broken (profile down, event socket error, registrations collapse) | "Photon's phone engine isn't working right. Photon is on it." No site or phone problems | After 5 min (held during maintenance), one per person, listing every affected customer | At once (after 2 status reads) |
+| Outside calling down (the organization's carrier gateways, or its last 3 outbound calls) | Trunk card: "Outside calls are not getting through. Photon was told at 3:04 a.m." | After 5 min | At once, for any upstream gateway down |
+| PhotonVox can't reach the agent | "We can't see this phone system right now (since 3:02 a.m.)." Phones read **unknown** | **Never** | After 3 min |
+| A 911 call | The Emergency card plus a problem | At once, exempt from every hold and limit | Copied |
+| A FreeSWITCH restart that recovers in a few minutes (the 2026-12-11 replay) | "The phone engine restarted; phones are reconnecting." Endpoints read unknown during the grace period | None | One problem |
+| The demo organization or a simulated instance | Everything shown | Never | Never |
+
+### 3.2 Collection (`api/app/monitor/collector.py`, the `monitor` service)
+
+- **Each instance** (role active or standby):
+  - It calls `status()` through `connect_monitor()`, which has a timeout of 10 s with 5 s to connect and never uses the 310 s default.
+  - Each good read writes `instance_health` and `PbxInstance.versions` (agent and FreeSWITCH).
+- **Each phone system with a published version:**
+  - It calls `live(domain)`. Instances are worked on one after another; the phone systems on one instance are read in turn.
+  - It classifies the registrations, steps each endpoint's state machine (§3.4), and writes `endpoint_status` (and `status_event` on a
+    change only).
+  - It writes `system_status` with these counts: calls in progress, trunk channels per trunk, and the organization's carrier gateway states.
+    Never numbers, never addresses.
+- **Usage** (every 300 s, offset 150 s from the worker's drift check):
+  - It works out the legacy Console figures (§3.11) over one connection per instance.
+  - It computes them for each distinct timezone of the organization's sites, at most 5.
+- **911 backstop** (every 60 s): outbound call records from the last 10 minutes that match `dashboard.is_emergency`. A 911 hang-up shorter than
+  one `live` read is still found.
+- **Problems:**
+  - The pure `track()` returns what to open, keep, clear and close.
+  - Its result is written in the same transaction as that phone system's snapshot.
+  - Platform rows (instance or upstream) are written apart from tenant rows.
+- **Expected endpoints** come from the published document through the same `dashboard.shape()` the Dashboard uses.
+- **Phone providers.** A `PhoneProvider` protocol (`app/monitor/providers.py`) assembles the phone list.
+  - Step 5 ships `door` (from the document) and `extension` (the engine view).
+  - `desk` (Step 4, GDMS) and `app` (A1, joined on the `device=<id>` in the User-Agent) return nothing until they exist.
+- **Never stored:** raw channels, caller numbers, addresses or secrets. A test feeds fixtures containing IP addresses through every snapshot
+  and asserts that none survives.
+- **Demo and simulated instances are collected**, so the demo pane works. Only their external mail is skipped.
+- **Retention:** `status_event` older than 90 days is deleted once a day.
+
+### 3.3 Classifying registrations (pure; `app/monitor/classify.py`)
+
+- `classify_registration(reg, instance_monitor, doors) -> app | door | soft | desk | unknown` (decision 6).
+- `parse_user_agent(ua) -> {vendor, model, firmware}`. It reads Grandstream (`GRP`, `GXP`, `WP`, `DP`, `HT`), Yealink, Poly or Polycom, Fanvil,
+  Snom and Cisco SPA, plus the softphones.
+- The patterns live in a data table with its own tests. The pane uses the result for its model and firmware columns.
+- The phone's public address comes only from GDMS (Step 4). The agent deliberately never returns it.
+
+### 3.4 State machines (pure; `app/monitor/rules.py`)
+
+**What one read says about an endpoint** (`observe(regs, pinging, agent_has_ping) -> Obs`). "Fixed" devices are those classed `desk`, `door` or
+`unknown`. A read gives one of these:
+- `up`: a fixed device registered, and reachable where the profile pings.
+- `up_unverified`: a fixed device registered on a profile that does not ping.
+- `unreachable`: there are fixed registrations and none of them answers pings.
+- `absent`: there is no fixed registration. The observation records whether only `app` or `soft` registrations exist.
+
+**The endpoint** (`step(prev, obs | None, ctx, now) -> (state, events)`). Its states are `never_seen`, `working`, `working_unverified`,
+`offline` (with the reason `unreachable` or `absent`), `unknown` and `removed`. Each endpoint also carries a `monitored` flag.
+
+| From | Input | To | Rule |
+|---|---|---|---|
+| `never_seen` (expect auto) | `up` or `up_unverified` | `working` / `working_unverified` | One read is enough. Sets `first_seen_at`, after which the endpoint is monitored |
+| `never_seen` (expect yes) | the first good read of its phone system | `offline` (absent) | Expected, never registered |
+| `working`* | `unreachable` from agent 0.2.0's three-way `ping` | `offline` | **One read**: FreeSWITCH has already retried its OPTIONS |
+| `working`* | `absent`, or `unreachable` from the old true/false field | `offline` | **2 consecutive reads, at least 10 s apart**. `state_since` is the first bad read |
+| `offline` | `up` or `up_unverified` | `working`* | One read. Closing the problem has its own hold (§3.7) |
+| any | no fresh read for `STALE_AFTER_S`, or an engine event | `unknown` | The previous state and its `since` are remembered |
+| `unknown` | a read agreeing with the remembered state | the remembered state, with its original `since` | |
+| `unknown` | a read that disagrees | the normal rules | |
+| any | the extension renumbered in the new published version | `never_seen` (or offline, for expect yes) | Its problem closes as "extension changed" |
+| any | gone from the published document | `removed` | Its problems close as "removed" |
+| any | expect set to "not monitored" | unchanged, `monitored=false` | Its problems close as "not monitored" |
+
+\* `working` or `working_unverified`.
+
+**Instance** (`instance_step`):
+- `ok`: `status` answers and every required profile is RUNNING.
+- `engine_down`: in 2 consecutive status reads, a required profile is not RUNNING or the agent reports an event-socket error. This opens a
+  customer-visible `engine_down` for each organization on the instance.
+- `blind`: the agent does not answer for `BLIND_AFTER_S`. This opens a staff-only `monitoring_blind`, and every endpoint on the instance becomes
+  unknown.
+
+**Engine event** (`engine_event(history, now) -> reason | None`). This keeps engine-caused drops off the sites. It holds when any of these is
+true:
+- this cycle's status read failed;
+- a required profile is not RUNNING;
+- FreeSWITCH's `uptime_s` went down, or is below `ENGINE_GRACE_S`;
+- the engine-wide registration count fell by at least 50% between two status reads;
+- sites of **two or more organizations** went all-offline within the same window.
+
+While it holds, endpoints that would go offline become `unknown` ("the phone engine is reconnecting phones"), and no site or phone problem
+opens. If it lasts beyond `ENGINE_GRACE_S`, it becomes `engine_down`. An instance with only one organization cannot use the comparison between
+organizations, so it relies on the other tests (a documented limitation).
+
+**Upstream gateway** (`gateway_step`, from `live.gateways`):
+- It is down when its state is `FAIL_WAIT`, `FAILED` or `UNREGED`, or its status is `DOWN`, in 2 reads. These are the tests `dashboard._trunk`
+  already uses.
+- That opens a staff `upstream_down`.
+- It also opens a customer `trunk_trouble` for each organization whose carrier gateways are **all** down, or whose last 3 outbound calls failed
+  with carrier causes. When only one of two gateways is down, calls fail over and only staff are told.
+
+### 3.5 The site rule (pure; `site_verdict(endpoints, engine_event, pinging, now)`)
+
+`E` is the site's monitored endpoints of kind user or door, excluding `never_seen`, `removed` and app-only ones. The checks run in this order:
+
+| Case | Site state | Problems |
+|---|---|---|
+| `E` is empty | `none` | none |
+| An engine event holds, or any endpoint in `E` is unknown | `unknown` | none opened or closed (the engine's own problem is staff's) |
+| All of `E` offline, `|E| ≥ 2`, and at least 2 went offline within the window of the latest one | **`outage`**, since the earliest of those | **One** `site_offline`. Phone problems at the site are folded into it |
+| All of `E` offline and `|E| = 1` | `phone_or_site` | One `phone_offline`, worded "the phone, or the site's internet or power" |
+| Some of `E` offline | `some_offline` | One `phone_offline` for each |
+| Otherwise | `ok` | |
+
+- **The window** is `SITE_WINDOW_S` (180 s) where the profile pings. Where it does not, the window is the site's longest registration expiry,
+  capped at 1 h, because drops are seen only as registrations expire.
+- **A phone already offline for days does not block an outage.** The rule needs the recent drops to come together, not all of them.
+- **Recovery:** the outage clears when not all of `E` are offline, and closes after `RECOVER_AFTER`. Phones still offline then get their own
+  problems, keeping their original `since`.
+
+### 3.6 The phone verdict: two sources (pure; `phone_verdict(engine, gdms | None, site, instance)`)
+
+The verdict carries `{code, tone, whose, words, action}`. Until Step 4, `gdms` is `None`. Step 4 only supplies that input.
+
+| Instance | Engine state | GDMS | Verdict | Words |
+|---|---|---|---|---|
+| blind or down | any | any | `unknown` (photon) | "We can't see the phone system right now." |
+| ok | `unknown` | any | `unknown` | "Live status isn't available right now." |
+| ok | `never_seen` (auto) | none | `no_phone` (neutral) | "No phone has connected to this extension yet." |
+| ok | `working` | none or online | `working` | "Working." |
+| ok | `working_unverified` | none | `working` (info) | "Registered. This engine doesn't ping phones, so a pulled cable shows only when the registration expires." |
+| ok | `offline`, site in outage | none or offline | `site_offline` (site) | "The site's internet or power is down." |
+| ok | `offline` | none or offline | `offline` (phone) | "Not connected since …: the phone, its network cable or its power." |
+| ok | `working` | offline | `working` (warning) | "Working. Grandstream's cloud can't reach it, so remote changes won't arrive." The engine wins: calls work |
+| ok | `offline` | online or abnormal | `config_problem` (config; action re-provision) | "The phone is on but can't sign in to the phone system." |
+| ok | app only | none | `app_only` | "Only the PhotonVox app is connected." Not counted as a desk phone online |
+| ok | desk offline, app registered | none | `offline` | The offline words, plus "the app is still connected." |
+| ok | any | unknown or stale | the engine-only row | |
+
+- A test **enumerates every combination** of the input enums and asserts each has exactly one verdict with a valid tone and words.
+- The GDMS rows are tested now with fixtures.
+- Until Step 4, the pane's GDMS column reads "Not connected yet" in neutral gray, never as a failure.
+
+### 3.7 Problems and alerts (`app/monitor/rules.py: track()`; `app/alerts.py: due()`, `recipients()`)
+
+| Kind | Subject | Audience | Mailed |
+|---|---|---|---|
+| `site_offline` | `site:<id>` | partner and the pane | after the site's `confirm_min` (default 5) |
+| `phone_offline` | `endpoint:<id>` | the pane; partner only if enabled | only if the site's `phone_offline_min` is set (off by default, 5–1440), optionally during the site's open hours only |
+| `engine_down` | `engine:<instance>:<tenant>` | partner and staff | partners after 5 min (held during maintenance); staff at once |
+| `trunk_trouble` | `trunk:<tenant>` | partner and staff | partners after 5 min; staff at once |
+| `upstream_down` | `gateway:<instance>:<key>` | staff | at once |
+| `engine_restarted`, `monitoring_blind`, `registrations_drop` | `instance:<id>` | staff | `monitoring_blind` after 3 min; the others at once. Simulated instances: shown only |
+| `emergency_call` | `call:<a-leg uuid>` (or the call record's id) | partner and staff | **at once, exempt from every hold, ceiling, snooze and digest**; closes when the call ends. Only 911; 933 is shown with no email. Never described as a Kari's Law notification |
+| `emergency_address_invalid` | `location:<id>` | partner and staff | once (`EmergencyLocation.status='rejected'`) |
+| staff daily summary | none | staff | daily: unconfirmed 911 numbers (ARCHITECTURE §11a, not built until now), unknown User-Agents, failed mails |
+| `fraud_breaker` | reserved | | not built (Step 2); the kind is reserved in the check constraint |
+
+**Lifecycle:**
+- A partial unique index allows **one open problem per subject**.
+- A problem is **cleared** when the good state is first seen, and **closed** after `RECOVER_AFTER` (5 min) of good state. Coming back within that
+  hold is the same problem.
+- The recovery email is sent only if the start was mailed.
+- A problem coming back within `REANNOUNCE_AFTER` (1 h) of its recovery email is not announced again.
+
+**Recipients**, worked out at send time:
+- People with an active `Access` row where `source='partner'`, the role is owner or admin, the scope covers the problem's site and `expires_at`
+  has not passed. A technician limited to some sites gets only those sites.
+- If there are none, the organization's own owners and admins.
+- Plus up to 5 extra addresses, minus personal opt-outs.
+- Staff mail goes to `OPS_ALERT_EMAIL`.
+- People whose access has ended stop getting mail at once.
+
+**Modes** (`MONITOR_ALERTS`):
+- `off` (the default): mail rows are recorded as `skipped`.
+- `staff`: every email goes to the staff address only. This is the shadow week in production.
+- `on`.
+
+The worker refuses to start with `on` and no Postmark token.
+
+**Never sent externally:** nothing for `Tenant.demo` organizations or `simulated` instances. Their rows are `skipped`, with the reason shown in
+the recent-alerts list.
+
+**Sending:**
+1. `track()` and `due()` decide what to send.
+2. The `alert_mail` rows and the problem's `notified_at` are committed as `queued` **before** any mail goes out.
+3. Each email is sent through `mail.send` and committed as `sent` at once.
+4. A failure is retried with `emergency._retry`'s growing wait (at most 5 tries), then becomes `failed`, which is shown on Platform.
+
+A stop between send and commit can resend one email at most. For alerts a duplicate is better than a loss.
+
+For development, `MAIL_SINK=file:<dir>` writes emails to files, and `production_safe()` refuses it in production.
+
+**Email wording:** plain sentences:
+- who, which site, since when, and whose problem it is;
+- what callers get meanwhile, from the site's `unreachable` setting ("calls go to voicemail");
+- what to do;
+- a link to the pane.
+
+Outside numbers show their last 4 digits only.
+
+**The dashboard's trunk card** stops saying "Photon has been told." unconditionally. It says "Photon was told at 3:04 a.m." when that is true,
+and "Photon is checking" before then.
+
+**Quiet hours:** ARCHITECTURE has none, so none are built for urgent alerts. The per-phone alert can be limited to the site's open hours (the
+document's site `hours`). Connor confirms (§9).
+
+### 3.8 Constants (`app/monitor/rules.py` and `app/alerts.py`, each named in a test)
+
+| Constant | Value | Why |
+|---|---|---|
+| `LIVE_EVERY_S` / `STATUS_EVERY_S` / `USAGE_EVERY_S` / `EMERGENCY_EVERY_S` | 15 / 30 / 300 / 60 | |
+| `STALE_AFTER_S` | 60 | about 4 missed reads, after which state reads unknown |
+| `SITE_WINDOW_S` | 180 | "together", where the profile pings |
+| `ENGINE_GRACE_S` | 300 | time for phones to re-register after a restart |
+| `ENGINE_DROP_RATIO` | 0.5 | how far the engine-wide registration count must fall |
+| `BLIND_AFTER_S` | 180 | before staff are told PhotonVox can't see an engine |
+| `SITE_CONFIRM_MIN` | 5 (1–15 per site) | the photonboard precedent; a blip is shown, not mailed |
+| `NOTIFY_AFTER` (engine, carrier) / `RECOVER_AFTER` / `REANNOUNCE_AFTER` | 5 min / 5 min / 1 h | photonboard |
+| `PER_HOUR` / `PER_DAY` / `ALL_PER_HOUR` | 6 / 20 / 200 | photonboard; 911 exempt |
+| `EVENT_RETENTION_DAYS` | 90 | |
+
+**The "within a minute" budget:** the ping detection time P, plus up to 30 s for two reads (one read where the three-way `ping` reports
+unreachable), plus up to 10 s for the web page's refresh. P is FreeSWITCH's ping interval plus a SIP transaction timeout of up to about 32 s
+over UDP. Staging measures P (§6, S5). If the budget is missed, the ping interval is shortened or the debounce is tuned.
+
+### 3.9 Data model
+
+The numbers are provisional. On the branch, 0015 chains to `0010`; at merge, `down_revision` becomes A1's head. Every tenant table gets RLS in
+its creating migration, following the 0009 template:
+- `<t>_system` for `vox_system`;
+- `<t>_team` for `vox_app` with `tenant_id IN (SELECT vx_team_tenants()) OR vx_privileged()`;
+- on site tables, in addition, `AND (site_id IS NULL OR site_id IN (SELECT vx_my_sites()) OR vx_privileged())`, as a second line behind the
+  routes' own site checks.
+
+**0015_monitor**
+
+| Table or column | Columns | Access |
+|---|---|---|
+| `pbx_instance` gains | `monitor` JSONB `{pinging_profiles, trunk_profiles: {profile: trunk key}, app_profiles, required_profiles, live_every_s}`; `monitor_database_url_sealed` (empty means use the normal login); `maintenance_until` | the existing policies |
+| `instance_health` (PK `instance_id`) | `collected_at`, `state` ok/engine_down/blind/unknown, `state_since`, `agent_ok`, `error` (a type name, ≤ 80 characters), `agent_version`, `operations` (null on 0.1.0), `freeswitch`, `uptime_s`, `calls`, `registrations`, `profiles` `[{name, state}]`, `gateways` `[{profile, gateway, state, status, since}]` | as `pbx_instance`: staff only |
+| `system_status` (PK `phone_system_id`) | `tenant_id`, `live_at`, `live_ok`, `live_error`, `active_calls`, `trunk_channels` `{trunk: n}` or null, `carrier` `{state, since}`, `usage_at`, `usage_error`, `usage` `{tz: {dayStart, monthStart, cdrCount7d, enabledExtensions, totalExtensions, concurrentCallsPeakMonth, extensions: [{extension, enabled}], trunks: [...]}}` | team, SELECT |
+| `endpoint_status` (PK deterministic id) | `tenant_id`, `phone_system_id`, `site_id`, `kind` user/door, `doc_key`, `extension`, `name`, `state`, `reason`, `state_since`, `pending_state`, `pending_since`, `pending_reads`, `remembered_state`, `remembered_since`, `first_seen_at`, `last_seen_at`, `devices` `[{class, vendor, model, firmware, profile, ping, expires_s, ua}]` (never an address), `app_devices`, `monitored`, `removed_at`, `updated_at`; unique `(phone_system_id, kind, doc_key)` | team and site, SELECT |
+| `endpoint_setting` (PK `endpoint_id`) | `tenant_id`, `phone_system_id`, `expect` auto/yes/no, `set_by`, `set_at` | team: SELECT, INSERT, UPDATE. Kept apart so the API never writes a row the collector owns |
+| `status_event` (bigserial) | `at`, `tenant_id` (null for platform rows), `site_id`, `subject_type` endpoint/instance/gateway/site, `subject_id`, `from_state`, `to_state`, `detail`; index `(subject_type, subject_id, at desc)` | team and site; platform rows privileged only |
+| `problem` | `id`, `tenant_id` (null for platform rows), `site_id`, `instance_id`, `kind` (a check constraint, §3.7), `subject` (≤ 200), `severity`, `whose` phone/site/photon/carrier/config, `audience` customer/staff, `words`, `data`, `opened_at`, `last_seen_at`, `cleared_at`, `closed_at`, `close_reason`, `notified_at`, `recovery_notified_at`, `acknowledged_at`, `acknowledged_by`, `note`; **partial unique `(kind, subject) WHERE closed_at IS NULL`** | team and site for customer rows, privileged for staff rows; `vox_app` UPDATE only on `(acknowledged_at, acknowledged_by, note)` |
+| `monitor_state` (singleton) | `last_cycle_at`, `last_usage_at`, `host` | system only (added to `SYSTEM_ONLY` in `test_rls.py` on purpose) |
+
+**0016_alerts**
+
+| Table | Columns | Access |
+|---|---|---|
+| `alert_setting` (PK `tenant_id`) | `sites` `{site_id: {confirm_min, phone_offline_min, open_hours_only, snoozed_until}}`, `extra_emails` (≤ 5), `optouts` (person ids), `updated_by`, `updated_at` | team: SELECT, INSERT, UPDATE |
+| `alert_mail` (the outbox and recent-alerts list) | `id`, `tenant_id` (null for staff mail), `problem_ids` uuid[], `event` start/recovery/digest, `to_person_id` or `to_address`, `status` queued/sent/skipped/failed, `reason`, `reference`, `tries`, `created_at`, `sent_at` | team, or privileged, SELECT |
+
+**How this maps onto BUILD-GUIDE §5:**
+- `phone_status` becomes `endpoint_status` plus `status_event`. Step 4's `phone` table, which is per MAC, references `endpoint_status.id` and
+  holds GDMS status itself. Step 5 adds no GDMS columns.
+- `alert` becomes `problem`, `alert_mail` and `alert_setting`.
+- `console_token` is dropped: Step 5 uses `integration_token` with scope `vox:read`.
+
+### 3.10 vox-agent 0.2.0 (backward compatible, read-only)
+
+- **`VERSION`:** "0.2.0", raised with every agent change from now on. A test checks that `agent/CHANGES` names the current version.
+- **`/v1/status` gains:**
+  - `operations`, the enabled operation names;
+  - `domains_limited`, a bool (never the list);
+  - `calls`, from `show calls count`, as the engine's load.
+- **`/v1/live`:**
+  - each registration gains `ping`: reachable, unreachable or other, from the raw `ping-status`. `reachable` is kept for older clients.
+  - each channel gains `profile`, the second segment of its name, checked against `PROFILE`. It is never an address.
+- **How the API uses the new fields:**
+  - A leg is a trunk leg when `gateway` is true **or** its `profile` is in the instance's `monitor.trunk_profiles`. That profile also maps the
+    leg to a trunk for `channelsInUse`. This fixes HTC legs on CT 600's `htc` profile, which today count as internal on Hickory's dashboard as
+    well.
+  - It accepts every new field being absent. On 0.1.0 agents, operations read as "unknown" and per-trunk channels are null.
+- **Where it is installed:**
+  - Staging, by the lead (§6).
+  - CT 600, only through `agent/install.sh` with Connor's go-ahead (§9). Its `/etc/vox-agent.env` stays as it is.
+
+### 3.11 The PhotonConsole feed (`contract/console-feed/`, written before the code)
+
+`GET /integrations/console/v1/phone-systems?timezone=<IANA>`:
+- **Auth and caching:** `Authorization: Bearer pvx_console_…`, scope `vox:read`; `Cache-Control: no-store`; cached 15 s per organization;
+  throttled to 30 a minute per token.
+- **Served only from snapshots.** A test asserts that `connect` is never called.
+- **`timezone`** must be one of the organization's site timezones. The default is the main site's. Console passes its site's timezone, so day
+  and month windows match exactly.
+
+```json
+{
+  "contract": "photonvox.console-feed/v1",
+  "organization": {"id": "<directory org id>", "name": "…", "consoleTenantId": "<the same id>"},
+  "generatedAt": "2026-12-11T15:00:00Z",
+  "sources": {
+    "engine": {"state": "ok|stale|unavailable", "collectedAt": "…"},
+    "usage":  {"state": "ok|stale|unavailable", "collectedAt": "…"},
+    "gdms":   {"state": "not_connected", "collectedAt": null}
+  },
+  "phoneSystems": [{
+    "id": "…", "name": "…", "status": "new|publishing|ready|failed|changed",
+    "windows": {"timezone": "America/New_York", "dayStart": "…", "monthStart": "…"},
+    "totals": {"cdrCount7d": 0, "enabledExtensions": 0, "totalExtensions": 0, "registeredExtensions": 0,
+               "activeCalls": null, "concurrentCallsPeakMonth": 0},
+    "extensions": [{"extension": "101", "siteId": "…", "kind": "user|door|other", "enabled": true,
+                    "registered": true, "registrations": {"fixed": 1, "app": 0},
+                    "monitored": true, "verdict": "working", "since": "…"}],
+    "trunks": [{"id": "htc", "engineGatewayId": "<FusionPBX gateway uuid>", "name": "PhotonVox Trunking",
+                "minutesToday": 0.0, "minutesMonth": 0.0, "minutesMonthInbound": 0.0, "minutesMonthOutbound": 0.0,
+                "inboundAttribution": "dialed_number_carrier", "channelsInUse": null, "channelsPeakMonth": 0}],
+    "phones": [{"id": "<32 hex>", "kind": "door", "siteId": "…", "extension": "150",
+                "registered": true, "online": null, "verdict": "working", "lastSeenAt": "…"}],
+    "sites": [{"id": "…", "phonesTotal": 7, "phonesOffline": 0, "outage": false}],
+    "problems": [{"code": "site_offline", "severity": "error", "message": "…", "siteId": "…", "since": "…"}]
+  }]
+}
+```
+
+**Null means "not known", never false.** Console then writes no reading, and its stale rule fires instead of a false alarm.
+- `registered` is null when the engine source is stale.
+- `online` is null until Step 4.
+- `activeCalls` is null when no `live` read is fresh.
+- `channelsInUse` is null until agent 0.2.0 and `trunk_profiles` are in place.
+
+**Field notes:**
+- **`extensions[]`** lists every extension in `v_extensions` (the whole domain, as the legacy counts do). An extension outside the document gets
+  kind `other` and a null `siteId`.
+- **`registered`** follows the legacy rule exactly: true when any registration, of any class, is registered and its raw ping status is
+  Reachable. `registrations` gives the counts by class so the Console mapper can apply another rule later.
+- **`phones[]` holds door stations only before Step 4**, with ids equal to their endpoint ids. Step 4 adds desk phones, and A1 adds app devices,
+  under their own ids.
+- **`trunks[].id`** is the upstream or `own_gateways` key. `engineGatewayId` is `upstreams.gateway_uuid(instance, key)` or the
+  `own_gateways` value, used for Console's one-time key map.
+
+**The reference mapper.** `contract/console-feed/points.py` is a pure mapper from the feed to Console points, and it is the specification
+Console's poller copies. Each sample has a `*.points.json` golden file.
+
+| Console key (unchanged) | From | Semantics to copy (Console `pollers/fusionpbx.py`) |
+|---|---|---|
+| `ext_<slug>_registered` | `extensions[].registered` | slug = every non-alphanumeric character turned into `_`. **Legacy mode** (the default for the comparison week) emits it only where `fixed + app > 0`, exactly as today. **New mode** also emits false for monitored extensions with no registration. Connor chooses the mode at the switch (§9) |
+| `registered_extension_count` | `totals.registeredExtensions` | the count of true. **Missing from ARCHITECTURE §14; kept** |
+| `enabled_extension_count`, `total_extension_count` | totals | `v_extensions` with enabled='true' / all. **`total_` is missing from §14; kept** |
+| `cdr_count_7d` | `totals.cdrCount7d` | **every** `v_xml_cdr` row in a rolling 7 days, with no leg filter and unanswered calls included (unlike the dashboard's `coalesce(leg,'a')='a'`) |
+| `concurrent_calls_peak_month` | totals | a sweep over finished rows since the month start in `windows.timezone` (+1 at each start, −1 at each end, ends first on a tie), then the maximum with the live count |
+| `active_call_count` | `totals.activeCalls` | left out when null. Production has no baseline (the old shim reports no channels) |
+| `trunk_<key>_minutes_today` / `_month` / `_month_inbound` / `_month_outbound` | `trunks[]` | `round(sum(billsec)/60, 1)` with billsec > 0. **Outbound:** direction outbound, `last_app='bridge'`, `last_arg like 'sofia/gateway/<engineGatewayId>/%'`. **Inbound:** `network_addr` is withheld (GATE 1c), so direction inbound and a dialed number (`destination_number`, or `caller_destination`, normalized to 10 digits) that is one of the organization's `HeldNumber`s whose `carrier` equals the trunk key. This is identical for HUEPC, where HTC is the only carrier |
+| `trunk_<key>_channels_in_use` | `channelsInUse` | left out when null |
+| `trunk_<key>_channels_peak_month` | `channelsPeakMonth` | the sweep limited to trunk calls |
+| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; at most 49 characters |
+| proposed: `site_<id>_outage`, `site_<id>_phones_offline`, `alert_count`, `alert_worst` | `sites[]`, `problems[]` | the PhotonBoard precedent, for Console's own rules |
+
+`<key>` is Console's own trunk key (`sip`, `sip2`, …), taken from `device.config.trunk_keys[trunks[].id]`.
+
+Photon's platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token. It is a later package
+with its own scope, `vox:platform:read`, that only platform staff can issue (§9).
+
+### 3.12 The pane at its four levels
+
+Following b843308, **there is no separate Monitor page**. The customer level is the Dashboard, `monitor` still redirects there, and the
+"no Monitor item" test stays.
+
+| Level | API | Web |
+|---|---|---|
+| **All my customers** | `GET /monitor/customers`: one line per organization the person can reach with the view capability. Each line has the state, phones offline/total, outside calling, open problems (worst first) and the last change. Cached 30 s per person; staff views audited (`staff.viewed_monitor`); demo organizations labeled and left out of totals | `Customers.tsx` gets real columns, problems first, and keeps "Open <name>". `Platform.tsx` Organizations gets the same columns for staff |
+| **A customer** (and a site) | `GET /tenants/{id}/dashboard` gains `problems[]`, `phones.offline[].since`, `phones.no_phone`, `phones.sites[].outage`, `phones.stale` and `sources {engine, gdms: not_connected}`. `/v1/summary` drops `NOT_MONITORED` when the snapshot is fresh and fills `sites[]` (down when a site outage is open; attention when some phones are offline). The schema test still passes | `Dashboard.tsx`: `<Problems>` right after `<Emergency>`, with Acknowledge and Snooze where allowed. The Phones card shows "offline since", states a site outage as one sentence, and says "N extensions without a phone". An open-problem `badge` on the Dashboard nav item. **Site home:** a small status card above `SitesPage only`, so the existing "that site alone" test holds. Making the site home the site's dashboard needs agreement (§9) |
+| **A phone** (an extension, before Step 4) | `GET /tenants/{id}/phones?site=`; `GET /tenants/{id}/phones/ext/{extension}` with its devices (class, model, firmware, profile, ping, expiry), its last 50 events, its open problems and `actions[]`; `POST …/check`; `PUT …/expect` | `pages/Phones.tsx` replaces `Soon.PhonesPage`: site tabs, rows sorted by verdict, and two source columns ("Phone system: registered" and "Grandstream: not connected yet"). It keeps a slot for Step 4's "Add phones". `pages/Phone.tsx` sits at `phones/ext/:extension` |
+| **Platform** (staff) | `/platform/instances` gains `health` (state, versions, operations, pinging profiles, uptime, registrations, calls), gateways with their state and since, the collector's lag, `maintenance_until` and the stock count (`HeldNumber.tenant_id is null`). `PUT /platform/instances/{id}/maintenance` | `InstancesPage` is made real, with the upstream state per instance. The GDMS tab says "Not connected yet: arrives with Step 4". The fraud breaker shows "Not built yet (Step 2)" |
+| **Settings** | `GET`/`PUT /tenants/{id}/alert-settings`; `GET /tenants/{id}/alerts` (recent emails and problems); the console-token routes (§3.11) | `pages/Alerts.tsx` replaces `AlertsPage`. `pages/Console.tsx` uses a `components/TokenPanel.tsx` factored out of `Entry.tsx` |
+
+**Phone actions.** `actions_for()` is pure and returns `{key, label, available, why}`. The web shows only what the server returns.
+
+| Action | Before Step 4 | Capability |
+|---|---|---|
+| Check now: one `live` read, throttled to 6 a minute per organization. It returns what the engine says and changes no stored state | available | `vox.phone_system.view` |
+| Monitor this extension: auto, expected, or not monitored (audited) | available | proposed `vox.phone_system.build` |
+| Acknowledge a problem (with a note), or snooze a site's alerts (both audited) | available | proposed `vox.phone_system.build` (§9) |
+| Where calls go while this phone is offline (a link to the site's `unreachable` setting) | available | `vox.phone_system.build` |
+| Reboot, re-provision, factory reset | disabled: "Needs Grandstream GDMS (arrives with Step 4)" | `vox.phone.control` |
+| Move to another user | disabled: "Arrives with phone enrollment (Step 4)" | `vox.phone.enroll` |
+| Reboot over SIP (NOTIFY check-sync), unregister | **not offered**: it would need a new **write** operation in vox-agent on the live engine (Connor, after a security review; not Step 5) | |
+
+**Rules for every new route:**
+- It has a tenant-isolation test.
+- It has a site-scope test (`require(..., sites=True)`).
+- Staff viewing an organization in which they have no grant is audited.
+- An answer built from snapshots never reads the engine.
+
+**Rules for the web:**
+- New types go in `web/src/api/monitor.ts` (`Trouble`, `PhoneRow`, `SiteStatus`, `CustomerLine`). `Problem` is already taken by document
+  validation.
+- New pages go in new files.
+- Edits to shared files (`App.tsx`, `Layout.tsx`, `Soon.tsx`, `test/helpers.tsx`, `screenshots.mjs`, `app/main.py`) stay to a few lines each.
+
+### 3.13 Hooks for later work
+
+- **GDMS (Step 4):**
+  - `phone_verdict(gdms=…)`'s rows are already tested.
+  - Step 4's `phone` table references `endpoint_status.id`.
+  - `sources.gdms.state` becomes `ok`, `phones[]` gains desk phones, and the disabled actions become available.
+  - No shape changes, in the pane or in the feed.
+- **A1 app devices:**
+  - `classify` recognizes the `apps` profile and `PhotonVox-Gateway/<version> device=<id>` User-Agents.
+  - App devices never count as a desk phone online and never prevent a site outage.
+  - `kind: 'app'` rows render as "PhotonVox app". An unknown kind gets a generic row, tested now with a fixture.
+  - Joining `device=<id>` to A1's device table is A1's follow-up, done through the `app` provider.
+
+---
+
+## 4. Work packages (in dependency order)
+
+**Where the work happens:**
+- A worktree `~/projects/photonvox-step5` on branch `step5-monitor`, pushed like `main`. A1 works on `main`.
+- On LXC 800: the folder `/root/vox-test/s5` and the compose project `photonvox-test-s5`.
+- The dev web port is recorded in DEV.md as Step 5's (not 5183).
+
+**Every package:** small commits with no tool attribution, its tests, the docs it changes, and a BUILD-LOG note. **No package touches staging or
+production.**
+
+### WP0: isolation from A1, agreements, screenshot fixes
+- `scripts/remote-test.sh` and `scripts/smoke-stack.sh` honor `VOX_TEST_PROJECT`, defaulting to today's names.
+- `web/scripts/screenshots.mjs`:
+  - a `SHOT_PORT` override;
+  - the missing `/tenants/t1/dashboard` fixture;
+  - query-aware fixture lookup (`?site=`);
+  - `vox.entry.manage` added to `ALL`.
+- `dashboard-shots.mjs` gains the 820×1180 size.
+- Agree with the A1 builder on the points in §7 and record them in the BUILD-LOG.
+
+**Done when:**
+- `VOX_TEST_PROJECT=photonvox-test-s5 VOX_TEST_DIR=/root/vox-test/s5 scripts/remote-test.sh tests/api/test_rls.py` passes, and the default
+  project is left untouched.
+- `SHOT_PORT=<port> node scripts/screenshots.mjs` shoots the organization home showing the dashboard, not its error state, at 1440×900,
+  820×1180 and 390×844, with no "HORIZONTAL SCROLL" line. The shots have been looked at.
+
+### WP1: the pure core (`api/app/monitor/rules.py`, `classify.py`, `useragent.py`; no I/O)
+
+`observe`, `step`, `instance_step`, `gateway_step`, `engine_event`, `site_verdict`, `phone_verdict`, `track`, `classify_registration`,
+`parse_user_agent`, `actions_for`, and the constants.
+
+**Tests** (`tests/unit/test_monitor_*.py`, plain rows):
+- every row of §3.4–§3.6, and the exhaustive `phone_verdict` enumeration;
+- timelines, each a recorded sequence of `status` and `live` answers fed through `step`:
+  - a cable pull, with ping and without;
+  - a site outage of 2 to 5 phones, one of them already offline for days;
+  - a 60 s blip: shown, not mailed;
+  - flapping: the same problem, no second email;
+  - **the 2026-12-11 demo outage replayed**: one staff problem and no customer problem;
+  - two organizations dropping together;
+  - an app-only extension;
+  - a softphone at home staying online while the desk phones drop: still an outage;
+  - an unknown-model desk phone that counts;
+  - a renumbered extension;
+  - expectation yes, no and auto;
+  - a profile that does not ping (expiry-based window);
+  - an agent without `ping`;
+  - GDMS present and absent.
+
+`rules.py` and `classify.py` join `tests/check_critical.py`.
+
+**Done when:** `cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_monitor_*.py --cov=app/monitor --cov-branch` shows 100% for
+both modules.
+
+### WP2: the Console feed contract (contract first, BUILD-GUIDE §4 item 4)
+- `contract/console-feed/schema.json`.
+- Samples, all fictional:
+  - `small-office.sample.json`;
+  - `engine-unavailable.sample.json`;
+  - `with-door.sample.json`;
+  - `two-timezones.sample.json`.
+- `points.py`, with legacy and new modes, and the `*.points.json` golden files.
+- A `README.md` holding the mapping table of §3.11.
+
+**Done when:** `tests/unit/test_console_feed_contract.py` validates every sample and maps each one to exactly its golden key set and values. The
+cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, nulls left out, and both modes of `ext_*`.
+
+### WP3: the agent, the monitoring client, the simulator
+- **vox-agent 0.2.0** (§3.10) with tests:
+  - `ping-status` values;
+  - channel names on `internal`, `htc`, `external` and `loopback`;
+  - **no answer carries an IP-shaped string**;
+  - the version and `CHANGES` check.
+- **API:**
+  - `status()` joins the `Agent` Protocol; `NoAgent.status()` raises `NoAgentError`, which reads "no agent" on Platform.
+  - `service.connect_monitor(instance)` uses `monitor_database_url_sealed` when set, NullPool, the short agent timeouts and one connection per
+    instance (a semaphore), with `dispose()` in a `finally`.
+  - `manage set-monitor <instance> pinging=… trunk=htc:htc app=apps live-every=15`.
+  - `manage set-monitor-db <instance>`, which prompts for the URL, seals it and never prints it.
+- **Simulator:** the answering SIPp replies 200 to OPTIONS, so demo phones stay reachable once staging pings. Optional:
+  `scripts/demo-sim.sh cut <extension|site>` and `restore`, done inside the simulator with no host firewall.
+
+**Done when:**
+- `cd agent && ~/.venvs/photonvox/bin/python -m pytest tests -q` passes.
+- `pytest tests/unit/test_engine_agent.py` passes, including an `httpx.MockTransport` that never answers and fails the monitoring call within
+  11 s.
+- `pytest sim/tests -q` passes, including OPTIONS.
+
+### WP4: migration 0015, models, RLS
+- The tables of §3.9 (0015 part), the SQLAlchemy models and the deterministic endpoint id helper.
+- `tests/api/test_migrations.py`: one head; numbering contiguous.
+- `test_rls.py`:
+  - the new tables appear in the schema checks;
+  - a tenant-B person sees none of A's rows;
+  - a person limited to some sites sees only those sites;
+  - platform rows are privileged only;
+  - `monitor_state` is added to `SYSTEM_ONLY` on purpose.
+
+**Done when:** `VOX_TEST_PROJECT=photonvox-test-s5 … scripts/remote-test.sh tests/api/test_rls.py tests/api/test_migrations.py
+tests/api/test_monitor_models.py` passes, and upgrade, downgrade to 0010 and upgrade again succeed.
+
+### WP5: the collector and the usage figures
+- `api/app/monitor/collector.py` and `__main__.py` (§3.2), `providers.py`, and `usage.py`, whose SQL follows the legacy semantics of §3.11
+  exactly.
+- A compose service `monitor`:
+  - 128 MB, with the worker's hardening and environment;
+  - its own heartbeat file, with a healthcheck that fails after 120 s;
+  - the advisory lock.
+- `scripts/deploy.sh` and `rehearse-deploy.sh` know about it.
+- **Worker:** the "monitoring stopped" watchdog, a one-minute check.
+
+**Done when** `tests/api/test_monitor_collector.py` and `test_monitor_usage_sql.py` pass on LXC 800. They use a scripted fake agent, a fake
+clock and the `fpbx_test` schema extended with the `v_xml_cdr` columns needed, and they prove:
+1. A cable pull opens one phone problem at the expected read.
+2. Three phones dropping together give one `site_offline` problem and no phone problems.
+3. An engine collapse gives `engine_down` and no site problems.
+4. A silent agent makes everything unknown, opens only `monitoring_blind`, and opens no customer problem.
+5. One failing engine does not stop the others from being collected.
+6. One failing `live` read turns only that phone system unknown.
+7. A second collector is refused by the lock.
+8. At most one engine connection is held per instance.
+9. No snapshot contains an IP-shaped string from the fixtures.
+10. Stale data reads unknown.
+11. Demo and simulated instances are collected.
+12. The golden usage values (worked out by hand from Console's query text) match.
+13. The watchdog sends its email.
+
+Also, `scripts/smoke-stack.sh` with the project override shows `monitor` healthy beside the worker.
+
+### WP6: the customer level (the first useful pane; **deploy checkpoint A**)
+- `routes/dashboard.py`:
+  - the Phones card reads `endpoint_status`;
+  - `problems[]`, `since`, `no_phone`, the outage and `sources` are added;
+  - "Right now" keeps its request-time `live` read.
+- `routes/summary.py` per §3.12.
+- **Web:**
+  - Move `phone()`, `timeIn()`, `length()` and `plural()` to `lib/format.ts`.
+  - Move `Meter` and `Tile` to `components/ui.tsx`.
+  - Add `lib/usePolling.ts`, which polls only while the page is visible and is tested with fake timers.
+  - `<Problems>`, the Phones card changes, the nav badge and the site-home status card.
+
+**Done when:**
+- The remote suite passes: dashboard, summary and its contract, isolation and site scope.
+- `cd web && npx tsc --noEmit -p tsconfig.app.json && npx vitest run --coverage` stays at or above 98/85/88/98. There is one test per state: all
+  working, one offline with since, a site outage in one sentence, engine down, blind, stale, GDMS not connected, extensions without a phone, an
+  app device, a viewer without the capability (no buttons), and a user (NotForYou).
+- The screenshots `dashboard`, `dashboard-site-outage`, `dashboard-engine-down` and `dashboard-blind` are taken at three sizes and looked at.
+
+### WP7: alerts (migration 0016)
+- `api/app/alerts.py`:
+  - `due()` and `recipients()`, both pure and CRITICAL;
+  - the sweep in the monitor process, after each cycle;
+  - the outbox, the ceilings, the retries, `MAIL_SINK`, `MONITOR_ALERTS`, `OPS_ALERT_EMAIL`;
+  - the staff daily summary.
+- **Routes:**
+  - alert settings and recent alerts;
+  - `POST /tenants/{id}/problems/{pid}/acknowledge`;
+  - `POST /tenants/{id}/sites/{sid}/snooze`;
+  - platform maintenance;
+  - all of them audited.
+- `dashboard._trunk`'s words follow `notified_at`.
+- **Web:** `pages/Alerts.tsx` (the fixed alert list, per-site confirm time, the per-phone alert off by default, open hours only, extra
+  addresses, recent alerts with their status), and Acknowledge and Snooze in `<Problems>`.
+
+**Done when:**
+- The unit tables pass:
+  - the confirm window;
+  - recovery only after a start notice;
+  - re-announcement within 1 h suppressed;
+  - the ceilings, with the "last email" line;
+  - 911 exempt from everything;
+  - demo and simulated never mailed;
+  - maintenance and snooze hold partner mail and not staff mail;
+  - a technician limited to some sites gets only theirs;
+  - a person who has left gets nothing;
+  - `staff` mode sends to staff only.
+- The API tests with a capturing `Sender` prove:
+  - one email per person per sweep;
+  - after a stop following recording and before sending, the restart sends once;
+  - a failing sender retries with a growing wait and never delays the collection;
+  - `production_safe()` refuses `MAIL_SINK`, and refuses `on` without a Postmark token.
+- The rule functions are at 100%.
+- The `settings-alerts` screenshot is taken at three sizes.
+
+### WP8: the extension and phone level
+- The phone routes of §3.12, with `actions[]`, Check now and the expectation setting.
+- `pages/Phones.tsx` and `pages/Phone.tsx`; `shared.test.tsx`'s list of Soon pages is updated.
+
+**Done when:**
+- Isolation and site-scope tests pass for each route.
+- The web tests cover:
+  - an app-device fixture;
+  - an unknown kind;
+  - disabled GDMS actions showing their reason;
+  - Check now throttled;
+  - NotForYou for a user.
+- The `phones` and `phone-detail` screenshots are taken at three sizes.
+
+### WP9: all customers and Platform
+- `GET /monitor/customers`; `/platform/instances` with health, gateways, maintenance and the stock count.
+- `Customers.tsx`, `Platform.tsx` and `InstancesPage`.
+
+**Done when:**
+- The tests show that:
+  - an integrator sees only the organizations they can reach;
+  - a line for a person limited to some sites covers only those sites;
+  - demo organizations are labeled and left out of totals;
+  - staff-only fields are absent for everyone else.
+- The `customers-monitor` and `platform-instances` screenshots are taken at three sizes.
+
+### WP10: the Console feed and its token (**deploy checkpoint C**)
+- Generalize `entry_tenant()` into `token_tenant(scope, label)` in a new `app/tokens.py`, which joins CRITICAL. `entry_tenant` is kept as an
+  alias.
+- Add `console = APIRouter(prefix="/integrations/console/v1")`, mounted in `app/main.py`.
+- Copy the entry-token routes into `/tenants/{id}/integrations/console-tokens`, with `vox.console.manage`, `vox:read` and the prefix
+  `pvx_console_`.
+- Build the feed with a pure `feed_document(snapshots…)`, separate from its route.
+
+**Done when** these pass on LXC 800:
+- the answer validates against the schema, and `points.py` maps it;
+- 401 for a missing, unknown or revoked token, or a removed organization;
+- 403 for a `vox:entry` token on the console routes, and for a `vox:read` token on the entry routes;
+- organization A's token never sees B;
+- `consoleTenantId == organization.id`;
+- stale snapshots give nulls, never false or 0;
+- 429 past the throttle;
+- the first use each day is audited;
+- `connect` is never called.
+
+The `settings-console` screenshot is taken at three sizes.
+
+### WP11: docs and the full run
+- **ARCHITECTURE §14:**
+  - the two kept keys;
+  - the null rule;
+  - who is told what;
+  - the timings;
+  - the pinging gate;
+  - the A1 convention;
+  - extensions without a phone.
+- **BUILD-GUIDE:**
+  - the status table: the live agent is eccbea08 with `live` since 2026-12-10;
+  - §5's Step 5 row (§3.9's mapping);
+  - §7's CRITICAL list.
+- **DEPLOY.md:** the checkpoints A, B and C, with their steps, settings, the new service and the way back. **Written, not run.**
+- **DEV.md:** ports and the test project.
+- **ENGINE.md:** what staging's pinging and agent are, after §6.
+- A BUILD-LOG entry.
+
+**Done when:** `VOX_TEST_PROJECT=photonvox-test-s5 scripts/test-all.sh` is all green (inventory, API pure, agent, simulator, web types, web
+coverage, and the API on LXC 800 with the critical check), and every changed page has been looked at in three sizes.
+
+**Deploy checkpoint B** (alerts) follows WP7, with `MONITOR_ALERTS=staff` for a shadow week.
+
+---
+
+## 5. Already verified vs to be verified
+
+| Claim | State |
+|---|---|
+| `live` is allowed on CT 600; the agent version string is stale; the simulator does not answer OPTIONS; gateway legs are named by profile in the agent's fixtures; `network_addr` is withheld; the role limits and timeouts; `remote-test.sh` and `screenshots.mjs` are fixed to one project and port | read in the repositories, 2026-12-11 |
+| Whether staging's and CT 600's `internal` profiles ping, at what interval, and what `ping-status` reads when they don't | staging: §6 S1. CT 600: Connor (§9) |
+| The channel name of an HTC leg on CT 600 (`sofia/htc/…`?) | Connor (§9) |
+| A live channel's `uuid` equals the call record's `xml_cdr_uuid` for the a-leg (used to deduplicate the 911 alert; until then it falls back to extension plus a 60 s start window) | staging S1, from an ordinary demo call |
+| "Within a minute" | staging S5 and S6, measured |
+| The feed's figures equal a direct query | staging S8; then the comparison week in Console (GATE 5) |
+
+---
+
+## 6. Staging verification (for the lead, after WP11; staging CT 610 and LXC 800 only, never CT 600)
+
+**Before starting:** production's demo pane reads staging's agent (DEPLOY 2026-12-10), so anything that disturbs staging's `internal` profile or
+agent shows there. Announce it first.
+- **Profile changes:** prefer a rescan to a restart. The restart on 2026-12-11 hung.
+- **Ending a call:** use `uuid_kill <uuid>`, never `hupall`.
+- **Each step** has its way back written first.
+
+| # | What | Way back |
+|---|---|---|
+| S1 | **Read only:** staging's `internal` profile ping settings; the `ping-status` values with pinging on and off; the demo phones' User-Agents; whether a channel `uuid` equals `xml_cdr_uuid` for the a-leg (from an ordinary demo call) | none needed |
+| S2 | The simulator from WP3 (answers OPTIONS): `scripts/demo-sim.sh` with the new image; 22 demo phones still registered | the previous image |
+| S3 | **Agree with A1 first** that vox-gateway answers OPTIONS. Then turn on OPTIONS pinging for registrations on staging's `internal` profile at about 15 s, by rescan. `manage set-monitor demo-sim pinging=internal` on the dev PhotonVox. All demo phones still read working | the backed-up profile settings and a rescan |
+| S4 | vox-agent 0.2.0 on CT 610 (`agent/install.sh`, environment file kept) | `vox_agent.py.bak-<date>` and a restart |
+| S5 | **A test organization** on the dev PhotonVox (LXC 800, `scripts/dev-stack.sh`, now with `monitor` and `MAIL_SINK=file:/root/vox-test/s5-mail`), not demo, on a second, **non-simulated** instance record pointing at staging, so its mail runs. Site A has 3 phones and a door; site B has 2 phones. Each phone is its own SIPp container on LXC 800 (registers, answers OPTIONS) in the compose project `vox-step5-phones`. **Cable pull:** `docker pause` one site-A phone. The pane shows it offline **within 60 s, measured from the pause**, with no site problem. With site A's per-phone alert at 5 min, exactly one email at 5 min; with it off, none. Unpause: it is back within 60 s, and one recovery email follows after 5 min stable | `docker unpause`; remove the project |
+| S6 | **Site uplink:** pause both site-B phones. **One** `site_offline` within 60 s (measured), no phone problems, site A unaffected, exactly one email after the confirm time (set to 1 min for the test). Unpause: one recovery email. A 45 s pause: shown, no email | unpause |
+| S7 | **Blindness:** stop the agent on CT 610 for 3 min, announced (production's demo loses `live` meanwhile). The pane reads "can't see" and phones read unknown. No partner email; one staff email in the sink | `systemctl start vox-agent` |
+| S8 | **The feed:** a `vox:read` token for the test organization. Fetch the feed and validate it. `points.py` gives the legacy keys. The usage figures equal a direct read-only query of the same domain (a script in `engine/staging/`). **A written call record** with destination 911 in the test domain (a row, **never a call**) opens `emergency_call` and puts one email in the sink | delete the row |
+| S9 | Screenshots of the dev PhotonVox's demo pane at three sizes (demo data only; never Hickory's) | — |
+| S10 | Clean up: remove the test organization, the domain, the containers and the sink. Keep pinging and agent 0.2.0 on staging and record them in ENGINE.md, or revert both | as listed |
+
+**Done when:**
+- S5 and S6 meet the minute with measured times. If they do not, P is reported and the interval or debounce is tuned.
+- The email counts are exact, and S8's figures are equal.
+- Everything is recorded in the BUILD-LOG, stating what is proven on staging and what remains unproven on CT 600.
+
+---
+
+## 7. Coordination with A1 (agree before either side merges)
+
+- **Migrations:** A1 has 0011–0014, and Step 5 has 0015–0016. Whoever merges second rebases `down_revision`, and `test_migrations.py` guards
+  it.
+- **App registrations:**
+  - vox-gateway registers each device with the User-Agent `PhotonVox-Gateway/<version> device=<device uuid>`, and/or on the separate `apps`
+    profile (SPIKES §2b).
+  - This is recorded in `contract/calling/` and in ARCHITECTURE §14.
+  - **Agree before A1 registers devices on any engine.** Without it, an app registration hides an unplugged desk phone, and the site rule never
+    fires.
+- **vox-gateway answers SIP OPTIONS** before pinging is turned on where it registers (staging now; the live engine with GATE A1a).
+- **vox-agent:**
+  - A1 may add operations (presence). Agent versions are raised in merge order, and `agent/CHANGES` records each.
+  - Step 5's agent changes are read-only fields only.
+- **The app provider:** Step 5 ships the `PhoneProvider` protocol, and A1 implements `app`. Step 5 imports nothing from A1.
+- **Shared files:** both sides change only a few lines each in `App.tsx`, `Layout.tsx`, `Soon.tsx` (A1 replaces `MyPhonePage`; Step 5 replaces
+  Phones, Alerts, Console, Instances and Upstreams), `test/helpers.tsx`, `screenshots.mjs`, `app/main.py` and `docker-compose.yml`. Step 5
+  changes nothing in `worker.py` beyond the watchdog.
+- **LXC 800:** separate test projects and folders, and separate dev web ports.
+
+---
+
+## 8. Proposal: the PhotonConsole change (NOT to be made without Connor's go-ahead; GATE 5)
+
+This would be made in `~/projects/photon` on branch `photonconsole`, whose next migration is 0034. It follows the recipe in the
+`api/app/sources.py` docstring and the PhotonBoard precedent. **Nothing in that repository is changed by Step 5.** At WP11, this section is
+copied into `contract/console-feed/README.md`.
+
+- **C1, enums:** `PHOTONVOX="photonvox"` in `IntegrationType` and `DeviceType`, and migration 0034 to add the Postgres enum values (pattern:
+  0026). A new enum value cannot be used in the transaction that added it, so the conversion (C6) is a later, separate step.
+- **C2, configuration:** `settings.photonvox_url`, with an https check in `config.py`. The value is `https://api.vox.photonind.com` through the
+  shared Caddy, **never** a bare compose service name.
+- **C3, the catalog and creation:**
+  - a `photonvox` entry in `sources.CATALOG` with `needs_photonvox`;
+  - `"photonvox"` in the `IntegrationCreate` Literal;
+  - a `create_integration` branch copied from photonboard's, plus `_validated_photonvox`: fetch, then check that `organization.consoleTenantId`
+    is this tenant. 401 or 403 gives 400 "rejected"; any other failure gives 502;
+  - the token stored Fernet-encrypted in `secret_enc` and never returned;
+  - `allow_redirects=False` and a 10 s timeout;
+  - added to `_user_key_guard` and to the sync right after creation.
+- **C4, the poller** (`app/pollers/photonvox.py`):
+  - `fetch_document` (passing `?timezone=` as the Console site's timezone) and `check_linked` on **every poll**;
+  - a pure `readings_for(body, device.config)` equal to `contract/console-feed/points.py`, in legacy mode by default;
+  - trunk keys from `device.config.trunk_keys`, with a new trunk getting the next free `sipN`;
+  - null values written as no reading;
+  - errors meant for people as a RuntimeError subclass, shown word for word;
+  - registered in `POLLER_REGISTRY`;
+  - unit tests on the copied samples and golden files.
+- **C5, web:** `AddSourceModal` (the kind and `TAKES_KEY`) and `labels.ts`.
+- **C6, the side-by-side week, then the switch in place:**
+  - A trial `photonvox` source runs on HUEPC's tenant. It is a different device, so the same keys do not collide.
+  - A compare script reads both devices' latest readings key by key, hourly, and sorts every difference into one of three classes:
+    - **timing**, within the feed's `collectedAt` lag;
+    - **intended**, such as `ext_*` false versus stale in new mode, all profiles versus `internal`, inbound minutes by carrier, and
+      `active_call_count` and `channels_in_use` with no production baseline;
+    - **unexplained**, which must be zero for the week.
+  - Then a staff command **converts the existing `photon_pbx` integration and its FUSIONPBX device in place**:
+    - type and `device_type` become `photonvox`;
+    - `managed` stays true unless Connor says otherwise;
+    - `secret_enc` becomes the token;
+    - `trunk_keys` are seeded from the old `trunks[].gateway_uuid` ↔ the feed's `engineGatewayId`.
+  - The trial source is then deleted. Rules, conditions, automation checks, derived inputs and readings all reference `point.id`, so a new
+    device would orphan Hickory's history and rules.
+- **C7, done when for GATE 5:** seven days with no unexplained difference, and the converted device's points keep their ids and history.
+- **C8, retire afterwards** (each command on CT 600 approved on its own):
+  - on CT 600: the `photon_ro` role and its `pg_hba` line; the `photon-fpbx-shim` service, its 8780 iptables rule and its mgmtnet grant. The
+    5432 rule and grant stay, because `photonvox_ro`/`rw` use them;
+  - in Console: the `FUSIONPBX_*` environment and the FusionPBX poller code. The enum values stay.
+
+---
+
+## 9. What needs Connor
+
+| # | Ask | Blocks |
+|---|---|---|
+| 1 | **Deploy checkpoints A, B and C** (DEPLOY.md, written at WP11): migrations 0015 and 0016, the new `monitor` service (about 128 MB on the shared host), `OPS_ALERT_EMAIL` (which address?), `MONITOR_ALERTS=staff` for a shadow week and then `on` | the pane and alerts in production |
+| 2 | **Two read-only looks at CT 600:** (a) whether `internal` sends OPTIONS pings to registrations, and at what interval, and whether HTC's gateway pings; (b) an HTC leg's channel name during a call | "within a minute" for Hickory; correct trunk legs (today's dashboard too) |
+| 3 | If CT 600 does not ping: turn it on for `internal` in a quiet hour with test calls, or accept "offline when the registration expires" for HUEPC | GATE 5's minute on the live engine |
+| 4 | **vox-agent 0.2.0 on CT 600** (`agent/install.sh`, environment file kept), then `manage set-monitor live-a trunk=htc:htc pinging=…` in production | trunk legs, per-trunk channels, the three-way ping |
+| 5 | Optional: seal `photonvox_ro` as live-a's monitoring login (`manage set-monitor-db`) | the monitor's own connection budget |
+| 6 | **Who receives HUEPC's alerts**, confirming "the partner's contacts" = partner owners and admins, otherwise the organization's owners, plus extra addresses. Alert mail from production's Postmark (a shared allowance; sender `vox@photonind.com`). One real alert email to Connor from the dev stack, to see the wording | alerts in production |
+| 7 | **Decisions:** (a) the site email after a 5 min confirm time (the pane within a minute) versus GATE 5's "and sends the alert" read as within the minute; (b) no quiet hours for urgent alerts, and an "open hours only" switch for the per-phone alert; (c) `ext_<n>_registered`: legacy mode or new mode at the switch, and whether it counts app devices once A1 exists; (d) whether the Console source stays staff-managed after the switch; (e) the capability for alert settings, acknowledge and snooze (proposed `vox.phone_system.build`, or a new `vox.alerts.manage`); (f) whether the site home becomes the site's dashboard; (g) a `vox:platform:read` feed for Photon's own Console organization, now or later | WP6–WP10, §8 |
+| 8 | **Hickory's visible change:** "7 of 10 phones" becomes "7 of 7 online · 3 extensions without a phone", unless those 3 users have phones (then they are marked "expected") | the dashboard after checkpoint A |
+| 9 | **GATE 5:** the Console change (§8), its deploy, the trial week, the conversion, then retiring `photon_ro` and the shim (each a CT 600 command) | GATE 5 |
+| 10 | (Already asked) the GDMS key and test phones | GDMS as the second source (Step 4) |
+
+---
+
+## 10. Risks
+
+- **Pinging is unverified on CT 600.** Without OPTIONS pings, a pulled cable shows only when the registration expires, often tens of minutes
+  later. The `pinging_profiles` gate keeps the pane honest, but GATE 5's minute holds only where the engine pings.
+- **The demo during staging work.** If staging pings before the simulator answers OPTIONS, every demo phone reads offline, on production's demo
+  pane too. S2 comes before S3.
+- **A1's registrations.** Without the agreed User-Agent or profile, app devices hide desk phones and the site rule never fires. A1 must not
+  register devices on any engine before the agreement.
+- **Inbound HTC legs** on CT 600 are probably counted as internal until agent 0.2.0 and `trunk_profiles` are in place. This affects today's
+  Hickory dashboard and the feed's `channels_in_use`.
+- **Engine connections.** `photonvox_rw` allows 4, shared by everything. The monitor holds at most 1 per instance, every 60–300 s, or none of
+  them once `photonvox_ro` is sealed (§9 #5). The dashboard's 35-day read stays per request (cached 10 s), as today.
+- **Scale.** One `live` call per domain every 15 s is fine at R1's size. Many domains per engine will need a cross-domain agent operation, which
+  is a later CT 600 change.
+- **The comparison week has intended differences:** `ext_*` in new mode, all profiles versus `internal`, inbound minutes by carrier versus
+  `network_addr`, and calls and channels with no production baseline. The compare script classifies them, so they are not read as failures.
+- **Inbound minutes** are attributed by the carrier of the dialed number. That is equal only while one carrier delivers each number; a second
+  carrier on the same numbers needs revisiting.
+- **Extensions without a phone** under "auto" stay invisible until an admin marks them "expected". That is the cost of no false alarms; the pane
+  lists them so they can be checked.
+- **Desk-phone recognition** relies on User-Agent patterns. An unknown model still counts (it is `unknown`, not excluded). An unknown softphone
+  would count as a fixed phone and could hide a desk phone's absence; unknown User-Agents are reported daily, so the lists grow from evidence.
+- **The coverage ratchet is tight** (web statements were last measured at exactly 98.0). Every new branch needs its test; extracting
+  `usePolling` with fake-timer tests helps.
+- **Two branches on one tree.** The worktree, the provisional migration numbers, new files for the monitor's types and pages, and small edits to
+  shared files keep the merge with A1 small.
