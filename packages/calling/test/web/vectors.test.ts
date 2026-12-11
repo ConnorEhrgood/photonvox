@@ -93,6 +93,11 @@ describe('signing strings and signatures', () => {
     expect(C.fields).toEqual({ connect: ['device_id', 'nonce', 'host'], enroll: ['tenant_id', 'user_key', 'key_sha256', 't'], pair: ['code', 'key_sha256', 't'] })
   })
 
+  it('include a valid signature whose r or s is shorter than 32 bytes (a P1363 encoder must left-pad it)', () => {
+    const short = C.signatures.filter((c) => c.valid && ((raw) => raw[0] === 0 || raw[32] === 0)(must(c.sig)))
+    expect(short).toHaveLength(1)
+  })
+
   for (const c of C.signatures) {
     it(c.name, async () => {
       expect(signingString(c.label, c.fields)).toBe(c.string)

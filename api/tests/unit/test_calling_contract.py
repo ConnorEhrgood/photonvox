@@ -372,9 +372,21 @@ def test_every_signature_vector_reproduces(case):
 
 def test_the_negative_cases_cover_the_plan():
     names = " ".join(c["name"] for c in VECTORS["signatures"] if not c["valid"])
-    for needle in ("bit flipped", "DER", "another key", "pair label", "another host"):
+    for needle in ("bit flipped", "DER", "another key", "pair label", "another host", "unpadded"):
         assert needle in names
     assert not validator("signature").is_valid(next(c["sig"] for c in VECTORS["signatures"] if "DER" in c["name"]))
+
+
+def test_a_valid_signature_has_a_short_r_or_s_and_its_unpadded_form_is_refused():
+    """1 signature in 128 has an r or s below 2^248. An encoder that forgets to left-pad them to 32 bytes passes every other vector."""
+    short = [c for c in VECTORS["signatures"] if c["valid"] and (lambda raw: raw[0] == 0 or raw[32] == 0)(b64u_strict(c["sig"]))]
+    assert len(short) == 1
+    raw = b64u_strict(short[0]["sig"])
+    r, s = int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")
+    naive = r.to_bytes((r.bit_length() + 7) // 8, "big") + s.to_bytes((s.bit_length() + 7) // 8, "big")
+    refused = [c for c in VECTORS["signatures"] if not c["valid"] and c["sig"] == b64u(naive)]
+    assert len(naive) < 64 and len(refused) == 1 and refused[0]["string"] == short[0]["string"]
+    assert not validator("signature").is_valid(refused[0]["sig"])
 
 
 @pytest.mark.parametrize("case", VECTORS["base64url"], ids=lambda c: repr(c["text"]))

@@ -79,6 +79,19 @@
       "valid": true
     },
     {
+      "name": "connect whose r or s is shorter than 32 bytes (left-padded with zero bytes)",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "X9r8LepycnllDWDNO66t7e_nklxqesvhsNVI3sQXqoI",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nX9r8LepycnllDWDNO66t7e_nklxqesvhsNVI3sQXqoI\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "AHBowV-DTWHiPo6h8t5__ZDiAKHGFwN3obMx9-9-LYYVhJU8c9lZsQo53dcsQwNWlFGS-2wPUjBSLf5fvTE-Cg",
+      "valid": true
+    },
+    {
       "name": "enroll",
       "label": "enroll",
       "fields": {
@@ -194,6 +207,19 @@
       "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
       "key": "device",
       "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZA",
+      "valid": false
+    },
+    {
+      "name": "connect: the short r or s left unpadded (63 bytes)",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "X9r8LepycnllDWDNO66t7e_nklxqesvhsNVI3sQXqoI",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nX9r8LepycnllDWDNO66t7e_nklxqesvhsNVI3sQXqoI\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "cGjBX4NNYeI-jqHy3n_9kOIAocYXA3ehszH3734thhWElTxz2VmxCjnd1yxDA1aUUZL7bA9SMFIt_l-9MT4K",
       "valid": false
     },
     {

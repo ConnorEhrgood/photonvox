@@ -157,6 +157,15 @@ func TestTheTestOnlyKeysFollowFromTheirLabels(t *testing.T) {
 func TestEverySignatureVectorReproduces(t *testing.T) {
 	var v callingVectors
 	readVectors(t, filepath.Join(callingDir, "vectors.json"), &v)
+	short := 0
+	for _, c := range v.Signatures {
+		if raw, ok := b64uStrict(c.Sig); c.Valid && ok && len(raw) == 64 && (raw[0] == 0 || raw[32] == 0) {
+			short++
+		}
+	}
+	if short == 0 {
+		t.Error("no valid signature has an r or s shorter than 32 bytes, so a P1363 encoder that forgets to pad would pass")
+	}
 	for _, c := range v.Signatures {
 		t.Run(c.Name, func(t *testing.T) {
 			if got := signingString(v, c.Label, c.Fields); got != c.String {

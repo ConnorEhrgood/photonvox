@@ -113,12 +113,30 @@ def der(sig: bytes) -> bytes:
     return encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big"))
 
 
+def unpadded(sig: bytes) -> bytes:
+    """r and s in as few bytes as they need, as a P1363 encoder that forgets to left-pad writes them (1 signature in 128 is then short)."""
+    r, s = int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")
+    return r.to_bytes((r.bit_length() + 7) // 8, "big") + s.to_bytes((s.bit_length() + 7) // 8, "big")
+
+
 LABELS = {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1"}
 ORDER = {"connect": ("device_id", "nonce", "host"), "enroll": ("tenant_id", "user_key", "key_sha256", "t"), "pair": ("code", "key_sha256", "t")}
 
 
 def signing_string(label: str, fields: Dict[str, Any], prefix: Optional[str] = None) -> str:
     return "\n".join([prefix or LABELS[label]] + [str(fields[f]) for f in ORDER[label]])
+
+
+def short_connect(device: ec.EllipticCurvePrivateKey) -> Dict[str, Any]:
+    """The first connect, over the numbered test nonces, whose RFC 6979 signature has an r or s below 2^248: a P1363 encoder must left-pad
+    it to 32 bytes. Deterministic, so the same nonce is found on every run."""
+    for i in range(1, 10000):
+        fields = {"device_id": DEVICE_ID, "nonce": b64u(hashlib.sha256(f"photonvox calling v1 TEST-ONLY hello nonce {i}".encode()).digest()),
+                  "host": HOST}
+        sig = p1363(device, signing_string("connect", fields))
+        if sig[0] == 0 or sig[32] == 0:
+            return fields
+    raise AssertionError("no short r or s in 10000 nonces")
 
 
 def calling_vectors() -> Dict[str, Any]:
@@ -142,9 +160,11 @@ def calling_vectors() -> Dict[str, Any]:
     sig = p1363(device, s_connect)
     flipped = sig[:63] + bytes([sig[63] ^ 0x01])
     elsewhere = dict(connect, host="10.10.0.61:8443")
+    short = short_connect(device)
     signatures = [
         good("connect", "connect", connect),
         good("connect to a gateway on port 443 (no port in the host)", "connect", connect443),
+        good("connect whose r or s is shorter than 32 bytes (left-padded with zero bytes)", "connect", short),
         good("enroll", "enroll", enroll),
         good("pair", "pair", pair),
         bad("connect: one bit flipped in s", "connect", connect, flipped),
@@ -154,6 +174,7 @@ def calling_vectors() -> Dict[str, Any]:
         bad("connect: signed for another host", "connect", connect, p1363(device, signing_string("connect", elsewhere))),
         bad("connect: r and s zero", "connect", connect, bytes(64)),
         bad("connect: 63 bytes", "connect", connect, sig[:63]),
+        bad("connect: the short r or s left unpadded (63 bytes)", "connect", short, unpadded(p1363(device, signing_string("connect", short)))),
         bad("enroll: signed for another organization", "enroll", enroll,
             p1363(device, signing_string("enroll", dict(enroll, tenant_id=OTHER_TENANT)))),
         bad("pair: signed for another code", "pair", pair, p1363(device, signing_string("pair", dict(pair, code="K7MPQ2XS")))),

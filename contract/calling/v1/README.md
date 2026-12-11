@@ -161,6 +161,9 @@ Python and JavaScript upper-case `ß` to `SS` (and `ﬀ` to `FF`) and Go does no
 - `signatures`: connect (a host with a port, and one on 443), enroll and pair, each with a valid signature (RFC 6979, deterministic), and
   negative cases: one bit flipped, the same signature DER-encoded, another key, the pair label in place of connect, another host, `r = s = 0`,
   63 bytes, another organization, another code. A verifier given `string` and `sig` with the named key must answer `valid`.
+  One valid connect has an `r` or `s` below 2^248, left-padded with a zero byte to 32; its unpadded 63-byte form is a negative case. One
+  signature in 128 is short like this, so an encoder that writes `r` and `s` in as few bytes as they need (or a DER-to-P1363 conversion that
+  does not pad) passes every other vector and then fails one connect in 128.
 - `base64url`, `hosts` and `codes`: inputs and the only acceptable outputs (`null` = refused).
 
 Regenerate with `~/.venvs/photonvox/bin/python contract/make_vectors.py` from the repo root; the Python suite fails while the committed files
