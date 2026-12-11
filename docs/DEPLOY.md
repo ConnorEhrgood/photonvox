@@ -23,6 +23,8 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
   the managed domains (`VOX_AGENT_DOMAINS`, to add with HUEPC's domain name). Since 2026-11-27 it also has the `live` reading (the
   dashboard's phones online and calls in progress; add `live` to `VOX_AGENT_OPERATIONS`) and its check calls leave no call record
   (until it is installed, each publish leaves one or two records; the dashboard leaves them out from the next deploy).
+  Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; not installed anywhere) only adds read-only facts to `status` and `live` for the monitor and
+  needs no new line in `/etc/vox-agent.env`. It goes on CT 600 only with Connor's go-ahead (STEP5-PLAN §9 #4), after staging (§6 S4).
 - **Undo (take PhotonVox's write access away):** `engine/live/gate-rw.sh undo` (drops `photonvox_rw` and its `pg_hba` line), stop and
   disable vox-agent (`systemctl disable --now vox-agent`) and remove its iptables line (backup `rules.v4.bak-vox-8781`); the read role:
   `engine/live/gate-1c.sh undo`. The domain's rows stay as PhotonVox last wrote them; the protections' own undo is `app.manage republish

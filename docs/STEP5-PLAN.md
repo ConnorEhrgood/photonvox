@@ -756,6 +756,68 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
   11 s.
 - `pytest sim/tests -q` passes, including OPTIONS.
 
+**As built (branch `s5/wp3`).** Where the build departs from §3.10 and the list above, the code is the spec for WP4–WP8:
+- **The agent is 0.3.0, not 0.2.0.** A1 P8 reached main first and took 0.2.0 (A1-PLAN §12.4: "whichever merges second takes 0.3.0").
+  Wherever this plan, `rules.py` or `classify.py` says "agent 0.2.0's three-way `ping`", read 0.3.0. The rules look for the fields, never
+  at the version, so nothing else changes. `agent/CHANGES` records it; installed nowhere.
+- **What 0.3.0 adds** (every older field is still sent, with its meaning; no operation, setting or environment line is added):
+  - `status`: `operations` (the names the engine allows the API, sorted), `domains_limited` (a bool, never the list) and `calls`
+    (`show calls count`). `status` now runs its commands over one event socket connection.
+  - `live`: each registration's `ping` is `reachable`, `unreachable` or `other` (anything else, or no ping-status at all). Registrations
+    already carried `profile`. A profile that does not ping still reads "Reachable", which is why `pinging_profiles` decides what it means.
+  - `live`: each channel's `profile` is the second part of its name when it is shaped like a profile's name (vox-agent's `PROFILE`, so never
+    an address). It is null for `loopback/…`, for FreeSWITCH's dial form `sofia/gateway/…` and for anything else. `gateway` is unchanged, so
+    an HTC leg on CT 600's `htc` profile still reads `gateway: false` with `profile: "htc"`. WP5 and WP6 treat a leg as a trunk leg when
+    `gateway` is true or its `profile` is in `trunk_profiles` (§3.10).
+  - A User-Agent is still passed on as the phone sent it, so `classify.scrub` stays the only guard on what is stored. The agent's
+    "no answer carries an IP-shaped string" test therefore checks every field except `registrations[].agent`. Grandstream's and Yealink's
+    firmware is IP-shaped, so that field cannot be held to it.
+- **The monitoring client** (`app/engine/agent.py`):
+  - `Agent` gains `status()`. `ReadAgent` (`status`, `live`) is what the monitor gets.
+  - `MonitorAgent` reads `status` and `live` only, and has no method that writes. Each read runs on a thread of its own and is waited for
+    10 s at most (`MONITOR_TIMEOUT_S`; httpx gets 10 s per read and 5 s to connect). httpx's timeouts bound one step of a request, not the
+    whole of it, and a transport that never returns ignores them, which the done-when test proves. A read that runs over keeps its thread
+    until httpx ends it. While two such reads are still running for one agent (`MONITOR_WAITING_MAX`), the next read fails at once.
+  - Errors are `AgentTimeout` (an `AgentError`) and `AgentError` with `code` (the HTTP status) and `reason` (the agent's `error`).
+    `NoAgentError` is a `RuntimeError`: `NoAgent` raises it for every operation, `status` and `live` included.
+  - **For WP5's `StatusRead`:** an `AgentError` with `code == 500` is an answer that the engine failed. Use
+    `StatusRead.failed(at, e.reason, answered=True)`; the reason is the failure's kind, e.g. `ConnectionError` from the event socket.
+    Everything else is unanswered, with the exception's type name as the error: `AgentTimeout`, httpx's `ConnectError`/`ConnectTimeout`,
+    401, 404 (an operation the engine does not allow) and `NoAgentError`.
+- **`service.connect_monitor(instance)` is a context manager:** `with connect_monitor(i) as (eng, agent): …`.
+  - It uses `monitor_database_url_sealed` when that is set and not empty, else the instance's login. It reads the column with `getattr`
+    until WP4 adds it.
+  - The connection: NullPool, 5 s to connect, `lock_timeout=5s`, `default_transaction_read_only=on` (a write fails), and
+    `application_name=photonvox-monitor` (visible in the engine's `pg_stat_activity`). The roles' own 15 s statement timeout stays.
+  - **One engine connection per instance in the process** (`one_connection`): a database connection opens only once the instance's slot is
+    free and gives it back when it closes. A slot not free within 5 s is `EngineBusy`. This holds however many engines are made for one
+    instance (a cycle, the 911 look, Check now), and a refused login gives the slot back.
+  - The engine is disposed however the block ends. The agent is a `MonitorAgent`, or `NoAgent`.
+- **`service.probe_monitor_login(url)`** connects the same way and reads `v_extensions` and `v_xml_cdr`, or raises.
+- **`manage set-monitor <instance> [pinging=…] [trunk=<profile>:<key>,…] [app=…] [required=…] [live-every=…]`:**
+  - A setting given replaces that setting whole, and a setting not given is kept. `pinging=`, `trunk=` and `app=` empty one.
+  - With no setting, it shows the current values.
+  - It is strict where `MonitorSettings.from_json` is lenient: a profile name must match vox-agent's pattern; a trunk key must be one of the
+    instance's upstream keys or `own_gateways` keys; `live-every` must be 10–30; `required=` may not be empty; no key may be given twice.
+    A typo is refused, never stored as nothing.
+  - Audited as `instance.monitor_set`.
+- **`manage set-monitor-db <instance>`** reads the URL from standard input; typed at a terminal, it is not echoed. It proves the URL with
+  `probe_monitor_login` and seals it. A failure is told by its kind only, so the URL is never shown. The audit row
+  (`instance.monitor_login`) holds the login's user name, never the URL. `set-monitor-db <instance> off` goes back to the instance's login.
+- **Both commands refuse until migration 0015** ("comes with migration 0015 … nothing was changed"): they check
+  `PbxInstance.__table__.columns`, so WP4's mapped columns switch them on. **WP4 must** add `pbx_instance.monitor` (JSONB, default `{}`)
+  and `monitor_database_url_sealed` (text, default `''`) to the model. It must then see `tests/api/test_monitor_connect.py::
+  test_the_operators_commands_store_and_audit` run; it is skipped until the columns exist, and its twin that checks the refusal skips
+  itself from then on.
+- **The simulator** answers SIP OPTIONS on both answering ports (5200 for the phones, 5071 for the carrier) with 200 OK. Each ping's
+  dialog is kept 4 s, so a retransmitted ping is answered again. INVITEs go exactly as before. The image is `photonvox-demo-sim:2`, so `:1`
+  stays on LXC 800 as S2's way back, and `demo-sim.sh remove` removes both. SIPp is not on the runner, so `sim/tests/test_options.py` walks
+  the scenario the way SIPp 3.6.1 does. S2 proves it against the engine.
+- **Not built:** the optional `scripts/demo-sim.sh cut|restore`. It would change the live demo (production's demo pane reads staging) and
+  could be checked only on LXC 800 and CT 610, which this package does not touch. S5/S6 pause their own per-phone SIPp containers instead.
+- **Tests on LXC 800** ran as `VOX_TEST_PROJECT=photonvox-test-wp3`, `VOX_TEST_DIR=/root/vox-test/wp3`. `remote-test.sh` accepts one suffix
+  after `photonvox-test-` (`^photonvox-test(-[a-z0-9]+)?$`), so a name like `photonvox-test-s5-wp3` is refused.
+
 ### WP4: migration 0015, models, RLS
 - The tables of §3.9 (0015 part), the SQLAlchemy models and the deterministic endpoint id helper.
 - `tests/api/test_migrations.py`: one head; numbering contiguous.
