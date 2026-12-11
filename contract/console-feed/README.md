@@ -123,7 +123,8 @@ PhotonConsole's semantics (photon `api/app/pollers/fusionpbx.py`), as `figures.p
   from counting twice. This is the same as today for HUEPC, where HTC is the only carrier.
 - **`channelsPeakMonth`:** the peak sweep limited to the trunk's rows.
 - **`activeCalls` and `channelsInUse`** come from the last `live` read. A leg is a trunk leg when vox-agent flags it as a gateway leg or its
-  profile is one of the instance's `monitor.trunk_profiles`. `channelsInUse` is null until agent 0.2.0 and `trunk_profiles` are in place.
+  profile is one of the instance's `monitor.trunk_profiles`. `channelsInUse` is null until agent 0.3.0 (whose channels carry their
+  `profile`) and `trunk_profiles` are in place.
 
 ## The points (`points.py`)
 

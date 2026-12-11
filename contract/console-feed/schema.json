@@ -154,7 +154,7 @@
               "minutesMonthInbound": {"$ref": "#/$defs/minutesOrNull"},
               "minutesMonthOutbound": {"$ref": "#/$defs/minutesOrNull"},
               "inboundAttribution": {"const": "dialed_number_carrier", "description": "How inbound calls are given to a trunk: the carrier of the organization's number the caller dialed (README, How the figures are worked out)."},
-              "channelsInUse": {"$ref": "#/$defs/countOrNull", "description": "Its channels in use, from the last live read; null until vox-agent 0.2.0 and the instance's trunk_profiles."},
+              "channelsInUse": {"$ref": "#/$defs/countOrNull", "description": "Its channels in use, from the last live read; null until vox-agent 0.3.0 (channels with their profile) and the instance's trunk_profiles."},
               "channelsPeakMonth": {"$ref": "#/$defs/countOrNull", "description": "concurrentCallsPeakMonth's sweep limited to this trunk's rows. PhotonConsole folds in channelsInUse."}
             }
           }
