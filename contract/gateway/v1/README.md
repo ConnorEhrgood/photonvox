@@ -109,7 +109,9 @@ schema and refuses a snapshot that breaks one with **400**. vox-api's `registry.
 | Lines are exactly the users with an active device | every active device's `user` has a line, and every line's `user` has an active device (D5); a tombstone needs no line |
 
 The gateway checks a request in this order, and answers the first failure: the signature (401), the size (413), `instance_id` (403), the
-revision (409), the seal (400), the schemas (400), then the rules above (400, in the table's order). The `semantic/` cases assume a gateway
+revision (409), the seal (400), the schemas (400), then the rules above (400): the snapshot against its request (`instance_id`, `domain`,
+`revision`), uniqueness within it (device ids, public keys, line users, extensions), active devices against lines and lines against active
+devices, and last the device ids other domains hold. The `semantic/` cases assume a gateway
 configured with the sample's `instance_id`; each names the field it is refused for, as a JSON pointer into `request`
 (`/snapshot/devices/3/id`, `/revision`). `api/tests/unit/test_gateway_contract.py` `judge()` is a reference that answers every case.
 
