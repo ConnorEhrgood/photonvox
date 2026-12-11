@@ -1,0 +1,1559 @@
+# PhotonVox phase A1 plan: gateway, engine and browser softphone
+
+**Status:** Plan for phase A1, 2026-12-11; nothing in it is built yet.
+
+**Read first:**
+- [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a) and decisions 20–28
+- [BUILD-GUIDE phase A](BUILD-GUIDE.md#phase-a-the-photonvox-app-r2-architecture-18a), plus §7 (testing) and §8 (security)
+- [SPIKES §2](SPIKES.md#2-phase-a-spikes-a0-the-photonvox-apps-calling-started-2026-12-11) (2a–2d, the A0 spikes on staging)
+
+**Connor's rulings of 2026-12-11:**
+- The PhotonVox app is its own app, not a module of the suite's Photon app.
+- A1 starts now and does not wait for GATE 6.
+
+**Where this plan comes from:** three drafts (security first, thin slice first, operations first), merged here and checked against the repo. §2 lists the choices made between the drafts. §3 lists the repo facts the plan relies on. BUILD-GUIDE phase A still defines GATE A1. This file says how to get there, package by package.
+
+---
+
+## 1. What A1 delivers
+
+| Milestone | What it proves | Reached in |
+|---|---|---|
+| **M1: first call** | A headless browser device, paired by code, connects to the real `vox-gateway` with its device key. It calls the echo and a SIPp desk phone through the `apps` profile on staging, in both directions. | L1 |
+| **M2: GATE A1's done-when** | Browser to and from a desk phone, an outside number (SIPp upstream) and another browser. Blind and attended transfer, park and pickup. Desk phone and browser ring together. A signed-out device is refused within seconds. Calls still work with vox-api stopped. The web softphone has been reviewed at three sizes. The security review is done. | L2, P12 |
+| **M3: presence** | Colleagues' states on the Calls page | P11, L3 |
+
+**Everything lands on `main` dormant:**
+- Migration 0011 only adds tables and columns.
+- No instance in production has a gateway, so no line is callable there.
+- The softphone shows only when a line has a gateway.
+- `ring` defaults to today's behavior, and the compiler emits it only when it is not the default.
+- The gateway is installed nowhere until L1, and only on staging.
+
+## 2. Decisions this plan takes
+
+The lead may overturn any of these. Items marked **Connor** are listed again in §17.
+
+| # | Decision | Why | Drafts |
+|---|---|---|---|
+| D1 | **The gateway speaks SIP over plain WS on 127.0.0.1 to a separate `apps` sofia profile**, not SIP/TLS. P0 corrects ARCHITECTURE §18a ("over SIP/TLS") and BUILD-GUIDE A1 ("SIP over TLS to FreeSWITCH"). **Connor: confirm.** | SPIKES §2b: FreeSWITCH builds the WebRTC SDP only for WebSocket registrations, and the gateway never parses SDP. The desk phones' `internal` profile never changes. | all three |
+| D2 | **The `apps` profile is infrastructure, installed by a reviewed script** that clones `internal` and applies fixed overrides. It is not written by the cloud adapter. | A table-level grant on `v_sip_profile_settings` would let a compromised vox-api reconfigure the desk phones' profile. CT 600's `photonvox_rw` cannot write these tables, and `apply_instance` refuses CT 600 anyway. The profile changes rarely, in a window. | 1, 2 (not 3's `profiles.py`) |
+| D3 | **Registry push, per phone system.** vox-api pushes a full snapshot of one phone system (its domain) to the instance's gateway, signed. The revision is `max(previous + 1, unix ms)`. The gateway is bound to one instance id, keeps each snapshot on disk as received, and serves from it while vox-api is down. There is no pull. | One change pushes one organization, not the whole instance. Revocation needs no separate delta path. Moving a phone system later (R2) is a delete on one gateway and a put on another. The revision formula survives a database restore. Only the cloud opens connections to the engines, as today. | 2's per-domain snapshot, 1's revision formula; 3's revoke deltas dropped |
+| D4 | **The whole snapshot body is AES-256-GCM sealed** with a key derived from the per-instance gateway secret by HKDF. The AAD binds instance, domain and revision. The request is HMAC-signed in vox-agent's exact form. | WireGuard ends at the mgmtnet hub, so plain HTTP there is readable. Sealing the whole body also hides names and extensions, not only passwords. Using vox-agent's signature form unchanged lets `app/engine/agent.sign()` be reused. | 1, 3 (not 2's per-field seal) |
+| D5 | **The gateway holds credentials only for lines with at least one active device.** vox-api never holds the TURN secret; the gateway mints TURN credentials. | Smaller blast radius for a compromised gateway (decision 21: "per call"). | all three |
+| D6 | **Devices bind to (phone system, user key), never to the extension number.** | A renumbered extension gets a new v_extensions row and a new password (`uuid5(ps, "extension:<ext>")`). The registry follows the user. | all three |
+| D7 | **A PhotonID person is linked to a phone user by an explicit `phone_user_link` row**, set by an admin. Email is only a suggestion. Only a person with a **direct** (not partner) access row in the organization can be linked. **Connor: confirm the partner rule.** | Email matching (`routes/integrations._answered_by`) would hand an extension to anyone with a matching directory email. The link sits outside the document, so undo never re-links anyone. | 1, 3 (not 2's email rule) |
+| D8 | **No new capability.** Your own lines and devices use `vox.self.manage`; admins' devices, links and pairing codes use `vox.phone.enroll`. | `roles.py` and `catalog_hash()` stay unchanged, so nothing is republished to the production directory. | all three |
+| D9 | **Device keys are ECDSA P-256.** Public keys are SPKI DER in base64url; signatures are IEEE P1363 (raw r‖s, 64 bytes) in base64url. The connect signature binds the device, a per-socket nonce and the **host the device dialed**, taken from its own stored URL, not from the gateway's hello. | The Secure Enclave, StrongBox/Keystore and WebCrypto all hold non-exportable P-256 keys, and WebCrypto signs P1363 natively (A3 converts from DER). Taking the host from the device's own URL means a relay cannot reuse a signature. | 2's host rule; encoding from all |
+| D10 | **Where calls ring:** *everywhere* is today's behavior. *App only* writes the extension's `dial_string` so it reaches `apps` contacts only. *Desk only* means the gateway does not register that line's devices (outgoing calls still work). **Connor: confirm.** | Desk-only needs no assumption about which profiles desk phones use (CT 600 also has IPv6 twin profiles). App-only can only be done in FreeSWITCH. | 2, 3 (not 1's desk dial string) |
+| D11 | **Adopted phone systems (HUEPC) get no app lines in A1.** Validation refuses a non-default `ring` on them, and the builder never emits `dial_string` on adopted targets. | They have no `engine_secret` (decision 32), and `adopt()` would write `NULL` over a hand-set dial string (checked in `fusionpbx.py`: a column missing from `fresh` is always written). | 1 |
+| D12 | **Browser devices are registered at FreeSWITCH only while connected, plus 60 s of grace.** Devices that can be woken by push (A3) stay registered. | A closed tab must not hold calls. "Not registered" then routes to voicemail as designed. | all three |
+| D13 | **QR pairing is built in A1** (API, admin UI showing the code and its payload, test harness). The QR image is drawn in A3, when the first scanner exists. The browser softphone enrolls with PhotonID only. | Decision 25. No QR dependency before something can scan one. The harness pairs headless devices without OIDC. | 1, 2 |
+| D14 | **Device-signed requests to vox-api (`current_device`, the nonce table, the `X-PhotonVox-Device` header) wait for A3.** | In A1 the browser uses its PhotonID token. A paired device is told it was signed out by the gateway at connect. This also avoids a CORS header change. | 2 |
+| D15 | **Revocation never cuts an emergency call in progress.** The session closes when that call ends. **Connor: confirm.** | BUILD-GUIDE §8: nothing PhotonVox does may block 911. | 1 |
+| D16 | **Auto-answer INVITEs (pages, intercom) are answered 480 by the gateway**, so apps never take pages in A1. **Connor: confirm.** | An auto-answered browser microphone is a privacy problem. | all three |
+| D17 | **`@photonvox/calling` has no runtime dependencies.** web/ imports it through a source alias (option B), and the web image builds from the repo root. | Keeps `web/package-lock.json` as it is. Electron (A2) wraps web/. Workspaces can be reconsidered in A3. | all three |
+| D18 | **Go 1.27.4 at `~/.local/go`**, the suite's checksum pin. The module is `github.com/ConnorEhrgood/photonvox/gateway` with `go 1.27`. | The spike's `go 1.27.5` (`~/opt/go`) does not build on the pinned toolchain. | all three |
+| D19 | **Presence comes from vox-agent's existing `live` operation.** The gateway calls it on the engine itself, with its own agent secret limited to `live`. `live` gains a `parked` list. | ARCHITECTURE: "through vox-agent". No ESL in the gateway, and no new presence operation to maintain. | 1 |
+| D20 | **Call history in A1 is this browser session's calls only.** Server history waits for the CDR copy (BUILD-GUIDE §5 `call`, not built). P0 notes this in BUILD-GUIDE A1. | BUILD-GUIDE A1 says "history from the CDR copy", which does not exist. | 2 |
+| D21 | **Device ↔ gateway is always TLS**, with a self-signed certificate on staging. | One code path; no plaintext mode to misconfigure. | 1, 3 |
+
+## 3. Repo facts this plan relies on (checked 2026-12-11)
+
+| Fact | Where |
+|---|---|
+| `_verified` accepts only `OIDC_WEB_CLIENT_ID` tokens except on `current_person_any_app` (GET /v1/summary). A1's browser uses the web client, so nothing changes there. | `api/app/deps.py` |
+| `tenant_ctx` refuses every non-read on a suspended organization for non-staff (403 `organization_suspended`). Sign-out must not go through it unmodified. | `api/app/deps.py` |
+| `vox.self.manage` is in every role; `vox.phone.enroll` is admin and owner. `ORG_ONLY` holds only `vox.entry.manage`. | `api/app/roles.py`, `access.py` |
+| `engine_secret(phone_system_id, label "extension:<ext>", tenant_id, sealed)` has no app policy and is in `test_rls.SYSTEM_ONLY`. | `models.py`, `tests/api/test_rls.py` |
+| `_Builder.extension` writes `limit_max="5"` and `call_timeout=30`, and no `dial_string`. `adopt()` writes any built column that is missing from `fresh`. The importer treats `dial_string` None/"" as the default. gate-1c denies only `password` on v_extensions. | `engine/fusionpbx.py`, `importer.py`, `engine/live/gate-1c.sql` |
+| `compile_plan` emits `"voicemail": False` only when off: the pattern for `ring`. | `compiler/compile.py` |
+| vox-agent `live` already returns `profile` per registration, plus channels with `callstate` and `presence`. It is domain-scoped by `VOX_AGENT_DOMAINS`. It has one secret, 16 slots and a `MAX_SMALL` of 256 KiB. | `agent/vox_agent.py` |
+| `dashboard._phones` counts any registration as online. | `api/app/dashboard.py` |
+| The newest migration is `0010_demo.py`; production is at 0010. | `api/alembic/versions`, DEPLOY.md |
+| CT 610 has also been **production's `demo-sim` instance since 2026-12-10**: production publishes and reads the demo there over mgmtnet (grant console → tcp/5432, 8780). A FreeSWITCH restart there takes the production demo down. ENGINE.md does not say this yet. | DEPLOY.md, DEMO.md P4–P5 |
+| A `simulated` instance takes demo organizations only. A1's test organization needs the dev stack's non-simulated staging instance. | `models.py` |
+| The dev stack (LXC 800) has no worker and no web. `manage publish` publishes synchronously. | `docker-compose.dev-lxc.yml`, `manage.py` |
+| `scripts/smoke-stack.sh` ships only `api/`, `docker-compose.yml` and `.env.example`, so it cannot prove a web image built from a new context. `scripts/deploy.sh` archives `api web docker-compose.yml docker-compose.prod.yml deploy`. | scripts |
+| `web/nginx.conf` sends `Permissions-Policy: camera=(), microphone=(), …`, and `connect-src` lists only the API, OIDC and directory origins. | `web/nginx.conf` |
+| The Platform → Instances page is a `NotYet` stub, so A1's gateway health goes through a manage command, not a page. The `my-phone` route is a `NotYet` stub. | `web/src/pages/Soon.tsx` |
+| `tests/unit/test_dashboard.py` and `test_contract.py` are unit tests. `api/requirements.txt` already has `cryptography` 50.0.2 and `jsonschema` 4.25.1. | api |
+
+---
+
+## 4. Rules for every package
+
+- **Agents never ssh to any host.** Only the lead does, and only for L0–L3, on staging CT 610 (`ssh -i ~/.ssh/vox_staging root@10.10.0.60`) and LXC 800.
+  - CT 600, `py` and the mgmtnet hub are GATE A1a: Connor's go is needed per command.
+  - Agents use LXC 800 only through `scripts/remote-test.sh` and `scripts/smoke-stack.sh`.
+- **Never print a secret.** That covers SIP passwords, gateway, TURN and agent secrets, pairing codes, SDP and digests. Gateway logs are tested for this. Never print `~/.config/photonvox/spike-webrtc.env` (BUILD-LOG 2026-11-27 records one slip).
+- **Never dial 911, 933, 988 or N11 on any engine.** The emergency rules are proven against the in-process fake FreeSWITCH only.
+- **On CT 610** (also the production demo's engine):
+  - use `uuid_kill <uuid>`, never `hupall`;
+  - never `sofia profile … restart`;
+  - never touch `table inet vox_guard`;
+  - `scripts/staging-check.sh` must pass before and after every change;
+  - a FreeSWITCH restart needs Connor's OK on the time.
+- Engine packages are installed with `--no-install-recommends`.
+- **Commits** use Connor's noreply identity with **no AI or tool attribution**; the suite rule overrides any harness default. Agents may push photonvox to origin. Agents never deploy.
+- Use US spelling, plain sentences, and a dated BUILD-LOG entry for each session.
+
+---
+
+## 5. Packages, in dependency order
+
+| ID | Package | Owner | Depends on | Size (agent-days) | Runs on |
+|---|---|---|---|---|---|
+| P0 | Foundations, build wiring, doc corrections | agent | — | 1.5 | runner, LXC 800 (smoke) |
+| L0 | Read-only facts on staging | lead | — | 0.5 | CT 610, read only |
+| P1 | Contracts: `contract/calling/v1`, `contract/gateway/v1`, vectors | agent | P0 | 2 | runner |
+| P2 | vox-api: links, devices, pairing (migration 0011) | agent | P1 | 5 | runner, LXC 800 |
+| P3 | vox-api: registry build, push, revocation hooks, operator commands | agent | P2 | 4 | runner, LXC 800 |
+| P4 | Where calls ring: document, validation, compiler, builder, Users control | agent | P0 (L0 for the dial-string template) | 3 | runner, LXC 800 |
+| P5 | vox-gateway core | agent | P1 | 4 | runner |
+| P6 | vox-gateway SIP and calls, fake FreeSWITCH, testbed | agent | P5 | 6 | runner |
+| P7 | `@photonvox/calling` (core, browser adapters, `route()`) | agent | P1 | 5 | runner |
+| P8 | vox-agent: a second, gateway-only client secret; `parked` in `live` | agent | P0 | 1.5 | runner |
+| P9 | Engine scripts, installers, staging seed, headless harness | agent | P5, P7, L0 | 3 | runner |
+| L1 | **M1** on staging | lead | P3, P6, P8, P9 | 2 | CT 610, LXC 800 |
+| P10 | Browser softphone in web/ | agent | P7 (API shapes from P2/P3) | 7 | runner, LXC 800 |
+| L2 | **M2**: GATE A1 proofs plus the operational proofs | lead | L1, P4, P10 | 4 | CT 610, LXC 800 |
+| P11 | Presence (gateway fan-out, client, People list) | agent | L1 | 3 | runner |
+| L3 | Presence on staging | lead | P11 | 0.5 | CT 610 |
+| P12 | Security review, docs, GATE A1 report, GATE A1a proposal files | lead + agent | L2 | 2.5 | runner |
+| P13 | Optional, non-gating: self-service ring; own call history | agent | P3, P10 | 3 | runner, LXC 800 |
+
+In all, about 50 agent-days. With three or four lanes in parallel this fits ARCHITECTURE's 5–6 weeks.
+
+```
+P0 ─┬─ P1 ─┬─ P2 ─ P3 ──────────────────────────┐
+    │      ├─ P5 ─ P6 ─────────────────┐          │
+    │      └─ P7 ─────────┬────────────┼─ P9 ─ L1 ─┬─ L2 ─ P12 (GATE A1)
+    ├─ P4 (+ L0) ─────────┼────────────┼───────────┤
+    ├─ P8 ────────────────┼────────────┘           ├─ P11 ─ L3
+L0 ─┘                     └─ P10 ──────────────────┘
+```
+
+The critical path is **P0 → P1 → P5 → P6 → P9 → L1 → L2**. P2/P3, P4, P7, P8 and P10 run beside it.
+
+### P0: foundations, build wiring, doc corrections
+
+**Docs:**
+- In ARCHITECTURE §18a "The pieces", change "(over SIP/TLS, …)" to "over SIP on a WebSocket on 127.0.0.1, to the instance's `apps` sofia profile (SPIKES §2b)".
+- In BUILD-GUIDE A1, change "SIP over TLS to FreeSWITCH" the same way. Each change gets a dated note citing SPIKES §2b.
+- In BUILD-GUIDE A1, add: "history: this session's calls in A1; server history with the CDR copy (§5 `call`)".
+- In BUILD-GUIDE "Start here", mark phase A as "A1 in progress (docs/A1-PLAN.md)".
+
+**Skeletons:**
+- `gateway/go.mod`: module `github.com/ConnorEhrgood/photonvox/gateway`, `go 1.27`, requiring `github.com/emiago/sipgo v1.7.5` and `github.com/coder/websocket v1.8.16` (the versions the spike proved).
+- `gateway/cmd/vox-gateway/main.go`, which prints its version (`-ldflags -X …/internal/config.Version=<sha>`).
+- `packages/calling/package.json`: `@photonvox/calling`, private, `"type": "module"`, no `dependencies`. devDependencies: `typescript ~6.0.2`, `vitest ^5`, `@vitest/coverage-v8 ^5`, `ajv ^8`, `fake-indexeddb` (pinned). It has its own `package-lock.json`.
+- `packages/calling/tsconfig.core.json`: strict, `verbatimModuleSyntax`, `erasableSyntaxOnly`, `noUnusedLocals/Parameters`, `lib: ["ES2022"]` with no DOM, covering `src/core/**` and its tests.
+- `packages/calling/tsconfig.web.json`: the same plus DOM, covering `src/web/**`.
+- `packages/calling/vitest.config.ts` (environment `node`) and `packages/calling/src/core/index.ts` exporting `VERSION`.
+- `contract/calling/v1/README.md` and `contract/gateway/v1/README.md` (stubs filled in by P1).
+
+**Test entry points:**
+- `Makefile`: `GO ?= $(HOME)/.local/go/bin/go`.
+- `make test-gateway`: `cd gateway && $(GO) vet ./... && $(GO) test -race -count=1 -cover ./... && scripts/cover-gate.sh`.
+- `make test-calling`: `cd packages/calling && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && npx vitest run --coverage`.
+- Two new steps in `scripts/test-all.sh`. The gateway step first checks that `$(GO) version` reports go1.27.4.
+
+**Web wiring (option B):**
+- In both `web/vite.config.ts` and `web/vitest.config.ts`, `resolve.alias`:
+  - `'@photonvox/calling'` → `../packages/calling/src/core/index.ts`
+  - `'@photonvox/calling/web'` → `../packages/calling/src/web/index.ts`
+- `web/vite.config.ts` gets `server.fs.allow: ['..']`.
+- `web/tsconfig.app.json` gets the matching `paths`.
+- Web's tsc will type-check the package source under web's options, so the package follows them.
+
+**Image build:**
+- `docker-compose.yml` web: `build: {context: ., dockerfile: web/Dockerfile}`.
+- `web/Dockerfile` COPY paths become `web/…` plus `packages/calling/src`, and `npm ci` runs in `web/`.
+- A root `.dockerignore` excludes node_modules, api, agent, sim, spikes, gateway and docs.
+- `scripts/deploy.sh`: `git archive HEAD api web packages docker-compose.yml docker-compose.prod.yml deploy`.
+- `scripts/smoke-stack.sh`: ship `web packages` too. Today it ships only `api/`. Add a check that the web container answers on 8080.
+
+**Done when:**
+- `make test-gateway` and `make test-calling` pass on the runner (empty suites).
+- `cd web && npx tsc --noEmit -p tsconfig.app.json && npx vitest run --coverage` passes with a test importing `VERSION` from `@photonvox/calling`.
+- `node ../photon-ui/scripts/sync-vendored.mjs web/src --css --base --auth --check` passes.
+- `scripts/smoke-stack.sh` builds and starts the web image from the repo-root context on LXC 800.
+- `scripts/test-all.sh` lists the new steps.
+
+### L0: read-only facts on staging (lead)
+
+Every command is a read on CT 610. Record each answer with its command in a new **SPIKES §2e "Facts read for A1"**. Nothing on CT 610 changes.
+
+| Fact | Used by |
+|---|---|
+| FusionPBX 5.5.12's default user dial string (the directory script under `/var/www/fusionpbx/app/switch/resources/scripts/`, and any `v_vars`/`v_default_settings` it reads). Whether a non-empty `v_extensions.dial_string` replaces it verbatim. Whether PhotonVox-built rows hold `NULL` or `''` in `dial_string`. | P4 template; P4's "no write on existing rows" assumption |
+| `internal`'s settings (`v_sip_profile_settings` names and values, including `multiple-registrations`, `ws-binding`, `apply-*-acl`, `rtp-ip`, `ext-rtp-ip`); the columns of `v_sip_profiles`, `v_sip_profile_settings` and `v_sip_profile_domains` | P9 apps-profile SQL |
+| Ports 5090, 5091, 8443, 8782, 3478 and 5349 are free (`ss -ltnup`); FreeSWITCH's RTP range | P9 profile, coturn relay range |
+| The valet park dial plans seeded per domain: the park codes, the slot range, the lot name; what `valet_info` prints | P6 park and pickup, P8 `parked` |
+| fail2ban jails and `ignoreip`; FusionPBX event guard: is 127.0.0.1 ever banned after 401 challenges? | P9, L1 |
+| The iptables INPUT rules: the anchor line in `/etc/iptables/rules.v4`, the `-i lo` accept, the existing accepts for 10.10.0.80 and 10.2.1.5. Which address the runner's traffic arrives from (SPIKES §2a saw 10.10.0.11). | P9 `a1-firewall.sh` |
+| `mod_opus` state; spike 2a's edits and backups (`*.bak-webrtc-20261211T191314Z`) | P9 `webrtc.sh` |
+| Free memory and CPU (2 cores, 2 GB) with the demo running | gateway and coturn memory limits |
+
+**Done when:** SPIKES §2e holds every fact, with the command used.
+
+### P1: contracts (spec §6)
+
+**Files:**
+- `contract/calling/v1/`: `README.md`, `calling.schema.json` (JSON Schema 2020-12, one `$def` per message, a top-level `oneOf` on `type`, `additionalProperties: false` everywhere), `samples/<type>.<n>.json`, `invalid/*.json`, `vectors.json`.
+- `contract/gateway/v1/`: `README.md`, `registry.schema.json` (the plaintext snapshot), `envelope.schema.json` (the PUT body), `status.schema.json`, `samples/`, `invalid/`, `vectors.json`.
+
+**Tests in three languages:**
+- Python: `api/tests/unit/test_calling_contract.py` and `test_gateway_contract.py` (`Draft202012Validator`, as `test_entry.py` does).
+- Go: `gateway/internal/protocol/contract_test.go`, with `santhosh-tekuri/jsonschema/v6` as a test-only dependency and a strict `DisallowUnknownFields` decoder that must agree with the schema on every sample.
+- TS: `packages/calling/test/contract.test.ts` (ajv; the runtime guard must agree with ajv on every sample).
+
+**Vectors** are reproduced byte-exact in each language:
+- connect, enroll and pair signing strings, with a valid P1363 signature from a **TEST-ONLY** key and negative cases (one bit flipped, a DER encoding, another key, the wrong label, another host);
+- HKDF → AES-GCM registry sealing with a fixed nonce;
+- an `X-PhotonVox-Signature` header;
+- a TURN REST credential.
+
+**P1-specific test:** `test_no_device_message_can_carry_a_sip_password`. It walks every message `$def` and fails on any property named `password`, `secret`, `authorization`, `digest` or `sip_password`. `credential` is allowed only inside `ice.servers[]`.
+
+**Done when:** the three suites validate every good sample, refuse every invalid one with the field named, and reproduce every vector.
+
+### P2: vox-api links, devices and pairing (spec §7, §8.1–8.3)
+
+**Files:**
+- `api/alembic/versions/0011_app_devices.py` and the models.
+- `api/app/devices.py` (pure; CRITICAL).
+- `api/app/routes/devices.py`, included in `main.py`.
+- `deps.require(…, while_suspended=True)`.
+- The throttles.
+- The audit actions.
+
+**Test bookkeeping:**
+- `tests/check_critical.py` gains `app/devices.py`.
+- `test_rls.SYSTEM_ONLY` gains `gateway_push`.
+- `test_site_scope.SITE_AWARE` gains each new `sites=True` route, with a one-line reason.
+- `test_tenants.test_there_are_tenant_routes_to_check` gains the new tenant GET routes.
+- `tests/api/conftest.py clean()` clears every new throttle.
+
+**Tests:**
+- `tests/unit/test_devices.py`: key parsing, proofs, codes, rule tables.
+- `tests/api/test_devices.py`: routes, RLS, audit, isolation, site scope, the concurrency of single-use codes.
+- `tests/api/test_migrations.py`: `downgrade 0010` then `upgrade head`.
+
+**Done when:** `make test-unit` passes, and `COVERAGE=1 scripts/remote-test.sh` passes on LXC 800 with `check_critical` at 100% (including `app/devices.py` and `app/deps.py`).
+
+### P3: registry, push and revocation (spec §8.4–8.6)
+
+**Files:**
+- `api/app/gateway/registry.py` (pure build, seal and hash; CRITICAL).
+- `api/app/gateway/client.py` (`HttpGateway`, reusing `app.engine.agent.sign`).
+- `api/app/gateway/sync.py` (bump, push, sweep, after_publish).
+
+**Hooks** in `directory/projection.py`, `engine/service.py`, `worker.py` and `dashboard.py`.
+
+**Commands** in `manage.py`: `set-gateway`, `gateway-push`, `gateway-status`, `pairing-code`.
+
+**Fake gateway:** `tests/api/fake_gateway.py`, an `httpx.MockTransport` that verifies the signature with a port of `vox_agent.verify` and opens the seal with the vector algorithm.
+
+**Tests:**
+- `tests/api/test_gateway_push.py`;
+- `tests/api/test_projection_devices.py`;
+- `tests/api/test_registry_publish.py`;
+- `tests/unit/test_gateway_registry.py`, where the snapshot validates against `contract/gateway/v1/registry.schema.json`;
+- `tests/unit/test_dashboard.py`: `apps` registrations are not counted as desk phones.
+
+**Done when:** `COVERAGE=1 scripts/remote-test.sh` passes, with `app/gateway/registry.py` added to CRITICAL at 100%.
+
+### P4: where calls ring (spec §9)
+
+**Done when:**
+- `make test-unit` passes, and `api/tests/golden/small-office.plan.json` is **unchanged byte for byte**.
+- There is a new golden `api/tests/golden/app-users.plan.json`, and `test_compiler.py` has cases for `app` and `desk`.
+- `test_engine_build.py` asserts the `dial_string` for each value, its absence on adopted targets, and the `check_dial_string` refusals.
+- `COVERAGE=1 scripts/remote-test.sh` passes with `validate`, `compile` and `fusionpbx` at 100%.
+- `make test-web` passes.
+- The Users page screenshots at 1440×900, 820×1180 and 390×844 have been looked at.
+
+Until L0 has read the template, `APP_DIAL_STRING` carries a marked placeholder and one test is skipped. The placeholder is replaced before L2.
+
+### P5: vox-gateway core (spec §10.1–10.4, 10.7–10.9)
+
+Covers config, protocol, devauth, registry store, admin API, sessions, limits, TURN, logs, status and the push hook.
+
+**Done when:**
+- `make test-gateway` passes under `-race`.
+- `gateway/scripts/cover-gate.sh` (which parses `go tool cover -func`) shows **100.0% statements** for `internal/devauth`, `internal/registry` and `internal/limits`, and for `internal/session/revoke.go`.
+- The fuzz targets `FuzzDecode`, `FuzzParseSPKI`, `FuzzVerifyConnect`, `FuzzSignatureHeader` and `FuzzOpenRegistry` each run 30 s with no finding.
+- `govulncheck ./...` is clean, or recorded as open if it cannot be installed pinned under `~/.local`.
+
+### P6: vox-gateway SIP, calls and harness (spec §10.5–10.6, 10.10)
+
+**Packages:** `internal/sipua`, `internal/calls`, `internal/agentclient` (for park slots), and the test-only `internal/fakefs` and `internal/fakedevice`.
+
+**Testbed:** `cmd/vox-gateway-testbed`, the gateway plus fakefs in one process on localhost (tests only, never shipped).
+
+**Done when:**
+- every scenario in §10.10 passes under `-race`;
+- the canary sweep (no SIP password, `a=fingerprint`, `a=candidate`, `Authorization` or TURN credential in any device frame or log line) holds across all of them;
+- `gateway/scripts/build.sh` gives the same SHA-256 twice.
+
+### P7: `@photonvox/calling` (spec §11)
+
+**Done when:**
+- `make test-calling` passes;
+- the per-file thresholds hold at **100% lines and branches** for `src/core/emergency/**`, `src/core/call/machine.ts`, `src/core/protocol/guard.ts` and `src/core/device/sign.ts`, with a global threshold of 95 (a ratchet);
+- the generated `route()` test, the full state × event table test and the contract test are green;
+- `test/e2e.gateway.test.ts` passes against `vox-gateway-testbed` when that binary is built. It is skipped, with a message, otherwise; test-all builds it first.
+
+### P8: vox-agent changes (spec §12.4)
+
+Two changes to `agent/vox_agent.py`:
+- an optional second client secret, `VOX_AGENT_GATEWAY_SECRET`, limited to the operations in `VOX_AGENT_GATEWAY_OPERATIONS` (default and only allowed value: `live`);
+- a `parked` list in `live`.
+
+The docstring and `engine/live/vox-agent-live.env` notes are updated. The change is not installed on CT 600.
+
+**Done when:** `cd agent && ~/.venvs/photonvox/bin/python -m pytest tests -q` passes. The tests cover, with FakeESL:
+- the gateway secret refused for any other operation;
+- a wrong secret refused;
+- `parked` filtered by domain;
+- the HttpAgent client talking to the agent.
+
+### P9: engine scripts, installers, seed and harness (spec §12)
+
+**Files:**
+- `engine/apps-profile.sql.tmpl` and `engine/staging/apps-profile.sh` (check, apply, verify, undo).
+- `engine/staging/webrtc.sh`.
+- `engine/coturn/turnserver.conf.tmpl` and `engine/coturn/install.sh`.
+- `gateway/install.sh` and `gateway/vox-gateway.service`.
+- `engine/staging/a1-firewall.sh`.
+- Additions to `scripts/staging-check.sh`.
+- `api/scripts/dev_a1_seed.py` and `scripts/dev-stack.sh seed-a1`.
+- The headless harness `engine/staging/a1/` and `engine/staging/prove-apps.sh`.
+
+**Tests:** `engine/tests/test_a1_scripts.py` (pytest; fake ssh, scp and systemctl in `tmp_path`, as `agent/tests`' `_installer` does).
+
+**Done when:**
+- `~/.venvs/photonvox/bin/python -m pytest engine/tests -q` passes;
+- `bash -n` passes on every script;
+- the rendered SQL for staging and for production binds only 127.0.0.1, has no `wss-binding`, no `apply-inbound-acl`, `apply-register-acl` or `apply-proxy-acl`, and literal codec lists;
+- the rendered coturn config denies every peer but the media address;
+- the installer never writes a secret to stdout.
+
+### L1, L2, L3: staging (spec §14)
+
+### P10: the browser softphone (spec §13)
+
+**Done when:**
+- `npx tsc --noEmit -p tsconfig.app.json` passes, and `npx vitest run --coverage` passes with **no threshold lowered and no exclude widened** (statements had 0.02 points of headroom on 2026-11-27).
+- The screenshot rows of §13.6 exist at the three sizes, with no HORIZONTAL SCROLL, and have been looked at.
+- `scripts/smoke-stack.sh` shows the built web image sending `microphone=(self)` and the gateway origin in `connect-src`, and the production bundle contains no fake-engine code (a grep in the smoke step).
+
+### P11: presence (spec §10.1 `internal/presence`, §11.5, §13.3)
+
+**Done when:** gateway, agent and calling tests pass with race and coverage gates, the web ratchet holds, and screenshots exist for the People list.
+
+### P12: security review, docs, reports (spec §15, §16)
+
+- Run the §15 checklist, each line signed with its test or evidence, and a `/security-review` pass over the A1 diff.
+- Write the docs:
+  - ENGINE.md (the A1 parts on CT 610, and that CT 610 serves the production demo);
+  - a new `docs/OPERATIONS.md` (the suite's 8 sections, with vox-gateway and coturn sections);
+  - SPIKES §2e;
+  - BUILD-LOG;
+  - BUILD-GUIDE status;
+  - DEPLOY.md "Proposed for GATE A1a", with the proposal files of §16.
+- The GATE A1 report follows BUILD-GUIDE §11.
+
+### P13: optional, non-gating
+
+- **Self-service ring** (§9.5): the user changes where their own calls ring.
+- **Own call history:** a new read-only vox-agent operation `calls {domain_name, extension, since, limit ≤ 50}` and `GET /tenants/{tid}/me/calls`, own lines only.
+
+Either can slip to A3 without blocking GATE A1.
+
+---
+
+## 6. Contract: `contract/calling/v1`
+
+### 6.1 Session
+
+| Item | Rule |
+|---|---|
+| URL | `wss://<gateway host>[:port]/v1/device`; TLS always (D21) |
+| Subprotocol | `photonvox.calling.v1`; an upgrade without it is refused (HTTP 400) |
+| Envelope | `{"id": "<1-64 [A-Za-z0-9_-]>", "type": "<type>", "ts": "<RFC 3339 UTC, ms>", "body": {…}}`. `id` is idempotent per session. |
+| Ack | `{"id", "type": "ack", "ts", "body": {"ack": "<id>", "ok": true, "result": {…}}}` or `{"ok": false, "error": {"code", "detail" (≤300 characters, one plain sentence), "sip_status"?, "retry_after_ms"?}}` |
+| What is acked | Every message except `ack`, `hello`, `signed_out` and `going_away`, within 10 s |
+| Keepalive | The gateway sends `ping` every 25 s, and the device acks it. The device treats 60 s without any message as a dead link. Browsers cannot see WebSocket ping frames. |
+| Limits | 65,536 bytes per frame; `sdp` ≤ 16,384 characters starting with `v=0`; `to` matches `^\+?[0-9*#]{1,32}$`; `digits` match `^[0-9*#A-D]{1,32}$` |
+| ICE | Non-trickle in v1: full offers and answers after bounded gathering (Guard's `gathered(pc, maxMs)`). Trickle is v2 material. |
+| Call ids | UUIDs. The device makes them for its outgoing calls; the gateway makes them for incoming calls. They are scoped per device. |
+| Versioning | New optional fields and message types stay in v1 behind a `features` flag the gateway announces in `hello`. A device sends a v1 addition only when it is announced. A changed or removed field is v2, and the gateway then serves v1 and v2 side by side for at least one app release cycle. |
+
+### 6.2 Messages (G = gateway, D = device)
+
+| Type | Dir | Body | Ack result / follow-up | Feature |
+|---|---|---|---|---|
+| `hello` | G→D | `{protocol: 1, nonce: b64url(32 bytes), server_time, expires_in_s: 30, features: [...]}` | first frame; not acked | core |
+| `connect` | D→G | `{device_id, sig: b64url(64 bytes), platform: browser\|desktop\|ios\|android, app_version, resume: [call_id ≤ 3]}` | `{session, line: {user, extension, name, ring, state: ready\|unavailable, reason?}, features, limits: {calls: 3, message_bytes: 65536}, ice: {servers, ttl_s}, calls: [{call_id, state}]}`. On failure: no ack, close 4401 (or `signed_out` then 4410, §6.3) | core |
+| `ping` | G→D | `{}` | `{}` | core |
+| `ice` | D→G | `{}` | `{servers: [{urls[], username?, credential?}], ttl_s}` | core |
+| `call` | D→G | `{call_id, to, sdp}` (offer) | `{}` = setup started; then `progress`, `answered` or `bye` | core |
+| `progress` | G→D | `{call_id, state: trying\|ringing\|early, sdp?}` | `{}` | core |
+| `answered` | G→D | `{call_id, sdp}` | `{}` | core |
+| `ring` | G→D | `{call_id, from: {number, name?}, sdp, ice: {servers, ttl_s}}` | `{}` = ringing on the device | core |
+| `answer` | D→G | `{call_id, sdp}` | `{}`, or error `call_gone` if a CANCEL won | core |
+| `decline` | D→G | `{call_id, reason: busy\|decline}` | `{}`. Stops this device only (486 or 603 on its fork) | core |
+| `cancel` | D→G | `{call_id}` (own outgoing call, unanswered) | `{}` | core |
+| `cancel` | G→D | `{call_id, reason: answered_elsewhere\|caller_gone\|timeout}` | `{}` | core |
+| `bye` | both | `{call_id, reason?: hung_up\|remote_hung_up\|failed\|transferred\|signed_out\|shutdown\|lost, sip_status?}` | `{}` | core |
+| `reoffer` | both | `{call_id, sdp, purpose: hold\|resume\|ice_restart\|remote}` | `{sdp}` (the answer) | `hold` |
+| `dtmf` | D→G | `{call_id, digits, duration_ms: 40-400}` | `{}`. **Fallback only**, sent as SIP INFO; the primary path is RFC 4733 in media (`RTCDTMFSender`), which PhotonEntry's `#` needs | `dtmf` |
+| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces: call_id}` (attended; both calls this device's) | `{}` once the REFER is accepted | `transfer` |
+| `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?}` | `{}` | `transfer` |
+| `park` | D→G | `{call_id}` | `{slot: string\|null}` | `park` |
+| `pickup` | D→G | `{call_id, slot: ^[0-9]{1,3}$, sdp}` | like `call` | `park` |
+| `line` | G→D | `{user, extension, name, ring, state, reason?}` when the registry changes this device's line | `{}` | core |
+| `presence_watch` | D→G | `{}` (own domain) | `{states: [...], parked: [...]}` | `presence` |
+| `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
+| `presence` | G→D | `{changes: [{extension, state: available\|ringing\|on_call\|offline, since}], parked?: [{slot, since}]}` | `{}` | `presence` |
+| `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
+| `going_away` | G→D | `{retry_after_ms}` (2–5 s with jitter), then close 1012 | not acked | core |
+
+**Error codes:**
+
+| Code | Meaning |
+|---|---|
+| `bad_request` | The body is malformed |
+| `unknown_call` | No such call on this device. Also the answer for another device's call, so call ids cannot be probed. |
+| `call_gone` | The call ended before the request |
+| `not_allowed` | The destination or transfer target was refused |
+| `busy` | The line or the engine is busy |
+| `too_many` | A rate or concurrency limit was reached |
+| `line_unavailable` | No credential, the registration was refused, or the registry is stale |
+| `engine_unavailable` | FreeSWITCH could not be reached |
+| `timeout` | The operation timed out |
+| `not_supported` | Not offered by this gateway |
+| `draining` | The gateway is restarting |
+| `internal` | An internal error |
+
+**Close codes:**
+
+| Code | Meaning |
+|---|---|
+| 1000 | Normal |
+| 1012 | Restarting (after `going_away`) |
+| 4400 | Bad message, or no subprotocol |
+| 4401 | Not authorized. Uniform for every authentication failure. **Never proof of revocation**: the device does not wipe on it (photonboard `revocation.ts`). |
+| 4408 | No `connect` within 10 s |
+| 4409 | Replaced by a newer session of the same device |
+| 4410 | Signed out. Sent only after a valid signature by a revoked key, so the device wipes on it. |
+| 4413 | Message too large |
+| 4429 | Too many connections, failed connects or messages |
+
+### 6.3 Signing strings
+
+All signing strings are newline-joined UTF-8. The signature is ECDSA P-256 over SHA-256, P1363 r‖s (64 bytes), in base64url without padding. `key_sha256` is the lowercase hex SHA-256 of the SPKI DER.
+
+| Label | String |
+|---|---|
+| connect | `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>`. `<host>` is the lowercase host of the URL the device stored at enrollment, with `:port` unless the port is 443. The gateway accepts only hosts in its `VOX_GATEWAY_PUBLIC_NAMES`. |
+| enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
+| pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
+
+Replay of an enroll or pair proof is harmless: public keys are unique, and a code is single use. The device-request string for vox-api is defined in A3 (D14).
+
+### 6.4 `contract/gateway/v1` (vox-api → vox-gateway admin API)
+
+**Signature:** every request carries `X-PhotonVox-Signature: t=<unix>,n=<hex nonce>,v1=<hex HMAC-SHA256(secret, "<t>.<n>.<METHOD>.<path>." + body)>`, exactly as `app/engine/agent.sign()` and `agent/vox_agent.py verify()/Replay/plausible()`. That means ±300 s, a nonce replay set, and the header checked before the body is read.
+
+**Routes:**
+
+| Route | Body / answer |
+|---|---|
+| `PUT /v1/registry/{domain}` (≤ 2 MiB) | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
+| `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. |
+| `GET /v1/registry` | `{"domains": {"<domain>": revision}}` |
+| `GET /v1/status` | §10.8 |
+| `GET /v1/devices/seen` | `{"<device_id>": "<last connect, ISO>"}` |
+| `GET /healthz`, `GET /readyz` | Unsigned; no detail beyond up/ready and the version |
+
+**Sealing:**
+- key = HKDF-SHA256(ikm = the secret's UTF-8, salt = `photonvox-gateway`, info = `registry.v1`, 32 bytes);
+- AES-256-GCM with a random 12-byte nonce;
+- AAD = `photonvox-registry.v1\n<instance_id>\n<domain>\n<revision>`.
+
+**Plaintext snapshot** (`registry.schema.json`):
+
+```json
+{
+  "schema": "photonvox-registry.v1",
+  "instance_id": "uuid", "phone_system_id": "uuid", "tenant_id": "uuid", "domain": "a1.vox.test",
+  "revision": 1765483200123, "issued_at": "2026-12-15T14:03:11.402Z",
+  "status": "active",
+  "lines": [
+    {"user": "u-ada", "extension": "201", "name": "Ada Park", "ring": "everywhere", "credential": "<24 characters>"}
+  ],
+  "devices": [
+    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "wake": "none", "state": "active"},
+    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "state": "signed_out", "until": "2027-01-14T00:00:00Z"}
+  ]
+}
+```
+
+Rules:
+- `status` is `active` or `suspended`.
+- `lines` are only the users with at least one active device (D5).
+- `credential` is `null` when PhotonVox holds no `engine_secret` for the extension.
+- Revoked devices stay 30 days as `signed_out` tombstones, so their holder can be told to wipe.
+- `wake` is always `none` in A1.
+
+**Status:** `status.schema.json` describes the §10.8 answer.
+
+---
+
+## 7. Device identity and enrollment
+
+### 7.1 Keys
+
+The device makes its own P-256 key and never exports the private half. vox-api refuses anything carrying private material (PKCS#8, or a JWK with `d`), and any curve but P-256.
+
+**In the browser (A1):**
+- The key is made with `crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, false, ["sign"])`. Only the public key is exported, as SPKI.
+- The `CryptoKeyPair` is stored by structured clone in IndexedDB: database `photonvox-calling`, store `devices`, key `<tenant_id>:<user_key>`, holding `{device_id, gateway_url, keys, created_at}`.
+- Nothing else about calls is kept in the browser.
+
+### 7.2 Linking a person to a phone user (D7)
+
+**The link:** `phone_user_link(phone_system_id, user_key) → person_id`, one person per phone user. A person may have several lines.
+
+**Who sets it:** an admin with `vox.phone.enroll` reaching the user's site. The person must hold a **direct** access row in the organization, and the user must be in the published document.
+
+**Suggestions:** people of the organization whose email matches the user's email (case-insensitive), with "link all suggested" for a large office.
+
+**A link ends** when:
+- the admin unlinks it;
+- the user leaves the published document;
+- the person is removed or deactivated;
+- the person's access to the organization is removed.
+
+The line's devices are revoked in the same transaction.
+
+### 7.3 Ways in
+
+| Path | Request | Checks (`devices.py`, CRITICAL) | Result |
+|---|---|---|---|
+| **PhotonID** (the browser in A1) | `POST /tenants/{tid}/me/devices` with the person's bearer token and `{user_key, public_key, key_alg: "ES256", platform, model ≤80, app_version ≤40, label ≤80, proof: {t, sig}}` | The organization is active (else 403 `organization_suspended`). The link is to this person. The user is in the published version. The phone system is not adopted. `engine_secret extension:<ext>` exists. The instance has a gateway. The person's grant reaches the user's site. At most 10 active devices on the line. `key_sha256` is new. The proof is valid. | 201 `{device_id, gateway_url, line: {user, extension, name}}` |
+| **QR pairing** (A1: harness and admin UI; A3: the app scans) | `POST /devices/v1/pair` with no bearer and `{code, public_key, key_alg, platform, model, app_version, label, proof: {t, sig}}` | Throttles first. The code is normalized and looked up by HMAC under every `SECRETS_KEY` (label `photonvox-pairing.v1`; Guard's `enroll.py`). `SELECT … FOR UPDATE`: not used, not canceled, not expired. Organization active. The same line checks. The proof is valid. | 201 `{device_id, tenant_id, gateway_url, line}`. **Every failure is the same 404**: "That code isn't valid. Ask your admin for a new one." |
+
+**Codes** (photonguard `api/app/enroll.py`):
+- 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, shown as `XXXX-XXXX`;
+- valid 15 minutes, for one user, used once;
+- a new code for the same user cancels the earlier one;
+- at most 50 pending per organization;
+- stored only as an HMAC with a 4-character hint.
+
+**The payload** is `https://<web origin>/pair#<CODE>`. The fragment never reaches a server log. The app (A3) accepts only its own configured web origin, so a hostile QR cannot point it at another server. A1 shows the code and the payload as text.
+
+### 7.4 Who may do what
+
+| Action | Who | Route |
+|---|---|---|
+| See own lines, the company directory, own devices; enroll | The linked person (`vox.self.manage`, reaching the line's site) | `GET /tenants/{tid}/me/lines`, `GET …/me/directory`, `POST …/me/devices`, `GET /me/devices` |
+| Sign out own device | The person. **Works while the organization is suspended** (the route is not tenant-scoped). | `DELETE /me/devices/{device_id}` |
+| List and sign out any device in reach; link and unlink; make and cancel pairing codes | Admin or owner (`vox.phone.enroll`, narrowed by the user's site through `visible_sites`). Sign-out and cancel also work while suspended. | §8.3 |
+| Automatic revocation | The system | §8.5 |
+
+Partner admins act through their grant and are audited with `actor_source` = the grant's source. Photon staff need a grant, as on every `/tenants/*` route.
+
+**Suspended organizations:** enrolled devices keep calling, consistent with tenant_ctx's "its phone system keeps running". New enrollment and new codes are refused. **Connor: confirm.**
+
+### 7.5 Audit
+
+Each action is written in the same transaction, in the house form.
+
+| Action | Actor | target_type | Detail (never a key, code or secret) |
+|---|---|---|---|
+| `phone_user.linked` / `phone_user.unlinked` | admin (`**_who(ctx)`) | `phone_user` | user_key, person_id |
+| `device.enrolled` | the person | `app_device` | user_key, platform, label, key hint (first 8 of `key_sha256`) |
+| `device.paired` | `actor_id=None`, `actor_source="device"`, label `paired device` | `app_device` | user_key, platform, pairing code id |
+| `pairing_code.made` / `pairing_code.canceled` | admin | `pairing_code` | user_key, expires_at, hint |
+| `device.signed_out` | the person | `app_device` | |
+| `device.revoked` | admin, staff (`platform`) or system (`directory`, `publish`, `system`) | `app_device` | reason |
+| `instance.gateway_set` / `instance.gateway_off` | OPERATOR or staff | `pbx_instance` | admin_url, device_url |
+
+Code- and device-initiated writes go through `SystemSession`, because the vox_app audit policy needs `actor_person_id = vx_pid()`.
+
+---
+
+## 8. vox-api additions
+
+### 8.1 Migration `0011_app_devices.py`
+
+Revision `"0011"`, down revision `"0010"`. Expand-only: server defaults, named constraints, `ix_<table>_tenant_id`. It follows 0002's and 0009's dict pattern. The downgrade drops only what it adds.
+
+| Table / column | Columns | vox_app grants | Policies |
+|---|---|---|---|
+| `phone_user_link` | PK `phone_system_id` + `user_key` String(40); `tenant_id`, `person_id`, `linked_by`, `linked_by_label`, `created_at`; `ix_phone_user_link_person_id` | SELECT, INSERT, UPDATE, DELETE | `_system` FOR ALL; `_self` SELECT `person_id = vx_pid()`; `_team` FOR ALL `tenant_id IN (SELECT vx_team_tenants()) OR vx_privileged()` |
+| `app_device` | `id`, `tenant_id`, `phone_system_id`, `user_key`, `site_id` (refreshed at publish), `person_id` (null when paired), `enrolled_via` (`photonid`\|`pairing`), `pairing_code_id`, `public_key` Text, `key_sha256` String(64) **unique**, `key_alg` String(10), `platform`, `model` String(80), `app_version` String(40), `label` String(80), `wake` String(10) default `none`, `push_token_sealed` Text default `''` (A3), `created_at`, `last_seen_at`, `revoked_at`, `revoked_reason` String(20) default `''`, `revoked_by_label` String(120) default `''`. Checks: `ck_app_device_platform`, `ck_app_device_enrolled_via`, `ck_app_device_wake`, `ck_app_device_revoked_reason` (`''`, `signed_out`, `revoked`, `user_removed`, `person_removed`, `access_removed`, `link_removed`, `org_removed`, `idle`) | SELECT, INSERT, and UPDATE on **(revoked_at, revoked_reason, revoked_by_label, label) only** | `_system`; `_self` SELECT `person_id = vx_pid()`; `_self_insert` INSERT CHECK `person_id = vx_pid() AND tenant_id IN (SELECT vx_my_tenants())`; `_self_update` UPDATE USING/CHECK `person_id = vx_pid()`; `_team` FOR ALL (team or privileged) |
+| `pairing_code` | `id`, `tenant_id`, `phone_system_id`, `user_key`, `code_mac` String(64) unique, `hint` String(4), `created_by`, `created_by_label`, `created_at`, `expires_at`, `used_at`, `used_by_device_id`, `canceled_at` | SELECT, INSERT, UPDATE | `_system`; `_team` FOR ALL (redemption uses SystemSession) |
+| `gateway_push` | PK `phone_system_id`; `tenant_id`, `instance_id`, `revision` BigInteger default 0, `pushed_revision` BigInteger default 0, `pushed_hash` String(64) default `''`, `pushed_at`, `error` String(300) default `''`, `error_at` | none | `_system` only; added to `test_rls.SYSTEM_ONLY` |
+| `pbx_instance.gateway` | JSONB default `'{}'`: `{"kind": "http", "admin_url": "http://10.10.0.60:8782", "device_url": "wss://10.10.0.60:8443/v1/device"}` | existing | existing |
+| `pbx_instance.gateway_secret_sealed` | Text default `''` | existing | existing |
+| `pbx_instance.gateway_status` | JSONB default `'{}'`: the last `/v1/status` with its time | existing | existing |
+
+`api/app/models.py` gains `PhoneUserLink`, `AppDevice`, `PairingCode`, `GatewayPush` and the three `PbxInstance` fields, mirrored by hand.
+
+### 8.2 `api/app/devices.py` (pure, CRITICAL)
+
+- `parse_public_key(b64url) -> EllipticCurvePublicKey` (SPKI, SECP256R1 only, ≤ 200 characters)
+- `key_sha256(spki) -> str`
+- `enroll_string(...)`, `pair_string(...)` (byte-identical to the vectors)
+- `verify(pub, message: bytes, sig_b64url) -> bool` (64-byte P1363 → `encode_dss_signature` → `cryptography` verify)
+- `fresh(t, now) -> bool` (±300 s)
+- `normalize_code`, `show_code`, `new_code`, `code_mac(code, key)`, `code_macs(code)` (every key in the rotation list)
+- `may_enroll(...) -> Optional[str]`: a refusal code from a table. The codes are `suspended`, `not_linked`, `not_published`, `adopted`, `no_credential`, `no_gateway`, `site_not_reached`, `too_many_devices`, `key_in_use`, `bad_proof`, `stale_proof`.
+- `MAX_DEVICES_PER_LINE = 10`, `PAIRING_TTL_S = 900`, `PENDING_CODES_PER_ORG = 50`
+
+### 8.3 Routes (`api/app/routes/devices.py`)
+
+| Method and path | Dependency | Answer |
+|---|---|---|
+| `GET /tenants/{tid}/me/lines` | `require("vox.self.manage", sites=True)` | `{lines: [{phone_system_id, user, extension, name, site_id, ring, state: ready\|not_published\|adopted\|no_credential\|no_gateway, device_url?}]}`. Only the caller's linked users, read from the **published** version through SystemSession; the draft never leaves. |
+| `GET /tenants/{tid}/me/directory` | same | `{people: [{user, name, extension, site_name}]}` from the published version, for transfer targets. No emails or direct numbers. |
+| `POST /tenants/{tid}/me/devices` | same | §7.3 |
+| `GET /me/devices` | `current_person` | the person's devices across organizations, through vox_app (`_self`) |
+| `DELETE /me/devices/{device_id}` | `current_person` | 200 `{revoked_at}`; 404 if not their own. Then the immediate push (§8.4). |
+| `GET /tenants/{tid}/devices?user=` | `require("vox.phone.enroll", sites=True)` | devices of users at `visible_sites(db, ctx, "vox.phone.enroll")` |
+| `DELETE /tenants/{tid}/devices/{device_id}` | `require("vox.phone.enroll", sites=True, while_suspended=True)` | 404 outside reach |
+| `GET /tenants/{tid}/phone-system/links` | `require("vox.phone.enroll", sites=True)` | links and email suggestions for users in reach |
+| `PUT` / `DELETE /tenants/{tid}/phone-system/users/{user_key}/link` | same | `PUT {person_id}`: 422 unless the person has direct access and the user is published |
+| `POST /tenants/{tid}/phone-system/users/{user_key}/pairing-codes` | same | 201 `{id, code, payload, expires_at}`, shown once |
+| `GET /tenants/{tid}/phone-system/pairing-codes` | same | pending codes: hint and expiry, never the code |
+| `DELETE /tenants/{tid}/phone-system/pairing-codes/{id}` | `…, while_suspended=True` | |
+| `POST /devices/v1/pair` | none | §7.3 |
+
+**`deps.require(capability, sites=False, while_suspended=False)`:** with `while_suspended=True` the dependency uses a `tenant_ctx` variant that skips only the suspended-organization write refusal. Removed organizations stay 404. Such dependencies are recorded in `deps.WHILE_SUSPENDED`, and a test asserts it holds only the two DELETE routes above. `REQUIRED`'s `(capability, sites)` tuple is unchanged.
+
+**Throttles** (each cleared in `conftest.clean()`):
+
+| Name | Limit | Keyed by |
+|---|---|---|
+| `pair_ip` | `Throttle(10, 60)` | `.check(request)` |
+| `pair_all` | `Throttle(600, 60)` | `.allow("all")` |
+| `pairing_make` | `Throttle(30, 3600)` | tenant id |
+| `enroll` | `Throttle(20, 3600)` | `sub` |
+
+**`tests/api/test_devices.py` covers:**
+- enrollment: each refusal code; a partner grant refused; suspended 403; sign-out while suspended 200;
+- pairing: single use under two concurrent requests; expiry; a new code cancels the old one; a uniform 404; the throttles;
+- 404 across organizations and for strangers; 401 without a token; a plain user gets 403 on admin routes; a site-limited admin's scope;
+- the audit rows, with no key or code in detail;
+- RLS through `as_person`: a user sees only their devices; a person cannot `UPDATE app_device SET user_key`;
+- **a canary:** a known password sealed in `engine_secret` never appears in any response body or log line (caplog).
+
+### 8.4 Registry, push and status (`api/app/gateway/`)
+
+- **`registry.build(domain, doc, devices, links, secret_for) -> (snapshot, content_hash)`** (pure, CRITICAL).
+  - Lines are the published document's users with at least one active device. Tombstones are revoked devices younger than 30 days.
+  - `credential` is unsealed only through `secret_for`, called inside the build.
+  - `content_hash` = HMAC-SHA256(gateway secret, canonical JSON of the snapshot without `revision` and `issued_at`).
+  - Also `seal(secret, instance_id, domain, revision, plaintext) -> envelope`.
+- **`sync.bump(s, phone_system_id)`** marks the phone system due. **`sync.push(s, ps)`**:
+  1. take `pg_advisory_xact_lock` for the phone system (as `sync.pull()` does);
+  2. read through SystemSession;
+  3. build;
+  4. set `revision = max(revision + 1, unix_ms)` after the reads;
+  5. seal and commit;
+  6. `PUT` with a 3 s timeout;
+  7. on 200, set `pushed_revision`/`pushed_hash` only if newer;
+  8. on 409, set `revision = current` and retry next tick;
+  9. on failure, record a plain-sentence `error` and keep details in the log.
+- **Immediate push:** every device route that revokes or enrolls commits, then pushes in a FastAPI `BackgroundTasks` (one uvicorn process). This is the "refused within seconds" path.
+- **Worker** (`worker.engine_jobs`, **first**, because a publish can hold a tick for up to 310 s):
+  - `run_job("gateway registry", sync.push_due)` every tick (15 s);
+  - `run_job("gateway sweep", sync.sweep)` every 300 s. The sweep rebuilds every phone system on a gateway instance and pushes when the hash differs (this catches a missed bump), compares `GET /v1/registry` revisions (this catches a gateway that lost its disk), polls `/v1/status` into `pbx_instance.gateway_status`, writes `app_device.last_seen_at` from `/v1/devices/seen` when it is newer by 5 minutes or more, and revokes browser devices unseen for 30 days as `idle` (**Connor: confirm the 30 days**).
+- **`HttpGateway(url, secret)`** in `client.py`: `put_registry`, `delete_registry`, `revisions`, `status`, `seen`; timeout 3 s, connect 2 s. Plain `http://` only to `_inside` addresses (VOX-A-10).
+
+### 8.5 Revocation hooks
+
+| Cause | Where | Reason |
+|---|---|---|
+| Person removed, or turned inactive by `upsert_person` | `directory/projection.py` (CRITICAL), in the sync transaction, beside the IntegrationToken revocation | `person_removed`; their links deleted |
+| A person's access row in an organization removed (`person:org`), and on a whole-person removal | projection | `access_removed`; links in that organization deleted |
+| Organization removed | projection `remove("organization")` | `org_removed`; pairing codes canceled; links deleted |
+| User gone from the newly ready version | `engine/service._publish` after `ready` (and `_fail` after restoring), through `sync.after_publish` | `user_removed`; links deleted; `app_device.site_id` refreshed; bump |
+| Link removed by an admin | link route | `link_removed` |
+| Signed out, or revoked by an admin | device routes | `signed_out` / `revoked` |
+| Browser device unseen 30 days | sweep | `idle` |
+
+Each cause bumps the phone system. A restored (undo) version never re-enables a revoked device; a test proves this.
+
+### 8.6 Operator commands (`api/app/manage.py`) and the dashboard
+
+| Command | What it does |
+|---|---|
+| `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
+| `set-gateway <instance> off` | `DELETE` every domain, then clear the fields; audit `instance.gateway_off`. This is the instance kill switch. |
+| `gateway-push <organization id>` | Push now. The dev stack has no worker. |
+| `gateway-sweep` | Run the sweep once. |
+| `gateway-status <instance>` | Prints the status with no secrets. |
+| `pairing-code <organization id> <user key>` | Prints a code once, for the harness to pipe. It is never shown on a terminal by hand. |
+
+`dashboard._phones` leaves out registrations whose `profile` is `apps` and reports them as `apps` separately (`tests/unit/test_dashboard.py`).
+
+---
+
+## 9. Where calls ring (P4)
+
+### 9.1 Document and contract
+
+- `api/app/document/model.py` `User` gains `ring: Literal["everywhere", "app", "desk"] = "everywhere"`, with a comment citing §18a, decision 20 and this plan's D10.
+- Regenerate `contract/phone-system/schema.json` (`test_contract.py`).
+- Add `contract/phone-system/app-users.sample.json` (one user per value). **`small-office.sample.json` is not changed.**
+
+### 9.2 Validation and policy
+
+- `validate.problems(..., adopted: bool = False)`: a non-default `ring` on an adopted phone system is `Problem("users.<uid>.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet.")`. Every caller passes `ps.adoption is not None`.
+- "App only with no device" and "desk only with no desk phone" are API warnings, not Problems, because the document cannot see devices.
+- `policy.py`: no change. `touched_sites` already scopes the change to the user's site; a test proves it.
+
+### 9.3 Compiler and builder
+
+- **Compiler:** `compile_plan` adds `**({} if u.ring == "everywhere" else {"ring": u.ring})` beside the voicemail flag. The golden file and adopted meaning hashes stay unchanged.
+- **Builder** (`fusionpbx._Builder.extension`, CRITICAL):
+  - when `self.a is None` (not adopted), write `dial_string = APP_DIAL_STRING.format(ext=…, domain=…)` if `ring == "app"`, and `None` otherwise, on **every** row. The writer updates only named columns, so switching back clears it.
+  - when adopted, never emit the column (D11).
+  - `APP_DIAL_STRING` is FusionPBX's default (from L0) with only its contact part changed to `${sofia_contact(apps/<ext>@<domain>)}`.
+  - `check_dial_string()` fullmatches that one rendering and refuses anything else (the C1 precedent); the extension is already constrained to `^[1-8][0-9]{1,4}$`.
+- `desk` writes nothing (D10).
+- If L0 finds PhotonVox-built rows hold `''` rather than `NULL`, emit `''` for the default, so existing rows are not rewritten.
+- A hand edit of `dial_string` on a PhotonVox-built extension shows as drift ("changed").
+- `api/tests/api/fpbx.py` gets `cols.setdefault("dial_string", [None])` if the sample build does not carry the column.
+
+### 9.4 Web
+
+`web/src/api/types.ts` `DraftUser.ring?`. In `web/src/pages/Users.tsx`, a "Where calls ring" select with three choices: Everywhere, PhotonVox app only, Desk phone only. Choosing "app only" for a user with no active device shows: "Calls will go to voicemail until this person sets up the app."
+
+### 9.5 Optional (P13): the user changes their own ring setting
+
+`PUT /tenants/{tid}/me/lines/{user_key}/ring` (`vox.self.manage`, own linked line only):
+1. Copy the **published** version's document with only `users.<key>.ring` changed.
+2. Validate it and queue it as a new version (note: "where calls ring changed by <name>"). The busy lock answers 409.
+3. Patch the same field in the draft if that user is there.
+4. Audit `phone_user.ring_changed`.
+
+It never publishes an admin's unfinished draft. A test asserts the two versions differ in exactly that field.
+
+---
+
+## 10. vox-gateway (Go, `gateway/`)
+
+### 10.1 Layout
+
+```
+gateway/
+  go.mod                         github.com/ConnorEhrgood/photonvox/gateway; go 1.27; sipgo v1.7.5, coder/websocket v1.8.16;
+                                 test only: santhosh-tekuri/jsonschema/v6
+  cmd/vox-gateway/main.go        wiring only; signal.NotifyContext(SIGINT, SIGTERM); slog.NewJSONHandler
+  cmd/vox-gateway-testbed/       gateway + fakefs on localhost (tests only, never shipped)
+  internal/config/               environment and credentials, refusal rules, Version via -ldflags
+  internal/protocol/             envelope, messages, strict decode, limits, close codes; contract tests; fuzz
+  internal/devauth/              SPKI P-256 parse, P1363 verify, connect string, per-socket nonce          [100%]
+  internal/registry/             open/seal, revision rule, persistence (writeDurable), indexes, tombstones  [100%]
+  internal/admin/                admin HTTP: signature verify + replay (port of vox_agent verify/Replay/plausible)
+  internal/session/              device hub: one session per device, replace 4409, revoke.go (signed_out, 4410)
+  internal/sipua/                sipgo over WS to 127.0.0.1: registrations, dialogs, pin(), REFER, INFO, re-INVITE
+  internal/calls/                per-device call table and the bridge between sessions and sipua
+  internal/turn/                 coturn REST credentials
+  internal/limits/               token buckets; emergency classification and exemption                     [100%]
+  internal/agentclient/          signed client for vox-agent `live` (park slots; presence in P11)
+  internal/presence/             (P11) polls `live` while someone watches; diff; per-domain fan-out
+  internal/status/               counters, /run/vox-gateway/status.json heartbeat, status JSON
+  internal/logx/                 JSON handler with redaction and number masking
+  internal/push/                 Pusher interface + NoPush (A3)
+  internal/fakefs/, internal/fakedevice/   test only
+  scripts/build.sh               CGO_ENABLED=0 GOFLAGS=-buildvcs=false go build -trimpath -ldflags "-s -w -X …Version=<sha>"
+  scripts/cover-gate.sh          100.0% statements on the [100%] packages and session/revoke.go
+  install.sh, vox-gateway.service  (P9)
+```
+
+The starting point is `spikes/a0-gateway/main.go` (`registerLoop`, `onInvite`, `call`, `pin()`). It is ported, not copied: its `InsecureSkipVerify` and `SIP_DEBUG` (which prints full SIP) do not carry over.
+
+### 10.2 Configuration
+
+The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials come through systemd `LoadCredential=` from `/etc/vox-gateway/credentials/` (root 0600) and are never in the environment.
+
+| Variable | Staging value | Refused when |
+|---|---|---|
+| `VOX_GATEWAY_INSTANCE_ID` | the dev stack's staging instance id | not a UUID |
+| `VOX_GATEWAY_PUBLIC_LISTEN` | `10.10.0.60:8443` | missing |
+| `VOX_GATEWAY_PUBLIC_NAMES` | `10.10.0.60:8443` | missing |
+| `VOX_GATEWAY_ORIGINS` | `http://localhost:5183` (a missing Origin is allowed, for native apps) | contains `*` |
+| `VOX_GATEWAY_ADMIN_LISTEN` | `10.10.0.60:8782` | a wildcard or a public address |
+| `VOX_GATEWAY_FS_WS` | `ws://127.0.0.1:5091` | the host is not loopback |
+| `VOX_GATEWAY_STUN_URLS`, `_TURN_URLS`, `_TURN_TTL` | `stun:10.10.0.60:3478`; `turn:…:3478?transport=udp`, `…tcp`, `turns:…:5349`; `4h` | |
+| `VOX_GATEWAY_AGENT_URL` | `http://10.10.0.60:8780` (reached over `lo`) | not an inside address |
+| `VOX_GATEWAY_PARK_CODE`, `_PICKUP_TEMPLATE` | from L0 (for example `*5900`, `*59{slot}`) | pattern mismatch |
+| `VOX_GATEWAY_EMERGENCY` | extra emergency numbers (911 and 933 are built in) | |
+| `VOX_GATEWAY_REGISTRY_MAX_SILENCE`, `_DRAIN_MAX`, `_MAX_SESSIONS`, `_LOG_LEVEL` | `168h`, `300s`, `5000`, `info` | |
+
+| Credential file | Refused when |
+|---|---|
+| `secret` | shorter than 32 characters |
+| `previous-secret` (optional, for rotation) | shorter than 32 characters |
+| `turn-secret` | shorter than 32 characters |
+| `agent-secret` | shorter than 32 characters |
+| `tls.crt`, `tls.key` | missing (there is no plaintext mode) |
+
+`STATE_DIRECTORY` comes from systemd (0700). The TLS certificate is reloaded every 60 s when its mtime changes, so a renewal needs no restart.
+
+### 10.3 Registry store
+
+**Applying a `PUT`:**
+1. Check the signature (header before body), then the size.
+2. `instance_id` must equal the configured one.
+3. The revision must be greater than the current one.
+4. Open the seal with `secret`, then `previous-secret`, and validate against the schema.
+5. Write the **envelope as received** to `$STATE_DIRECTORY/registry/<domain>.json` (0600, fsync, then rename: Guard's `writeDurable`). Plaintext never touches disk.
+6. Swap the in-memory index (`device_id → (domain, device)`, `(domain, user) → line`) atomically.
+7. Reconcile:
+   - devices no longer `active`: send `signed_out` and close 4410, mark their ringing calls 480, BYE their answered calls **except an emergency call in progress** (D15; the session closes after it ends, and new calls are refused), then `REGISTER Expires: 0`;
+   - lines whose extension or credential changed: re-register;
+   - lines that became `desk`: unregister their devices;
+   - devices on lines that changed: send `line`.
+
+**At start:** load and open every domain file. A file that will not open leaves that domain empty and makes `/readyz` 503 until a push arrives.
+
+**Max silence:** if no authenticated admin request has arrived for `REGISTRY_MAX_SILENCE` (default 7 days), new connects get `ready` with `line.state = unavailable, reason = registry_stale`, and calls already up continue. The sweep's signed GET every 5 minutes resets the clock. **Connor: confirm.**
+
+### 10.4 Device sessions
+
+**Before the upgrade:**
+- the subprotocol is required;
+- `Origin` must be in the allowlist, or absent;
+- per IP (IPv6 by /64): at most 20 sockets and 30 upgrades a minute;
+- at most 10 failed connects per 15 minutes, then 4429 for 15 minutes;
+- `MAX_SESSIONS` overall.
+
+**After the upgrade:**
+1. Send `hello` with a 32-byte nonce from `crypto/rand`, held by the socket (single use, 30 s).
+2. Wait at most 10 s for `connect` (4408 otherwise).
+3. Verify: the device is in the index, the SPKI is P-256, and the signature is valid over `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>` for one of `PUBLIC_NAMES`.
+   - A tombstone with a valid signature gets `signed_out` and close 4410.
+   - Anything else gets close 4401. That includes unknown device, bad signature, wrong host, wrong curve and DER encoding.
+4. One session per device: a newer one replaces the older (4409) and takes over the calls listed in `resume`.
+5. Ack with `ready`, then register the device if it is registrable (§10.5).
+
+**While the session lasts:**
+- the device's state is checked on every request (revocation applies to open sessions at once);
+- messages are limited to 20 a second (burst 40);
+- frames larger than 64 KiB close the session with 4413.
+
+**On close:** a 30 s grace for `resume` of calls, then BYE. A browser device stays registered for 60 s, then `Expires: 0` (D12).
+
+### 10.5 SIP towards FreeSWITCH (`apps` profile, 127.0.0.1)
+
+- **Connection:** one sipgo UA with one WS connection to `VOX_GATEWAY_FS_WS`, redialed with backoff from 0.5 s to 10 s. User-Agent `PhotonVox-gateway/<version>`.
+- **Registrations**, one per registrable device:
+  - To and From `sip:<ext>@<domain>`;
+  - Contact `<sip:pv-<device id hex>@127.0.0.1;transport=ws>`;
+  - a **stable Call-ID** `<device_id>@vox-gateway`, so a re-register after a reconnect replaces the old registration instead of adding one;
+  - Expires 300, refreshed at 240 s ±10%;
+  - digest with the line's credential;
+  - paced at 50 a second or less across the instance.
+- **Registrable** means: connected, or in the 60 s grace; the line has a credential; `ring != desk`; the domain is in the index. In A3 this extends to `wake != none` devices unseen for less than 30 days.
+- **Refusals:** a 403 on REGISTER marks the line `unavailable` (`credential_refused`). It is counted and retried after 5 minutes.
+- **Fallback:** if L1 shows FreeSWITCH does not fork correctly to several contacts over one connection, `sipua` switches to one WS connection per device. Callers do not see the difference.
+- **Pinning:** every in-dialog request goes over the gateway's own connection, rewriting FreeSWITCH's UDP Contact as the spike's `pin()` does (SPIKES §2b).
+- **Outgoing INVITEs are built from fixed fields only:** Request-URI `sip:<to>@<device's domain>`, From the line, Contact the device, the device's SDP. No device-supplied header is ever copied. Caller ID, `toll_allow`, call classes, the block route and 911 routing all come from FreeSWITCH's own rules for the authenticated extension.
+
+### 10.6 Calls
+
+**Incoming INVITE** for `pv-<hex>`:
+1. Unknown contact user: 404.
+2. Auto-answer markers (`Call-Info: …answer-after`, an intercom or auto-answer `Alert-Info`): 480 (D16).
+3. Device not connected: 480. This is where `Pusher.Wake` plugs in at A3; `NoPush` in A1.
+4. The device already has 3 calls: 486.
+5. Otherwise: 100, then 180 at once, then `ring` with the offer and fresh TURN credentials.
+6. `answer`: 200 OK with the device's SDP, then wait for the ACK.
+7. `decline`: 486 (busy) or 603 (decline).
+8. A CANCEL from FreeSWITCH gives `cancel`, with reason `answered_elsewhere` when the Reason header is `SIP;cause=200`, otherwise `caller_gone`.
+9. The gateway gives up at 120 s with 408. FreeSWITCH's `call_timeout` of 30 s normally ends ringing first.
+
+**Outgoing `call`:**
+1. Validate `to`; apply limits (§10.7).
+2. INVITE, answering a 401 or 407 with digest.
+3. 18x gives `progress` (with SDP if present). 2xx gives ACK, then `answered`. Any final status of 300 or more gives `bye {reason: failed, sip_status}`.
+
+**Mid-call:**
+
+| Action | SIP |
+|---|---|
+| `reoffer` from the device (hold, resume, ICE restart) | in-dialog INVITE; the 200's SDP is the ack result |
+| re-INVITE from FreeSWITCH | `reoffer {purpose: remote}`; the ack's SDP goes in the 200. A body-less re-INVITE is answered with the device's last SDP. |
+| `dtmf` | INFO `application/dtmf-relay` |
+| blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). |
+| attended `transfer` | REFER on call A with `Replaces=<B's Call-ID;to-tag;from-tag>` taken from the gateway's own dialog B |
+| `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). |
+| `pickup` | INVITE to `PICKUP_TEMPLATE` with the slot, like `call` |
+
+**Ownership:** the call table is keyed by (device, call_id). A request naming any other call gets `unknown_call`, even on the same line.
+
+### 10.7 Limits (all in memory, one process)
+
+| Scope | Limit |
+|---|---|
+| Per device | 10 call attempts a minute; 3 calls at once |
+| Per extension | 20 attempts a minute |
+| Per organization | 200 attempts a minute |
+| Sessions | per §10.4 |
+
+**Emergency numbers bypass every call limit, the drain refusal and the device call cap.** A number counts as emergency when its digits, after normalization, match `^[1-9]?(911|933)$`, equal `112`, or are listed in `VOX_GATEWAY_EMERGENCY`. These calls still need an authenticated session. A broad match is harmless: it exempts a call from limits but never changes its route.
+
+### 10.8 Status, metrics, logs
+
+`GET /v1/status` (signed):
+
+```json
+{"version": "<sha>", "started_at": "…", "instance_id": "…", "draining": false,
+ "registry": {"domains": 1, "devices": 4, "lines": 3, "stale": false, "last_admin_contact": "…"},
+ "fs": {"connected": true, "since": "…", "registrations": {"ok": 3, "failed": 0, "pending": 0}},
+ "sessions": 2, "calls": {"active": 1, "setup": 0, "since_start": {"answered": 31, "failed": 1, "canceled": 4}},
+ "security_5m": {"auth_failures": 0, "rate_limited": 0, "blocked_ips": 0},
+ "turn": {"issued_5m": 3}, "tls": {"not_after": "…"}, "presence": {"watchers": 0, "last_poll_ok": null}}
+```
+
+**Heartbeat:** the same counters are written to `/run/vox-gateway/status.json` every 5 s (`install.sh --when-idle` reads it). There is no Prometheus endpoint until a scraper exists.
+
+**Logs:**
+- JSON lines on stdout (`slog.NewJSONHandler`) with `ts`, `level`, `service=vox-gateway`, `request_id` (the session or call id), `org_id`, `device` (first 8 hex), `call`, `event`, and the SIP status.
+- **Never logged:** SDP, ICE candidates, SIP message text, Authorization or WWW-Authenticate headers, credentials, TURN secrets or credentials, nonces, signatures, pairing data.
+- Outside numbers are logged as their last 4 digits only. A device's IP is logged only on refused connects.
+- No SIP trace switch exists.
+
+### 10.9 Restart, TURN, push hook
+
+**SIGTERM drains:**
+1. The public listener refuses upgrades with 503.
+2. Idle sessions get `going_away` and close 1012.
+3. INVITEs to devices get 480, so the desk phone or voicemail carries on.
+4. New outgoing calls get `draining`, **except emergency calls**.
+5. Wait for active calls, up to `DRAIN_MAX`.
+6. Unregister everything (paced) and exit 0.
+
+The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
+
+**On a crash,** media keeps flowing between the device and FreeSWITCH, but in-call control is lost. P12 documents this in OPERATIONS.md.
+
+**TURN:** credentials are minted in `ready`, in each `ring` and on `ice`. The username is `<unix expiry>:<random 8 hex>` (opaque: no device or tenant in coturn's logs). The credential is base64(HMAC-SHA1(turn secret, username)). The TTL is 4 h, so long relayed calls are not cut when an allocation refreshes. L2 checks refresh behavior with a short TTL.
+
+**Push:** `push.Pusher { Wake(ctx, device, call) error }` with `NoPush`. In A1 it is never reached except by a test with a fake pusher.
+
+### 10.10 Tests (all with `-race`)
+
+**Unit:**
+- protocol: every contract sample, strict decode, fuzz;
+- devauth: vectors and every negative;
+- registry: seal vectors, tamper, wrong AAD, foreign instance, revision rule, an equal but different body gets 409, persistence round trip with 0600/0700 checked, "no plaintext on disk", tombstones;
+- admin: unsigned, stale, replayed and wrong-path requests refused before the body is read; body cap; ported from `agent/tests/test_vox_agent.py`;
+- limits: the emergency exemption across number forms;
+- config: each refusal;
+- logx: redaction canaries;
+- turn: the vector.
+
+**fakefs**, a sipgo server on an `httptest` WebSocket:
+- digest-challenges REGISTER and INVITE with a per-test **canary** password, and stores contacts by Call-ID;
+- forks an originate to every contact of a user and cancels the losers with `Reason: SIP;cause=200`;
+- answers with canned WebRTC SDP;
+- puts a UDP Contact in its responses (exercising `pin()`) and retransmits the 200 until ACKed;
+- handles REFER with and without Replaces and sends NOTIFY sipfrag;
+- sends re-INVITE and BYE;
+- can drop the connection, answer 403, answer slowly, or report a parked slot through a fake agent.
+
+**Scenarios:**
+1. register on connect; unregister after the 60 s grace;
+2. incoming answered, declined, canceled, and answered elsewhere;
+3. INVITE to a disconnected browser device gets 480;
+4. outgoing with 407, answered and canceled; a `to` containing `@` is refused and no INVITE is sent;
+5. hold, resume, and a remote re-offer;
+6. blind and attended transfer (the exact `Refer-To` and `Replaces` asserted);
+7. park (slot learned, and slot null when two appear) and pickup;
+8. call ownership across two devices on one line;
+9. revocation mid-ring and mid-call;
+10. revocation during a call to `911` (fake only): the call stays until BYE, then `signed_out`;
+11. rate limit reached, then `911` still reaches the fake;
+12. an auto-answer INVITE gets 480;
+13. replace (4409) moves resumed calls;
+14. FreeSWITCH connection dropped: paced re-register with no duplicates (stable Call-ID);
+15. SIGTERM drain: emergency allowed, others refused, exit after the last call;
+16. restart from disk with no push;
+17. max silence reached;
+18. two domains: the Request-URI stays in the device's own domain;
+19. a push with a foreign instance or an old revision is refused;
+20. 200 fake devices connected (memory per device recorded);
+21. **the canary sweep:** the password, `a=fingerprint`, `a=candidate`, `Authorization` and the TURN credential never appear in any device frame or log line.
+
+**Coverage gate:** Go measures statements, not branches. The `[100%]` packages are kept small, each branch is a table row, and BUILD-LOG records the gap honestly.
+
+---
+
+## 11. `@photonvox/calling` (`packages/calling/`)
+
+### 11.1 Layout
+
+```
+packages/calling/
+  src/core/                      no DOM (tsconfig.core.json)
+    index.ts
+    protocol/messages.ts         types mirroring contract/calling/v1 (kept by hand)
+    protocol/guard.ts            zero-dependency runtime checks for every incoming message        [100%]
+    protocol/envelope.ts         ids, ts, ack bookkeeping and timeouts
+    device/keys.ts               KeyStore {get, put, remove}; Signer {publicKeySpki(): Uint8Array; sign(bytes): Promise<Uint8Array /*64*/>}
+    device/sign.ts               signing strings, base64url, P1363 length checks                    [100%]
+    signaling/transport.ts       Transport {open(url, protocol): Promise<Socket>}; Socket {send, close, onMessage, onClose}
+    signaling/client.ts          hello → sign → connect; acks; ping watchdog (60 s); reconnect 1 s → 30 s with jitter,
+                                 reset after 30 s healthy; resume; 4410 → onSignedOut (wipe); 4401 → retry with backoff
+                                 for 60 s, then "not recognized" (never a wipe); 4409 → stop
+    call/machine.ts              pure step(call, event) → {call, effects[]}                         [100%]
+    call/engine.ts               CallingEngine: one per device, up to 3 calls, call waiting, attended transfer
+    media/adapter.ts             MediaAdapter / Peer / PeerFactory / Clock interfaces
+    emergency/numbers.ts, emergency/route.ts                                                       [100%]
+  src/web/                       DOM (tsconfig.web.json); reused by Electron (A2)
+    webcrypto.ts                 Signer + key generation over crypto.subtle (non-extractable)
+    idbKeyStore.ts               KeyStore over IndexedDB (injectable IDBFactory)
+    browserMedia.ts              MediaAdapter over RTCPeerConnection, getUserMedia, RTCDTMFSender
+    wsTransport.ts               Transport over WebSocket
+  test/                          FakeTransport, FakeGateway (scripted), FakePeer, FakeClock, MemoryKeyStore
+                                 (non-test modules, so they are type-checked); contract, machine table, client,
+                                 engine, route table and generated tests, webcrypto (real, in Node), idb (fake-indexeddb),
+                                 e2e.gateway.test.ts (against vox-gateway-testbed)
+```
+
+### 11.2 Interfaces (platform-neutral)
+
+```ts
+export interface Peer {
+  createOffer(o?: { iceRestart?: boolean }): Promise<string>; createAnswer(): Promise<string>;
+  setRemote(type: 'offer' | 'answer', sdp: string): Promise<void>;
+  gathered(maxMs: number): Promise<string>;           // local SDP after bounded gathering (Guard's gathered())
+  setDirection(d: 'sendrecv' | 'sendonly'): void;     // hold
+  setMuted(m: boolean): void;
+  insertDTMF(digits: string): boolean;                // RFC 4733; false → the engine sends the `dtmf` message
+  onState(cb: (s: 'new' | 'checking' | 'connected' | 'disconnected' | 'failed' | 'closed') => void): void;
+  candidateTypes(): Promise<string>;                  // "host=1 srflx=1 relay=0": types only, never addresses
+  close(): void
+}
+export interface PeerFactory { create(iceServers: IceServer[]): Peer }
+export interface MediaAdapter { microphone(): Promise<'granted' | 'denied' | 'prompt'>; peers: PeerFactory }
+export interface Clock { now(): number; setTimeout(f: () => void, ms: number): unknown; clearTimeout(h: unknown): void; random(): number }
+```
+
+`react-native-webrtc` (A3) and Electron (A2) implement the same interfaces.
+
+### 11.3 Call state machine
+
+**States:** `dialing`, `ringing_out`, `early`, `ringing_in`, `answering`, `active`, `holding`, `held`, `resuming`, `transferring`, `parking`, `ending`, `ended(reason)`.
+
+**Events:**
+
+| Kind | Events |
+|---|---|
+| User | dial, answer, decline, hangup, hold, resume, mute, dtmf, transfer, attend, park |
+| Gateway | ack_ok, ack_error, progress, answered, ring, cancel, bye, reoffer, transfer_progress, session_lost, session_resumed, signed_out |
+| Media | offer_ready, answer_ready, ice_connected, ice_failed |
+| Timers | ack_timeout, resume_timeout |
+
+**Effects:** send, peer operations, ringtone start and stop, timers, UI notices.
+
+**Tests:** a `TRANSITIONS` table lists every (state, event) pair that does something, and a test enumerates **every** pair: unlisted pairs leave the state unchanged with no effects.
+
+**Properties:**
+- `ended` never transitions again;
+- no effect ever names a call the machine does not own;
+- `signed_out` from any state ends every call and requests the wipe, except an emergency call, which ends only on `bye`.
+
+**Engine rules:**
+- answering a second call holds the first;
+- attended transfer needs two calls on this device;
+- mute is local;
+- on `ice_failed` during an active call, the engine sends a `reoffer` with an ICE restart, and the call ends clearly if that fails.
+
+### 11.4 `route()` (ARCHITECTURE §18a part 4, layer 1; pure, synchronous, 100% branch)
+
+```ts
+type Platform = 'ios' | 'android' | 'desktop' | 'browser'
+type Cellular = 'in_service' | 'emergency_only' | 'out_of_service' | 'radio_off'
+interface DeviceState { platform: Platform; hasPhoneRadio: boolean; cellular: Cellular; airplaneMode: boolean;
+                        sim: 'absent' | 'locked' | 'ready' | 'network_locked'; osSaysEmergency?: boolean }
+interface RouteConfig { emergency: readonly string[] /* 911 always added */; outsidePrefixes: readonly string[]; testNumber?: string }
+type Route = { action: 'handoff' | 'voip911' | 'voip' | 'refuse'; kind: 'emergency' | 'test_933' | 'test_number' | 'ordinary'; number: string; reason: string }
+export function route(dialed: string, device: DeviceState, config: RouteConfig): Route
+```
+
+**Rules:**
+1. Remove spaces and `-().`. Keep digits, `*`, `#` and a leading `+`.
+2. A leading `*` or `#` makes the number a feature code, routed `voip`. So `*911` is not an emergency number.
+3. Strip one outside-line prefix when the remainder is an emergency number (`9911` and `9-911` become 911 where 9 is a prefix). 911 itself is never shortened.
+4. Emergency means: in `config.emergency`, or 911, or `osSaysEmergency` (which can add numbers, never remove one). 933 is `test_933`; `testNumber` (test builds only) is `test_number`. Both follow 911's path.
+5. For those kinds: on iOS or Android with a phone radio, and `cellular` of `in_service` or `emergency_only`, or on Android in airplane mode, the action is `handoff`. Otherwise it is `voip911`. The SIM state never blocks a handoff.
+6. `refuse` only for empty or invalid non-emergency input. Never for the emergency kinds.
+
+**Tests:**
+- a hand table (number forms × states × platforms);
+- `route.generated.test.ts`: the full cross product of the enums × about 40 number forms, plus 10,000 seeded random strings. Whatever normalizes to an emergency or 933 number is `handoff` or `voip911`, never `refuse` or `voip`;
+- a test that `route` is not an AsyncFunction and never returns a Promise.
+
+In A1 the browser always gets `voip911`, which goes through the gateway to FreeSWITCH's locked emergency route with the site's address. Production use waits for Connor (§17, item 9).
+
+### 11.5 Presence (P11)
+
+`presence_watch` and `presence_unwatch`, an `onPresence` callback, and the parked list for the pickup picker.
+
+---
+
+## 12. The engine side (P8 and P9; run by the lead in L1)
+
+### 12.1 The `apps` profile
+
+**Files:** `engine/apps-profile.sql.tmpl`, rendered by `engine/staging/apps-profile.sh check|apply|verify|undo`. It runs as postgres over the staging key, in `engine/live/gate-1c.sh`'s style: "STOP unless" expectations, backups `*.bak-a1-<ts>`, an undo section.
+
+**What it writes:** it **clones `internal`'s `v_sip_profile_settings`** into a new `v_sip_profiles` row named `apps`, with description `PhotonVox apps profile`, `sip_profile_hostname` = FreeSWITCH's hostname, and ids uuid5 from a fixed namespace. It then applies these overrides and removals and adds one `v_sip_profile_domains` row (`all`):
+
+| Setting | Value | Why |
+|---|---|---|
+| `sip-ip` / `sip-port` | `127.0.0.1` / `5090` | Nothing off the host reaches it |
+| `ws-binding` | `127.0.0.1:5091` (explicit address) | The gateway's only way in. `verify` checks it with `ss -ltn`. |
+| `wss-binding`, `tls*` | removed | |
+| `rtp-ip`, `ext-rtp-ip` | as `internal` | Media goes straight between the device and FreeSWITCH |
+| `inbound-codec-prefs`, `outbound-codec-prefs` | `OPUS,G722,PCMU,PCMA` (literal, not `$${global_codec_prefs}`) | Opus first on the app leg only (SPIKES §2b) |
+| `apply-candidate-acl` | `rfc1918.auto` on staging, `wan.auto` in production (a template variable) | SPIKES §2a |
+| `apply-inbound-acl`, `apply-register-acl`, `apply-proxy-acl`, `apply-nat-acl` | **removed; `verify` refuses them** | No ACL may skip digest here (the SPIKES §1c providers trap) |
+| `auth-calls` | `true`; `accept-blind-reg` and `accept-blind-auth` `false`; `inbound-reg-force-matching-username` `true` | Calls run as the extension, so `toll_allow`, call classes, the block route and 911 apply |
+| `multiple-registrations` | `contact` | One registration per device |
+| `dtmf-type` / `rfc2833-pt` | `rfc2833` / `101` | PhotonEntry's `#` |
+
+**`check`** prints the rendered settings as a diff against `internal`, for review. **`apply`:**
+1. Delete `/var/cache/fusionpbx/<hostname>.configuration.sofia.conf`.
+2. Run `fs_cli -x 'sofia profile apps start'`.
+3. Verify: `sofia status profile apps` shows RUNNING and WS on 127.0.0.1:5091; `internal`'s registrations and the demo's calls are unchanged.
+
+If `start` fails, the script stops and prints the FreeSWITCH restart that would be needed. That restart happens only in a window Connor has OK'd. Never `sofia profile … restart`.
+
+### 12.2 `engine/staging/webrtc.sh check|apply|restore-spike`
+
+- `apply` scripts what spike 2a did by hand: `mod_opus` loaded and persisted (the `v_modules` row and `modules.conf.xml`, with backups), idempotent. `global_codec_prefs` stays as it is: the `apps` profile has its own lists.
+- `restore-spike`, after L2:
+  - puts `internal`'s `apply-candidate-acl` back (`rescan`, no restart);
+  - removes `spike.vox.test` and extensions 9001–9010;
+  - marks `wss-binding 7443` for removal at the next FreeSWITCH restart window.
+
+### 12.3 coturn
+
+**Install:** `engine/coturn/install.sh <user@host> <ssh key> <listen ip> <media ip> [--test-cert]`:
+- `apt-get install --no-install-recommends coturn`, then `apt-mark hold coturn`;
+- the secret is made on the runner in `~/.config/photonvox/turn-<host>.secret` (0600) and piped over ssh into the config (`root:turnserver` 0640) and the gateway's `turn-secret` credential. It is never printed.
+
+**`engine/coturn/turnserver.conf.tmpl`:**
+- `use-auth-secret`, `static-auth-secret`, `realm`;
+- `listening-ip` and `relay-ip` set to the engine;
+- ports 3478 (UDP and TCP) and 5349 (TLS; self-signed on staging);
+- `min-port`/`max-port` outside FreeSWITCH's RTP range (from L0);
+- `no-multicast-peers`, `no-cli`, `no-tlsv1`, `no-tlsv1_1`, `fingerprint`;
+- `user-quota`, `total-quota`;
+- **`denied-peer-ip=0.0.0.0-255.255.255.255`** and `::-ffff:…`, with **`allowed-peer-ip=<FreeSWITCH media address>`** only, so coturn is never a relay into 10.10.0.0/16.
+
+On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is removed after L2 (SPIKES §2c).
+
+### 12.4 vox-agent (P8)
+
+- **Second secret:** `Config` reads optional `VOX_AGENT_GATEWAY_SECRET` (32 or more characters) and `VOX_AGENT_GATEWAY_OPERATIONS` (default `live`; any other value refuses to start).
+  - `verify` tries the main secret first, then the gateway secret.
+  - A request signed with the gateway secret may call only those operations.
+  - `_domain()` scoping is unchanged.
+- **`live`** gains `parked: [{slot, since}]` from `valet_info`, filtered to the domain's lot. The format is confirmed in L0.
+- **Reaching the agent:** the gateway reaches the agent on the engine's own address. Traffic to one's own address goes over `lo`, which FusionPBX's rules accept; the agent already reaches ESL on 127.0.0.1. L0 confirms the `-i lo` accept.
+- **Install:** on staging, `agent/install.sh` gains the two lines. On CT 600 this is GATE A1a.
+
+### 12.5 vox-gateway install
+
+**`gateway/install.sh <user@host> <ssh key> [--admin ip:port] [--public ip:port] [--when-idle[=10m]|--now] [--rollback]`**, copying `agent/install.sh`'s rules:
+- validates its arguments locally first;
+- on a first install, makes the secrets on the runner (`~/.config/photonvox/gateway-<host>.secret`, 0600) and pipes them into `/etc/vox-gateway/credentials/`;
+- makes a self-signed certificate when asked (`openssl`, SAN = the IP), and prints its public SPKI pin, which is not a secret, for the harness;
+- on an update, keeps `/etc/vox-gateway.env` and the credentials and changes only the lines named (VOX-B-7);
+- copies the binary to `/opt/vox-gateway/vox-gateway.new` and compares the **sha256 on both sides**;
+- `--when-idle` waits for `calls.active == 0` in `/run/vox-gateway/status.json`;
+- swaps `current` to `.prev` and `.new` to `current`, restarts, and ends with `systemctl is-active`;
+- `--rollback` swaps `.prev` back the same way.
+
+**`gateway/vox-gateway.service`:**
+- `DynamicUser=yes`, `StateDirectory=vox-gateway`, `RuntimeDirectory=vox-gateway`, `LoadCredential=` for each file;
+- `NoNewPrivileges`, an empty `CapabilityBoundingSet` and `AmbientCapabilities` (all ports above 1024);
+- `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`;
+- `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `RestrictSUIDSGID`;
+- `MemoryMax=256M`, `LimitNOFILE=65536`;
+- `TimeoutStopSec=360`, `KillMode=mixed`, `Restart=on-failure`;
+- `After=freeswitch.service`.
+
+### 12.6 Firewall and staging check
+
+**`engine/staging/a1-firewall.sh check|apply|undo`** inserts accept lines with `iptables -I` and persists them by sed after the L0 anchor in `/etc/iptables/rules.v4`. It makes a `.bak-a1-<ts>` first and runs `iptables-restore --test`. **Never `iptables-save`** (fail2ban chains).
+
+| Port | From | Why |
+|---|---|---|
+| tcp 8782 | 10.10.0.80 only | dev vox-api to the gateway admin API |
+| tcp 8443 | 10.10.0.80, and the runner's address from L0 | devices |
+| udp/tcp 3478, tcp 5349, udp relay range | the same | TURN |
+
+`apps` binds loopback, so it needs no rule. Connor's nftables guard is never touched.
+
+**`scripts/staging-check.sh` gains checks that:**
+- `apps` listens only on 127.0.0.1;
+- 8782 does not answer from anything but 10.10.0.80;
+- coturn denies every peer but the media address;
+- no new public SIP has appeared.
+
+### 12.7 Seed and harness
+
+- **`api/scripts/dev_a1_seed.py`, run by `scripts/dev-stack.sh seed-a1`:**
+  - organization "A1 test" on the dev stack's non-simulated staging instance, domain `a1.vox.test`;
+  - users 201 Ada (desk phone and browser), 202 Bob (`ring: app`), 203 Cy (browser only), 204 Dee (`ring: desk`), and a DID to 201;
+  - published with `manage publish`;
+  - then `set-gateway`, with the secret on stdin from the runner file.
+  - SIPp desk-phone passwords go to a 0600 file on the runner, as `scripts/demo-sim.sh` does, and are never printed.
+  - **Never the demo domain, the HUEPC copy or `spike.vox.test`.**
+- **`engine/staging/a1/`:** a Vite library page built from the **real** `@photonvox/calling` (core plus `src/web`), and a Playwright driver `device.mjs` using the `playwright-core` pinned to web/'s version and the cached Chromium (as `spikes/a0-webrtc` does).
+  - Commands: `pair` (the code read from stdin), `call <to>`, `answer-next [delay]`, `hold`, `resume`, `transfer <to>`, `attend <to>`, `park`, `pickup <slot>`, `measure`.
+  - Flags: `--use-fake-ui-for-media-stream`, `--use-fake-device-for-media-stream` with the spike's tone, and `--ignore-certificate-errors-spki-list=<pin>`.
+- **`engine/staging/prove-apps.sh`:** modeled on `prove-publish.sh` with `lib.sh`. It runs `staging-check.sh` at the start and the end, and never dials 911, 933, 988 or N11.
+- **`sipp/scenarios/phone-answer.xml`:** gains an answer-delay variable if it has none, so ring-together can be tested in both orders.
+
+### 12.8 Things L1 and L2 must verify (no assumptions)
+
+1. A **WS** (not WSS) registration on 127.0.0.1:5091 still gets a full WebRTC offer from FreeSWITCH. If it does not, fall back to WSS on 127.0.0.1 with a pinned self-signed certificate.
+2. `sofia profile apps start` works with no FreeSWITCH restart and does not disturb `internal`'s registrations or the demo's calls.
+3. The default dial string rings contacts on **both** profiles (`sofia_contact */…`); ring groups and pages reach `apps` contacts too.
+4. `ring=app` rings only the app. `ring=app` with no app registered falls to `forward_user_not_registered` and voicemail. `ring=desk` rings only the desk phone.
+5. Two devices registered over one WS connection get separate INVITE forks (Request-URI user `pv-<id>`).
+6. Unauthenticated REGISTER and INVITE on 127.0.0.1:5091 get 401/407, and 5090/5091 are unreachable from LXC 800.
+7. fail2ban and the event guard never ban or count 127.0.0.1 on digest challenges.
+8. `upgrade.php --defaults` (vox-agent `seed-domain`) leaves the `apps` rows unchanged.
+9. `limit_max=5` counts once per call per extension, whatever the forks; and whether the emergency route comes before the limit (read the dial plan; never dial).
+10. The valet auto-slot and retrieve codes on 5.5.12, and what transferring to an occupied slot does.
+11. The CANCEL `Reason` header when another fork answers.
+12. ICE-restart re-INVITE; hold through a `sendonly` re-INVITE with hold music.
+13. RFC 4733 DTMF from Chrome on the Opus leg, and the INFO fallback.
+14. coturn allocation refresh past the TTL, and relay refused to 10.10.0.80.
+15. `live` reports `profile: apps`, and the dashboard filter works.
+16. A page with auto-answer does not reach apps.
+
+---
+
+## 13. The browser softphone (P10)
+
+### 13.1 Who sees it
+
+A signed-in person whose `GET /tenants/{tid}/me/lines` returns a line in state `ready` with a `device_url`, in a secure context with WebRTC. The `device_url` origin must be in the build's `VITE_GATEWAY_ORIGINS`; if it is not, the page says "Calling isn't available in this build". That makes a CSP mismatch visible.
+
+Admins see device management (links, devices, codes) whether or not a gateway exists.
+
+### 13.2 Structure
+
+- **`web/src/calling/CallingProvider.tsx`:** mounted in `App.tsx`'s `Protected` around `<TenantProvider><Outlet/></TenantProvider>`, so calls survive navigation, organization switches and the two separate `<Layout/>` trees.
+  - It holds one `CallingEngine` per device, created outside effects, with an idempotent connect (StrictMode).
+  - It exposes `useCalling()`.
+  - Engine and adapters are injected, so tests and the dev-only fake (`import.meta.env.DEV && VITE_FAKE_CALLING`, the DevTokenSource precedent) can replace them.
+- **`web/src/calling/lock.ts`:** one owning tab per device through `navigator.locks.request('photonvox-calling:<device_id>')`, behind an injectable interface (jsdom has no Web Locks). Other tabs show "Calls are open in another tab." with a "Use here" button.
+- **`web/src/calling/ringtone.ts`:** WebAudio, no asset. The "Turn on calls" click unlocks audio; after a reload a "Click to turn on sound for incoming calls" button appears if needed.
+- **`web/src/calling/fakeEngine.ts`:** a non-test module, for tests and screenshots.
+- **`web/src/components/CallBanner.tsx`:** through Layout's `banner` slot, shown at every size. Ringing shows Answer and Decline; a call shows its time, Mute, Hang up and a link to Calls.
+- **`web/src/pages/Calls.tsx`** (route `calls`):
+  - the line card;
+  - the dialer (keypad and paste);
+  - the active-call panel: Mute, Hold/Resume, Keypad, Transfer (picker from `/me/directory`), Park, Hang up;
+  - call waiting, and the second-call view for attended transfer;
+  - this session's recent calls (D20).
+- **`web/src/pages/MyPhone.tsx`** replaces the `MyPhonePage` stub:
+  - your lines;
+  - "Turn on calls in this browser" (explains, makes the key, enrolls, asks for the microphone);
+  - your devices, with "This browser" marked, last used, and Sign out;
+  - where calls ring (read only unless P13 lands).
+- **`web/src/pages/Users.tsx`** (admin, `vox.phone.enroll`), per user:
+  - the linked person, or suggestions, with Link and Unlink;
+  - the apps devices, with Sign out;
+  - "Pair a phone": a modal with `XXXX-XXXX`, the payload text and a 15-minute countdown;
+  - the P4 ring select.
+- **`web/src/components/Layout.tsx`:** a nav item `{label: 'Calls', icon: 'calls', cap: 'vox.self.manage'}` shown only when the current organization has a callable line. It is kept out of the rule that trims "My phone" when the Dashboard shows, because admins make calls too. The sidebar stays within about 8 items.
+- **`web/src/api/types.ts`:** `Line`, `AppDevice`, `PairingCode`, `LinkRow`, `DirectoryEntry`.
+- **Icons:** only from the vendored set (`calls`, `numbers`, `phone`), each with a text label. New hang-up or transfer icons are a photon-ui change.
+
+### 13.3 States and copy
+
+| State | Shown |
+|---|---|
+| Not linked | "Your PhotonVox phone isn’t set up yet. Ask your admin to link your account to your extension." |
+| Line not callable | "Calling from the browser isn’t available for this line yet." |
+| Not enrolled | "Make and take calls in this browser." [Turn on calls] |
+| Microphone denied | How to allow the microphone, per browser. Calls stay off. |
+| Connecting / Reconnecting / Available / Offline | A status badge, never color alone |
+| Another tab | "Calls are open in another tab." [Use here] |
+| Signed out (4410) | IndexedDB record deleted, state cleared. "This browser was signed out of calls." [Set up again] |
+| Not recognized (4401 after 60 s) | "This browser isn’t recognized. Set it up again." |
+| Calls | Incoming (Answer, Decline); Dialing; Ringing; Active; Held; Consulting (Complete transfer, Cancel); Ended or failed, with the reason in a plain sentence |
+| Emergency (`route()` gives `voip911`) | Placed at once with an "Emergency call" banner; never delayed or confirmed |
+| Presence (P11) | A People list on Calls: name, extension, state as text plus icon; click to call or transfer; parked calls for pickup |
+
+### 13.4 Headers and configuration
+
+- `web/nginx.conf`: `Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=()`. `connect-src` gains `__GATEWAY_ORIGINS__`.
+- A new build argument `VITE_GATEWAY_ORIGINS`, default empty, wired through the Dockerfile ARG/ENV and sed step, `docker-compose.yml`'s web build args, `src/config.ts` and `vite-env.d.ts`.
+- The gateway URL itself always comes from vox-api.
+- Dev: `getUserMedia` needs a secure context, so use `http://localhost:5183` through a tunnel. Accept the staging certificate once by opening `https://10.10.0.60:8443/healthz`.
+
+### 13.5 Tests
+
+- `web/src/pages/calling.test.tsx`:
+  - nav visibility (line, no line, plain user, admin);
+  - setup with a stubbed `POST /me/devices`;
+  - incoming answer and decline;
+  - controls, transfer (blind and attended) and park;
+  - the signed-out wipe;
+  - another tab;
+  - microphone denied;
+  - My phone list and sign-out;
+  - the Users apps section and pairing modal gated by role, through `<App/>` with `bare: true`.
+- `vi.stubGlobal` for `navigator.mediaDevices`, `navigator.locks`, `RTCPeerConnection`, `WebSocket` and `indexedDB`.
+- The browser glue lives in `packages/calling/src/web` with its own thresholds, so web's ratchet is not strained.
+- `ALL` in `src/test/helpers.tsx` and `scripts/screenshots.mjs` is unchanged (no new capability). Bring `screenshots.mjs` level with `roles.py`: it lacks `vox.entry.manage`.
+
+### 13.6 Screenshots
+
+`web/scripts/screenshots.mjs` adds `VITE_FAKE_CALLING=1`, the fake-media Chromium flags, fixtures in `answers(who)`, and these PAGES rows:
+
+| Row | Route | Who |
+|---|---|---|
+| `calls-setup` | `/org/cedar-works/calls` | user |
+| `calls-ready` | `/org/cedar-works/calls` | user |
+| `calls-incoming` | `/org/cedar-works/calls` | user |
+| `calls-active` | `/org/cedar-works/calls` | user |
+| `calls-transfer` | `/org/cedar-works/calls` | user |
+| `calls-mic-blocked` | `/org/cedar-works/calls` | user |
+| `my-phone` | `/org/cedar-works/my-phone` | user |
+| `my-phone-not-linked` | `/org/cedar-works/my-phone` | user |
+| `users-apps` | `/org/cedar-works/users` | admin |
+| `pairing-code` | `/org/cedar-works/users` | admin |
+| `users-ring` | `/org/cedar-works/users` | admin |
+
+Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
+
+---
+
+## 14. Staging integration (lead)
+
+**Before each session:**
+- tell Connor if a restart may be needed (CT 610 carries the production demo);
+- run `scripts/staging-check.sh`;
+- note the demo's registrations and calls.
+
+**After each session:**
+- run `staging-check.sh` again;
+- update ENGINE.md (what is installed) and BUILD-LOG (what was proven, with numbers).
+
+### L1: M1, the first call
+
+1. `a1-firewall.sh apply`.
+2. `webrtc.sh apply`.
+3. `apps-profile.sh check`, then `apply` and `verify` (`start`, during demo traffic; §12.8 items 1, 2, 6).
+4. `engine/coturn/install.sh root@10.10.0.60 … 10.10.0.60 10.10.0.60 --test-cert`.
+5. `gateway/scripts/build.sh`, then `gateway/install.sh root@10.10.0.60 ~/.ssh/vox_staging --admin 10.10.0.60:8782 --public 10.10.0.60:8443 --now`.
+6. Update the agent on staging with P8 and the gateway secret.
+7. `scripts/dev-stack.sh up` (with the P2/P3 build), `migrate`, `seed-a1`, then `manage gateway-push`. `/v1/status` shows the domain.
+8. `device.mjs pair` with 203's code, piped from `manage pairing-code`.
+9. Call the echo (`*9196`): Opus, DTLS-SRTP, the tone back, 0 lost.
+10. A SIPp desk phone as 201: 203 calls 201, and 201 calls 203.
+
+Record: connect to ready (ms), INVITE to `ring`, answer to 200, outgoing time to answer, gateway memory.
+
+**M1** is reached when step 10 works both ways with audio.
+
+### L2: M2, GATE A1 proofs and operational proofs (`prove-apps.sh`)
+
+| # | Proof | Pass |
+|---|---|---|
+| 1 | Browser ↔ desk phone, both directions | audio both ways, Opus on the app leg |
+| 2 | Browser → SIPp upstream; DID → 201 (desk and browser ring) | answered, audio, the site's caller ID |
+| 3 | Browser ↔ browser | audio |
+| 4 | Ring together: desk answers first, then browser answers first | the other stops; `answered_elsewhere` recorded |
+| 5 | Blind and attended transfer | the far end lands on the target; nothing left in `show channels` |
+| 6 | Park, then pickup from another device | audio after pickup; slot reported |
+| 7 | Sign-out (self and admin): time from the API call to 4410, unregister and BYE | **p95 under 5 s over 20 tries**; the reconnect is refused |
+| 8 | Dev API stopped: calls in and out work. The gateway restarted while the API is down serves from disk. | calls connect |
+| 9 | `ring=app` (202): desk silent; tab closed goes to voicemail. `ring=desk` (204): browser not rung. | as stated |
+| 10 | A page to a group with 201 | the browser is not rung (480 counted) |
+| 11 | Relay only (`iceTransportPolicy: relay`) over TCP and TLS through coturn on CT 610; an allocation toward 10.10.0.80 | connected through relay; the allocation refused |
+| 12 | A captured `connect` replayed on a new socket; a signature by another key; a wrong host | 4401 each |
+| 13 | From the browser: a blocked class and an international number refused by the engine; a transfer to an outside number obeys the transferor's class (SIPp upstream numbers only; **never an emergency or service number**) | refused as on a desk phone |
+| 14 | `limit_max` with a desk phone and three browsers; ICE restart after a forced network drop | recorded as found |
+| 15 | The web softphone: dev web (localhost:5183) against the dev API (dev Zitadel at 10.10.0.80:8085, or REST answered as `dashboard-shots.mjs` does) and the real gateway, in headless Chromium | screenshots of a real incoming and a real active call look right |
+| 16 | Operational: `install.sh --when-idle` during a call waits and restarts after it; SIGTERM drains; `--rollback` works; `set-gateway … off` drops every device in one push and the desk phone is unaffected; `seed-domain` leaves `apps` unchanged; 200 fake devices (`fakedevice` swarm on LXC 800) plus 8 browser calls, with memory and CPU recorded | as stated |
+
+**Then clean up:**
+- `webrtc.sh restore-spike`;
+- remove `vox-spike-a0-echo` and `vox-spike-a0-turn` on LXC 800;
+- leave `wss-binding 7443` listed for the next restart window.
+
+Staging then matches what production would get.
+
+### L3: presence
+
+Colleagues' states change within 3 s for ringing, on a call and back, for desk phones and browsers. Parked calls appear for pickup. Record `live`'s cost per poll on CT 610.
+
+---
+
+## 15. Security checklist and threat model (P12)
+
+### 15.1 Checklist
+
+Sign each line with its test or evidence.
+
+**Gateway:**
+- [ ] Connect: fresh single-use 32-byte nonce, 30 s; host bound from the device's own URL; P-256 only; 64-byte P1363 only (DER refused); uniform 4401; `signed_out`/4410 only after a valid signature by a tombstoned key.
+- [ ] Revocation checked on every request of an open session. Revocation pushed within seconds (L2 #7). An emergency call in progress survives (D15).
+- [ ] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate.
+- [ ] Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic.
+- [ ] Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential.
+- [ ] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`.
+- [ ] Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership.
+- [ ] Limits with the emergency exemption (generated test); auto-answer refused.
+- [ ] Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets.
+- [ ] TURN: opaque usernames, short-lived credentials; coturn denies every peer but FreeSWITCH (L2 #11).
+- [ ] Unit hardening; static `-trimpath` build; `go.sum`; `govulncheck` clean or recorded.
+
+**vox-api:**
+- [ ] New tables have RLS from migration 0011; `gateway_push` and `engine_secret` system-only; `app_device` UPDATE limited by column.
+- [ ] Pairing codes: HMAC only, 15 minutes, single use under a lock (concurrency test), one live code per user, throttles, uniform 404, no API origin in the payload.
+- [ ] Enrollment: proof of possession; unique keys; at most 10 per line; explicit links; direct members only; site reach.
+- [ ] Every route has isolation and site-scope tests; `WHILE_SUSPENDED` holds only the two DELETE routes.
+- [ ] `engine_secret` read only inside `registry.build` through SystemSession; never in a response or log (canary).
+- [ ] Every action audited; no key, code or secret in details; `actor_source` at most 10 characters.
+- [ ] CRITICAL at 100%: `app/devices.py` and `app/gateway/registry.py`, plus the existing `deps`, `projection`, `validate`, `compile`, `fusionpbx`.
+
+**Client and web:**
+- [ ] Non-extractable key, deleted on 4410; one owning tab; no SIP credential field anywhere in the types.
+- [ ] CSP unchanged except `connect-src` for the gateways; `microphone=(self)` only; the gateway URL checked against the build's list; no fake engine in production bundles.
+- [ ] `route()` at 100% branch with the generated test.
+
+**Staging hygiene:**
+- [ ] `staging-check.sh` before and after; the guard untouched; `uuid_kill` only; spike leftovers removed or listed.
+
+### 15.2 Threat model
+
+| Threat | Defense | Proof |
+|---|---|---|
+| A stolen device keeps calling | No SIP credential on any device. Sign-out by the user or an admin reaches the gateway within seconds; the app wipes on 4410. A browser key works only while a page runs. | L2 #7; the web wipe test |
+| A replayed or relayed `connect` | Per-socket nonce; the host comes from the device's own URL; TLS | vectors; L2 #12 |
+| A forged, replayed or rolled-back registry | HMAC with replay protection; AEAD with instance, domain and revision as AAD; monotonic revision | registry and admin tests |
+| Credentials read on the mgmtnet hub or the gateway's disk | Whole body sealed; stored as received | `TestStateFileHoldsNoPlaintext` |
+| Cross-tenant use | Device bound to (phone system, user) in vox-api; per-domain index; Request-URI in the device's own domain; `unknown_call`; 404s; RLS | scenario 18; route walks |
+| A colleague claims someone's extension | Explicit links set by admins and audited; direct members only; an email change does not move a link | `test_devices.py` |
+| Pairing-code guessing or theft | 2^40 codes, 15 minutes, single use, throttled per IP and host-wide (about 9,000 guesses over a code's life against at most 50 live codes) | throttle and concurrency tests |
+| Toll fraud through the app | Digest as the extension, so `toll_allow`, call classes and the locked block route (decision 29) apply; gateway limits; no header injection. **The spend breaker is not built (decision 17).** | scenario 4; L2 #13 |
+| A compromised gateway host | It holds credentials only for app-enabled lines on its instance; no ESL; no database; `apps` cannot be reconfigured from vox-api (D2) | review |
+| A compromised vox-api pushes a device with an attacker's key | Inherent to the design. Every registry change follows an audited row change; the sweep compares the gateway's devices with vox-api's and logs any device vox-api does not know. | review |
+| coturn as a relay into the colo LAN | Deny every peer but FreeSWITCH | L2 #11 |
+| DoS on the gateway or FreeSWITCH | Connection and message caps, failed-auth blocks, REGISTER pacing; desk phones never depend on the gateway | scenarios 11, 20 |
+| Anything blocking 911 | `route()` never refuses; gateway limits and drain exempt emergency numbers; revocation leaves an emergency call up; 911 is never dialed in tests | generated tests; scenarios 10, 11, 15 |
+| XSS using the browser's key | Strict CSP (`script-src 'self'`); the key cannot be extracted; device list and audit make misuse visible | review |
+
+---
+
+## 16. Production path (GATE A1a): proposal only
+
+P12 writes these files as proposals. Nothing runs without Connor's go, per command.
+- `engine/live/apps-profile.sh` (gate style, the same SQL template with `wan.auto` and CT 600's media addresses);
+- `engine/live/vox-gateway-live.{conf,env}`;
+- `engine/live/coturn-live.conf`;
+- a DEPLOY.md section "Proposed for GATE A1a" with the read-only checks first (free ports, `-i lo`, fail2ban `ignoreip`, the dial string identical to staging's, `mod_opus` present, `show calls count`), then one change at a time with its undo and test calls (inbound to each HUEPC number, outbound, 933 where supported).
+
+**Order on a new instance:**
+1. coturn;
+2. the gateway with an empty registry;
+3. `mod_opus` live and persisted;
+4. `apps` and `start`;
+5. the agent update;
+6. the production deploy with migration 0011;
+7. `set-gateway`;
+8. proof calls on a PhotonVox-built line.
+
+**What a restart drops:**
+
+| Restart | Drops | Never touches |
+|---|---|---|
+| vox-gateway | app calls still up after the drain | desk phones, trunks, 911 from desk phones |
+| coturn | relayed app calls | everything else |
+| `apps` profile | app registrations (re-registered) and app calls | `internal` |
+| vox-agent | presence for a few seconds | calls |
+| FreeSWITCH | every call on the instance | (only in a window Connor names) |
+| vox-api or worker | nothing on calls; enrollment and sign-out wait | calls |
+
+**Kill switches:**
+
+| Scope | Command |
+|---|---|
+| One device | sign out |
+| One instance | `manage set-gateway <x> off` |
+| Gateway process | `systemctl disable --now vox-gateway` |
+| Engine profile | `sofia profile apps stop`, rows disabled, cache cleared |
+| coturn | `systemctl disable --now coturn`, iptables lines removed |
+| Web | `VITE_GATEWAY_ORIGINS` empty |
+| Database | `alembic downgrade 0010` |
+
+**Capacity:**
+- about 2.5% of a core per transcoded app call (SPIKES §2a), so about 40 per core;
+- gateway memory per device is measured in L2;
+- CT 600 has 4 cores and 4 GB shared with desk phones and trunks, to measure before GATE A1a.
+
+---
+
+## 17. Needs Connor
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | D1: SIP over WS on localhost to `apps`, instead of SIP/TLS (ARCHITECTURE §18a, BUILD-GUIDE A1) | Confirm |
+| 2 | D10: `desk` by not registering, `app` by a dial string | Confirm |
+| 3 | GATE A1a: the gateway's public name per instance, port and certificate method | A name per instance under one zone (e.g. `<x>.gw.<infra>`), so the CSP can use a narrow wildcard; its own port (8443); ACME through DNS |
+| 4 | TURN over TLS on 443 beside FusionPBX's nginx | A second public address if the colo can give one, else SNI multiplexing (`ssl_preread`) |
+| 5 | coturn, relay ports, colo NAT forwards and hairpin (or a local DNAT) on CT 600 | The proposal files (§16) |
+| 6 | mgmtnet: a grant to the gateway admin port widens `console` ("reads the FusionPBX and nothing else") | A new group for vox-api pushes, as DEPLOY.md already suggests |
+| 7 | The `apps` profile on CT 600: `start` if L1 proves it safe, else a restart in a window | One quiet-hour window, test calls after |
+| 8 | HUEPC (adopted) has no SIP passwords in PhotonVox | No app for HUEPC until GDMS (Step 4) makes a controlled rotation cheap; until then its lines show "not available yet" |
+| 9 | Browser 911 in production before A4 (the site's address, not the device's location; RAY BAUM'S) | Production users only with A4 part 2, or with a clear notice and site-only use; 911 never blocked |
+| 10 | The spend breaker (decision 17, not built) before app devices reach customers | Build it first, or a per-organization "the app may call outside" switch |
+| 11 | D7: partner staff are never linked to a customer's extension | Confirm |
+| 12 | D15: an emergency call survives revocation; D16: apps never take pages in A1 | Confirm |
+| 13 | Suspended organizations: enrolled devices keep calling; enrollment refused | Confirm |
+| 14 | Browser devices revoked after 30 days unseen; app calling stops accepting new connects after 7 days without vox-api contact | Confirm both numbers |
+| 15 | New dependencies: Go `santhosh-tekuri/jsonschema/v6` (tests only); `ajv` and `fake-indexeddb` (dev only). No runtime dependency. The QR image library is chosen in A3. | Approve |
+| 16 | Go toolchain: build with the suite pin 1.27.4, not the spike's 1.27.5 | Confirm, or bump the shared pin across repos |
+| 17 | The time of any FreeSWITCH restart on CT 610 (it takes the production demo down) | Avoided if `start` works; else a quiet hour he names |
+| 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
+
+## 18. Not in A1
+
+| Item | Where it goes |
+|---|---|
+| Push wake-ups (APNs VoIP, FCM), CallKit/Telecom, the push sender (only the `Pusher` hook and the `wake`/token columns exist) | A3 |
+| Mobile and desktop apps; native PhotonID clients (`oidc_app_client_ids` in `deps._verified`) | A2, A3 |
+| Device-signed requests to vox-api (`current_device`, nonces, the `X-PhotonVox-Device` header, its CORS entry) | A3 |
+| The QR image and scanning | A3 |
+| 911 location for devices without cellular, the handoff on phones, the test number, Kari's Law events from the app (`route()` itself is built now) | A4 |
+| Voicemail in the app; server call history (needs the CDR copy) | R2 voicemail; BUILD-GUIDE §5 `call` |
+| DND and forwarding from the app (feature codes), contacts, favorites | later A increments |
+| Credential rotation (decision 13) | with GDMS (Step 4) |
+| Trickle ICE, call-quality reports, TURN byte metering, several gateways per instance, standby gateways | later; R2 |
+| A Platform → Instances page with gateway health (the page is a stub today) | Step 1's page |
+| Conference, video, chat, texting | R3 |
+| Any production change: CT 600, mgmtnet, the production vox-api, the production directory catalog (unchanged by D8) | GATE A1a |
