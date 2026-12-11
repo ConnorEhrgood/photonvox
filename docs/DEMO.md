@@ -63,8 +63,9 @@ Real protocols end to end, on the staging engine, so PhotonVox sees the demo exa
     (STEP5-PLAN §6 S3), and the carrier's gateway stays up if its ping is turned on. Each ping (a Call-ID of its own) is answered once and
     kept 4 s for a retransmission. The conference room (110) still never registers, so it still reads offline. Before 2026-12-11 the
     simulator did not answer OPTIONS: **S2 (this image on LXC 800) comes before S3 (pinging on)**, or every demo phone reads unreachable on
-    production's demo pane too. The way back is the image before it, `photonvox-demo-sim:1`, which `up` leaves in place (`remove` removes
-    both).
+    production's demo pane too. The way back is the simulator before it: `sim/` as it was before WP3's merge, then `demo-sim.sh up`,
+    which builds `photonvox-demo-sim:1` again (`up` always builds; the two images share all but their last, small layer, so this takes
+    seconds and next to no disk). `remove` removes both images.
   - No audio (calls end before FreeSWITCH's 300-second silence limit), except a voicemail caller's tone. Calls it could not place on time
     (the container was stopped) are skipped, never sent in a burst; at most 10 at once from each side.
   - The phones' SIP passwords go from the engine straight to a mode-600 file on LXC 800 (`config/phones.csv`), read by SIPp itself: never on a
