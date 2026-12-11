@@ -4,6 +4,10 @@ phone, and the simulated carrier), and the callers. Made here from a few pieces 
 Who answers is the caller's to say, so that a call goes as the traffic model has it: every simulated call carries `X-Sim-Answer` (an extension,
 `any` or `none`) and `X-Sim-Ring` (milliseconds), which FreeSWITCH passes on to the phones it rings. A phone answers when the header names it
 (or says `any`, or is absent: a page, a test call) after ringing that long; otherwise it rings until the engine gives up on it.
+
+Every phone and the simulated carrier also answer SIP OPTIONS with 200 OK, as a phone that is plugged in does (docs/STEP5-PLAN.md WP3): once
+staging's profile pings its registrations (FreeSWITCH's OPTIONS pings), the demo's phones read reachable, and the carrier's gateway stays up
+if its ping is turned on.
 """
 from __future__ import annotations
 
@@ -59,9 +63,32 @@ def _reply(status: str, tag: bool = False, cseq: str = "[last_CSeq:]", body: boo
 """ + ("      Content-Type: application/sdp\n      Content-Length: [len]\n" + SDP if body else "      Content-Length: 0"), retrans=body)
 
 
+def pong() -> str:
+    """The 200 OK to an OPTIONS ping: the request's own Via, From, Call-ID and CSeq, a To tag, what a phone accepts, and no body."""
+    return _send("""
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]ping[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:sim@[local_ip]:[local_port];transport=[transport]>
+      Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO
+      Accept: application/sdp
+      User-Agent: """ + AGENT + """
+      Content-Length: 0""", retrans=False)
+
+
+PING_HOLD_MS = 4000      # a ping's dialog is kept this long after its answer, so a retransmitted ping (the 200 lost) is answered again
+
+
 def answer() -> str:
-    """What every phone and the simulated carrier do with a call (one SIPp on one port for all of them): see the module's note."""
+    """What every phone and the simulated carrier do with a call (one SIPp on one port for all of them): see the module's note. A message
+    from FreeSWITCH that opens a dialog of its own is a call (INVITE) or a ping (OPTIONS, a Call-ID of its own each time). A ping is answered
+    200 OK and its dialog kept PING_HOLD_MS, as SIPp's own out-of-call answer does: within it SIPp sends the same 200 again to a
+    retransmitted ping; after it, a stray retransmission is absorbed (SIPp's dead-call list) and the next ping comes with a new Call-ID."""
     return HEAD + f"""<scenario name="sim-answer">
+  <recv request="OPTIONS" optional="true" next="ping"/>
   <recv request="INVITE" crlf="true" test="told" next="told">
     <action>
       <ereg regexp="X-Sim-Answer: *([A-Za-z0-9]+)" search_in="msg" check_it="false" assign_to="told,want"/>
@@ -71,6 +98,10 @@ def answer() -> str:
     </action>
   </recv>
   <nop next="answer"/>
+
+  <label id="ping"/>
+{pong()}  <pause milliseconds="{PING_HOLD_MS}"/>
+  <nop next="done"/>
 
   <label id="told"/>
   <nop>
