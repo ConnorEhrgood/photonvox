@@ -1,5 +1,6 @@
 """The monitor's connections against Postgres (docs/STEP5-PLAN.md §3.2, WP3): `service.connect_monitor` gives read-only sessions under its own
-name, its sealed login where one is set, at most one connection per instance at a time, none left open after the block. And the operator's
+name, with its own statement timeout, its sealed login where one is set, at most one connection per instance at a time, each cut after its
+hold, none left open after the block. And the operator's
 `set-monitor` / `set-monitor-db` on the real schema: refused until migration 0015 (WP4) adds their columns, stored and audited once it has.
 The test database stands in for an engine's: what is checked is how the monitor connects, not what it reads."""
 from __future__ import annotations
@@ -31,11 +32,11 @@ def instance(url=None, monitor_url=None, agent=None):
     return i
 
 
-def monitor_connections(expect: int = 0) -> int:
+def monitor_connections(expect: int = 0, within: float = 2) -> int:
     """The monitor's connections open on the database now. A backend leaves pg_stat_activity a moment after its client closes, so a count
-    different from `expect` is looked at again for up to 2 s."""
+    different from `expect` is looked at again for up to `within` seconds."""
     import time
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + within
     while True:
         with owner_engine.connect() as c:
             n = c.execute(text("select count(*) from pg_stat_activity where application_name = 'photonvox-monitor'")).scalar()
@@ -51,8 +52,9 @@ def test_the_monitors_sessions_are_read_only_named_and_closed_after_the_block():
             agent.status()
         with eng.connect() as c:
             row = c.execute(text("select current_user, current_setting('default_transaction_read_only'), "
-                                 "current_setting('application_name'), current_setting('lock_timeout')")).one()
-            assert tuple(row) == ("vox_system", "on", "photonvox-monitor", "5s")
+                                 "current_setting('application_name'), current_setting('lock_timeout'), "
+                                 "current_setting('statement_timeout'), current_setting('client_connection_check_interval')")).one()
+            assert tuple(row) == ("vox_system", "on", "photonvox-monitor", "5s", "10s", "2s")       # whatever the role sets
             assert monitor_connections(1) == 1
             with pytest.raises(Exception, match="read-only transaction"):
                 c.execute(text("create table monitor_was_here (a int)"))
@@ -103,6 +105,24 @@ def test_an_engine_that_refuses_the_login_gives_the_slot_back(monkeypatch):
             with pytest.raises(Exception, match="password authentication failed"):
                 eng.connect()
     assert monitor_connections() == 0
+
+
+def test_a_connection_still_busy_after_its_hold_is_cut_and_the_server_ends_its_query(monkeypatch):
+    """Review round 1: a connection of the monitor's is cut MONITOR_DB_HOLD_S after it opened (made 1 s here), however long its query
+    would run; the read fails at once, the instance's slot comes back, and the database ends the orphaned query itself within a few
+    seconds (client_connection_check_interval), not at its statement timeout."""
+    import time
+    import sqlalchemy
+    monkeypatch.setattr(service, "MONITOR_DB_HOLD_S", 1)
+    i = instance()
+    started = time.monotonic()
+    with pytest.raises(sqlalchemy.exc.OperationalError):
+        with service.connect_monitor(i) as (eng, _a), eng.connect() as c:
+            c.execute(text("select pg_sleep(8)"))
+    assert 0.9 <= time.monotonic() - started < 3
+    started = time.monotonic()
+    assert _connect_once(i) == "vox_system" and time.monotonic() - started < 1      # the slot is free
+    assert monitor_connections(0, within=5) == 0                                   # the cut query ended long before its 8 s
 
 
 def test_a_login_that_cannot_read_fusionpbx_is_not_proved():

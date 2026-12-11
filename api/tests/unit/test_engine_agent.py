@@ -300,6 +300,10 @@ def test_the_monitor_connects_with_its_own_login_short_waits_read_only_and_dispo
         args = seen[-1]["connect_args"]
         assert args["connect_timeout"] == 5 and args["application_name"] == "photonvox-monitor"
         assert "default_transaction_read_only=on" in args["options"] and "lock_timeout=5s" in args["options"]
+        # bounded on the server's side whatever the role sets, and on the client's when the link drops (review round 1)
+        assert "statement_timeout=10s" in args["options"] and "client_connection_check_interval=2s" in args["options"]
+        assert (args["keepalives"], args["keepalives_idle"], args["keepalives_interval"], args["keepalives_count"]) == (1, 5, 2, 2)
+        assert args["tcp_user_timeout"] == 10000
         assert isinstance(a, agent.MonitorAgent) and a.url == "http://10.2.1.21:8781" and a.timeout_s == 10
         assert a.http.client.timeout.connect == 5 and a.http.client.timeout.read == 10
     assert disposed == [eng]
@@ -354,3 +358,132 @@ def test_the_monitor_holds_at_most_one_engine_connection_per_instance(tmp_path):
     with b.connect() as c:
         assert c.execute(text("select 4")).scalar() == 4
     a.dispose(), b.dispose(), other.dispose()
+
+
+def test_a_connection_stranded_by_a_failed_connect_event_gives_the_slot_back(monkeypatch, tmp_path):
+    """Review round 1: the connection opens, then a connect event fails (the dialect's first-connect initialize, when a backend is
+    terminated or the link drops during its first queries). SQLAlchemy closes it without the pool's `close` event; the slot still comes
+    back, so the next round for the instance connects instead of reading EngineBusy until the process restarts."""
+    import sqlalchemy
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+    from app.engine import service
+    from app.models import PbxInstance
+
+    def failing_once(eng, error):
+        original = eng.dialect.initialize
+
+        def initialize(conn):
+            original(conn)
+            raise error
+        eng.dialect.initialize = initialize
+        return eng
+
+    for error in (RuntimeError("initialize failed"),
+                  sqlalchemy.exc.OperationalError("select current_schema()", {}, Exception("server closed the connection unexpectedly"))):
+        key = f"i-{id(error)}"
+        broken = service.one_connection(failing_once(create_engine(f"sqlite:///{tmp_path}/db.db", poolclass=NullPool), error), key, wait_s=0.2)
+        with pytest.raises(type(error)):
+            broken.connect()
+        assert service._slot(key)._value == 1
+        healthy = service.one_connection(create_engine(f"sqlite:///{tmp_path}/db.db", poolclass=NullPool), key, wait_s=0.2)
+        with healthy.connect() as c:
+            assert c.execute(text("select 1")).scalar() == 1
+        broken.dispose(), healthy.dispose()
+
+    seen = _capture_engines(monkeypatch, tmp_path)
+    seal = _sealed(monkeypatch)
+    real_fake = sqlalchemy.create_engine
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda url, **kw: failing_once(real_fake(url, **kw), RuntimeError("once"))
+                        if not seen else real_fake(url, **kw))
+    i = PbxInstance(id=__import__("uuid").uuid4(), database_url_sealed=seal("postgresql+psycopg://photonvox_ro:p@engine/fusionpbx"),
+                    agent={"kind": "none"}, agent_secret_sealed="")
+    with pytest.raises(RuntimeError, match="once"):
+        with service.connect_monitor(i) as (eng, _a), eng.connect():
+            pass
+    import time
+    for _ in range(3):                                               # every later round connects at once (it read EngineBusy after 5 s)
+        started = time.monotonic()
+        with service.connect_monitor(i) as (eng, _a), eng.connect() as c:
+            assert c.execute(text("select 2")).scalar() == 2
+        assert time.monotonic() - started < 1
+
+
+class _SilentPostgres:
+    """A database server that takes any login and then never answers a query (review round 1's probe): an engine whose backend hangs, or
+    a link that keeps acknowledging and delivers nothing. Neither its statement timeout nor TCP's keepalives can end that wait."""
+
+    def __init__(self):
+        import socket
+        import struct
+        import threading
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.port, self.clients, self.struct = self.sock.getsockname()[1], [], struct
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def msg(self, kind, payload=b""):
+        return kind + self.struct.pack("!I", len(payload) + 4) + payload
+
+    def serve(self):
+        import threading
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            self.clients.append(c)
+            threading.Thread(target=self.session, args=(c,), daemon=True).start()
+
+    def session(self, c):
+        try:
+            while True:
+                n = self.struct.unpack("!I", c.recv(4))[0]
+                if self.struct.unpack("!I", c.recv(n - 4)[:4])[0] not in (80877103, 80877104):   # SSL/GSS encryption asked: no
+                    break
+                c.sendall(b"N")
+            out = self.msg(b"R", self.struct.pack("!I", 0))                                     # any login is fine
+            for k, v in (("server_version", "18.7"), ("client_encoding", "UTF8"), ("standard_conforming_strings", "on"),
+                         ("integer_datetimes", "on"), ("DateStyle", "ISO, MDY"), ("server_encoding", "UTF8")):
+                out += self.msg(b"S", k.encode() + b"\0" + v.encode() + b"\0")
+            c.sendall(out + self.msg(b"K", self.struct.pack("!II", 4242, 99)) + self.msg(b"Z", b"I"))
+            while c.recv(65536):                                                                 # queries: read, never answered
+                pass
+        except OSError:
+            pass
+
+    def close(self):
+        self.sock.close()
+        for c in self.clients:
+            c.close()
+
+
+def test_a_silent_engine_database_is_cut_after_its_hold_and_the_slot_comes_back(monkeypatch):
+    """Review round 1: the monitor is one loop over every engine, so a database that stops answering must not hold it longer than
+    MONITOR_DB_HOLD_S (made short here). Its connection is cut, the read fails, the slot comes back, and the next round fails as quickly
+    (not EngineBusy after 5 s). The login proof is held to the same."""
+    import time
+    import sqlalchemy
+    from sqlalchemy import text
+    from app.engine import service
+    from app.models import PbxInstance
+    seal = _sealed(monkeypatch)
+    monkeypatch.setattr(service, "MONITOR_DB_HOLD_S", 0.5)
+    db = _SilentPostgres()
+    url = f"postgresql+psycopg://photonvox_ro:pw@127.0.0.1:{db.port}/fusionpbx"
+    i = PbxInstance(id=__import__("uuid").uuid4(), database_url_sealed=seal(url), agent={"kind": "none"}, agent_secret_sealed="")
+    try:
+        for _ in range(3):
+            started = time.monotonic()
+            with pytest.raises(sqlalchemy.exc.OperationalError):
+                with service.connect_monitor(i) as (eng, _a), eng.connect() as c:
+                    c.execute(text("select count(*) from v_xml_cdr"))
+            assert 0.4 <= time.monotonic() - started < 2.5
+            assert service._slot(str(i.id))._value == 1
+        started = time.monotonic()
+        with pytest.raises(sqlalchemy.exc.OperationalError):
+            service.probe_monitor_login(url)
+        assert time.monotonic() - started < 2.5
+    finally:
+        db.close()
