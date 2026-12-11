@@ -35,7 +35,7 @@ exceptions.
 
 | Route | Body | Answers |
 |---|---|---|
-| `PUT /v1/registry/{domain}` (≤ 2 MiB) | `{instance_id, revision, sealed}` | 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current (or equal with another body); 403 for a foreign `instance_id`; 400 when the seal does not open or the snapshot fails `registry.schema.json` |
+| `PUT /v1/registry/{domain}` (≤ 16 MiB) | `{instance_id, revision, sealed}` | 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current (or equal with another body); 403 for a foreign `instance_id`; 400 when the seal does not open or the snapshot fails `registry.schema.json` |
 | `DELETE /v1/registry/{domain}` | `{instance_id, revision}` (`$defs/delete_body`) | 200 `{revision}`: the domain is dropped and its devices get `signed_out` |
 | `GET /v1/registry` | — | `{domains: {"<domain>": revision}}` |
 | `GET /v1/status` | — | `status.schema.json` |
@@ -52,6 +52,20 @@ Every refusal is `{error: "<one plain sentence>"}` (`$defs/error_answer`), never
 - `sealed` = base64url (no padding) of nonce ‖ ciphertext ‖ tag; the plaintext is the snapshot's JSON in UTF-8.
 
 The gateway tries its `secret`, then its `previous-secret` (a rotation), and stores the envelope as received: the plaintext never touches disk.
+
+## Size
+
+Every snapshot `registry.schema.json` accepts fits the transport, so a schema-valid push is never refused for its size:
+
+- The PUT body is at most **16 MiB** (16,777,216 bytes; the gateway answers 413 above it), and `sealed` at most 16,777,088 characters, so a
+  plaintext of up to 12,582,788 bytes fits.
+- vox-api writes the plaintext as **compact JSON** (no whitespace between tokens).
+- The caps are what vox-api already allows: `lines` ≤ 2000 (the phone-system document's users) and `devices` ≤ 20000 (2000 lines of at most
+  10 active devices, A1-PLAN §8.2). At those caps, with every field at its longest and every character escaped as far as JSON can (a 4-byte
+  character as `\uXXXX\uXXXX`), the snapshot is 9.3 MB and its PUT 12.4 MB, 11.9 MiB (`test_a_snapshot_at_the_schemas_maxima_fits_the_put_limit`).
+- Tombstones share `devices` with active devices. When the two together would pass 20000, vox-api leaves out the **oldest tombstones
+  first**: a device whose tombstone is gone gets 4401 instead of 4410, so it is still refused, only not told to wipe. Active devices never
+  pass 20000, because a line holds at most 10. vox-api never pushes part of a snapshot.
 
 ## The snapshot
 

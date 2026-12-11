@@ -490,7 +490,7 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
 
 | Route | Body / answer |
 |---|---|
-| `PUT /v1/registry/{domain}` (≤ 2 MiB) | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
+| `PUT /v1/registry/{domain}` (≤ 16 MiB; P1, 2026-12-11: 2 MiB could not carry every snapshot the schema accepts, gateway README "Size") | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
 | `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. |
 | `GET /v1/registry` | `{"domains": {"<domain>": revision}}` |
 | `GET /v1/status` | §10.8 |

@@ -97,6 +97,53 @@ def test_the_registry_samples_follow_the_plans_rules():
     assert reg["devices"][0]["id"] == CALLING["signatures"][0]["fields"]["device_id"]
 
 
+# ---- size (README "Size") ----
+
+PUT_BODY_MAX = 16 * 1024 * 1024
+MAX_DEVICES_PER_LINE = 10          # A1-PLAN §8.2: vox-api refuses an 11th active device on a line
+
+
+def test_every_envelope_the_schema_accepts_fits_the_put_limit():
+    longest = {"instance_id": "0" * 36, "revision": 2 ** 53 - 1, "sealed": "A" * SCHEMAS["envelope.schema.json"]["properties"]["sealed"]["maxLength"]}
+    assert len(json.dumps(longest, separators=(",", ":"))) <= PUT_BODY_MAX
+
+
+def test_the_registry_caps_are_what_vox_api_already_allows():
+    from app.document.model import PhoneSystem
+
+    props = SCHEMAS["registry.schema.json"]["properties"]
+    users = next(m.max_length for m in PhoneSystem.model_fields["users"].metadata if hasattr(m, "max_length"))
+    assert props["lines"]["maxItems"] == users
+    assert props["devices"]["maxItems"] == users * MAX_DEVICES_PER_LINE
+
+
+def test_a_snapshot_at_the_schemas_maxima_fits_the_put_limit():
+    """A review found 2000 lines with 5000 devices (schema-valid) made a 2.2 MiB PUT, over the old 2 MiB: the gateway would answer 413 and
+    keep serving the old snapshot, so revocations stopped reaching it. Here every list is at its cap and every field at its longest, and
+    the JSON is escaped as much as Python's default allows (a 4-byte character is 12 bytes, a quote 2)."""
+    schema = SCHEMAS["registry.schema.json"]
+    n_lines, n_devices = schema["properties"]["lines"]["maxItems"], schema["properties"]["devices"]["maxItems"]
+    reg = load(ROOT / "samples/registry.1.json")
+    key = reg["devices"][0]["public_key"]
+    user = lambda i: f"u{i:039d}"                                               # noqa: E731
+    reg.update(domain=("a" * 63 + ".") * 3 + "a" * 61, revision=2 ** 53 - 1)
+    reg["lines"] = [{"user": user(i), "extension": str(10000 + i), "name": "\U0001F4DE" * 100, "ring": "everywhere", "credential": '"' * 128}
+                    for i in range(n_lines)]
+    reg["devices"] = [{"id": f"{i:08x}-0000-4000-8000-000000000000", "user": user(i % n_lines), "platform": "android", "public_key": key}
+                      for i in range(n_devices)]
+    for i, d in enumerate(reg["devices"]):
+        d.update({"wake": "none", "state": "active"} if i < n_lines else {"state": "signed_out", "until": "2027-01-14T00:00:00.000Z"})
+    assert validator("registry.schema.json").is_valid(reg), "the maximal snapshot is not schema-valid"
+    assert len(reg["domain"]) == 253
+    plaintext = json.dumps(reg, separators=(",", ":")).encode()
+    nonce = bytes(12)
+    aad = f"photonvox-registry.v1\n{reg['instance_id']}\n{reg['domain']}\n{reg['revision']}".encode()
+    env = {"instance_id": reg["instance_id"], "revision": reg["revision"],
+           "sealed": b64u(nonce + AESGCM(registry_key(secret("current"))).encrypt(nonce, plaintext, aad))}
+    assert validator("envelope.schema.json").is_valid(env), f"sealed is {len(env['sealed'])} characters, over the schema's maxLength"
+    assert len(json.dumps(env, separators=(",", ":"))) <= PUT_BODY_MAX
+
+
 # ---- sealing ----
 
 def registry_key(secret: str) -> bytes:

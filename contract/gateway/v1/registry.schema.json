@@ -13,8 +13,8 @@
     "revision": {"$ref": "#/$defs/revision"},
     "issued_at": {"$ref": "#/$defs/timestamp"},
     "status": {"enum": ["active", "suspended"]},
-    "lines": {"description": "Only users with at least one active device (A1-PLAN D5).", "type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/line"}},
-    "devices": {"description": "Active devices, and signed-out tombstones kept 30 days so their holder can be told to wipe.", "type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/device"}}
+    "lines": {"description": "Only users with at least one active device (A1-PLAN D5). At most 2000: the phone-system document's users.", "type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/line"}},
+    "devices": {"description": "Active devices, and signed-out tombstones kept 30 days so their holder can be told to wipe. At most 20000: 2000 lines of at most 10 active devices; vox-api leaves out the oldest tombstones first to stay within it (README Size).", "type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/device"}}
   },
   "required": ["schema", "instance_id", "phone_system_id", "tenant_id", "domain", "revision", "issued_at", "status", "lines", "devices"],
   "additionalProperties": false,

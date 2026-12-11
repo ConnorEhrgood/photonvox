@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vox.photonind.com/contract/gateway/v1/envelope.schema.json",
   "title": "PhotonVox gateway admin API, version 1: the PUT /v1/registry/{domain} body",
-  "description": "docs/A1-PLAN.md §6.4 and contract/gateway/v1/README.md. The top level is the PUT body; $defs hold the admin API's other bodies and answers.",
+  "description": "docs/A1-PLAN.md §6.4 and contract/gateway/v1/README.md. The top level is the PUT body (at most 16 MiB); $defs hold the admin API's other bodies and answers.",
   "type": "object",
   "properties": {
     "instance_id": {"$ref": "#/$defs/uuid"},
     "revision": {"$ref": "#/$defs/revision"},
-    "sealed": {"description": "base64url(nonce 12 bytes || AES-256-GCM ciphertext || tag 16 bytes) of the registry snapshot (registry.schema.json).", "type": "string", "minLength": 38, "maxLength": 2097152, "pattern": "^[A-Za-z0-9_-]+$"}
+    "sealed": {"description": "base64url(nonce 12 bytes || AES-256-GCM ciphertext || tag 16 bytes) of the registry snapshot (registry.schema.json). At most 16 MiB less 128, so the PUT body stays within its 16 MiB and a snapshot of up to 12,582,788 bytes fits: every snapshot registry.schema.json accepts (README Size).", "type": "string", "minLength": 38, "maxLength": 16777088, "pattern": "^[A-Za-z0-9_-]+$"}
   },
   "required": ["instance_id", "revision", "sealed"],
   "additionalProperties": false,
