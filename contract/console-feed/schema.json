@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vox.photonind.com/contract/console-feed/v1.schema.json",
   "title": "GET https://api.vox.photonind.com/integrations/console/v1/phone-systems[?timezone=<IANA>] (PhotonVox, for PhotonConsole; contract/console-feed/README.md)",
-  "description": "An organization's phone systems as PhotonVox last read them, for PhotonConsole's photonvox poller. Authorized by a per-organization token with scope vox:read (Bearer pvx_console_...), made in PhotonVox and pasted into PhotonConsole; Cache-Control: no-store; served only from PhotonVox's stored readings, never by reading an engine. `timezone` must be one of the organization's sites' timezones (the main site's by default) and sets the day and month windows. Null means \"not known\", never false or zero: PhotonConsole writes no reading for a null, so its stale rule fires instead of a false alarm. A figure whose source is not ok is null (the rules at the end of this schema). PhotonConsole refuses a document whose organization.consoleTenantId is not the tenant the source was added for. Rules JSON Schema cannot say are in check.py.",
+  "description": "An organization's phone systems as PhotonVox last read them, for PhotonConsole's photonvox poller. Authorized by a per-organization token with scope vox:read (Bearer pvx_console_...), made in PhotonVox and pasted into PhotonConsole; Cache-Control: no-store; served only from PhotonVox's stored readings, never by reading an engine. `timezone` must be one of the organization's sites' timezones (the main site's by default) and sets the day and month windows. Null means \"not known\", never false or zero: PhotonConsole writes no reading for a null, so its stale rule fires instead of a false alarm. A figure whose source is not ok is null (the rules at the end of this schema); an ok source is fresh at generatedAt (engine 60 s, usage 600 s; check.py). PhotonConsole refuses a document whose organization.consoleTenantId is not the tenant the source was added for. Rules JSON Schema cannot say are in check.py.",
   "type": "object",
   "additionalProperties": false,
   "required": ["contract", "organization", "generatedAt", "sources", "phoneSystems"],
@@ -113,7 +113,7 @@
           }
         },
         "extensions": {
-          "description": "Every extension of the domain (v_extensions), and every extension of the published document that is not there yet (its `enabled` then null).",
+          "description": "Every extension of the domain (v_extensions); every extension of the published document that is not there yet (its `enabled` then null); and every other extension of the domain with a registration (kind other, `enabled` null), such as one deleted while its phone's registration has not expired: PhotonConsole lists and counts those too.",
           "type": "array", "maxItems": 2000,
           "items": {
             "type": "object", "additionalProperties": false,
@@ -188,8 +188,8 @@
               "id": {"$ref": "#/$defs/uuid"},
               "name": {"$ref": "#/$defs/name"},
               "phonesTotal": {"$ref": "#/$defs/count", "description": "The site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones (STEP5-PLAN §3.5)."},
-              "phonesOffline": {"$ref": "#/$defs/countOrNull"},
-              "outage": {"type": ["boolean", "null"], "description": "A site outage is open: its phones went offline together (one site_offline problem)."}
+              "phonesOffline": {"$ref": "#/$defs/countOrNull", "description": "How many of phonesTotal are offline now. Null with outage while the engine source is not ok, or while the site's state is unknown (STEP5-PLAN §3.5: an engine event holds, such as the grace after an engine restart, or one of its endpoints reads unknown)."},
+              "outage": {"type": ["boolean", "null"], "description": "The site's state is outage now (STEP5-PLAN §3.5): all of phonesTotal offline, at least 2, and they went offline together. Its one site_offline problem opens with it; when a phone comes back, outage turns false at once while the problem stays open (cleared) until it closes after RECOVER_AFTER. Null as phonesOffline is."}
             }
           }
         },
@@ -216,8 +216,7 @@
     "engineKnown": {
       "properties": {
         "totals": {"properties": {"registeredExtensions": {"type": "integer"}, "activeCalls": {"type": "integer"}}},
-        "extensions": {"items": {"properties": {"registered": {"type": "boolean"}, "registrations": {"type": "object"}}}},
-        "sites": {"items": {"properties": {"phonesOffline": {"type": "integer"}, "outage": {"type": "boolean"}}}}
+        "extensions": {"items": {"properties": {"registered": {"type": "boolean"}, "registrations": {"type": "object"}}}}
       }
     },
     "engineUnknown": {

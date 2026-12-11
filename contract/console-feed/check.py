@@ -6,14 +6,24 @@ does not need it. Standard library only.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SEVERITY = ("error", "warning", "info")  # worst first
-IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")
-# A run of digits with the separators a phone number is written with; ten digits or more is an outside number written out in full.
+# How old an ok source's data may be at generatedAt, in seconds (README, the sources; points.FRESH_S says the same), and the slack allowed
+# for times written to the second.
+FRESH_S = {"engine": 60, "usage": 600}
+SLACK_S = 1
+# An IPv4 address, also at the end of a sentence ("... at 10.10.0.21."), but not inside a longer dotted number such as a version.
+IPV4 = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9]|\.[0-9])")
+# An IPv6 address: eight groups, or fewer with "::". A time of day (14:59:52) has neither, so it is not one.
+_H = r"[0-9A-Fa-f]{1,4}"
+IPV6 = re.compile(rf"(?<![0-9A-Za-z:])(?:(?:{_H}:){{7}}{_H}|(?:{_H}:){{1,7}}:(?:{_H}(?::{_H}){{0,6}})?|::{_H}(?::{_H}){{0,6}})(?![0-9A-Za-z:])")
+# A run of digits with the separators a phone number is written with; ten digits or more is an outside number written out in full. A date
+# (2026-12-10) is taken out first, so a date and a time ("since 2026-12-10 21:15") are not read as one number.
 NUMBERISH = re.compile(r"\+?[0-9][0-9 ().-]{8,}[0-9]")
+ISO_DATE = re.compile(r"(?<![0-9])[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])(?![0-9])")
 
 
 def _t(value: str) -> datetime:
@@ -37,6 +47,15 @@ def _unique(errors: List[str], where: str, values: List[Any]) -> None:
         errors.append(f"{where} repeats {', '.join(repeated)}")
 
 
+def _midnight(tz: ZoneInfo, day: date) -> datetime:
+    """figures.local_midnight, repeated so this file stands alone: `day` at 00:00 in tz as Postgres reads it (a midnight that does not exist
+    takes the offset before the jump, one that happens twice the offset after it), in UTC."""
+    wall = datetime.combine(day, time())
+    before, after = wall.replace(tzinfo=tz, fold=0), wall.replace(tzinfo=tz, fold=1)
+    exists = before.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == wall
+    return (after if exists else before).astimezone(timezone.utc)
+
+
 def _windows(errors: List[str], where: str, windows: Dict[str, Any], usage_at: str | None) -> None:
     if windows["dayStart"] is None:
         return
@@ -45,11 +64,12 @@ def _windows(errors: List[str], where: str, windows: Dict[str, Any], usage_at: s
     except (ZoneInfoNotFoundError, ValueError):
         errors.append(f"{where}.windows.timezone {windows['timezone']!r} is not a known timezone")
         return
-    day, month = _t(windows["dayStart"]).astimezone(tz), _t(windows["monthStart"]).astimezone(tz)
-    local = _t(usage_at).astimezone(tz).date() if usage_at else None
-    if day.time() != datetime.min.time() or month.time() != datetime.min.time() or month.day != 1:
+    day, month = _t(windows["dayStart"]), _t(windows["monthStart"])
+    if any(_midnight(tz, x.astimezone(tz).date()) != x for x in (day, month)) or month.astimezone(tz).day != 1:
         errors.append(f"{where}.windows: dayStart and monthStart must be local midnights in {windows['timezone']}, monthStart on the 1st")
-    elif local is None or day.date() != local or month.date() != local.replace(day=1):
+        return
+    local = _t(usage_at).astimezone(tz).date() if usage_at else None
+    if local is None or (day, month) != (_midnight(tz, local), _midnight(tz, local.replace(day=1))):
         errors.append(f"{where}.windows are not the day and month of sources.usage.collectedAt in {windows['timezone']}")
 
 
@@ -60,8 +80,15 @@ def invariants(doc: Dict[str, Any]) -> List[str]:
         errors.append("organization.consoleTenantId must be organization.id")
     generated = _t(doc["generatedAt"])
     for name, source in doc["sources"].items():
-        if source["collectedAt"] is not None and _t(source["collectedAt"]) > generated + timedelta(seconds=1):
+        if source["collectedAt"] is not None and _t(source["collectedAt"]) > generated + timedelta(seconds=SLACK_S):
             errors.append(f"sources.{name}.collectedAt is after generatedAt")
+    for name, window in FRESH_S.items():
+        source = doc["sources"][name]
+        if source["state"] == "ok" and source["collectedAt"] is not None:
+            age = (generated - _t(source["collectedAt"])).total_seconds()
+            if age > window + SLACK_S:
+                errors.append(f"sources.{name} is ok but was read {age:.0f} s before generatedAt (ok means within {window} s)")
+    usage_ok = doc["sources"]["usage"]["state"] == "ok"
     usage_at = doc["sources"]["usage"]["collectedAt"]
 
     for i, ps in enumerate(doc["phoneSystems"]):
@@ -96,8 +123,13 @@ def invariants(doc: Dict[str, Any]) -> List[str]:
                 errors.append(f"{where}.extensions {x['extension']}: registered and registrations are known together or not at all")
             elif x["registered"] is True and sum(regs.values()) == 0:
                 errors.append(f"{where}.extensions {x['extension']}: registered without a registration")
+            # Listed from v_extensions (enabled known), the document (kind user or door) or a registration; nothing else.
+            if usage_ok and x["kind"] == "other" and x["enabled"] is None and not (regs and sum(regs.values()) > 0):
+                errors.append(f"{where}.extensions {x['extension']}: kind other, not in v_extensions and with no registration")
 
         for s in sites:
+            if (s["phonesOffline"] is None) != (s["outage"] is None):
+                errors.append(f"{where}.sites {s['id']}: phonesOffline and outage are known together or not at all")
             if s["phonesOffline"] is not None and s["phonesOffline"] > s["phonesTotal"]:
                 errors.append(f"{where}.sites {s['id']}: more phones offline than it has")
             if s["outage"]:
@@ -111,9 +143,10 @@ def invariants(doc: Dict[str, Any]) -> List[str]:
         _windows(errors, where, ps["windows"], usage_at)
 
     for path, text in _strings(doc):
-        if IPV4.search(text):
+        if IPV4.search(text) or IPV6.search(text):
             errors.append(f"{path} carries an address")
         # Only words people wrote or PhotonVox composed: ids and times are digits by nature.
-        if path.endswith((".name", ".message")) and any(len(re.sub(r"[^0-9]", "", m)) >= 10 for m in NUMBERISH.findall(text)):
+        words = ISO_DATE.sub(" ", text)
+        if path.endswith((".name", ".message")) and any(len(re.sub(r"[^0-9]", "", m)) >= 10 for m in NUMBERISH.findall(words)):
             errors.append(f"{path} carries a phone number in full")
     return errors

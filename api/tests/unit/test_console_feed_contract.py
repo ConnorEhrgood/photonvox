@@ -47,8 +47,14 @@ def by_key(readings):
     return {r["key"]: {f: r[f] for f in FIELDS} for r in readings}
 
 
+def poll(doc, config=None):
+    """What PhotonConsole's poller does (STEP5-PLAN §8 C4): the trunk keys first (saved when they changed), then the readings under them."""
+    config = config or {}
+    return points.readings_for(doc, {**config, "trunk_keys": points.trunk_keys_for(doc, config)})
+
+
 def values(doc, **config):
-    return {k: r["value"] for k, r in by_key(points.readings_for(doc, config)).items()}
+    return {k: r["value"] for k, r in by_key(poll(doc, config)).items()}
 
 
 def schema_errors(doc):
@@ -79,15 +85,19 @@ def test_every_sample_validates_against_the_schema_and_keeps_the_rules_it_cannot
 @pytest.mark.parametrize("name", SAMPLES)
 def test_every_sample_maps_to_exactly_its_golden_readings_in_both_modes(name):
     doc, g = sample(name), golden(name)
-    assert by_key(points.readings_for(doc, g["config"])) == g["legacy"], "legacy is the default"
-    assert by_key(points.readings_for(doc, {**g["config"], "ext_mode": "legacy"})) == g["legacy"]
-    assert by_key(points.readings_for(doc, {**g["config"], "ext_mode": "new"})) == g["new"]
-    assert by_key(points.readings_for(doc, {**g["config"], "proposed_points": True})) == {**g["legacy"], **g["proposed"]}
-    assert by_key(points.readings_for(doc, {**g["config"], "ext_mode": "new", "proposed_points": True})) == {**g["new"], **g["proposed"]}
     assert points.trunk_keys_for(doc, g["config"]) == g["trunk_keys"]
-    for r in points.readings_for(doc, {**g["config"], "ext_mode": "new", "proposed_points": True}):
+    saved = {**g["config"], "trunk_keys": g["trunk_keys"]}
+    assert by_key(points.readings_for(doc, saved)) == by_key(poll(doc, g["config"])) == g["legacy"], "legacy is the default"
+    assert by_key(points.readings_for(doc, {**saved, "ext_mode": "legacy"})) == g["legacy"]
+    assert by_key(points.readings_for(doc, {**saved, "ext_mode": "new"})) == g["new"]
+    assert by_key(points.readings_for(doc, {**saved, "proposed_points": True})) == {**g["legacy"], **g["proposed"]}
+    assert by_key(points.readings_for(doc, {**saved, "ext_mode": "new", "proposed_points": True})) == {**g["new"], **g["proposed"]}
+    for r in points.readings_for(doc, {**saved, "ext_mode": "new", "proposed_points": True}):
         assert type(r["value"]) is {"bool": bool, "number": float, "text": str}[r["data_type"]], "what PhotonConsole's _fits accepts"
-        assert len(r["key"]) <= points.MAX_KEY
+        assert len(r["key"]) <= points.MAX_KEY and len(r["display_name"]) <= points.MAX_NAME
+    unsaved = tuple(f"trunk_{k}_" for t, k in g["trunk_keys"].items() if t not in (g["config"].get("trunk_keys") or {}))
+    assert by_key(points.readings_for(doc, g["config"])) == {k: v for k, v in g["legacy"].items() if not (unsaved and k.startswith(unsaved))}, \
+        "a trunk without a saved key gets no points"
 
 
 @pytest.mark.parametrize("name", SAMPLES)
@@ -324,12 +334,24 @@ def test_proposed_points_name_their_site_and_say_the_worst_problem():
     p = golden("two-timezones")["proposed"]
     assert p["site_77777777777747778777777777777777_outage"] == {"value": True, "data_type": "bool", "display_name": "Chicago plant Outage", "unit": None}
     assert (p["alert_count"]["value"], p["alert_worst"]["value"]) == (1.0, "error")
-    assert golden("engine-unavailable")["proposed"] == {
-        "alert_count": {"value": 0.0, "data_type": "number", "display_name": "Open Problems", "unit": None},
-        "alert_worst": {"value": "none", "data_type": "text", "display_name": "Worst Open Problem", "unit": None}}, "outage not known: left out"
     doc = sample("with-door")
     doc["phoneSystems"][0]["sites"][0]["name"] = None
     assert by_key(points.readings_for(doc, {"proposed_points": True}))["site_55555555555545558555555555555555_outage"]["display_name"] == "Site Outage"
+
+
+def test_no_proposed_point_is_written_while_the_engine_is_not_seen():
+    """Problems are neither opened nor closed then, so a count of 0 would read as a fresh all-clear (and the stale rule would not fire)."""
+    assert golden("engine-unavailable")["proposed"] == {}
+    doc = sample("small-office")
+    doc["sources"]["engine"]["state"] = "stale"
+    ps = doc["phoneSystems"][0]
+    ps["totals"].update(registeredExtensions=None, activeCalls=None)
+    for x in ps["extensions"]:
+        x.update(registered=None, registrations=None, verdict="unknown" if x["kind"] != "other" else None)
+    for s in ps["sites"]:
+        s.update(phonesOffline=None, outage=None)
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    assert ps["problems"] and not [k for k in values(doc, proposed_points=True) if k.startswith(("alert_", "site_"))]
 
 
 # ---- check.py's other rules ----
@@ -368,3 +390,158 @@ def test_ids_times_and_short_numbers_are_not_mistaken_for_phone_numbers_or_addre
     assert check.invariants(doc) == []
     doc["phoneSystems"][0]["sites"][0]["name"] = "Office 2026-12-11"
     assert check.invariants(doc) == []
+
+
+# ---- the review's findings (2026-12-11) ----
+
+def _restart_grace():
+    """The 2026-12-11 replay: the engine source is fresh, but FreeSWITCH restarted (an engine event holds), so every endpoint reads unknown
+    and so does each site (STEP5-PLAN §3.1, §3.5); nothing opens or closes."""
+    doc = sample("small-office")
+    ps = doc["phoneSystems"][0]
+    for x in ps["extensions"]:
+        if x["kind"] != "other":
+            x["verdict"] = "unknown"
+    for s in ps["sites"]:
+        s.update(phonesOffline=None, outage=None)
+    return doc
+
+
+def test_a_site_reads_null_while_its_state_is_unknown_even_with_the_engine_seen():
+    doc = _restart_grace()
+    assert doc["sources"]["engine"]["state"] == "ok"
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    v = values(doc, proposed_points=True)
+    assert not [k for k in v if k.startswith("site_")], "not known: no reading, never outage false"
+    assert v["ext_100_registered"] is True and v["registered_extension_count"] == 2.0, "the registrations were read"
+    half = _restart_grace()
+    half["phoneSystems"][0]["sites"][0]["outage"] = False
+    assert any("known together" in e for e in check.invariants(half))
+
+
+def test_outage_is_the_site_state_now_and_its_problem_outlives_it_until_it_closes():
+    doc = sample("two-timezones")
+    chicago = doc["phoneSystems"][0]["sites"][1]
+    chicago.update(phonesOffline=1, outage=False)  # a phone came back: the outage cleared, its site_offline problem not closed yet
+    doc["phoneSystems"][0]["extensions"][3].update(registered=True, registrations={"fixed": 1, "soft": 0, "app": 0}, verdict="working",
+                                                   since="2026-12-11T14:58:00Z")
+    doc["phoneSystems"][0]["totals"]["registeredExtensions"] = 4
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    assert any(p["code"] == "site_offline" for p in doc["phoneSystems"][0]["problems"])
+    chicago["outage"] = True
+    assert any("all of at least 2 phones offline" in e for e in check.invariants(doc)), "outage means all of them offline now"
+
+
+@pytest.mark.parametrize("source,age,refused", [
+    ("engine", 60, False), ("engine", 61, False), ("engine", 62, True), ("engine", 7200, True),
+    ("usage", 600, False), ("usage", 602, True), ("usage", 3 * 3600, True),
+])
+def test_an_ok_source_is_fresh_at_generated_at(source, age, refused):
+    doc = sample("small-office")
+    made = figures.t(doc["generatedAt"])
+    read = (made - timedelta(seconds=age)).isoformat().replace("+00:00", "Z")
+    doc["sources"][source]["collectedAt"] = read
+    if source == "usage":  # the usage read sets the windows; this one is on the same day
+        assert figures.windows("America/New_York", figures.t(read))[0] == figures.t(doc["phoneSystems"][0]["windows"]["dayStart"])
+    assert schema_errors(doc) == []
+    assert any(f"sources.{source} is ok but was read" in e for e in check.invariants(doc)) is refused
+    v = values(doc)
+    first = "ext_102_registered" if source == "engine" else "cdr_count_7d"
+    assert (first not in v) is refused, "PhotonConsole's copy holds an ok source to its window too"
+    assert check.FRESH_S == points.FRESH_S and check.SLACK_S == points.SLACK_S
+
+
+def test_an_ok_source_with_a_time_the_mapper_cannot_read_is_not_ok():
+    doc = sample("small-office")
+    doc["generatedAt"] = "yesterday"
+    assert not [k for k in values(doc) if k.startswith(("ext_", "cdr_", "trunk_"))]
+    doc = sample("small-office")
+    doc["sources"]["engine"]["collectedAt"] = "2026-12-11T14:59:52"  # no offset
+    assert "ext_100_registered" not in values(doc)
+
+
+def test_an_extension_with_a_registration_is_listed_even_outside_v_extensions_as_photonconsole_counts_it():
+    ps = sample("with-door")["phoneSystems"][0]
+    x = next(x for x in ps["extensions"] if x["extension"] == "120")
+    assert (x["kind"], x["enabled"], x["registered"], x["siteId"], x["verdict"]) == ("other", None, True, None, None)
+    rec = records("with-door")
+    assert "120" not in {e["extension"] for e in rec["v_extensions"]} and "120" in {r["extension"] for r in rec["registrations"]}
+    assert figures.figures(rec, "America/New_York", ps["trunks"])["totals"]["registeredExtensions"] == ps["totals"]["registeredExtensions"] == 4
+    assert values(sample("with-door"))["ext_120_registered"] is True
+    doc = sample("with-door")
+    doc["phoneSystems"][0]["extensions"][2].update(registered=False, registrations={"fixed": 0, "soft": 0, "app": 0})
+    doc["phoneSystems"][0]["totals"]["registeredExtensions"] = 3
+    assert any("not in v_extensions and with no registration" in e for e in check.invariants(doc)), "listed from nothing"
+
+
+def test_display_names_fit_photonconsoles_column_and_keep_their_label():
+    doc = sample("with-door")
+    ps = doc["phoneSystems"][0]
+    ps["trunks"][0]["name"], ps["phones"][0]["name"], ps["sites"][0]["name"] = "T" * 200, "P" * 200, "S" * 200
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    named = {r["key"]: r["display_name"] for r in poll(doc, {"proposed_points": True})}
+    assert max(len(n) for n in named.values()) == points.MAX_NAME
+    assert named["trunk_sip_minutes_month_outbound"].endswith("… Outbound Minutes This Month")
+    assert named["phone_5a9848d8a6ae54ffa728cfb8a2fc9040_registered"].endswith("… Registered")
+    assert named["site_55555555555545558555555555555555_phones_offline"].endswith("… Phones Offline")
+    assert named["trunk_sip_minutes_today"] == "T" * (points.MAX_NAME - len(" Minutes Today") - 1) + "… Minutes Today"
+
+
+def test_trunk_points_go_only_under_a_saved_key_so_no_history_moves():
+    doc = sample("two-timezones")
+    htc_only = copy.deepcopy(doc)
+    htc_only["phoneSystems"][0]["trunks"] = [t for t in htc_only["phoneSystems"][0]["trunks"] if t["id"] == "htc"]
+    saved = points.trunk_keys_for(htc_only)
+    assert saved == {"htc": "sip"} and values(htc_only)["trunk_sip_minutes_month"] == 38.1
+    # backup appears; its id sorts first, but htc keeps sip because the poller saved it
+    assert points.trunk_keys_for(doc, {"trunk_keys": saved}) == {"htc": "sip", "backup": "sip2"}
+    v = values(doc, trunk_keys=saved)
+    assert (v["trunk_sip_minutes_month"], v["trunk_sip2_minutes_month"]) == (38.1, 6.7)
+    # a poller that skips trunk_keys_for writes nothing for the unsaved trunk, never another trunk's history
+    raw = {k: r["value"] for k, r in by_key(points.readings_for(doc, {"trunk_keys": saved})).items()}
+    assert raw["trunk_sip_minutes_month"] == 38.1 and not [k for k in raw if k.startswith("trunk_sip2_")]
+    assert not [k for k in by_key(points.readings_for(doc, {})) if k.startswith("trunk_")]
+    for f in (points.readings_for, points.trunk_keys_for):
+        with pytest.raises(points.FeedError, match="share the PhotonConsole trunk key sip"):
+            f(doc, {"trunk_keys": {"htc": "sip", "backup": "sip"}})
+
+
+@pytest.mark.parametrize("message,says", [
+    ("The phone was last seen at 10.10.0.21.", "carries an address"),
+    ("Seen from 2001:db8:85a3::8a2e:370:7334 last", "carries an address"),
+    ("Seen from 2001:0db8:85a3:0000:0000:8a2e:0370:7334 last", "carries an address"),
+    ("Seen from fe80::1 last", "carries an address"),
+    ("Seen from ::1 last", "carries an address"),
+    ("Call from (724) 555-0100 missed.", "phone number in full"),
+    ("Offline since 2026-12-10 21:15 UTC.", None),
+    ("Offline since 2026-12-10T21:15:33Z, at 14:59:52 and 9:41 a.m.", None),
+    ("Firmware 1.0.10.21.3 on the Side gate.", None),
+    ("Call from 724 555 0100 on 2026-12-10.", "phone number in full"),
+])
+def test_addresses_and_full_numbers_are_found_and_dates_and_times_are_not(message, says):
+    doc = sample("small-office")
+    doc["phoneSystems"][0]["problems"][0]["message"] = message
+    errors = check.invariants(doc)
+    assert (errors == []) if says is None else any(says in e for e in errors), errors
+
+
+@pytest.mark.parametrize("tz,now,day,month", [
+    # Havana springs forward at midnight: 00:00 does not exist, so Postgres takes the offset before the jump (-05:00)
+    ("America/Havana", "2026-03-08T17:00:00Z", "2026-03-08T05:00:00Z", "2026-03-01T05:00:00Z"),
+    # and falls back to midnight: 00:00 happens twice, so Postgres takes the offset after (-05:00), not the first one (04:00Z)
+    ("America/Havana", "2026-11-01T17:00:00Z", "2026-11-01T05:00:00Z", "2026-11-01T05:00:00Z"),
+    ("America/Santiago", "2026-09-06T17:00:00Z", "2026-09-06T04:00:00Z", "2026-09-01T04:00:00Z"),
+    ("America/New_York", "2026-03-08T17:00:00Z", "2026-03-08T05:00:00Z", "2026-03-01T05:00:00Z"),
+    ("America/New_York", "2026-11-01T17:00:00Z", "2026-11-01T04:00:00Z", "2026-11-01T04:00:00Z"),
+])
+def test_the_windows_where_midnight_is_skipped_or_repeated_are_postgres_ones_and_check_agrees(tz, now, day, month):
+    assert figures.windows(tz, figures.t(now)) == (figures.t(day), figures.t(month))
+    doc = sample("small-office")
+    doc["generatedAt"] = now
+    for source in ("engine", "usage"):
+        doc["sources"][source]["collectedAt"] = now
+    doc["phoneSystems"][0]["windows"] = {"timezone": tz, "dayStart": day, "monthStart": month}
+    assert [e for e in check.invariants(doc) if "windows" in e] == []
+    if (tz, now) == ("America/Havana", "2026-11-01T17:00:00Z"):
+        doc["phoneSystems"][0]["windows"].update(dayStart="2026-11-01T04:00:00Z", monthStart="2026-11-01T04:00:00Z")
+        assert any("local midnights" in e for e in check.invariants(doc)), "the first of the two midnights is not the one Postgres gives"

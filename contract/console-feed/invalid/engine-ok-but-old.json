@@ -1,0 +1,167 @@
+{
+  "contract": "photonvox.console-feed/v1",
+  "organization": {
+    "id": "3c9e7a10-5b2d-4f8e-9a61-0d4b8c2e7f53",
+    "name": "Cedar Works",
+    "consoleTenantId": "3c9e7a10-5b2d-4f8e-9a61-0d4b8c2e7f53"
+  },
+  "generatedAt": "2026-12-11T15:00:00Z",
+  "sources": {
+    "engine": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T13:00:00Z"
+    },
+    "usage": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T14:57:30Z"
+    },
+    "gdms": {
+      "state": "not_connected",
+      "collectedAt": null
+    }
+  },
+  "phoneSystems": [
+    {
+      "id": "a1f0c3d2-7e5b-4c1a-9d8e-2b6f4a0c9e71",
+      "name": "Cedar Works",
+      "status": "ready",
+      "windows": {
+        "timezone": "America/New_York",
+        "dayStart": "2026-12-11T05:00:00Z",
+        "monthStart": "2026-12-01T05:00:00Z"
+      },
+      "totals": {
+        "cdrCount7d": 8,
+        "enabledExtensions": 4,
+        "totalExtensions": 5,
+        "registeredExtensions": 2,
+        "activeCalls": 1,
+        "concurrentCallsPeakMonth": 3
+      },
+      "extensions": [
+        {
+          "extension": "100",
+          "siteId": "11111111-1111-4111-8111-111111111111",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-09T13:12:04Z"
+        },
+        {
+          "extension": "101",
+          "siteId": "11111111-1111-4111-8111-111111111111",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 1,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-10T12:30:41Z"
+        },
+        {
+          "extension": "102",
+          "siteId": "11111111-1111-4111-8111-111111111111",
+          "kind": "user",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "offline",
+          "since": "2026-12-11T14:41:10Z"
+        },
+        {
+          "extension": "199",
+          "siteId": null,
+          "kind": "other",
+          "enabled": false,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": false,
+          "verdict": null,
+          "since": null
+        },
+        {
+          "extension": "200",
+          "siteId": "22222222-2222-4222-8222-222222222222",
+          "kind": "user",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "offline",
+          "since": "2026-12-10T21:15:33Z"
+        }
+      ],
+      "trunks": [
+        {
+          "id": "htc",
+          "engineGatewayId": "5b0c8f3e-2a71-5d94-8e6b-3f1a7c9d2e40",
+          "name": "PhotonVox Trunking",
+          "minutesToday": 16.8,
+          "minutesMonth": 38.8,
+          "minutesMonthInbound": 7.0,
+          "minutesMonthOutbound": 31.8,
+          "inboundAttribution": "dialed_number_carrier",
+          "channelsInUse": null,
+          "channelsPeakMonth": 2
+        }
+      ],
+      "phones": [],
+      "sites": [
+        {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Main office",
+          "phonesTotal": 3,
+          "phonesOffline": 1,
+          "outage": false
+        },
+        {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "name": "Annex",
+          "phonesTotal": 1,
+          "phonesOffline": 1,
+          "outage": false
+        }
+      ],
+      "problems": [
+        {
+          "code": "phone_offline",
+          "severity": "warning",
+          "message": "Cy Annex (200) has not been connected since Dec 10, 4:15 p.m.: the phone, or the site's internet or power.",
+          "siteId": "22222222-2222-4222-8222-222222222222",
+          "since": "2026-12-10T21:15:33Z"
+        },
+        {
+          "code": "phone_offline",
+          "severity": "warning",
+          "message": "Pat Pastor (102) has not been connected since 9:41 a.m.: the phone, its network cable or its power.",
+          "siteId": "11111111-1111-4111-8111-111111111111",
+          "since": "2026-12-11T14:41:10Z"
+        }
+      ]
+    }
+  ]
+}

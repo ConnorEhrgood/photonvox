@@ -7,11 +7,14 @@ records: {"now": the usage read's time, "v_extensions": [{extension, enabled}], 
           "v_xml_cdr": [{xml_cdr_uuid, leg, direction, start_stamp, end_stamp, billsec, last_app, last_arg, caller_destination,
                          destination_number}],
           "registrations": [{extension, class, status, ping}]}      (absent when the engine was not read)
+
+A registration's extension need not be in v_extensions (an extension deleted while its phone's registration has not expired): PhotonConsole
+lists and counts it, so `figures()` does too, and the feed lists it with kind other (README, field notes).
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -35,12 +38,23 @@ def minutes(seconds: int) -> float:
     return round(float(seconds) / 60, 1)
 
 
-def windows(timezone: str, now: datetime) -> Tuple[datetime, datetime]:
-    """Local midnight today and on the 1st of this month in `timezone`, as PhotonConsole's
-    date_trunc('day'|'month', now() at time zone tz) at time zone tz."""
-    local = now.astimezone(ZoneInfo(timezone))
-    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return day, day.replace(day=1)
+def local_midnight(tz: ZoneInfo, day: date) -> datetime:
+    """`day` at 00:00 in `tz`, as an instant in UTC, read the way Postgres reads `timestamp at time zone tz` (its documentation, "Handling
+    of Invalid or Ambiguous Timestamps"): a midnight that does not exist (clocks jump forward at midnight, as in Havana or Santiago) takes the
+    offset in force just before the jump, and a midnight that happens twice (clocks fall back to midnight, as in Havana) the offset in force
+    just after it. Returned in UTC because Python never calls a time inside a gap or a fold equal to a time in another zone."""
+    wall = datetime.combine(day, time())
+    before, after = wall.replace(tzinfo=tz, fold=0), wall.replace(tzinfo=tz, fold=1)
+    exists = before.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == wall
+    return (after if exists else before).astimezone(timezone.utc)
+
+
+def windows(timezone_name: str, now: datetime) -> Tuple[datetime, datetime]:
+    """Local midnight today and on the 1st of this month in `timezone_name`, as PhotonConsole's
+    date_trunc('day'|'month', now() at time zone tz) at time zone tz: instants in UTC."""
+    tz = ZoneInfo(timezone_name)
+    today = now.astimezone(tz).date()
+    return local_midnight(tz, today), local_midnight(tz, today.replace(day=1))
 
 
 def cdr_count_7d(rows: Iterable[Row], now: datetime) -> int:
@@ -105,14 +119,14 @@ def registration(regs: Iterable[Row]) -> Tuple[bool, Dict[str, int]]:
     return any("Registered" in r["status"] and r["ping"] == "Reachable" for r in regs), counts
 
 
-def figures(records: Mapping[str, Any], timezone: str, trunks: Iterable[Mapping[str, str]]) -> Dict[str, Any]:
+def figures(records: Mapping[str, Any], tz_name: str, trunks: Iterable[Mapping[str, str]]) -> Dict[str, Any]:
     """What a phone system's feed entry says, worked out from records. trunks: [{id, engineGatewayId}] as in the feed."""
     now = t(records["now"])
     rows = list(records["v_xml_cdr"])
     held = {digits10(h["number"]): h["carrier"] for h in records["held_numbers"]}
-    day, month = windows(timezone, now)
+    day, month = windows(tz_name, now)
     out: Dict[str, Any] = {
-        "windows": {"timezone": timezone, "dayStart": day, "monthStart": month},
+        "windows": {"timezone": tz_name, "dayStart": day, "monthStart": month},
         "totals": {"cdrCount7d": cdr_count_7d(rows, now), "enabledExtensions": sum(1 for x in records["v_extensions"] if x["enabled"]),
                    "totalExtensions": len(records["v_extensions"]), "concurrentCallsPeakMonth": peak(rows, month)},
         "enabled": {x["extension"]: x["enabled"] for x in records["v_extensions"]},

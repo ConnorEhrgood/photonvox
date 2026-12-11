@@ -34,7 +34,7 @@
         "cdrCount7d": 2,
         "enabledExtensions": 4,
         "totalExtensions": 4,
-        "registeredExtensions": 3,
+        "registeredExtensions": 4,
         "activeCalls": 3,
         "concurrentCallsPeakMonth": 2
       },
@@ -68,6 +68,21 @@
           "monitored": true,
           "verdict": "working",
           "since": "2026-12-11T12:58:40Z"
+        },
+        {
+          "extension": "120",
+          "siteId": null,
+          "kind": "other",
+          "enabled": null,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": false,
+          "verdict": null,
+          "since": null
         },
         {
           "extension": "150",

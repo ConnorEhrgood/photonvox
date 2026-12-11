@@ -12,10 +12,11 @@
     "name": "Harbor Church",
     "status": "ready",
     "windows": {"timezone": "America/New_York", "dayStart": "2026-12-11T05:00:00Z", "monthStart": "2026-12-01T05:00:00Z"},
-    "totals": {"cdrCount7d": 2, "enabledExtensions": 4, "totalExtensions": 4, "registeredExtensions": 3, "activeCalls": 3, "concurrentCallsPeakMonth": 2},
+    "totals": {"cdrCount7d": 2, "enabledExtensions": 4, "totalExtensions": 4, "registeredExtensions": 4, "activeCalls": 3, "concurrentCallsPeakMonth": 2},
     "extensions": [
       {"extension": "100", "siteId": "55555555-5555-4555-8555-555555555555", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 1, "soft": 0, "app": 0}, "monitored": true, "verdict": "working", "since": "2026-12-08T16:02:11Z"},
       {"extension": "101", "siteId": "55555555-5555-4555-8555-555555555555", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 1, "soft": 0, "app": 0}, "monitored": true, "verdict": "working", "since": "2026-12-11T12:58:40Z"},
+      {"extension": "120", "siteId": null, "kind": "other", "enabled": null, "registered": true, "registrations": {"fixed": 1, "soft": 0, "app": 0}, "monitored": false, "verdict": null, "since": null},
       {"extension": "150", "siteId": "55555555-5555-4555-8555-555555555555", "kind": "door", "enabled": true, "registered": true, "registrations": {"fixed": 1, "soft": 0, "app": 0}, "monitored": true, "verdict": "working", "since": "2026-12-05T09:30:00Z"},
       {"extension": "151", "siteId": "55555555-5555-4555-8555-555555555555", "kind": "door", "enabled": true, "registered": false, "registrations": {"fixed": 0, "soft": 0, "app": 0}, "monitored": true, "verdict": "offline", "since": "2026-12-11T12:20:02Z"}
     ],

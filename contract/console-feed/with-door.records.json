@@ -18,6 +18,7 @@
   "registrations": [
     {"extension": "100", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:44:51) EXPSECS(2820)", "ping": "Reachable"},
     {"extension": "101", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:20:15) EXPSECS(1340)", "ping": "Reachable"},
+    {"extension": "120", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:12:30) EXPSECS(870)", "ping": "Reachable"},
     {"extension": "150", "class": "door", "status": "Registered(UDP)(unknown) EXP(2026-12-11 10:01:59) EXPSECS(240)", "ping": "Reachable"}
   ]
 }

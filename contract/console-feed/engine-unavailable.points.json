@@ -23,8 +23,5 @@
     "trunk_sip_minutes_month_outbound": {"value": 3.7, "data_type": "number", "display_name": "PhotonVox Trunking Outbound Minutes This Month", "unit": "min"},
     "trunk_sip_channels_peak_month": {"value": 1.0, "data_type": "number", "display_name": "PhotonVox Trunking Peak Channels This Month", "unit": null}
   },
-  "proposed": {
-    "alert_count": {"value": 0.0, "data_type": "number", "display_name": "Open Problems", "unit": null},
-    "alert_worst": {"value": "none", "data_type": "text", "display_name": "Worst Open Problem", "unit": null}
-  }
+  "proposed": {}
 }
