@@ -236,6 +236,20 @@ What P1 settled or changed:
 - `packages/calling` tests get the contract files through vitest's `provide` (no `@types/node`). `gateway/scripts/cover-gate.sh` still
   allows its targets to be missing while `internal/` holds only `internal/config` and `internal/protocol`.
 
+**Review fixes (2026-12-11).** What changed for the packages that follow:
+- `connect.resume` and `ready.calls` hold up to **16** calls (`protocol.MaxListedCalls`, `MAX_LISTED_CALLS`), not the call cap of 3:
+  emergency calls bypass the cap (§10.7). P5: the gateway never holds more than 16 calls for one device and never ends an emergency call
+  because a `resume` left it out (§10.4, §10.7).
+- P6: a ring's `from` is `protocol.NormalizeCaller` of the From header, so no caller ID stops a ring (§10.6; calling README "Caller ID",
+  vectors `callers`).
+- P5, P3: the registry PUT is at most **16 MiB** (was 2 MiB), so every snapshot the schema accepts fits; vox-api writes compact JSON and
+  leaves out the oldest tombstones first. The rules across fields and DELETE's kept revision are in the gateway README, with stateful cases
+  in `contract/gateway/v1/semantic/` that P5's `internal/registry` must answer.
+- P5, P7, P9, A3: one valid signature vector has a short `r` or `s` (left-padded); its unpadded form is a negative case.
+- P6: the pickup template is `*{slot}` (§10.2).
+- The Python suite proves every place in both contracts is closed (no open object, map or item-less array outside the two named maps
+  and `$defs/result`), and the TypeScript suite runs ajv over the gateway contract too.
+
 ### P2: vox-api links, devices and pairing (spec §7, §8.1–8.3)
 
 **Files:**
