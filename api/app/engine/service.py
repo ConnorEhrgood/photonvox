@@ -90,10 +90,11 @@ def apply_instance(instance: PbxInstance, connect: Connect = connect) -> Dict[st
 
 
 def serves_apps(instance: PbxInstance) -> bool:
-    """Whether the instance's engine serves the PhotonVox app: it has a gateway (`pbx_instance.gateway`, set by `manage set-gateway` once the
-    gateway and the `apps` profile are installed: docs/A1-PLAN.md §8.1, §8.6, §12). Only then can where calls ring be changed (D10). The
-    column comes with migration 0011 (A1-PLAN P2); until it exists no instance serves the app, so on main every user's calls ring everywhere."""
-    return bool(getattr(instance, "gateway", None))
+    """Whether the instance's engine serves the PhotonVox app: it has a gateway (`pbx_instance.gateway`, migration 0011, set by `manage
+    set-gateway` once the gateway and the `apps` profile are installed: docs/A1-PLAN.md §8.1, §8.6, §12). Only then can where calls ring be
+    changed (D10), and only then can a device enroll on its lines (app/devices.py). No instance has one until an operator sets it, so A1
+    lands dormant: every user's calls ring everywhere."""
+    return bool(instance.gateway)
 
 
 def context(db: Session, ps: PhoneSystem, instance: PbxInstance) -> Context:

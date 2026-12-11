@@ -161,6 +161,12 @@ class PbxInstance(Base):
     simulated: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     sip_access: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)  # devices' SIP: {"port", "transport", "outbound_proxy"}; empty = 5060/udp
     email_password_sealed: Mapped[str] = mapped_column(Text, default="")
+    # Its vox-gateway, the PhotonVox app's way in (docs/A1-PLAN.md §8.1, decision 21): {"kind": "http", "admin_url": "http://…:8782",
+    # "device_url": "wss://…:8443/v1/device"}, set by `manage set-gateway`; empty: the engine does not serve the app. Its secret sealed; its last
+    # /v1/status with the time it was read.
+    gateway: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    gateway_secret_sealed: Mapped[str] = mapped_column(Text, default="")
+    gateway_status: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (CheckConstraint("role in ('active', 'standby', 'draining')", name="ck_pbx_instance_role"),)
 
@@ -320,3 +326,95 @@ class IntegrationToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+# ---- the PhotonVox app (docs/A1-PLAN.md §7, §8.1; migration 0011) ----
+
+class PhoneUserLink(Base):
+    """Which PhotonID person a phone user (the document's user) is: set by an admin, never guessed from an email (D7). One person per phone
+    user; a person may have several. Only a person with a direct access row in the organization is linked. It sits outside the document, so
+    an undo never links anyone again."""
+    __tablename__ = "phone_user_link"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    user_key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    person_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    linked_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    linked_by_label: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+REVOKED_REASONS = ("signed_out", "revoked", "user_removed", "person_removed", "access_removed", "link_removed", "org_removed", "idle")
+
+
+class AppDevice(Base):
+    """A device that calls as a phone user through the engine's vox-gateway: a browser, and later the desktop and phone apps. It holds its own
+    P-256 key and never a SIP password (decision 21). Bound to (phone system, user key), never to the extension (D6). Enrolled by its person
+    with PhotonID, or paired with an admin's code (no person). Revoked devices stay: the gateway tells their holders to wipe (§6.4)."""
+    __tablename__ = "app_device"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    user_key: Mapped[str] = mapped_column(String(40))
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))     # the user's site, refreshed at each publish
+    person_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), index=True)   # None: paired
+    enrolled_via: Mapped[str] = mapped_column(String(10))                        # photonid | pairing
+    pairing_code_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    public_key: Mapped[str] = mapped_column(Text)                                 # SPKI DER, base64url (the 91-byte uncompressed P-256 form)
+    key_sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    key_alg: Mapped[str] = mapped_column(String(10), default="ES256")
+    platform: Mapped[str] = mapped_column(String(10))                            # browser | desktop | ios | android
+    model: Mapped[str] = mapped_column(String(80), default="")
+    app_version: Mapped[str] = mapped_column(String(40), default="")
+    label: Mapped[str] = mapped_column(String(80), default="")
+    wake: Mapped[str] = mapped_column(String(10), default="none")                # A3 adds push
+    push_token_sealed: Mapped[str] = mapped_column(Text, default="")            # A3
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    revoked_reason: Mapped[str] = mapped_column(String(20), default="")          # '' while active, else one of REVOKED_REASONS
+    revoked_by_label: Mapped[str] = mapped_column(String(120), default="")
+    __table_args__ = (
+        CheckConstraint("platform in ('browser', 'desktop', 'ios', 'android')", name="ck_app_device_platform"),
+        CheckConstraint("enrolled_via in ('photonid', 'pairing')", name="ck_app_device_enrolled_via"),
+        CheckConstraint("wake in ('none')", name="ck_app_device_wake"),
+        CheckConstraint("revoked_reason in (" + ", ".join(f"'{r}'" for r in ("",) + REVOKED_REASONS) + ")", name="ck_app_device_revoked_reason"),
+        CheckConstraint("(enrolled_via = 'photonid' AND person_id IS NOT NULL AND pairing_code_id IS NULL) OR "
+                        "(enrolled_via = 'pairing' AND person_id IS NULL AND pairing_code_id IS NOT NULL)", name="ck_app_device_how"),
+        CheckConstraint("(revoked_at IS NULL) = (revoked_reason = '')", name="ck_app_device_revoked"),
+        Index("ix_app_device_line", "phone_system_id", "user_key"),
+    )
+
+
+class PairingCode(Base):
+    """A code an admin makes for one phone user, for a device to pair with (QR, decision 25; A1-PLAN §7.3): 15 minutes, used once, kept only as
+    an HMAC under SECRETS_KEY with its first four characters as a hint (photonguard's enroll.py)."""
+    __tablename__ = "pairing_code"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    user_key: Mapped[str] = mapped_column(String(40))
+    code_mac: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(4), default="")
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_by_label: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    used_by_device_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    canceled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class GatewayPush(Base):
+    """What a phone system's gateway was last sent (D3; A1-PLAN §8.4, P3): the revision due, the one pushed and its content hash, and the last
+    failure in a plain sentence. The system's own: no policy lets the API's role see it."""
+    __tablename__ = "gateway_push"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    instance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    revision: Mapped[int] = mapped_column(BigInteger, default=0)
+    pushed_revision: Mapped[int] = mapped_column(BigInteger, default=0)
+    pushed_hash: Mapped[str] = mapped_column(String(64), default="")
+    pushed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(String(300), default="")
+    error_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
