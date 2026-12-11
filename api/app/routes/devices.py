@@ -441,10 +441,10 @@ def unlink_user(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(requi
     ps = _ps(db, ctx)
     pub = _read_published(ctx.tenant_id)
     user = pub.doc.users.get(user_key) if pub is not None and pub.doc is not None else None
+    _line_lock(db, ps.id, user_key)             # before reading the link, as link_user does: a relink or another unlink waits, or is seen
     link = db.get(PhoneUserLink, (ps.id, user_key))
     if link is None or not _reaches(ctx, ENROLL, user.site if user else None):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    _line_lock(db, ps.id, user_key)
     signed_out = _revoke_line(db, ctx, ps.id, user_key, "link_removed")
     audit.record(db, **_who(ctx), action="phone_user.unlinked", target_type="phone_user", target_id=user_key, user_key=user_key,
                  person_id=link.person_id)

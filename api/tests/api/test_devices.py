@@ -640,6 +640,61 @@ def test_moving_or_ending_a_link_signs_the_lines_devices_out(client, world, read
                        ("phone_user.linked", world.people["a-user-s2"]), ("phone_user.unlinked", world.people["a-user-s2"])]
 
 
+def _first_line_lock_waits(monkeypatch):
+    """From now on, the first request to take a line's lock waits just before it until the test says go: what another request does meanwhile."""
+    real, waiting, go, calls = routes._line_lock, threading.Event(), threading.Event(), []
+
+    def lock(db, *a):
+        calls.append(a)
+        if len(calls) == 1:
+            waiting.set()
+            go.wait(30)
+        real(db, *a)
+    monkeypatch.setattr(routes, "_line_lock", lock)
+    return waiting, go
+
+
+def _in_thread(method, url, who):
+    out = []
+    t = threading.Thread(target=lambda: out.append(TestClient(app).request(method, url, headers=auth(who))))
+    t.start()
+    return t, out
+
+
+def test_an_unlink_removes_the_link_it_finds_once_it_holds_the_line(client, world, ready, monkeypatch):
+    """A PUT that relinks the line while a DELETE waits for it: the DELETE removes the new link and audits that one (it once read the link
+    before taking the lock, removed the new person's link and audited the earlier person)."""
+    url = f"{tenant_of(world)}/phone-system/users/u-ada-front/link"
+    link(client, world, "u-ada-front", "a-user")
+    waiting, go = _first_line_lock_waits(monkeypatch)
+    t, out = _in_thread("DELETE", url, "a-admin")
+    assert waiting.wait(30)
+    link(client, world, "u-ada-front", "a-owner")
+    go.set()
+    t.join(30)
+    assert out[0].status_code == 200
+    with SystemSession() as s:
+        assert s.get(PhoneUserLink, (ready.ps_id, "u-ada-front")) is None
+    assert [(x.action, x.detail["person_id"]) for x in audit_rows("phone_user.")] == [
+        ("phone_user.linked", world.people["a-user"]), ("phone_user.unlinked", world.people["a-user"]),
+        ("phone_user.linked", world.people["a-owner"]), ("phone_user.unlinked", world.people["a-owner"])]
+
+
+def test_two_unlinks_at_once_end_the_link_once(client, world, ready, monkeypatch):
+    url = f"{tenant_of(world)}/phone-system/users/u-ada-front/link"
+    link(client, world, "u-ada-front", "a-user")
+    assert enroll(client, world, "a-user", Dev()).status_code == 201
+    waiting, go = _first_line_lock_waits(monkeypatch)
+    t, out = _in_thread("DELETE", url, "a-admin")
+    assert waiting.wait(30)
+    second = client.delete(url, headers=auth("a-owner"))
+    go.set()
+    t.join(30)
+    assert second.json() == {"user": "u-ada-front", "devices_signed_out": 1} and out[0].status_code == 404
+    assert [x.action for x in audit_rows("phone_user.")] == ["phone_user.linked", "phone_user.unlinked"]
+    assert [x.detail["reason"] for x in audit_rows("device.revoked")] == ["link_removed"]
+
+
 # ---- isolation, tokens, roles ------------------------------------------------------------------------------------------------------------------
 
 WRITES = [("POST", "/me/devices"), ("DELETE", "/devices/{d}"), ("PUT", "/phone-system/users/u-ada-front/link"),
