@@ -306,11 +306,15 @@ def test_a_suspended_organization_takes_no_new_device_but_signs_devices_out(clie
     assert r.status_code == 403 and code_of(r) == "organization_suspended"
     r = enroll(client, world, "staff", Dev(), user_key="u-ben-office")             # staff pass the read-only rule; enrollment still refuses
     assert r.status_code == 403 and code_of(r) == "organization_suspended"
-    r = client.post(f"{tenant_of(world)}/phone-system/users/u-ada-front/pairing-codes", headers=auth("a-admin"))
-    assert r.status_code == 403 and code_of(r) == "organization_suspended"
+    for who in ("a-admin", "staff"):                                               # no new code, also not by staff (§7.4)
+        r = client.post(f"{tenant_of(world)}/phone-system/users/u-ada-front/pairing-codes", headers=auth(who))
+        assert r.status_code == 403 and code_of(r) == "organization_suspended", who
     assert pair(client, Dev(), code["code"]).status_code == 404                     # a code waiting from before does nothing
     assert client.put(f"{tenant_of(world)}/phone-system/users/u-cy/link", headers=auth("a-admin"),
                       json={"person_id": world.people["a-user"]}).status_code == 403
+    # Staff may still link (tenant_ctx's rule for every change): a link gives no device, and neither enrolling nor a code is possible.
+    assert client.put(f"{tenant_of(world)}/phone-system/users/u-cy/link", headers=auth("staff"),
+                      json={"person_id": world.people["a-user"]}).status_code == 200
     assert client.delete(f"/me/devices/{mine}", headers=auth("a-user")).status_code == 200
     assert client.delete(f"{tenant_of(world)}/devices/{other}", headers=auth("a-admin")).json()["state"] == "signed_out"
     assert client.delete(f"{tenant_of(world)}/phone-system/pairing-codes/{code['id']}", headers=auth("a-admin")).json()["canceled_at"]

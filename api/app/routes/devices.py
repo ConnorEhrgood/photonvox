@@ -472,7 +472,10 @@ def _web_origin() -> str:
 @tenant.post("/phone-system/users/{user_key}/pairing-codes", status_code=201)
 def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """A one-time code for a device to pair with this user's line, shown once (the code and its link; A3's app scans the link as a QR code).
-    15 minutes; a new code for the same user cancels the earlier one; at most 50 waiting in the organization."""
+    15 minutes; a new code for the same user cancels the earlier one; at most 50 waiting in the organization. Never in a suspended
+    organization, also not by Photon staff (tenant_ctx lets them change things there; §7.4: no new codes)."""
+    if db.get(Tenant, ctx.tenant_id).status != "active":
+        raise _refusal("suspended")
     ps = _ps(db, ctx)
     pub = _read_published(ctx.tenant_id)
     user, line = _line(pub, user_key)
