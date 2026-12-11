@@ -1,0 +1,12 @@
+# The repo root is the build context of the web image only (docker-compose.yml, web.build; docs/A1-PLAN.md D17): it reads @photonvox/calling's
+# source beside web/. Everything else stays out: the API, agent, simulator, spikes, gateway, docs, .git and every .env. The API builds from
+# api/ with api/.dockerignore, so this file does not apply to it.
+*
+!web
+!packages/calling/src
+web/node_modules
+web/dist
+web/coverage
+web/screenshots
+web/scripts
+**/.env*

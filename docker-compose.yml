@@ -7,6 +7,8 @@
 #
 # The database is addressed by container name (suite §2: never a bare service name on a shared network); DB_HOST changes it for another project name.
 # Every service has a memory ceiling; nothing but the API is published, and only on the host's loopback (Caddy fronts it in production).
+# Images are tagged `dev` unless IMAGE_TAG says otherwise (scripts/smoke-stack.sh tags each run with its project, so runs never share an image).
+# The web image builds from the repo root (it reads packages/calling/src; .dockerignore keeps everything else out).
 name: photonvox
 
 x-logging: &logging
@@ -39,7 +41,7 @@ services:
 
   migrate:
     build: ./api
-    image: photonvox-api:dev
+    image: photonvox-api:${IMAGE_TAG:-dev}
     restart: "no"
     command: ["alembic", "upgrade", "head"]
     env_file: .env
@@ -52,7 +54,7 @@ services:
     logging: *logging
 
   api:
-    image: photonvox-api:dev
+    image: photonvox-api:${IMAGE_TAG:-dev}
     restart: unless-stopped
     mem_limit: 384m
     memswap_limit: 384m
@@ -85,7 +87,7 @@ services:
     logging: *logging
 
   worker:
-    image: photonvox-api:dev
+    image: photonvox-api:${IMAGE_TAG:-dev}
     restart: unless-stopped
     mem_limit: 192m
     command: ["python", "-m", "app.worker"]
@@ -116,7 +118,8 @@ services:
 
   web:
     build:
-      context: ./web
+      context: .
+      dockerfile: web/Dockerfile
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:8113}
         VITE_OIDC_ISSUER: ${VITE_OIDC_ISSUER:-}
@@ -126,7 +129,7 @@ services:
         VITE_DIRECTORY_API_URL: ${VITE_DIRECTORY_API_URL:-https://api.account.photonind.com}
         VITE_DIRECTORY_AUDIENCE_PROJECT: ${VITE_DIRECTORY_AUDIENCE_PROJECT:-}
         BUILD_SHA: ${BUILD_SHA:-unknown}
-    image: photonvox-web:dev
+    image: photonvox-web:${IMAGE_TAG:-dev}
     restart: unless-stopped
     mem_limit: 48m
     ports:

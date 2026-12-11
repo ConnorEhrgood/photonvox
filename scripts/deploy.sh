@@ -15,7 +15,8 @@ SHA=$(git rev-parse --short HEAD)
 ssh "$HOST" "[ -f $DEST/.env ] && docker network inspect vox-edge > /dev/null" \
   || { echo "the host is not set up yet ($DEST/.env, the vox-edge network): docs/DEPLOY.md, the first deploy" >&2; exit 1; }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-git archive HEAD api web docker-compose.yml docker-compose.prod.yml deploy | tar -x -C "$TMP"
+# The web image builds from this root (web/Dockerfile reads packages/calling/src); .dockerignore keeps .env and everything else out of its context.
+git archive HEAD api web packages .dockerignore docker-compose.yml docker-compose.prod.yml deploy | tar -x -C "$TMP"
 # --delete removes files the commit no longer has; .env is excluded, so it is never deleted (and --delete-excluded is never used).
 rsync -az --delete --exclude .env "$TMP/" "$HOST:$DEST/"
 # Build first, then wait until no version is being published before the worker is recreated (audit VOX-B-6): a publish cut off half-way
