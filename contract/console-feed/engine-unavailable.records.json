@@ -1,0 +1,16 @@
+{
+  "now": "2026-12-11T14:57:30Z",
+  "v_extensions": [
+    {"extension": "100", "enabled": true},
+    {"extension": "101", "enabled": true},
+    {"extension": "102", "enabled": true}
+  ],
+  "held_numbers": [
+    {"number": "+14125550140", "carrier": "htc"}
+  ],
+  "v_xml_cdr": [
+    {"xml_cdr_uuid": "c0a20001-0000-4000-8000-000000000001", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-11T13:30:00Z", "end_stamp": "2026-12-11T13:36:00Z", "billsec": 330, "last_app": "bridge", "last_arg": "user/100@maple.vox.example", "caller_destination": "+14125550140", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a20001-0000-4000-8000-000000000002", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-07T15:00:00Z", "end_stamp": "2026-12-07T15:04:00Z", "billsec": 222, "last_app": "bridge", "last_arg": "sofia/gateway/6c1d9a4f-3b82-5ea5-9f7c-4a2b8d0e3f51/14125550188", "caller_destination": "14125550188", "destination_number": "14125550188"},
+    {"xml_cdr_uuid": "c0a20001-0000-4000-8000-000000000003", "leg": "a", "direction": "local", "start_stamp": "2026-12-09T16:00:00Z", "end_stamp": "2026-12-09T16:01:00Z", "billsec": 60, "last_app": "bridge", "last_arg": "user/102@maple.vox.example", "caller_destination": "102", "destination_number": "102"}
+  ]
+}

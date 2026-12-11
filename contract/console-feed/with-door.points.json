@@ -1,0 +1,51 @@
+{
+  "config": {},
+  "trunk_keys": {"htc": "sip"},
+  "legacy": {
+    "cdr_count_7d": {"value": 2.0, "data_type": "number", "display_name": "Calls (7 days)", "unit": null},
+    "enabled_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Enabled Extensions", "unit": null},
+    "total_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Total Extensions", "unit": null},
+    "concurrent_calls_peak_month": {"value": 3.0, "data_type": "number", "display_name": "Peak Concurrent Calls This Month", "unit": null},
+    "trunk_sip_minutes_today": {"value": 0.0, "data_type": "number", "display_name": "PhotonVox Trunking Minutes Today", "unit": "min"},
+    "trunk_sip_minutes_month": {"value": 20.2, "data_type": "number", "display_name": "PhotonVox Trunking Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_inbound": {"value": 8.6, "data_type": "number", "display_name": "PhotonVox Trunking Inbound Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_outbound": {"value": 11.7, "data_type": "number", "display_name": "PhotonVox Trunking Outbound Minutes This Month", "unit": "min"},
+    "trunk_sip_channels_peak_month": {"value": 2.0, "data_type": "number", "display_name": "PhotonVox Trunking Peak Channels This Month", "unit": null},
+    "trunk_sip_channels_in_use": {"value": 2.0, "data_type": "number", "display_name": "PhotonVox Trunking Channels In Use", "unit": null},
+    "ext_100_registered": {"value": true, "data_type": "bool", "display_name": "Extension 100 Registered", "unit": null},
+    "ext_101_registered": {"value": true, "data_type": "bool", "display_name": "Extension 101 Registered", "unit": null},
+    "ext_120_registered": {"value": true, "data_type": "bool", "display_name": "Extension 120 Registered", "unit": null},
+    "ext_150_registered": {"value": true, "data_type": "bool", "display_name": "Extension 150 Registered", "unit": null},
+    "active_call_count": {"value": 3.0, "data_type": "number", "display_name": "Active Calls", "unit": null},
+    "registered_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Total SIP Registrations", "unit": null},
+    "phone_5a9848d8a6ae54ffa728cfb8a2fc9040_registered": {"value": true, "data_type": "bool", "display_name": "Front door Registered", "unit": null},
+    "phone_71cddac119c55d008d1532219ac3b8c0_registered": {"value": false, "data_type": "bool", "display_name": "Side gate Registered", "unit": null}
+  },
+  "new": {
+    "cdr_count_7d": {"value": 2.0, "data_type": "number", "display_name": "Calls (7 days)", "unit": null},
+    "enabled_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Enabled Extensions", "unit": null},
+    "total_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Total Extensions", "unit": null},
+    "concurrent_calls_peak_month": {"value": 3.0, "data_type": "number", "display_name": "Peak Concurrent Calls This Month", "unit": null},
+    "trunk_sip_minutes_today": {"value": 0.0, "data_type": "number", "display_name": "PhotonVox Trunking Minutes Today", "unit": "min"},
+    "trunk_sip_minutes_month": {"value": 20.2, "data_type": "number", "display_name": "PhotonVox Trunking Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_inbound": {"value": 8.6, "data_type": "number", "display_name": "PhotonVox Trunking Inbound Minutes This Month", "unit": "min"},
+    "trunk_sip_minutes_month_outbound": {"value": 11.7, "data_type": "number", "display_name": "PhotonVox Trunking Outbound Minutes This Month", "unit": "min"},
+    "trunk_sip_channels_peak_month": {"value": 2.0, "data_type": "number", "display_name": "PhotonVox Trunking Peak Channels This Month", "unit": null},
+    "trunk_sip_channels_in_use": {"value": 2.0, "data_type": "number", "display_name": "PhotonVox Trunking Channels In Use", "unit": null},
+    "ext_100_registered": {"value": true, "data_type": "bool", "display_name": "Extension 100 Registered", "unit": null},
+    "ext_101_registered": {"value": true, "data_type": "bool", "display_name": "Extension 101 Registered", "unit": null},
+    "ext_120_registered": {"value": true, "data_type": "bool", "display_name": "Extension 120 Registered", "unit": null},
+    "ext_150_registered": {"value": true, "data_type": "bool", "display_name": "Extension 150 Registered", "unit": null},
+    "ext_151_registered": {"value": false, "data_type": "bool", "display_name": "Extension 151 Registered", "unit": null},
+    "active_call_count": {"value": 3.0, "data_type": "number", "display_name": "Active Calls", "unit": null},
+    "registered_extension_count": {"value": 4.0, "data_type": "number", "display_name": "Total SIP Registrations", "unit": null},
+    "phone_5a9848d8a6ae54ffa728cfb8a2fc9040_registered": {"value": true, "data_type": "bool", "display_name": "Front door Registered", "unit": null},
+    "phone_71cddac119c55d008d1532219ac3b8c0_registered": {"value": false, "data_type": "bool", "display_name": "Side gate Registered", "unit": null}
+  },
+  "proposed": {
+    "site_55555555555545558555555555555555_outage": {"value": false, "data_type": "bool", "display_name": "Harbor Church Outage", "unit": null},
+    "site_55555555555545558555555555555555_phones_offline": {"value": 1.0, "data_type": "number", "display_name": "Harbor Church Phones Offline", "unit": null},
+    "alert_count": {"value": 1.0, "data_type": "number", "display_name": "Open Problems", "unit": null},
+    "alert_worst": {"value": "warning", "data_type": "text", "display_name": "Worst Open Problem", "unit": null}
+  }
+}

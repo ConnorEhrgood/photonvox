@@ -132,7 +132,8 @@ In `contract/`, JSON Schema with samples, validated by tests:
 2. **vox-agent**: status, registrations, channels, gateway states, cache flush, reload, synthetic call, hang up.
 3. **GDMS**: the requests and replies PhotonVox uses (device add/list/edit/delete, SIP server and account, line assignment, XML config,
    template push, tasks, push callbacks), with samples captured from the real API in Step 0 (never sent to third-party capture sites).
-4. **Console feed** (`GET /integrations/console/v1/phone-systems`): today's point keys kept (ARCHITECTURE §14).
+4. **Console feed** (`GET /integrations/console/v1/phone-systems`): today's point keys kept (ARCHITECTURE §14). Written 2026-12-11 in
+   `contract/console-feed/` (schema, samples, the reference mapper `points.py` that PhotonConsole's poller copies, and golden readings).
 
 ---
 

@@ -1,0 +1,24 @@
+{
+  "now": "2026-12-11T14:57:30Z",
+  "v_extensions": [
+    {"extension": "100", "enabled": true},
+    {"extension": "101", "enabled": true},
+    {"extension": "150", "enabled": true},
+    {"extension": "151", "enabled": true}
+  ],
+  "held_numbers": [
+    {"number": "+14125550160", "carrier": "htc"}
+  ],
+  "v_xml_cdr": [
+    {"xml_cdr_uuid": "c0a30001-0000-4000-8000-000000000001", "leg": "a", "direction": "local", "start_stamp": "2026-12-11T13:10:00Z", "end_stamp": "2026-12-11T13:11:00Z", "billsec": 45, "last_app": "bridge", "last_arg": "user/100@harbor.vox.example", "caller_destination": "100", "destination_number": "100"},
+    {"xml_cdr_uuid": "c0a30001-0000-4000-8000-000000000002", "leg": "a", "direction": "outbound", "start_stamp": "2026-12-10T18:00:00Z", "end_stamp": "2026-12-10T18:12:00Z", "billsec": 700, "last_app": "bridge", "last_arg": "sofia/gateway/7d2eab50-4c93-5fb6-a08d-5b3c9e1f4a62/14125550191", "caller_destination": "14125550191", "destination_number": "14125550191"},
+    {"xml_cdr_uuid": "c0a30001-0000-4000-8000-000000000003", "leg": "a", "direction": "inbound", "start_stamp": "2026-12-02T14:00:00Z", "end_stamp": "2026-12-02T14:09:00Z", "billsec": 515, "last_app": "bridge", "last_arg": "user/101@harbor.vox.example", "caller_destination": "+14125550160", "destination_number": "101"},
+    {"xml_cdr_uuid": "c0a30001-0000-4000-8000-000000000004", "leg": "b", "direction": "inbound", "start_stamp": "2026-12-02T14:00:04Z", "end_stamp": "2026-12-02T14:09:00Z", "billsec": 515, "last_app": null, "last_arg": null, "caller_destination": "+14125550160", "destination_number": "101"}
+  ],
+  "registrations": [
+    {"extension": "100", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:44:51) EXPSECS(2820)", "ping": "Reachable"},
+    {"extension": "101", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:20:15) EXPSECS(1340)", "ping": "Reachable"},
+    {"extension": "120", "class": "desk", "status": "Registered(UDP-NAT)(unknown) EXP(2026-12-11 10:12:30) EXPSECS(870)", "ping": "Reachable"},
+    {"extension": "150", "class": "door", "status": "Registered(UDP)(unknown) EXP(2026-12-11 10:01:59) EXPSECS(240)", "ping": "Reachable"}
+  ]
+}

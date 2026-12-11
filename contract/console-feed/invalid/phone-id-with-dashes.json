@@ -1,0 +1,176 @@
+{
+  "contract": "photonvox.console-feed/v1",
+  "organization": {
+    "id": "9f8e7d6c-5b4a-4392-8170-6e5d4c3b2a19",
+    "name": "Harbor Church",
+    "consoleTenantId": "9f8e7d6c-5b4a-4392-8170-6e5d4c3b2a19"
+  },
+  "generatedAt": "2026-12-11T15:00:00Z",
+  "sources": {
+    "engine": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T14:59:52Z"
+    },
+    "usage": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T14:57:30Z"
+    },
+    "gdms": {
+      "state": "not_connected",
+      "collectedAt": null
+    }
+  },
+  "phoneSystems": [
+    {
+      "id": "c3f2e5d4-9a7b-4e3c-bf0a-4d8b6c2e1a93",
+      "name": "Harbor Church",
+      "status": "ready",
+      "windows": {
+        "timezone": "America/New_York",
+        "dayStart": "2026-12-11T05:00:00Z",
+        "monthStart": "2026-12-01T05:00:00Z"
+      },
+      "totals": {
+        "cdrCount7d": 2,
+        "enabledExtensions": 4,
+        "totalExtensions": 4,
+        "registeredExtensions": 4,
+        "activeCalls": 3,
+        "concurrentCallsPeakMonth": 2
+      },
+      "extensions": [
+        {
+          "extension": "100",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-08T16:02:11Z"
+        },
+        {
+          "extension": "101",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-11T12:58:40Z"
+        },
+        {
+          "extension": "120",
+          "siteId": null,
+          "kind": "other",
+          "enabled": null,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": false,
+          "verdict": null,
+          "since": null
+        },
+        {
+          "extension": "150",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "kind": "door",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-05T09:30:00Z"
+        },
+        {
+          "extension": "151",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "kind": "door",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "offline",
+          "since": "2026-12-11T12:20:02Z"
+        }
+      ],
+      "trunks": [
+        {
+          "id": "htc",
+          "engineGatewayId": "7d2eab50-4c93-5fb6-a08d-5b3c9e1f4a62",
+          "name": "PhotonVox Trunking",
+          "minutesToday": 0.0,
+          "minutesMonth": 20.2,
+          "minutesMonthInbound": 8.6,
+          "minutesMonthOutbound": 11.7,
+          "inboundAttribution": "dialed_number_carrier",
+          "channelsInUse": 2,
+          "channelsPeakMonth": 1
+        }
+      ],
+      "phones": [
+        {
+          "id": "5a9848d8-a6ae-54ff-a728-cfb8a2fc9040",
+          "kind": "door",
+          "name": "Front door",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "extension": "150",
+          "registered": true,
+          "online": null,
+          "verdict": "working",
+          "lastSeenAt": "2026-12-11T14:59:52Z"
+        },
+        {
+          "id": "71cddac119c55d008d1532219ac3b8c0",
+          "kind": "door",
+          "name": "Side gate",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "extension": "151",
+          "registered": false,
+          "online": null,
+          "verdict": "offline",
+          "lastSeenAt": "2026-12-11T12:19:31Z"
+        }
+      ],
+      "sites": [
+        {
+          "id": "55555555-5555-4555-8555-555555555555",
+          "name": "Harbor Church",
+          "phonesTotal": 4,
+          "phonesOffline": 1,
+          "outage": false
+        }
+      ],
+      "problems": [
+        {
+          "code": "phone_offline",
+          "severity": "warning",
+          "message": "Side gate (151) has not been connected since 7:20 a.m.: the door station, its network cable or its power.",
+          "siteId": "55555555-5555-4555-8555-555555555555",
+          "since": "2026-12-11T12:20:02Z"
+        }
+      ]
+    }
+  ]
+}

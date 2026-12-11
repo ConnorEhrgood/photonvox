@@ -1,0 +1,179 @@
+{
+  "contract": "photonvox.console-feed/v1",
+  "organization": {
+    "id": "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091",
+    "name": "Ridge & River Supply",
+    "consoleTenantId": "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091"
+  },
+  "generatedAt": "2026-12-11T15:00:00Z",
+  "sources": {
+    "engine": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T14:59:52Z"
+    },
+    "usage": {
+      "state": "ok",
+      "collectedAt": "2026-12-11T14:57:30Z"
+    },
+    "gdms": {
+      "state": "not_connected",
+      "collectedAt": null
+    }
+  },
+  "phoneSystems": [
+    {
+      "id": "d4a3f6e5-ab8c-4f4d-80b1-5e9c7d3f2ba4",
+      "name": "Ridge & River Supply",
+      "status": "ready",
+      "windows": {
+        "timezone": "America/Chicago",
+        "dayStart": "2026-12-11T06:00:00Z",
+        "monthStart": "2026-12-01T06:00:00Z"
+      },
+      "totals": {
+        "cdrCount7d": 8,
+        "enabledExtensions": 6,
+        "totalExtensions": 6,
+        "registeredExtensions": 3,
+        "activeCalls": 0,
+        "concurrentCallsPeakMonth": 2
+      },
+      "extensions": [
+        {
+          "extension": "100",
+          "siteId": "66666666-6666-4666-8666-666666666666",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 1,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "working",
+          "since": "2026-12-07T13:00:00Z"
+        },
+        {
+          "extension": "101",
+          "siteId": "66666666-6666-4666-8666-666666666666",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 0,
+            "soft": 1,
+            "app": 0
+          },
+          "monitored": false,
+          "verdict": "no_phone",
+          "since": null
+        },
+        {
+          "extension": "102",
+          "siteId": "66666666-6666-4666-8666-666666666666",
+          "kind": "user",
+          "enabled": true,
+          "registered": true,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 1
+          },
+          "monitored": false,
+          "verdict": "app_only",
+          "since": "2026-12-11T13:45:10Z"
+        },
+        {
+          "extension": "300",
+          "siteId": "77777777-7777-4777-8777-777777777777",
+          "kind": "user",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "site_offline",
+          "since": "2026-12-11T14:02:00Z"
+        },
+        {
+          "extension": "301",
+          "siteId": "77777777-7777-4777-8777-777777777777",
+          "kind": "user",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": true,
+          "verdict": "site_offline",
+          "since": "2026-12-11T14:02:31Z"
+        },
+        {
+          "extension": "302",
+          "siteId": "77777777-7777-4777-8777-777777777777",
+          "kind": "user",
+          "enabled": true,
+          "registered": false,
+          "registrations": {
+            "fixed": 0,
+            "soft": 0,
+            "app": 0
+          },
+          "monitored": false,
+          "verdict": "no_phone",
+          "since": null
+        }
+      ],
+      "trunks": [
+        {
+          "id": "backup",
+          "engineGatewayId": "9f40cd72-6eb5-5bd8-82af-7d5ebf3a6c84",
+          "name": "PhotonVox Trunking (backup)",
+          "minutesToday": 6.7,
+          "minutesMonth": 6.7,
+          "minutesMonthInbound": 6.7,
+          "minutesMonthOutbound": 0.0,
+          "inboundAttribution": "dialed_number_carrier",
+          "channelsInUse": 0,
+          "channelsPeakMonth": 1
+        },
+        {
+          "id": "htc",
+          "engineGatewayId": "8e3fbc61-5da4-5ac7-b19e-6c4dae2f5b73",
+          "name": "PhotonVox Trunking",
+          "minutesToday": 0.0,
+          "minutesMonth": 38.1,
+          "minutesMonthInbound": 13.6,
+          "minutesMonthOutbound": 24.5,
+          "inboundAttribution": "dialed_number_carrier",
+          "channelsInUse": 0,
+          "channelsPeakMonth": 1
+        }
+      ],
+      "phones": [],
+      "sites": [
+        {
+          "id": "66666666-6666-4666-8666-666666666666",
+          "name": "Columbus office",
+          "phonesTotal": 1,
+          "phonesOffline": 0,
+          "outage": false
+        },
+        {
+          "id": "77777777-7777-4777-8777-777777777777",
+          "name": "Chicago plant",
+          "phonesTotal": 2,
+          "phonesOffline": 2,
+          "outage": true
+        }
+      ],
+      "problems": []
+    }
+  ]
+}
