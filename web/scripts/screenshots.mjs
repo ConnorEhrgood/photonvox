@@ -45,7 +45,7 @@ const ORGS = [
 const ADDR = { street: '1 Mill Road', unit: 'Suite 200', city: 'Asheville', state: 'NC', zip: '28801' }
 const user = (name, ext, site = 's1', o = {}) => ({ name, site, extension: ext, ...o })
 const PHONE_SYSTEM = {
-  id: 'ps1', status: 'ready', domain: 'k3x9q2.sip.photoninfra.xyz', instance: 'colo-a', published_version: 3, adopted: false, draft_updated_at: '2026-11-13T12:00:00Z',
+  id: 'ps1', status: 'ready', domain: 'k3x9q2.sip.photoninfra.xyz', instance: 'colo-a', published_version: 3, adopted: false, apps: true, draft_updated_at: '2026-11-13T12:00:00Z',
   draft: { version: 1, users: { 'u-ada': user('Ada Front', '100', 's1', { email: 'ada@example.com' }), 'u-ben': user('Ben Office', '101', 's1', { ring: 'app' }),
     'u-pat': user('Pat Pastor', '102', 's1', { direct_number: '+17245550123', show: 'direct' }), 'u-cy': user('Cy Annex', '200', 's2', { ring: 'desk' }) },
   sites: { s1: { emergency_location: 'main', emergency_number: '+17245550100', caller_id: '+17245550100', hours: 'office' },

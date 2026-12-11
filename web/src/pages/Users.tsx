@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
-import type { DraftUser, ImportRow, Ring, Site } from '../api/types'
+import type { DraftSite, DraftUser, ImportRow, Ring, Site } from '../api/types'
 import { useDraft } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
@@ -9,10 +9,16 @@ import { ImportReview } from './Setup'
 
 /** Where calls ring (docs/A1-PLAN.md D10), as the select offers it. */
 export const RINGS: [Ring, string][] = [['everywhere', 'Everywhere'], ['app', 'PhotonVox app only'], ['desk', 'Desk phone only']]
-export const ringLabel = (r?: Ring): string => (RINGS.find(([k]) => k === (r ?? 'everywhere')) ?? RINGS[0])[1]
-/** Shown under "app only": nothing else rings, so a person without the app misses their calls. The device list arrives with A1-PLAN P2
- *  (§8.3); until then nobody has an active device, and every app-only user is shown it. */
-export const APP_ONLY_NOTE = 'Calls will go to voicemail until this person sets up the app.'
+/** On a phone system taken over in place, "everywhere" means the engine's own setting, which may have been set by hand there (D11). */
+export const ringLabel = (r?: Ring, adopted = false): string =>
+  adopted && (r ?? 'everywhere') === 'everywhere' ? 'As set on the engine' : (RINGS.find(([k]) => k === (r ?? 'everywhere')) ?? RINGS[0])[1]
+/** Shown under "app only": nothing else rings, so a person without the app misses their calls. Where those calls go is the site's choice
+ *  when nobody answers (voicemail or hang up) and the person's own voicemail. The device list arrives with A1-PLAN P2 (§8.3); until then
+ *  every app-only user is shown it. */
+export const APP_ONLY_VOICEMAIL = 'Calls will go to voicemail until this person sets up the app.'
+export const APP_ONLY_UNANSWERED = 'Calls will go unanswered until this person sets up the app.'
+export const appOnlyNote = (u: DraftUser, site?: DraftSite): string =>
+  u.voicemail !== false && (site?.unreachable ?? 'voicemail') === 'voicemail' ? APP_ONLY_VOICEMAIL : APP_ONLY_UNANSWERED
 
 /** The phone system's people (the draft: what the next publish will put on the phones), where each one's calls ring, and bulk import into it. */
 export function UsersPage() {
@@ -24,8 +30,13 @@ export function UsersPage() {
   const [importing, setImporting] = useState(false)
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
   const users = Object.entries(ps.data?.draft.users ?? {}).sort((a, b) => a[1].extension.localeCompare(b[1].extension, undefined, { numeric: true }))
-  // A phone system taken over in place keeps where its calls ring as the engine has it (D11): no choice there yet.
-  const choose = canBuild && !ps.data?.adopted
+  const adopted = !!ps.data?.adopted
+  // Where calls ring is a choice only where the engine serves the PhotonVox app (its instance has a gateway: A1 lands dormant) and the phone
+  // system was built by PhotonVox (one taken over in place keeps the engine's own: D11). Elsewhere the column shows only to put back a
+  // choice the server refuses there.
+  const ringable = !!ps.data?.apps && !adopted
+  const ringShown = ringable || users.some(([, u]) => (u.ring ?? 'everywhere') !== 'everywhere')
+  const ringProblem = Object.fromEntries((ps.data?.problems ?? []).filter((x) => /^users\.[^.]+\.ring$/.test(x.path)).map((x) => [x.path.slice(6, -5), x.message]))
   const setRing = (id: string, u: DraftUser, ring: Ring) => change((d) => ({ ...d, users: { ...d.users, [id]: { ...u, ring } } }))
   return (
     <>
@@ -39,7 +50,7 @@ export function UsersPage() {
       {users.length > 0 && (
         <div className="ph-table-wrap">
           <table className="ph-table pv-table">
-            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Email</th><th>Shows</th><th>Where calls ring</th></tr></thead>
+            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Email</th><th>Shows</th>{ringShown && <th>Where calls ring</th>}</tr></thead>
             <tbody>
               {users.map(([id, u]) => (
                 <tr key={id}>
@@ -48,22 +59,25 @@ export function UsersPage() {
                   <td data-label="Site">{siteName[u.site] ?? '—'}</td>
                   <td data-label="Email">{u.email ?? ''}</td>
                   <td data-label="Shows">{u.show === 'direct' && u.direct_number ? u.direct_number : 'the site’s number'}</td>
-                  <td data-label="Calls ring">
-                    {choose ? (
-                      <select className="ph-input pv-ring" aria-label={`Where calls ring for ${u.name}`} disabled={saving} value={u.ring ?? 'everywhere'}
-                        onChange={(e) => void setRing(id, u, e.target.value as Ring)}>
-                        {RINGS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                      </select>
-                    ) : ringLabel(u.ring)}
-                    {u.ring === 'app' && <small className="ph-hint pv-ring-note">{APP_ONLY_NOTE}</small>}
-                  </td>
+                  {ringShown && (
+                    <td data-label="Calls ring">
+                      {canBuild ? (
+                        <select className="ph-input pv-ring" aria-label={`Where calls ring for ${u.name}`} disabled={saving} value={u.ring ?? 'everywhere'}
+                          onChange={(e) => void setRing(id, u, e.target.value as Ring)}>
+                          {RINGS.filter(([k]) => ringable || k === 'everywhere' || k === u.ring).map(([k]) => <option key={k} value={k}>{ringLabel(k, adopted)}</option>)}
+                        </select>
+                      ) : ringLabel(u.ring, adopted)}
+                      {ringProblem[id] ? <small className="ph-error pv-ring-note">{ringProblem[id]}</small>
+                        : u.ring === 'app' && <small className="ph-hint pv-ring-note">{appOnlyNote(u, ps.data?.draft.sites?.[u.site])}</small>}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
           <ErrorText>{error}</ErrorText>
           <p className="ph-hint">Changes here reach the phones when the phone system is published (Overview).
-            {ps.data?.adopted && ' Where calls ring can’t be changed on this phone system yet.'}</p>
+            {ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
         </div>
       )}
       {importing && ps.data && (

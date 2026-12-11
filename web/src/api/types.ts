@@ -114,6 +114,8 @@ export interface PhoneSystemSummary {
   published_version: number | null
   /** Taken over in place (decision 32): where calls ring can't be changed there yet (docs/A1-PLAN.md D11). */
   adopted: boolean
+  /** The engine serves the PhotonVox app (its instance has a gateway): only then is where calls ring a choice (D10; A1 lands dormant). */
+  apps: boolean
   draft: Draft
   draft_updated_at: string
   problems: Problem[]
