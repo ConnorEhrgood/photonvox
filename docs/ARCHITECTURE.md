@@ -909,10 +909,13 @@ passwords on devices; encryption and NAT traversal always on.
   the desktop app and the mobile app all use it unchanged; `react-native-webrtc` gives the same `RTCPeerConnection` interface as the browser.
 - **`vox-gateway`** (the calling gateway): a small service on each engine instance, beside FreeSWITCH, with a public WSS address
   (`gw-a.<infra>`). Towards devices it speaks PhotonVox's signaling (JSON over a WebSocket, authenticated by the device key); towards FreeSWITCH
-  it is a SIP user agent: it **registers each enrolled device** to the extension's account (over SIP/TLS, using the extension's credential, which
-  stays on the gateway, encrypted), receives the INVITEs, and passes the SDP through. It handles push (below) and keeps working when vox-api is
-  down (it holds a copy of the device registry, pushed to it by vox-api). Written in **Go** (the suite's language for long-running network
-  services; a maintained SIP library such as `sipgo`, BSD-licensed, to confirm in the spike). Calls never depend on vox-api, as before.
+  it is a SIP user agent: it **registers each enrolled device** to the extension's account over SIP on a WebSocket on 127.0.0.1, to the
+  instance's `apps` sofia profile (SPIKES §2b), using the extension's credential, which stays on the gateway, encrypted; it receives the INVITEs
+  and passes the SDP through. *(Changed 2026-12-11: this said "over SIP/TLS". FreeSWITCH builds the WebRTC offer only for WebSocket
+  registrations, and the desk phones' `internal` profile stays as it is: [SPIKES §2b](SPIKES.md#2b-the-gateway-prototype-decisions-21-22-proven-on-staging),
+  A1-PLAN D1.)* It handles push (below) and keeps working when vox-api is down (it holds a copy of the device registry, pushed to it by
+  vox-api). Written in **Go** (the suite's language for long-running network services; a maintained SIP library such as `sipgo`,
+  BSD-licensed, to confirm in the spike). Calls never depend on vox-api, as before.
 - **FreeSWITCH terminates the WebRTC media itself** (its WebRTC-capable SIP profile: ICE, DTLS-SRTP, Opus). No media goes through the gateway.
   FreeSWITCH already anchors media and transcodes, so the app speaks **Opus** (wideband, loss-tolerant, low bit rate) and the PSTN and desk
   phones keep G.711 or G.722; FreeSWITCH converts. Transcoding costs CPU on the instance, counted in its capacity (§5).
