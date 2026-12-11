@@ -13,6 +13,7 @@ for a in "$@"; do case "$a" in --no-api) API=0;; --smoke) SMOKE=1;; *) echo "unk
 PY=${PHOTONVOX_VENV:-$HOME/.venvs/photonvox}/bin/python
 
 step "inventory: parsers"; scripts/inventory/tests/test_parsers.sh
+step "scripts: the LXC 800 guards (no host reached)"; scripts/tests/test_lxc800_guards.sh
 step "api: pure-logic tests (no database)"; (cd api && "$PY" -m pytest tests/unit -p no:warnings -p no:cacheprovider -q 2>&1 | tail -3)
 step "agent and simulator"; (cd agent && "$PY" -m pytest tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1); "$PY" -m pytest sim/tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1
 step "gateway: Go 1.27.4, vet, race tests, coverage gate"; make -s test-gateway

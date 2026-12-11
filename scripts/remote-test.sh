@@ -2,17 +2,22 @@
 # Run the backend suite on LXC 800 (Docker lives there, not on the runner).
 #   scripts/remote-test.sh [pytest args]            e.g. scripts/remote-test.sh tests/api/test_rls.py -x
 #   COVERAGE=1 scripts/remote-test.sh               with a branch-coverage report and the critical-module check
-# Uses its own folder (/root/vox-test/suite) and its own Compose project (photonvox-test), and takes everything down afterwards (containers, the
-# throwaway database, the network). LXC 800 is shared and short of disk: this never prunes Docker globally; the test image is kept so the next
-# run is quick (remove it with `docker image rm photonvox-test-tests` when done for a while).
+#   VOX_TEST_DIR=/root/vox-test/p2 VOX_TEST_PROJECT=photonvox-test-p2 scripts/remote-test.sh      a run of its own, beside other runs
+# VOX_TEST_DIR      the folder on LXC 800 (default /root/vox-test/suite); it must be under /root/vox-test/ and is replaced on each run.
+# VOX_TEST_PROJECT  the Compose project (default photonvox-test); it must match ^photonvox-test(-[a-z0-9]+)?$. It names everything the run
+#                   makes over there: the containers, the network, the test image (<project>-tests), the uploads in /tmp and the systemd unit.
+# Two runs at once need both a folder and a project of their own. Each run takes everything down afterwards (containers, the throwaway
+# database, the network). LXC 800 is shared and short of disk: this never prunes Docker globally; the test image is kept so the next run is
+# quick (remove it with `docker image rm <project>-tests`, e.g. photonvox-test-tests, when done for a while).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${VOX_TEST_SSH:-lxc800}
 DIR=${VOX_TEST_DIR:-/root/vox-test/suite}     # its own subfolder: /root/vox-test/sipp (scripts/sipp.sh) lives beside it
-PROJECT=photonvox-test
+PROJECT=${VOX_TEST_PROJECT:-photonvox-test}
 # Never production (audit VOX-B-15): this removes $DIR and a compose project's volumes on the host it is given.
 case "$HOST" in prod|*144.202.2.169*) echo "refused: $HOST is production" >&2; exit 1;; esac
-case "$DIR" in /root/vox-test/*) ;; *) echo "refused: VOX_TEST_DIR must be under /root/vox-test" >&2; exit 1;; esac
+[[ $DIR =~ ^/root/vox-test(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ ]] || { echo "refused: VOX_TEST_DIR must be a folder under /root/vox-test/" >&2; exit 1; }
+[[ $PROJECT =~ ^photonvox-test(-[a-z0-9]+)?$ ]] || { echo "refused: VOX_TEST_PROJECT must match ^photonvox-test(-[a-z0-9]+)?\$" >&2; exit 1; }
 ssh "$HOST" 'test ! -e /opt/photon' || { echo "refused: $HOST has /opt/photon (a production host), or did not answer" >&2; exit 1; }
 ARGS="$(printf '%q ' "$@")"       # keeps quoting intact (-k "a or b") through the remote shell
 if [ "${COVERAGE:-}" = 1 ]; then PYTEST="sh -c 'pytest --cov=app --cov-branch --cov-report=term-missing:skip-covered --cov-report=json:/tmp/cov.json $ARGS && python tests/check_critical.py /tmp/cov.json'"; else PYTEST="pytest $ARGS"; fi
