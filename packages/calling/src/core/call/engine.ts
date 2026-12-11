@@ -5,7 +5,7 @@
 // Rules:
 // - every dialed number goes through route() first (§11.4): refuse, hand off to the phone's dialer, or call (voip911 marks an emergency
 //   call, which bypasses the call limit and is never ended by a sign-out or a lost session, D15);
-// - answering a call, dialing or resuming one holds the call that is active (call waiting);
+// - answering a call, dialing or resuming one holds the call that is active (call waiting), never an emergency call;
 // - an attended transfer needs two calls on this device;
 // - mute is local;
 // - when ICE fails during an active call the machine re-offers with an ICE restart, and the call ends clearly if that fails;
@@ -229,10 +229,11 @@ export class CallingEngine {
     return this.o.client.current?.limits.calls ?? MAX_CALLS
   }
 
-  /** Call waiting: the call that is active goes on hold (where the gateway offers hold). */
+  /** Call waiting: the call that is active goes on hold (where the gateway offers hold), unless it is an emergency call: a PSAP is never
+   *  put on hold music by a second call. */
   private holdActive(except?: string): void {
     if (!this.o.client.has('hold')) return
-    for (const c of [...this.calls.values()]) if (c.state === 'active' && c.id !== except) this.dispatch(c.id, { type: 'hold' })
+    for (const c of [...this.calls.values()]) if (c.state === 'active' && c.id !== except && !c.emergency) this.dispatch(c.id, { type: 'hold' })
   }
 
   // ---- the gateway ----
@@ -304,7 +305,9 @@ export class CallingEngine {
           (result) => void this.dispatch(e.call, { type: 'ack_ok', op: e.op, result }),
           (err: unknown) => {
             const r = err instanceof RequestError ? err : new RequestError('internal', 'The request failed.')
-            this.dispatch(e.call, r.code === 'timeout' ? { type: 'ack_timeout', op: e.op } : { type: 'ack_error', op: e.op, code: r.code, sip_status: r.sipStatus })
+            // No session, and none will come (signed out, replaced, stopped): nothing to wait for, even for an emergency call.
+            const code = r.code === 'offline' && this.o.client.halted ? 'line_unavailable' : r.code
+            this.dispatch(e.call, r.code === 'timeout' ? { type: 'ack_timeout', op: e.op } : { type: 'ack_error', op: e.op, code, sip_status: r.sipStatus })
           },
         )
         return

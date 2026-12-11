@@ -474,6 +474,25 @@ describe('sessions', () => {
     expect(t.wipes()).toBe(1)
   })
 
+  it('911 whose offer was still being made when the client stopped for good fails, with a notice', async () => {
+    const t = await setup()
+    t.engine.dial('911')
+    t.client.stop()
+    await settle()
+    expect(t.engine.list()).toEqual([])
+    expect(t.notices).toEqual([[uuidN(1), { code: 'call_failed', error: 'line_unavailable', sip_status: undefined }]])
+  })
+
+  it('call waiting never puts an emergency call on hold', async () => {
+    const t = await setup()
+    const e = await active(t, '911')
+    await ringing(t)
+    t.engine.answer(IN)
+    await settle()
+    expect([t.state(e), t.state(IN)]).toEqual(['active', 'active'])
+    expect(t.gw.of('reoffer')).toHaveLength(0)
+  })
+
   it('pickup is refused past the call limit', async () => {
     const t = await setup()
     for (let i = 0; i < 3; i++) await dialed(t, `20${i}`)
