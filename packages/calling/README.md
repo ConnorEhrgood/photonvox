@@ -63,7 +63,9 @@ engine.dial('9-911')  // { ok: true, call, kind: 'emergency' }: a browser always
 | engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed`, `park_failed`, `parked` (with `slot`). |
 | engine `tone` | `ring`, `waiting` (a call rings while another is up), `ringback`, `off`. |
 
-`dial()` returns `offline` when the client has stopped for good, even for 911: the UI must then say to call 911 from another phone.
+Offer ordinary calls only while `client.state` is `ready`: one dialed with no session fails at once (`call_failed`, error `offline`). 911
+dialed while the client reconnects waits for the session and is sent by it. `dial()` returns `offline` when the client has stopped for good,
+even for 911: the UI must then say to call 911 from another phone.
 
 ## The rules it keeps
 
