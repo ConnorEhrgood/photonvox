@@ -1,0 +1,22 @@
+{
+  // The platform-neutral core (src/core): ES2022 only, no DOM and no Node types, so nothing browser- or Node-specific slips in. The web app
+  // type-checks this source again under its own options (web/tsconfig.app.json `paths`), so the two stay compatible.
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["ES2022"],
+    "types": [],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/core/**/*.ts", "test/core/**/*.ts"]
+}
