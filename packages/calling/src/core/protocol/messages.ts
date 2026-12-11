@@ -9,8 +9,10 @@ export const SUBPROTOCOL = 'photonvox.calling.v1'
 export const MAX_FRAME_BYTES = 65536
 /** The longest SDP, in characters. */
 export const MAX_SDP = 16384
-/** Calls at once per device; also the most a connect may resume. */
+/** Calls at once per device (`limits.calls` in ready); emergency calls bypass it (docs/A1-PLAN.md §10.7). */
 export const MAX_CALLS = 3
+/** The most calls a connect may resume and a ready may list: `limits.calls` at its most (10) and the emergency calls that bypass it. */
+export const MAX_LISTED_CALLS = 16
 
 /** WebSocket close codes (§6.2). */
 export const CLOSE = {

@@ -13,7 +13,10 @@ const Subprotocol = "photonvox.calling.v1"
 const (
 	MaxFrameBytes = 65536 // a larger frame closes the session with CloseTooLarge
 	MaxSDP        = 16384 // characters
-	MaxCalls      = 3     // calls at once per device; also the most a connect may resume
+	MaxCalls      = 3     // calls at once per device (limits.calls in ready); emergency calls bypass it (A1-PLAN §10.7)
+	// MaxListedCalls is the most calls a connect may resume and a ready may list: limits.calls at its most (10) and the emergency calls
+	// that bypass it. The gateway never holds more calls for one device than this, so every call it holds can be listed.
+	MaxListedCalls = 16
 )
 
 // Close codes (§6.2; the contract's $defs/close_code).

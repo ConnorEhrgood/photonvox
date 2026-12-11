@@ -5,7 +5,7 @@
 // same files, so the two ends refuse the same frames for the same field.
 
 import {
-  BYE_REASONS, CANCEL_REASONS, DECLINE_REASONS, ERROR_CODES, LINE_REASONS, MAX_CALLS, MAX_FRAME_BYTES, MAX_SDP, PLATFORMS, PRESENCE_STATES,
+  BYE_REASONS, CANCEL_REASONS, DECLINE_REASONS, ERROR_CODES, LINE_REASONS, MAX_FRAME_BYTES, MAX_LISTED_CALLS, MAX_SDP, PLATFORMS, PRESENCE_STATES,
   PROGRESS_STATES, REOFFER_PURPOSES, RESUMED_STATES, RING_MODES, SIGNED_OUT_REASONS, TRANSFER_STATES,
 } from './messages'
 import type { ToDevice, ToGateway } from './messages'
@@ -197,7 +197,7 @@ const result: Check = obj((o) => {
     o.req('calls', list(obj((c) => {
       c.req('call_id', uuid)
       c.req('state', oneOf(RESUMED_STATES))
-    }), 0, MAX_CALLS, false))
+    }), 0, MAX_LISTED_CALLS, false))
   } else if (o.has('servers')) {
     iceConfig(o)
   } else if (o.has('sdp')) {
@@ -252,7 +252,7 @@ const TO_GATEWAY: ReadonlyMap<string, Check> = new Map<string, Check>([
     o.req('sig', str(FORMS.signature))
     o.req('platform', oneOf(PLATFORMS))
     o.req('app_version', str(FORMS.app_version))
-    o.opt('resume', list(uuid, 0, MAX_CALLS, true))
+    o.opt('resume', list(uuid, 0, MAX_LISTED_CALLS, true))
   })],
   ['ice', empty],
   ['call', callIdAnd((o) => { o.req('to', str(FORMS.dialed)); o.req('sdp', sdp) })],

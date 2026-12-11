@@ -5,8 +5,8 @@ import Ajv2020 from 'ajv/dist/2020'
 import type { ErrorObject, ValidateFunction } from 'ajv'
 import { describe, expect, it } from 'vitest'
 import {
-  BYE_REASONS, CANCEL_REASONS, CLOSE, DECLINE_REASONS, ERROR_CODES, FEATURES, LINE_REASONS, MAX_CALLS, MAX_SDP, PLATFORMS, PRESENCE_STATES,
-  PROGRESS_STATES, REOFFER_PURPOSES, RESUMED_STATES, RING_MODES, SIGNED_OUT_REASONS, SUBPROTOCOL, TRANSFER_STATES,
+  BYE_REASONS, CANCEL_REASONS, CLOSE, DECLINE_REASONS, ERROR_CODES, FEATURES, LINE_REASONS, MAX_CALLS, MAX_LISTED_CALLS, MAX_SDP, PLATFORMS,
+  PRESENCE_STATES, PROGRESS_STATES, REOFFER_PURPOSES, RESUMED_STATES, RING_MODES, SIGNED_OUT_REASONS, SUBPROTOCOL, TRANSFER_STATES,
 } from '../src/core/protocol/messages'
 import { FORMS, RECEIVED, decodeFrame, guardToDevice, guardToGateway } from '../src/core/protocol/guard'
 import type { Direction, Form, Guarded } from '../src/core/protocol/guard'
@@ -149,7 +149,12 @@ describe('the guard is the schema', () => {
     expect(at(schema, '#/$defs/close_code/enum')).toEqual(Object.values(CLOSE))
     expect(at(schema, '#/$defs/feature/description')).toContain(FEATURES.join(', '))
     expect(at(schema, '#/$defs/sdp/maxLength')).toBe(MAX_SDP)
-    expect(at(schema, '#/$defs/connect/properties/body/properties/resume/maxItems')).toBe(MAX_CALLS)
+    // The lists of a device's calls hold more than the call cap: emergency calls bypass it (docs/A1-PLAN.md §10.7).
+    expect(at(schema, '#/$defs/connect/properties/body/properties/resume/maxItems')).toBe(MAX_LISTED_CALLS)
+    expect(at(schema, '#/$defs/ready/properties/calls/maxItems')).toBe(MAX_LISTED_CALLS)
+    const most = at(schema, '#/$defs/ready/properties/limits/properties/calls/maximum') as number
+    expect(MAX_CALLS).toBeLessThanOrEqual(most)
+    expect(MAX_LISTED_CALLS).toBeGreaterThan(most)
     expect(SUBPROTOCOL).toBe('photonvox.calling.v1')
   })
 })

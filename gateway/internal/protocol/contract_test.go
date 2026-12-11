@@ -336,3 +336,24 @@ func TestTheEnumsAndCodesAreTheSchemas(t *testing.T) {
 		t.Errorf("the schema's feature list is not %v", want)
 	}
 }
+
+// The lists of a device's calls hold every call it can have: limits.calls at its most, and the emergency calls that bypass that cap
+// (A1-PLAN §10.7). A list capped at MaxCalls could not resume a call placed beside three others, or ack a ready that holds one.
+func TestTheCallListsHoldMoreThanTheCallCap(t *testing.T) {
+	schema := callingSchema(t)
+	num := func(ptr string) int {
+		n, err := strconv.Atoi(string(at(t, schema, ptr).(json.Number)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, ptr := range []string{"#/$defs/connect/properties/body/properties/resume/maxItems", "#/$defs/ready/properties/calls/maxItems"} {
+		if got := num(ptr); got != MaxListedCalls {
+			t.Errorf("%s: schema %d, Go %d", ptr, got, MaxListedCalls)
+		}
+	}
+	if most := num("#/$defs/ready/properties/limits/properties/calls/maximum"); MaxListedCalls <= most || MaxCalls > most {
+		t.Errorf("limits.calls is at most %d: MaxCalls %d must fit it and MaxListedCalls %d exceed it", most, MaxCalls, MaxListedCalls)
+	}
+}

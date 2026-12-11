@@ -154,7 +154,7 @@ func helloBody(o *object) Body {
 func connectBody(o *object) Body {
 	b := Connect{
 		DeviceID: o.str("device_id", true, patUUID), Sig: o.str("sig", true, patSignature), Platform: o.enum("platform", true, platforms),
-		AppVersion: o.str("app_version", true, patAppVersion), Resume: o.strings("resume", false, 0, MaxCalls, true, patUUID),
+		AppVersion: o.str("app_version", true, patAppVersion), Resume: o.strings("resume", false, 0, MaxListedCalls, true, patUUID),
 	}
 	o.done()
 	return b
@@ -340,7 +340,7 @@ func result(o *object) AckResult {
 			r.ICE = iceConfig(o.w.object(v, o.at("ice")))
 		}
 		r.Calls = []ResumedCall{}
-		o.each("calls", true, 0, MaxCalls, func(c *object) {
+		o.each("calls", true, 0, MaxListedCalls, func(c *object) {
 			r.Calls = append(r.Calls, ResumedCall{CallID: c.str("call_id", true, patUUID), State: c.enum("state", true, resumedStates)})
 		})
 		o.done()

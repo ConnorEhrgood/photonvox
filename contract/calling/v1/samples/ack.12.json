@@ -1,0 +1,46 @@
+{
+  "id": "g-0002",
+  "type": "ack",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "ack": "m-0001",
+    "ok": true,
+    "result": {
+      "session": "s-Jt4wVb81Rq",
+      "line": {
+        "user": "u-ada",
+        "extension": "201",
+        "name": "Ada Park",
+        "ring": "everywhere",
+        "state": "ready"
+      },
+      "features": [],
+      "limits": {
+        "calls": 3,
+        "message_bytes": 65536
+      },
+      "ice": {
+        "servers": [],
+        "ttl_s": 14400
+      },
+      "calls": [
+        {
+          "call_id": "e91b4d27-0c6a-4f38-b2d5-8a7e3c1f0b94",
+          "state": "active"
+        },
+        {
+          "call_id": "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24",
+          "state": "active"
+        },
+        {
+          "call_id": "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+          "state": "active"
+        },
+        {
+          "call_id": "c2e8f1a4-7b3d-4e96-8a05-3d1f9b6c2e70",
+          "state": "active"
+        }
+      ]
+    }
+  }
+}

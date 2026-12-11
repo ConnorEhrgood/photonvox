@@ -50,7 +50,7 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 | Type | Dir | Body | Ack result | Feature |
 |---|---|---|---|---|
 | `hello` | G→D | `{protocol: 1, nonce, server_time, expires_in_s: 5–120, features: [name…]}`; the first frame | not acked | core |
-| `connect` | D→G | `{device_id, sig, platform: browser\|desktop\|ios\|android, app_version, resume?: [call_id ≤ 3, unique]}` | `ready` (below). A failure is a close (4401, or `signed_out` then 4410), never an ack | core |
+| `connect` | D→G | `{device_id, sig, platform: browser\|desktop\|ios\|android, app_version, resume?: [call_id ≤ 16, unique]}` | `ready` (below). A failure is a close (4401, or `signed_out` then 4410), never an ack | core |
 | `ping` | G→D | `{}` | `{}` | core |
 | `ice` | D→G | `{}` | `ice_config` `{servers: [{urls: [1–4], username?, credential?}] ≤ 8, ttl_s: 60–86400}`; a `credential` comes with its `username` | core |
 | `call` | D→G | `{call_id, to, sdp}` | `{}` = setup started; then `progress`, `answered` or `bye` | core |
@@ -79,7 +79,14 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 line is unavailable: `registry_stale`, `credential_refused`, `no_credential` or `engine_unavailable`.
 
 **`ready`** (connect's ack result): `{session: ^[A-Za-z0-9_-]{8,64}$, line, features, limits: {calls: 1–10, message_bytes: 1024–1048576},
-ice: ice_config, calls: [{call_id, state: setup|ringing|active}] ≤ 3}`.
+ice: ice_config, calls: [{call_id, state: setup|ringing|active}] ≤ 16}`.
+
+**A device's calls:** a device holds at most `limits.calls` calls at once (3 in A1), but emergency calls bypass that cap
+([A1-PLAN §10.7](../../../docs/A1-PLAN.md#107-limits-all-in-memory-one-process)), so the two lists of a device's calls, `connect.resume` and
+`ready.calls`, hold up to 16: `limits.calls` at its most (10) and six emergency calls beside them. The gateway never holds more than 16
+calls for one device (a 17th call of any kind is refused with `too_many`), so `ready.calls` always lists every call it holds. A newer
+session takes over the calls its `resume` lists; the gateway ends a call left out after the 30 s grace, **except an emergency call**, which
+it keeps until the far end hangs up or the device sends `bye` for it (D15).
 
 **`presence_state`:** `{extension, state: available|ringing|on_call|offline, since}`.
 

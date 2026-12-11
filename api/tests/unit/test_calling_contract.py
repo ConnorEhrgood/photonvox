@@ -208,6 +208,18 @@ def test_every_message_type_is_in_the_top_level_one_of_and_each_direction_lists_
     assert defs_by_type("to_gateway")["cancel"] == "cancel_request" and defs_by_type("to_device")["cancel"] == "cancel_notice"
 
 
+def test_the_lists_of_a_devices_calls_hold_more_than_its_call_cap():
+    """Emergency numbers bypass the device's call cap (A1-PLAN §10.7), so a device can hold limits.calls calls and a 911 call beside them.
+    connect.resume and ready.calls must list all of them, or a reconnect drops (or cannot even ack) the emergency call."""
+    d = SCHEMA["$defs"]
+    resume = d["connect"]["properties"]["body"]["properties"]["resume"]["maxItems"]
+    assert resume == d["ready"]["properties"]["calls"]["maxItems"] == 16
+    assert resume > d["ready"]["properties"]["limits"]["properties"]["calls"]["maximum"]
+    held = [c for p in SAMPLES for m in [load(p)] if m["type"] == "ack" and "session" in m["body"].get("result", {})
+            for c in [m["body"]["result"]["calls"]] if len(c) > 3]
+    assert held, "no sample of a ready listing more calls than the default cap of 3"
+
+
 FORBIDDEN = ("password", "secret", "authorization", "digest")
 
 

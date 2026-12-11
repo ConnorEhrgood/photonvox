@@ -178,9 +178,9 @@
         },
         "ice": {"$ref": "#/$defs/ice_config"},
         "calls": {
-          "description": "The calls the gateway still holds for this device (a resume).",
+          "description": "Every call the gateway still holds for this device (a resume): at most 16, as connect.resume, because emergency calls bypass limits.calls (README).",
           "type": "array",
-          "maxItems": 3,
+          "maxItems": 16,
           "items": {
             "type": "object",
             "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "state": {"enum": ["setup", "ringing", "active"]}},
@@ -262,7 +262,7 @@
             "sig": {"$ref": "#/$defs/signature"},
             "platform": {"$ref": "#/$defs/platform"},
             "app_version": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$"},
-            "resume": {"type": "array", "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/uuid"}}
+            "resume": {"description": "The calls this device still carries and takes over: at most 16, enough for limits.calls at its most (10) and the emergency calls that bypass that cap (README).", "type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/uuid"}}
           },
           "required": ["device_id", "sig", "platform", "app_version"],
           "additionalProperties": false

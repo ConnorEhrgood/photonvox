@@ -414,7 +414,7 @@ Either can slip to A3 without blocking GATE A1.
 | Type | Dir | Body | Ack result / follow-up | Feature |
 |---|---|---|---|---|
 | `hello` | G→D | `{protocol: 1, nonce: b64url(32 bytes), server_time, expires_in_s: 30, features: [...]}` | first frame; not acked | core |
-| `connect` | D→G | `{device_id, sig: b64url(64 bytes), platform: browser\|desktop\|ios\|android, app_version, resume: [call_id ≤ 3]}` | `{session, line: {user, extension, name, ring, state: ready\|unavailable, reason?}, features, limits: {calls: 3, message_bytes: 65536}, ice: {servers, ttl_s}, calls: [{call_id, state}]}`. On failure: no ack, close 4401 (or `signed_out` then 4410, §6.3) | core |
+| `connect` | D→G | `{device_id, sig: b64url(64 bytes), platform: browser\|desktop\|ios\|android, app_version, resume: [call_id ≤ 16]}` | `{session, line: {user, extension, name, ring, state: ready\|unavailable, reason?}, features, limits: {calls: 3, message_bytes: 65536}, ice: {servers, ttl_s}, calls: [{call_id, state}] ≤ 16}` (P1, 2026-12-11: both lists hold 16, not 3, because emergency calls bypass the cap of 3, §10.7). On failure: no ack, close 4401 (or `signed_out` then 4410, §6.3) | core |
 | `ping` | G→D | `{}` | `{}` | core |
 | `ice` | D→G | `{}` | `{servers: [{urls[], username?, credential?}], ttl_s}` | core |
 | `call` | D→G | `{call_id, to, sdp}` (offer) | `{}` = setup started; then `progress`, `answered` or `bye` | core |
@@ -861,7 +861,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 3. Verify: the device is in the index, the SPKI is P-256, and the signature is valid over `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>` for one of `PUBLIC_NAMES`.
    - A tombstone with a valid signature gets `signed_out` and close 4410.
    - Anything else gets close 4401. That includes unknown device, bad signature, wrong host, wrong curve and DER encoding.
-4. One session per device: a newer one replaces the older (4409) and takes over the calls listed in `resume`.
+4. One session per device: a newer one replaces the older (4409) and takes over the calls listed in `resume`. `ready.calls` lists every call the gateway holds for the device (up to 16, §10.7).
 5. Ack with `ready`, then register the device if it is registrable (§10.5).
 
 **While the session lasts:**
@@ -869,7 +869,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 - messages are limited to 20 a second (burst 40);
 - frames larger than 64 KiB close the session with 4413.
 
-**On close:** a 30 s grace for `resume` of calls, then BYE. A browser device stays registered for 60 s, then `Expires: 0` (D12).
+**On close:** a 30 s grace for `resume` of calls, then BYE, **except an emergency call**: it stays up until the far end hangs up or the device sends `bye` for it, even when a newer session's `resume` leaves it out (D15; P1, 2026-12-11). A browser device stays registered for 60 s, then `Expires: 0` (D12).
 
 ### 10.5 SIP towards FreeSWITCH (`apps` profile, 127.0.0.1)
 
@@ -929,6 +929,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | Sessions | per §10.4 |
 
 **Emergency numbers bypass every call limit, the drain refusal and the device call cap.** A number counts as emergency when its digits, after normalization, match `^[1-9]?(911|933)$`, equal `112`, or are listed in `VOX_GATEWAY_EMERGENCY`. These calls still need an authenticated session. A broad match is harmless: it exempts a call from limits but never changes its route.
+
+**The one bound on emergency calls** (P1, 2026-12-11): the gateway never holds more than 16 calls for one device (`protocol.MaxListedCalls`), emergency calls included, and refuses a 17th call of any kind with `too_many`. That is the most `connect.resume` and `ready.calls` can list (`limits.calls` at its most, 10, and six emergency calls beside them), so a reconnecting device always gets every call back. **Lead: confirm.**
 
 ### 10.8 Status, metrics, logs
 

@@ -27,9 +27,9 @@ const ice = `{"id":"m-1","type":"ice","ts":"2026-12-15T14:03:11.402Z","body":{}}
 
 func TestFramesThatAreNotOneObject(t *testing.T) {
 	for frame, reason := range map[string]string{
-		`{"id":`:                                     "is not JSON",
-		ice + ` {}`:                                  "holds more than one JSON value",
-		`"ice"`:                                      "must be an object",
+		`{"id":`:    "is not JSON",
+		ice + ` {}`: "holds more than one JSON value",
+		`"ice"`:     "must be an object",
 		strings.Repeat(" ", MaxFrameBytes) + ice[:1]: "is larger than 65536 bytes",
 	} {
 		if fe := refusedAt(t, frame, ToGateway); fe.Field != "" || fe.Reason != reason {
@@ -236,5 +236,26 @@ func TestTheGatewayContract(t *testing.T) {
 		if got := fieldsOf(compile(t, c, loc(tc.Schema, tc.Def)).Validate(inst)); !got[tc.Field] {
 			t.Errorf("%s: errors name %v, not %s", filepath.Base(path), got, tc.Field)
 		}
+	}
+}
+
+func TestAnEmergencyCallBesideAFullDeviceCanBeListed(t *testing.T) {
+	// Three calls and a 911 call: the reconnecting device resumes all four, and the gateway's ready lists all four.
+	ids := []string{"4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24", "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63", "c2e8f1a4-7b3d-4e96-8a05-3d1f9b6c2e70",
+		"e91b4d27-0c6a-4f38-b2d5-8a7e3c1f0b94"}
+	calls := []ResumedCall{}
+	for _, id := range ids {
+		calls = append(calls, ResumedCall{CallID: id, State: "active"})
+	}
+	ready := Ready{Session: "s-Jt4wVb81Rq", Line: Line{User: "u-ada", Extension: "201", Name: "Ada Park", Ring: "everywhere", State: "ready"},
+		Features: []string{}, Limits: Limits{Calls: MaxCalls, MessageBytes: MaxFrameBytes}, ICE: ICEConfig{Servers: []ICEServer{}, TTLS: 14400},
+		Calls: calls}
+	if _, err := Encode(Message{ID: "g-1", TS: "2026-12-15T14:03:11.402Z", Body: Ack{Ack: "m-1", OK: true, Result: ready}}, ToDevice); err != nil {
+		t.Errorf("ready with %d calls: %v", len(calls), err)
+	}
+	connect := Connect{DeviceID: "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", Sig: strings.Repeat("A", 86), Platform: "browser", AppVersion: "0.1.0",
+		Resume: ids}
+	if _, err := Encode(Message{ID: "m-1", TS: "2026-12-15T14:03:11.402Z", Body: connect}, ToGateway); err != nil {
+		t.Errorf("connect resuming %d calls: %v", len(ids), err)
 	}
 }
