@@ -330,6 +330,7 @@ Integrators set these through screens, never as JSON; the document is what Photo
 | 911 | one locked emergency route per site (§11) |
 | blocked destinations | **one locked block route right after the emergency routes** (§15a): Photon's default list less what the organization allows, plus its own numbers and prefixes |
 | unreachable phones | each extension's "not registered" forwarding to the site's choice |
+| where a user's calls ring (§18a; a user's `ring`) | *everywhere* (the default) and *desk only*: the extension's dial string left at FusionPBX's default (NULL); *app only*: the default dial string with its contact limited to the `apps` profile ([SPIKES §2e](SPIKES.md#2e-facts-read-for-a1-l0-2026-12-11-read-only-on-ct-610-nothing-changed)). Desk only is the gateway's: it does not register that user's app devices. Not on a domain taken over in place (A1-PLAN D11). *(Added 2026-12-11, A1 P4.)* |
 | internal dialing | extension range, feature codes (voicemail `*97`, etc.), consistent in every phone system |
 
 - **Deterministic:** the same document compiles to the same objects; a template applied twice gives the same phone system.

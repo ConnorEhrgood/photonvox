@@ -275,7 +275,7 @@ Every command is a read on CT 610. Record each answer with its command in a new 
 - `make test-web` passes.
 - The Users page screenshots at 1440×900, 820×1180 and 390×844 have been looked at.
 
-Until L0 has read the template, `APP_DIAL_STRING` carries a marked placeholder and one test is skipped. The placeholder is replaced before L2.
+*(Built 2026-12-11, branch `a1/p4`.)* L0 read the template first (SPIKES §2e), so `APP_DIAL_STRING` has no placeholder and no test is skipped. §9.6 lists what the build changed from §9.
 
 ### P5: vox-gateway core (spec §10.1–10.4, 10.7–10.9)
 
@@ -746,6 +746,16 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 4. Audit `phone_user.ring_changed`.
 
 It never publishes an admin's unfinished draft. A test asserts the two versions differ in exactly that field.
+
+### 9.6 Built (P4, 2026-12-11): where it differs from 9.1–9.4
+
+- **One app-only dial string for every extension.** L0's template (SPIKES §2e) uses FreeSWITCH's own `${dialed_user}@${dialed_domain}`, expanded when the extension is dialed, so `APP_DIAL_STRING` is a constant, not a `.format(ext=…, domain=…)` rendering:
+  `{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(apps/${dialed_user}@${dialed_domain})}`.
+  `check_dial_string()` accepts only `None` and that string, exactly (the default spelled out, `''` and every other profile are refused).
+- **NULL for the default.** Every row on staging holds NULL (SPIKES §2e), so the builder names `dial_string = None` on every non-adopted extension. The first publish after this change rewrites no existing row (an API test proves it). `tests/api/fpbx.py` needed no change: the sample build now carries the column.
+- **`adopted` in the phone-system summary.** `GET /tenants/{tid}/phone-system` gains `adopted` (`ps.adoption is not None`). The Users page shows the choice as text there, and for roles that cannot build.
+- **The warnings wait for P2.** "App only with no device" and "desk only with no desk phone" need the device list (§8.3), which P2 adds. Until then the API returns no warning, and the Users page shows "Calls will go to voicemail until this person sets up the app." under every app-only choice (nobody has an active device yet). P2 or P10 narrows it to people with no active device.
+- **Desk only stays the gateway's.** The plan carries `"ring": "desk"` and the builder writes nothing for it. P3's registry build must leave a desk-only user's devices unregistered (D10).
 
 ---
 
