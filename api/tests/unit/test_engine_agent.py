@@ -91,6 +91,8 @@ def test_an_unreachable_agent_or_engine_fails_in_seconds(monkeypatch):
     from app.engine import service
     from app.engine.agent import HttpAgent
     from app.models import PbxInstance
+    # The sealed URL below needs a key; a unit run has no SECRETS_KEY in its environment (the API suite's container does).
+    monkeypatch.setattr(settings, "secrets_key", "dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA=")
     t = HttpAgent("http://10.2.1.21:8780", "s" * 40).client.timeout
     assert t.connect == 10 and t.read == 310
     seen = {}
