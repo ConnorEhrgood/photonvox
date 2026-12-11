@@ -7,6 +7,16 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     its phones and calls are simulated, for the demo only
     set-agent <instance name> <agent url> < agent-secret                            its vox-agent, proved by a signed status call first
     set-agent <instance name> off                                                   no vox-agent (publishes that need one are refused)
+    set-monitor <instance name> [pinging=<profiles>] [trunk=<profile>:<trunk key>,...] [app=<profiles>] [required=<profiles>] [live-every=<s>]
+                                                                                    how the monitor reads the engine (docs/STEP5-PLAN.md §3.9):
+                                                                                    the profiles checked to send OPTIONS pings to registrations,
+                                                                                    trunk legs named by their profile (htc:htc), the app's
+                                                                                    profiles, those that must run, seconds between reads (10-30).
+                                                                                    A setting not given is kept; `pinging=`, `trunk=` and `app=`
+                                                                                    empty one. With no setting: shows them
+    set-monitor-db <instance name> < database-url                                    the monitor's own login on the engine (photonvox_ro): proved
+                                                                                    by a read first, then sealed; never printed
+    set-monitor-db <instance name> off                                              the monitor uses the instance's normal login again
     adopt <instance name> <organization id> <site id> <domain>                      read, import, prove a no-op, keep (writes nothing to the engine)
     publish <organization id> <note>                                                queue the draft and publish it now (the worker's own code)
     republish <organization id> <version number> <note>                             an earlier version again (the undo), as the draft too
@@ -32,7 +42,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
-from typing import List
+from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select
 
@@ -42,8 +52,66 @@ from app.engine import service, takeover
 from app.engine.agent import HttpAgent
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
+from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
 
 OPERATOR = "operator (app.manage)"
+# set-monitor's settings -> pbx_instance.monitor's keys (app/monitor/classify.py MonitorSettings)
+MONITOR_KEYS = {"pinging": "pinging_profiles", "trunk": "trunk_profiles", "app": "app_profiles", "required": "required_profiles",
+                "live-every": "live_every_s"}
+
+
+def monitor_settings(args: List[str], current: Optional[Mapping[str, Any]], trunk_keys: Collection[str]) -> Tuple[Dict[str, Any], List[str]]:
+    """`pbx_instance.monitor` after set-monitor's `key=value` arguments, and the keys given: each replaces its setting whole and the others are
+    kept. Strict where MonitorSettings.from_json is lenient (it drops what it cannot use), so a typo is refused, never stored as nothing:
+    profile names as vox-agent's pattern, a trunk key the instance routes to (an upstream's key or an own gateway's), live-every within
+    10-30 s, at least one required profile, no key given twice. Returns the settings as MonitorSettings stores them."""
+    out = MonitorSettings.from_json(current).to_json()
+    given: List[str] = []
+    for arg in args:
+        key, sep, value = arg.partition("=")
+        if not sep or key not in MONITOR_KEYS:
+            raise SystemExit(f"set-monitor takes {', '.join(k + '=' for k in MONITOR_KEYS)}; not {arg!r}")
+        if key in given:
+            raise SystemExit(f"{key}= is given twice")
+        given.append(key)
+        items = [v.strip() for v in value.split(",") if v.strip()]
+        if key == "live-every":
+            if not (value.isdigit() and LIVE_EVERY_MIN_S <= int(value) <= LIVE_EVERY_MAX_S):
+                raise SystemExit(f"live-every= is whole seconds from {LIVE_EVERY_MIN_S} to {LIVE_EVERY_MAX_S} (the rules' stale limit is 60 s)")
+            out["live_every_s"] = int(value)
+        elif key == "trunk":
+            mapping: Dict[str, str] = {}
+            for item in items:
+                profile, colon, trunk = item.partition(":")
+                if not colon or not PROFILE.fullmatch(profile) or profile in mapping:
+                    raise SystemExit(f"trunk= is <profile>:<trunk key>, each profile once (e.g. trunk=htc:htc); not {item!r}")
+                if trunk not in trunk_keys:
+                    raise SystemExit(f"trunk {trunk!r}: not a trunk of this instance (its upstreams and own gateways: "
+                                     f"{', '.join(sorted(trunk_keys)) or 'none'})")
+                mapping[profile] = trunk
+            out["trunk_profiles"] = mapping
+        else:
+            bad = [p for p in items if not PROFILE.fullmatch(p)]
+            if bad:
+                raise SystemExit(f"{key}=: not a SIP profile's name: {', '.join(bad)}")
+            if key == "required" and not items:
+                raise SystemExit("required= needs at least one profile (internal, normally): with none the engine could never read as broken")
+            out[MONITOR_KEYS[key]] = sorted(set(items))
+    return MonitorSettings.from_json(out).to_json(), given
+
+
+def _monitor_column(name: str) -> None:
+    """The monitor's columns on pbx_instance come with migration 0015 (docs/STEP5-PLAN.md WP4): until then their commands refuse."""
+    if name not in PbxInstance.__table__.columns:
+        raise SystemExit(f"pbx_instance.{name} comes with migration 0015 (docs/STEP5-PLAN.md WP4), not on this build yet: nothing was changed")
+
+
+def _secret_line(stdin: Any, prompt: str) -> str:
+    """A secret from standard input: its first line, or, typed at a terminal, read without echo (the prompt on the terminal)."""
+    if stdin is sys.stdin and stdin.isatty():
+        import getpass
+        return getpass.getpass(prompt).strip()
+    return stdin.readline().strip()
 
 
 def _ps(s, tenant: str) -> PhoneSystem:
@@ -125,7 +193,7 @@ def _demo_remove(s, connect: service.Connect) -> dict:
     return out
 
 
-def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None) -> int:
+def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None) -> int:
     if not argv:
         out.write(__doc__ or "")
         return 2
@@ -168,6 +236,37 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             s.commit()
             json.dump({"instance": name, "agent": url, "agent_version": st.get("agent"), "freeswitch": st.get("freeswitch"),
                        "registrations": st.get("registrations")}, out)
+        elif cmd == "set-monitor" and args:
+            _monitor_column("monitor")
+            i = s.execute(select(PbxInstance).where(PbxInstance.name == args[0])).scalar_one()
+            keys = {u["key"] for u in i.upstreams or []} | set(i.own_gateways or {})
+            monitor, given = monitor_settings(args[1:], i.monitor, keys)
+            if given:
+                i.monitor = monitor
+                audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="instance.monitor_set",
+                             target_type="pbx_instance", target_id=i.id, given=given, monitor=monitor)
+                s.commit()
+            json.dump({"instance": args[0], "monitor": monitor}, out)
+        elif cmd == "set-monitor-db" and len(args) in (1, 2) and args[1:] in ([], ["off"]):
+            _monitor_column("monitor_database_url_sealed")
+            i = s.execute(select(PbxInstance).where(PbxInstance.name == args[0])).scalar_one()
+            if args[1:] == ["off"]:
+                i.monitor_database_url_sealed, login = "", None
+            else:
+                url = _secret_line(stdin, "the monitor's database URL on this engine (postgresql+psycopg://…): ")
+                if not url.startswith("postgresql+psycopg://"):
+                    raise SystemExit("the database URL (postgresql+psycopg://…) goes on standard input")
+                try:                                    # proved before it is kept; a failure is told by its kind only (it may hold the URL)
+                    (probe or service.probe_monitor_login)(url)
+                    from sqlalchemy.engine import make_url
+                    login = make_url(url).username
+                except Exception as e:  # noqa: BLE001
+                    raise SystemExit(f"the monitor's login did not work ({type(e).__name__}); nothing was kept") from None
+                i.monitor_database_url_sealed = crypto.seal(url)
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="instance.monitor_login",
+                         target_type="pbx_instance", target_id=i.id, login=login or "the instance's own")
+            s.commit()
+            json.dump({"instance": args[0], "monitor_login": login or "the instance's own"}, out)
         elif cmd == "adopt":
             name, tenant, site, domain = args
             i = s.execute(select(PbxInstance).where(PbxInstance.name == name)).scalar_one()
