@@ -1,0 +1,204 @@
+"""app/devices.py (docs/A1-PLAN.md §7, §8.2): device keys, the proofs they sign, pairing codes and the rules for enrolling a device on a line.
+The signing strings and every signature vector of contract/calling/v1/vectors.json are reproduced here: what the device signs (packages/calling)
+and what the gateway verifies (gateway/internal/devauth) are held to the same file."""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import json
+import pathlib
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+from app import devices
+
+ROOT = pathlib.Path(__file__).resolve().parents[3] / "contract" / "calling" / "v1"
+VECTORS = json.loads((ROOT / "vectors.json").read_text())
+KEYS = VECTORS["keys"]
+
+
+def b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def spki(key: ec.EllipticCurvePrivateKey) -> bytes:
+    return key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def sign(key: ec.EllipticCurvePrivateKey, message: str) -> str:
+    r, s = decode_dss_signature(key.sign(message.encode(), ec.ECDSA(hashes.SHA256())))
+    return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+
+# ---- the vectors ----
+
+@pytest.mark.parametrize("v", VECTORS["signatures"], ids=lambda v: v["name"])
+def test_every_signature_vector_verifies_exactly_as_the_contract_says(v):
+    pub, raw = devices.parse_public_key(KEYS[v["key"]]["spki"])
+    assert devices.verify(pub, v["string"].encode(), v["sig"]) is v["valid"]
+
+
+@pytest.mark.parametrize("v", [v for v in VECTORS["signatures"] if v["label"] in ("enroll", "pair")], ids=lambda v: v["name"])
+def test_the_enroll_and_pair_strings_are_the_vectors_byte_for_byte(v):
+    f = v["fields"]
+    made = (devices.enroll_string(f["tenant_id"], f["user_key"], f["key_sha256"], f["t"]) if v["label"] == "enroll"
+            else devices.pair_string(f["code"], f["key_sha256"], f["t"]))
+    assert made == v["string"]
+    assert made.split("\n")[0] == VECTORS["labels"][v["label"]] == {"enroll": devices.ENROLL_LABEL, "pair": devices.PAIR_LABEL}[v["label"]]
+
+
+def test_the_vector_keys_parse_and_hash_as_published_and_are_refused_as_test_keys():
+    for k in KEYS.values():
+        _pub, raw = devices.parse_public_key(k["spki"])
+        assert devices.key_sha256(raw) == k["key_sha256"] and devices.is_test_key(k["key_sha256"])
+    assert devices.TEST_ONLY_KEYS == {k["key_sha256"] for k in KEYS.values()}
+    assert not devices.is_test_key(devices.key_sha256(spki(ec.generate_private_key(ec.SECP256R1()))))
+
+
+@pytest.mark.parametrize("v", VECTORS["base64url"], ids=lambda v: repr(v["text"]))
+def test_base64url_is_strict_and_canonical(v):
+    got = devices.b64u_decode(v["text"])
+    assert (got.hex() if got is not None else None) == v["hex"]
+
+
+@pytest.mark.parametrize("v", VECTORS["codes"], ids=lambda v: repr(v["typed"]))
+def test_pairing_codes_normalize_as_the_contract_says(v):
+    assert devices.normalize_code(v["typed"]) == v["normalized"]
+
+
+# ---- keys ----
+
+def test_a_fresh_p256_key_parses_and_its_der_comes_back():
+    k = ec.generate_private_key(ec.SECP256R1())
+    pub, raw = devices.parse_public_key(b64u(spki(k)))
+    assert raw == spki(k) and len(raw) == devices.SPKI_BYTES and pub.public_numbers() == k.public_key().public_numbers()
+
+
+def _refused(text: str) -> None:
+    with pytest.raises(ValueError):
+        devices.parse_public_key(text)
+
+
+def test_anything_but_an_uncompressed_p256_public_key_is_refused():
+    k = ec.generate_private_key(ec.SECP256R1())
+    good = spki(k)
+    _refused(KEYS["device"]["pkcs8"])                                                  # private material
+    _refused(b64u(k.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)[:-1]))
+    point = k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+    compressed = bytes.fromhex("3039301306072a8648ce3d020106082a8648ce3d030107032200") + point      # a valid SPKI, with a compressed point
+    assert serialization.load_der_public_key(compressed).public_numbers() == k.public_key().public_numbers()
+    _refused(b64u(compressed))
+    _refused(b64u(ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(serialization.Encoding.DER,
+                                                                                      serialization.PublicFormat.SubjectPublicKeyInfo)))
+    _refused(b64u(good[:-1] + bytes([good[-1] ^ 1])))                                 # a point that is not on the curve
+    _refused(base64.b64encode(good).decode())                                          # base64 with padding, not base64url
+    _refused(b64u(good) + "\n")
+    _refused("A" * (devices.MAX_KEY_CHARS + 1))
+    _refused("")
+    _refused(json.dumps(KEYS["device"]["jwk"]))                                        # a JWK is not the form
+
+
+# ---- proofs ----
+
+def test_a_proof_is_a_64_byte_p1363_signature_over_exactly_the_string():
+    k = ec.generate_private_key(ec.SECP256R1())
+    pub, raw = devices.parse_public_key(b64u(spki(k)))
+    sha = devices.key_sha256(raw)
+    s = devices.enroll_string("0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40", "u-ada", sha, 1765900000)
+    sig = sign(k, s)
+    assert devices.verify(pub, s.encode(), sig)
+    assert not devices.verify(pub, (s + "1").encode(), sig)
+    assert not devices.verify(pub, s.encode(), sig[:-2])                              # not 64 bytes
+    assert not devices.verify(pub, s.encode(), sig + "=")                             # not base64url
+    der = k.sign(s.encode(), ec.ECDSA(hashes.SHA256()))
+    assert not devices.verify(pub, s.encode(), b64u(der))                             # DER is refused
+
+
+def test_a_proof_is_fresh_for_five_minutes_either_way():
+    assert devices.fresh(1000, 1000) and devices.fresh(1000, 1300) and devices.fresh(1000, 700)
+    assert not devices.fresh(1000, 1301) and not devices.fresh(1000, 699)
+
+
+# ---- pairing codes ----
+
+def test_new_codes_are_8_characters_of_the_alphabet_shown_with_a_dash():
+    codes = {devices.new_code() for _ in range(200)}
+    assert len(codes) == 200 and all(len(c) == 8 and set(c) <= set(devices.ALPHABET) for c in codes)
+    assert not set(devices.ALPHABET) & set("IO01")
+    c = codes.pop()
+    assert devices.show_code(c) == f"{c[:4]}-{c[4:]}" and devices.normalize_code(devices.show_code(c).lower()) == c
+
+
+def test_a_code_is_kept_as_an_hmac_under_every_secrets_key_the_first_first(monkeypatch):
+    one, two = "first-key", "second-key"
+    macs = devices.code_macs("K7MPQ2XR", f" {one} , {two} ,")
+    assert macs == [devices.code_mac("K7MPQ2XR", one), devices.code_mac("K7MPQ2XR", two)]
+    assert len(set(macs)) == 2 and all(len(m) == 64 and "K7MP" not in m for m in macs)
+    assert devices.code_mac("K7MPQ2XR", one) != devices.code_mac("K7MPQ2XS", one)
+    with pytest.raises(RuntimeError):
+        devices.code_macs("K7MPQ2XR", " , ")
+    monkeypatch.setattr(devices.settings, "secrets_key", two)                       # by default, SECRETS_KEY
+    assert devices.code_macs("K7MPQ2XR") == [devices.code_mac("K7MPQ2XR", two)]
+
+
+# ---- the rules ----
+
+READY = devices.Line(published=True, adopted=False, credential=True, gateway=True)
+OK = devices.Enrollment(active=True, linked=True, line=READY, site_reached=True, active_devices=devices.MAX_DEVICES_PER_LINE - 1,
+                        key_in_use=False, proof_valid=True, proof_fresh=True)
+
+# Each refusal, with the one change that causes it (to the line or to the enrollment), in the order they are checked.
+LINE_BREAKS = [("not_published", {"published": False}), ("adopted", {"adopted": True}), ("no_credential", {"credential": False}),
+               ("no_gateway", {"gateway": False})]
+CHANGES = {"suspended": ("enrollment", {"active": False}), "not_linked": ("enrollment", {"linked": False}),
+           **{code: ("line", change) for code, change in LINE_BREAKS},
+           "site_not_reached": ("enrollment", {"site_reached": False}),
+           "too_many_devices": ("enrollment", {"active_devices": devices.MAX_DEVICES_PER_LINE}),
+           "key_in_use": ("enrollment", {"key_in_use": True}), "bad_proof": ("enrollment", {"proof_valid": False}),
+           "stale_proof": ("enrollment", {"proof_fresh": False})}
+ORDER = list(CHANGES)
+
+
+def broken(codes) -> devices.Enrollment:
+    """OK with the changes that cause each of these refusals."""
+    line = dataclasses.replace(READY, **{k: v for c in codes if CHANGES[c][0] == "line" for k, v in CHANGES[c][1].items()})
+    return dataclasses.replace(OK, line=line, **{k: v for c in codes if CHANGES[c][0] == "enrollment" for k, v in CHANGES[c][1].items()})
+
+
+def test_the_refusal_codes_are_the_plans_in_its_order():
+    assert [code for code, _ in devices.ENROLL_RULES] == ORDER == [
+        "suspended", "not_linked", "not_published", "adopted", "no_credential", "no_gateway", "site_not_reached", "too_many_devices",
+        "key_in_use", "bad_proof", "stale_proof"]
+    assert (devices.MAX_DEVICES_PER_LINE, devices.PAIRING_TTL_S, devices.PENDING_CODES_PER_ORG) == (10, 900, 50)
+
+
+def test_a_line_and_an_enrollment_with_nothing_wrong_pass():
+    assert devices.may_enroll(OK) is None and devices.line_state(READY) == "ready"
+
+
+@pytest.mark.parametrize("code", ORDER)
+def test_each_rule_refuses_with_its_own_code(code):
+    assert devices.may_enroll(broken({code})) == code
+
+
+@pytest.mark.parametrize("i", range(len(ORDER)))
+def test_the_first_rule_broken_is_the_one_answered(i):
+    """With this rule and every later one broken, this rule's code is the answer: an earlier check never hides behind a later one."""
+    assert devices.may_enroll(broken(set(ORDER[i:]))) == ORDER[i]
+
+
+@pytest.mark.parametrize("code,change", LINE_BREAKS, ids=[c for c, _ in LINE_BREAKS])
+def test_a_lines_state_is_its_first_problem(code, change):
+    assert devices.line_state(dataclasses.replace(READY, **change)) == code
+    everything_wrong = devices.Line(published=False, adopted=True, credential=False, gateway=False)
+    assert devices.line_state(everything_wrong) == "not_published"
+
+
+def test_a_pairing_has_no_person_so_only_the_line_the_org_the_key_and_the_proof_count():
+    """The routes pass `linked` and `site_reached` as true for a code: the admin who made it was checked then."""
+    paired = dataclasses.replace(OK, linked=True, site_reached=True, active_devices=0)
+    assert devices.may_enroll(paired) is None
+    assert devices.may_enroll(dataclasses.replace(paired, active=False)) == "suspended"
