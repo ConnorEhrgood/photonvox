@@ -22,13 +22,19 @@ Every request carries `X-PhotonVox-Signature: t=<unix seconds>,n=<random hex non
 "<t>.<n>.<METHOD>.<path>.<body>")>`. A signature older or newer than five minutes, or whose nonce was seen before, is refused. Nothing the caller sends reaches a shell: values are checked against fixed patterns and
 passed to FreeSWITCH or to programs as arguments.
 
+Two clients may sign. PhotonVox's API signs with VOX_AGENT_SECRET and may call every operation this engine allows. vox-gateway, on the same
+engine, may hold its own secret, VOX_AGENT_GATEWAY_SECRET, which reaches only `live` (A1-PLAN D19): any other operation signed with it is
+refused as if it did not exist. The main secret is tried first, then the gateway's.
+
 Configuration (environment, from /etc/vox-agent.env): VOX_AGENT_SECRET (required, 32+ characters), VOX_AGENT_BIND (default 127.0.0.1:8780),
 and optionally VOX_AGENT_ESL (host:port), VOX_AGENT_ESL_PASSWORD (default: read from FreeSWITCH's event_socket.conf.xml; when neither gives
 one, every operation that needs the event socket fails rather than trying FreeSWITCH's well-known default), VOX_AGENT_CACHE, VOX_AGENT_LOG,
 VOX_AGENT_FUSIONPBX, VOX_AGENT_PHP, VOX_AGENT_OPERATIONS: the operations this engine allows, comma-separated (default all), and
 VOX_AGENT_DOMAINS: the domains PhotonVox manages here, comma-separated (default any); `check`, `sound`, `live` and `door-calls` refuse any
 other. An engine PhotonVox only adopted (decision 32) allows "status,cache/delete,check": it never seeds a domain, rescans profiles, reloads
-the ACL or takes a greeting; anything else is refused as if it did not exist.
+the ACL or takes a greeting; anything else is refused as if it did not exist. For vox-gateway (A1): VOX_AGENT_GATEWAY_SECRET (optional, 32+
+characters, not the main secret) and VOX_AGENT_GATEWAY_OPERATIONS (default and only allowed value: `live`; anything else refuses to start).
+The gateway's operations are also limited by VOX_AGENT_OPERATIONS and its requests by VOX_AGENT_DOMAINS, as the API's are.
 
 Whatever the caller asks, a synthetic call is never placed to an emergency or service number (911, 933, 988, N11, with or without a leading
 1 or an outside-line digit): the operator's rule, kept here too so a mistake in the caller cannot place one (audit VOX-B-3).
@@ -65,6 +71,7 @@ SOUND = re.compile(r"^photonvox-[0-9a-f]{32}\.wav$")
 # The digits of a number no synthetic call may go to: 911, 933 (emergency), 988 (crisis line), N11 service codes, each also after a 1 or an
 # outside-line digit (9911, 1911, 8933...). The same list as engine/live/test_calls.sh.
 NEVER_DIALED = re.compile(r"1?[0-9]?(?:911|933|988|[2-8]11)")
+GATEWAY_OPERATIONS = frozenset({"live"})        # all that vox-gateway's own secret may ever call (A1-PLAN D19); read only
 FOUND = re.compile(r"PhotonVox-synthetic token=(\w+) (?:reached=([^\s)]+)|route=([^\s)]+) gateways=([^\s)]+) dial=([^\s)]*))"
                    r"|PhotonVox blocked (\w+) .* token=(\w+)")
 
@@ -101,6 +108,17 @@ class Config:
         if unknown or not wanted:
             raise SystemExit(f"VOX_AGENT_OPERATIONS: unknown operation {', '.join(unknown) or '(none listed)'}; known: {', '.join(sorted(names))}")
         self.operations = frozenset(names[w] for w in wanted)
+        # A second, optional client: vox-gateway on this engine (docs/A1-PLAN.md D19, §12.4), with its own secret, which may call only the
+        # operations in GATEWAY_OPERATIONS (`live`: presence and park slots), and only those this engine allows at all.
+        self.gateway_secret = e.get("VOX_AGENT_GATEWAY_SECRET", "")
+        if self.gateway_secret and len(self.gateway_secret) < 32:
+            raise SystemExit("VOX_AGENT_GATEWAY_SECRET must be 32 characters or more when it is set")
+        if self.gateway_secret and hmac.compare_digest(self.gateway_secret.encode(), self.secret.encode()):
+            raise SystemExit("VOX_AGENT_GATEWAY_SECRET must differ from VOX_AGENT_SECRET")
+        gateway = {w.strip() for w in e.get("VOX_AGENT_GATEWAY_OPERATIONS", ",".join(GATEWAY_OPERATIONS)).split(",") if w.strip()}
+        if not gateway or not gateway <= GATEWAY_OPERATIONS:
+            raise SystemExit(f"VOX_AGENT_GATEWAY_OPERATIONS: only {', '.join(sorted(GATEWAY_OPERATIONS))} may be given to vox-gateway")
+        self.gateway_operations = frozenset(names[w] for w in gateway)
 
 
 def esl_password(path: str) -> str:
@@ -467,6 +485,17 @@ def verify(secret: str, header: str, method: str, path: str, body: bytes, replay
     return hmac.compare_digest(want, given) and replay.first(nonce, now)
 
 
+def client(cfg: Config, header: str, method: str, path: str, body: bytes, replay: Replay, now: Optional[float] = None) -> Optional[str]:
+    """Who signed the request: "api" (VOX_AGENT_SECRET, PhotonVox's API), "gateway" (VOX_AGENT_GATEWAY_SECRET, vox-gateway on this
+    engine), or None. The main secret is tried first. A nonce is spent only by the secret that signed it, so one replay set serves both."""
+    now = time.time() if now is None else now
+    if verify(cfg.secret, header, method, path, body, replay, now):
+        return "api"
+    if cfg.gateway_secret and verify(cfg.gateway_secret, header, method, path, body, replay, now):
+        return "gateway"
+    return None
+
+
 # ---- the HTTP side ----
 
 def make_handler(cfg: Config, replay: Replay):
@@ -475,8 +504,9 @@ def make_handler(cfg: Config, replay: Replay):
         sys_version = ""
         timeout = 30          # a client that stops sending is dropped
 
-        def log_message(self, fmt: str, *args: Any) -> None:     # one line per request, never bodies
-            print(f"{self.address_string()} {self.command} {self.path} {args[1] if len(args) > 1 else ''}", flush=True)
+        def log_message(self, fmt: str, *args: Any) -> None:     # one line per request, never bodies; vox-gateway's are marked
+            who = " client=gateway" if getattr(self, "who", None) == "gateway" else ""
+            print(f"{self.address_string()} {self.command} {self.path} {args[1] if len(args) > 1 else ''}{who}", flush=True)
 
         def _send(self, code: int, payload: Dict[str, Any]) -> None:
             data = json.dumps(payload).encode()
@@ -487,6 +517,7 @@ def make_handler(cfg: Config, replay: Replay):
             self.wfile.write(data)
 
         def _handle(self) -> None:
+            self.who: Optional[str] = None
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -499,9 +530,12 @@ def make_handler(cfg: Config, replay: Replay):
             if not plausible(signature):          # nothing is read for a request that cannot be signed (VOX-B-11)
                 return self._send(401, {"error": "bad signature"})
             body = self.rfile.read(length) if length else b""
-            if not verify(cfg.secret, signature, self.command, self.path, body, replay):
+            self.who = client(cfg, signature, self.command, self.path, body, replay)
+            if self.who is None:
                 return self._send(401, {"error": "bad signature"})
-            op = ROUTES.get((self.command, self.path)) if (self.command, self.path) in cfg.operations else None
+            # vox-gateway's secret reaches only its own operations, and only those this engine allows at all; anything else does not exist
+            allowed = cfg.operations if self.who == "api" else cfg.operations & cfg.gateway_operations
+            op = ROUTES.get((self.command, self.path)) if (self.command, self.path) in allowed else None
             if op is None:
                 return self._send(404, {"error": "no such operation"})
             try:

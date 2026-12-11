@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import vox_agent as va  # noqa: E402
 
 SECRET = "s" * 40
+GATEWAY = "g" * 40                  # vox-gateway's own secret (VOX_AGENT_GATEWAY_SECRET): `live` only
 UUID1 = "6f3212f7-3e30-496b-96b6-2d6b083a4d87"
 PARKED = "7d0c5a10-0000-4000-8000-000000000001"          # a call parked in x.test's lot, by a transfer at 1794674300
 REPLIES = {
@@ -98,7 +99,8 @@ def agent(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     conf = tmp_path / "event_socket.conf.xml"
     conf.write_text('<configuration><settings><param name="password" value="ClueCon"/></settings></configuration>')
-    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_BIND": "127.0.0.1:0", "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
+    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_BIND": "127.0.0.1:0",
+                     "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
                      "VOX_AGENT_ESL_CONF": str(conf), "VOX_AGENT_CACHE": str(cache), "VOX_AGENT_LOG": str(log),
                      "VOX_AGENT_FUSIONPBX": str(tmp_path), "VOX_AGENT_PHP": str(php)})
     srv = va.serve(cfg)
@@ -335,6 +337,98 @@ def test_at_most_a_lots_worth_of_parked_calls_is_read(agent, monkeypatch):
     assert [p["slot"] for p in call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"]] == ["5901", "5902"]
 
 
+# ---- vox-gateway's own secret (A1-PLAN D19, §12.4) ----
+
+def test_the_gateways_secret_reads_live_and_nothing_else(agent):
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    assert code == 200 and r["parked"] == [{"slot": "5901", "since": 1794674300}] and r["registrations"]
+    before = list(FakeESL.commands)
+    check = {"kind": "route", "number": "19005550100", "domain_name": "x.sip.test", "domain_uuid": UUID1, "token": "0123456789abcdef"}
+    for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]}),
+                               ("POST", "/v1/rescan", {"profiles": ["external"], "kill": [UUID1]}), ("POST", "/v1/reloadacl", {}),
+                               ("POST", "/v1/seed-domain", {}), ("POST", "/v1/check", check),
+                               ("POST", "/v1/door-calls", {"domain_name": "x.test", "extension": "701", "since": 0}),
+                               ("POST", "/v1/sound", {"domain_name": "x.test", "name": "photonvox-" + "e" * 32 + ".wav", "data": ""})):
+        assert call(agent, method, path, body, secret=GATEWAY) == (404, {"error": "no such operation"}), path
+    assert FakeESL.commands == before                                  # nothing reached FreeSWITCH
+    assert (agent["cache"] / "dialplan.x.test").exists() and not (agent["tmp"] / "php.ran").exists()
+    assert call(agent, "GET", "/v1/status")[0] == 200                  # the API's secret still reaches everything
+
+
+def test_a_wrong_secret_is_refused_and_the_gateways_only_where_it_is_configured(agent):
+    for secret in ("x" * 40, GATEWAY[:-1] + "h", SECRET + GATEWAY):
+        assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=secret) == (401, {"error": "bad signature"})
+    agent["cfg"].gateway_secret = ""                                   # an engine without the gateway's line
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY) == (401, {"error": "bad signature"})
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[0] == 200
+
+
+def test_a_gateway_signature_cannot_be_replayed_or_moved(agent):
+    data = json.dumps({"domain_name": "x.test"}).encode()
+    sig = va.sign(GATEWAY, "POST", "/v1/live", data)
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=sig)[0] == 200
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=sig)[0] == 401          # the same signature twice
+    assert call(agent, "POST", "/v1/live", {"domain_name": "y.test"}, sig=va.sign(GATEWAY, "POST", "/v1/live", data))[0] == 401
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, t=int(time.time()) - 400, secret=GATEWAY)[0] == 401
+    # one replay set for both clients: a nonce the API spent cannot be spent again under the gateway's secret
+    t, nonce = int(time.time()), "ab" * 12
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=va.sign(SECRET, "POST", "/v1/live", data, t, nonce))[0] == 200
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, sig=va.sign(GATEWAY, "POST", "/v1/live", data, t, nonce))[0] == 401
+
+
+def test_who_signed(agent):
+    cfg, replay, body = agent["cfg"], va.Replay(), b"{}"
+    assert va.client(cfg, va.sign(SECRET, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) == "api"
+    assert va.client(cfg, va.sign(GATEWAY, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) == "gateway"
+    assert va.client(cfg, va.sign("z" * 40, "POST", "/v1/live", body), "POST", "/v1/live", body, replay) is None
+    assert va.client(cfg, "nonsense", "POST", "/v1/live", body, replay) is None
+
+
+def test_the_gateway_is_held_to_the_engines_operations_and_domains(agent):
+    cfg = agent["cfg"]
+    cfg.domains = frozenset({"x.test"})
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "other.test"}, secret=GATEWAY)
+    assert code == 400 and "not a domain PhotonVox manages" in r["error"]
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test; hupall"}, secret=GATEWAY)[0] == 400
+    cfg.operations = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_OPERATIONS": "status,check"}).operations
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY) == (404, {"error": "no such operation"})
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}) == (404, {"error": "no such operation"})
+
+
+def test_the_gateways_requests_are_marked_in_the_log_and_the_secret_never_is(agent, capsys):
+    call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    call(agent, "POST", "/v1/reloadacl", {}, secret=GATEWAY)
+    call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    lines = [x for x in capsys.readouterr().out.splitlines() if "/v1/" in x]
+    assert [x.split(" ", 1)[1] for x in lines] == ["POST /v1/live 200 client=gateway", "POST /v1/reloadacl 404 client=gateway",
+                                                   "POST /v1/live 200"]
+    assert GATEWAY not in "\n".join(lines) and SECRET not in "\n".join(lines)
+
+
+@pytest.mark.parametrize("env,refusal", [
+    ({"VOX_AGENT_GATEWAY_SECRET": "g" * 31}, "VOX_AGENT_GATEWAY_SECRET must be 32"),
+    ({"VOX_AGENT_GATEWAY_SECRET": SECRET}, "must differ from VOX_AGENT_SECRET"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": "status"}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": "live,check"}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": ""}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_GATEWAY_OPERATIONS": " , "}, "VOX_AGENT_GATEWAY_OPERATIONS"),
+    ({"VOX_AGENT_GATEWAY_OPERATIONS": "sound"}, "VOX_AGENT_GATEWAY_OPERATIONS"),           # refused even before a secret is set
+])
+def test_the_gateways_settings_that_refuse_to_start(env, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", **env})
+
+
+def test_the_gateways_settings_that_start():
+    base = {"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"}
+    cfg = va.Config(base)
+    assert cfg.gateway_secret == "" and cfg.gateway_operations == {("POST", "/v1/live")}       # no second client unless a secret is set
+    for ops in (None, "live", " live ", "live,live"):
+        cfg = va.Config({**base, "VOX_AGENT_GATEWAY_SECRET": GATEWAY, **({} if ops is None else {"VOX_AGENT_GATEWAY_OPERATIONS": ops})})
+        assert cfg.gateway_secret == GATEWAY and cfg.gateway_operations == {("POST", "/v1/live")}
+    assert va.GATEWAY_OPERATIONS == {"live"}
+
+
 def test_a_line_written_just_before_the_log_rotated_is_still_read(tmp_path):
     log = tmp_path / "freeswitch.log"
     (tmp_path / "freeswitch.log.1").write_text("old " * 10 + "PhotonVox-synthetic token=abc reached=100\n")
@@ -385,6 +479,25 @@ def test_photonvoxs_own_client_speaks_to_this_agent(agent):
         a.check("route", "911", "x.sip.test", UUID1, "fedcba9876543211")
     with pytest.raises(AgentError, match="401"):
         HttpAgent(agent["url"], "x" * 40).reload_acl()
+
+
+def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
+    """The same HttpAgent (api/app/engine/agent.py) holding the gateway's secret, as vox-gateway's Go client will sign: `live` answers,
+    with `parked`; every other operation is refused as absent, and a wrong secret is refused."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "api"))
+    from app.engine.agent import AgentError, HttpAgent
+    a = HttpAgent(agent["url"], GATEWAY)
+    r = a.live("x.test")
+    assert r["parked"] == [{"slot": "5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
+    for refused in (a.status, a.reload_acl, a.seed_domain, lambda: a.clear_cache(["dialplan.x.test"]),
+                    lambda: a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543212"),
+                    lambda: a.door_calls("x.test", "701", 0)):
+        with pytest.raises(AgentError, match="404"):
+            refused()
+    assert not any(c.startswith("originate") for c in FakeESL.commands)
+    with pytest.raises(AgentError, match="401"):
+        HttpAgent(agent["url"], "x" * 40).live("x.test")
+    assert HttpAgent(agent["url"], SECRET).live("x.test")["parked"] == r["parked"]        # the API's own secret reads the same
 
 
 def test_a_spoken_greeting_is_written_whole_into_the_domains_recordings(agent, tmp_path):
