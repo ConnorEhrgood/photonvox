@@ -20,6 +20,8 @@ CRITICAL = [
     "app/document/policy.py",   # who may open up calling, change numbers, or reach outside their sites (review H1)
     "app/emergency.py",         # what the carrier is told about where each number is (911, decision 31)
     "app/engine/fusionpbx.py",  # the engine rows: every one in its own domain, call classes anchored, 911 and the block route as built
+    "app/monitor/classify.py",  # which registrations count as a phone (an app or a softphone never hides a desk phone's absence)
+    "app/monitor/useragent.py", # the User-Agent table classify reads
 ]
 
 data = json.load(open(sys.argv[1]))["files"]
