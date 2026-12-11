@@ -1,0 +1,14 @@
+{
+  "why": "sdp is a string",
+  "direction": "to_gateway",
+  "field": "/body/sdp",
+  "message": {
+    "id": "m-0005",
+    "type": "answer",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "call_id": "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+      "sdp": null
+    }
+  }
+}

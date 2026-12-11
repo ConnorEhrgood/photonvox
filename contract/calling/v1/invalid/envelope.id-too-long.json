@@ -1,0 +1,11 @@
+{
+  "why": "ids are 1-64 characters",
+  "direction": "to_gateway",
+  "field": "/id",
+  "message": {
+    "id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "type": "ice",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {}
+  }
+}

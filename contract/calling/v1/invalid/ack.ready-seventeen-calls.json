@@ -1,0 +1,103 @@
+{
+  "why": "ready lists at most 16 calls",
+  "direction": "to_device",
+  "field": "/body/result/calls",
+  "message": {
+    "id": "g-0002",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "m-0001",
+      "ok": true,
+      "result": {
+        "session": "s-Jt4wVb81Rq",
+        "line": {
+          "user": "u-ada",
+          "extension": "201",
+          "name": "Ada Park",
+          "ring": "everywhere",
+          "state": "ready"
+        },
+        "features": [],
+        "limits": {
+          "calls": 3,
+          "message_bytes": 65536
+        },
+        "ice": {
+          "servers": [],
+          "ttl_s": 14400
+        },
+        "calls": [
+          {
+            "call_id": "00000000-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000001-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000002-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000003-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000004-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000005-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000006-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000007-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000008-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000009-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000a-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000b-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000c-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000d-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000e-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "0000000f-0000-4000-8000-000000000000",
+            "state": "active"
+          },
+          {
+            "call_id": "00000010-0000-4000-8000-000000000000",
+            "state": "active"
+          }
+        ]
+      }
+    }
+  }
+}

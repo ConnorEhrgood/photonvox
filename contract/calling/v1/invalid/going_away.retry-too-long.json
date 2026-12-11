@@ -1,0 +1,13 @@
+{
+  "why": "2-5 s",
+  "direction": "to_device",
+  "field": "/body/retry_after_ms",
+  "message": {
+    "id": "g-0020",
+    "type": "going_away",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "retry_after_ms": 60000
+    }
+  }
+}

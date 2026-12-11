@@ -207,7 +207,7 @@ Every command is a read on CT 610. Record each answer with its command in a new 
 **Tests in three languages:**
 - Python: `api/tests/unit/test_calling_contract.py` and `test_gateway_contract.py` (`Draft202012Validator`, as `test_entry.py` does).
 - Go: `gateway/internal/protocol/contract_test.go`, with `santhosh-tekuri/jsonschema/v6` as a test-only dependency and a strict `DisallowUnknownFields` decoder that must agree with the schema on every sample.
-- TS: `packages/calling/test/contract.test.ts` (ajv; the runtime guard must agree with ajv on every sample).
+- TS: `packages/calling/test/contract.test.ts` (ajv; the runtime guard must agree with ajv on every sample), and `test/gateway-contract.test.ts` (ajv over the gateway contract's samples and invalid cases; P1 fix, 2026-12-11).
 
 **Vectors** are reproduced byte-exact in each language:
 - connect, enroll and pair signing strings, with a valid P1363 signature from a **TEST-ONLY** key and negative cases (one bit flipped, a DER encoding, another key, the wrong label, another host);
@@ -218,6 +218,37 @@ Every command is a read on CT 610. Record each answer with its command in a new 
 **P1-specific test:** `test_no_device_message_can_carry_a_sip_password`. It walks every message `$def` and fails on any property named `password`, `secret`, `authorization`, `digest` or `sip_password`. `credential` is allowed only inside `ice.servers[]`.
 
 **Done when:** the three suites validate every good sample, refuse every invalid one with the field named, and reproduce every vector.
+
+**Built (2026-12-11).** [contract/calling/v1/README.md](../contract/calling/v1/README.md) and
+[contract/gateway/v1/README.md](../contract/gateway/v1/README.md) now hold the contract in detail; where they are more exact than §6, they win.
+What P1 settled or changed:
+- The Go decoder (`gateway/internal/protocol`: `Decode`, `Encode`, the message types and constants) reads each object with a walker that
+  marks every key it reads and refuses the rest, naming the field. It does not use encoding/json's `DisallowUnknownFields`, which matches keys
+  case-insensitively and does not say which nested object held the unknown key. The TypeScript guard (`src/core/protocol/guard.ts`, 100%
+  lines and branches from P1 on) is built the same way and checks both directions.
+- A parking slot is 1–4 digits, not 1–3 (§6.2 above). Feature names are a pattern, so an older device never refuses a newer `hello`.
+- An ack's result is told apart by its first field (`session`, `servers`, `sdp`, `slot`, `states`, else empty). A line's `reason` is one of
+  `registry_stale`, `credential_refused`, `no_credential`, `engine_unavailable`, present exactly when the line is unavailable.
+- Every time carries milliseconds, the registry's `until` too. A registry `public_key` is the uncompressed 91-byte P-256 SPKI only.
+- Vectors come from `contract/make_vectors.py` (RFC 6979 signatures, so Python and Go reproduce them byte for byte; WebCrypto verifies).
+  They add strict base64url (Go's decoder skips `\r\n` even in `Strict()`), the connect host from a URL, and pairing-code normalization that
+  refuses non-ASCII before upper-casing (`ß` upper-cases to `SS` in Python and JavaScript, not in Go).
+- `packages/calling` tests get the contract files through vitest's `provide` (no `@types/node`). `gateway/scripts/cover-gate.sh` still
+  allows its targets to be missing while `internal/` holds only `internal/config` and `internal/protocol`.
+
+**Review fixes (2026-12-11).** What changed for the packages that follow:
+- `connect.resume` and `ready.calls` hold up to **16** calls (`protocol.MaxListedCalls`, `MAX_LISTED_CALLS`), not the call cap of 3:
+  emergency calls bypass the cap (§10.7). P5: the gateway never holds more than 16 calls for one device and never ends an emergency call
+  because a `resume` left it out (§10.4, §10.7).
+- P6: a ring's `from` is `protocol.NormalizeCaller` of the From header, so no caller ID stops a ring (§10.6; calling README "Caller ID",
+  vectors `callers`).
+- P5, P3: the registry PUT is at most **16 MiB** (was 2 MiB), so every snapshot the schema accepts fits; vox-api writes compact JSON and
+  leaves out the oldest tombstones first. The rules across fields and DELETE's kept revision are in the gateway README, with stateful cases
+  in `contract/gateway/v1/semantic/` that P5's `internal/registry` must answer.
+- P5, P7, P9, A3: one valid signature vector has a short `r` or `s` (left-padded); its unpadded form is a negative case.
+- P6: the pickup template is `*{slot}` (§10.2).
+- The Python suite proves every place in both contracts is closed (no open object, map or item-less array outside the two named maps
+  and `$defs/result`), and the TypeScript suite runs ajv over the gateway contract too.
 
 ### P2: vox-api links, devices and pairing (spec §7, §8.1–8.3)
 
@@ -397,7 +428,7 @@ Either can slip to A3 without blocking GATE A1.
 | Type | Dir | Body | Ack result / follow-up | Feature |
 |---|---|---|---|---|
 | `hello` | G→D | `{protocol: 1, nonce: b64url(32 bytes), server_time, expires_in_s: 30, features: [...]}` | first frame; not acked | core |
-| `connect` | D→G | `{device_id, sig: b64url(64 bytes), platform: browser\|desktop\|ios\|android, app_version, resume: [call_id ≤ 3]}` | `{session, line: {user, extension, name, ring, state: ready\|unavailable, reason?}, features, limits: {calls: 3, message_bytes: 65536}, ice: {servers, ttl_s}, calls: [{call_id, state}]}`. On failure: no ack, close 4401 (or `signed_out` then 4410, §6.3) | core |
+| `connect` | D→G | `{device_id, sig: b64url(64 bytes), platform: browser\|desktop\|ios\|android, app_version, resume: [call_id ≤ 16]}` | `{session, line: {user, extension, name, ring, state: ready\|unavailable, reason?}, features, limits: {calls: 3, message_bytes: 65536}, ice: {servers, ttl_s}, calls: [{call_id, state}] ≤ 16}` (P1, 2026-12-11: both lists hold 16, not 3, because emergency calls bypass the cap of 3, §10.7). On failure: no ack, close 4401 (or `signed_out` then 4410, §6.3) | core |
 | `ping` | G→D | `{}` | `{}` | core |
 | `ice` | D→G | `{}` | `{servers: [{urls[], username?, credential?}], ttl_s}` | core |
 | `call` | D→G | `{call_id, to, sdp}` (offer) | `{}` = setup started; then `progress`, `answered` or `bye` | core |
@@ -414,7 +445,7 @@ Either can slip to A3 without blocking GATE A1.
 | `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces: call_id}` (attended; both calls this device's) | `{}` once the REFER is accepted | `transfer` |
 | `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?}` | `{}` | `transfer` |
 | `park` | D→G | `{call_id}` | `{slot: string\|null}` | `park` |
-| `pickup` | D→G | `{call_id, slot: ^[0-9]{1,3}$, sdp}` | like `call` | `park` |
+| `pickup` | D→G | `{call_id, slot: ^[0-9]{1,4}$, sdp}` (P1, 2026-12-11: 1–4 digits, because FusionPBX's slots are `*5901`–`*5999`, SPIKES §2e) | like `call` | `park` |
 | `line` | G→D | `{user, extension, name, ring, state, reason?}` when the registry changes this device's line | `{}` | core |
 | `presence_watch` | D→G | `{}` (own domain) | `{states: [...], parked: [...]}` | `presence` |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
@@ -473,8 +504,8 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
 
 | Route | Body / answer |
 |---|---|
-| `PUT /v1/registry/{domain}` (≤ 2 MiB) | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
-| `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. |
+| `PUT /v1/registry/{domain}` (≤ 16 MiB; P1, 2026-12-11: 2 MiB could not carry every snapshot the schema accepts, gateway README "Size") | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
+| `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. The revision must be newer than the current one, and the gateway keeps it after the drop, so an older PUT cannot bring the domain back (P1, 2026-12-11; gateway README). |
 | `GET /v1/registry` | `{"domains": {"<domain>": revision}}` |
 | `GET /v1/status` | §10.8 |
 | `GET /v1/devices/seen` | `{"<device_id>": "<last connect, ISO>"}` |
@@ -498,7 +529,7 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
   ],
   "devices": [
     {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "wake": "none", "state": "active"},
-    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "state": "signed_out", "until": "2027-01-14T00:00:00Z"}
+    {"id": "uuid", "user": "u-ada", "platform": "browser", "public_key": "<SPKI b64url>", "state": "signed_out", "until": "2027-01-14T00:00:00.000Z"}
   ]
 }
 ```
@@ -796,7 +827,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | `VOX_GATEWAY_FS_WS` | `ws://127.0.0.1:5091` | the host is not loopback |
 | `VOX_GATEWAY_STUN_URLS`, `_TURN_URLS`, `_TURN_TTL` | `stun:10.10.0.60:3478`; `turn:…:3478?transport=udp`, `…tcp`, `turns:…:5349`; `4h` | |
 | `VOX_GATEWAY_AGENT_URL` | `http://10.10.0.60:8780` (reached over `lo`) | not an inside address |
-| `VOX_GATEWAY_PARK_CODE`, `_PICKUP_TEMPLATE` | from L0 (for example `*5900`, `*59{slot}`) | pattern mismatch |
+| `VOX_GATEWAY_PARK_CODE`, `_PICKUP_TEMPLATE` | from L0: `*5900`, `*{slot}` (P1, 2026-12-11: a slot is the valet slot's digits, `5901`–`5999`, so `*{slot}` dials `*5901`; SPIKES §2e) | pattern mismatch |
 | `VOX_GATEWAY_EMERGENCY` | extra emergency numbers (911 and 933 are built in) | |
 | `VOX_GATEWAY_REGISTRY_MAX_SILENCE`, `_DRAIN_MAX`, `_MAX_SESSIONS`, `_LOG_LEVEL` | `168h`, `300s`, `5000`, `info` | |
 
@@ -815,8 +846,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 **Applying a `PUT`:**
 1. Check the signature (header before body), then the size.
 2. `instance_id` must equal the configured one.
-3. The revision must be greater than the current one.
-4. Open the seal with `secret`, then `previous-secret`, and validate against the schema.
+3. The revision must be greater than the current one (a DELETE's revision counts: the gateway keeps it after dropping the domain).
+4. Open the seal with `secret`, then `previous-secret`, and validate against the schema, then against the rules across fields: the snapshot matches its envelope and URL; device ids, public keys, line users and extensions are unique; lines are exactly the users with an active device; no other domain holds one of its device ids (P1, 2026-12-11; gateway README "Rules across fields", cases in `contract/gateway/v1/semantic/`).
 5. Write the **envelope as received** to `$STATE_DIRECTORY/registry/<domain>.json` (0600, fsync, then rename: Guard's `writeDurable`). Plaintext never touches disk.
 6. Swap the in-memory index (`device_id → (domain, device)`, `(domain, user) → line`) atomically.
 7. Reconcile:
@@ -844,7 +875,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 3. Verify: the device is in the index, the SPKI is P-256, and the signature is valid over `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>` for one of `PUBLIC_NAMES`.
    - A tombstone with a valid signature gets `signed_out` and close 4410.
    - Anything else gets close 4401. That includes unknown device, bad signature, wrong host, wrong curve and DER encoding.
-4. One session per device: a newer one replaces the older (4409) and takes over the calls listed in `resume`.
+4. One session per device: a newer one replaces the older (4409) and takes over the calls listed in `resume`. `ready.calls` lists every call the gateway holds for the device (up to 16, §10.7).
 5. Ack with `ready`, then register the device if it is registrable (§10.5).
 
 **While the session lasts:**
@@ -852,7 +883,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 - messages are limited to 20 a second (burst 40);
 - frames larger than 64 KiB close the session with 4413.
 
-**On close:** a 30 s grace for `resume` of calls, then BYE. A browser device stays registered for 60 s, then `Expires: 0` (D12).
+**On close:** a 30 s grace for `resume` of calls, then BYE, **except an emergency call**: it stays up until the far end hangs up or the device sends `bye` for it, even when a newer session's `resume` leaves it out (D15; P1, 2026-12-11). A browser device stays registered for 60 s, then `Expires: 0` (D12).
 
 ### 10.5 SIP towards FreeSWITCH (`apps` profile, 127.0.0.1)
 
@@ -877,7 +908,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 2. Auto-answer markers (`Call-Info: …answer-after`, an intercom or auto-answer `Alert-Info`): 480 (D16).
 3. Device not connected: 480. This is where `Pusher.Wake` plugs in at A3; `NoPush` in A1.
 4. The device already has 3 calls: 486.
-5. Otherwise: 100, then 180 at once, then `ring` with the offer and fresh TURN credentials.
+5. Otherwise: 100, then 180 at once, then `ring` with the offer and fresh TURN credentials. Its `from` is `protocol.NormalizeCaller` of the From header's user part and display name, so an odd caller ID (none, spaces, `%2B`, a long or tab-holding name) never stops the ring (P1, 2026-12-11; calling README "Caller ID").
 6. `answer`: 200 OK with the device's SDP, then wait for the ACK.
 7. `decline`: 486 (busy) or 603 (decline).
 8. A CANCEL from FreeSWITCH gives `cancel`, with reason `answered_elsewhere` when the Reason header is `SIP;cause=200`, otherwise `caller_gone`.
@@ -912,6 +943,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | Sessions | per §10.4 |
 
 **Emergency numbers bypass every call limit, the drain refusal and the device call cap.** A number counts as emergency when its digits, after normalization, match `^[1-9]?(911|933)$`, equal `112`, or are listed in `VOX_GATEWAY_EMERGENCY`. These calls still need an authenticated session. A broad match is harmless: it exempts a call from limits but never changes its route.
+
+**The one bound on emergency calls** (P1, 2026-12-11): the gateway never holds more than 16 calls for one device (`protocol.MaxListedCalls`), emergency calls included, and refuses a 17th call of any kind with `too_many`. That is the most `connect.resume` and `ready.calls` can list (`limits.calls` at its most, 10, and six emergency calls beside them), so a reconnecting device always gets every call back. **Lead: confirm.**
 
 ### 10.8 Status, metrics, logs
 
@@ -957,7 +990,7 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 **Unit:**
 - protocol: every contract sample, strict decode, fuzz;
 - devauth: vectors and every negative;
-- registry: seal vectors, tamper, wrong AAD, foreign instance, revision rule, an equal but different body gets 409, persistence round trip with 0600/0700 checked, "no plaintext on disk", tombstones;
+- registry: seal vectors, tamper, wrong AAD, foreign instance, revision rule, an equal but different body gets 409, every `contract/gateway/v1/semantic/` case (the rules across fields and DELETE's kept revision), persistence round trip with 0600/0700 checked, "no plaintext on disk", tombstones;
 - admin: unsigned, stale, replayed and wrong-path requests refused before the body is read; body cap; ported from `agent/tests/test_vox_agent.py`;
 - limits: the emergency exemption across number forms;
 - config: each refusal;
@@ -975,7 +1008,7 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 
 **Scenarios:**
 1. register on connect; unregister after the 60 s grace;
-2. incoming answered, declined, canceled, and answered elsewhere;
+2. incoming answered, declined, canceled, and answered elsewhere; incoming from each caller ID in `contract/calling/v1/vectors.json` `callers` rings with that `from`;
 3. INVITE to a disconnected browser device gets 480;
 4. outgoing with 407, answered and canceled; a `to` containing `@` is refused and no INVITE is sent;
 5. hold, resume, and a remote re-offer;

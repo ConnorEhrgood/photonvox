@@ -1,0 +1,16 @@
+{
+  "why": "UUIDs are lower case",
+  "direction": "to_gateway",
+  "field": "/body/device_id",
+  "message": {
+    "id": "m-0001",
+    "type": "connect",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "device_id": "6A9E2F14-3B7C-4D18-A5E0-9C4B2D7F1E36",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZA",
+      "platform": "browser",
+      "app_version": "0.1.0"
+    }
+  }
+}

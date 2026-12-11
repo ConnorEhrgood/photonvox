@@ -1,0 +1,8 @@
+{
+  "id": "g-0019",
+  "type": "signed_out",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "reason": "revoked"
+  }
+}

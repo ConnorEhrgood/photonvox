@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vox.photonind.com/contract/gateway/v1/registry.schema.json",
+  "title": "PhotonVox gateway registry snapshot, version 1 (photonvox-registry.v1)",
+  "description": "docs/A1-PLAN.md §6.4 and contract/gateway/v1/README.md. One phone system's lines and app devices, as vox-api seals it into PUT /v1/registry/{domain}. Never on disk or on the wire in this form.",
+  "type": "object",
+  "properties": {
+    "schema": {"const": "photonvox-registry.v1"},
+    "instance_id": {"$ref": "#/$defs/uuid"},
+    "phone_system_id": {"$ref": "#/$defs/uuid"},
+    "tenant_id": {"$ref": "#/$defs/uuid"},
+    "domain": {"$ref": "#/$defs/domain"},
+    "revision": {"$ref": "#/$defs/revision"},
+    "issued_at": {"$ref": "#/$defs/timestamp"},
+    "status": {"enum": ["active", "suspended"]},
+    "lines": {"description": "Only users with at least one active device (A1-PLAN D5). At most 2000: the phone-system document's users.", "type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/line"}},
+    "devices": {"description": "Active devices, and signed-out tombstones kept 30 days so their holder can be told to wipe. At most 20000: 2000 lines of at most 10 active devices; vox-api leaves out the oldest tombstones first to stay within it (README Size).", "type": "array", "maxItems": 20000, "items": {"$ref": "#/$defs/device"}}
+  },
+  "required": ["schema", "instance_id", "phone_system_id", "tenant_id", "domain", "revision", "issued_at", "status", "lines", "devices"],
+  "additionalProperties": false,
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "timestamp": {"description": "RFC 3339 in UTC with milliseconds.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},
+    "domain": {"description": "The phone system's FusionPBX domain, lower case.", "type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"},
+    "revision": {"description": "max(previous + 1, unix ms) (A1-PLAN D3); at most 2^53 - 1 so JavaScript reads it exactly.", "type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "user_key": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+    "public_key": {"description": "The device's P-256 public key: the 91-byte uncompressed SubjectPublicKeyInfo in base64url (its fixed 27-byte header, then the point).", "type": "string", "pattern": "^MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-]{85}[AQgw]$"},
+    "line": {
+      "type": "object",
+      "properties": {
+        "user": {"$ref": "#/$defs/user_key"},
+        "extension": {"type": "string", "pattern": "^[1-8][0-9]{1,4}$"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[^<>%\\x00-\\x1f\\x7f]+$"},
+        "ring": {"enum": ["everywhere", "app", "desk"]},
+        "credential": {"description": "The extension's SIP password, or null when PhotonVox holds none for it (the line is then unavailable).", "type": ["string", "null"], "pattern": "^[!-~]{8,128}$"}
+      },
+      "required": ["user", "extension", "name", "ring", "credential"],
+      "additionalProperties": false
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/uuid"},
+        "user": {"$ref": "#/$defs/user_key"},
+        "platform": {"enum": ["browser", "desktop", "ios", "android"]},
+        "public_key": {"$ref": "#/$defs/public_key"},
+        "wake": {"description": "How the gateway may wake the device for a call. Always none in A1; A3 adds push (the gateway first, then vox-api).", "enum": ["none"]},
+        "state": {"enum": ["active", "signed_out"]},
+        "until": {"description": "A tombstone's end.", "$ref": "#/$defs/timestamp"}
+      },
+      "required": ["id", "user", "platform", "public_key", "state"],
+      "additionalProperties": false,
+      "if": {"properties": {"state": {"const": "active"}}, "required": ["state"]},
+      "then": {"required": ["wake"], "properties": {"until": false}},
+      "else": {"required": ["until"], "properties": {"wake": false}}
+    }
+  }
+}

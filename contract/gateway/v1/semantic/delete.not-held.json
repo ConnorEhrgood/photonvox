@@ -1,0 +1,13 @@
+{
+  "why": "a DELETE of a domain the gateway does not hold: 200, and the revision is kept",
+  "request": {
+    "method": "DELETE",
+    "domain": "a1.vox.test",
+    "instance_id": "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
+    "revision": 1765483200123
+  },
+  "status": 200,
+  "answer": {
+    "revision": 1765483200123
+  }
+}

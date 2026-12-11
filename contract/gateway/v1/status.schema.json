@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vox.photonind.com/contract/gateway/v1/status.schema.json",
+  "title": "PhotonVox gateway status, version 1: the GET /v1/status answer",
+  "description": "docs/A1-PLAN.md §10.8 and contract/gateway/v1/README.md. Counters only: never a secret, a number, an address or a key. The heartbeat file /run/vox-gateway/status.json holds the same. $defs/health is the unsigned /healthz and /readyz answer.",
+  "type": "object",
+  "properties": {
+    "version": {"$ref": "#/$defs/version"},
+    "started_at": {"$ref": "#/$defs/timestamp"},
+    "instance_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "draining": {"type": "boolean"},
+    "registry": {
+      "type": "object",
+      "properties": {
+        "domains": {"$ref": "#/$defs/count"},
+        "devices": {"$ref": "#/$defs/count"},
+        "lines": {"$ref": "#/$defs/count"},
+        "stale": {"description": "No authenticated admin request for REGISTRY_MAX_SILENCE.", "type": "boolean"},
+        "last_admin_contact": {"description": "null until the first signed admin request.", "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"}
+      },
+      "required": ["domains", "devices", "lines", "stale", "last_admin_contact"],
+      "additionalProperties": false
+    },
+    "fs": {
+      "type": "object",
+      "properties": {
+        "connected": {"type": "boolean"},
+        "since": {"description": "When the WebSocket to FreeSWITCH last connected or dropped.", "$ref": "#/$defs/timestamp"},
+        "registrations": {
+          "type": "object",
+          "properties": {"ok": {"$ref": "#/$defs/count"}, "failed": {"$ref": "#/$defs/count"}, "pending": {"$ref": "#/$defs/count"}},
+          "required": ["ok", "failed", "pending"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["connected", "since", "registrations"],
+      "additionalProperties": false
+    },
+    "sessions": {"$ref": "#/$defs/count"},
+    "calls": {
+      "type": "object",
+      "properties": {
+        "active": {"$ref": "#/$defs/count"},
+        "setup": {"$ref": "#/$defs/count"},
+        "since_start": {
+          "type": "object",
+          "properties": {"answered": {"$ref": "#/$defs/count"}, "failed": {"$ref": "#/$defs/count"}, "canceled": {"$ref": "#/$defs/count"}},
+          "required": ["answered", "failed", "canceled"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["active", "setup", "since_start"],
+      "additionalProperties": false
+    },
+    "security_5m": {
+      "type": "object",
+      "properties": {"auth_failures": {"$ref": "#/$defs/count"}, "rate_limited": {"$ref": "#/$defs/count"}, "blocked_ips": {"$ref": "#/$defs/count"}},
+      "required": ["auth_failures", "rate_limited", "blocked_ips"],
+      "additionalProperties": false
+    },
+    "turn": {
+      "type": "object", "properties": {"issued_5m": {"$ref": "#/$defs/count"}}, "required": ["issued_5m"], "additionalProperties": false
+    },
+    "tls": {
+      "type": "object", "properties": {"not_after": {"$ref": "#/$defs/timestamp"}}, "required": ["not_after"], "additionalProperties": false
+    },
+    "presence": {
+      "type": "object",
+      "properties": {
+        "watchers": {"$ref": "#/$defs/count"},
+        "last_poll_ok": {"description": "null until a poll succeeds.", "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"}
+      },
+      "required": ["watchers", "last_poll_ok"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["version", "started_at", "instance_id", "draining", "registry", "fs", "sessions", "calls", "security_5m", "turn", "tls", "presence"],
+  "additionalProperties": false,
+  "$defs": {
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},
+    "version": {"description": "The build's commit (or dev).", "type": "string", "pattern": "^[0-9A-Za-z._+-]{1,64}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "health": {
+      "description": "GET /healthz (up) and GET /readyz (ready with 200, not_ready with 503). Unsigned, so nothing more.",
+      "type": "object",
+      "properties": {"status": {"enum": ["up", "ready", "not_ready"]}, "version": {"$ref": "#/$defs/version"}},
+      "required": ["status", "version"],
+      "additionalProperties": false
+    }
+  }
+}

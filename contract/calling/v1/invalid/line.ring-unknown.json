@@ -1,0 +1,17 @@
+{
+  "why": "everywhere, app or desk",
+  "direction": "to_device",
+  "field": "/body/ring",
+  "message": {
+    "id": "g-0015",
+    "type": "line",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "user": "u-ada",
+      "extension": "201",
+      "name": "Ada Park",
+      "ring": "nowhere",
+      "state": "ready"
+    }
+  }
+}

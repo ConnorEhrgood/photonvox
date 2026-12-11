@@ -1,0 +1,17 @@
+{
+  "id": "m-0001",
+  "type": "connect",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+    "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZA",
+    "platform": "browser",
+    "app_version": "0.1.0",
+    "resume": [
+      "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24",
+      "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+      "c2e8f1a4-7b3d-4e96-8a05-3d1f9b6c2e70",
+      "e91b4d27-0c6a-4f38-b2d5-8a7e3c1f0b94"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "g-0020",
+  "type": "going_away",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "retry_after_ms": 3500
+  }
+}

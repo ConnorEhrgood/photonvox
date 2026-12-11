@@ -1,0 +1,630 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vox.photonind.com/contract/calling/v1/calling.schema.json",
+  "title": "PhotonVox calling, version 1: one frame between an app device and vox-gateway",
+  "description": "docs/A1-PLAN.md §6.1-6.2 and contract/calling/v1/README.md. Every frame is one message; to_gateway and to_device are the messages each side may receive. Every object refuses fields it does not list.",
+  "oneOf": [
+    {"$ref": "#/$defs/hello"},
+    {"$ref": "#/$defs/connect"},
+    {"$ref": "#/$defs/ping"},
+    {"$ref": "#/$defs/ice"},
+    {"$ref": "#/$defs/call"},
+    {"$ref": "#/$defs/progress"},
+    {"$ref": "#/$defs/answered"},
+    {"$ref": "#/$defs/ring"},
+    {"$ref": "#/$defs/answer"},
+    {"$ref": "#/$defs/decline"},
+    {"$ref": "#/$defs/cancel_request"},
+    {"$ref": "#/$defs/cancel_notice"},
+    {"$ref": "#/$defs/bye"},
+    {"$ref": "#/$defs/reoffer"},
+    {"$ref": "#/$defs/dtmf"},
+    {"$ref": "#/$defs/transfer"},
+    {"$ref": "#/$defs/transfer_progress"},
+    {"$ref": "#/$defs/park"},
+    {"$ref": "#/$defs/pickup"},
+    {"$ref": "#/$defs/line"},
+    {"$ref": "#/$defs/presence_watch"},
+    {"$ref": "#/$defs/presence_unwatch"},
+    {"$ref": "#/$defs/presence"},
+    {"$ref": "#/$defs/signed_out"},
+    {"$ref": "#/$defs/going_away"},
+    {"$ref": "#/$defs/ack"}
+  ],
+  "$defs": {
+    "to_gateway": {
+      "description": "What a device sends.",
+      "oneOf": [
+        {"$ref": "#/$defs/connect"},
+        {"$ref": "#/$defs/ice"},
+        {"$ref": "#/$defs/call"},
+        {"$ref": "#/$defs/answer"},
+        {"$ref": "#/$defs/decline"},
+        {"$ref": "#/$defs/cancel_request"},
+        {"$ref": "#/$defs/bye"},
+        {"$ref": "#/$defs/reoffer"},
+        {"$ref": "#/$defs/dtmf"},
+        {"$ref": "#/$defs/transfer"},
+        {"$ref": "#/$defs/park"},
+        {"$ref": "#/$defs/pickup"},
+        {"$ref": "#/$defs/presence_watch"},
+        {"$ref": "#/$defs/presence_unwatch"},
+        {"$ref": "#/$defs/ack"}
+      ]
+    },
+    "to_device": {
+      "description": "What the gateway sends.",
+      "oneOf": [
+        {"$ref": "#/$defs/hello"},
+        {"$ref": "#/$defs/ping"},
+        {"$ref": "#/$defs/progress"},
+        {"$ref": "#/$defs/answered"},
+        {"$ref": "#/$defs/ring"},
+        {"$ref": "#/$defs/cancel_notice"},
+        {"$ref": "#/$defs/bye"},
+        {"$ref": "#/$defs/reoffer"},
+        {"$ref": "#/$defs/transfer_progress"},
+        {"$ref": "#/$defs/line"},
+        {"$ref": "#/$defs/presence"},
+        {"$ref": "#/$defs/signed_out"},
+        {"$ref": "#/$defs/going_away"},
+        {"$ref": "#/$defs/ack"}
+      ]
+    },
+
+    "id": {"description": "A message id: idempotent per session; an ack names it.", "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "timestamp": {"description": "RFC 3339 in UTC with milliseconds.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},
+    "uuid": {"description": "A lower-case UUID: device ids and call ids.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "nonce": {"description": "32 bytes in canonical base64url without padding.", "type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"},
+    "signature": {"description": "ECDSA P-256 over SHA-256, IEEE P1363 r||s (64 bytes), in canonical base64url without padding. DER is refused.", "type": "string", "pattern": "^[A-Za-z0-9_-]{85}[AQgw]$"},
+    "sdp": {"description": "A full SDP offer or answer (non-trickle ICE).", "type": "string", "maxLength": 16384, "pattern": "^v=0"},
+    "dialed": {"description": "A number to call or transfer to: digits, * and #, with an optional leading +. Never a SIP URI.", "type": "string", "pattern": "^\\+?[0-9*#]{1,32}$"},
+    "digits": {"type": "string", "pattern": "^[0-9*#A-D]{1,32}$"},
+    "slot": {"description": "A parking slot as its digits (FusionPBX's valet slots are *5901-*5999 on staging, docs/SPIKES.md §2e; the * is not part of the slot).", "type": "string", "pattern": "^[0-9]{1,4}$"},
+    "user_key": {"description": "A phone user's key in the phone-system document.", "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"},
+    "extension": {"type": "string", "pattern": "^[1-8][0-9]{1,4}$"},
+    "label": {"description": "A name as the phone-system document holds it.", "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[^<>%\\x00-\\x1f\\x7f]+$"},
+    "sentence": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\x00-\\x1f\\x7f]+$"},
+    "platform": {"enum": ["browser", "desktop", "ios", "android"]},
+    "ring_mode": {"enum": ["everywhere", "app", "desk"]},
+    "sip_status": {"type": "integer", "minimum": 300, "maximum": 699},
+    "feature": {"description": "A feature the gateway offers. Known in v1: hold, dtmf, transfer, park, presence. A device ignores names it does not know.", "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+    "features": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/feature"}},
+    "error_code": {"enum": ["bad_request", "unknown_call", "call_gone", "not_allowed", "busy", "too_many", "line_unavailable", "engine_unavailable", "timeout", "not_supported", "draining", "internal"]},
+    "close_code": {"description": "Not a message: the WebSocket close codes (README), listed here so the three languages share one list.", "enum": [1000, 1012, 4400, 4401, 4408, 4409, 4410, 4413, 4429]},
+
+    "ice_server": {
+      "type": "object",
+      "properties": {
+        "urls": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "maxLength": 256, "pattern": "^(stun|stuns|turn|turns):[!-~]+$"}},
+        "username": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"},
+        "credential": {"description": "A short-lived TURN REST credential: the only credential any device message carries.", "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+      },
+      "required": ["urls"],
+      "additionalProperties": false,
+      "if": {"required": ["credential"]},
+      "then": {"required": ["username"]}
+    },
+    "ice_config": {
+      "type": "object",
+      "properties": {
+        "servers": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ice_server"}},
+        "ttl_s": {"type": "integer", "minimum": 60, "maximum": 86400}
+      },
+      "required": ["servers", "ttl_s"],
+      "additionalProperties": false
+    },
+    "line_state": {
+      "description": "The device's line. reason says why it is unavailable: registry_stale, credential_refused, no_credential or engine_unavailable.",
+      "type": "object",
+      "properties": {
+        "user": {"$ref": "#/$defs/user_key"},
+        "extension": {"$ref": "#/$defs/extension"},
+        "name": {"$ref": "#/$defs/label"},
+        "ring": {"$ref": "#/$defs/ring_mode"},
+        "state": {"enum": ["ready", "unavailable"]},
+        "reason": {"enum": ["registry_stale", "credential_refused", "no_credential", "engine_unavailable"]}
+      },
+      "required": ["user", "extension", "name", "ring", "state"],
+      "additionalProperties": false,
+      "if": {"properties": {"state": {"const": "ready"}}, "required": ["state"]},
+      "then": {"properties": {"reason": false}},
+      "else": {"required": ["reason"]}
+    },
+    "presence_state": {
+      "type": "object",
+      "properties": {
+        "extension": {"$ref": "#/$defs/extension"},
+        "state": {"enum": ["available", "ringing", "on_call", "offline"]},
+        "since": {"$ref": "#/$defs/timestamp"}
+      },
+      "required": ["extension", "state", "since"],
+      "additionalProperties": false
+    },
+    "parked_call": {
+      "type": "object",
+      "properties": {"slot": {"$ref": "#/$defs/slot"}, "since": {"$ref": "#/$defs/timestamp"}},
+      "required": ["slot", "since"],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {"$ref": "#/$defs/error_code"},
+        "detail": {"$ref": "#/$defs/sentence"},
+        "sip_status": {"$ref": "#/$defs/sip_status"},
+        "retry_after_ms": {"type": "integer", "minimum": 1, "maximum": 3600000}
+      },
+      "required": ["code", "detail"],
+      "additionalProperties": false
+    },
+
+    "empty": {"type": "object", "properties": {}, "additionalProperties": false},
+    "ready": {
+      "description": "The ack result of connect.",
+      "type": "object",
+      "properties": {
+        "session": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$"},
+        "line": {"$ref": "#/$defs/line_state"},
+        "features": {"$ref": "#/$defs/features"},
+        "limits": {
+          "type": "object",
+          "properties": {
+            "calls": {"type": "integer", "minimum": 1, "maximum": 10},
+            "message_bytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
+          },
+          "required": ["calls", "message_bytes"],
+          "additionalProperties": false
+        },
+        "ice": {"$ref": "#/$defs/ice_config"},
+        "calls": {
+          "description": "Every call the gateway still holds for this device (a resume): at most 16, as connect.resume, because emergency calls bypass limits.calls (README).",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "state": {"enum": ["setup", "ringing", "active"]}},
+            "required": ["call_id", "state"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["session", "line", "features", "limits", "ice", "calls"],
+      "additionalProperties": false
+    },
+    "sdp_result": {
+      "description": "The ack result of reoffer: the answer.",
+      "type": "object", "properties": {"sdp": {"$ref": "#/$defs/sdp"}}, "required": ["sdp"], "additionalProperties": false
+    },
+    "park_result": {
+      "description": "The ack result of park: the slot, or null when the gateway could not tell which.",
+      "type": "object", "properties": {"slot": {"type": ["string", "null"], "pattern": "^[0-9]{1,4}$"}}, "required": ["slot"], "additionalProperties": false
+    },
+    "presence_snapshot": {
+      "description": "The ack result of presence_watch.",
+      "type": "object",
+      "properties": {
+        "states": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/presence_state"}},
+        "parked": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/parked_call"}}
+      },
+      "required": ["states", "parked"],
+      "additionalProperties": false
+    },
+    "result": {
+      "description": "An ack's result, told apart by its first field in this order: session (ready), servers (ice), sdp, slot (park), states (presence_watch), otherwise empty.",
+      "type": "object",
+      "if": {"required": ["session"]}, "then": {"$ref": "#/$defs/ready"},
+      "else": {
+        "if": {"required": ["servers"]}, "then": {"$ref": "#/$defs/ice_config"},
+        "else": {
+          "if": {"required": ["sdp"]}, "then": {"$ref": "#/$defs/sdp_result"},
+          "else": {
+            "if": {"required": ["slot"]}, "then": {"$ref": "#/$defs/park_result"},
+            "else": {
+              "if": {"required": ["states"]}, "then": {"$ref": "#/$defs/presence_snapshot"},
+              "else": {"$ref": "#/$defs/empty"}
+            }
+          }
+        }
+      }
+    },
+
+    "hello": {
+      "description": "G->D, the first frame; not acked.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "hello"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "protocol": {"const": 1},
+            "nonce": {"$ref": "#/$defs/nonce"},
+            "server_time": {"$ref": "#/$defs/timestamp"},
+            "expires_in_s": {"type": "integer", "minimum": 5, "maximum": 120},
+            "features": {"$ref": "#/$defs/features"}
+          },
+          "required": ["protocol", "nonce", "server_time", "expires_in_s", "features"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "connect": {
+      "description": "D->G. sig signs photonvox-connect.v1, the device id, hello's nonce and the host the device dialed (README). Acked with a ready result; a failure is a close, never an ack.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "connect"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "device_id": {"$ref": "#/$defs/uuid"},
+            "sig": {"$ref": "#/$defs/signature"},
+            "platform": {"$ref": "#/$defs/platform"},
+            "app_version": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$"},
+            "resume": {"description": "The calls this device still carries and takes over: at most 16, enough for limits.calls at its most (10) and the emergency calls that bypass that cap (README).", "type": "array", "maxItems": 16, "uniqueItems": true, "items": {"$ref": "#/$defs/uuid"}}
+          },
+          "required": ["device_id", "sig", "platform", "app_version"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "ping": {
+      "description": "G->D every 25 s; the device acks it.",
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"const": "ping"}, "ts": {"$ref": "#/$defs/timestamp"}, "body": {"$ref": "#/$defs/empty"}},
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "ice": {
+      "description": "D->G: fresh STUN/TURN servers. Acked with an ice_config result.",
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"const": "ice"}, "ts": {"$ref": "#/$defs/timestamp"}, "body": {"$ref": "#/$defs/empty"}},
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "call": {
+      "description": "D->G: an outgoing call with the device's offer. The ack means setup started; progress, answered or bye follow.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "call"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "to": {"$ref": "#/$defs/dialed"}, "sdp": {"$ref": "#/$defs/sdp"}},
+          "required": ["call_id", "to", "sdp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "progress": {
+      "description": "G->D: an outgoing call is trying, ringing or has early media.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "progress"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "state": {"enum": ["trying", "ringing", "early"]}, "sdp": {"$ref": "#/$defs/sdp"}},
+          "required": ["call_id", "state"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "answered": {
+      "description": "G->D: an outgoing call was answered; sdp is the answer.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "answered"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "sdp": {"$ref": "#/$defs/sdp"}},
+          "required": ["call_id", "sdp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "ring": {
+      "description": "G->D: an incoming call with FreeSWITCH's offer and fresh ICE servers. The ack means it rings on the device.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "ring"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "call_id": {"$ref": "#/$defs/uuid"},
+            "from": {
+              "type": "object",
+              "properties": {
+                "number": {"type": "string", "pattern": "^[0-9A-Za-z+*#._-]{1,64}$"},
+                "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f]+$"}
+              },
+              "required": ["number"],
+              "additionalProperties": false
+            },
+            "sdp": {"$ref": "#/$defs/sdp"},
+            "ice": {"$ref": "#/$defs/ice_config"}
+          },
+          "required": ["call_id", "from", "sdp", "ice"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "answer": {
+      "description": "D->G: answer a ringing call. Error call_gone when a CANCEL won.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "answer"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "sdp": {"$ref": "#/$defs/sdp"}},
+          "required": ["call_id", "sdp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "decline": {
+      "description": "D->G: stop ringing on this device only (486 busy or 603 decline on its fork).",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "decline"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "reason": {"enum": ["busy", "decline"]}},
+          "required": ["call_id", "reason"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "cancel_request": {
+      "description": "D->G, type cancel: the device gives up its own outgoing call before it is answered.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "cancel"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}},
+          "required": ["call_id"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "cancel_notice": {
+      "description": "G->D, type cancel: an incoming call stopped ringing.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "cancel"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "reason": {"enum": ["answered_elsewhere", "caller_gone", "timeout"]}},
+          "required": ["call_id", "reason"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "bye": {
+      "description": "Both ways: the call ended.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "bye"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "call_id": {"$ref": "#/$defs/uuid"},
+            "reason": {"enum": ["hung_up", "remote_hung_up", "failed", "transferred", "signed_out", "shutdown", "lost"]},
+            "sip_status": {"$ref": "#/$defs/sip_status"}
+          },
+          "required": ["call_id"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "reoffer": {
+      "description": "Both ways (feature hold): a new offer in an answered call. Acked with an sdp_result (the answer).",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "reoffer"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "sdp": {"$ref": "#/$defs/sdp"}, "purpose": {"enum": ["hold", "resume", "ice_restart", "remote"]}},
+          "required": ["call_id", "sdp", "purpose"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "dtmf": {
+      "description": "D->G (feature dtmf): digits as SIP INFO, the fallback when RFC 4733 in the media cannot be sent.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "dtmf"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "digits": {"$ref": "#/$defs/digits"}, "duration_ms": {"type": "integer", "minimum": 40, "maximum": 400}},
+          "required": ["call_id", "digits", "duration_ms"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "transfer": {
+      "description": "D->G (feature transfer): blind with to, attended with replaces (the device's other call), never both.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "transfer"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "to": {"$ref": "#/$defs/dialed"}, "replaces": {"$ref": "#/$defs/uuid"}},
+          "required": ["call_id"],
+          "additionalProperties": false,
+          "if": {"required": ["replaces"]},
+          "then": {"properties": {"to": false}},
+          "else": {"required": ["to"]}
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "transfer_progress": {
+      "description": "G->D (feature transfer): what the REFER's NOTIFYs said.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "transfer_progress"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "call_id": {"$ref": "#/$defs/uuid"},
+            "status": {"enum": ["trying", "ringing", "done", "failed"]},
+            "sip_status": {"type": "integer", "minimum": 100, "maximum": 699}
+          },
+          "required": ["call_id", "status"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "park": {
+      "description": "D->G (feature park): park on the next free slot. The device never names a slot. Acked with a park_result.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "park"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}},
+          "required": ["call_id"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "pickup": {
+      "description": "D->G (feature park): take a parked call, like call.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "pickup"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "slot": {"$ref": "#/$defs/slot"}, "sdp": {"$ref": "#/$defs/sdp"}},
+          "required": ["call_id", "slot", "sdp"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "line": {
+      "description": "G->D: the registry changed this device's line.",
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"const": "line"}, "ts": {"$ref": "#/$defs/timestamp"}, "body": {"$ref": "#/$defs/line_state"}},
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "presence_watch": {
+      "description": "D->G (feature presence): watch the device's own domain. Acked with a presence_snapshot.",
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"const": "presence_watch"}, "ts": {"$ref": "#/$defs/timestamp"}, "body": {"$ref": "#/$defs/empty"}},
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "presence_unwatch": {
+      "description": "D->G (feature presence).",
+      "type": "object",
+      "properties": {"id": {"$ref": "#/$defs/id"}, "type": {"const": "presence_unwatch"}, "ts": {"$ref": "#/$defs/timestamp"}, "body": {"$ref": "#/$defs/empty"}},
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "presence": {
+      "description": "G->D (feature presence, only to a device watching): what changed.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "presence"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "changes": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/presence_state"}},
+            "parked": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/parked_call"}}
+          },
+          "required": ["changes"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "signed_out": {
+      "description": "G->D, then close 4410; not acked. Sent only after a valid signature by a revoked key, so the device wipes its key.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "signed_out"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"reason": {"enum": ["signed_out", "revoked", "removed"]}},
+          "required": ["reason"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "going_away": {
+      "description": "G->D, then close 1012; not acked. The gateway is restarting.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "going_away"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {"retry_after_ms": {"type": "integer", "minimum": 2000, "maximum": 5000}},
+          "required": ["retry_after_ms"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    },
+    "ack": {
+      "description": "Both ways: the answer to a message, within 10 s. ok true carries result, ok false carries error.",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "type": {"const": "ack"}, "ts": {"$ref": "#/$defs/timestamp"},
+        "body": {
+          "type": "object",
+          "properties": {
+            "ack": {"$ref": "#/$defs/id"},
+            "ok": {"type": "boolean"},
+            "result": {"$ref": "#/$defs/result"},
+            "error": {"$ref": "#/$defs/error"}
+          },
+          "required": ["ack", "ok"],
+          "additionalProperties": false,
+          "if": {"properties": {"ok": {"const": true}}, "required": ["ok"]},
+          "then": {"required": ["result"], "properties": {"error": false}},
+          "else": {"required": ["error"], "properties": {"result": false}}
+        }
+      },
+      "required": ["id", "type", "ts", "body"],
+      "additionalProperties": false
+    }
+  }
+}

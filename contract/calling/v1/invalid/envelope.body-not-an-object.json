@@ -1,0 +1,11 @@
+{
+  "why": "a body is an object",
+  "direction": "to_gateway",
+  "field": "/body",
+  "message": {
+    "id": "m-0002",
+    "type": "ice",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": []
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "why": "a ping's body is empty",
+  "direction": "to_device",
+  "field": "/body/x",
+  "message": {
+    "id": "g-0005",
+    "type": "ping",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "x": 1
+    }
+  }
+}

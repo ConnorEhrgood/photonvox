@@ -1,0 +1,38 @@
+{
+  "why": "from has number and name",
+  "direction": "to_device",
+  "field": "/body/from/uri",
+  "message": {
+    "id": "g-0009",
+    "type": "ring",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "call_id": "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+      "from": {
+        "number": "201",
+        "name": "Ada Park",
+        "uri": "sip:201@a1.vox.test"
+      },
+      "sdp": "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111 0 8 101\r\nc=IN IP4 0.0.0.0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\na=rtpmap:101 telephone-event/8000\r\n",
+      "ice": {
+        "servers": [
+          {
+            "urls": [
+              "stun:10.10.0.60:3478"
+            ]
+          },
+          {
+            "urls": [
+              "turn:10.10.0.60:3478?transport=udp",
+              "turn:10.10.0.60:3478?transport=tcp",
+              "turns:10.10.0.60:5349"
+            ],
+            "username": "1765914400:0a1b2c3d",
+            "credential": "sample-not-a-real-credential="
+          }
+        ],
+        "ttl_s": 14400
+      }
+    }
+  }
+}

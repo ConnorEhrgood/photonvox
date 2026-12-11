@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vox.photonind.com/contract/gateway/v1/envelope.schema.json",
+  "title": "PhotonVox gateway admin API, version 1: the PUT /v1/registry/{domain} body",
+  "description": "docs/A1-PLAN.md §6.4 and contract/gateway/v1/README.md. The top level is the PUT body (at most 16 MiB); $defs hold the admin API's other bodies and answers.",
+  "type": "object",
+  "properties": {
+    "instance_id": {"$ref": "#/$defs/uuid"},
+    "revision": {"$ref": "#/$defs/revision"},
+    "sealed": {"description": "base64url(nonce 12 bytes || AES-256-GCM ciphertext || tag 16 bytes) of the registry snapshot (registry.schema.json). At most 16 MiB less 128, so the PUT body stays within its 16 MiB and a snapshot of up to 12,582,788 bytes fits: every snapshot registry.schema.json accepts (README Size).", "type": "string", "minLength": 38, "maxLength": 16777088, "pattern": "^[A-Za-z0-9_-]+$"}
+  },
+  "required": ["instance_id", "revision", "sealed"],
+  "additionalProperties": false,
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"},
+    "domain": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"},
+    "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "delete_body": {
+      "description": "DELETE /v1/registry/{domain}: drop the domain (its devices get signed_out).",
+      "type": "object",
+      "properties": {"instance_id": {"$ref": "#/$defs/uuid"}, "revision": {"$ref": "#/$defs/revision"}},
+      "required": ["instance_id", "revision"],
+      "additionalProperties": false
+    },
+    "put_answer": {
+      "description": "200 to a PUT (also for an equal revision with an identical body) or a DELETE.",
+      "type": "object", "properties": {"revision": {"$ref": "#/$defs/revision"}}, "required": ["revision"], "additionalProperties": false
+    },
+    "conflict_answer": {
+      "description": "409: the revision is not newer than the gateway's (or equal with another body).",
+      "type": "object", "properties": {"current": {"$ref": "#/$defs/revision"}}, "required": ["current"], "additionalProperties": false
+    },
+    "error_answer": {
+      "description": "400, 401, 403, 404, 413: one plain sentence, never a secret or the body.",
+      "type": "object", "properties": {"error": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "^[^\\x00-\\x1f\\x7f]+$"}}, "required": ["error"], "additionalProperties": false
+    },
+    "registry_answer": {
+      "description": "GET /v1/registry: each domain the gateway holds, with its revision.",
+      "type": "object",
+      "properties": {
+        "domains": {"type": "object", "propertyNames": {"$ref": "#/$defs/domain"}, "additionalProperties": {"$ref": "#/$defs/revision"}}
+      },
+      "required": ["domains"],
+      "additionalProperties": false
+    },
+    "seen_answer": {
+      "description": "GET /v1/devices/seen: each device's last connect.",
+      "type": "object", "propertyNames": {"$ref": "#/$defs/uuid"}, "additionalProperties": {"$ref": "#/$defs/timestamp"}
+    }
+  }
+}

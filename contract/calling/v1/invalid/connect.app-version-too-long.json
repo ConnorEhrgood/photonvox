@@ -1,0 +1,16 @@
+{
+  "why": "at most 40 characters",
+  "direction": "to_gateway",
+  "field": "/body/app_version",
+  "message": {
+    "id": "m-0001",
+    "type": "connect",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZA",
+      "platform": "browser",
+      "app_version": "1.000000000000000000000000000000000000000"
+    }
+  }
+}

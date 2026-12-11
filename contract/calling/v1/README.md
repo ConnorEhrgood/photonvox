@@ -1,18 +1,193 @@
 # contract/calling/v1: device ↔ vox-gateway
 
-**Status:** a stub (P0, 2026-12-11). P1 fills it. The spec is [docs/A1-PLAN.md §6.1–6.3](../../../docs/A1-PLAN.md#6-contract-contractcallingv1).
+**Status:** built in P1 (2026-12-11). The spec is [docs/A1-PLAN.md §6.1–6.3](../../../docs/A1-PLAN.md#6-contract-contractcallingv1); where this
+file is more exact (patterns, ranges, the shapes of acks), this file and `calling.schema.json` win.
 
-The messages a PhotonVox app device and vox-gateway exchange over `wss://<gateway host>/v1/device`, subprotocol `photonvox.calling.v1`:
-JSON envelopes `{id, type, ts, body}`, acks, close codes and the device's signing strings. No message ever carries a SIP credential.
+The messages a PhotonVox app device and vox-gateway exchange over `wss://<gateway host>[:port]/v1/device`, subprotocol `photonvox.calling.v1`
+(an upgrade without it is refused with HTTP 400). TLS always. **No message carries a SIP credential**: the only credential is a short-lived
+TURN REST credential inside `ice.servers[]` (`test_no_device_message_can_carry_a_sip_password`).
 
-What P1 adds here:
+## Files
 
 | File | What |
 |---|---|
-| `calling.schema.json` | JSON Schema 2020-12: one `$def` per message, a top-level `oneOf` on `type`, `additionalProperties: false` everywhere |
-| `samples/<type>.<n>.json` | Valid messages |
-| `invalid/*.json` | Messages each suite must refuse, with the field named |
-| `vectors.json` | The connect, enroll and pair signing strings, with signatures from a TEST-ONLY key and negative cases |
+| `calling.schema.json` | JSON Schema 2020-12: one `$def` per message, a top-level `oneOf` of them, and `$defs/to_gateway` and `$defs/to_device` (what each side may receive). `additionalProperties: false` on every object. |
+| `samples/<type>.<n>.json` | Valid messages: every message each side receives has at least one. |
+| `invalid/<what>.<case>.json` | `{why, direction, field, message}`: a message the side `direction` must refuse, with **one** thing wrong, and the field that names it. |
+| `vectors.json` | The signing strings with TEST-ONLY keys, plus strict base64url, the connect host and pairing-code normalization. Written by [`../../make_vectors.py`](../../make_vectors.py). |
 
-It is validated from three languages: Python (`api/tests/unit/test_calling_contract.py`), Go (`gateway/internal/protocol/contract_test.go`)
-and TypeScript (`packages/calling/test/contract.test.ts`).
+They are checked from three languages, each with its own JSON Schema validator and its own reading of every rule:
+
+| Language | Tests | Holds to the files |
+|---|---|---|
+| Python | `api/tests/unit/test_calling_contract.py` (jsonschema `Draft202012Validator`) | the schema, samples, invalid cases, vectors (RFC 6979 signatures reproduced byte for byte), and that `make_vectors.py` writes exactly the committed files. It also walks the schema for any place a frame could carry a field no rule names (an object without `additionalProperties: false`, an array without `items`, a node without a type; `$defs/result` is the one dispatcher), so `test_no_device_message_can_carry_a_sip_password` covers every field |
+| Go | `gateway/internal/protocol/contract_test.go`, `vectors_test.go` (santhosh-tekuri/jsonschema/v6, test only) | `protocol.Decode` accepts a sample exactly where the schema does, encodes it back to itself, and refuses each invalid case naming the same field; the patterns, enums and codes are the schema's; the vectors (signatures reproduced byte for byte) |
+| TypeScript | `packages/calling/test/contract.test.ts` (ajv 2020, strict), `test/guard.test.ts`, `test/web/vectors.test.ts` (WebCrypto) | the same for `guardToDevice`/`guardToGateway` (`src/core/protocol/guard.ts`, 100% lines and branches); WebCrypto checks the signatures (it signs at random, so it does not reproduce them) |
+
+"The field named" is a JSON pointer. A missing or unknown property names the property itself (`/body/sig`), not its object; `""` is the
+frame. The decoders report the first problem they find, so each invalid case has exactly one.
+
+## Envelope
+
+```json
+{"id": "m-0003", "type": "call", "ts": "2026-12-15T14:03:11.402Z", "body": {"call_id": "…", "to": "202", "sdp": "v=0…"}}
+```
+
+| Field | Rule |
+|---|---|
+| `id` | `^[A-Za-z0-9_-]{1,64}$`, idempotent per session; an `ack` names it |
+| `type` | one of the types below that the receiving side accepts |
+| `ts` | RFC 3339 in UTC **with milliseconds**: `2026-12-15T14:03:11.402Z` (no offset, no other precision) |
+| `body` | an object; its shape depends on `type` |
+
+Every message except `ack`, `hello`, `signed_out` and `going_away` is acked within 10 s. The gateway sends `ping` every 25 s and the device acks
+it; the device treats 60 s without any message as a dead link. A frame is at most 65,536 bytes (larger closes with 4413).
+
+## Messages
+
+G = gateway, D = device. "Feature" is the name the gateway announces in `hello.features` before a device may use the message.
+
+| Type | Dir | Body | Ack result | Feature |
+|---|---|---|---|---|
+| `hello` | G→D | `{protocol: 1, nonce, server_time, expires_in_s: 5–120, features: [name…]}`; the first frame | not acked | core |
+| `connect` | D→G | `{device_id, sig, platform: browser\|desktop\|ios\|android, app_version, resume?: [call_id ≤ 16, unique]}` | `ready` (below). A failure is a close (4401, or `signed_out` then 4410), never an ack | core |
+| `ping` | G→D | `{}` | `{}` | core |
+| `ice` | D→G | `{}` | `ice_config` `{servers: [{urls: [1–4], username?, credential?}] ≤ 8, ttl_s: 60–86400}`; a `credential` comes with its `username` | core |
+| `call` | D→G | `{call_id, to, sdp}` | `{}` = setup started; then `progress`, `answered` or `bye` | core |
+| `progress` | G→D | `{call_id, state: trying\|ringing\|early, sdp?}` | `{}` | core |
+| `answered` | G→D | `{call_id, sdp}` | `{}` | core |
+| `ring` | G→D | `{call_id, from: {number, name?}, sdp, ice: ice_config}` | `{}` = ringing on the device | core |
+| `answer` | D→G | `{call_id, sdp}` | `{}`, or error `call_gone` | core |
+| `decline` | D→G | `{call_id, reason: busy\|decline}` | `{}` | core |
+| `cancel` | D→G | `{call_id}` (own unanswered outgoing call) | `{}` | core |
+| `cancel` | G→D | `{call_id, reason: answered_elsewhere\|caller_gone\|timeout}` | `{}` | core |
+| `bye` | both | `{call_id, reason?: hung_up\|remote_hung_up\|failed\|transferred\|signed_out\|shutdown\|lost, sip_status?: 300–699}` | `{}` | core |
+| `reoffer` | both | `{call_id, sdp, purpose: hold\|resume\|ice_restart\|remote}` | `{sdp}` (the answer) | `hold` |
+| `dtmf` | D→G | `{call_id, digits, duration_ms: 40–400}`: the SIP INFO fallback; RFC 4733 in the media is the primary path | `{}` | `dtmf` |
+| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces}` (attended), never both | `{}` once the REFER is accepted | `transfer` |
+| `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?: 100–699}` | `{}` | `transfer` |
+| `park` | D→G | `{call_id}`: the next free slot; a device never names one | `{slot: "5901" \| null}` | `park` |
+| `pickup` | D→G | `{call_id, slot, sdp}` | like `call` | `park` |
+| `line` | G→D | the line (below), when the registry changes this device's line | `{}` | core |
+| `presence_watch` | D→G | `{}` (the device's own domain) | `{states: [presence_state] ≤ 2000, parked: [{slot, since}] ≤ 100}` | `presence` |
+| `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
+| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}]}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now | `{}` | `presence` |
+| `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
+| `going_away` | G→D | `{retry_after_ms: 2000–5000}`, then close 1012 | not acked | core |
+
+**The line:** `{user, extension, name, ring: everywhere|app|desk, state: ready|unavailable, reason?}`. `reason` is present exactly when the
+line is unavailable: `registry_stale`, `credential_refused`, `no_credential` or `engine_unavailable`.
+
+**`ready`** (connect's ack result): `{session: ^[A-Za-z0-9_-]{8,64}$, line, features, limits: {calls: 1–10, message_bytes: 1024–1048576},
+ice: ice_config, calls: [{call_id, state: setup|ringing|active}] ≤ 16}`.
+
+**A device's calls:** a device holds at most `limits.calls` calls at once (3 in A1), but emergency calls bypass that cap
+([A1-PLAN §10.7](../../../docs/A1-PLAN.md#107-limits-all-in-memory-one-process)), so the two lists of a device's calls, `connect.resume` and
+`ready.calls`, hold up to 16: `limits.calls` at its most (10) and six emergency calls beside them. The gateway never holds more than 16
+calls for one device (a 17th call of any kind is refused with `too_many`), so `ready.calls` always lists every call it holds. A newer
+session takes over the calls its `resume` lists; the gateway ends a call left out after the 30 s grace, **except an emergency call**, which
+it keeps until the far end hangs up or the device sends `bye` for it (D15).
+
+**`presence_state`:** `{extension, state: available|ringing|on_call|offline, since}`.
+
+**Acks:** `{ack: <id>, ok: true, result}` or `{ack: <id>, ok: false, error: {code, detail, sip_status?: 300–699, retry_after_ms?: 1–3600000}}`;
+never both `result` and `error`. A result's shape is told by its first field, in this order: `session` (ready), `servers` (ice_config),
+`sdp`, `slot` (park), `states` (presence_watch), otherwise `{}`. `detail` is one plain sentence of at most 300 characters with no control
+characters.
+
+**Error codes:** `bad_request`, `unknown_call` (also for another device's call, so call ids cannot be probed), `call_gone`, `not_allowed`,
+`busy`, `too_many`, `line_unavailable`, `engine_unavailable`, `timeout`, `not_supported`, `draining`, `internal`.
+
+**Close codes** (`$defs/close_code`, so the three languages share the list):
+
+| Code | Meaning |
+|---|---|
+| 1000 | Normal |
+| 1012 | Restarting (after `going_away`) |
+| 4400 | Bad message, or no subprotocol |
+| 4401 | Not authorized: the same for every authentication failure. **Never proof of revocation**: a device does not wipe on it |
+| 4408 | No `connect` within 10 s |
+| 4409 | Replaced by a newer session of the same device |
+| 4410 | Signed out: sent only after a valid signature by a revoked key, so the device wipes its key |
+| 4413 | Message too large |
+| 4429 | Too many connections, failed connects or messages |
+
+## Forms
+
+| Name | Form |
+|---|---|
+| `call_id`, `device_id`, `replaces` | a lower-case UUID |
+| `nonce` | 32 bytes in canonical base64url without padding (43 characters, the last one of `AEIMQUYcgkosw048`) |
+| `sig` | ECDSA P-256 over SHA-256 as IEEE P1363 `r‖s` (64 bytes) in canonical base64url (86 characters, the last one of `AQgw`). **DER is refused** by the form alone |
+| `to` (and a blind transfer's target) | `^\+?[0-9*#]{1,32}$`: never a SIP URI, so a device cannot name a domain or a header |
+| `digits` | `^[0-9*#A-D]{1,32}$` |
+| `sdp` | at most 16,384 characters, starting with `v=0`; full offers and answers (non-trickle ICE) |
+| `slot` | `^[0-9]{1,4}$`: the slot's digits. FusionPBX 5.5.12's valet slots are `*5901`–`*5999` (SPIKES §2e), so slot `5901` is dialed as `*5901` |
+| `extension` | `^[1-8][0-9]{1,4}$`; `user` is the document's user key, `^[a-z0-9][a-z0-9_-]{0,39}$`; `name` the document's label |
+| `app_version` | `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$` |
+| `from.number` | `^[0-9A-Za-z+*#._-]{1,64}$` (an extension, a number or `anonymous`); `from.name` 1–80 characters, no control characters. The gateway makes both from whatever caller ID FreeSWITCH sends (below) |
+| ICE `urls` | `stun:`, `stuns:`, `turn:` or `turns:`, at most 256 characters; `username` and `credential` 1–128 printable ASCII |
+| feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`. A device ignores names it does not know |
+
+Integers follow JSON Schema: `40.0` is the integer 40. Lengths count characters (code points).
+
+**Caller ID.** A trunk may send any caller ID: none, spaces, `%2B`-escaped digits, a long or tab-holding name. The gateway never refuses
+to ring for it (an app would stay silent); it normalizes the From header's user part and display name into `from` (Go:
+`protocol.NormalizeCaller`):
+
+- **number:** each `%XX` escape is decoded once, every character but `0-9 A-Z a-z + * # . _ -` is dropped, and the rest is cut to 64. When
+  nothing is left, the number is `anonymous`. So `555 1234` → `5551234` and `%2B15551234567` → `+15551234567`.
+- **name:** each control character (U+0000–U+001F, U+007F) becomes a space, spaces are trimmed from both ends, and the rest is cut to 80
+  code points and trimmed again. When nothing is left, `name` is left out.
+
+`vectors.json` `callers` holds inputs and the only acceptable `from`.
+
+## Signing strings (§6.3)
+
+Newline-joined UTF-8 (every field is ASCII). The signature is ECDSA P-256 over SHA-256, P1363 `r‖s`, base64url without padding.
+`key_sha256` is the lowercase hex SHA-256 of the device's SPKI DER.
+
+| Label | String |
+|---|---|
+| connect | `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>` |
+| enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
+| pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
+
+**`<host>`** is taken from the URL the device stored at enrollment, never from the gateway's `hello`: its host in lower case, with `:port`
+unless the port is 443, and an IPv6 address in brackets (`wss://GW1.Vox.Example/v1/device` → `gw1.vox.example`,
+`wss://[fd00::60]:8443/v1/device` → `[fd00::60]:8443`). The gateway accepts only hosts in its `VOX_GATEWAY_PUBLIC_NAMES`.
+
+**A pairing code** as typed is normalized by removing `-` and spaces, refusing anything that is not then 8 ASCII letters and digits, and
+upper-casing: the result must be 8 characters of `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. Non-ASCII is refused *before* upper-casing, because
+Python and JavaScript upper-case `ß` to `SS` (and `ﬀ` to `FF`) and Go does not.
+
+**base64url** is strict everywhere: the 64 characters only (no padding, no `+` or `/`, no whitespace; note that Go's decoder skips `\r` and
+`\n` even in `Strict()` mode, so check the characters first), and canonical (no stray bits in the last character).
+
+## Vectors
+
+`vectors.json` holds:
+- `keys.device` and `keys.other`: two **TEST-ONLY** P-256 keys whose private scalar is the SHA-256 of a public label. They protect nothing;
+  vox-api and the gateway may refuse their public keys outright. Each has `d_hex`, `pkcs8`, `spki` (base64url), `key_sha256` and `jwk`.
+- `signatures`: connect (a host with a port, and one on 443), enroll and pair, each with a valid signature (RFC 6979, deterministic), and
+  negative cases: one bit flipped, the same signature DER-encoded, another key, the pair label in place of connect, another host, `r = s = 0`,
+  63 bytes, another organization, another code. A verifier given `string` and `sig` with the named key must answer `valid`.
+  One valid connect has an `r` or `s` below 2^248, left-padded with a zero byte to 32; its unpadded 63-byte form is a negative case. One
+  signature in 128 is short like this, so an encoder that writes `r` and `s` in as few bytes as they need (or a DER-to-P1363 conversion that
+  does not pad) passes every other vector and then fails one connect in 128.
+- `base64url`, `hosts` and `codes`: inputs and the only acceptable outputs (`null` = refused).
+- `callers`: a From header's user part and display name (`null`: none), and the `from` a ring carries for them (Caller ID above).
+
+Regenerate with `~/.venvs/photonvox/bin/python contract/make_vectors.py` from the repo root; the Python suite fails while the committed files
+differ from what it writes.
+
+## Versioning and strictness
+
+- Receivers are strict: an unknown field or type is refused, at any depth. So a sender never adds anything the receiver has not agreed to.
+- New optional fields and message types stay in v1 behind a feature the gateway announces in `hello`. A device sends a v1 addition only when
+  it is announced. The gateway sends a device an addition only in answer to something the device used (as `presence` follows
+  `presence_watch`).
+- Feature names are a pattern, not a list, so a new feature never makes an older device refuse `hello`.
+- A changed or removed field is v2; the gateway then serves v1 and v2 side by side for at least one app release cycle.
+- Python's `re.search` lets `$` match before a final newline, so the Python validator is slightly more lenient than Go's and ajv's on a
+  trailing `\n`. The decoders that face the network (Go's `Decode`, the TypeScript guard) are not.

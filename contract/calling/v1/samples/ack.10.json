@@ -1,0 +1,14 @@
+{
+  "id": "g-0002",
+  "type": "ack",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "ack": "m-0001",
+    "ok": false,
+    "error": {
+      "code": "too_many",
+      "detail": "Too many calls in the last minute.",
+      "retry_after_ms": 20000
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "why": "stun:, stuns:, turn: or turns: only",
+  "direction": "to_device",
+  "field": "/body/result/servers/0/urls/0",
+  "message": {
+    "id": "g-0002",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "m-0001",
+      "ok": true,
+      "result": {
+        "servers": [
+          {
+            "urls": [
+              "https://10.10.0.60/"
+            ]
+          },
+          {
+            "urls": [
+              "turn:10.10.0.60:3478?transport=udp",
+              "turn:10.10.0.60:3478?transport=tcp",
+              "turns:10.10.0.60:5349"
+            ],
+            "username": "1765914400:0a1b2c3d",
+            "credential": "sample-not-a-real-credential="
+          }
+        ],
+        "ttl_s": 14400
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "why": "dial is not a message",
+  "direction": "to_gateway",
+  "field": "/type",
+  "message": {
+    "id": "m-0002",
+    "type": "dial",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {}
+  }
+}

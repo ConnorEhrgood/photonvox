@@ -1,0 +1,19 @@
+{
+  "why": "a known code",
+  "direction": "to_device",
+  "field": "/body/error/code",
+  "message": {
+    "id": "g-0002",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "m-0001",
+      "ok": false,
+      "error": {
+        "code": "nope",
+        "detail": "That number can't be called from this line.",
+        "sip_status": 403
+      }
+    }
+  }
+}

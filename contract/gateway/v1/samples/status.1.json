@@ -1,0 +1,47 @@
+{
+  "version": "a1b2c3d",
+  "started_at": "2026-12-15T14:03:11.402Z",
+  "instance_id": "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
+  "draining": false,
+  "registry": {
+    "domains": 1,
+    "devices": 4,
+    "lines": 3,
+    "stale": false,
+    "last_admin_contact": "2026-12-15T14:03:11.402Z"
+  },
+  "fs": {
+    "connected": true,
+    "since": "2026-12-15T14:03:11.402Z",
+    "registrations": {
+      "ok": 3,
+      "failed": 0,
+      "pending": 0
+    }
+  },
+  "sessions": 2,
+  "calls": {
+    "active": 1,
+    "setup": 0,
+    "since_start": {
+      "answered": 31,
+      "failed": 1,
+      "canceled": 4
+    }
+  },
+  "security_5m": {
+    "auth_failures": 0,
+    "rate_limited": 0,
+    "blocked_ips": 0
+  },
+  "turn": {
+    "issued_5m": 3
+  },
+  "tls": {
+    "not_after": "2027-03-15T00:00:00.000Z"
+  },
+  "presence": {
+    "watchers": 0,
+    "last_poll_ok": null
+  }
+}

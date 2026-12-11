@@ -1,0 +1,13 @@
+{
+  "id": "g-0016",
+  "type": "line",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "user": "u-ada",
+    "extension": "201",
+    "name": "Ada Park",
+    "ring": "everywhere",
+    "state": "unavailable",
+    "reason": "credential_refused"
+  }
+}

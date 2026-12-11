@@ -1,0 +1,11 @@
+{
+  "why": "domains are lower case",
+  "schema": "envelope.schema.json",
+  "def": "registry_answer",
+  "field": "/domains",
+  "document": {
+    "domains": {
+      "A1.vox.test": 1
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "why": "busy or decline",
+  "direction": "to_gateway",
+  "field": "/body/reason",
+  "message": {
+    "id": "m-0005",
+    "type": "decline",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "call_id": "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+      "reason": "later"
+    }
+  }
+}

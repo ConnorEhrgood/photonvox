@@ -1,0 +1,12 @@
+{
+  "why": "the envelope has four fields",
+  "direction": "to_gateway",
+  "field": "/seq",
+  "message": {
+    "id": "m-0002",
+    "type": "ice",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {},
+    "seq": 1
+  }
+}
