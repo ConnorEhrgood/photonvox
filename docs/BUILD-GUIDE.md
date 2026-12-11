@@ -21,7 +21,7 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | Staging | CT 610 `vox-staging` (ENGINE.md), never reaches a carrier. Also the demo's engine |
 | The demo | Organization `demo` on staging, driven by the simulator on LXC 800 and read by the dev PhotonVox there (`scripts/dev-stack.sh`, `scripts/demo-sim.sh`). Not in production: DEMO.md §5, P2–P5, on Connor's go |
 | Step 2 (production items), 4 (Grandstream GDMS), 5 (Console), 6 (pilot) | Open. Step 4 waits for a GDMS API key and test phones (GATE 0c); the rest for Connor (the asks are in the last BUILD-LOG entry) |
-| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor): A0 spikes that need no devices first (FreeSWITCH WebRTC, the gateway prototype, TURN); results in `docs/SPIKES.md` §2 |
+| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a; A1 can start on staging |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
 | Repo | `main`, pushed to origin. Tests: `scripts/test-all.sh` (API on LXC 800, web, agent, sim) |

@@ -166,3 +166,62 @@ carries about 40 app calls.** Transcoding is not a capacity concern at R2's size
   `<hostname>.configuration.sofia.conf` in `/var/cache/fusionpbx/`; a stale copy reloads the old profile. **For the live engine: enable WSS in a
   maintenance window with a FreeSWITCH restart, never a profile restart, and clear that cache file first.** Candidate ACL changes apply with
   `sofia profile internal rescan` (no restart).
+
+### 2b. The gateway prototype (decisions 21, 22): proven on staging
+
+**How:** `spikes/a0-gateway/main.go` (Go 1.27.5, `github.com/emiago/sipgo` v1.7.5, BSD-2-Clause; `github.com/coder/websocket`), about 300
+lines. Towards FreeSWITCH it is a SIP user agent over **WSS** (staging's `internal` profile, 7443): it registers the device's contact to
+extension 9001 with the extension's password (read from the spike's env file, held only by the gateway), takes that registration's INVITEs,
+CANCELs and BYEs, and places the device's own calls. Towards the device it speaks a 6-message JSON protocol over its own WebSocket. The
+device, `spikes/a0-gateway/device.mjs`, is a headless Chromium with **a plain `RTCPeerConnection` and no SIP at all**. The desk phone in the
+ring-together tests is `call.mjs` (JsSIP) registered to the same extension with an answer delay.
+
+**Measured:**
+
+| What | Result |
+|---|---|
+| The gateway's registration (REGISTER, 401, digest) | 44–50 ms; FreeSWITCH stores it as a WebSocket contact (`transport=ws;fs_nat=yes;fs_path=…`) |
+| Incoming call to the app (`originate user/9001 &echo`) | FreeSWITCH sends the gateway **a full WebRTC offer** (DTLS fingerprint, ICE, Opus) because the registration came over a WebSocket; 180 at once; **200 OK 130 ms after the INVITE** (the device's setRemoteDescription, answer and ICE gathering); ICE connected 70 ms later; echo heard (peak 0.84), 0 lost |
+| Outgoing call from the app (`*9196`) | the device's offer through the gateway (407, digest, INVITE again): **answered 53 ms after the device sent it**; Opus; echo heard; 0 lost |
+| Hang-up from either side | BYE from the device through the gateway, BYE from FreeSWITCH to the device; nothing left on FreeSWITCH |
+| **Ring together, the desk phone answers first** (desk at 1.5 s, app would at 4 s) | the desk phone has the call with audio; the gateway sees the CANCEL 1.7 s after the INVITE and tells the device, which stops ringing |
+| **Ring together, the app answers first** (app at 1 s, desk would at 4 s) | the app has the call (Opus, audio); the desk phone gets CANCEL |
+
+**Found:**
+- **Decision 21 holds.** The gateway never touches media and never parses SDP: FreeSWITCH builds and terminates the WebRTC side itself as
+  soon as the gateway's registration arrives over a WebSocket. **In production the gateway should speak SIP over WS on localhost** (it sits
+  beside FreeSWITCH, decision 21) rather than WSS on the network.
+- **Pin every in-dialog request to the gateway's FreeSWITCH connection.** FreeSWITCH's Contact in a call over WebSocket is its UDP address
+  (`sip:…@10.10.0.60:5060;transport=udp`); sipgo follows it, so the ACK never reached FreeSWITCH, which resent its 200 OK for 30 s and hung up.
+  The prototype rewrites that Contact to its own connection (`pin()`); browsers' SIP stacks do the same implicitly (one socket).
+- **Codec order for calls to the app.** FreeSWITCH's offer follows its codec list (G.722 before Opus, §2a) and Chrome picks the first it
+  supports: the app got **G.722**. With Opus first on that leg (`absolute_codec_string=OPUS,G722,PCMU` in the test) it gets Opus.
+  **Proposal for A1:** a separate sofia profile for apps (`apps`): its WS bound to localhost only, Opus first in its codec lists,
+  `apply-candidate-acl wan.auto`, its own registrations. The desk phones' `internal` profile then never changes, so enabling apps on the live
+  engine is adding a profile (a FreeSWITCH restart in a window, §2a), not editing the profile live customers' phones use. To verify in A1:
+  `user/<ext>` rings contacts on both profiles at once (FusionPBX's dial string uses `sofia_contact */…`, which searches every profile).
+- sipgo handled everything the prototype needed: REGISTER and INVITE digest (401 and 407), requests arriving on the client's own WSS
+  connection, CANCEL (the server transaction ends; `tx.Done()`), dialogs both ways. Its WSS dialer took FreeSWITCH's self-signed certificate
+  only with `InsecureSkipVerify` (spike only).
+
+### 2c. TURN for networks that block UDP: proven on staging
+
+**How:** coturn 4.7.0 (Docker, `vox-spike-a0-turn` on LXC 800, config `/root/vox-spike-turn/`, self-signed certificate) with
+**`use-auth-secret`**: time-limited REST credentials (username `<expiry>:<user>`, password base64 HMAC-SHA1 of it with the shared secret),
+the form the gateway will issue per call (decision 21). Secret in the spike's env file. The browser forced to **relay only**
+(`iceTransportPolicy: relay`) and to reach coturn over **TCP** (3478) or **TLS** (5349): the UDP-blocked case. Remove with
+`docker rm -f vox-spike-a0-turn && rm -r /root/vox-spike-turn` on LXC 800.
+
+| What | Result |
+|---|---|
+| Relay over TCP (`turn:…:3478?transport=tcp`) | connected in 320 ms; local candidate `relay`, relayed over TCP, coturn to FreeSWITCH over UDP; Opus echo heard; 0 lost; RTT 39 ms (direct: 21 ms) |
+| Relay over TLS (`turns:…:5349`) | connected in 290 ms; relayed over TLS; echo heard; 0 lost; RTT 44 ms |
+
+**Not yet shown:** TURN on **443** (production plan, decision 21): on an engine instance 443 is FusionPBX's web pages, so coturn needs its own
+address or the pages move; a decision for GATE A1a. A real network that drops UDP (forced here by the relay-only policy), and a real
+certificate (Chrome took the self-signed one only because the spike turns certificate errors off).
+
+### 2d. Still open in A0 (needs GATE A0a)
+
+Push wake-ups (APNs VoIP + CallKit, FCM + Telecom) with timings, `react-native-webrtc` with CallKit's audio session, and the 911 handoff on
+real phones need an iPhone, an Android phone and a Mac or Xcode Cloud (and, for push, the Apple and Google accounts, GATE A3a).

@@ -665,5 +665,17 @@ its phone system by command and its live simulator, against staging and the dev 
   restart hung; FreeSWITCH was restarted and all 22 demo phones came back on their own. On LXC 800: the SIPp echo `vox-spike-a0-echo`.
 - **Tooling:** Go 1.27.5 in `~/opt/go` (for vox-gateway). Playwright: `spikes/a0-webrtc` pins `playwright-core` to web/'s version and
   launches the cached Chromium 1248 (`SPIKE_CHROME`).
-- **Next:** the gateway prototype (spike 2b): Go, `sipgo`, registering a device's contact to an extension and passing SDP to a browser over
-  its own WebSocket; then TURN (2c). Still waiting for GATE A0a (devices, a Mac or Xcode Cloud) for the push, CallKit and 911 spikes.
+- **Spike 2b done (SPIKES.md §2b):** a Go gateway prototype (sipgo) registers the device to the extension over WSS and passes SDP to a
+  browser that has no SIP at all; calls both ways (200 OK 130 ms after the INVITE; outgoing answered in 53 ms), hang-ups both ways, and the
+  desk phone and the app ringing together with whichever answers first winning (both orders tested). Found: in-dialog requests must be
+  pinned to the gateway's connection; FreeSWITCH's offer to the app put G.722 first (proposal: a separate `apps` sofia profile, Opus first,
+  so the desk phones' profile never changes on the live engine).
+- **Spike 2c done (SPIKES.md §2c):** relay-only calls through coturn over TCP and TLS with per-call REST credentials. Open: TURN on 443 beside
+  FusionPBX's web pages (GATE A1a).
+- **A slip:** clearing a stuck spike call, `hupall` was run on staging; it ends every call there, so at most one demo call in progress was
+  cut. `uuid_kill <uuid>` is the right tool.
+- **Left on staging and LXC 800 for A1** (removal in SPIKES.md §2): the WSS binding, Opus, the candidate ACL, extensions 9001–9010, the SIPp
+  echo and coturn containers.
+- **Next:** A0's device spikes wait for GATE A0a (an iPhone, an Android phone, a Mac or Xcode Cloud). A1 (the real gateway, the
+  `@photonvox/calling` engine, the browser softphone, device enrollment) can start now on staging; it needs GATE A1a only to reach the
+  live engine.

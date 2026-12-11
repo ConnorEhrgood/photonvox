@@ -37,7 +37,7 @@ page.on('console', (m) => { if (m.type() === 'error' || process.env.SPIKE_DEBUG)
 await page.goto('https://spike.local/');
 await page.addScriptTag({ path: join(here, 'jssip.bundle.js') });
 
-const result = await page.evaluate(async ({ mode, ext, target, seconds, WSS, DOMAIN, pw, ICE, POLICY, DEBUG }) => {
+const result = await page.evaluate(async ({ mode, ext, target, seconds, WSS, DOMAIN, pw, ICE, POLICY, DEBUG, DELAY }) => {
   const t0 = performance.now();
   const ms = () => Math.round(performance.now() - t0);
   const events = [];
@@ -60,8 +60,9 @@ const result = await page.evaluate(async ({ mode, ext, target, seconds, WSS, DOM
       ua.on('newRTCSession', ({ session, originator }) => {
         if (originator !== 'remote') return;
         log('incoming INVITE');
-        session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig });
-        res(session);
+        // SPIKE_ANSWER_DELAY_MS: a desk phone that rings a while before it is picked up (the ring-together test, §2b)
+        session.on('failed', (e) => { log('failed before answer: ' + e.cause); rej(new Error('cancelled: ' + e.cause)); });
+        setTimeout(() => { if (session.isEnded()) return; session.answer({ mediaConstraints: { audio: true, video: false }, pcConfig }); res(session); }, DELAY);
       });
     }
   });
@@ -91,7 +92,7 @@ const result = await page.evaluate(async ({ mode, ext, target, seconds, WSS, DOM
     if (r.type === 'outbound-rtp' && r.kind === 'audio') out.outbound = { codec: by[r.codecId]?.mimeType, packetsSent: r.packetsSent, bytesSent: r.bytesSent };
     if (r.type === 'remote-inbound-rtp' && r.kind === 'audio') out.remote = { roundTripTime: r.roundTripTime, packetsLost: r.packetsLost, jitter: r.jitter };
     if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') {
-      out.pair = { local: by[r.localCandidateId]?.candidateType + '/' + by[r.localCandidateId]?.protocol, remote: by[r.remoteCandidateId]?.candidateType + '/' + by[r.remoteCandidateId]?.protocol, rtt: r.currentRoundTripTime };
+      out.pair = { local: by[r.localCandidateId]?.candidateType + '/' + by[r.localCandidateId]?.protocol + (by[r.localCandidateId]?.relayProtocol ? ' relay over ' + by[r.localCandidateId].relayProtocol : ''), remote: by[r.remoteCandidateId]?.candidateType + '/' + by[r.remoteCandidateId]?.protocol, rtt: r.currentRoundTripTime };
     }
     if (r.type === 'transport') out.dtls = { state: r.dtlsState, srtp: r.srtpCipher, tls: r.tlsVersion };
   });
@@ -101,7 +102,7 @@ const result = await page.evaluate(async ({ mode, ext, target, seconds, WSS, DOM
   out.end = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still up'), 3000))]);
   ua.stop();
   return { events, stats: out };
-}, { mode, ext, target, seconds, WSS, DOMAIN, pw: env[`SPIKE_${ext}_PASSWORD`], ICE, POLICY, DEBUG: !!process.env.SPIKE_DEBUG });
+}, { mode, ext, target, seconds, WSS, DOMAIN, pw: env[`SPIKE_${ext}_PASSWORD`], ICE, POLICY, DEBUG: !!process.env.SPIKE_DEBUG, DELAY: Number(process.env.SPIKE_ANSWER_DELAY_MS || 0) });
 
 console.log(JSON.stringify(result, null, 2));
 await browser.close();
