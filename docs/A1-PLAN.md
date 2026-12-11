@@ -320,6 +320,8 @@ The docstring and `engine/live/vox-agent-live.env` notes are updated. The change
 - `parked` filtered by domain;
 - the HttpAgent client talking to the agent.
 
+As built, P8 also covers `agent/install.sh --gateway` and `--gateway-off`, and `agent/CHANGES` (§12.4 "As built").
+
 ### P9: engine scripts, installers, seed and harness (spec §12)
 
 **Files:**
@@ -1178,6 +1180,26 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 - **Reaching the agent:** the gateway reaches the agent on the engine's own address. Traffic to one's own address goes over `lo`, which FusionPBX's rules accept; the agent already reaches ESL on 127.0.0.1. L0 confirms the `-i lo` accept.
 - **Install:** on staging, `agent/install.sh` gains the two lines. On CT 600 this is GATE A1a.
 
+**As built (P8, 2026-12-11; agent 0.2.0, installed nowhere):**
+- **Second secret:**
+  - A gateway secret equal to the main one also refuses to start. Otherwise a request signed with it would pass as the API's.
+  - The gateway's operations are `VOX_AGENT_GATEWAY_OPERATIONS` ∩ `VOX_AGENT_OPERATIONS`. An engine that does not allow `live` refuses it to both clients; the agent still starts.
+  - Every other operation signed with the gateway secret gets 404 "no such operation", as a disallowed operation does today. Nothing reaches FreeSWITCH.
+  - Both secrets share one replay set. `vox_agent.client()` names the signer (`api`, `gateway` or none), and `verify()` is unchanged, so P3's port of it still holds.
+  - The agent's log line for a gateway request ends in `client=gateway`.
+- **`parked`:**
+  - It reads `valet_info park@<domain>` and keeps only `<lot name="park@<domain>">` (compared case-insensitively, as `valet_info` does). Each `<extension uuid="…">` is one parked call.
+  - `slot` is the position as the lot keys it, with a leading `*` removed: digits only. L0 found the lot empty, so the form 5.5.12 uses is still open. If it is `5901`, P6's `PICKUP_TEMPLATE` is `*{slot}`; if it is `01`, the template is `*59{slot}` (§12.8 item 10). `pickup.slot`'s pattern `^[0-9]{1,3}$` (§6.2) fits only the `01` form. With `5901`, either P1 widens it to four digits or the gateway maps the slot.
+  - Positions that are not digits are left out. At most 100 are read.
+  - `valet_info` prints no time, so `since` (unix seconds) is the parked channel's last transfer, from `uuid_getvar <uuid> transfer_source` (`<unix>:<uuid>:bl_xfer:<destination>/…`). A park is a transfer into the lot, from a phone's park key or from the gateway's REFER. Without that variable, `since` is the channel's `created_epoch` from the channel list `live` already reads, else `null`.
+  - A channel id that is not a UUID is never put in a command. No channel id, number or address is returned.
+  - If `valet_info` is missing or not XML, `parked` is `[]`.
+- **`agent/install.sh --gateway`** makes `~/.config/photonvox/agent-gateway-<host>.secret` on the runner (0600) once and never prints it. It writes `VOX_AGENT_GATEWAY_SECRET` and `VOX_AGENT_GATEWAY_OPERATIONS=live` into the engine's file, replacing earlier copies of the two lines and keeping every other line. The secret travels on ssh's input, not on a command line. `--gateway-off` removes the two lines.
+  - P9's `gateway/install.sh` gives the gateway the same runner file as its `agent-secret` credential.
+  - An update without either option leaves the two lines as they are.
+- **Version:** `VERSION` is `0.2.0`, and the new `agent/CHANGES` records it (STEP5-PLAN: agent versions are raised in merge order). Step 5's WP3 also plans a 0.2.0, so whichever of the two merges second takes 0.3.0.
+- **Answer shape:** `live` keeps every field it had and only adds `parked`. `api/app/engine/agent.py` documents the field and expects older agents to leave it out.
+
 ### 12.5 vox-gateway install
 
 **`gateway/install.sh <user@host> <ssh key> [--admin ip:port] [--public ip:port] [--when-idle[=10m]|--now] [--rollback]`**, copying `agent/install.sh`'s rules:
@@ -1243,7 +1265,7 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 7. fail2ban and the event guard never ban or count 127.0.0.1 on digest challenges.
 8. `upgrade.php --defaults` (vox-agent `seed-domain`) leaves the `apps` rows unchanged.
 9. `limit_max=5` counts once per call per extension, whatever the forks; and whether the emergency route comes before the limit (read the dial plan; never dial).
-10. The valet auto-slot and retrieve codes on 5.5.12, and what transferring to an occupied slot does.
+10. The valet auto-slot and retrieve codes on 5.5.12, and what transferring to an occupied slot does. For P8's `parked` reader, check what `valet_info park@<domain>` prints for a parked call: the lot key's form (`5901`, `*5901` or `01`), which fixes `PICKUP_TEMPLATE`. Also check that `uuid_getvar <uuid> transfer_source` gives the park time (§12.4 "As built").
 11. The CANCEL `Reason` header when another fork answers.
 12. ICE-restart re-INVITE; hold through a `sendonly` re-INVITE with hold music.
 13. RFC 4733 DTMF from Chrome on the Opus leg, and the INFO fallback.
