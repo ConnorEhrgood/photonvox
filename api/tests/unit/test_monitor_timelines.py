@@ -1,8 +1,9 @@
 """Recorded timelines fed through the whole cycle (app/monitor/rules.py `cycle`; STEP5-PLAN WP1): sequences of `status` and `live` answers
 in vox-agent's own shapes, and the problems they open. A cable pull with and without pings, site outages, a blip, flapping, the 2026-12-11
-demo outage replayed from its fixture, two organizations dropping together, app-only and softphone extensions, an unknown model, a renumbered
-extension, the expectation setting, an engine that does not ping, an old agent, GDMS present and absent, a silent agent, carrier gateways, and
-that no address read from an engine survives into a snapshot."""
+demo outage replayed from its fixture and at every alignment of the reads, two organizations dropping together, app-only and softphone
+extensions, an unknown model, a renumbered extension, the expectation setting, an engine that does not ping, an old agent, GDMS present and
+absent, a silent agent, carrier gateways (one that vanishes too), a phone system the agent will not read, phones booting after an outage, a
+911 problem passing through, and that no address read from an engine survives into a snapshot."""
 import json
 import re
 from dataclasses import replace
@@ -14,8 +15,9 @@ import pytest
 from app import demo
 from app.document.model import PhoneSystem
 from app.monitor.classify import MonitorSettings
-from app.monitor.rules import (ENGINE_GRACE_S, RECOVER_AFTER, SITE_CONFIRM_MIN, EndpointSpec, InstanceState, LiveRead, Snapshot, StatusRead,
-                               System, cycle, endpoint_id, expected_endpoints, phone_verdict)
+from app.monitor.rules import (BLIND_AFTER_S, ENGINE_GRACE_S, FOLDED_ENGINE, RECOVER_AFTER, SITE_CONFIRM_MIN, TOGETHER_WORDS, EndpointSpec,
+                               InstanceState, LiveRead, Snapshot, StatusRead, System, Want, cycle, endpoint_id, expected_endpoints,
+                               phone_verdict, track)
 
 T0 = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
 DESK = "Grandstream GXP2170 1.0.11.23"
@@ -169,13 +171,15 @@ def test_a_site_outage_of_2_to_5_phones_with_one_already_offline_for_days_is_one
     for x in exts[1:]:
         assert phone_verdict(run.ep(x), None, "outage", "ok").code == "site_offline"
     run.play(105, 585, uplink)
-    run.play(600, 600, uplink)                                                           # the uplink is back; 100 is still unplugged
+    run.play(600, 885, uplink)                                                           # the uplink is back; 100 is still unplugged
     site = run.problems("site_offline")[0]
     assert site.cleared_at == at(600)
-    [phone] = run.problems("phone_offline")
-    assert (phone.since, phone.subject) == (at(days + 15), f"endpoint:{run.ep('100').id}")   # its own problem again, its original since
-    run.play(615, 900, uplink)
-    assert [p.kind for p in run.problems()] == ["phone_offline"]
+    assert run.problems("phone_offline") == []                   # §3.5: phones still offline get their own problems once the outage closes
+    run.play(900, 900, uplink)
+    [phone] = run.problems()
+    assert (phone.kind, phone.since, phone.subject, phone.opened_at) == ("phone_offline", at(days + 15), f"endpoint:{run.ep('100').id}",
+                                                                         at(900))           # its own problem again, its original since
+    assert [(p.kind, p.closed_at) for p in run.closed][-1] == ("site_offline", at(900))
 
 
 def test_a_60_second_blip_is_shown_and_cleared_before_the_confirm_time():
@@ -265,31 +269,132 @@ def test_the_2026_12_11_demo_outage_replayed_is_one_staff_problem_and_no_custome
         assert p.words == "The phone engine restarted; phones are reconnecting."
 
 
+def demo_system():
+    doc = PhoneSystem.model_validate(demo.document())
+    specs = expected_endpoints("ps-demo", demo.ORG, doc)
+    return System("ps-demo", demo.ORG, specs, expects={s.id: "yes" for s in specs}, site_names={k: v[1] for k, v in demo.SITES.items()})
+
+
+def hang(phase, start, agent):
+    """The 2026-12-11 hang at any alignment: `status` every 30 s at `phase`, `live` every 15 s; the profile hangs at `start`, FreeSWITCH
+    restarts 135 s later and the phones are back 30 s after that (as in the fixture). agent "0.1.0": the registrations vanish from `live`
+    and nothing pings; "0.2.0": the profile pings, and for the first 30 s the hung phones read the three-way ping's "unreachable"."""
+    run = Run([demo_system()], settings=PINGING if agent == "0.2.0" else NOT_PINGING)
+    restart, back = start + 135, start + 165
+    phones = REPLAY["phones"]["registered"]
+    seen = []
+    for t in range(0, 900, 5):
+        st = (None if t % 30 != phase else status(uptime=864000 + t, regs=22) if t < start
+              else status(uptime=864000 + t, regs=0, profiles=("external",)) if t < restart else status(uptime=t - restart, regs=22))
+        lv = None
+        if t % 15 == 0:
+            ping = "reachable" if agent == "0.2.0" else None
+            lv = (live(*[reg(x, "PhotonVox-demo-sim", ping=ping, expires=600) for x in phones]) if t < start or t >= back else
+                  live(*[reg(x, "PhotonVox-demo-sim", ping="unreachable", expires=600) for x in phones]) if agent == "0.2.0" and t < start + 30
+                  else live())
+        if st is not None or lv is not None:
+            seen.append(run.tick(t, st, {"ps-demo": lv} if lv else None))
+    return run, seen
+
+
+@pytest.mark.parametrize("agent", ["0.1.0", "0.2.0"])
+@pytest.mark.parametrize("start", [107, 111, 118])
+@pytest.mark.parametrize("phase", [0, 5, 10, 15, 20, 25])
+def test_the_hang_at_every_alignment_of_status_and_live_is_no_customer_problem(phase, start, agent):
+    """Review 2026-12-11: the phones show the hang before `status` does, by up to 30 s. A site problem must neither open then (to be frozen
+    and mailed as an outage through the engine's trouble) nor at any other alignment of the reads, with or without the three-way ping."""
+    run, seen = hang(phase, start, agent)
+    conference = run.ep("110", "ps-demo")
+    assert [(p.kind, p.subject) for p in run.problems(audience="customer", ever=True)] == [("phone_offline", f"endpoint:{conference.id}")]
+    assert not [c for c in run.closed if c.audience == "customer"]
+    assert [(p.kind, p.subject) for p in run.problems(audience="staff", ever=True)] == [("engine_down", "instance:i1")]
+    assert all(v.state != "outage" for c in seen for v in c.sites.values())
+    assert all(e.state in ("working", "working_unverified") for e in run.snap.endpoints.values() if e.extension != "110")
+
+
+def test_a_site_problem_that_began_just_before_the_engine_reported_itself_broken_is_folded_into_it():
+    """The status read of a cycle came a moment before the profile hung, the live read a moment after: the drop is judged (that read showed
+    the engine well) and the site's problem opens. When `status` reports the engine broken a cycle later, the problem is the engine's."""
+    run = Run([office("101", "102", "103")])
+    run.play(0, 45, lambda t: {"ps1": all_of("101", "102", "103")})
+    run.tick(60, status(), {"ps1": live()})
+    run.tick(75, None, {"ps1": live()})
+    [p] = run.problems()
+    assert (p.kind, p.since) == ("site_offline", at(60))
+    run.tick(90, status(profiles=("external",)), {"ps1": live()})
+    assert [(c.kind, c.close_reason, c.closed_at) for c in run.closed] == [("site_offline", FOLDED_ENGINE, at(90))]
+    run.play(105, 60 + ENGINE_GRACE_S, lambda t: {"ps1": []}, status_answer=lambda t: status(profiles=("external",)))
+    assert [(p.kind, p.audience) for p in run.problems()] == [("engine_down", "staff")]
+    assert len(run.problems("site_offline", ever=True)) == 1
+
+
+def test_a_site_problem_open_before_an_engine_event_clears_once_every_phone_is_back():
+    """A real outage at 60; the engine restarts at 310 and the phones are back at 345, inside the restart's grace: every phone verifiably
+    works, so the site's problem clears then, not when the grace ends."""
+    run = Run([office("101", "102", "103")])
+    run.play(0, 45, lambda t: {"ps1": all_of("101", "102", "103")})
+    run.play(60, 315, lambda t: {"ps1": []})
+    assert [(p.kind, p.since) for p in run.problems()] == [("site_offline", at(60))]
+    c = run.play(330, 360, lambda t: {"ps1": [] if t < 345 else all_of("101", "102", "103")}, status_answer=lambda t: status(uptime=t - 310))
+    assert c.engine.reason == "restarted"
+    site = run.problems("site_offline")[0]
+    assert site.cleared_at == at(345)                             # not folded into the engine's: it began long before the restart
+    run.play(375, 660, lambda t: {"ps1": all_of("101", "102", "103")}, status_answer=lambda t: status(uptime=t - 310))
+    assert [(p.kind, p.close_reason, p.closed_at) for p in run.closed] == [("site_offline", "recovered", at(645))]
+
+
 # ---- two organizations at once is the engine ----
 
 def two_orgs():
     return [office("101", "102", "103", tenant="t1", system="ps1", site="s1"), office("201", "202", tenant="t2", system="ps2", site="s2")]
 
 
-def test_two_organizations_dropping_together_is_the_engine_and_reaches_customers_only_beyond_the_grace():
+def test_two_organizations_dropping_together_hold_the_sites_for_the_grace_and_tell_only_staff():
     run = Run(two_orgs())
     both = lambda t: {"ps1": [] if t >= 60 else all_of("101", "102", "103"), "ps2": [] if t >= 60 else all_of("201", "202")}    # noqa: E731
     run.play(0, 45, both)
     c = run.play(60, 75, both)
     assert c.engine.reason == "orgs_together" and c.engine.since == at(60)
     assert {e.state for e in run.snap.endpoints.values()} == {"unknown"}
-    assert run.problems() == []
+    [p] = run.problems()
+    assert (p.kind, p.subject, p.audience, p.tenant_id, p.since, p.words) == ("registrations_drop", "instance:i1", "staff", None, at(60),
+                                                                              TOGETHER_WORDS)
     run.play(90, 60 + ENGINE_GRACE_S - 15, both)
-    assert run.problems() == []
-    run.play(60 + ENGINE_GRACE_S, 60 + ENGINE_GRACE_S, both)
+    assert [p.kind for p in run.problems()] == ["registrations_drop"]
+    c = run.play(60 + ENGINE_GRACE_S, 60 + ENGINE_GRACE_S, both)                          # the hold is over: each site's own rule judges
+    assert c.engine is None
     assert sorted((p.kind, p.subject, p.audience, p.since) for p in run.problems()) == [
-        ("engine_down", "engine:i1:t1", "customer", at(60)), ("engine_down", "engine:i1:t2", "customer", at(60))]
-    assert run.problems()[0].words == "Photon's phone engine isn't working right. Photon is on it."
+        ("registrations_drop", "instance:i1", "staff", at(60)), ("site_offline", "site:s1", "customer", at(60)),
+        ("site_offline", "site:s2", "customer", at(60))]
+    assert run.problems("engine_down", ever=True) == []          # PhotonVox's inference, not the engine's word: never "the engine is broken"
     back = lambda t: {"ps1": all_of("101", "102", "103"), "ps2": all_of("201", "202")}    # noqa: E731
     run.play(600, 600, back)
-    assert {e.state for e in run.snap.endpoints.values()} == {"working"}
-    assert all(e.state_since == at(0) for e in run.snap.endpoints.values())
+    assert {(e.state, e.state_since) for e in run.snap.endpoints.values()} == {("working", at(600))}   # judged offline after the hold
     assert all(p.cleared_at == at(600) for p in run.problems())
+
+
+def test_two_organizations_down_together_on_a_well_engine_never_tell_a_third_its_engine_is_broken():
+    """Review 2026-12-11: t1's site drops, then t2's 90 s later (a regional ISP, say); t3 keeps working and the engine reports itself well."""
+    run = Run(two_orgs() + [office("301", "302", tenant="t3", system="ps3", site="s3")])
+
+    def phones(t):
+        return {"ps1": [] if t >= 60 else all_of("101", "102", "103"), "ps2": [] if t >= 150 else all_of("201", "202"),
+                "ps3": all_of("301", "302")}
+    run.play(0, 135, phones, status_answer=lambda t: status(regs=40 if t < 60 else 35))
+    [s1] = run.problems()
+    assert (s1.kind, s1.subject, s1.since, s1.opened_at) == ("site_offline", "site:s1", at(60), at(75))     # t1 alone: within the minute
+    c = run.play(150, 165, phones, status_answer=lambda t: status(regs=35))
+    assert (c.engine.reason, c.engine.since) == ("orgs_together", at(60))
+    assert {(e.state, e.reason) for e in run.snap.endpoints.values() if e.tenant_id == "t2"} == {("unknown", "engine")}
+    c = run.play(180, 60 + ENGINE_GRACE_S, phones, status_answer=lambda t: status(regs=35))   # the hold ends ENGINE_GRACE_S after it began
+    assert c.engine is None
+    assert {(e.state, e.state_since) for e in run.snap.endpoints.values() if e.tenant_id == "t2"} == {("offline", at(150))}
+    run.play(375, 1800, phones, status_answer=lambda t: status(regs=35))
+    assert sorted((p.kind, p.subject, p.audience, p.since) for p in run.problems()) == [
+        ("registrations_drop", "instance:i1", "staff", at(60)), ("site_offline", "site:s1", "customer", at(60)),
+        ("site_offline", "site:s2", "customer", at(150))]
+    assert run.problems("engine_down", ever=True) == [] and run.closed == []
+    assert {e.state for e in run.snap.endpoints.values() if e.tenant_id == "t3"} == {"working"}
 
 
 def test_one_organization_dropping_alone_is_its_site():
@@ -354,6 +459,24 @@ def test_a_renumbered_extension_starts_again_and_its_problem_closes():
     assert [(p.kind, p.close_reason) for p in run.closed] == [("phone_offline", "extension changed")]
     run.play(60, 60, lambda t: {"ps1": all_of("102", "103", "111")})
     assert run.ep("111").state == "working"
+
+
+def test_a_renumbered_expected_extension_closes_its_problem_and_opens_a_fresh_one():
+    """Review 2026-12-11: an extension set to "expected" is offline again at once under its new number. Its old problem still closes as
+    "extension changed", and a new one opens a cycle later with the new number's own since."""
+    system = office("101", "102", "103")
+    run = Run([replace(system, expects={system.endpoints[0].id: "yes"})])
+    run.play(0, 30, lambda t: {"ps1": all_of("102", "103") + ([] if t >= 15 else [reg("101")])})
+    [old] = run.problems()
+    assert old.since == at(15)
+    run.systems = [replace(run.systems[0], endpoints=tuple(replace(s, extension="111") if s.extension == "101" else s
+                                                            for s in run.systems[0].endpoints))]
+    run.play(45, 45, lambda t: {"ps1": all_of("102", "103")})
+    assert [(p.kind, p.close_reason, p.words) for p in run.closed] == [("phone_offline", "extension changed", old.words)]
+    assert run.problems() == [] and (run.ep("111").state, run.ep("111").state_since) == ("offline", at(45))
+    run.play(60, 60, lambda t: {"ps1": all_of("102", "103")})
+    [new] = run.problems()
+    assert (new.since, new.words) == (at(45), "Phone 101 (111) is offline: the phone, its cable or its power.")
 
 
 def test_an_extension_gone_from_the_document_is_removed_and_then_dropped():
@@ -464,17 +587,71 @@ def test_an_engine_broken_beyond_the_grace_reaches_every_customer_on_it():
     assert run.problems("site_offline", ever=True) == [] and run.problems("phone_offline", ever=True) == []
 
 
-def test_a_registration_collapse_holds_off_the_sites_and_tells_staff():
+def test_a_silent_agent_after_the_engine_broke_holds_its_problems_and_never_recovers_them():
+    """Review 2026-12-11: the engine is broken beyond the grace (customers told), then its agent stops answering. Nobody can see the engine,
+    so nothing about it is recovered: no recovery email for an outage still going on."""
+    run = Run(two_orgs())
+    run.play(0, 45, lambda t: {"ps1": all_of("101", "102", "103"), "ps2": all_of("201", "202")})
+    run.play(60, 420, lambda t: {"ps1": [], "ps2": []}, status_answer=lambda t: status(profiles=("external",)))
+    engine = sorted(p.subject for p in run.problems("engine_down"))
+    assert engine == ["engine:i1:t1", "engine:i1:t2", "instance:i1"]
+    for t in range(435, 1200, 15):
+        run.tick(t, "timeout" if t % 30 == 0 else None, {"ps1": "ReadTimeout", "ps2": "ReadTimeout"})
+    assert run.snap.health.state == "blind"
+    assert run.closed == [] and all(p.cleared_at is None for p in run.problems("engine_down"))
+    assert sorted(p.subject for p in run.problems("engine_down")) == engine
+    assert [p.kind for p in run.problems("monitoring_blind")] == ["monitoring_blind"]
+    run.tick(1200, status(profiles=("external",)), {"ps1": live(), "ps2": live()})    # it answers: still broken, not yet clear (unknown)
+    assert run.closed == [] and all(p.cleared_at is None for p in run.problems("engine_down"))
+    run.play(1215, 1260, lambda t: {"ps1": [], "ps2": []}, status_answer=lambda t: status(profiles=("external",)))
+    assert run.snap.health.state == "engine_down"
+    assert {(p.subject, p.since) for p in run.problems("engine_down", "customer")} == {("engine:i1:t1", at(60)), ("engine:i1:t2", at(60))}
+    run.play(1275, 1290, lambda t: {"ps1": all_of("101", "102", "103"), "ps2": all_of("201", "202")})
+    assert {p.cleared_at for p in run.problems("engine_down")} == {at(1290)}                # well again: now they recover
+
+
+def test_a_911_problem_passes_through_a_cycle_untouched():
+    """Review 2026-12-11: `cycle` owns its kinds only. A 911 call's problem (its own code path opens and closes it) loaded with the open
+    problems is neither closed as "recovered" nor touched; nor is a rejected emergency address."""
+    run = Run([office("101", "102")])
+    run.play(0, 15, lambda t: {"ps1": all_of("101", "102")})
+    call = track([], [Want("emergency_call", "call:abc", "A 911 call from 101.", at(15), tenant_id="t1")], at(15)).opened[0]
+    address = track([], [Want("emergency_address_invalid", "location:L1", "Rejected.", at(15), tenant_id="t1")], at(15)).opened[0]
+    run.snap = replace(run.snap, problems=run.snap.problems + (call, address))
+    c = run.play(30, 900, lambda t: {"ps1": all_of("101", "102")})
+    assert c.tracked.closed == () and c.tracked.cleared == () and call not in c.tracked.kept
+    assert run.snap.problems == (call, address) and run.closed == []
+
+
+def test_a_registration_collapse_at_one_site_is_that_sites_outage_within_the_minute():
+    """Review 2026-12-11: on an engine of one organization (CT 600: HUEPC alone), its main campus losing its internet can halve the
+    engine's registrations at once. That is the site's problem, told within the minute, not "the engine is reconnecting phones"."""
     run = Run([office("101", "102", "103")])
     run.play(0, 45, lambda t: {"ps1": all_of("101", "102", "103")})
+    collapse = lambda t: status(regs=10)                                                  # noqa: E731
+    run.play(60, 75, lambda t: {"ps1": []}, status_answer=collapse)
+    assert run.snap.health.drop_at == at(60)
+    [p] = run.problems()
+    assert (p.kind, p.audience, p.since, p.opened_at) == ("site_offline", "customer", at(60), at(75))
+    assert run.problems("registrations_drop", ever=True) == []                            # one site's outage is not news for staff
+    assert {e.state for e in run.snap.endpoints.values()} == {"offline"}
+
+
+def test_a_registration_collapse_across_two_sites_holds_off_the_sites_and_tells_staff():
+    sites = System("ps1", "t1", tuple(spec(x, "s1") for x in ("101", "102", "103")) + tuple(spec(x, "s2") for x in ("201", "202")),
+                   site_names={"s1": "Main campus", "s2": "Annex"})
+    run = Run([sites])
+    run.play(0, 45, lambda t: {"ps1": all_of("101", "102", "103", "201", "202")})
     collapse = lambda t: status(regs=10)                                                  # noqa: E731
     run.play(60, 90, lambda t: {"ps1": []}, status_answer=collapse)
     assert [(p.kind, p.audience, p.words) for p in run.problems()] == [
         ("registrations_drop", "staff", "Registrations on the engine fell from 40 to 10.")]
     assert {e.state for e in run.snap.endpoints.values()} == {"unknown"}
     run.play(105, 60 + ENGINE_GRACE_S + 15, lambda t: {"ps1": []}, status_answer=collapse)
-    assert sorted(p.kind for p in run.problems()) == ["registrations_drop", "site_offline"]   # the hold is over: the site rule judges
-    assert run.problems("site_offline")[0].since == at(60)
+    assert sorted((p.kind, p.subject) for p in run.problems()) == [("registrations_drop", "instance:i1"), ("site_offline", "site:s1"),
+                                                                   ("site_offline", "site:s2")]   # the hold is over: the site rule judges
+    assert {p.since for p in run.problems("site_offline")} == {at(60)}
+    assert run.problems("engine_down", ever=True) == []
 
 
 # ---- outside calling ----
@@ -501,6 +678,29 @@ def test_one_of_two_carrier_gateways_down_tells_only_staff_and_both_tell_the_cus
     assert {p.kind for p in run.problems() if p.cleared_at} == {"upstream_down", "trunk_trouble"}
 
 
+def test_a_carrier_gateway_the_engine_stops_listing_is_down_and_stays_down():
+    """Review 2026-12-11: stopping CT 600's `htc` profile removes its gateway from `sofia xmlstatus gateway`. A gateway that was down and
+    vanished stays down (no false recovery); one that vanishes from a healthy state goes down after 2 reads."""
+    system = office("101", "102", carrier_gateways=frozenset({"gw-htc"}))
+    phones = lambda t: {"ps1": all_of("101", "102")}                                      # noqa: E731
+    run = Run([system], upstreams={"gw-htc": "htc"})
+    run.play(0, 45, phones, gateways=gws(names=("gw-htc",)))
+    run.play(60, 120, phones, gateways=gws("gw-htc", names=("gw-htc",)))
+    assert sorted(p.kind for p in run.problems()) == ["trunk_trouble", "upstream_down"]
+    run.play(135, 900, phones, gateways=[])
+    assert run.closed == [] and all(p.cleared_at is None for p in run.problems())
+    up = run.problems("upstream_down")[0]
+    assert (up.since, up.words) == (at(60), "The carrier gateway htc is missing from the engine (its profile may be stopped).")
+    assert (run.snap.gateways["gw-htc"].state, run.snap.gateways["gw-htc"].profile) == ("MISSING", "external")
+    healthy = Run([system], upstreams={"gw-htc": "htc"})
+    healthy.play(0, 45, phones, gateways=gws(names=("gw-htc",)))
+    healthy.play(60, 60, phones, gateways=[])
+    assert healthy.problems() == []                                                      # one read: not yet
+    healthy.play(75, 75, phones, gateways=[])
+    assert sorted((p.kind, p.audience, p.since) for p in healthy.problems()) == [("trunk_trouble", "customer", at(60)),
+                                                                                 ("upstream_down", "staff", at(60))]
+
+
 def test_the_last_three_outbound_calls_failing_is_trunk_trouble_even_without_a_live_read():
     run = Run([office("101", "102", outbound_failing=True)])
     run.tick(0, status(), {"ps1": "ReadTimeout"})
@@ -518,6 +718,54 @@ def test_outside_calling_is_not_judged_during_an_engine_event():
     run.play(60, 90, phones, gateways=gws("gw-htc", names=("gw-htc",)), status_answer=lambda t: status(uptime=t - 50))
     assert sorted(p.kind for p in run.problems()) == ["engine_restarted", "upstream_down"]
     assert run.problems("trunk_trouble") == []
+
+
+# ---- one phone system the agent will not read ----
+
+def test_a_phone_system_whose_live_read_keeps_failing_tells_staff_while_the_engine_answers():
+    """Review 2026-12-11: CT 600's agent reads only the domains in VOX_AGENT_DOMAINS. A second organization published there would read
+    unknown for ever; staff are told once it has lasted BLIND_AFTER_S, and it recovers when the reads come back."""
+    run = Run(two_orgs())
+    run.play(0, 0, lambda t: {"ps1": all_of("101", "102", "103"), "ps2": all_of("201", "202")})
+    for t in range(15, 15 + BLIND_AFTER_S, 15):
+        run.tick(t, status() if t % 30 == 0 else None, {"ps1": live(*all_of("101", "102", "103")), "ps2": "AgentRefused"})
+    assert run.problems() == []
+    run.tick(15 + BLIND_AFTER_S, status(), {"ps1": live(*all_of("101", "102", "103")), "ps2": "AgentRefused"})
+    [p] = run.problems()
+    assert (p.kind, p.subject, p.audience, p.tenant_id, p.since, p.words) == (
+        "monitoring_blind", "system:ps2", "staff", "t2", at(15), "PhotonVox can't read this phone system on the engine (AgentRefused).")
+    assert {(e.state, e.reason) for e in run.snap.endpoints.values() if e.phone_system_id == "ps2"} == {("unknown", "stale")}
+    for t in range(210, 420, 15):                                         # the whole engine goes silent: held, not recovered
+        run.tick(t, "timeout" if t % 30 == 0 else None, {"ps1": "ReadTimeout", "ps2": "ReadTimeout"})
+    assert run.snap.health.state == "blind"
+    blind = {p.subject: p for p in run.problems("monitoring_blind")}
+    assert set(blind) == {"instance:i1", "system:ps2"} and blind["system:ps2"].cleared_at is None
+    run.play(420, 435, lambda t: {"ps1": all_of("101", "102", "103"), "ps2": all_of("201", "202")})
+    assert {p.cleared_at for p in run.problems("monitoring_blind")} == {at(420)}
+    assert run.snap.live_failing == {}
+
+
+# ---- recovery: a site's phones come back one by one ----
+
+def test_phones_booting_after_a_site_outage_get_no_problems_of_their_own_while_it_recovers():
+    """Review 2026-12-11: after an outage the phones come back one by one. None of them gets a problem of its own (each would be a false
+    per-phone alert, since its `since` is the outage's start) until the site's problem has closed; then only one still offline does."""
+    exts = ["101", "102", "103", "104", "105"]
+    run = Run([office(*exts)])
+
+    def phones(t):
+        if t < 60:
+            return {"ps1": all_of(*exts)}
+        if t < 2460:
+            return {"ps1": []}
+        return {"ps1": all_of(*exts[:min(4, 1 + (t - 2460) // 15)])}          # 105 never comes back
+    run.play(0, 2460, phones)
+    assert [p.kind for p in run.problems()] == ["site_offline"] and run.problems()[0].cleared_at == at(2460)
+    run.play(2475, 2745, phones)
+    assert [p.kind for p in run.problems()] == ["site_offline"] and run.problems("phone_offline", ever=True) == []
+    run.play(2760, 2760, phones)                                                         # 2460 + RECOVER_AFTER: the site's problem closes
+    [p] = run.problems()
+    assert (p.kind, p.subject, p.since, p.opened_at) == ("phone_offline", f"endpoint:{run.ep('105').id}", at(60), at(2760))
 
 
 # ---- privacy: nothing read from an engine that looks like an address is kept ----

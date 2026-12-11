@@ -12,7 +12,8 @@ from app.document.model import PhoneSystem
 from app.monitor import rules as r
 from app.monitor.classify import Device, MonitorSettings
 from app.monitor.rules import (Endpoint, EndpointSpec, EngineEvent, InstanceState, Obs, StatusRead, StepCtx, Want, actions_for, engine_event,
-                               gateway_step, instance_step, observe, orgs_together, phone_verdict, site_verdict, step, track)
+                               gateway_step, instance_step, observe, orgs_together, own_event, phone_verdict, site_verdict, step,
+                               track)
 
 T0 = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
 
@@ -42,9 +43,11 @@ SETTINGS = MonitorSettings(pinging_profiles=frozenset({"internal"}))
 
 
 def test_the_constants():
-    assert (r.LIVE_EVERY_S, r.LIVE_EVERY_MIN_S, r.STATUS_EVERY_S, r.USAGE_EVERY_S, r.EMERGENCY_EVERY_S) == (15, 10, 30, 300, 60)
+    assert (r.LIVE_EVERY_S, r.LIVE_EVERY_MIN_S, r.LIVE_EVERY_MAX_S, r.STATUS_EVERY_S, r.USAGE_EVERY_S, r.EMERGENCY_EVERY_S) == (
+        15, 10, 30, 30, 300, 60)
+    assert r.LIVE_EVERY_MAX_S < r.STALE_AFTER_S
     assert (r.STALE_AFTER_S, r.CONFIRM_GAP_S, r.SITE_WINDOW_S, r.SITE_WINDOW_MAX_S) == (60, 10, 180, 3600)
-    assert (r.ENGINE_GRACE_S, r.ENGINE_DROP_RATIO, r.ENGINE_DROP_MIN, r.BLIND_AFTER_S) == (300, 0.5, 3, 180)
+    assert (r.ENGINE_GRACE_S, r.ENGINE_DROP_RATIO, r.ENGINE_DROP_MIN, r.BLIND_AFTER_S, r.ENGINE_FOLD_S) == (300, 0.5, 3, 180, 60)
     assert (r.SITE_CONFIRM_MIN, r.SITE_CONFIRM_RANGE, r.PHONE_OFFLINE_RANGE) == (5, (1, 15), (5, 1440))
     assert (r.NOTIFY_AFTER, r.RECOVER_AFTER, r.REANNOUNCE_AFTER) == (timedelta(minutes=5), timedelta(minutes=5), timedelta(hours=1))
     assert (r.PER_HOUR, r.PER_DAY, r.ALL_PER_HOUR, r.EXTRA_EMAILS_MAX, r.EVENT_RETENTION_DAYS) == (6, 20, 200, 5, 90)
@@ -385,20 +388,33 @@ def test_registrations_collapse_by_half_and_at_least_three():
 def test_engine_events():
     assert engine_event(InstanceState("i1"), at(0)) is None
     h, _ = health(ok_read(0), StatusRead.failed(at(30), "ReadTimeout"))
-    assert engine_event(h, at(30)) == EngineEvent("status_failed", at(30))
+    assert engine_event(h, at(30)) == own_event(h, at(30)) == EngineEvent("status_failed", at(30))
+    assert not engine_event(h, at(30)).reported                                   # PhotonVox's silence, not the engine's word
     h, _ = health(ok_read(0), StatusRead.failed(at(30), "ConnectionRefusedError", answered=True))
-    assert engine_event(h, at(30)) == EngineEvent("status_failed", at(30))
+    assert engine_event(h, at(30)) == EngineEvent("event_socket", at(30)) and engine_event(h, at(30)).reported
     h, _ = health(ok_read(0), ok_read(30, profiles=()))
-    assert engine_event(h, at(30)) == EngineEvent("profile_down", at(30))
+    assert engine_event(h, at(30)) == EngineEvent("profile_down", at(30)) and engine_event(h, at(30)).reported
     h, _ = health(ok_read(0), ok_read(30, uptime=20))
-    assert engine_event(h, at(30)) == EngineEvent("restarted", at(10))
+    assert engine_event(h, at(30)) == EngineEvent("restarted", at(10)) and engine_event(h, at(30)).reported
     assert engine_event(h, at(10 + 299)) is not None and engine_event(h, at(10 + 300)) is None
+
+
+def test_a_registration_collapse_is_an_event_only_across_two_sites_and_for_the_grace_at_most():
     h, _ = health(ok_read(0, regs=40), ok_read(30, regs=10))
-    assert engine_event(h, at(60)) == EngineEvent("registrations_drop", at(30))
+    assert own_event(h, at(60)) is None
+    assert engine_event(h, at(60)) == EngineEvent("registrations_drop", at(30))   # `cycle` passes the sites it sees dropping
+    assert engine_event(h, at(60), spread=1) is None                              # one site: that site's own outage
     assert engine_event(h, at(330)) is None                                       # the hold lasts ENGINE_GRACE_S at most
+    assert not EngineEvent("registrations_drop", at(30)).reported
+
+
+def test_organizations_together_hold_for_the_grace_at_most():
     ok, _ = health(ok_read(0))
     assert engine_event(ok, at(0), [("t1", at(-10)), ("t2", at(0))]) == EngineEvent("orgs_together", at(-10))
     assert engine_event(ok, at(0), [("t1", at(-10)), ("t1", at(0))]) is None
+    assert engine_event(ok, at(289), [("t1", at(-10)), ("t2", at(0))]) is not None
+    assert engine_event(ok, at(290), [("t1", at(-10)), ("t2", at(0))]) is None     # then each site's own rule judges
+    assert not EngineEvent("orgs_together", at(0)).reported
 
 
 def test_two_organizations_together_within_the_site_window():
@@ -591,6 +607,16 @@ def test_frozen_subjects_are_neither_opened_cleared_nor_closed_and_forced_ones_c
     assert (f.closed[0].close_reason, f.closed[0].cleared_at) == ("removed", at(60))
     w = track([p], [want()], at(60), forced={"endpoint:e1": "folded into the site's problem"})
     assert w.kept and not w.closed                                               # still wanted: it stays
+
+
+def test_a_frozen_kind_and_subject_holds_that_kind_alone():
+    """While PhotonVox is blind, `engine_down` on instance:<id> is held while `monitoring_blind` opens on the same subject."""
+    down = replace(track([], [want("engine_down", "instance:i1", audience="staff")], at(0)).opened[0], id="p1")
+    t = track([down], [want("monitoring_blind", "instance:i1")], at(60), frozen={("engine_down", "instance:i1")})
+    assert t.kept == (down,) and [p.kind for p in t.opened] == ["monitoring_blind"] and not t.cleared
+    t2 = track([down], [want("engine_down", "instance:i1", words="new")], at(60), frozen={("engine_down", "instance:i1")})
+    assert t2.kept == (down,)                                                     # wanted but held: not even its words change
+    assert track([down], [], at(60), frozen={("monitoring_blind", "instance:i1")}).cleared[0].cleared_at == at(60)
 
 
 def test_an_emergency_call_closes_when_the_call_ends():

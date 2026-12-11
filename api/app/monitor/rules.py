@@ -6,7 +6,8 @@ this decides what customers and Photon's staff are told.
 The pieces, each tested with plain rows (tests/unit/test_monitor_*.py):
 - `observe`: one read of one extension's registrations -> up, up_unverified, unreachable or absent.
 - `step`: an endpoint's state machine (never_seen, working, working_unverified, offline, unknown, removed), with the two-read rule.
-- `instance_step`, `engine_event`, `gateway_step`: the engine's own health, the moments its readings cannot be trusted, its carrier gateways.
+- `instance_step`, `own_event`, `engine_event`, `gateway_step`: the engine's own health, the moments its readings cannot be trusted (what the
+  engine says of itself, then PhotonVox's inferences), its carrier gateways.
 - `site_verdict`: every phone at a site offline together is one site problem, not one per phone.
 - `phone_verdict`: the engine and (from Step 4) GDMS read together, in plain words.
 - `track`: which problems open, stay, clear and close. `cycle`: all of it for one instance and one round of reads.
@@ -15,6 +16,12 @@ The pieces, each tested with plain rows (tests/unit/test_monitor_*.py):
 Who is told what (decision 7): customers (through their partner) only what the engine itself reports; PhotonVox being unable to see an
 engine is Photon's own problem. An engine that reports itself broken is told to staff at once, and to customers only when it lasts beyond
 ENGINE_GRACE_S (a short breakage that a restart fixes, as on 2026-12-11, stays a staff problem; the pane shows the phones as unknown meanwhile).
+What PhotonVox only infers (registrations collapsing across sites, sites of two organizations dropping together) holds the site rule for at
+most ENGINE_GRACE_S and tells staff; it never tells customers the engine is broken.
+
+An engine that fails shows in its phones before `status` says so (as on 2026-12-11), so a drop is judged only once a `status` read taken in
+the same cycle or later showed the engine well, and a site or phone problem that began just before the engine reported itself broken is
+folded into the engine's problem. The collector stamps every read of one cycle with that cycle's `now`.
 """
 from __future__ import annotations
 
@@ -29,6 +36,7 @@ from app.monitor.classify import Device, MonitorSettings, describe
 # ---- constants (§3.8; each named in tests/unit/test_monitor_rules.py) ----
 LIVE_EVERY_S = classify.LIVE_EVERY_S           # `live` per phone system; an instance may set more (monitor.live_every_s)
 LIVE_EVERY_MIN_S = classify.LIVE_EVERY_MIN_S   # but never less than this
+LIVE_EVERY_MAX_S = classify.LIVE_EVERY_MAX_S   # nor more (below STALE_AFTER_S)
 STATUS_EVERY_S = 30            # engine-wide `status`
 USAGE_EVERY_S = 300            # call-record figures
 EMERGENCY_EVERY_S = 60         # the 911 backstop over recent call records
@@ -39,7 +47,8 @@ SITE_WINDOW_MAX_S = 3600       # where it does not: the longest registration exp
 ENGINE_GRACE_S = 300           # time for phones to re-register after a restart
 ENGINE_DROP_RATIO = 0.5        # how far the engine-wide registration count must fall
 ENGINE_DROP_MIN = 3            # and by at least this many registrations (one phone on a small engine is not a collapse)
-BLIND_AFTER_S = 180            # before staff are told PhotonVox can't see an engine
+ENGINE_FOLD_S = 2 * STATUS_EVERY_S   # a site or phone problem that began this soon before the engine reported itself broken is the engine's
+BLIND_AFTER_S = 180            # before staff are told PhotonVox can't see an engine (or one phone system on it)
 SITE_CONFIRM_MIN = 5           # a site outage is mailed after this (1–15 per site): a blip is shown, not mailed
 SITE_CONFIRM_RANGE = (1, 15)
 PHONE_OFFLINE_RANGE = (5, 1440)  # the per-phone alert, off by default
@@ -56,10 +65,14 @@ INSTANCE_STATES = ("unknown", "ok", "engine_down", "blind")
 SITE_STATES = ("none", "unknown", "outage", "phone_or_site", "some_offline", "ok")
 EXPECT = ("auto", "yes", "no")
 GATEWAY_DOWN_STATES = frozenset({"FAIL_WAIT", "FAILED", "UNREGED"})     # the tests dashboard._trunk already uses
+GATEWAY_MISSING = "MISSING"    # an expected gateway absent from `live.gateways` (its profile stopped, or it was removed): down too
 CUSTOMER_ENGINE_WORDS = "Photon's phone engine isn't working right. Photon is on it."
 RESTART_WORDS = "The phone engine restarted; phones are reconnecting."
 AFTER_DOWN_WORDS = "The engine reported itself broken and restarted; phones are reconnecting."
 AFTER_BLIND_WORDS = "PhotonVox could not reach this engine's agent, and the engine restarted meanwhile; phones are reconnecting."
+TOGETHER_WORDS = "Sites of two or more organizations went offline together: the engine, or a network they share."
+FOLDED_SITE = "folded into the site's problem"
+FOLDED_ENGINE = "folded into the engine's problem"
 
 
 # ---- problem kinds (§3.7) ----
@@ -87,6 +100,10 @@ KINDS: Dict[str, Kind] = {
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")
+# The kinds `cycle` opens and closes. Any other open problem (911, a rejected address, the breaker) belongs to its own code path: `cycle`
+# carries it through untouched and never puts it in `tracked`.
+CYCLE_KINDS = frozenset({"site_offline", "phone_offline", "engine_down", "trunk_trouble", "upstream_down", "engine_restarted",
+                         "monitoring_blind", "registrations_drop"})
 
 
 def _iso(t: Optional[datetime]) -> Optional[str]:
@@ -394,8 +411,16 @@ def instance_step(prev: InstanceState, read: StatusRead, settings: MonitorSettin
 @dataclass(frozen=True)
 class EngineEvent:
     """A moment the engine's readings cannot be trusted: phones that would go offline read unknown, and no site or phone problem opens."""
-    reason: str                # status_failed | profile_down | restarted | registrations_drop | orgs_together
+    reason: str                # status_failed | event_socket | profile_down | restarted | registrations_drop | orgs_together
     since: datetime
+
+    @property
+    def reported(self) -> bool:
+        """The engine's own word (not PhotonVox's silence, nor an inference): problems that began just before it are the engine's."""
+        return self.reason in ENGINE_REPORTED
+
+
+ENGINE_REPORTED = frozenset({"event_socket", "profile_down", "restarted"})     # not status_failed (silence) nor the two inferences
 
 
 def orgs_together(drops: Iterable[Tuple[str, datetime]]) -> Optional[datetime]:
@@ -409,20 +434,33 @@ def orgs_together(drops: Iterable[Tuple[str, datetime]]) -> Optional[datetime]:
     return min(at for _t, at in near) if len({t for t, _at in near}) >= 2 else None
 
 
-def engine_event(health: InstanceState, now: datetime, drops: Iterable[Tuple[str, datetime]] = ()) -> Optional[EngineEvent]:
-    """Whether an engine event holds (§3.4), from the instance's read history as `instance_step` keeps it and the sites gone all-offline.
-    An instance with one organization cannot use the comparison between organizations (a documented limitation)."""
+def own_event(health: InstanceState, now: datetime) -> Optional[EngineEvent]:
+    """What the engine says about itself (or its agent's silence): `status` unanswered, an event-socket error, a required profile down, or
+    the grace after a restart."""
     last = health.last
     if last is not None and not last.answered:
         return EngineEvent("status_failed", health.fail_since or last.at)
     if last is not None and health.bad_reads:
-        return EngineEvent("status_failed" if last.error else "profile_down", health.bad_since or last.at)
+        return EngineEvent("event_socket" if last.error else "profile_down", health.bad_since or last.at)
     if health.restarted_at is not None and _age(now, health.restarted_at) < ENGINE_GRACE_S:
         return EngineEvent("restarted", health.restarted_at)
-    if health.drop_at is not None and _age(now, health.drop_at) < ENGINE_GRACE_S:
+    return None
+
+
+def engine_event(health: InstanceState, now: datetime, drops: Iterable[Tuple[str, datetime]] = (), spread: int = 2
+                 ) -> Optional[EngineEvent]:
+    """Whether an engine event holds (§3.4), from the instance's read history as `instance_step` keeps it and the sites gone all-offline.
+    The engine's own events first; then PhotonVox's inferences, each for at most ENGINE_GRACE_S from its start:
+    - a registration collapse, when phones are going offline at `spread` >= 2 sites (`cycle` counts them): a collapse at one site is that
+      site losing its internet, which its own rule tells at once, on an engine of one organization as on any other;
+    - sites of two or more organizations gone all-offline together (an instance with one organization cannot use this)."""
+    own = own_event(health, now)
+    if own is not None:
+        return own
+    if health.drop_at is not None and _age(now, health.drop_at) < ENGINE_GRACE_S and spread >= 2:
         return EngineEvent("registrations_drop", health.drop_at)
     together = orgs_together(drops)
-    return EngineEvent("orgs_together", together) if together else None
+    return EngineEvent("orgs_together", together) if together is not None and _age(now, together) < ENGINE_GRACE_S else None
 
 
 @dataclass(frozen=True)
@@ -439,11 +477,12 @@ class GatewayState:
 
 
 def gateway_step(prev: Optional[GatewayState], gw: Mapping[str, Any], now: datetime) -> Tuple[GatewayState, List[Event]]:
-    """Down when its state is FAIL_WAIT, FAILED or UNREGED, or its status DOWN, in 2 reads in a row."""
+    """Down when its state is FAIL_WAIT, FAILED, UNREGED or MISSING (`cycle` gives MISSING to an expected gateway the engine no longer
+    lists), or its status DOWN, in 2 reads in a row."""
     p = prev or GatewayState(str(gw.get("gateway") or ""), since=now)
     state, status = str(gw.get("state") or ""), str(gw.get("status") or "")
-    p = replace(p, profile=str(gw.get("profile") or ""), state=state, status=status)
-    if status.upper() == "DOWN" or state.upper() in GATEWAY_DOWN_STATES:
+    p = replace(p, profile=str(gw.get("profile") or p.profile), state=state, status=status)
+    if status.upper() == "DOWN" or state.upper() in GATEWAY_DOWN_STATES or state == GATEWAY_MISSING:
         first = p.bad_since or now
         down = p.down or p.bad_reads >= 1
         g = replace(p, bad_reads=p.bad_reads + 1, bad_since=first, down=down, since=p.since if p.down or not down else first)
@@ -612,14 +651,19 @@ class Tracked:
         return self.opened + self.kept + self.cleared
 
 
-def track(open_problems: Iterable[Problem], wants: Iterable[Want], now: datetime, frozen: Collection[str] = frozenset(),
+def track(open_problems: Iterable[Problem], wants: Iterable[Want], now: datetime, frozen: Collection[Any] = frozenset(),
           forced: Optional[Mapping[str, str]] = None) -> Tracked:
     """One open problem per (kind, subject). A wanted problem opens, or stays (a cleared one coming back inside its hold is the same problem,
     cleared no more). One no longer wanted is cleared when the good state is first seen and closed after its hold (RECOVER_AFTER). `frozen`
-    subjects (their state is unknown) are neither opened, cleared nor closed. `forced`: subject -> reason, closed now even when frozen (removed,
-    extension changed, not monitored, folded into a site outage)."""
+    subjects (their state is unknown) are neither opened, cleared nor closed; an entry is a subject (every kind) or a (kind, subject) pair.
+    `forced`: subject -> reason, closed now even when frozen (removed, extension changed, not monitored, folded into a site's or the engine's
+    problem); a problem still wanted stays."""
     forced = forced or {}
-    wanted = {(w.kind, w.subject): w for w in wants if w.subject not in frozen}
+
+    def cold(kind: str, subject: str) -> bool:
+        return subject in frozen or (kind, subject) in frozen
+
+    wanted = {(w.kind, w.subject): w for w in wants if not cold(w.kind, w.subject)}
     opened: List[Problem] = []
     kept: List[Problem] = []
     cleared: List[Problem] = []
@@ -630,7 +674,7 @@ def track(open_problems: Iterable[Problem], wants: Iterable[Want], now: datetime
             kept.append(replace(p, words=w.words, data=dict(w.data), site_id=w.site_id, last_seen_at=now, cleared_at=None))
         elif p.subject in forced:
             closed.append(replace(p, cleared_at=p.cleared_at or now, closed_at=now, close_reason=forced[p.subject]))
-        elif p.subject in frozen:
+        elif cold(p.kind, p.subject):
             kept.append(p)
         elif p.cleared_at is None and KINDS[p.kind].hold:
             cleared.append(replace(p, cleared_at=now))
@@ -702,13 +746,17 @@ class LiveRead:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """What the monitor holds for one instance between cycles (and stores)."""
+    """What the monitor holds for one instance between cycles. Every field carries state the next cycle needs, so WP4 and WP5 store all of
+    it (`health` and `gateways` whole, not only the columns the pane shows): see STEP5-PLAN WP1 "as built"."""
     health: InstanceState
     endpoints: Mapping[str, Endpoint] = field(default_factory=dict)
     live_at: Mapping[str, datetime] = field(default_factory=dict)   # phone system -> its last good live read
     gateways: Mapping[str, GatewayState] = field(default_factory=dict)
     sites: Mapping[str, str] = field(default_factory=dict)          # site id -> state
-    problems: Tuple[Problem, ...] = ()                               # the open ones, platform and tenant rows
+    problems: Tuple[Problem, ...] = ()                               # the open ones, platform and tenant rows (kinds outside CYCLE_KINDS
+                                                                     # pass through untouched)
+    live_failing: Mapping[str, Tuple[datetime, Optional[str]]] = field(default_factory=dict)   # phone system -> (its first failed live
+                                                                                                 # read in a row, the latest error)
 
 
 @dataclass(frozen=True)
@@ -768,11 +816,32 @@ def _sites(systems: Sequence[System], endpoints: Mapping[str, Endpoint], engine:
     return out
 
 
+def _unheld(e: Endpoint) -> Endpoint:
+    """The endpoint as its own reads say, without an engine event holding it: one held unknown is offline since its first bad read."""
+    return replace(e, state="offline", state_since=e.pending_since) if e.state == "unknown" and e.reason == "engine" else e
+
+
+def _dropping(raw: Mapping[str, Tuple[System, List[Endpoint], SiteVerdict]], since: datetime) -> Set[str]:
+    """The sites where a phone went offline, or read its first bad read, within the site window before `since` or after it."""
+    t0 = since - timedelta(seconds=SITE_WINDOW_S)
+    return {site_id for site_id, (_s, group, _v) in raw.items() for e in site_members(group)
+            if (e.state == "offline" and e.state_since >= t0) or (e.pending_state == "offline" and e.pending_since >= t0)}
+
+
+def _judged(v: SiteVerdict, group: Sequence[Endpoint], well_at: Optional[datetime]) -> SiteVerdict:
+    """A drop is judged only once a `status` read taken in the same cycle or later showed the engine well: a failing engine shows in its
+    phones before `status` says so (2026-12-11). Until then (at most STATUS_EVERY_S) the site reads unknown."""
+    if v.state not in ("outage", "phone_or_site", "some_offline"):
+        return v
+    latest = max(e.state_since for e in site_members(group) if e.state == "offline")
+    return v if well_at is not None and well_at >= latest else SiteVerdict("unknown", total=v.total, window_s=v.window_s)
+
+
 def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: MonitorSettings, status: Optional[StatusRead] = None,
           lives: Optional[Mapping[str, LiveRead]] = None, upstreams: Optional[Mapping[str, str]] = None) -> Cycle:
     """One instance, one cycle: this round's `status` read (None when not due) and `live` reads (by phone system; missing when not due), over
-    the previous snapshot. `upstreams`: Photon's carrier gateways on the instance, gateway id -> upstream key. Returns the next snapshot, the
-    state changes, and what `track` decided."""
+    the previous snapshot. Every read of the cycle is stamped with `now`. `upstreams`: Photon's carrier gateways on the instance, gateway
+    id -> upstream key. Returns the next snapshot, the state changes, and what `track` decided about the kinds `cycle` owns (CYCLE_KINDS)."""
     lives = lives or {}
     upstreams = upstreams or {}
     iid = prev.health.id
@@ -782,38 +851,54 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
         health, ev = instance_step(health, status, settings, now)
         events += ev
 
+    # Carrier gateways: every live answer carries every gateway (the first is used). One expected (an upstream, or a system's carrier
+    # gateway) that the engine no longer lists is MISSING, which is down: its profile stopped, or it was removed.
     answers = [lives[s.id].answer for s in systems if s.id in lives and lives[s.id].answer is not None]
     gateways: Dict[str, GatewayState] = dict(prev.gateways)
-    if answers:                                  # every live answer carries every gateway: the first is used
+    if answers:
+        listed = {str(g["gateway"]): g for g in answers[0].get("gateways") or [] if g.get("gateway")}
+        expected = set(upstreams) | {g for s in systems for g in s.carrier_gateways}
+        listed.update({name: {"gateway": name, "state": GATEWAY_MISSING} for name in expected - set(listed)})
         gateways = {}
-        for g in answers[0].get("gateways") or []:
-            if g.get("gateway"):
-                gateways[str(g["gateway"])], ev = gateway_step(prev.gateways.get(str(g["gateway"])), g, now)
-                events += ev
+        for name in sorted(listed):
+            gateways[name], ev = gateway_step(prev.gateways.get(name), listed[name], now)
+            events += ev
     live_at = dict(prev.live_at)
+    failing = dict(prev.live_failing)
     for s in systems:
-        if s.id in lives and lives[s.id].answer is not None:
-            live_at[s.id] = lives[s.id].at
+        read = lives.get(s.id)
+        if read is not None and read.answer is not None:
+            live_at[s.id] = read.at
+            failing.pop(s.id, None)
+        elif read is not None:
+            failing[s.id] = (failing[s.id][0] if s.id in failing else read.at, read.error)
 
-    # Endpoints, then the sites. When sites of two organizations went all-offline together, that is the engine: step again with the event.
+    # Endpoints with the engine's own event; then what the sites say by themselves (an endpoint the event holds counts as offline since its
+    # first bad read), and from that PhotonVox's inferences: a registration collapse at two or more sites, or organizations together. If
+    # one holds, step again with it.
     blind = health.state == "blind"
-    engine = engine_event(health, now)
-    endpoints, step_events, renumbered = _step_systems(prev, systems, lives, live_at, settings, engine, blind, now)
-    if engine is None:
-        drops = [(s.tenant_id, v.since) for s, _g, v in _sites(systems, endpoints, None).values() if v.state == "outage"]
-        engine = engine_event(health, now, drops)
-        if engine is not None:
-            endpoints, step_events, renumbered = _step_systems(prev, systems, lives, live_at, settings, engine, blind, now)
+    own = own_event(health, now)
+    endpoints, step_events, renumbered = _step_systems(prev, systems, lives, live_at, settings, own, blind, now)
+    raw = _sites(systems, {k: _unheld(e) for k, e in endpoints.items()}, None)
+    drops = [(s.tenant_id, v.since) for s, _g, v in raw.values() if v.state == "outage"]
+    spread = len(_dropping(raw, health.drop_at)) if health.drop_at is not None else 0
+    together = orgs_together(drops)
+    engine = own or engine_event(health, now, drops, spread)
+    if engine is not None and own is None:
+        endpoints, step_events, renumbered = _step_systems(prev, systems, lives, live_at, settings, engine, blind, now)
     events += step_events
-    sites = _sites(systems, endpoints, engine)
+    well_at = health.last.at if health.last is not None and health.last.answered and not health.bad_reads else None
+    sites = {k: (s, g, _judged(v, g, well_at)) for k, (s, g, v) in _sites(systems, endpoints, engine).items()}
     for site_id, (s, _g, v) in sites.items():
         if prev.sites.get(site_id) != v.state:
             events.append(Event(now, "site", site_id, prev.sites.get(site_id), v.state, None, s.tenant_id, site_id))
 
     wants: List[Want] = []
-    frozen: Set[str] = set()
+    frozen: Set[Any] = set()
     forced: Dict[str, str] = {}
     tenants = sorted({s.tenant_id for s in systems})
+    mine = [p for p in prev.problems if p.kind in CYCLE_KINDS]
+    open_now = {(p.kind, p.subject): p for p in mine}
 
     # Platform rows (staff)
     inst = f"instance:{iid}"
@@ -834,67 +919,100 @@ def cycle(prev: Snapshot, systems: Sequence[System], now: datetime, settings: Mo
     if grace and not folded:
         wants.append(Want("engine_restarted", inst, RESTART_WORDS, health.restarted_at, instance_id=iid,
                           data={"restarted_at": _iso(health.restarted_at)}))
-    if health.drop_at:
+    # PhotonVox's inferences are staff's alone (decision 7): customers hear only what the engine itself reports
+    if own is None and health.drop_at is not None and spread >= 2:
         wants.append(Want("registrations_drop", inst, f"Registrations on the engine fell from {health.drop_from} to {health.registrations}.",
                           health.drop_at, instance_id=iid, data={"from": health.drop_from, "to": health.registrations}))
+    elif own is None and together is not None:
+        wants.append(Want("registrations_drop", inst, TOGETHER_WORDS, together, instance_id=iid, data={"together": _iso(together)}))
     for name, key in sorted(upstreams.items()):
         subject = f"gateway:{iid}:{key}"
-        g = gateways.get(name)
-        if not answers:
+        g = gateways.get(name)                   # with an answer every upstream is listed (MISSING when the engine no longer lists it)
+        if g is None or not answers:
             frozen.add(subject)
-        elif g is not None and g.down:
-            wants.append(Want("upstream_down", subject, f"The carrier gateway {key} is down ({g.state or g.status}).", g.since,
-                              instance_id=iid, data={"gateway": name, "state": g.state, "status": g.status}))
+        elif g.down:
+            words = (f"The carrier gateway {key} is missing from the engine (its profile may be stopped)." if g.state == GATEWAY_MISSING
+                     else f"The carrier gateway {key} is down ({g.state or g.status}).")
+            wants.append(Want("upstream_down", subject, words, g.since, instance_id=iid,
+                              data={"gateway": name, "state": g.state, "status": g.status}))
+    # One phone system the agent will not read (VOX_AGENT_DOMAINS, say) while the engine itself answers: staff are told
+    for s in systems:
+        subject = f"system:{s.id}"
+        if health.state != "ok":
+            frozen.add(("monitoring_blind", subject))
+        elif s.id in failing and _age(now, failing[s.id][0]) >= BLIND_AFTER_S:
+            since, error = failing[s.id]
+            wants.append(Want("monitoring_blind", subject, f"PhotonVox can't read this phone system on the engine ({error}).", since,
+                              tenant_id=s.tenant_id, instance_id=iid, data={"error": error, "phone_system": s.id}))
 
-    # The engine's trouble reaches customers only when it lasts beyond the grace (and never PhotonVox's own blindness)
-    trouble = (health.state_since if health.state == "engine_down" and _age(now, health.state_since) >= ENGINE_GRACE_S else
-               engine.since if engine is not None and engine.reason == "orgs_together" and _age(now, engine.since) >= ENGINE_GRACE_S
-               else None)
-    if trouble is not None:
-        for t in tenants:
-            wants.append(Want("engine_down", f"engine:{iid}:{t}", CUSTOMER_ENGINE_WORDS, trouble, "customer", t, instance_id=iid))
+    # The engine's trouble reaches customers when it has lasted beyond the grace, and stays while it lasts (never PhotonVox's own
+    # blindness). While PhotonVox cannot see the engine (blind, not yet clear again, or its latest `status` unanswered), the engine_down rows
+    # are held as they are: neither opened nor recovered.
+    unseen = health.state in ("blind", "unknown") or (health.last is not None and not health.last.answered)
+    if unseen:
+        frozen.add(("engine_down", inst))
+    for t in tenants:
+        subject = f"engine:{iid}:{t}"
+        if unseen:
+            frozen.add(("engine_down", subject))
+        elif health.state == "engine_down" and (_age(now, health.state_since) >= ENGINE_GRACE_S or ("engine_down", subject) in open_now):
+            wants.append(Want("engine_down", subject, CUSTOMER_ENGINE_WORDS, health.state_since, "customer", t, instance_id=iid))
+
+    # A site or phone problem that began just before the engine reported itself broken is the engine's (its phones dropped first)
+    if engine is not None and engine.reported:
+        start = engine.since - timedelta(seconds=ENGINE_FOLD_S)
+        ours = {f"site:{k}" for k in sites} | {f"endpoint:{k}" for k in endpoints}
+        for p in mine:
+            if p.kind in ("site_offline", "phone_offline") and p.subject in ours and (p.since or p.opened_at) >= start:
+                forced[p.subject] = FOLDED_ENGINE
 
     # Sites and phones
     for site_id, (s, group, v) in sites.items():
         members = {e.id for e in site_members(group)}
+        outage = open_now.get(("site_offline", f"site:{site_id}"))
+        # phones still offline when an outage clears get their own problems once its problem has closed (§3.5), not while it recovers
+        recovering = outage is not None and (outage.cleared_at is None or now - outage.cleared_at < KINDS["site_offline"].hold)
         if v.state == "unknown":
-            frozen.add(f"site:{site_id}")
-            frozen.update(f"endpoint:{e.id}" for e in group)
+            if site_verdict(group, None).state != "ok":       # every phone reads working: their problems may clear, whatever the engine
+                frozen.add(f"site:{site_id}")
+                frozen.update(f"endpoint:{e.id}" for e in group)
         elif v.state == "outage":
             name = s.site_names.get(site_id, "The site")
             wants.append(Want("site_offline", f"site:{site_id}", f"{name} lost its connection: all {v.total} phones went offline together. "
                               "Usually the site's internet or power.", v.since, tenant_id=s.tenant_id, site_id=site_id, instance_id=iid,
                               data={"phones": v.total}))
             for e in group:
-                forced.setdefault(f"endpoint:{e.id}", "folded into the site's problem")
+                forced.setdefault(f"endpoint:{e.id}", FOLDED_SITE)
         for e in group:
             subject = f"endpoint:{e.id}"
-            if e.id in members and e.state == "offline" and v.state in ("some_offline", "phone_or_site"):
+            if e.id in renumbered:
+                forced[subject] = "extension changed"       # and no want now: the new extension's problem starts afresh next cycle
+            elif not e.monitored:
+                forced[subject] = "not monitored"
+            elif e.id in members and e.state == "offline" and v.state in ("some_offline", "phone_or_site") and not recovering:
                 cause = "the phone, or the site's internet or power" if v.state == "phone_or_site" else "the phone, its cable or its power"
                 wants.append(Want("phone_offline", subject, f"{e.name} ({e.extension}) is offline: {cause}.", e.state_since,
                                   tenant_id=s.tenant_id, site_id=site_id, instance_id=iid, data={"extension": e.extension}))
-            if e.id in renumbered:
-                forced[subject] = "extension changed"
-            elif not e.monitored:
-                forced[subject] = "not monitored"
     for e in endpoints.values():
         if e.state == "removed":
             forced[f"endpoint:{e.id}"] = "removed"
 
     # Outside calling, per organization: all its carrier gateways down, or its last 3 outbound calls failed. Not judged during an engine event.
     for t in tenants:
-        mine = [s for s in systems if s.tenant_id == t]
-        carriers = sorted({g for s in mine for g in s.carrier_gateways})
-        all_down = bool(answers) and bool(carriers) and all(g in gateways and gateways[g].down for g in carriers)
-        failing = any(s.outbound_failing for s in mine)
+        mine_systems = [s for s in systems if s.tenant_id == t]
+        carriers = sorted({g for s in mine_systems for g in s.carrier_gateways})
+        all_down = bool(answers) and bool(carriers) and all(gateways[g].down for g in carriers)
+        failing_calls = any(s.outbound_failing for s in mine_systems)
         subject = f"trunk:{t}"
-        if engine is not None or (not answers and not failing):
+        if engine is not None or (not answers and not failing_calls):
             frozen.add(subject)
-        elif all_down or failing:
+        elif all_down or failing_calls:
             since = min(gateways[g].since for g in carriers) if all_down else now
             wants.append(Want("trunk_trouble", subject, "Outside calls are not getting through.", since, tenant_id=t, instance_id=iid,
-                              data={"gateways_down": all_down, "calls_failing": failing}))
+                              data={"gateways_down": all_down, "calls_failing": failing_calls}))
 
-    tracked = track(prev.problems, wants, now, frozen, forced)
-    snap = Snapshot(health, endpoints, live_at, gateways, {k: v.state for k, (_s, _g, v) in sites.items()}, tracked.still_open)
+    tracked = track(mine, wants, now, frozen, forced)
+    others = tuple(p for p in prev.problems if p.kind not in CYCLE_KINDS)
+    snap = Snapshot(health, endpoints, live_at, gateways, {k: v.state for k, (_s, _g, v) in sites.items()}, tracked.still_open + others,
+                    failing)
     return Cycle(snap, tuple(events), tracked, engine, {k: v for k, (_s, _g, v) in sites.items()})
