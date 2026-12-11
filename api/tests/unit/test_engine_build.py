@@ -364,6 +364,27 @@ def test_each_extensions_dial_string_follows_where_its_calls_ring():
     assert all("dial_string" in r and r["dial_string"] is None for r in built().rows["v_extensions"])
 
 
+def test_an_app_only_member_of_a_ring_group_or_a_page_is_written_as_any_other_member():
+    """Open until L2 (docs/A1-PLAN.md §9.6, §12.8 item 4). FusionPBX 5.5's ring_groups/index.lua dials a member that is an extension with
+    `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so a group still rings an app-only member's desk phones.
+    page.lua originates `user/<ext>@<domain>`, which does use it, so a page reaches only the app, and the gateway refuses pages (D16). The
+    builder writes such a member like any other, as a bare extension, and only the extension's own row carries "app only": this is the
+    output L2 starts from when it proves and settles both on staging."""
+    from tests.unit.test_compiler import APP_USERS
+    d = copy.deepcopy(APP_USERS)
+    site = next(iter(d["sites"]))
+    d["pages"] = {"all": {"name": "Everyone", "site": site, "extension": "300", "members": ["u-ada", "u-ben", "u-cy"]}}
+    b = built(d)
+    assert [r["destination_number"] for r in b.rows["v_ring_group_destinations"]] == ["100", "101", "102"]
+    assert "app.lua ring_groups" in dp(b, "photonvox.group.office")["dialplan_xml"]
+    assert 'data="destinations=100,101,102"' in dp(b, "photonvox.page.all")["dialplan_xml"]
+    assert [r["extension"] for r in b.rows["v_extensions"] if r["dial_string"] == fusionpbx.APP_DIAL_STRING] == ["101"]
+    d["users"]["u-ben"]["ring"] = "everywhere"
+    every = built(d)
+    assert every.rows["v_ring_group_destinations"] == b.rows["v_ring_group_destinations"]
+    assert dp(every, "photonvox.page.all") == dp(b, "photonvox.page.all")
+
+
 def test_desk_only_writes_nothing_for_the_engine():
     """D10: desk only is the gateway's (it does not register that user's app devices); the engine's rows are as for everywhere."""
     d = copy.deepcopy(SAMPLE)

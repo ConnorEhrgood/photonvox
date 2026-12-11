@@ -471,6 +471,9 @@ class _Builder:
                  ring_group_forward_enabled=False, ring_group_strategy=g["strategy"], ring_group_timeout_app=app, ring_group_timeout_data=data,
                  ring_group_call_screen_enabled=False, ring_group_call_forward_enabled=False, ring_group_follow_me_enabled=False,
                  ring_group_context=self.domain, ring_group_enabled=True, ring_group_description="PhotonVox", dialplan_uuid=dp)
+        # A member whose calls ring in the app only is written like any other: FusionPBX's ring group dials an extension's contacts on every
+        # profile (`sofia_contact */`) and never reads its dial string, so the group rings that member's desk phones too (docs/A1-PLAN.md §9.6,
+        # open until L2 proves a fix on staging).
         for m in g["members"]:
             self.row("v_ring_group_destinations", ring_group_destination_uuid=self.uid(f"ring_group:{key}:{m}"), ring_group_uuid=rg,
                      destination_number=m, destination_delay=0, destination_timeout=g["ring_seconds"], destination_enabled=True)
@@ -551,7 +554,9 @@ class _Builder:
     def page(self, pg: Mapping[str, Any]) -> None:
         """A paging group, as FusionPBX's own page dial plan does it: page.lua calls every member with auto-answer into a conference where they
         are muted (one way). No PIN; any phone of the domain may page (a door station never gets here: its own dial plan runs first). The group's
-        name never goes into the dial plan (FreeSWITCH would expand "${...}" in it): the phones show "Page"."""
+        name never goes into the dial plan (FreeSWITCH would expand "${...}" in it): the phones show "Page". page.lua calls each member as
+        `user/<ext>@<domain>`, which follows the extension's dial string, so a member whose calls ring in the app only is paged in the app alone,
+        and the gateway refuses pages (docs/A1-PLAN.md D16, §9.6: open until L2 and Connor settle it)."""
         ext = pg["extension"]
         body = (f'\t<condition field="destination_number" expression={_exact(ext)}>\n' + _act("set", "caller_id_name=Page")
                 + _act("set", "destinations=" + ",".join(pg["members"])) + _act("set", "mute=true") + _act("set", "moderator=false")
