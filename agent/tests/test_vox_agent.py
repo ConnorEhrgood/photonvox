@@ -785,6 +785,43 @@ def test_an_update_adds_the_gateway_once_keeps_it_and_takes_it_away(tmp_path):
     assert gw_file.read_text().strip() == gw                                                         # the local copy is kept
 
 
+@pytest.mark.parametrize("held", ["", "short", "\n", "g" * 31, "g" * 40 + " " + "g" * 23, "g" * 32 + "\n" + "g" * 32, "k" * 64, "m" * 64])
+def test_the_installer_refuses_a_gateway_secret_the_agent_would_refuse_before_anything_is_touched(tmp_path, held):
+    """The runner's file is checked before any ssh with the agent's own Config (empty, short, not one line of letters and digits), and on the
+    engine against VOX_AGENT_SECRET (`k` * 64 here). `m` * 64 is the runner's own copy of the main secret. A restart with a secret the agent
+    refuses would leave the engine without an agent until someone fixed the file by hand; an empty one would turn the gateway off."""
+    envfile, run = _installer(tmp_path)
+    engine = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=status,check,live\n"
+    envfile.write_text(engine)
+    folder = tmp_path / "home" / ".config" / "photonvox"
+    folder.mkdir(parents=True)
+    (folder / "agent-engine.secret").write_text("m" * 64 + "\n")
+    (folder / "agent-gateway-engine.secret").write_text(held)
+    r = run("--gateway", "", "status,check,live,door-calls")
+    assert r.returncode != 0 and "agent-gateway-engine.secret" in r.stderr, r.stdout + r.stderr
+    assert envfile.read_text() == engine and not (tmp_path / "engine" / "opt").exists()          # nothing written (not even the list)
+    assert "secret set" not in r.stdout and not any(part in r.stdout + r.stderr for part in held.split() if len(part) >= 32)   # never printed
+    assert (folder / "agent-gateway-engine.secret").read_text() == held                         # the runner's file is never replaced
+
+
+def test_the_installer_says_when_the_engine_does_not_allow_live(tmp_path):
+    """The gateway may call only what both lists allow (VOX_AGENT_OPERATIONS and VOX_AGENT_GATEWAY_OPERATIONS): without `live` on the engine
+    it is refused everything, and the installer says so instead of "it may read live only"."""
+    envfile, run = _installer(tmp_path)
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=status,check\n")
+    r = run("--gateway")
+    assert r.returncode == 0, r.stderr
+    assert "live only" not in r.stdout and "leaves out live" in r.stderr and "VOX_AGENT_GATEWAY_OPERATIONS=live" in envfile.read_text()
+    r = run("--gateway", "", "status,check,live")                                  # the operations given on the same run count
+    assert r.returncode == 0 and "live only" in r.stdout and "leaves out live" not in r.stderr, r.stdout + r.stderr
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_OPERATIONS=live,status\nVOX_AGENT_OPERATIONS= status , check\n")
+    r = run("--gateway")                                                           # the last line counts, as it does for systemd
+    assert r.returncode == 0 and "leaves out live" in r.stderr, r.stdout + r.stderr
+    envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\n")                    # no list: every operation
+    r = run("--gateway")
+    assert r.returncode == 0 and "live only" in r.stdout and "leaves out live" not in r.stderr, r.stdout + r.stderr
+
+
 def test_the_installers_gateway_options_are_checked_before_anything_is_touched(tmp_path):
     envfile, run = _installer(tmp_path)
     envfile.write_text("VOX_AGENT_SECRET=" + "k" * 64 + "\n")
