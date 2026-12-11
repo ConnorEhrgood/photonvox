@@ -39,7 +39,7 @@ class Agent(Protocol):
 
     def live(self, domain_name: str) -> Dict[str, Any]:
         """The domain right now (read only): {"registrations": [...], "channels": [...], "gateways": [...], "parked": [...]} (vox-agent's
-        /v1/live; `parked` from agent 0.2.0 on, so absent on older agents)."""
+        /v1/live; `parked`, entries {"slot", "lot_key", "since"}, from agent 0.2.0 on, so absent on older agents)."""
 
 
 class AgentError(Exception):
