@@ -8,16 +8,19 @@
 - **check_drift:** what is on the engine now against what the running version wrote; a difference marks the phone system "changed" until the
   next publish puts PhotonVox's version back (decision 5).
 
-Engines are reached through `connect(instance) -> (sqlalchemy Engine, Agent)`; tests pass their own.
+Engines are reached through `connect(instance) -> (sqlalchemy Engine, Agent)`; tests pass their own. The monitor reaches them through
+`connect_monitor(instance)` instead: its own login where one is sealed, short waits, read only, one engine connection per instance.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import threading
 import uuid
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.engine import Engine
@@ -29,7 +32,7 @@ from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import fusionpbx, instance as instance_settings, publish, upstreams, writer
 from app.engine.compare import norm
-from app.engine.agent import Agent, HttpAgent
+from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
 from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, SpeechAudio, Tenant, utcnow)
@@ -40,17 +43,24 @@ log = logging.getLogger("photonvox.publish")
 
 class NoAgent:
     """An instance without vox-agent (the live engine while its domains are only adopted, decision 32): nothing to clear is fine; anything else
-    the agent would do is refused, and a publish that would need the cache cleared is rolled back before it commits (app/engine/publish.py)."""
+    the agent would do is refused with NoAgentError (a RuntimeError), and a publish that would need the cache cleared is rolled back before
+    it commits (app/engine/publish.py). The monitor's `status` and `live` reads are refused the same way, so Platform reads "no agent"."""
 
     available = False
 
     def clear_cache(self, entries: Any) -> None:
         if entries:
-            raise RuntimeError("this instance has no vox-agent: a change that needs the engine's cache cleared cannot be published to it yet")
+            raise NoAgentError("this instance has no vox-agent: a change that needs the engine's cache cleared cannot be published to it yet")
+
+    def status(self) -> Dict[str, Any]:
+        raise NoAgentError("this instance has no vox-agent (status)")
+
+    def live(self, domain_name: str) -> Dict[str, Any]:
+        raise NoAgentError("this instance has no vox-agent (live)")
 
     def __getattr__(self, name: str) -> Any:
         def refuse(*_a: Any, **_k: Any) -> Any:
-            raise RuntimeError(f"this instance has no vox-agent ({name})")
+            raise NoAgentError(f"this instance has no vox-agent ({name})")
         return refuse
 
 
@@ -68,6 +78,92 @@ def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     if a.get("kind") != "http" or not instance.agent_secret_sealed:
         return eng, NoAgent()       # type: ignore[return-value]
     return eng, HttpAgent(a["url"], crypto.unseal(instance.agent_secret_sealed))
+
+
+MONITOR_DB_CONNECT_S = 5                # the monitor's wait for an engine's database (the publish's is 10 s)
+MONITOR_APPLICATION = "photonvox-monitor"   # how its connections show in the engine's pg_stat_activity
+
+
+class EngineBusy(RuntimeError):
+    """The monitor already holds its one connection to this instance's engine, and it was not given back within MONITOR_DB_CONNECT_S."""
+
+
+_slots: Dict[str, threading.BoundedSemaphore] = {}
+_slots_lock = threading.Lock()
+
+
+def _slot(key: str) -> threading.BoundedSemaphore:
+    with _slots_lock:
+        return _slots.setdefault(key, threading.BoundedSemaphore(1))
+
+
+def one_connection(eng: Engine, key: str, wait_s: float = MONITOR_DB_CONNECT_S) -> Engine:
+    """Hold `eng` to one database connection at a time for `key` (an instance), however many engines this process makes for it: a connection
+    is opened only once the instance's slot is free (waited for `wait_s` at most, then EngineBusy), and the slot is given back when that
+    connection closes (NullPool closes it when it is released, or dispose() does), or when it could not be opened."""
+    from sqlalchemy import event
+    slot = _slot(key)
+
+    @event.listens_for(eng, "do_connect")
+    def take(dialect: Any, record: Any, cargs: Any, cparams: Any) -> Any:
+        if not slot.acquire(timeout=wait_s):
+            raise EngineBusy(f"the monitor already holds a connection to this engine ({key})")
+        try:
+            conn = dialect.connect(*cargs, **cparams)
+        except BaseException:
+            slot.release()
+            raise
+        record.info["photonvox_slot"] = slot
+        return conn
+
+    @event.listens_for(eng, "close")
+    def give_back(_dbapi: Any, record: Any) -> None:
+        held = record.info.pop("photonvox_slot", None)
+        if held is not None:
+            held.release()
+
+    return eng
+
+
+@contextlib.contextmanager
+def connect_monitor(instance: PbxInstance) -> Iterator[Tuple[Engine, ReadAgent]]:
+    """The instance's engine and agent as the monitor uses them (docs/STEP5-PLAN.md §3.2, decision 3), for one round of its reads:
+    - the database as `monitor_database_url_sealed` (photonvox_ro, its own connection budget) where one is sealed, else the instance's normal
+      login; read only (`default_transaction_read_only`), 5 s to connect, no lock waited on for long (the roles' own 15 s statement timeout
+      stays); no pool, and **one connection per instance** in this process at a time (`one_connection`); disposed when the block ends;
+    - its vox-agent as a MonitorAgent (`status` and `live` only, 10 s for a whole read, 5 s of it to connect; never the publish's 310 s), or
+      NoAgent, whose reads raise NoAgentError.
+    The column `monitor_database_url_sealed` comes with migration 0015 (STEP5-PLAN WP4); until it exists the normal login is used."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    sealed = getattr(instance, "monitor_database_url_sealed", "") or instance.database_url_sealed
+    eng = one_connection(create_engine(crypto.unseal(sealed), poolclass=NullPool,
+                                       connect_args={"client_encoding": "utf8", "connect_timeout": MONITOR_DB_CONNECT_S,
+                                                     "application_name": MONITOR_APPLICATION,
+                                                     "options": "-c lock_timeout=5s -c default_transaction_read_only=on"}),
+                         str(instance.id))
+    a = instance.agent or {}
+    agent: ReadAgent = MonitorAgent(a["url"], crypto.unseal(instance.agent_secret_sealed)) \
+        if a.get("kind") == "http" and instance.agent_secret_sealed else NoAgent()
+    try:
+        yield eng, agent
+    finally:
+        eng.dispose()
+
+
+def probe_monitor_login(url: str) -> None:
+    """Prove a monitoring login before it is kept (`manage set-monitor-db`): it connects within MONITOR_DB_CONNECT_S and reads what the monitor
+    reads (FusionPBX's extensions and call records). Raises on any failure; the caller says only its kind, since a message may hold the URL."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    eng = create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": MONITOR_DB_CONNECT_S, "application_name": MONITOR_APPLICATION,
+                                                               "options": "-c lock_timeout=5s -c default_transaction_read_only=on"})
+    try:
+        with eng.connect() as conn:
+            conn.execute(text("select 1 from v_extensions limit 1")).all()
+            conn.execute(text("select 1 from v_xml_cdr limit 1")).all()
+    finally:
+        eng.dispose()
 
 
 def apply_instance(instance: PbxInstance, connect: Connect = connect) -> Dict[str, Any]:

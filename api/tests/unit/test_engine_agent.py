@@ -100,3 +100,222 @@ def test_an_unreachable_agent_or_engine_fails_in_seconds(monkeypatch):
     i = PbxInstance(database_url_sealed=crypto.seal("postgresql+psycopg://u:p@engine/fusionpbx"), agent={"kind": "none"}, agent_secret_sealed="")
     assert service.connect(i)[0] == "engine"
     assert seen["connect_args"]["connect_timeout"] == 10 and "lock_timeout=5s" in seen["connect_args"]["options"]
+
+
+# ---- the monitor's client and connections (docs/STEP5-PLAN.md §3.2, WP3) ----
+
+def test_status_is_part_of_what_every_agent_answers():
+    """`status` joins the Agent protocol; the publishing client, the monitor's and NoAgent all have it, and NoAgent's says "no agent"."""
+    from app.engine.service import NoAgent
+    assert "status" in agent.Agent.__dict__ and {"status", "live"} <= set(agent.ReadAgent.__dict__)
+    for cls in (HttpAgent, agent.MonitorAgent, NoAgent):
+        assert callable(getattr(cls, "status")) and callable(getattr(cls, "live"))
+    for read in (NoAgent().status, lambda: NoAgent().live("x.test"), NoAgent().reload_acl, lambda: NoAgent().clear_cache(["k"])):
+        with pytest.raises(agent.NoAgentError, match="no vox-agent") as e:
+            read()
+        assert isinstance(e.value, RuntimeError) and type(e.value).__name__ == "NoAgentError"     # what instance_health.error stores
+    NoAgent().clear_cache([])                                                                        # nothing to clear is fine
+
+
+def test_an_agents_refusal_carries_its_code_and_reason():
+    replies = iter([httpx.Response(500, json={"error": "ConnectionError"}), httpx.Response(502, text="<html>bad gateway</html>"),
+                    httpx.Response(400, json=["not", "an", "object"]), httpx.Response(404, json={"error": 7})])
+    a = HttpAgent("http://engine:8780", "s" * 40, httpx.Client(transport=httpx.MockTransport(lambda r: next(replies))))
+    with pytest.raises(agent.AgentError, match="HTTP 500 ConnectionError") as e:
+        a.status()
+    assert (e.value.code, e.value.reason) == (500, "ConnectionError")              # the agent answered: its event socket failed
+    for code in (502, 400, 404):
+        with pytest.raises(agent.AgentError) as e:
+            a.status()
+        assert (e.value.code, e.value.reason) == (code, "") and str(e.value) == f"vox-agent /v1/status: HTTP {code}"
+
+
+def _monitor(handler, **kw):
+    return agent.MonitorAgent("http://engine:8780", "s" * 40, httpx.Client(transport=httpx.MockTransport(handler)), **kw)
+
+
+def test_the_monitors_client_reads_status_and_live_signed_and_nothing_else():
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.path, req.headers["X-PhotonVox-Signature"], req.content))
+        return httpx.Response(200, json={"/v1/status": {"agent": "0.3.0", "calls": 2}, "/v1/live": {"registrations": []}}[req.url.path])
+
+    m = _monitor(handler)
+    assert m.status() == {"agent": "0.3.0", "calls": 2} and m.live("x.test") == {"registrations": []} and m.url == "http://engine:8780"
+    method, path, sig, body = seen[1]
+    parts = dict(p.split("=", 1) for p in sig.split(","))
+    assert (method, path, json.loads(body)) == ("POST", "/v1/live", {"domain_name": "x.test"})
+    assert sig == agent.sign("s" * 40, method, path, body, int(parts["t"]), parts["n"])
+    for write in ("seed_domain", "clear_cache", "rescan", "reload_acl", "put_sound", "check", "door_calls", "call"):
+        assert not hasattr(m, write), write                                         # the monitor cannot change an engine
+    assert agent.MonitorAgent("http://engine:8780", "s" * 40).http.client.timeout == httpx.Timeout(10, connect=5)     # never 310 s
+
+
+def test_the_monitors_client_passes_on_refusals_and_failures_and_wants_an_object():
+    replies = iter([httpx.Response(401, json={"error": "bad signature"}), httpx.ConnectError("refused"), httpx.Response(200, json=[1])])
+
+    def handler(req):
+        r = next(replies)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    m = _monitor(handler)
+    with pytest.raises(agent.AgentError, match="HTTP 401") as e:
+        m.status()
+    assert e.value.code == 401
+    with pytest.raises(httpx.ConnectError):
+        m.status()
+    with pytest.raises(agent.AgentError, match="not a JSON object"):
+        m.live("x.test")
+    assert agent.MonitorAgent._running.get(m.url) is None                          # nothing left counted as running
+
+
+def test_an_agent_that_never_answers_fails_the_monitoring_call_within_11_s():
+    """STEP5-PLAN WP3: a transport that never returns (MockTransport ignores httpx's timeouts, as a peer sending a byte now and then defeats
+    them) still fails the monitor's read within its 10 s, so one hung engine never stalls the collection of the others."""
+    import time
+    release = __import__("threading").Event()
+
+    def never(req):
+        release.wait(60)
+        return httpx.Response(200, json={})
+
+    m = _monitor(never)
+    started = time.monotonic()
+    try:
+        with pytest.raises(agent.AgentTimeout, match=r"/v1/status: no answer within 10 s"):
+            m.status()
+        took = time.monotonic() - started
+        assert 9.9 <= took < 11, took
+        assert isinstance(agent.AgentTimeout("x"), agent.AgentError)
+    finally:
+        release.set()
+
+
+def test_reads_stuck_past_their_deadline_are_bounded_per_agent():
+    """A read that ran over keeps its thread until httpx's timeouts end it; with MONITOR_WAITING_MAX of them still running for one agent, the
+    next read fails at once instead of starting another thread. Another agent is not affected, and once one finishes, reads work again."""
+    import threading
+    import time
+    release, entered = threading.Event(), threading.Semaphore(0)
+
+    def stuck(req):
+        entered.release()
+        release.wait(30)
+        return httpx.Response(200, json={"agent": "0.3.0"})
+
+    m = _monitor(stuck, timeout_s=0.2)
+    try:
+        for _ in range(agent.MONITOR_WAITING_MAX):
+            with pytest.raises(agent.AgentTimeout, match="no answer within 0.2 s"):
+                m.status()
+        started = time.monotonic()
+        with pytest.raises(agent.AgentTimeout, match="earlier reads are still waiting"):
+            m.live("x.test")
+        assert time.monotonic() - started < 0.1 and entered.acquire(timeout=1) and entered.acquire(timeout=1)
+        assert not entered.acquire(timeout=0.3)                                     # the refused read never reached the transport
+        other = agent.MonitorAgent("http://other:8780", "s" * 40, httpx.Client(transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, json={"agent": "0.1.0"}))), timeout_s=0.2)
+        assert other.status() == {"agent": "0.1.0"}
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while agent.MonitorAgent._running.get(m.url) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert agent.MonitorAgent._running.get(m.url) is None
+    fresh = _monitor(lambda r: httpx.Response(200, json={"agent": "0.3.0"}))
+    assert fresh.status() == {"agent": "0.3.0"}
+
+
+def _sealed(monkeypatch):
+    monkeypatch.setattr(settings, "secrets_key", "dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA=")
+    return crypto.seal
+
+
+def _capture_engines(monkeypatch, tmp_path):
+    """sqlalchemy.create_engine recorded, and given a real (SQLite) engine so the monitor's connection rules run on it."""
+    import sqlalchemy
+    from sqlalchemy.pool import NullPool
+    real, seen = sqlalchemy.create_engine, []
+
+    def fake(url, **kw):
+        seen.append({"url": url, **kw})
+        return real(f"sqlite:///{tmp_path}/engine-{len(seen)}.db", poolclass=NullPool)
+    monkeypatch.setattr(sqlalchemy, "create_engine", fake)
+    return seen
+
+
+def test_the_monitor_connects_with_its_own_login_short_waits_read_only_and_disposes(monkeypatch, tmp_path):
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.pool import NullPool
+    from app.engine import service
+    from app.models import PbxInstance
+    seal = _sealed(monkeypatch)
+    seen = _capture_engines(monkeypatch, tmp_path)
+    disposed = []
+    original = Engine.dispose
+    monkeypatch.setattr(Engine, "dispose", lambda self, close=True: disposed.append(self) or original(self, close))
+    i = PbxInstance(id=__import__("uuid").uuid4(), database_url_sealed=seal("postgresql+psycopg://photonvox_rw:p@engine/fusionpbx"),
+                    agent={"kind": "http", "url": "http://10.2.1.21:8781"}, agent_secret_sealed=seal("s" * 40))
+    with service.connect_monitor(i) as (eng, a):
+        assert seen[-1]["url"] == "postgresql+psycopg://photonvox_rw:p@engine/fusionpbx"           # no monitoring login sealed: the normal one
+        assert seen[-1]["poolclass"] is NullPool and disposed == []
+        args = seen[-1]["connect_args"]
+        assert args["connect_timeout"] == 5 and args["application_name"] == "photonvox-monitor"
+        assert "default_transaction_read_only=on" in args["options"] and "lock_timeout=5s" in args["options"]
+        assert isinstance(a, agent.MonitorAgent) and a.url == "http://10.2.1.21:8781" and a.timeout_s == 10
+        assert a.http.client.timeout.connect == 5 and a.http.client.timeout.read == 10
+    assert disposed == [eng]
+    i.monitor_database_url_sealed = seal("postgresql+psycopg://photonvox_ro:q@engine/fusionpbx")      # migration 0015's column (WP4)
+    i.agent = {"kind": "none"}
+    with pytest.raises(ValueError, match="the block failed"):
+        with service.connect_monitor(i) as (eng2, a2):
+            assert seen[-1]["url"] == "postgresql+psycopg://photonvox_ro:q@engine/fusionpbx" and isinstance(a2, service.NoAgent)
+            with pytest.raises(agent.NoAgentError):
+                a2.status()
+            raise ValueError("the block failed")
+    assert disposed == [eng, eng2]                                                                     # disposed however the block ends
+    i.monitor_database_url_sealed = ""                                                                 # empty: the normal login again
+    with service.connect_monitor(i):
+        assert seen[-1]["url"] == "postgresql+psycopg://photonvox_rw:p@engine/fusionpbx"
+
+
+def test_the_monitor_holds_at_most_one_engine_connection_per_instance(tmp_path):
+    """However many engines the process makes for one instance (a round of reads, the 911 look, a Check now), one database connection at a
+    time: the next waits for the slot, then fails with EngineBusy; the slot comes back when the connection closes or cannot be opened."""
+    import threading
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import NullPool
+    from app.engine import service
+
+    def engine(key, name="db"):
+        return service.one_connection(create_engine(f"sqlite:///{tmp_path}/{name}.db", poolclass=NullPool), key, wait_s=0.2)
+
+    a, b, other = engine("i-1"), engine("i-1"), engine("i-2")
+    with a.connect() as c:
+        c.execute(text("select 1"))
+        with pytest.raises(service.EngineBusy, match="already holds a connection"):
+            b.connect()
+        with pytest.raises(service.EngineBusy):
+            a.connect()                                              # the same engine twice, too
+        with other.connect() as o:                                   # another instance has a slot of its own
+            assert o.execute(text("select 2")).scalar() == 2
+    with b.connect() as c:                                           # released: free again
+        assert c.execute(text("select 3")).scalar() == 3
+    waiting = []
+    held = a.connect()
+    t = threading.Thread(target=lambda: waiting.append(engine("i-1").connect().close()))
+    t.start()
+    held.close()                                                     # a wait shorter than the slot's: the waiting one gets it
+    t.join(5)
+    assert waiting == [None]
+    broken = service.one_connection(create_engine(f"sqlite:///{tmp_path}/no/such/dir/x.db", poolclass=NullPool), "i-1", wait_s=0.2)
+    with pytest.raises(Exception, match="unable to open"):
+        broken.connect()
+    with a.connect() as c:                                           # a connection that could not be opened gave its slot back
+        c.invalidate()                                               # and an invalidated one gives it back as it closes
+    with b.connect() as c:
+        assert c.execute(text("select 4")).scalar() == 4
+    a.dispose(), b.dispose(), other.dispose()

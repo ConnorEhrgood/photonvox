@@ -738,6 +738,25 @@ def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
     assert HttpAgent(agent["url"], SECRET).live("x.test")["parked"] == r["parked"]        # the API's own secret reads the same
 
 
+def test_the_monitors_client_reads_this_agent(agent):
+    """The monitor's MonitorAgent (api/app/engine/agent.py; STEP5-PLAN §3.2) against the real agent: status and live, with 0.3.0's fields,
+    within its deadline; a wrong secret is the agent's refusal, with its code."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "api"))
+    from app.engine.agent import AgentError, MonitorAgent
+    m = MonitorAgent(agent["url"], SECRET)
+    s = m.status()
+    assert s["agent"] == va.VERSION and s["calls"] == 1 and "live" in s["operations"] and s["domains_limited"] is False
+    r = m.live("x.test")
+    assert [(x["extension"], x["ping"], x["profile"]) for x in r["registrations"]] == [("100", "reachable", "internal")]
+    assert [c["profile"] for c in r["channels"]] == ["internal", "external", "external", "external"]
+    with pytest.raises(AgentError, match="401") as e:
+        MonitorAgent(agent["url"], "x" * 40).status()
+    assert e.value.code == 401 and e.value.reason == "bad signature"
+    with pytest.raises(AgentError, match="404") as e:
+        MonitorAgent(agent["url"], GATEWAY).status()                 # the gateway's secret reaches live only
+    assert MonitorAgent(agent["url"], GATEWAY).live("x.test")["registrations"]
+
+
 def test_a_spoken_greeting_is_written_whole_into_the_domains_recordings(agent, tmp_path):
     import base64
     agent["cfg"].recordings = str(tmp_path / "recordings")
