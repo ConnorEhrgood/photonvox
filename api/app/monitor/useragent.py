@@ -42,6 +42,14 @@ TABLE: Tuple[Tuple[str, str, Optional[str], Pattern[str]], ...] = tuple((k, v, m
     ("soft", "Acrobits", "Softphone", r"^Acrobits\b"),
     ("soft", "Jitsi", "Jitsi", r"^Jitsi\b[ /]*" + FW + "?"),
     ("soft", "3CX", "3CX", r"^3CX\s?Phone\b\D*" + FW + "?"),
+    ("soft", "64 Characters", "Telephone", r"^Telephone\b[ /]*" + FW + "?"),       # macOS
+    ("soft", "baresip", "baresip", r"^baresip\b\D*" + FW + "?"),
+    ("soft", "AG Projects", "Blink", r"^Blink\b[ /]*" + FW + "?"),
+    ("soft", "PhonerLite", "PhonerLite", r"^Phoner(?:Lite)?\b[ /]*" + FW + "?"),
+    ("soft", "Sipdroid", "Sipdroid", r"^Sipdroid\b[ /]*" + FW + "?"),
+    ("soft", "CSipSimple", "CSipSimple", r"^CSipSimple"),
+    ("soft", "Jami", "Jami", r"^Jami\b\D*" + FW + "?"),
+    ("soft", "Twinkle", "Twinkle", r"^Twinkle\b[ /]*" + FW + "?"),
     # Desk phones (and ATAs, DECT bases and intercoms: fixed devices too)
     ("desk", "Grandstream", None, r"^Grandstream\s+(?P<model>(?:GRP|GXP|GXV|WP|DP|HT|GDS|GSC|GAC)-?\d+\w*)\s+" + FW),
     ("desk", "Yealink", None, r"^Yealink\s+(?:SIP[- ])?(?P<model>[A-Z]{1,3}-?\d+\w*)\s+" + FW),

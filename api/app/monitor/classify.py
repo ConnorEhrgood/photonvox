@@ -2,14 +2,15 @@
 
 A registration is classed, in this order:
 - `app`: on one of the instance's app profiles (`apps`, SPIKES §2b), or a User-Agent starting `PhotonVox-Gateway/` (A1's convention);
+- `soft`: a known softphone (Zoiper, Linphone, MicroSIP, Bria, Groundwire...), on any extension (a softphone on a door station's extension
+  is not the door station);
 - `door`: on the extension of a door station in the published document;
-- `soft`: a known softphone (Zoiper, Linphone, MicroSIP, Bria, Groundwire...);
 - `desk`: a known desk-phone vendor;
 - `unknown`: anything else.
 
 `desk`, `door` and `unknown` are fixed devices: they decide whether an extension is online and take part in the site rule. An unrecognized
 model therefore still counts (the demo's `PhotonVox-demo-sim` is one). `app` and `soft` never make a desk phone look online and never hold
-off a site outage.
+off a site outage; nor, for the site rule, does an `unknown` device seen registered beside a known desk phone (rules.kept_by_unknown).
 
 What is kept of a registration (`Device`) never holds a network address: vox-agent never returns the phone's address, and anything shaped
 like one in the User-Agent is blanked (`scrub`). vox-agent passes the User-Agent through as the phone sent it, so this is the only guard. An
@@ -132,10 +133,12 @@ def firmware(vendor: Optional[str], found: Optional[str]) -> Optional[str]:
 
 
 def classify_registration(reg: Mapping[str, Any], settings: MonitorSettings, doors: Collection[str]) -> str:
-    """app | door | soft | desk | unknown (decision 6)."""
+    """app | soft | door | desk | unknown (decision 6)."""
     ua = parse_user_agent(reg.get("agent"))
     if (reg.get("profile") or "") in settings.app_profiles or ua.kind == "app":
         return "app"
+    if ua.kind == "soft":
+        return "soft"
     if str(reg.get("extension") or "") in doors:
         return "door"
     return ua.kind or "unknown"
