@@ -125,11 +125,22 @@ characters.
 | `slot` | `^[0-9]{1,4}$`: the slot's digits. FusionPBX 5.5.12's valet slots are `*5901`–`*5999` (SPIKES §2e), so slot `5901` is dialed as `*5901` |
 | `extension` | `^[1-8][0-9]{1,4}$`; `user` is the document's user key, `^[a-z0-9][a-z0-9_-]{0,39}$`; `name` the document's label |
 | `app_version` | `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$` |
-| `from.number` | `^[0-9A-Za-z+*#._-]{1,64}$` (an extension, a number or `anonymous`); `from.name` 1–80 characters, no control characters |
+| `from.number` | `^[0-9A-Za-z+*#._-]{1,64}$` (an extension, a number or `anonymous`); `from.name` 1–80 characters, no control characters. The gateway makes both from whatever caller ID FreeSWITCH sends (below) |
 | ICE `urls` | `stun:`, `stuns:`, `turn:` or `turns:`, at most 256 characters; `username` and `credential` 1–128 printable ASCII |
 | feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`. A device ignores names it does not know |
 
 Integers follow JSON Schema: `40.0` is the integer 40. Lengths count characters (code points).
+
+**Caller ID.** A trunk may send any caller ID: none, spaces, `%2B`-escaped digits, a long or tab-holding name. The gateway never refuses
+to ring for it (an app would stay silent); it normalizes the From header's user part and display name into `from` (Go:
+`protocol.NormalizeCaller`):
+
+- **number:** each `%XX` escape is decoded once, every character but `0-9 A-Z a-z + * # . _ -` is dropped, and the rest is cut to 64. When
+  nothing is left, the number is `anonymous`. So `555 1234` → `5551234` and `%2B15551234567` → `+15551234567`.
+- **name:** each control character (U+0000–U+001F, U+007F) becomes a space, spaces are trimmed from both ends, and the rest is cut to 80
+  code points and trimmed again. When nothing is left, `name` is left out.
+
+`vectors.json` `callers` holds inputs and the only acceptable `from`.
 
 ## Signing strings (§6.3)
 
@@ -165,6 +176,7 @@ Python and JavaScript upper-case `ß` to `SS` (and `ﬀ` to `FF`) and Go does no
   signature in 128 is short like this, so an encoder that writes `r` and `s` in as few bytes as they need (or a DER-to-P1363 conversion that
   does not pad) passes every other vector and then fails one connect in 128.
 - `base64url`, `hosts` and `codes`: inputs and the only acceptable outputs (`null` = refused).
+- `callers`: a From header's user part and display name (`null`: none), and the `from` a ring carries for them (Caller ID above).
 
 Regenerate with `~/.venvs/photonvox/bin/python contract/make_vectors.py` from the repo root; the Python suite fails while the committed files
 differ from what it writes.

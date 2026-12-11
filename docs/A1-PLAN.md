@@ -894,7 +894,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 2. Auto-answer markers (`Call-Info: …answer-after`, an intercom or auto-answer `Alert-Info`): 480 (D16).
 3. Device not connected: 480. This is where `Pusher.Wake` plugs in at A3; `NoPush` in A1.
 4. The device already has 3 calls: 486.
-5. Otherwise: 100, then 180 at once, then `ring` with the offer and fresh TURN credentials.
+5. Otherwise: 100, then 180 at once, then `ring` with the offer and fresh TURN credentials. Its `from` is `protocol.NormalizeCaller` of the From header's user part and display name, so an odd caller ID (none, spaces, `%2B`, a long or tab-holding name) never stops the ring (P1, 2026-12-11; calling README "Caller ID").
 6. `answer`: 200 OK with the device's SDP, then wait for the ACK.
 7. `decline`: 486 (busy) or 603 (decline).
 8. A CANCEL from FreeSWITCH gives `cancel`, with reason `answered_elsewhere` when the Reason header is `SIP;cause=200`, otherwise `caller_gone`.
@@ -994,7 +994,7 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 
 **Scenarios:**
 1. register on connect; unregister after the 60 s grace;
-2. incoming answered, declined, canceled, and answered elsewhere;
+2. incoming answered, declined, canceled, and answered elsewhere; incoming from each caller ID in `contract/calling/v1/vectors.json` `callers` rings with that `from`;
 3. INVITE to a disconnected browser device gets 480;
 4. outgoing with 407, answered and canceled; a `to` containing `@` is refused and no INVITE is sent;
 5. hold, resume, and a remote re-offer;

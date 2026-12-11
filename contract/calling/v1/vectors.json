@@ -371,5 +371,121 @@
       "typed": "K7MP_Q2XR",
       "normalized": null
     }
+  ],
+  "callers": [
+    {
+      "number": "201",
+      "name": "Ada Park",
+      "from": {
+        "number": "201",
+        "name": "Ada Park"
+      }
+    },
+    {
+      "number": "+15551234567",
+      "name": null,
+      "from": {
+        "number": "+15551234567"
+      }
+    },
+    {
+      "number": "",
+      "name": "",
+      "from": {
+        "number": "anonymous"
+      }
+    },
+    {
+      "number": "555 1234",
+      "name": "Ada\tPark",
+      "from": {
+        "number": "5551234",
+        "name": "Ada Park"
+      }
+    },
+    {
+      "number": "%2B15551234567",
+      "name": "  Ada  ",
+      "from": {
+        "number": "+15551234567",
+        "name": "Ada"
+      }
+    },
+    {
+      "number": "%2b1555%zz%4",
+      "name": null,
+      "from": {
+        "number": "+1555zz4"
+      }
+    },
+    {
+      "number": "(555) 123-4567",
+      "name": "\u0000\u001f",
+      "from": {
+        "number": "555123-4567"
+      }
+    },
+    {
+      "number": "%41%42%25",
+      "name": null,
+      "from": {
+        "number": "AB"
+      }
+    },
+    {
+      "number": "%",
+      "name": "\"Ada Park\" <x>",
+      "from": {
+        "number": "anonymous",
+        "name": "\"Ada Park\" <x>"
+      }
+    },
+    {
+      "number": "５５５１２３４",
+      "name": "Zoë Ångström 📞",
+      "from": {
+        "number": "anonymous",
+        "name": "Zoë Ångström 📞"
+      }
+    },
+    {
+      "number": "anonymous",
+      "name": "Anonymous",
+      "from": {
+        "number": "anonymous",
+        "name": "Anonymous"
+      }
+    },
+    {
+      "number": "1111111111111111111111111111111111111111111111111111111111111111111111",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "from": {
+        "number": "1111111111111111111111111111111111111111111111111111111111111111",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "number": "+222222222222222222222222222222222222222222222222222222222222222%33",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+      "from": {
+        "number": "+222222222222222222222222222222222222222222222222222222222222222",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "number": "201",
+      "name": "📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞x",
+      "from": {
+        "number": "201",
+        "name": "📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞📞"
+      }
+    },
+    {
+      "number": "201",
+      "name": "                                                                                          ",
+      "from": {
+        "number": "201"
+      }
+    }
   ]
 }

@@ -424,6 +424,34 @@ def test_pairing_codes_normalize_the_same_everywhere(case):
     assert normalize_code(case["typed"]) == case["normalized"]
 
 
+def from_header(number: str, name: Optional[str]) -> Dict[str, str]:
+    """README "Caller ID", written again here: %XX decoded once, then only the number's characters kept; control characters become spaces."""
+    decoded = re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), number)
+    out = {"number": re.sub(r"[^0-9A-Za-z+*#._-]", "", decoded)[:64] or "anonymous"}
+    shown = re.sub(r"[\x00-\x1f\x7f]", " ", name or "").strip(" ")
+    if len(shown) > 80:
+        shown = shown[:80].rstrip(" ")
+    if shown:
+        out["name"] = shown
+    return out
+
+
+@pytest.mark.parametrize("case", VECTORS["callers"], ids=lambda c: repr(c["number"])[:24])
+def test_a_caller_id_is_normalized_so_a_ring_is_never_refused(case):
+    assert from_header(case["number"], case["name"]) == case["from"]
+    ring = load(ROOT / "samples/ring.1.json")
+    ring["body"]["from"] = case["from"]
+    validator("to_device").validate(ring)
+
+
+def test_the_caller_vectors_cover_each_rule():
+    got = [c["from"] for c in VECTORS["callers"]]
+    assert {"number": "anonymous"} in got and any("name" not in f for f in got) and any(len(f["number"]) == 64 for f in got)
+    assert any(len(f.get("name", "")) == 80 and ord(f["name"][0]) > 0xFFFF for f in got)        # code points, not UTF-16 units
+    assert any("%" in c["number"] and c["from"]["number"].startswith("+") for c in VECTORS["callers"])
+    assert any(re.search(r"[\x00-\x1f]", c["name"] or "") and "name" in c["from"] for c in VECTORS["callers"])
+
+
 def test_the_vectors_are_what_make_vectors_writes():
     spec = importlib.util.spec_from_file_location("make_vectors", CONTRACT / "make_vectors.py")
     module = importlib.util.module_from_spec(spec)
@@ -435,3 +463,4 @@ def test_the_vectors_are_what_make_vectors_writes():
         assert (module.b64u_strict(case["text"]) or b"").hex() == (case["hex"] or "")
     assert all(module.host_of(c["url"]) == c["host"] for c in VECTORS["hosts"])
     assert all(module.normalize_code(c["typed"]) == c["normalized"] for c in VECTORS["codes"])
+    assert all(module.normalize_caller(c["number"], c["name"]) == c["from"] for c in VECTORS["callers"])

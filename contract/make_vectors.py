@@ -85,6 +85,38 @@ def normalize_code(typed: str) -> Optional[str]:
     return bare if all(c in ALPHABET for c in bare) else None
 
 
+CALLER_KEEPS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+*#._-")
+HEX = "0123456789abcdefABCDEF"
+
+
+def normalize_caller(number: str, name: Optional[str]) -> Dict[str, str]:
+    """A ring's `from`, from the caller ID a SIP From header gave (README "Caller ID"; gateway/internal/protocol NormalizeCaller). The number:
+    %XX escapes decoded, every character but 0-9 A-Z a-z + * # . _ - dropped, cut to 64, "anonymous" when nothing is left. The name: control
+    characters become spaces, spaces trimmed at both ends, cut to 80 code points and trimmed again, left out when nothing is left."""
+    kept, i = [], 0
+    while i < len(number):
+        c, step = number[i], 1
+        if c == "%" and i + 2 < len(number) and number[i + 1] in HEX and number[i + 2] in HEX:
+            c, step = chr(int(number[i + 1:i + 3], 16)), 3
+        if c in CALLER_KEEPS:
+            kept.append(c)
+        i += step
+    caller = {"number": "".join(kept)[:64] or "anonymous"}
+    shown = "".join(" " if ord(c) < 0x20 or ord(c) == 0x7F else c for c in name or "").strip(" ")
+    shown = shown[:80].rstrip(" ") if len(shown) > 80 else shown
+    if shown:
+        caller["name"] = shown
+    return caller
+
+
+CALLERS = [
+    ("201", "Ada Park"), ("+15551234567", None), ("", ""), ("555 1234", "Ada\tPark"), ("%2B15551234567", "  Ada  "), ("%2b1555%zz%4", None),
+    ("(555) 123-4567", "\u0000\u001f\u007f"), ("%41%42%25", None), ("%", "\"Ada Park\" <x>"), ("５５５１２３４", "Zoë Ångström 📞"),
+    ("anonymous", "Anonymous"), ("1" * 70, "a" * 81), ("+" + "2" * 63 + "%33", "a" * 79 + " b"),
+    ("201", "📞" * 80 + "x"), ("201", " " * 90),
+]
+
+
 def key(label: str) -> ec.EllipticCurvePrivateKey:
     d = int.from_bytes(hashlib.sha256(label.encode()).digest(), "big")
     assert 0 < d < P256_ORDER, "pick another label"
@@ -195,6 +227,7 @@ def calling_vectors() -> Dict[str, Any]:
         "base64url": [{"text": t, "hex": None if b64u_strict(t) is None else b64u_strict(t).hex()} for t in b64],
         "hosts": [{"url": u, "host": host_of(u)} for u in hosts],
         "codes": [{"typed": c, "normalized": normalize_code(c)} for c in codes],
+        "callers": [{"number": n, "name": m, "from": normalize_caller(n, m)} for n, m in CALLERS],
     }
 
 

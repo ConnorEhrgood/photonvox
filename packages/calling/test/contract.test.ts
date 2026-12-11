@@ -158,3 +158,40 @@ describe('the guard is the schema', () => {
     expect(SUBPROTOCOL).toBe('photonvox.calling.v1')
   })
 })
+
+// README "Caller ID": what a gateway makes of a From header's user part and display name, so a ring is never refused for its caller ID.
+// A reference reproduction of the vectors (Go's protocol.NormalizeCaller is the gateway's; P7's fake gateway uses the same rule).
+function normalizeCaller(number: string, name: string | null): { number: string; name?: string } {
+  let kept = ''
+  for (let i = 0; i < number.length; i++) {
+    let c = number[i] as string
+    if (c === '%' && /^[0-9A-Fa-f]{2}$/u.test(number.slice(i + 1, i + 3))) {
+      c = String.fromCharCode(parseInt(number.slice(i + 1, i + 3), 16))
+      i += 2
+    }
+    if (/^[0-9A-Za-z+*#._-]$/u.test(c)) kept += c
+  }
+  const out: { number: string; name?: string } = { number: kept.slice(0, 64) || 'anonymous' }
+  let shown = [...(name ?? '')].map((ch) => (/^[\x00-\x1f\x7f]$/u.test(ch) ? ' ' : ch)).join('').replace(/^ +| +$/gu, '')
+  if ([...shown].length > 80) shown = [...shown].slice(0, 80).join('').replace(/ +$/u, '')
+  if (shown !== '') out.name = shown
+  return out
+}
+
+describe('caller IDs', () => {
+  const vectors = folder.vectors as { callers: { number: string; name: string | null; from: { number: string; name?: string } }[] }
+  const ring = folder.samples.find((s) => s.name === 'ring.1')?.data as { body: Record<string, unknown> }
+
+  it('has vectors', () => {
+    expect(vectors.callers.length).toBeGreaterThan(0)
+  })
+
+  for (const c of vectors.callers) {
+    it(`${JSON.stringify(c.number).slice(0, 24)} rings as ${JSON.stringify(c.from).slice(0, 40)}`, () => {
+      expect(normalizeCaller(c.number, c.name)).toEqual(c.from)
+      const msg = { ...ring, body: { ...ring.body, from: c.from } }
+      expect(validator('to_device')(msg)).toBe(true)
+      expect(guardToDevice(msg).ok).toBe(true)
+    })
+  }
+})
