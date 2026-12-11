@@ -679,3 +679,24 @@ its phone system by command and its live simulator, against staging and the dev 
 - **Next:** A0's device spikes wait for GATE A0a (an iPhone, an Android phone, a Mac or Xcode Cloud). A1 (the real gateway, the
   `@photonvox/calling` engine, the browser softphone, device enrollment) can start now on staging; it needs GATE A1a only to reach the
   live engine.
+
+## 2026-12-11 (evening) — A1 under way; Step 5 planned
+
+Connor: "keep progress rolling while you wait for me." Everything below is on the runner, LXC 800 test projects and read-only on CT 610;
+nothing in production was read or changed.
+
+- **Plans:** `docs/A1-PLAN.md` (phase A1: 14 packages P0–P13 plus the lead's L0–L3, decisions D1–D21) and `docs/STEP5-PLAN.md` (R1 Step 5 on
+  PhotonVox's side, WP0–WP11), each merged from independent drafts and checked against the repo. A1's defaults that need Connor's yes are
+  listed in A1-PLAN §17 (D1 WS to an `apps` profile, D7 explicit person links with no partner links, D10 desk-only/app-only, D15 a 911 call
+  survives revocation, D16 apps never take pages); Step 5's questions are in STEP5-PLAN §9.
+- **L0 done** (SPIKES §2e): dial strings are all `NULL` and fall back to the domain default (`sofia_contact(*/…)`), so app-only is
+  `sofia_contact(apps/…)`; park is `*5900` (auto) and `*5901–*5999` on lot `park@<domain>`; the candidate ports are free. **Found:** FusionPBX's
+  event guard would block 127.0.0.1 after one failed registration (no allow node covers it, and its chains run before the loopback accept);
+  P9 adds an allow node in an access control no profile applies.
+- **P0 merged** (dfb65c1): `gateway/` and `packages/calling/` skeletons with their make targets and coverage gates, the web alias to the
+  package, the web image built from the repo root (an allowlist `.dockerignore`), and **parallel-safe LXC 800 test runs**
+  (`VOX_TEST_PROJECT`, stricter `VOX_TEST_DIR`, a guard test). Reviewed by two independent reviewers; 7 findings fixed with tests. Full suite
+  646 passed, smoke green. Known: one API unit test needs `SECRETS_KEY` in the environment (fixed in P4).
+- **In progress:** A1 P1 (contracts), P4 (where calls ring), P8 (vox-agent); Step 5 WP1 (pure rules) and WP2 (Console feed contract).
+- Worktrees live in `~/projects/photonvox-wt/` (sibling repos are symlinked there so `../photon-ui` resolves); branches `a1/*` and `s5/*` are
+  merged by the lead and removed.
