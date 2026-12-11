@@ -58,7 +58,7 @@ gate() {
 
 self_test() {
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  local m=example.test/m bad=0
+  local m=example.test/m bad=0 cases=0
   mkdir -p "$tmp/internal/a/sub" "$tmp/internal/b" "$tmp/internal/empty"
   echo "module $m" > "$tmp/go.mod"
   touch "$tmp/internal/a/a.go" "$tmp/internal/b/one.go" "$tmp/internal/b/two.go"
@@ -66,7 +66,8 @@ self_test() {
   expect() {   # expect <want exit> <name> <profile> <allow> <target>...
     local want=$1 name=$2; shift 2
     local got=0; gate "$@" > "$tmp/log" || got=$?
-    if [ "$got" = "$want" ]; then echo "ok    $name"; else echo "FAIL  $name (exit $got, want $want)"; sed 's/^/        /' "$tmp/log"; bad=1; fi
+    cases=$((cases + 1))
+    if [ "$got" != "$want" ]; then echo "FAIL  $name (exit $got, want $want)"; sed 's/^/        /' "$tmp/log"; bad=1; fi
   }
   local full partial dup sub file
   full=$(prof full "$m/internal/a/a.go:3.2,5.3 2 1" "$m/internal/a/a.go:7.2,7.9 1 4")
@@ -84,6 +85,7 @@ self_test() {
   expect 1 "a missing target fails once not allowed"        "$full" "$tmp" 0 internal/a internal/notyet
   expect 1 "a target with no statements fails"              "$full" "$tmp" 0 internal/empty
   expect 1 "a missing profile fails"                        "$tmp/none.out" "$tmp" 0 internal/a
+  [ $bad = 0 ] && echo "cover-gate self-test: $cases cases ok"
   return $bad
 }
 
