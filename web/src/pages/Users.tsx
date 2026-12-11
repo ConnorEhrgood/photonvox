@@ -1,31 +1,36 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
-import { ApiError } from '../api/client'
-import type { ImportRow, PhoneSystemSummary, Site } from '../api/types'
+import type { DraftUser, ImportRow, Ring, Site } from '../api/types'
+import { useDraft } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
 import { ImportReview } from './Setup'
 
-/** The phone system's people (the draft: what the next publish will put on the phones), and bulk import into it. */
+/** Where calls ring (docs/A1-PLAN.md D10), as the select offers it. */
+export const RINGS: [Ring, string][] = [['everywhere', 'Everywhere'], ['app', 'PhotonVox app only'], ['desk', 'Desk phone only']]
+export const ringLabel = (r?: Ring): string => (RINGS.find(([k]) => k === (r ?? 'everywhere')) ?? RINGS[0])[1]
+/** Shown under "app only": nothing else rings, so a person without the app misses their calls. The device list arrives with A1-PLAN P2
+ *  (§8.3); until then nobody has an active device, and every app-only user is shown it. */
+export const APP_ONLY_NOTE = 'Calls will go to voicemail until this person sets up the app.'
+
+/** The phone system's people (the draft: what the next publish will put on the phones), where each one's calls ring, and bulk import into it. */
 export function UsersPage() {
   const { api } = useAuth()
-  const { current, can } = useTenant()
+  const { current } = useTenant()
   const base = `/tenants/${current!.id}`
-  const ps = useLoad(async () => {
-    try { return await api.get<PhoneSystemSummary>(`${base}/phone-system`) } catch (e) {
-      if (e instanceof ApiError && e.data?.code === 'no_phone_system') return null
-      throw e
-    }
-  }, [api, base])
+  const { ps, change, saving, error, canBuild } = useDraft()
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
   const [importing, setImporting] = useState(false)
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
   const users = Object.entries(ps.data?.draft.users ?? {}).sort((a, b) => a[1].extension.localeCompare(b[1].extension, undefined, { numeric: true }))
+  // A phone system taken over in place keeps where its calls ring as the engine has it (D11): no choice there yet.
+  const choose = canBuild && !ps.data?.adopted
+  const setRing = (id: string, u: DraftUser, ring: Ring) => change((d) => ({ ...d, users: { ...d.users, [id]: { ...u, ring } } }))
   return (
     <>
       <PageHeader title="Users">
-        {ps.data && can('vox.phone_system.build') && <button className="ph-btn" onClick={() => setImporting(true)}>Import users</button>}
+        {ps.data && canBuild && <button className="ph-btn" onClick={() => setImporting(true)}>Import users</button>}
       </PageHeader>
       <ErrorText>{ps.error}</ErrorText>
       {ps.loading && !ps.data && <Loading what="users" />}
@@ -34,7 +39,7 @@ export function UsersPage() {
       {users.length > 0 && (
         <div className="ph-table-wrap">
           <table className="ph-table pv-table">
-            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Email</th><th>Shows</th></tr></thead>
+            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Email</th><th>Shows</th><th>Where calls ring</th></tr></thead>
             <tbody>
               {users.map(([id, u]) => (
                 <tr key={id}>
@@ -43,11 +48,22 @@ export function UsersPage() {
                   <td data-label="Site">{siteName[u.site] ?? '—'}</td>
                   <td data-label="Email">{u.email ?? ''}</td>
                   <td data-label="Shows">{u.show === 'direct' && u.direct_number ? u.direct_number : 'the site’s number'}</td>
+                  <td data-label="Calls ring">
+                    {choose ? (
+                      <select className="ph-input pv-ring" aria-label={`Where calls ring for ${u.name}`} disabled={saving} value={u.ring ?? 'everywhere'}
+                        onChange={(e) => void setRing(id, u, e.target.value as Ring)}>
+                        {RINGS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      </select>
+                    ) : ringLabel(u.ring)}
+                    {u.ring === 'app' && <small className="ph-hint pv-ring-note">{APP_ONLY_NOTE}</small>}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="ph-hint">Changes here reach the phones when the phone system is published (Overview).</p>
+          <ErrorText>{error}</ErrorText>
+          <p className="ph-hint">Changes here reach the phones when the phone system is published (Overview).
+            {ps.data?.adopted && ' Where calls ring can’t be changed on this phone system yet.'}</p>
         </div>
       )}
       {importing && ps.data && (

@@ -22,7 +22,7 @@ const DRAFT: Draft = {
   users: { 'u-ada': { name: 'Ada Front', site: 's1', extension: '100' }, 'u-ben': { name: 'Ben Office', site: 's1', extension: '101' } },
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } },
 }
-const PS = (draft: Draft = DRAFT): PhoneSystemSummary => ({ id: 'ps1', status: 'new', domain: 'd', instance: 'colo-a', published_version: null,
+const PS = (draft: Draft = DRAFT): PhoneSystemSummary => ({ id: 'ps1', status: 'new', domain: 'd', instance: 'colo-a', published_version: null, adopted: false,
   draft_updated_at: 'x', draft, problems: [], drift: { checked_at: null, changed: 0, missing: 0, extra: [] } })
 
 /** The page as it would be, with the server keeping the last draft saved. */

@@ -5,13 +5,13 @@ import type { EmergencyState, PhoneSystemSummary, Version } from '../api/types'
 import { meWith, OWNER, renderApp, USER } from '../test/helpers'
 import { Emergency911Page } from './Emergency911'
 import { OverviewPage } from './Overview'
-import { UsersPage } from './Users'
+import { APP_ONLY_NOTE, UsersPage } from './Users'
 
 const B = '/tenants/t1'
 const SITES = [{ id: 's1', slug: 'cw-main', name: 'Main office', address: '', timezone: 'America/New_York' }, { id: 's2', slug: 'cw-annex', name: 'Annex', address: '', timezone: 'America/New_York' }]
 const NONE = new Response(JSON.stringify({ detail: { code: 'no_phone_system', detail: 'This organization has no phone system yet.' } }), { status: 404 })
 const PS = (over: Partial<PhoneSystemSummary> = {}): PhoneSystemSummary => ({
-  id: 'ps1', status: 'new', domain: 'k3x9q2.sip.photoninfra.xyz', instance: 'colo-a', published_version: null, draft_updated_at: '2026-11-13T12:00:00Z',
+  id: 'ps1', status: 'new', domain: 'k3x9q2.sip.photoninfra.xyz', instance: 'colo-a', published_version: null, adopted: false, draft_updated_at: '2026-11-13T12:00:00Z',
   draft: { version: 1, users: { 'u-ada': { name: 'Ada Front', site: 's1', extension: '100', email: 'ada@example.com' },
     'u-pat': { name: 'Pat Pastor', site: 's2', extension: '102', direct_number: '+17245550123', show: 'direct' } },
   numbers: { '+17245550100': { site: 's1', open: { group: 'everyone' } } }, groups: { everyone: { members: ['u-ada'] } } },
@@ -193,6 +193,52 @@ describe('users', () => {
     await userEvent.type(within(dialog).getByLabelText(/One per line/), 'x')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Check' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('bad paste')
+  })
+
+  it('chooses where each person’s calls ring, and says what app only means', async () => {
+    let draft = PS().draft
+    const { calls } = renderApp(<UsersPage />, { routes: {
+      [`GET ${B}/phone-system`]: () => PS({ draft }), [`GET ${B}/sites`]: SITES,
+      [`PUT ${B}/phone-system/draft`]: (body) => { draft = (body as { document: typeof draft }).document; return PS({ draft }) },
+    } })
+    const ada = await screen.findByRole('combobox', { name: 'Where calls ring for Ada Front' })
+    expect(ada).toHaveValue('everywhere')
+    expect(within(ada).getAllByRole('option').map((o) => o.textContent)).toEqual(['Everywhere', 'PhotonVox app only', 'Desk phone only'])
+    expect(screen.queryByText(APP_ONLY_NOTE)).toBeNull()
+    await userEvent.selectOptions(ada, 'app')
+    expect(await screen.findByText('Calls will go to voicemail until this person sets up the app.')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Where calls ring for Ada Front' })).toHaveValue('app')
+    const sent = calls.filter((c) => c.method === 'PUT').map((c) => (c.body as { document: typeof draft }).document.users!)
+    expect(sent[0]['u-ada']).toEqual({ name: 'Ada Front', site: 's1', extension: '100', email: 'ada@example.com', ring: 'app' })
+    expect(sent[0]['u-pat']).toEqual(PS().draft.users!['u-pat'])                    // nobody else changes
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Where calls ring for Pat Pastor' }), 'desk')
+    expect(await screen.findByRole('combobox', { name: 'Where calls ring for Pat Pastor' })).toHaveValue('desk')
+    expect(screen.getAllByText(APP_ONLY_NOTE)).toHaveLength(1)                      // desk only needs no note
+  })
+
+  it('a failed save is shown, and the choice stays as it was', async () => {
+    renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: PS(), [`GET ${B}/sites`]: SITES,
+      [`PUT ${B}/phone-system/draft`]: new Response(JSON.stringify({ detail: { code: 'invalid_document', detail: 'x',
+        errors: [{ path: 'users.u-ada.ring', message: 'Input should be everywhere, app or desk' }] } }), { status: 422 }) } })
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Where calls ring for Ada Front' }), 'desk')
+    expect(await screen.findByRole('alert')).toHaveTextContent('users.u-ada.ring: Input should be everywhere, app or desk')
+    expect(screen.getByRole('combobox', { name: 'Where calls ring for Ada Front' })).toHaveValue('everywhere')
+  })
+
+  it('on a phone system taken over in place, where calls ring is shown, not chosen, and says why', async () => {
+    renderApp(<UsersPage />, { routes: { [`GET ${B}/phone-system`]: PS({ adopted: true }), [`GET ${B}/sites`]: SITES } })
+    expect(await screen.findByText(/can’t be changed on this phone system yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.getAllByText('Everywhere')).toHaveLength(2)
+  })
+
+  it('a role that cannot build sees where calls ring, and the app-only note', async () => {
+    const withRing = { ...PS().draft, users: { ...PS().draft.users, 'u-ada': { ...PS().draft.users!['u-ada'], ring: 'app' as const } } }
+    renderApp(<UsersPage />, { me: meWith({ ...USER, capabilities: ['vox.phone_system.view'] }), routes: { [`GET ${B}/phone-system`]: PS({ draft: withRing }), [`GET ${B}/sites`]: SITES } })
+    expect(await screen.findByText('PhotonVox app only')).toBeInTheDocument()
+    expect(screen.getByText(APP_ONLY_NOTE)).toBeInTheDocument()
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByText(/can’t be changed on this phone system yet/)).toBeNull()
   })
 
   it('a user role sees no import button, and a failed load is shown', async () => {

@@ -31,6 +31,10 @@
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }
 .pv-paste { width: 100%; min-height: 8rem; font-family: var(--font-mono, monospace); }
 
+/* Where a user's calls ring (pages/Users.tsx): a compact select in its table cell, and the app-only note on its own line under it. */
+.pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; }
+.pv-ring-note { display: block; margin-top: 0.3rem; max-width: 30ch; }
+
 /* The customer dashboard (pages/Dashboard.tsx). Calls are coloured by kind; status uses photon-ui's severities and edges. */
 :root { --pv-in: #4f8cff; --pv-out: #b48cff; --pv-int: #7d8799; }
 :root[data-theme="light"] { --pv-in: #1f5fd1; --pv-out: #7a3fd6; --pv-int: #687385; }
