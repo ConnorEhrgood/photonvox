@@ -110,8 +110,9 @@ def verify(pub: ec.EllipticCurvePublicKey, message: bytes, sig_b64url: str) -> b
 
 
 def fresh(t: int, now: float) -> bool:
-    """A proof's time is within five minutes of ours, either way."""
-    return abs(now - t) <= PROOF_WINDOW_S
+    """A proof's time is within five minutes of ours, either way. Compared without turning `t` into a float, so a time of any size is simply
+    not fresh (a float overflows above about 10^308)."""
+    return now - PROOF_WINDOW_S <= t <= now + PROOF_WINDOW_S
 
 
 # ---- pairing codes --------------------------------------------------------------------------------------------------------------------------

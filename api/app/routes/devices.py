@@ -175,7 +175,7 @@ def _revoke(d: AppDevice, reason: str, by_label: str) -> None:
 # ---- request bodies ------------------------------------------------------------------------------------------------------------------------
 
 class Proof(BaseModel):
-    t: StrictInt                                   # unix seconds, within five minutes of ours
+    t: StrictInt = Field(ge=0, le=2**53 - 1)       # unix seconds, within five minutes of ours (and an integer a JavaScript client can hold)
     sig: str = Field(max_length=100)               # P1363 r‖s, base64url
 
 
@@ -569,6 +569,9 @@ def pair_device(body: PairIn, _throttled: None = Depends(_pair_throttles)) -> Di
             raise _no_code()
         _line_lock(s, row.phone_system_id, row.user_key)
         pub = _published(s, row.tenant_id)
+        if pub is None or pub.ps.id != row.phone_system_id:              # the phone system the code was made for is gone
+            log.info("pairing code %s refused: no_phone_system", row.id)
+            raise _no_code()
         user, line = _line(pub, row.user_key)
         count, in_use = _line_facts(s, pub, row.user_key, sha)
         refusal = devices.may_enroll(devices.Enrollment(

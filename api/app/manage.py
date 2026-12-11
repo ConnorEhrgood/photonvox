@@ -40,8 +40,8 @@ from app import audit, crypto, demo
 from app.db import SystemSession
 from app.engine import service, takeover
 from app.engine.agent import HttpAgent
-from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem,
-                        PhoneSystemVersion, Site, Tenant, utcnow)
+from app.models import (AppDevice, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, GatewayPush, HeldNumber,
+                        PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
 
 OPERATOR = "operator (app.manage)"
 
@@ -114,7 +114,9 @@ def _demo_remove(s, connect: service.Connect) -> dict:
         raise SystemExit("only the demo organization on a simulated instance is removed this way")
     _not_busy(s, ps)
     removed = service.remove(s, ps, i, connect) if ps.published_version or service.manifest(s, ps) else 0
-    for model in (PhoneSystemVersion, EngineObject, EngineSecret):
+    # The app's links, devices, pairing codes and gateway pushes go too: seeded again, the demo gets the same phone system id (_demo_seed),
+    # and they must not come back with it.
+    for model in (PhoneSystemVersion, EngineObject, EngineSecret, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
         s.execute(delete(model).where(model.phone_system_id == ps.id))
     for model in (EmergencyNumber, CarrierRequest, EmergencyLocation, HeldNumber):
         s.execute(delete(model).where(model.tenant_id == ps.tenant_id))

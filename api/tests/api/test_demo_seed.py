@@ -12,8 +12,8 @@ from sqlalchemy import select, text
 
 from app import demo, manage
 from app.db import SystemSession
-from app.models import (AuditLog, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, HeldNumber, PbxInstance, PhoneSystem,
-                        PhoneSystemVersion, Site, Tenant)
+from app.models import (AppDevice, AuditLog, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, GatewayPush, HeldNumber,
+                        PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
 from tests.api import fpbx
 from tests.api.test_phone_system import FakeAgent
 
@@ -133,6 +133,20 @@ def test_the_seed_refuses_a_demo_that_is_somewhere_else_or_busy(run, eng):
             run(*cmd)
 
 
+def _app_rows():
+    """A visitor's link, a device paired with a code, the code, and what the gateway was sent: all on the demo's phone system. Seeded again,
+    the demo has the same phone system id, so none of them may outlive a removal (they would be the new demo's)."""
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        user, code = sorted(ps.draft["users"])[0], uuid.uuid4()
+        s.add(PhoneUserLink(phone_system_id=ps.id, user_key=user, tenant_id=ORG, person_id=uuid.uuid4()))
+        s.add(PairingCode(id=code, tenant_id=ORG, phone_system_id=ps.id, user_key=user, code_mac="0" * 64, hint="K7", expires_at=utcnow()))
+        s.add(AppDevice(tenant_id=ORG, phone_system_id=ps.id, user_key=user, enrolled_via="pairing", pairing_code_id=code, public_key="k",
+                        key_sha256="1" * 64, platform="browser"))
+        s.add(GatewayPush(phone_system_id=ps.id, tenant_id=ORG, instance_id=ps.instance_id))
+        s.commit()
+
+
 def test_remove_takes_it_off_the_engine_and_out_of_photonvox(run, eng):
     run("add-instance", "demo-sim", "vox-staging", f"sipp-upstream={GATEWAY}", "simulated", stdin=URL)
     with pytest.raises(SystemExit, match="no phone system"):
@@ -140,11 +154,12 @@ def test_remove_takes_it_off_the_engine_and_out_of_photonvox(run, eng):
     run("demo", "seed", "demo-sim")
     written = len(_rows(EngineObject))
     assert written and _count(eng) > 0
+    _app_rows()
     rc, out = run("demo", "remove")
     assert rc == 0 and out["domain"] == demo.DOMAIN and out["instance"] == "demo-sim" and out["engine_rows_removed"] == written
     assert _count(eng) == 0 and _count(eng, "v_destinations") == 0 and _count(eng, "v_dialplans") == 0
-    for model in (PhoneSystem, PhoneSystemVersion, EngineObject, HeldNumber, EmergencyLocation):
-        assert _rows(model) == []
+    for model in (PhoneSystem, PhoneSystemVersion, EngineObject, HeldNumber, EmergencyLocation, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
+        assert _rows(model) == [], model.__name__
     assert len(_rows(Tenant)) == 1 and len(_rows(Site)) == len(demo.SITES)          # the organization is the directory's: it stays
     assert _rows(AuditLog, action="phone_system.removed")[0].actor_label == manage.OPERATOR
     # And seeded again, it is the same phone system on the same rows.

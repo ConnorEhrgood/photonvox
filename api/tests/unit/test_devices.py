@@ -7,6 +7,7 @@ import base64
 import dataclasses
 import json
 import pathlib
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -120,6 +121,14 @@ def test_a_proof_is_a_64_byte_p1363_signature_over_exactly_the_string():
 def test_a_proof_is_fresh_for_five_minutes_either_way():
     assert devices.fresh(1000, 1000) and devices.fresh(1000, 1300) and devices.fresh(1000, 700)
     assert not devices.fresh(1000, 1301) and not devices.fresh(1000, 699)
+    assert devices.fresh(1000, 1300.0) and not devices.fresh(1000, 1300.5)
+
+
+def test_a_time_of_any_size_is_simply_not_fresh():
+    """An integer too large for a float (about 10^308) once raised OverflowError here: a 500 where the answer is stale_proof, or the 404."""
+    now = time.time()
+    for t in (10**309, 10**400, -(10**400), 2**1024):
+        assert devices.fresh(t, now) is False
 
 
 # ---- pairing codes ----

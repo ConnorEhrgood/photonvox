@@ -417,6 +417,37 @@ def test_a_code_is_used_once_under_two_requests_at_once(client, world, ready, mo
         assert len(s.execute(select(AppDevice)).scalars().all()) == 1
 
 
+def test_a_code_whose_phone_system_is_gone_or_replaced_is_the_same_404(client, world, ready, caplog):
+    """A code waiting for a phone system the organization no longer has: once a 500 (gone) or a device on a phone system that is not there
+    (replaced). Each is logged with the code's id."""
+    caplog.set_level(logging.INFO, logger="photonvox.devices")
+    gone, moved = make_code(client, world, "u-ada-front"), make_code(client, world, "u-ben-office")
+    with SystemSession() as s:
+        s.execute(text("update pairing_code set phone_system_id = gen_random_uuid() where id = :i"), {"i": moved["id"]})
+        s.commit()
+    r = pair(client, Dev(), moved["code"])
+    assert r.status_code == 404 and code_of(r) == "invalid_code"
+    with SystemSession() as s:                      # removed, as `manage demo remove` removes the demo's
+        s.execute(text("delete from phone_system"))
+        s.commit()
+    r = pair(client, Dev(), gone["code"])
+    assert r.status_code == 404 and code_of(r) == "invalid_code"
+    assert caplog.text.count("refused: no_phone_system") == 2 and gone["id"] in caplog.text and moved["id"] in caplog.text
+    with SystemSession() as s:
+        assert s.execute(select(AppDevice)).first() is None
+
+
+def test_a_proof_time_out_of_range_is_a_malformed_body(client, world, ready):
+    """A time too large for a float once answered 500 both ways in (OverflowError in devices.fresh). It is now outside the body's range
+    (0 to 2^53 - 1): a 422 before anything is looked up, and the code is not spent."""
+    link(client, world, "u-ada-front", "a-user")
+    c, dev = make_code(client, world, "u-ben-office"), Dev()
+    for t in (10**400, 2**53, -1):
+        assert enroll(client, world, "a-user", dev, t=t).status_code == 422, t
+        assert pair(client, dev, c["code"], t=t).status_code == 422, t
+    assert pair(client, dev, c["code"]).status_code == 201
+
+
 def test_every_pairing_failure_is_the_same_404(client, world, ready, monkeypatch):
     monkeypatch.setitem(routes.THROTTLES, "pair_ip", Throttle(100, 60))             # more tries than one address gets a minute
     dev, answers = Dev(), []
