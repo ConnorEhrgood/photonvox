@@ -71,7 +71,7 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 | `line` | G→D | the line (below), when the registry changes this device's line | `{}` | core |
 | `presence_watch` | D→G | `{}` (the device's own domain) | `{states: [presence_state] ≤ 2000, parked: [{slot, since}] ≤ 100}` | `presence` |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
-| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}]}`; only to a device that is watching | `{}` | `presence` |
+| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}]}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now | `{}` | `presence` |
 | `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
 | `going_away` | G→D | `{retry_after_ms: 2000–5000}`, then close 1012 | not acked | core |
 

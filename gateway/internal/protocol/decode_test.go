@@ -114,6 +114,31 @@ func TestEncodeRefusesWhatTheOtherSideWould(t *testing.T) {
 	}
 }
 
+func TestAnEmptyListIsNotALeftOutOne(t *testing.T) {
+	// Found by FuzzDecode: presence's parked [] says no call is parked now; left out, it says nothing about parking. Encode keeps the two apart.
+	for _, frame := range []string{
+		`{"id":"g-1","type":"presence","ts":"2026-12-15T14:03:11.402Z","body":{"changes":[],"parked":[]}}`,
+		`{"id":"g-1","type":"presence","ts":"2026-12-15T14:03:11.402Z","body":{"changes":[]}}`,
+	} {
+		m, err := Decode([]byte(frame), ToDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := Encode(m, ToDevice); err != nil || string(out) != frame {
+			t.Errorf("%s encoded as %s (%v)", frame, out, err)
+		}
+	}
+	connect := `{"id":"m-1","type":"connect","ts":"2026-12-15T14:03:11.402Z","body":{"device_id":"6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",` +
+		`"sig":"` + strings.Repeat("A", 86) + `","platform":"ios","app_version":"1","resume":[]}}`
+	m, err := Decode([]byte(connect), ToGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Encode(m, ToGateway); err != nil || string(out) != connect {
+		t.Errorf("resume [] encoded as %s (%v)", out, err)
+	}
+}
+
 func TestEveryResultShapeIsAnAckResult(t *testing.T) {
 	for _, r := range []AckResult{Ready{}, ICEConfig{}, SDPResult{}, ParkResult{}, PresenceSnapshot{}, Empty{}} {
 		r.ackResult()

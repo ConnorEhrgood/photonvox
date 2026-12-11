@@ -96,7 +96,7 @@ type Connect struct {
 	Sig        string   `json:"sig"` // P1363 r||s, base64url, over the connect string (§6.3)
 	Platform   string   `json:"platform"`
 	AppVersion string   `json:"app_version"`
-	Resume     []string `json:"resume,omitempty"`
+	Resume     []string `json:"resume,omitzero"` // nil: left out; empty: []
 }
 
 // Ping is the gateway's keepalive, every 25 s; the device acks it.
@@ -225,10 +225,11 @@ type PresenceWatch struct{}
 // PresenceUnwatch stops watching.
 type PresenceUnwatch struct{}
 
-// Presence is what changed, sent only to a device that is watching.
+// Presence is what changed, sent only to a device that is watching. Parked nil leaves the parked list out; an empty, non-nil Parked
+// sends [] (no call is parked now), which is not the same thing.
 type Presence struct {
 	Changes []PresenceState `json:"changes"`
-	Parked  []ParkedCall    `json:"parked,omitempty"`
+	Parked  []ParkedCall    `json:"parked,omitzero"`
 }
 
 // PresenceState is one extension's state.
