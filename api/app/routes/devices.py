@@ -327,11 +327,14 @@ def list_devices(user: Optional[str] = Query(None, pattern=USER_KEY), ctx: Ctx =
 @tenant.delete("/devices/{device_id}")
 def revoke_device(device_id: uuid.UUID, ctx: Ctx = Depends(require(ENROLL, sites=True, while_suspended=True)),
                   db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Sign a device out, as an admin. Also while the organization is suspended."""
-    d = db.execute(select(AppDevice).where(AppDevice.id == device_id, AppDevice.tenant_id == ctx.tenant_id).with_for_update()).scalar_one_or_none()
+    """Sign a device out, as an admin. Also while the organization is suspended. A device already signed out is answered as it is."""
+    q = select(AppDevice).where(AppDevice.id == device_id, AppDevice.tenant_id == ctx.tenant_id)
+    # Only an active device can be locked here (app_device_team_update: a signed-out one stays signed out); otherwise read it as it is.
+    active = db.execute(q.with_for_update()).scalar_one_or_none()
+    d = active or db.execute(q).scalar_one_or_none()
     if d is None or not _reaches(ctx, ENROLL, d.site_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    if d.revoked_at is None:
+    if active is not None:
         _revoke(d, "revoked", ctx.who.label)
         audit.record(db, **_who(ctx), action="device.revoked", target_type="app_device", target_id=d.id, user_key=d.user_key, reason="revoked")
         db.commit()

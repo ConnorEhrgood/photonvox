@@ -773,6 +773,49 @@ def test_at_the_database_a_device_never_changes_hands(client, world, ready):
             s.execute(text("select * from gateway_push"))
 
 
+def test_at_the_database_a_signed_out_device_stays_signed_out(client, world, ready):
+    """The app role reaches a device with an UPDATE only while it is active: not the person (who once could undo an admin's sign-out), not an
+    admin, not partner staff."""
+    link(client, world, "u-ada-front", "a-user")
+    mine = enroll(client, world, "a-user", Dev()).json()["device_id"]
+    assert client.delete(f"{tenant_of(world)}/devices/{mine}", headers=auth("a-admin")).json()["revoked_reason"] == "revoked"
+    for sub in ("a-user", "a-admin", "tech"):
+        with as_person(world.pid(sub)) as s:
+            for sql in ("update app_device set revoked_at = null, revoked_reason = '', revoked_by_label = '' where id = :i",
+                        "update app_device set label = 'Back again' where id = :i"):
+                assert s.execute(text(sql), {"i": mine}).rowcount == 0, (sub, sql)
+            assert s.execute(select(AppDevice.id).where(AppDevice.id == uuid.UUID(mine)).with_for_update()).first() is None, sub
+            s.commit()
+    with SystemSession() as s:
+        d = s.get(AppDevice, uuid.UUID(mine))
+        assert (d.revoked_at is not None, d.revoked_reason, d.label) == (True, "revoked", "Work laptop")
+    assert client.delete(f"{tenant_of(world)}/devices/{mine}", headers=auth("a-admin")).json()["revoked_reason"] == "revoked"   # as it is
+
+
+def test_at_the_database_a_device_is_added_only_on_its_persons_own_line(client, world, ready):
+    """`app_device_self_insert` needs the person's link to that line in that organization, and admins add no device at all (pairing is the
+    system's): once anyone could add one on any line, or any phone system, of their organization."""
+    link(client, world, "u-ada-front", "a-user")
+    link(client, world, "u-ben-office", "a-owner")
+
+    def adds(sub, user_key, ps=None, person=None):
+        with as_person(world.pid(sub)) as s:
+            try:
+                s.execute(text("insert into app_device (id, tenant_id, phone_system_id, user_key, person_id, enrolled_via, public_key, key_sha256, "
+                               "platform) values (gen_random_uuid(), :t, :p, :u, :who, 'photonid', 'k', :sha, 'browser')"),
+                          {"t": world.a, "p": ps or ready.ps_id, "u": user_key, "who": person or world.pid(sub), "sha": uuid.uuid4().hex})
+                s.commit()
+            except DBAPIError:
+                return False
+        return True
+    assert not adds("a-user", "u-ben-office")                                       # someone else's line
+    assert not adds("a-user", "u-cy")                                               # nobody's line
+    assert not adds("a-user", "u-ada-front", ps=uuid.uuid4())                       # another phone system
+    assert not adds("a-admin", "u-ada-front", person=world.pid("a-user"))           # an admin, for the person linked
+    assert not adds("a-owner", "u-ada-front")                                       # an owner, on a line not theirs
+    assert adds("a-user", "u-ada-front") and adds("a-owner", "u-ben-office")       # their own lines: what enrolling writes
+
+
 # ---- audit and the canary --------------------------------------------------------------------------------------------------------------------
 
 def test_no_sip_password_key_or_code_reaches_an_answer_an_audit_row_or_a_log_line(client, world, ready, caplog):

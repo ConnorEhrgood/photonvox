@@ -7,8 +7,10 @@ Revises: 0010
 
 Policies for `vox_app` (the API):
 - A link and a device are their person's to read (`_self`) and the organization's admins' and owners' (`_team`, as phone systems are). A
-  person adds their own device in an organization they belong to (`_self_insert`) and signs it out (`_self_update`). The app role may change
-  only a device's revocation and label, never whose or which line it is (column-level UPDATE).
+  person adds their own device, only on a line linked to them in an organization they belong to (`_self_insert`), and signs it out
+  (`_self_update`); admins sign devices out (`_team_update`) but add none (a pairing is the system's). The app role may change only a
+  device's revocation and label, never whose or which line it is (column-level UPDATE), and only while it is active: a signed-out device
+  stays signed out (no app policy lets an UPDATE reach a row whose revoked_at is set).
 - Pairing codes are the admins' (`_team`); redeeming one has no person, so it runs as the system.
 - gateway_push is the system's only: no app policy, no grant (tests/api/test_rls.py SYSTEM_ONLY).
 """
@@ -23,13 +25,19 @@ depends_on = None
 
 TEAM = "(tenant_id IN (SELECT vx_team_tenants()) OR vx_privileged())"
 SELF = "person_id = vx_pid()"
-# table -> [(policy name, command, USING, WITH CHECK)], all for vox_app.
+ACTIVE = "revoked_at IS NULL"
+# The device's line is linked to this person in this organization (phone_user_link_self lets them read their own links).
+LINKED = ("EXISTS (SELECT 1 FROM phone_user_link l WHERE l.phone_system_id = app_device.phone_system_id AND l.user_key = app_device.user_key "
+          "AND l.tenant_id = app_device.tenant_id AND l.person_id = vx_pid())")
+# table -> [(policy name, command, USING, WITH CHECK)], all for vox_app. Permissive policies for one command are OR'd together, so the UPDATE
+# ones both need ACTIVE (an UPDATE, and a SELECT … FOR UPDATE, reaches only a row that passes one of them).
 APP_POLICIES = {
     "phone_user_link": [("self", "SELECT", SELF, None), ("team", "ALL", TEAM, TEAM)],
     "app_device": [("self", "SELECT", SELF, None),
-                   ("self_insert", "INSERT", None, f"{SELF} AND tenant_id IN (SELECT vx_my_tenants())"),
-                   ("self_update", "UPDATE", SELF, SELF),
-                   ("team", "ALL", TEAM, TEAM)],
+                   ("self_insert", "INSERT", None, f"{SELF} AND tenant_id IN (SELECT vx_my_tenants()) AND {LINKED}"),
+                   ("self_update", "UPDATE", f"{SELF} AND {ACTIVE}", SELF),
+                   ("team", "SELECT", TEAM, None),
+                   ("team_update", "UPDATE", f"{TEAM} AND {ACTIVE}", TEAM)],
     "pairing_code": [("team", "ALL", TEAM, TEAM)],
     "gateway_push": [],
 }
