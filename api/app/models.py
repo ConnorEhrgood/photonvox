@@ -388,14 +388,14 @@ class AppDevice(Base):
 
 class PairingCode(Base):
     """A code an admin makes for one phone user, for a device to pair with (QR, decision 25; A1-PLAN §7.3): 15 minutes, used once, kept only as
-    an HMAC under SECRETS_KEY with its first four characters as a hint (photonguard's enroll.py)."""
+    an HMAC under SECRETS_KEY (photonguard's enroll.py), with its first two characters as a hint (app/devices.py HINT_CHARS)."""
     __tablename__ = "pairing_code"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     user_key: Mapped[str] = mapped_column(String(40))
     code_mac: Mapped[str] = mapped_column(String(64), unique=True)
-    hint: Mapped[str] = mapped_column(String(4), default="")
+    hint: Mapped[str] = mapped_column(String(2), default="")
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
     created_by_label: Mapped[str] = mapped_column(String(320), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

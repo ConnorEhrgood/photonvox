@@ -54,7 +54,8 @@ me = APIRouter(prefix="/me")
 pair = APIRouter(prefix="/devices/v1")
 
 # Per process, like every throttle here (app/throttle.py); tests/api/conftest.py clears them all. A pairing code is 40 bits and lives 15
-# minutes: 10 guesses a minute from one address and 600 a minute in all are about 9,000 guesses over a code's life against at most 50 codes.
+# minutes: 10 guesses a minute from one address and 600 a minute in all are about 9,000 guesses over a code's life against at most 50 codes
+# (30 bits for someone who has seen a code's hint: devices.HINT_CHARS).
 THROTTLES: Dict[str, Throttle] = {
     "pair_ip": Throttle(10, 60),            # POST /devices/v1/pair, per address (an IPv6 /64)
     "pair_all": Throttle(600, 60),          # POST /devices/v1/pair, host-wide
@@ -501,7 +502,7 @@ def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require
                      expires_at=_iso(c.expires_at), hint=c.hint, reason="replaced")
     code = devices.new_code()
     row = PairingCode(id=uuid.uuid4(), tenant_id=ctx.tenant_id, phone_system_id=ps.id, user_key=user_key, code_mac=devices.code_macs(code)[0],
-                      hint=code[:4], created_by=ctx.who.id, created_by_label=ctx.who.label[:320], created_at=now,
+                      hint=devices.code_hint(code), created_by=ctx.who.id, created_by_label=ctx.who.label[:320], created_at=now,
                       expires_at=now + timedelta(seconds=devices.PAIRING_TTL_S))
     db.add(row)
     try:

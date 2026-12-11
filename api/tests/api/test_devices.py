@@ -374,7 +374,7 @@ def test_an_admin_makes_a_code_and_a_device_pairs_with_it_once(client, world, re
     bare = c["code"].replace("-", "")
     assert len(c["code"]) == 9 and c["code"][4] == "-" and c["payload"] == f"http://localhost:5183/pair#{bare}"
     listed = client.get(f"{tenant_of(world)}/phone-system/pairing-codes", headers=auth("a-admin")).json()["codes"]
-    assert [(x["id"], x["user"], x["hint"], x["created_by"]) for x in listed] == [(c["id"], "u-ada-front", bare[:4], "A Admin")]
+    assert [(x["id"], x["user"], x["hint"], x["created_by"]) for x in listed] == [(c["id"], "u-ada-front", bare[:2], "A Admin")]
     assert bare not in json.dumps(listed)
     dev = Dev()
     r = pair(client, dev, c["code"].lower())                                       # typed in any case
@@ -394,7 +394,8 @@ def test_an_admin_makes_a_code_and_a_device_pairs_with_it_once(client, world, re
     assert (paired.actor_person_id, paired.actor_label, paired.actor_source, paired.tenant_id) == (None, "paired device", "device", uuid.UUID(world.a))
     assert paired.detail == {"user_key": "u-ada-front", "platform": "browser", "pairing_code_id": c["id"]}
     made = audit_rows("pairing_code.made")[0]
-    assert made.detail["hint"] == bare[:4] and made.detail["user_key"] == "u-ada-front" and bare not in json.dumps(made.detail)
+    assert made.detail["hint"] == bare[:2] and made.detail["user_key"] == "u-ada-front" and bare not in json.dumps(made.detail)
+    assert bare[:3] not in json.dumps(listed) + json.dumps(made.detail)             # two characters only: 30 of the 40 bits stay unknown
 
 
 def test_a_code_is_used_once_under_two_requests_at_once(client, world, ready, monkeypatch):

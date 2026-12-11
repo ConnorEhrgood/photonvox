@@ -8,7 +8,7 @@ in contract/calling/v1/vectors.json are reproduced by tests/unit/test_devices.py
 
 A pairing code (QR, decision 25) is 8 characters of a 32-letter alphabet (40 bits), shown as XXXX-XXXX, good for 15 minutes and one use, and
 kept only as an HMAC under every SECRETS_KEY (photonguard's enroll.py), so a code a device is showing survives a key rotation that keeps the
-old key in the list.
+old key in the list. Its first two characters are kept as a hint (HINT_CHARS).
 """
 from __future__ import annotations
 
@@ -52,6 +52,9 @@ TEST_ONLY_KEYS = frozenset({
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"          # no I, O, 0 or 1
 CODE_LEN = 8
+# Admins see a waiting code's hint, and owners and Photon staff its audit rows. Half the code (4 characters) would leave 20 bits: the
+# pairing throttles' 9,000 guesses over a code's life would find it about 1 time in 117. Two leave 30 bits: about 1 in 119,000.
+HINT_CHARS = 2
 _TYPED = re.compile(r"[A-Za-z0-9]{8}")
 _B64U = re.compile(r"[A-Za-z0-9_-]*")
 
@@ -129,6 +132,11 @@ def normalize_code(typed: str) -> Optional[str]:
 
 def show_code(code: str) -> str:
     return f"{code[:4]}-{code[4:]}"
+
+
+def code_hint(code: str) -> str:
+    """What admins and the audit trail see of a code, to tell codes apart: its first HINT_CHARS characters, which leave 30 of its 40 bits."""
+    return code[:HINT_CHARS]
 
 
 def new_code() -> str:

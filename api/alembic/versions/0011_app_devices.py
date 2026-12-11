@@ -101,7 +101,7 @@ def upgrade() -> None:
         sa.Column("phone_system_id", uuid_, nullable=False),
         sa.Column("user_key", sa.String(40), nullable=False),
         sa.Column("code_mac", sa.String(64), nullable=False),
-        sa.Column("hint", sa.String(4), nullable=False, server_default=""),
+        sa.Column("hint", sa.String(2), nullable=False, server_default=""),
         sa.Column("created_by", uuid_),
         sa.Column("created_by_label", sa.String(320), nullable=False, server_default=""),
         ts("created_at", nullable=False, server_default=now),

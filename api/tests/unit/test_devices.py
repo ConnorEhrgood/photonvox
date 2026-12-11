@@ -141,6 +141,11 @@ def test_new_codes_are_8_characters_of_the_alphabet_shown_with_a_dash():
     assert devices.show_code(c) == f"{c[:4]}-{c[4:]}" and devices.normalize_code(devices.show_code(c).lower()) == c
 
 
+def test_a_codes_hint_is_two_characters_and_leaves_30_bits_to_guess():
+    assert devices.HINT_CHARS == 2 and devices.code_hint("K7MPQ2XR") == "K7"
+    assert (devices.CODE_LEN - devices.HINT_CHARS) * 5 >= 30          # 32 letters: 5 bits each
+
+
 def test_a_code_is_kept_as_an_hmac_under_every_secrets_key_the_first_first(monkeypatch):
     one, two = "first-key", "second-key"
     macs = devices.code_macs("K7MPQ2XR", f" {one} , {two} ,")
