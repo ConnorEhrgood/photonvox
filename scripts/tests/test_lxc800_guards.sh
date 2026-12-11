@@ -8,6 +8,8 @@
 # smoke script with $FAKE_SMOKE_OUT.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# test-all.sh passes the caller's VOX_TEST_DIR and VOX_TEST_PROJECT through; each case here sets its own.
+unset VOX_TEST_DIR VOX_TEST_PROJECT VOX_TEST_POLL VOX_TEST_SSH COVERAGE VOX_STAGING_E2E FAKE_MODE FAKE_DONE FAKE_SMOKE_OUT
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir "$TMP/bin" "$TMP/up"
 cat > "$TMP/bin/ssh" <<FAKE
