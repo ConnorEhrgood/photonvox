@@ -17,7 +17,7 @@ step "scripts: the LXC 800 guards (no host reached)"; scripts/tests/test_lxc800_
 step "api: pure-logic tests (no database)"; (cd api && "$PY" -m pytest tests/unit -p no:warnings -p no:cacheprovider -q 2>&1 | tail -3)
 step "agent and simulator"; (cd agent && "$PY" -m pytest tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1); "$PY" -m pytest sim/tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1
 step "gateway: Go 1.27.4, vet, race tests, coverage gate"; make -s test-gateway
-step "calling: types (core, web), tests with coverage"; make -s test-calling 2>&1 | grep -E "Tests |Statements|Branches|error|ERROR"
+step "calling: types (core, web), tests with coverage"; make -s test-calling 2>&1 | grep -E "Tests |Statements|Branches|error|ERROR|check-typed|not type-checked|^  (src|test)/"
 step "web: vendored shell, sign-in and styles (photon-ui beside this repo)"; node ../photon-ui/scripts/sync-vendored.mjs web/src --css --base --auth --check
 step "web: types"; (cd web && npx tsc --noEmit -p tsconfig.app.json)
 step "web: tests, with the coverage ratchet"; (cd web && npx vitest run --coverage 2>&1 | grep -E "Tests |All files|ERROR" )

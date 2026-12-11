@@ -1,6 +1,9 @@
 {
   // The platform-neutral core (src/core): ES2022 only, no DOM and no Node types, so nothing browser- or Node-specific slips in. The web app
   // type-checks this source again under its own options (web/tsconfig.app.json `paths`), so the two stay compatible.
+  // Every test and fake under test/ is checked here, wherever it sits (contract.test.ts, e2e.gateway.test.ts and the fakes live flat in
+  // test/, docs/A1-PLAN.md §11.1), except test/web/: tests that need the DOM go there and tsconfig.web.json checks them.
+  // scripts/check-typed.sh fails if a .ts file under src/ or test/ is in neither program.
   "compilerOptions": {
     "target": "es2022",
     "lib": ["ES2022"],
@@ -18,5 +21,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/core/**/*.ts", "test/core/**/*.ts"]
+  "include": ["src/core/**/*.ts", "test/**/*.ts"],
+  "exclude": ["test/web/**"]
 }

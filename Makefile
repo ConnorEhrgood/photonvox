@@ -18,7 +18,8 @@ test-gateway:
 	cd gateway && $(GO) vet ./... && $(GO) test -race -count=1 -cover -coverprofile=cover.out ./... \
 	  && scripts/cover-gate.sh --self-test && scripts/cover-gate.sh cover.out
 
-# @photonvox/calling: both type checks (core without the DOM, web with it), then the tests with the coverage thresholds.
+# @photonvox/calling: both type checks (core without the DOM, web with it), a check that every .ts file under src/ and test/ is in one of
+# them, then the tests with the coverage thresholds.
 test-calling:
 	cd packages/calling && { test -d node_modules || npm ci --no-audit --no-fund; } \
-	  && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && npx vitest run --coverage
+	  && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && scripts/check-typed.sh && npx vitest run --coverage

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import pkg from '../../package.json' with { type: 'json' }
-import { VERSION } from '../../src/core/index'
+import pkg from '../package.json' with { type: 'json' }
+import { VERSION } from '../src/core/index'
 
 describe('VERSION', () => {
   it('is package.json version', () => {
