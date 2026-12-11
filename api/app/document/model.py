@@ -122,6 +122,11 @@ class User(Strict):
     # What this user's outside calls AND 911 calls show, when it is not the site's: one of the organization's numbers (its 911 address on file
     # with the carrier). An elevator or a second line, for example. A direct number shown (show "direct") takes precedence for outside calls.
     caller_id: Optional[str] = Field(None, pattern=E164)
+    # Where this user's calls ring (ARCHITECTURE §18a, decision 20; docs/A1-PLAN.md D10). "everywhere": every phone and app of the extension at
+    # once (today's behavior). "app": the PhotonVox app only (the extension's dial string reaches only the engine's `apps` profile). "desk": the
+    # desk phones only (the app's gateway does not register the user's devices; outgoing calls from the app still work). Not on a phone system
+    # taken over in place (D11: validation refuses it there).
+    ring: Literal["everywhere", "app", "desk"] = "everywhere"
 
 
 class Door(Strict):

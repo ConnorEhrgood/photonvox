@@ -68,10 +68,12 @@ def _loops(doc: PhoneSystem) -> List[Problem]:
     return out
 
 
-def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str]], assigned: Optional[AbstractSet[str]] = None) -> List[Problem]:
+def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str]], assigned: Optional[AbstractSet[str]] = None,
+             adopted: bool = False) -> List[Problem]:
     """Every problem in the document, sorted by path. `validated_locations`: site id -> the emergency locations validated for that site.
     `assigned`: the numbers Photon has assigned to this organization (the held-number inventory); a document may only use those (security
-    review C2). Every caller that publishes passes it; None is for checking a document's own consistency alone."""
+    review C2). Every caller that publishes passes it; None is for checking a document's own consistency alone. `adopted`: the phone system
+    was taken over in place (decision 32); where calls ring stays as the engine has it there (docs/A1-PLAN.md D11)."""
     out: List[Problem] = []
     held = set(doc.numbers)
     if assigned is not None:
@@ -150,6 +152,10 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
             out.append(Problem(f"{p}.show", "no_direct_number", "This user has no direct number to show."))
         if u.caller_id and u.caller_id not in held:
             out.append(Problem(f"{p}.caller_id", "not_held", "What a user's calls show must be one of the organization's numbers."))
+        if adopted and u.ring != "everywhere":
+            # A domain taken over in place has no app lines in A1: its extensions' SIP passwords are not PhotonVox's (decision 32), and a
+            # dial string set by hand there must never be written over (D11).
+            out.append(Problem(f"{p}.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."))
 
     for did, d in doc.doors.items():
         p = f"doors.{did}"

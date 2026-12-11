@@ -181,3 +181,24 @@ def test_a_number_key_with_a_trailing_newline_is_refused():
     d["numbers"]["+17245550100\n"] = d["numbers"].pop(next(iter(d["numbers"])))
     with pytest.raises(ValidationError):
         PhoneSystem.model_validate(d)
+
+
+# ---- where calls ring (docs/A1-PLAN.md D10, D11) ----
+
+def test_calls_ring_everywhere_unless_the_document_says_otherwise():
+    assert {u.ring for u in doc().users.values()} == {"everywhere"}
+    assert doc(**{"users__u-ada__ring": "app", "users__u-cy__ring": "desk"}).users["u-ada"].ring == "app"
+    for bad in ("mobile", "", "APP", None):
+        d = copy.deepcopy(SAMPLE)
+        d["users"]["u-ada"]["ring"] = bad
+        with pytest.raises(ValidationError):
+            PhoneSystem.model_validate(d)
+
+
+def test_where_calls_ring_is_a_choice_on_a_phone_system_photonvox_built_and_not_yet_on_one_taken_over():
+    chosen = doc(**{"users__u-ada__ring": "app", "users__u-cy__ring": "desk", "users__u-ben__ring": "everywhere"})
+    assert problems(chosen, VALID) == [] and problems(chosen, VALID, adopted=False) == []
+    assert [(p.path, p.code, p.message) for p in problems(chosen, VALID, adopted=True)] == [
+        ("users.u-ada.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."),
+        ("users.u-cy.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet.")]
+    assert problems(doc(), VALID, adopted=True) == []                  # everywhere is today's behavior: fine anywhere

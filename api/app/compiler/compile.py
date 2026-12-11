@@ -68,7 +68,7 @@ def _send(ctx: Context, cls: str) -> str:
 
 
 def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
-    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers)
+    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted)
     protected = ctx.adopted and doc.protections is True      # the adopted domain's protections version: routes generated, 911 address validated
     if ctx.adopted and not protected:
         found = [p for p in found if p.code != "emergency_location_unvalidated"]
@@ -101,6 +101,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
             "toll_allow": toll_allow,
             "unreachable": f"voicemail:{u.extension}" if site.unreachable == "voicemail" else "hangup",
             **({} if u.voicemail else {"voicemail": False}),       # only when off, so the plans of documents that never say stay as they were
+            **({} if u.ring == "everywhere" else {"ring": u.ring}),  # likewise: only when not everywhere (docs/A1-PLAN.md D10)
         })
     for did in sorted(doc.doors, key=lambda d: doc.doors[d].extension):
         d = doc.doors[did]
