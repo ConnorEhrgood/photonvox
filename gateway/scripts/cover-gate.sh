@@ -10,17 +10,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGETS=(internal/devauth internal/registry internal/limits internal/session/revoke.go)
-# P0 ships the gate before the code. A target may be missing only while internal/ holds no Go package but P0's own (P0_PACKAGES): as soon
-# as any other package appears (P5's work), every target must exist. So code built under another name (internal/limit, or
-# internal/session/revocation.go) fails the gate instead of being skipped, and nobody has to remember to switch the allowance off.
-P0_PACKAGES=(internal/config)
+# P0 ships the gate before the code. A target may be missing only while internal/ holds no Go package but those built before P5
+# (EARLY_PACKAGES: P0's internal/config, P1's internal/protocol): as soon as any other package appears (P5's work), every target must
+# exist. So code built under another name (internal/limit, or internal/session/revocation.go) fails the gate instead of being skipped, and
+# nobody has to remember to switch the allowance off.
+EARLY_PACKAGES=(internal/config internal/protocol)
 
-# allow_missing <module root>: prints 1 while every Go package under <root>/internal is one of P0_PACKAGES, else 0.
+# allow_missing <module root>: prints 1 while every Go package under <root>/internal is one of EARLY_PACKAGES, else 0.
 allow_missing() {
   local root=$1 d p known
   while IFS= read -r d; do
     known=0
-    for p in "${P0_PACKAGES[@]}"; do [ "$d" = "$p" ] && known=1; done
+    for p in "${EARLY_PACKAGES[@]}"; do [ "$d" = "$p" ] && known=1; done
     [ $known = 1 ] || { echo 0; return; }
   done < <(cd "$root" && find internal -name '*.go' -printf '%h\n' 2>/dev/null | sort -u)
   echo 1
@@ -35,7 +36,7 @@ gate() {
   local fail=0 t total covered pct
   while read -r t total covered; do
     if [ ! -e "$root/$t" ]; then
-      if [ "$allow" = 1 ]; then echo "skip  $t (not built yet: internal/ holds only P0's packages)"; continue; fi
+      if [ "$allow" = 1 ]; then echo "skip  $t (not built yet: internal/ holds only P0's and P1's packages)"; continue; fi
       echo "FAIL  $t is missing"; fail=1; continue
     fi
     if [ "$total" = 0 ]; then echo "FAIL  $t has no statements in the profile (no tests ran for it?)"; fail=1; continue; fi
@@ -97,7 +98,7 @@ self_test() {
   expect 1 "a missing target fails once not allowed"        "$full" "$tmp" 0 internal/a internal/notyet
   expect 1 "a target with no statements fails"              "$full" "$tmp" 0 internal/empty
   expect 1 "a missing profile fails"                        "$tmp/none.out" "$tmp" 0 internal/a
-  # allow_missing: missing targets are allowed only while internal/ holds nothing but P0's packages.
+  # allow_missing: missing targets are allowed only while internal/ holds nothing but the early packages (P0's and P1's).
   local g="$tmp/gw" a
   mkdir -p "$g/internal/config" && echo "module $m" > "$g/go.mod" && touch "$g/internal/config/version.go"
   check_allow() {   # check_allow <want> <name>
@@ -105,6 +106,8 @@ self_test() {
     [ "$a" = "$1" ] || { echo "FAIL  $2 (allow_missing gave $a, want $1)"; bad=1; }
   }
   check_allow 1 "only P0's internal/config: targets may be missing"
+  mkdir -p "$g/internal/protocol" && touch "$g/internal/protocol/decode.go"
+  check_allow 1 "P1's internal/protocol beside it: targets may still be missing"
   mkdir -p "$g/internal/config/sub" && touch "$g/internal/config/sub/x.go"
   check_allow 0 "a package below internal/config is a new package"
   rm -r "$g/internal/config/sub"
