@@ -625,6 +625,43 @@ production.**
 **Done when:** `cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_monitor_*.py --cov=app/monitor --cov-branch` shows 100% for
 both modules.
 
+**As built (branch `s5/wp1`).** `rules.py`, `classify.py` and `useragent.py` are at 100% line and branch coverage and all three are in
+`tests/check_critical.py`. Where the build departs from §3.4–§3.8, the code is the spec for WP4–WP7:
+- **The customer `engine_down` waits for the grace.** After 2 broken status reads the instance is `engine_down`, and staff get a platform row
+  at once: kind `engine_down`, subject `instance:<id>`, no tenant. The per-organization rows (`engine:<instance>:<tenant>`) open only once the
+  trouble has lasted `ENGINE_GRACE_S`, or when sites of two organizations have been down together that long. Each row's `since` is when the
+  trouble started. The plan's replay ("one staff problem, no customer problem") needs this: SPIKES §2a says the hung profile never came back,
+  so `status` read it as missing for 2 minutes. Within the minute, the pane still says "Photon's phone engine isn't working right" through
+  `phone_verdict`.
+- **A restart seen while the instance is `engine_down` or `blind` is part of that problem.** The problem's data gets `restarted_at`, and it
+  stays open through the restart's grace. No separate `engine_restarted` opens.
+- **A registration collapse never reaches customers by itself.** On a shared engine it can be another customer's site losing its internet.
+  - It holds the site rule for at most `ENGINE_GRACE_S`, and opens the staff `registrations_drop` until the count recovers.
+  - After the hold, the site rule judges.
+  - A collapse needs at least `ENGINE_DROP_MIN` (3) registrations lost.
+  - A drop on the same read as a restart or a broken engine is not counted.
+- **During an engine event, only phones that would go offline read unknown.** Working phones stay working, and phones already offline stay
+  offline. Their pending bad reads are kept, so a phone that did not come back goes offline as soon as the event ends, with the time of its
+  first bad read.
+- **`cycle()` composes everything for one instance and one round of reads.** WP5's collector calls it and does only the I/O. The pure core
+  also has these:
+  - `expected_endpoints()`, which reads `doc.users` and `doc.doors`, because `dashboard.shape()` drops the document keys the ids need;
+  - `endpoint_id()`, with a fixed namespace;
+  - `StatusRead.from_answer()`, `Snapshot`, `System` and `LiveRead`.
+- **New fields for WP4:**
+  - `Problem.since`: the trouble's own start, which can be earlier than `opened_at`;
+  - `Endpoint.pinged` and `Endpoint.expires_s`: the longest registration expiry seen, which sets the window where nothing pings.
+- **The alert constants** (`NOTIFY_AFTER`, `REANNOUNCE_AFTER`, the ceilings, the setting ranges) are in `rules.py`. WP7 imports them.
+- **WP7 must also know:**
+  - `emergency_call` has no hold. It closes on the first cycle its call is gone, so a 911 problem can open and close in one cycle and must
+    still be mailed.
+  - A phone problem folded into a site outage closes with the reason "folded into the site's problem", not "recovered". It gets no
+    recovery email.
+- **Phone actions:** acknowledge is offered on the phone page, and snooze stays a site action. A door station has no "where calls go" and no
+  "move". An action the person lacks the capability for is left out.
+- **The replay fixture** is `api/tests/unit/fixtures/demo-outage-2026-12-11.json`. No monitor ran that day, so it is reconstructed, in two
+  readings of the hang: the profile missing, and the agent silent.
+
 ### WP2: the Console feed contract (contract first, BUILD-GUIDE §4 item 4)
 - `contract/console-feed/schema.json`.
 - Samples, all fictional:
