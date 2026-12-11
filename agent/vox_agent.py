@@ -13,8 +13,8 @@ Operations (JSON over HTTP, on the management network only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
                              until it must register again; never its address), its calls' channels, every gateway's health
-                             (PhotonVox's dashboard), and its parked calls, `parked: [{"slot", "since"}]` from the domain's valet lot
-                             (vox-gateway's park and presence, A1-PLAN §12.4)
+                             (PhotonVox's dashboard), and its parked calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's
+                             valet lot (vox-gateway's park and presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
                              post-publish check; answers {"found": "reached 301" | "<route> <gateways> <number sent>" | "blocked <category>" | null}
 
@@ -42,6 +42,7 @@ Whatever the caller asks, a synthetic call is never placed to an emergency or se
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -53,7 +54,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 VERSION = "0.2.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
@@ -135,8 +136,10 @@ def esl_password(path: str) -> str:
 
 # ---- FreeSWITCH's event socket (inbound mode, localhost) ----
 
-def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
-    """Run one `api` command and return its body."""
+@contextlib.contextmanager
+def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], str]]:
+    """One authenticated event socket connection, as a function that runs one `api` command on it and returns its body. FreeSWITCH answers
+    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each."""
     if not cfg.esl_password:
         raise ConnectionError("no event socket password configured")
     with socket.create_connection(cfg.esl, timeout=timeout) as s:
@@ -163,9 +166,21 @@ def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
         h, _ = read()
         if not h.get("Reply-Text", "").startswith("+OK"):
             raise ConnectionError("event socket refused the password")
-        s.sendall(f"api {command}\n\n".encode())
-        _, body = read()
-        return body.decode("utf-8", "replace")
+
+        def api(command: str) -> str:
+            s.sendall(f"api {command}\n\n".encode())
+            h, body = read()
+            if h.get("Content-Type") != "api/response":   # e.g. text/disconnect-notice as FreeSWITCH stops: never taken for an answer
+                raise ConnectionError("event socket: not an api reply")
+            return body.decode("utf-8", "replace")
+
+        yield api
+
+
+def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
+    """Run one `api` command on a connection of its own and return its body."""
+    with esl_session(cfg, timeout) as api:
+        return api(command)
 
 
 # ---- the operations ----
@@ -311,14 +326,20 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     name for itself (its User-Agent, cut to 80 characters), seconds until it must register again, whether it answers FreeSWITCH's pings.
     Never its network address. Channels whose call is in the domain (its context, first or now, its account code or its presence): each
     leg's direction, whether it is on a gateway, its numbers, state and start. Every gateway's state, status and call counts since
-    FreeSWITCH started (no names, logins or addresses besides the gateway's id). The domain's parked calls: slot and since (`_parked`)."""
+    FreeSWITCH started (no names, logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since
+    (`_parked`). Every command goes over one event socket connection: vox-gateway reads this every few seconds while presence is watched."""
     domain = _domain(cfg, body)
-    profiles = [line.split()[0] for line in esl_api(cfg, "sofia status").splitlines()
+    with esl_session(cfg) as api:
+        return _live(api, domain)
+
+
+def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
+    profiles = [line.split()[0] for line in api("sofia status").splitlines()
                 if len(line.split()) >= 4 and line.split()[1] == "profile" and "RUNNING" in line and PROFILE.match(line.split()[0])]
     registrations = []
     for p in profiles:
         try:
-            root = ET.fromstring(esl_api(cfg, f"sofia xmlstatus profile {p} reg").strip() or "<profile/>")
+            root = ET.fromstring(api(f"sofia xmlstatus profile {p} reg").strip() or "<profile/>")
         except ET.ParseError:
             continue
         for r in root.iter("registration"):
@@ -329,7 +350,7 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
             registrations.append({"extension": user, "agent": (r.findtext("agent") or "")[:80], "expires_s": int(m.group(1)) if m else None,
                                   "reachable": (r.findtext("ping-status") or "") == "Reachable", "profile": p})
     try:
-        rows = json.loads(esl_api(cfg, "show channels as json") or "{}").get("rows") or []
+        rows = json.loads(api("show channels as json") or "{}").get("rows") or []
     except ValueError:
         rows = []
     channels = []
@@ -341,10 +362,10 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
                          "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "cid_num": c.get("cid_num") or "",
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
                          "presence": (c.get("presence_id") or "").partition("@")[0], "created": _num(int, c.get("created_epoch"))})
-    parked = _parked(cfg, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
+    parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
     gateways = []
     try:
-        for g in ET.fromstring(esl_api(cfg, "sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
+        for g in ET.fromstring(api("sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
             gw = {"gateway": g.findtext("name") or "", "profile": g.findtext("profile") or ""}
             gw.update({k.replace("-", "_"): _num(kind, g.findtext(k)) for k, kind in GATEWAY_FIELDS.items()})
             gateways.append(gw)
@@ -353,38 +374,41 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     return {"registrations": registrations, "channels": channels, "gateways": gateways, "parked": parked}
 
 
-SLOT = re.compile(r"\*?([0-9]{1,10})")
+SLOT = re.compile(r"\*?[0-9]{1,10}")
 MAX_PARKED = 100                                  # a lot holds 99 slots (*5901-*5999, SPIKES §2e)
 TRANSFERRED = re.compile(r"([0-9]{9,11}):")       # transfer_source: "<unix seconds>:<uuid>:bl_xfer:<destination>/<context>/<dialplan>"
 
 
-def _parked(cfg: Config, domain: str, started: Dict[str, Optional[int]]) -> List[Dict[str, Any]]:
+def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[int]]) -> List[Dict[str, Any]]:
     """The domain's parked calls (A1-PLAN §12.4). FusionPBX parks a domain's calls in the valet lot `park@<domain>` (*5900 the next free
     slot, *5901-*5999 the slots: SPIKES §2e), which `valet_info park@<domain>` lists as
-    `<lots><lot name="park@<domain>"><extension uuid="<channel>">5901</extension></lot></lots>`. Only that lot is read: valet_info is asked
-    for it, and any other lot in the answer is left out. `slot` is the position as the lot keys it, without a leading `*`; `since` is when
-    the call was parked, in unix seconds: the time of its channel's last transfer (a park is a transfer into the lot, from a phone's park key
-    or from vox-gateway), else the channel's start, else null. Never the channel's id, its numbers or an address. Sorted by slot."""
+    `<lots><lot name="park@<domain>"><extension uuid="<channel>">*5901</extension></lot></lots>`. Only that lot is read: valet_info is asked
+    for it, and any other lot in the answer is left out. Each `<extension>` is one call: `lot_key` is the lot's own key for it, as printed
+    (`*5901` or `5901`: a direct park and valet's `auto in` may key the same position both ways, §12.8 item 10, and both are listed);
+    `slot` is that key without its leading `*`, so two calls may share a `slot`. `since` is when the call was parked, in unix seconds: the
+    time of its channel's last transfer (a park is a transfer into the lot, from a phone's park key or from vox-gateway), else the channel's
+    start, else null. An entry never carries the channel's id, its numbers or an address (the channel itself is in `live`'s `channels`, as
+    every channel in the domain is). Sorted by slot, then key."""
     lot = f"park@{domain}"
     try:
-        root = ET.fromstring(esl_api(cfg, f"valet_info {lot}").strip() or "<lots/>")
+        root = ET.fromstring(api(f"valet_info {lot}").strip() or "<lots/>")
     except ET.ParseError:                         # mod_valet_parking not loaded: "-ERR valet_info Command not found!"
         return []
-    found: Dict[str, str] = {}
+    found: Dict[str, str] = {}                    # the lot's key (unique in the lot) -> the channel's id
     for held in root.iter("lot"):
         if (held.get("name") or "").lower() != lot:
             continue
         for x in held.iter("extension"):
-            m = SLOT.fullmatch((x.text or "").strip())
-            if m:
-                found.setdefault(m.group(1), x.get("uuid") or "")
+            key = (x.text or "").strip()
+            if SLOT.fullmatch(key):
+                found.setdefault(key, x.get("uuid") or "")
     parked = []
-    for slot in sorted(found, key=lambda s: (int(s), s))[:MAX_PARKED]:
-        uuid, since = found[slot], None
+    for key in sorted(found, key=lambda k: (int(k.lstrip("*")), k))[:MAX_PARKED]:
+        uuid, since = found[key], None
         if UUID.fullmatch(uuid):                  # only a well-formed channel id is ever put in a command
-            m = TRANSFERRED.match(esl_api(cfg, f"uuid_getvar {uuid} transfer_source").strip())
+            m = TRANSFERRED.match(api(f"uuid_getvar {uuid} transfer_source").strip())
             since = int(m.group(1)) if m else None
-        parked.append({"slot": slot, "since": since if since is not None else started.get(uuid)})
+        parked.append({"slot": key.lstrip("*"), "lot_key": key, "since": since if since is not None else started.get(uuid)})
     return parked
 
 

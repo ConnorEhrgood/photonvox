@@ -32,7 +32,7 @@ REPLIES = {
 <registration><user>100@y.test</user><agent>other</agent><status>Registered(UDP) expsecs(9)</status><network-ip>192.0.2.8</network-ip></registration>
 </registrations></profile>""",
     "sofia xmlstatus profile external reg": "<profile><registrations></registrations></profile>",
-    "show channels as json": json.dumps({"row_count": 4, "rows": [
+    "show channels as json": json.dumps({"row_count": 5, "rows": [
         {"uuid": "a1", "call_uuid": "a1", "direction": "inbound", "name": "sofia/internal/100@x.test", "context": "x.test", "initial_context": "x.test",
          "cid_num": "100", "dest": "2125550123", "callee_num": "", "callstate": "ACTIVE", "presence_id": "100@x.test", "accountcode": "x.test",
          "created_epoch": "1794674261", "ip_addr": "192.0.2.7"},
@@ -41,7 +41,10 @@ REPLIES = {
         {"uuid": "b1", "call_uuid": "b1", "direction": "inbound", "name": "sofia/external/3105550199@10.0.0.1", "context": "x.test",
          "initial_context": "public", "cid_num": "3105550199", "dest": "2125550400", "callstate": "RINGING", "created_epoch": "1794674263"},
         {"uuid": "c1", "call_uuid": "c1", "direction": "inbound", "name": "sofia/internal/100@y.test", "context": "y.test", "presence_id": "100@y.test",
-         "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"}]}),
+         "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"},
+        # the parked call's own leg: an outside caller that 100 parked on *5901 (a transfer into the lot), so its context is the domain's
+        {"uuid": PARKED, "call_uuid": PARKED, "direction": "inbound", "name": "sofia/external/3105550123@10.0.0.1", "context": "x.test",
+         "initial_context": "public", "cid_num": "3105550123", "dest": "*5901", "callstate": "ACTIVE", "created_epoch": "1794674250"}]}),
     # FreeSWITCH's valet lots as `valet_info` prints them (mod_valet_parking): asked for one lot, it answers that lot. The y.test lot is here
     # as if it had not filtered, to show the agent reads only the asked domain's lot either way.
     "valet_info park@x.test": f"""<lots>
@@ -61,10 +64,13 @@ REPLIES = {
 
 
 class FakeESL(socketserver.StreamRequestHandler):
+    """FreeSWITCH's event socket in inbound mode: auth, then any number of `api` commands on the one connection, each answered in turn."""
     commands: list = []
+    connections = 0
     password = "ClueCon"
 
     def handle(self):
+        FakeESL.connections += 1
         self.wfile.write(b"Content-Type: auth/request\n\n")
         line = self.rfile.readline().decode().strip()
         self.rfile.readline()
@@ -72,20 +78,25 @@ class FakeESL(socketserver.StreamRequestHandler):
         self.wfile.write(f"Content-Type: command/reply\nReply-Text: {'+OK accepted' if ok else '-ERR invalid'}\n\n".encode())
         if not ok:
             return
-        cmd = self.rfile.readline().decode().strip()[4:]
-        self.rfile.readline()
-        FakeESL.commands.append(cmd)
-        if cmd.startswith("originate"):
-            token = cmd.split("photonvox_token=")[1].split(",")[0]
-            with open(os.environ["FAKE_LOG"], "a") as f:
-                f.write(f"x log(NOTICE PhotonVox-synthetic token={token} reached=301)\n")
-        body = REPLIES.get(cmd, "+OK\n").encode()
-        self.wfile.write(f"Content-Type: api/response\nContent-Length: {len(body)}\n\n".encode() + body)
+        while True:
+            line = self.rfile.readline().decode()
+            if not line:
+                return                                   # the agent hung up
+            self.rfile.readline()
+            assert line.startswith("api "), line
+            cmd = line.strip()[4:]
+            FakeESL.commands.append(cmd)
+            if cmd.startswith("originate"):
+                token = cmd.split("photonvox_token=")[1].split(",")[0]
+                with open(os.environ["FAKE_LOG"], "a") as f:
+                    f.write(f"x log(NOTICE PhotonVox-synthetic token={token} reached=301)\n")
+            body = REPLIES.get(cmd, "+OK\n").encode()
+            self.wfile.write(f"Content-Type: api/response\nContent-Length: {len(body)}\n\n".encode() + body)
 
 
 @pytest.fixture()
 def agent(tmp_path, monkeypatch):
-    FakeESL.commands = []
+    FakeESL.commands, FakeESL.connections = [], 0
     esl = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeESL)
     threading.Thread(target=esl.serve_forever, daemon=True).start()
     log = tmp_path / "freeswitch.log"
@@ -270,12 +281,14 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
                                    "profile": "internal"}]
     assert [(c["uuid"], c["call"], c["direction"], c["gateway"], c["callstate"], c["presence"], c["created"]) for c in r["channels"]] == [
         ("a1", "a1", "inbound", False, "ACTIVE", "100", 1794674261), ("a2", "a1", "outbound", True, "ACTIVE", "", 1794674262),
-        ("b1", "b1", "inbound", True, "RINGING", "", 1794674263)]
+        ("b1", "b1", "inbound", True, "RINGING", "", 1794674263), (PARKED, PARKED, "inbound", True, "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
                               "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
-    assert r["parked"] == [{"slot": "5901", "since": 1794674300}]           # x.test's lot only; the channel's id never leaves
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}]           # x.test's lot only
+    # A parked call's entry carries no channel id, number or address. Its channel is still in `channels`, as every channel in the domain is.
+    assert PARKED not in json.dumps(r["parked"]) and "3105550123" not in json.dumps(r["parked"])
     text = json.dumps(r)
-    assert "192.0.2" not in text and "secretuser" not in text and "y.test" not in text and PARKED not in text and "5907" not in text
+    assert "192.0.2" not in text and "10.0.0.1" not in text and "secretuser" not in text and "y.test" not in text and "5907" not in text
     assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json",
             "valet_info park@x.test", f"uuid_getvar {PARKED} transfer_source"} <= set(FakeESL.commands)
     for bad in ({}, {"domain_name": "x.test; hupall"}, {"domain_name": "*"}):
@@ -314,9 +327,10 @@ def test_parked_calls_are_the_domains_lot_only_with_when_each_was_parked(agent, 
          "dest": "*5901", "callstate": "ACTIVE", "presence_id": "101@x.test", "created_epoch": "1794674290"}]
     monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": len(rows), "rows": rows}))
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
-    assert code == 200 and r["parked"] == [{"slot": "5901", "since": 1794674290}, {"slot": "5903", "since": 1794674300},
-                                           {"slot": "5910", "since": None}, {"slot": "5920", "since": None},
-                                           {"slot": "5930", "since": None}]
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "5901", "since": 1794674290},
+                                           {"slot": "5903", "lot_key": "*5903", "since": 1794674300},
+                                           {"slot": "5910", "lot_key": "5910", "since": None}, {"slot": "5920", "lot_key": "5920", "since": None},
+                                           {"slot": "5930", "lot_key": "5930", "since": None}]
     getvars = [c for c in FakeESL.commands if c.startswith("uuid_getvar")]
     assert sorted(getvars) == sorted(f"uuid_getvar {u} transfer_source" for u in (P2, PARKED, P3))
     assert not any("hupall" in c for c in FakeESL.commands)
@@ -337,11 +351,36 @@ def test_at_most_a_lots_worth_of_parked_calls_is_read(agent, monkeypatch):
     assert [p["slot"] for p in call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"]] == ["5901", "5902"]
 
 
+def test_a_call_keyed_with_a_star_and_one_keyed_without_are_both_listed(agent, monkeypatch):
+    """5.5.12 may key a direct park as `*5901` and an auto park (valet's `auto in 5901 5999`) as `5901` in the same lot (§12.8 item 10). They
+    are two calls: both are listed, each with the lot's own key, so the gateway can build the exact pickup."""
+    P2 = "7d0c5a10-0000-4000-8000-000000000002"
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test",
+                        f"<lots><lot name='park@x.test'><extension uuid='{P2}'>5901</extension><extension uuid='{PARKED}'>*5901</extension>"
+                        "</lot></lots>")
+    monkeypatch.setitem(REPLIES, f"uuid_getvar {P2} transfer_source", f"1794674310:{P2}:bl_xfer:*5900/x.test/XML\n")
+    assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"] == [
+        {"slot": "5901", "lot_key": "*5901", "since": 1794674300}, {"slot": "5901", "lot_key": "5901", "since": 1794674310}]
+
+
+def test_live_uses_one_event_socket_connection_however_many_calls_are_parked(agent, monkeypatch):
+    """vox-gateway polls `live` every few seconds while someone watches presence (§10.1): a full lot must not cost a connection per call."""
+    uuids = [f"7d0c5a10-0000-4000-8000-{n:012d}" for n in range(5901, 6000)]
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots><lot name='park@x.test'>" +
+                        "".join(f"<extension uuid='{u}'>*{n}</extension>" for n, u in zip(range(5901, 6000), uuids)) + "</lot></lots>")
+    for n, u in zip(range(5901, 6000), uuids):
+        monkeypatch.setitem(REPLIES, f"uuid_getvar {u} transfer_source", f"{1794670000 + n}:{u}:bl_xfer:*5900/x.test/XML\n")
+    FakeESL.connections, FakeESL.commands = 0, []
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    assert code == 200 and len(r["parked"]) == 99 and r["parked"][-1] == {"slot": "5999", "lot_key": "*5999", "since": 1794675999}
+    assert FakeESL.connections == 1 and len([c for c in FakeESL.commands if c.startswith("uuid_getvar")]) == 99
+
+
 # ---- vox-gateway's own secret (A1-PLAN D19, §12.4) ----
 
 def test_the_gateways_secret_reads_live_and_nothing_else(agent):
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
-    assert code == 200 and r["parked"] == [{"slot": "5901", "since": 1794674300}] and r["registrations"]
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and r["registrations"]
     before = list(FakeESL.commands)
     check = {"kind": "route", "number": "19005550100", "domain_name": "x.sip.test", "domain_uuid": UUID1, "token": "0123456789abcdef"}
     for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]}),
@@ -465,6 +504,28 @@ def test_an_event_socket_that_closes_is_an_error_and_blank_lines_between_message
     srv.shutdown()
 
 
+def test_a_message_that_is_not_an_api_reply_is_an_error(tmp_path):
+    """One connection carries several commands (`live`), so whatever FreeSWITCH sends that is not an api reply (its disconnect notice as it
+    stops) must fail the operation, never be read as the next command's answer."""
+    class Stopping(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.wfile.write(b"Content-Type: auth/request\n\n")
+            self.rfile.readline(), self.rfile.readline()
+            self.wfile.write(b"Content-Type: command/reply\nReply-Text: +OK accepted\n\n")
+            self.rfile.readline(), self.rfile.readline()
+            body = b"Disconnected, goodbye.\nSee you at ClueCon! http://www.cluecon.com/\n"
+            self.wfile.write(b"Content-Type: text/disconnect-notice\nContent-Length: %d\n\n" % len(body) + body)
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Stopping)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL": f"127.0.0.1:{srv.server_address[1]}", "VOX_AGENT_ESL_PASSWORD": "pw"})
+    with pytest.raises(ConnectionError, match="not an api reply"):
+        va.esl_api(cfg, "valet_info park@x.test")
+    with pytest.raises(ConnectionError):
+        va.live(cfg, {"domain_name": "x.test"})
+    srv.shutdown()
+
+
 def test_the_password_is_read_from_the_event_socket_configuration(tmp_path):
     conf = tmp_path / "c.xml"
     conf.write_text('<c><settings><param name="listen-ip" value="127.0.0.1"/><param name="password" value="Secret1"/></settings></c>')
@@ -496,7 +557,7 @@ def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
     from app.engine.agent import AgentError, HttpAgent
     a = HttpAgent(agent["url"], GATEWAY)
     r = a.live("x.test")
-    assert r["parked"] == [{"slot": "5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
     for refused in (a.status, a.reload_acl, a.seed_domain, lambda: a.clear_cache(["dialplan.x.test"]),
                     lambda: a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543212"),
                     lambda: a.door_calls("x.test", "701", 0)):
