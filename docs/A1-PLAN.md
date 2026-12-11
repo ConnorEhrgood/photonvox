@@ -813,7 +813,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | `VOX_GATEWAY_FS_WS` | `ws://127.0.0.1:5091` | the host is not loopback |
 | `VOX_GATEWAY_STUN_URLS`, `_TURN_URLS`, `_TURN_TTL` | `stun:10.10.0.60:3478`; `turn:…:3478?transport=udp`, `…tcp`, `turns:…:5349`; `4h` | |
 | `VOX_GATEWAY_AGENT_URL` | `http://10.10.0.60:8780` (reached over `lo`) | not an inside address |
-| `VOX_GATEWAY_PARK_CODE`, `_PICKUP_TEMPLATE` | from L0 (for example `*5900`, `*59{slot}`) | pattern mismatch |
+| `VOX_GATEWAY_PARK_CODE`, `_PICKUP_TEMPLATE` | from L0: `*5900`, `*{slot}` (P1, 2026-12-11: a slot is the valet slot's digits, `5901`–`5999`, so `*{slot}` dials `*5901`; SPIKES §2e) | pattern mismatch |
 | `VOX_GATEWAY_EMERGENCY` | extra emergency numbers (911 and 933 are built in) | |
 | `VOX_GATEWAY_REGISTRY_MAX_SILENCE`, `_DRAIN_MAX`, `_MAX_SESSIONS`, `_LOG_LEVEL` | `168h`, `300s`, `5000`, `info` | |
 
