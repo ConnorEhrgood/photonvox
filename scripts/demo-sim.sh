@@ -8,7 +8,8 @@
 #   scripts/demo-sim.sh reset    the demo's history made again: 35 days back-filled (sim/backfill.py) and its voicemail boxes emptied
 #   scripts/demo-sim.sh status | logs [carrier|phones]
 #   scripts/demo-sim.sh down     stop it (the project's containers and network; the image and the engine's route and timer stay)
-#   scripts/demo-sim.sh remove   down, and the image, the directory, and the route and timer on the engine: nothing of it left
+#   scripts/demo-sim.sh remove   down, and the images (this one and :1 before it), the directory, and the route and timer on the engine:
+#                                nothing of it left
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=lxc800 DIR=/root/vox-demo-sim DOMAIN=demo.vox.test ENGINE=10.10.0.60 NET=172.31.61.0/29
@@ -48,8 +49,8 @@ case "${1:-}" in
   logs) ssh $HOST "$C logs --tail ${3:-40} ${2:-}" ;;
   down) ssh $HOST "[ ! -f $DIR/docker-compose.yml ] || ($C down --remove-orphans)" ;;
   remove)
-    ssh $HOST "[ ! -f $DIR/docker-compose.yml ] || ($C down --remove-orphans); docker rmi photonvox-demo-sim:1 >/dev/null 2>&1 || true; rm -rf $DIR"
+    ssh $HOST "[ ! -f $DIR/docker-compose.yml ] || ($C down --remove-orphans); docker rmi photonvox-demo-sim:2 photonvox-demo-sim:1 >/dev/null 2>&1 || true; rm -rf $DIR"
     S "systemctl disable -q --now vox-demo-voicemail-tidy.timer vox-demo-sim-route.service 2>/dev/null || true
        cd /etc/systemd/system && rm -f $UNITS /usr/local/sbin/vox-demo-voicemail-tidy && systemctl daemon-reload" ;;
-  *) sed -n 2,13p "$0"; exit 2 ;;
+  *) sed -n 2,12p "$0"; exit 2 ;;
 esac

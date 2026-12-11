@@ -8,16 +8,21 @@
 - **check_drift:** what is on the engine now against what the running version wrote; a difference marks the phone system "changed" until the
   next publish puts PhotonVox's version back (decision 5).
 
-Engines are reached through `connect(instance) -> (sqlalchemy Engine, Agent)`; tests pass their own.
+Engines are reached through `connect(instance) -> (sqlalchemy Engine, Agent)`; tests pass their own. The monitor reaches them through
+`connect_monitor(instance)` instead: its own login where one is sealed, short waits, read only, one engine connection per instance.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import os
+import socket
+import threading
 import uuid
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.engine import Engine
@@ -29,7 +34,7 @@ from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import fusionpbx, instance as instance_settings, publish, upstreams, writer
 from app.engine.compare import norm
-from app.engine.agent import Agent, HttpAgent
+from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
 from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, SpeechAudio, Tenant, utcnow)
@@ -40,17 +45,24 @@ log = logging.getLogger("photonvox.publish")
 
 class NoAgent:
     """An instance without vox-agent (the live engine while its domains are only adopted, decision 32): nothing to clear is fine; anything else
-    the agent would do is refused, and a publish that would need the cache cleared is rolled back before it commits (app/engine/publish.py)."""
+    the agent would do is refused with NoAgentError (a RuntimeError), and a publish that would need the cache cleared is rolled back before
+    it commits (app/engine/publish.py). The monitor's `status` and `live` reads are refused the same way, so Platform reads "no agent"."""
 
     available = False
 
     def clear_cache(self, entries: Any) -> None:
         if entries:
-            raise RuntimeError("this instance has no vox-agent: a change that needs the engine's cache cleared cannot be published to it yet")
+            raise NoAgentError("this instance has no vox-agent: a change that needs the engine's cache cleared cannot be published to it yet")
+
+    def status(self) -> Dict[str, Any]:
+        raise NoAgentError("this instance has no vox-agent (status)")
+
+    def live(self, domain_name: str) -> Dict[str, Any]:
+        raise NoAgentError("this instance has no vox-agent (live)")
 
     def __getattr__(self, name: str) -> Any:
         def refuse(*_a: Any, **_k: Any) -> Any:
-            raise RuntimeError(f"this instance has no vox-agent ({name})")
+            raise NoAgentError(f"this instance has no vox-agent ({name})")
         return refuse
 
 
@@ -68,6 +80,194 @@ def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     if a.get("kind") != "http" or not instance.agent_secret_sealed:
         return eng, NoAgent()       # type: ignore[return-value]
     return eng, HttpAgent(a["url"], crypto.unseal(instance.agent_secret_sealed))
+
+
+MONITOR_DB_CONNECT_S = 5                # the monitor's wait for an engine's database (the publish's is 10 s)
+MONITOR_DB_STATEMENT_S = 10             # the engine's own limit on each statement of the monitor's (statement_timeout), whatever its role sets
+MONITOR_DB_HOLD_S = 15                  # one engine connection of the monitor's, whole (a `with eng.connect()` block): past it, it is cut
+MONITOR_APPLICATION = "photonvox-monitor"   # how its connections show in the engine's pg_stat_activity
+monitor_log = logging.getLogger("photonvox.monitor")
+# How the monitor's connections are made (connect_monitor and probe_monitor_login): read only; short waits on the server's side, which also
+# ends a query whose client has gone (client_connection_check_interval: a connection the monitor cut); and libpq's keepalives and TCP user
+# timeout, so a link that drops (the mgmtnet overlay) ends a wait in about 10 s, not TCP's 15 minutes or 2 hours. Every option is in
+# PostgreSQL 14 and later (the engines run 18).
+MONITOR_DB_ARGS: Dict[str, Any] = {
+    "client_encoding": "utf8", "connect_timeout": MONITOR_DB_CONNECT_S, "application_name": MONITOR_APPLICATION,
+    "options": f"-c lock_timeout=5s -c statement_timeout={MONITOR_DB_STATEMENT_S}s -c client_connection_check_interval=2s "
+               "-c default_transaction_read_only=on",
+    "keepalives": 1, "keepalives_idle": 5, "keepalives_interval": 2, "keepalives_count": 2, "tcp_user_timeout": 10000,
+}
+
+
+class EngineBusy(RuntimeError):
+    """The monitor already holds its one connection to this instance's engine, and it was not given back within MONITOR_DB_CONNECT_S."""
+
+
+_slots: Dict[str, threading.BoundedSemaphore] = {}
+_slots_lock = threading.Lock()
+
+
+def _slot(key: str) -> threading.BoundedSemaphore:
+    with _slots_lock:
+        return _slots.setdefault(key, threading.BoundedSemaphore(1))
+
+
+class _Held:
+    """One open database connection of the monitor's: the instance's slot it holds, if any, given back once however the connection closes,
+    and its deadline. Past `hold_s` from its open, its socket is shut down: libpq's wait for an engine that went silent then ends at once
+    with an error ("server closed the connection unexpectedly"), where TCP alone would wait minutes or hours, and SQLAlchemy closes it as
+    a lost connection. The shutdown goes through a descriptor of our own on the same socket (a duplicate made at open), so it can never
+    reach another socket, even after libpq has dropped its own descriptor and the number was used again; it is closed before the driver
+    closes the connection."""
+
+    def __init__(self, key: str, slot: Optional[threading.BoundedSemaphore], fd: Optional[int], hold_s: Optional[float]) -> None:
+        self.key, self.slot = key, slot
+        self.lock = threading.Lock()
+        self.closed = self.released = self.cut = False
+        self.sock: Optional[socket.socket] = None
+        self.timer: Optional[threading.Timer] = None
+        if fd is None or not hold_s:
+            return
+        try:
+            self.sock = socket.socket(fileno=os.dup(fd))
+        except OSError:
+            return
+        self.timer = threading.Timer(hold_s, self._cut, args=(hold_s,))
+        self.timer.daemon = True
+        self.timer.name = f"monitor db deadline {key}"
+        self.timer.start()
+
+    def _cut(self, hold_s: float) -> None:
+        with self.lock:
+            if self.closed or self.sock is None:
+                return
+            self.cut = True
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        monitor_log.warning("the engine database of %s was still busy after %g s; its connection was cut", self.key, hold_s)
+
+    def closing(self) -> None:
+        """Before the driver closes it: from now on nothing cuts it, and our own descriptor is closed."""
+        with self.lock:
+            self.closed = True
+            if self.timer is not None:
+                self.timer.cancel()
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+
+    def release(self) -> None:
+        """After: the slot is free again (once)."""
+        with self.lock:
+            if self.released:
+                return
+            self.released = True
+        if self.slot is not None:
+            self.slot.release()
+
+
+def _fileno(dbapi_connection: Any) -> Optional[int]:
+    """The connection's socket (psycopg's `fileno()`), or None for a driver that has none (SQLite in the unit tests): then nothing is cut."""
+    try:
+        fd = dbapi_connection.fileno()
+    except Exception:  # noqa: BLE001 - no socket to cut
+        return None
+    return fd if isinstance(fd, int) and fd >= 0 else None
+
+
+def _guard(eng: Engine, key: str, slot: Optional[threading.BoundedSemaphore], wait_s: float, hold_s: Optional[float]) -> Engine:
+    """Every database connection `eng` opens: first the slot, if one is given (waited for `wait_s` at most, then EngineBusy), then a _Held
+    with its deadline. Closing is watched where every road to it passes, the dialect's do_close and do_terminate (SQLAlchemy's
+    Pool._close_connection): a connection given back (NullPool closes it), invalidated, collected unreturned, and one stranded because a
+    connect event failed after it opened (the dialect's first-connect initialize: a backend terminated or a link dropped during its first
+    queries), which the pool's `close` event never sees, so a slot given back there alone stayed taken for good."""
+    from sqlalchemy import event
+    held: Dict[Any, _Held] = {}
+    held_lock = threading.Lock()
+
+    @event.listens_for(eng, "do_connect")
+    def take(dialect: Any, _record: Any, cargs: Any, cparams: Any) -> Any:
+        if slot is not None and not slot.acquire(timeout=wait_s):
+            raise EngineBusy(f"the monitor already holds a connection to this engine ({key})")
+        try:
+            conn = dialect.connect(*cargs, **cparams)
+        except BaseException:
+            if slot is not None:
+                slot.release()
+            raise
+        h = _Held(key, slot, _fileno(conn), hold_s)
+        with held_lock:
+            held[conn] = h
+        return conn
+
+    def watch(original: Callable[[Any], None]) -> Callable[[Any], None]:
+        def close(dbapi_connection: Any) -> None:
+            with held_lock:                          # do_terminate may call do_close: the outer call finds it, the inner nothing
+                h = held.pop(dbapi_connection, None)
+            if h is not None:
+                h.closing()
+            try:
+                original(dbapi_connection)
+            finally:
+                if h is not None:
+                    h.release()
+        return close
+
+    d = eng.dialect
+    d.do_close, d.do_terminate = watch(d.do_close), watch(d.do_terminate)       # type: ignore[method-assign]
+    return eng
+
+
+def one_connection(eng: Engine, key: str, wait_s: float = MONITOR_DB_CONNECT_S, hold_s: Optional[float] = None) -> Engine:
+    """Hold `eng` to one database connection at a time for `key` (an instance), however many engines this process makes for it: a connection
+    is opened only once the instance's slot is free (waited for `wait_s` at most, then EngineBusy), and the slot is given back when that
+    connection closes, by whatever road (`_guard`), or when it could not be opened. With `hold_s`, a connection still open that long after
+    it opened is cut (`_Held`)."""
+    return _guard(eng, key, _slot(key), wait_s, hold_s)
+
+
+@contextlib.contextmanager
+def connect_monitor(instance: PbxInstance) -> Iterator[Tuple[Engine, ReadAgent]]:
+    """The instance's engine and agent as the monitor uses them (docs/STEP5-PLAN.md §3.2, decision 3), for one round of its reads:
+    - the database as `monitor_database_url_sealed` (photonvox_ro, its own connection budget) where one is sealed, else the instance's normal
+      login, made as MONITOR_DB_ARGS says: read only (`default_transaction_read_only`), 5 s to connect, no lock waited on for long, each
+      statement limited to MONITOR_DB_STATEMENT_S by the engine whatever the role sets, and libpq's keepalives; no pool, and **one
+      connection per instance** in this process at a time (`one_connection`); each connection cut if still open MONITOR_DB_HOLD_S after it
+      opened, so a silent engine database holds the monitor that long at most (keep each `with eng.connect()` block to a few short reads,
+      and never read the agent inside one); disposed when the block ends;
+    - its vox-agent as a MonitorAgent (`status` and `live` only, 10 s for a whole read, 5 s of it to connect; never the publish's 310 s), or
+      NoAgent, whose reads raise NoAgentError.
+    The column `monitor_database_url_sealed` comes with migration 0015 (STEP5-PLAN WP4); until it exists the normal login is used."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    sealed = getattr(instance, "monitor_database_url_sealed", "") or instance.database_url_sealed
+    eng = one_connection(create_engine(crypto.unseal(sealed), poolclass=NullPool, connect_args=dict(MONITOR_DB_ARGS)),
+                         str(instance.id), MONITOR_DB_CONNECT_S, MONITOR_DB_HOLD_S)
+    a = instance.agent or {}
+    agent: ReadAgent = MonitorAgent(a["url"], crypto.unseal(instance.agent_secret_sealed)) \
+        if a.get("kind") == "http" and instance.agent_secret_sealed else NoAgent()
+    try:
+        yield eng, agent
+    finally:
+        eng.dispose()
+
+
+def probe_monitor_login(url: str) -> None:
+    """Prove a monitoring login before it is kept (`manage set-monitor-db`): it connects as the monitor does (MONITOR_DB_ARGS, and cut after
+    MONITOR_DB_HOLD_S) and reads what the monitor reads (FusionPBX's extensions and call records). Raises on any failure; the caller says
+    only its kind, since a message may hold the URL."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    eng = _guard(create_engine(url, poolclass=NullPool, connect_args=dict(MONITOR_DB_ARGS)), "a monitoring login being proved", None, 0,
+                 MONITOR_DB_HOLD_S)
+    try:
+        with eng.connect() as conn:
+            conn.execute(text("select 1 from v_extensions limit 1")).all()
+            conn.execute(text("select 1 from v_xml_cdr limit 1")).all()
+    finally:
+        eng.dispose()
 
 
 def apply_instance(instance: PbxInstance, connect: Connect = connect) -> Dict[str, Any]:

@@ -3,7 +3,9 @@
 leaves the host. Python 3 standard library only (Debian 12's), run by systemd as www-data, the user that owns FusionPBX's cache and logs.
 
 Operations (JSON over HTTP, on the management network only):
-    GET  /v1/status          FreeSWITCH's version and uptime, its SIP profiles and gateways, the registration count
+    GET  /v1/status          FreeSWITCH's version and uptime, its SIP profiles and gateways, the registration and call counts, and this
+                             agent's own settings as far as a monitor needs them: the operations it allows, and whether its domains are
+                             limited (never which)
     POST /v1/cache/delete    {"keys": [file names under the cache directory]}
     POST /v1/rescan          {"profiles": [...], "kill": [gateway uuids]}: stop removed gateways, rescan the profiles
     POST /v1/reloadacl       {}
@@ -12,9 +14,10 @@ Operations (JSON over HTTP, on the management network only):
     POST /v1/door-calls      {"domain_name", "extension", "since": unix seconds}: what a door station's calls logged since then (read only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
-                             until it must register again; never its address), its calls' channels, every gateway's health
-                             (PhotonVox's dashboard), and its parked calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's
-                             valet lot (vox-gateway's park and presence, A1-PLAN §12.4)
+                             until it must register again, whether it answers FreeSWITCH's pings; never its address), its calls' channels
+                             (each with its SIP profile), every gateway's health (PhotonVox's dashboard and monitor), and its parked
+                             calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's valet lot (vox-gateway's park and
+                             presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
                              post-publish check; answers {"found": "reached 301" | "<route> <gateways> <number sent>" | "blocked <category>" | null}
 
@@ -56,7 +59,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.2.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
+VERSION = "0.3.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -136,18 +139,36 @@ def esl_password(path: str) -> str:
 
 # ---- FreeSWITCH's event socket (inbound mode, localhost) ----
 
+ESL_WAIT_S = 30.0       # the wait for each of FreeSWITCH's answers in publishing's operations (rescan, reloadacl, check)
+READ_WITHIN_S = 7.0     # `status` and `live`, whole: under PhotonVox's monitor's 10 s read (api/app/engine/agent.py MONITOR_TIMEOUT_S, 5 s of it
+                        # to connect), so a hung engine answers 500 TimeoutError, the engine's own failure, and never silence (STEP5-PLAN WP3)
+
+
 @contextlib.contextmanager
-def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], str]]:
+def esl_session(cfg: Config, timeout: float = ESL_WAIT_S, within: Optional[float] = None) -> Iterator[Callable[[str], str]]:
     """One authenticated event socket connection, as a function that runs one `api` command on it and returns its body. FreeSWITCH answers
-    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each."""
+    each command in turn, so an operation that needs many (`live`, one per parked call) opens one connection, not one each. `timeout` bounds
+    each wait for FreeSWITCH; `within`, when given, the whole session from its connect on: each wait is cut to what is left of it, and once
+    nothing is left the next one fails at once. Either way a FreeSWITCH that does not answer is a TimeoutError."""
     if not cfg.esl_password:
         raise ConnectionError("no event socket password configured")
-    with socket.create_connection(cfg.esl, timeout=timeout) as s:
+    end = None if within is None else time.monotonic() + within
+
+    def wait() -> float:
+        if end is None:
+            return timeout
+        left = end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"event socket: no answer within {within:g} s")
+        return min(timeout, left)
+
+    with socket.create_connection(cfg.esl, timeout=wait()) as s:
         f = s.makefile("rb")
 
         def read() -> Tuple[Dict[str, str], bytes]:
             headers: Dict[str, str] = {}
             while True:
+                s.settimeout(wait())
                 line = f.readline()
                 if not line:
                     raise ConnectionError("event socket closed")
@@ -158,8 +179,10 @@ def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], 
                     continue
                 k, _, v = line.partition(":")
                 headers[k.strip()] = v.strip()
-            body = f.read(int(headers["Content-Length"])) if "Content-Length" in headers else b""
-            return headers, body
+            if "Content-Length" not in headers:
+                return headers, b""
+            s.settimeout(wait())
+            return headers, f.read(int(headers["Content-Length"]))
 
         read()                                           # auth/request
         s.sendall(f"auth {cfg.esl_password}\n\n".encode())
@@ -177,7 +200,7 @@ def esl_session(cfg: Config, timeout: float = 30.0) -> Iterator[Callable[[str], 
         yield api
 
 
-def esl_api(cfg: Config, command: str, timeout: float = 30.0) -> str:
+def esl_api(cfg: Config, command: str, timeout: float = ESL_WAIT_S) -> str:
     """Run one `api` command on a connection of its own and return its body."""
     with esl_session(cfg, timeout) as api:
         return api(command)
@@ -208,21 +231,35 @@ def _domain(cfg: Config, body: Dict[str, Any]) -> str:
 
 
 def status(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
-    version = esl_api(cfg, "version").strip()
-    uptime = esl_api(cfg, "uptime s").strip()
-    profiles, gateways = [], []
-    for line in esl_api(cfg, "sofia status").splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and parts[1] == "profile":
-            profiles.append({"name": parts[0], "state": parts[-2]})
-    for line in esl_api(cfg, "sofia status gateway").splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and "::" in parts[0] and parts[0] != "Profile::Gateway-Name":
-            profile, _, gw = parts[0].partition("::")
-            gateways.append({"profile": profile, "gateway": gw, "state": parts[2]})
-    regs = esl_api(cfg, "show registrations count").strip().split()
+    """The engine as a whole, read only, over one event socket connection: FreeSWITCH's version and uptime, each SIP profile's state,
+    each gateway's state, the engine-wide registration and call counts (`calls`: `show calls count`, the engine's load), and what this
+    agent allows: `operations` (the names PhotonVox's API may call here) and `domains_limited` (whether VOX_AGENT_DOMAINS is set; never
+    the list). Names only, never an address: a profile's or a gateway's address in FreeSWITCH's listing is not read. The whole read takes
+    READ_WITHIN_S at most: a FreeSWITCH that stops answering is a 500 TimeoutError within the monitor's own wait."""
+    with esl_session(cfg, within=READ_WITHIN_S) as api:
+        version = api("version").strip()
+        uptime = api("uptime s").strip()
+        profiles, gateways = [], []
+        for line in api("sofia status").splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[1] == "profile":
+                profiles.append({"name": parts[0], "state": parts[-2]})
+        for line in api("sofia status gateway").splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and "::" in parts[0] and parts[0] != "Profile::Gateway-Name":
+                profile, _, gw = parts[0].partition("::")
+                gateways.append({"profile": profile, "gateway": gw, "state": parts[2]})
+        regs = _count(api("show registrations count"))
+        calls = _count(api("show calls count"))
     return {"agent": VERSION, "freeswitch": version, "uptime_s": int(uptime) if uptime.isdigit() else None, "profiles": profiles,
-            "gateways": gateways, "registrations": int(regs[0]) if regs and regs[0].isdigit() else None}
+            "gateways": gateways, "registrations": regs, "calls": calls,
+            "operations": sorted(path[len("/v1/"):] for _method, path in cfg.operations), "domains_limited": bool(cfg.domains)}
+
+
+def _count(text: str) -> Optional[int]:
+    """FreeSWITCH's `show ... count` ("7 total."), or None when it says something else."""
+    words = text.strip().split()
+    return int(words[0]) if words and words[0].isdigit() else None
 
 
 def cache_delete(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -310,6 +347,9 @@ def door_calls(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 EXPSECS = re.compile(r"expsecs\((\d+)\)")
+# FreeSWITCH's ping-status for a registration, as `ping` (three-way): what its OPTIONS pings found. "Reachable" is also what a registration
+# reads where the profile does not ping at all, so only PhotonVox, which knows which profiles ping, can tell what it means.
+PING = {"Reachable": "reachable", "Unreachable": "unreachable"}
 GATEWAY_FIELDS = {"state": str, "status": str, "pingtime": float, "calls-in": int, "calls-out": int, "failed-calls-in": int, "failed-calls-out": int,
                   "uptime-usec": int}
 
@@ -323,13 +363,16 @@ def _num(kind: Callable[[str], Any], text: Optional[str]) -> Any:
 
 def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     """One domain right now, read only. Registrations from every running SIP profile, the domain's users only: the extension, the phone's
-    name for itself (its User-Agent, cut to 80 characters), seconds until it must register again, whether it answers FreeSWITCH's pings.
-    Never its network address. Channels whose call is in the domain (its context, first or now, its account code or its presence): each
-    leg's direction, whether it is on a gateway, its numbers, state and start. Every gateway's state, status and call counts since
-    FreeSWITCH started (no names, logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since
-    (`_parked`). Every command goes over one event socket connection: vox-gateway reads this every few seconds while presence is watched."""
+    name for itself (its User-Agent, cut to 80 characters, passed on as the phone sent it), seconds until it must register again, its
+    profile, and whether it answers FreeSWITCH's pings: `ping` reachable, unreachable or other (FreeSWITCH's ping-status; 0.3.0), and
+    `reachable`, true for "Reachable" only (kept for older clients). Never its network address. Channels whose call is in the domain (its
+    context, first or now, its account code or its presence): each leg's direction, whether it is on a gateway, its SIP profile (0.3.0,
+    `_channel_profile`), its numbers, state and start. Every gateway's state, status and call counts since FreeSWITCH started (no names,
+    logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since (`_parked`). Every command goes over
+    one event socket connection: vox-gateway reads this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at
+    most, as `status` does."""
     domain = _domain(cfg, body)
-    with esl_session(cfg) as api:
+    with esl_session(cfg, within=READ_WITHIN_S) as api:
         return _live(api, domain)
 
 
@@ -347,8 +390,9 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
             if realm != domain or not user:
                 continue
             m = EXPSECS.search(r.findtext("status") or "")
+            ping = (r.findtext("ping-status") or "").strip()
             registrations.append({"extension": user, "agent": (r.findtext("agent") or "")[:80], "expires_s": int(m.group(1)) if m else None,
-                                  "reachable": (r.findtext("ping-status") or "") == "Reachable", "profile": p})
+                                  "reachable": ping == "Reachable", "ping": PING.get(ping, "other"), "profile": p})
     try:
         rows = json.loads(api("show channels as json") or "{}").get("rows") or []
     except ValueError:
@@ -359,7 +403,8 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
             continue
         name = c.get("name") or ""
         channels.append({"uuid": c.get("uuid"), "call": c.get("call_uuid") or c.get("uuid"), "direction": c.get("direction"),
-                         "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "cid_num": c.get("cid_num") or "",
+                         "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "profile": _channel_profile(name),
+                         "cid_num": c.get("cid_num") or "",
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
                          "presence": (c.get("presence_id") or "").partition("@")[0], "created": _num(int, c.get("created_epoch"))})
     parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
@@ -372,6 +417,16 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
     except ET.ParseError:
         pass
     return {"registrations": registrations, "channels": channels, "gateways": gateways, "parked": parked}
+
+
+def _channel_profile(name: str) -> Optional[str]:
+    """The SIP profile a channel is on: the second part of its name, `sofia/<profile>/<who>` (`sofia/internal/101@x.test`, and a trunk leg
+    on its own profile, `sofia/htc/...`), when that part is shaped like a profile's name (PROFILE: never an address, which has dots or
+    colons). Null for every other channel: `loopback/...`, FreeSWITCH's dial form `sofia/gateway/...`, a name not so shaped. Which
+    profiles are trunks is PhotonVox's own setting (STEP5-PLAN decision 11), not the engine's."""
+    tech, _, rest = name.partition("/")
+    profile, sep, _who = rest.partition("/")
+    return profile if tech == "sofia" and sep and profile != "gateway" and PROFILE.fullmatch(profile) else None
 
 
 SLOT = re.compile(r"\*?[0-9]{1,10}")

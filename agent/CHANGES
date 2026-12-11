@@ -1,6 +1,25 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
+0.3.0 (2026-12-11, Step 5 WP3; not installed anywhere yet)
+Read-only facts for PhotonVox's monitor (docs/STEP5-PLAN.md §3.10). Every field 0.2.0 sent is still sent, with the same meaning; nothing new
+is written to the engine, and no operation, setting or environment line is added (an engine's /etc/vox-agent.env needs no change).
+- `status` gains `operations` (the operation names this engine allows PhotonVox's API, sorted), `domains_limited` (whether
+  VOX_AGENT_DOMAINS is set; never the list) and `calls` (`show calls count`, the engine's load). It runs its commands over one event
+  socket connection (before: one connection per command).
+- `live`: each registration gains `ping`, three-way from FreeSWITCH's ping-status: `reachable`, `unreachable` or `other` (anything else,
+  or none). `reachable` (true for "Reachable" only) stays for older clients. Where a profile does not ping, FreeSWITCH reads "Reachable"
+  anyway: only PhotonVox, which knows which profiles ping (`pbx_instance.monitor.pinging_profiles`), can tell what it means.
+- `live`: each channel gains `profile`, the second part of its name (`sofia/<profile>/...`) when that part is shaped like a profile's name,
+  else null (`loopback/...`, `sofia/gateway/...`). It is never an address. `gateway` is unchanged: a trunk leg on its own profile
+  (`sofia/htc/...` on CT 600) is still `gateway: false`, and PhotonVox maps such profiles to trunks itself
+  (`pbx_instance.monitor.trunk_profiles`).
+- `status` and `live` take 7 s at most in all (READ_WITHIN_S: the event socket's connect, its password and every command), under the
+  monitor's 10 s read: a FreeSWITCH that stops answering is a 500 `TimeoutError`, the engine's own failure, where before each answer
+  was waited for 30 s and the monitor gave up first (silence). Publishing's operations (rescan, reloadacl, check) keep 30 s for each
+  answer. vox-gateway's `live` is held to the same 7 s.
+- The plan called this version 0.2.0; A1 P8 reached main first and took that number (A1-PLAN §12.4), so it is 0.3.0.
+
 0.2.0 (2026-12-11, A1 P8; not installed anywhere yet)
 - A second, optional client secret for vox-gateway on the same engine: VOX_AGENT_GATEWAY_SECRET (32+ characters, not the main secret).
   A request signed with it may call only VOX_AGENT_GATEWAY_OPERATIONS, whose default and only allowed value is `live`; any other value

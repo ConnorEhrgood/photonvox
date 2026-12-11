@@ -5,7 +5,7 @@
 name: vox-demo-sim
 
 x-sim: &sim
-  image: photonvox-demo-sim:1
+  image: photonvox-demo-sim:2        # 2: answers OPTIONS (STEP5-PLAN WP3); the way back is the previous sim/ and `up` (docs/DEMO.md)
   build: .
   restart: unless-stopped
   read_only: true
