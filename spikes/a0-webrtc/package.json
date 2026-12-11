@@ -1,0 +1,13 @@
+{
+  "name": "photonvox-spike-a0-webrtc",
+  "private": true,
+  "description": "Spike A0: a browser WebRTC call to FreeSWITCH on staging (docs/SPIKES.md §2). Not product code.",
+  "type": "module",
+  "dependencies": {
+    "jssip": "3.10.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.65.0"
+  }
+}

@@ -21,6 +21,7 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | Staging | CT 610 `vox-staging` (ENGINE.md), never reaches a carrier. Also the demo's engine |
 | The demo | Organization `demo` on staging, driven by the simulator on LXC 800 and read by the dev PhotonVox there (`scripts/dev-stack.sh`, `scripts/demo-sim.sh`). Not in production: DEMO.md §5, P2–P5, on Connor's go |
 | Step 2 (production items), 4 (Grandstream GDMS), 5 (Console), 6 (pilot) | Open. Step 4 waits for a GDMS API key and test phones (GATE 0c); the rest for Connor (the asks are in the last BUILD-LOG entry) |
+| Phase A (the PhotonVox app) | Started 2026-12-11 (Connor): A0 spikes that need no devices first (FreeSWITCH WebRTC, the gateway prototype, TURN); results in `docs/SPIKES.md` §2 |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
 | Repo | `main`, pushed to origin. Tests: `scripts/test-all.sh` (API on LXC 800, web, agent, sim) |
@@ -337,7 +338,7 @@ rollback passed unused, and the drift check is clean. **GATE 7.**
 
 ### Phase A: the PhotonVox app (R2; ARCHITECTURE §18a)
 
-One app on iOS, Android, macOS and Windows, and the browser softphone, on one calling engine. Decisions 20–28 are decided (2026-11-13; 23 revised). A0 may run during R1's Steps 3–5; A1 starts after GATE 6 (R1 done). Each step ends at its gate. Rough lengths are in ARCHITECTURE §18a
+One app on iOS, Android, macOS and Windows, and the browser softphone, on one calling engine. Decisions 20–28 are decided (2026-11-13; 23 revised). **Connor, 2026-12-11: phase A starts now, beside R1's open Steps 2 and 4–6; A1 no longer waits for GATE 6.** It stays its own app, "PhotonVox", separate from the suite's Photon app (photon-suite ARCHITECTURE §6). Each step ends at its gate. Rough lengths are in ARCHITECTURE §18a
 (about 4–5 months in all).
 
 Repo additions: `packages/calling/` (the TypeScript engine), `gateway/` (vox-gateway, Go), `apps/mobile/` (React Native), `apps/desktop/`

@@ -866,7 +866,10 @@ The fixes on the live engine are being raised with Connor separately; nothing he
 
 **Connor (2026-11-13):** a custom, branded PhotonVox softphone app, as its own phase. Teams Phone is not a good enough experience for clients
 who are mobile-first or softphone-first, and customers on traditional desk phones should have a nice, integrated, branded companion. This
-replaces revision 1's "white-label softphone first" and moves the mobile softphone out of R3. Design only: nothing is built.
+replaces revision 1's "white-label softphone first" and moves the mobile softphone out of R3.
+
+**Connor (2026-12-11):** start it now, beside R1's remaining steps, and keep it **its own app**, not a module of the suite's Photon app (the
+2026-11-14 plan in `~/projects/photonapp` that folded it in is superseded; photon-suite ARCHITECTURE §6). Progress: BUILD-GUIDE phase A.
 
 ### What it is
 
@@ -1184,7 +1187,8 @@ softphone, and the web app is React.
 
 ### Where it sits, and how long (decision 28)
 
-**Phase A runs in R2**, as its first major item after R1 (the app needs R1's instances, numbers and locked 911). It **replaces** R2's
+**Phase A runs in R2**, as its first major item after R1 (the app needs R1's instances, numbers and locked 911). *Changed 2026-12-11 (Connor):
+it starts now, beside R1's open steps.* It **replaces** R2's
 "browser softphone" and R3's "mobile softphone". The spikes (A0) can run during R1's Steps 3–5 because they need only the staging instance
 and test devices. Chat and texting join the app when R3 lands.
 

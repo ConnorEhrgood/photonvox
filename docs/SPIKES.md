@@ -119,3 +119,50 @@ assume a logged-in session. **Decision taken by the spike: write the database di
   forwards to a one-line PhotonVox dial plan that hangs up; "voicemail" is FusionPBX's default.
 - **A carrier's number forms:** one destination row with `destination_prefix = 1` and the 10-digit number matches `+1N`, `1N` and `N` in single
   mode; all three were called on staging.
+
+## 2. Phase A spikes (A0): the PhotonVox app's calling (started 2026-12-11)
+
+Connor started phase A on 2026-12-11 (BUILD-GUIDE phase A). These are the A0 spikes that need no phones or accounts; the push, CallKit/Telecom
+and 911-handoff spikes wait for GATE A0a (an iPhone, an Android phone, a Mac or Xcode Cloud).
+
+### 2a. FreeSWITCH terminates WebRTC media (decision 21): proven on staging
+
+**How:** a headless Chromium (Playwright, a 440/660 Hz tone file as the microphone) running JsSIP 3.10.1 registered over WSS to staging's
+`internal` profile, as extensions 9001–9010 of `spike.vox.test`. `spikes/a0-webrtc/call.mjs` (one call, stats) and `load.sh` (N calls, CPU).
+JsSIP only stands in for the app here: the app never speaks SIP (decision 21); this proves FreeSWITCH's half.
+
+**Staging changes (2026-12-11, staging only; backups `*.bak-webrtc-20261211T191314Z`):** `mod_opus` loaded (a `v_modules` row and
+`modules.conf.xml`); `OPUS` appended to `global_codec_prefs` (last, so desk phones' and the demo's choices do not change; an offer that lists Opus
+first, as browsers do, gets Opus by the `generous` negotiation); the internal profile's `wss-binding :7443` switched on (FusionPBX ships it off;
+the self-signed `wss.pem` from the install); `apply-candidate-acl rfc1918.auto` on the internal profile (below). Extensions 9001–9010 in
+`spike.vox.test`, passwords in `~/.config/photonvox/spike-webrtc.env` (mode 600). The SIPp echo for the G.711 leg: container
+`vox-spike-a0-echo` on LXC 800 (10.10.0.80:5199, `-rtp_echo`); remove with `docker rm -f vox-spike-a0-echo`.
+
+**Measured:**
+
+| What | Result |
+|---|---|
+| Browser → FreeSWITCH (`*9196` echo, `*9664` hold music) | Registered in 45–60 ms; answered 300–340 ms after dialing; ICE connected 10–30 ms after answer; `audio/opus` 48 kHz both ways; DTLS 1.2 (`FEFD`), `SRTP_AES128_CM_HMAC_SHA1_80`; 0 packets lost; the echo returns the tone (peak 0.79), hold music audible |
+| FreeSWITCH → browser (`originate user/9002@spike.vox.test`) | FreeSWITCH sends a WebRTC offer to a WSS registration by itself; answered, ICE connected 60 ms after answer, tone heard |
+| 8 concurrent calls, browser Opus ↔ SIPp PCMU echo (transcoded both ways) | all 8 with audio back from the G.711 side, 0 lost; FreeSWITCH from 1% to **21% of one core: about 2.5% per call** |
+| The same 8 calls with PCMU on the browser leg (DTLS-SRTP, no transcoding) | 1% to 5%: about 0.5% per call |
+
+CPU: staging's host, an AMD Ryzen 3 PRO 5350GE (a 35 W part). **Opus ↔ G.711 costs about 2% of a core per call over plain DTLS-SRTP: one core
+carries about 40 app calls.** Transcoding is not a capacity concern at R2's sizes (§5 counts it).
+
+**Found:**
+- **FreeSWITCH accepts only ICE candidates that match its candidate ACL, `wan.auto` by default** (public addresses only), and **cannot resolve
+  the mDNS `.local` host candidates** browsers send to hide local addresses. With neither, the call fails `488 Incompatible SDP` ("no suitable
+  candidates found"). In production the app must always gather a **server-reflexive candidate (STUN) or a relay (TURN)**: the gateway's ICE
+  servers (coturn on each instance) give both, so `wan.auto` stays. Staging is all private addresses, hence `rfc1918.auto` there only.
+- **FreeSWITCH learns the client's NAT'd address from its STUN checks** ("Auto Changing audio stun/rtp/dtls port from 172.16.5.2 to
+  10.10.0.11"): the runner's host candidate was unreachable, its peer-reflexive address worked. Symmetric NAT on the client side is fine.
+- **Chrome's Local Network Access checks** block a page on a public origin from opening a WebSocket to a private address
+  (`ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`). The gateway's public address (`gw-a.<infra>`, decision 21) is required, not just tidy; a
+  partner's on-site gateway on a LAN address would need Chrome's local-network permission.
+- **Changing `wss-binding` needs the profile restarted, and `sofia profile internal restart` hung** while two demo calls were up: the
+  profile never came back, a later `start` half-started and kept port 5060, and only `systemctl restart freeswitch` recovered (the demo was
+  down about 3 minutes, 19:13–19:16 UTC; all 22 phones re-registered by themselves). FusionPBX also caches the generated `sofia.conf` as
+  `<hostname>.configuration.sofia.conf` in `/var/cache/fusionpbx/`; a stale copy reloads the old profile. **For the live engine: enable WSS in a
+  maintenance window with a FreeSWITCH restart, never a profile restart, and clear that cache file first.** Candidate ACL changes apply with
+  `sofia profile internal rescan` (no restart).

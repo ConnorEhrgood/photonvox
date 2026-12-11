@@ -651,3 +651,19 @@ its phone system by command and its live simulator, against staging and the dev 
   (DEMO.md P2–P5); the GDMS API key and two Grandstream phones (Step 4); the Google text-to-speech key, Postmark's voicemail token, HTC's 911
   contact (Step 2).
 - **Next, without anyone:** nothing large. With the GDMS key: Step 4.
+
+## 2026-12-11 — Phase A started (Connor): the app stays its own app; the first A0 spike on staging
+
+- **Connor's decisions today:** the PhotonVox app (§18a) starts now, beside R1's open Steps 2 and 4–6 (A1 no longer waits for GATE 6), and it
+  is **its own app**, not a module of the suite's Photon app (photon-suite ARCHITECTURE §6; `~/projects/photonapp` marked superseded). The
+  Photon app (`photon-app`) is Capacitor, which cannot own CallKit audio or wake for calls, so calling would not fit it anyway.
+- **Spike 2a done (SPIKES.md §2a):** staging's FreeSWITCH terminates WebRTC from a browser over WSS, both directions, Opus with DTLS-SRTP;
+  Opus ↔ G.711 costs about 2.5% of a core per call (8 concurrent calls measured). Found: FreeSWITCH needs a STUN/TURN candidate (its
+  candidate ACL and no mDNS), Chrome's Local Network Access blocks public pages from private addresses, and a profile restart hung.
+- **Staging changed** (staging only, listed in SPIKES.md §2a with backups): Opus loaded and last in the codec list, WSS on 7443, private ICE
+  candidates accepted, extensions 9001–9010 in `spike.vox.test`. **The demo was down about 3 minutes** (19:13–19:16 UTC) when the profile
+  restart hung; FreeSWITCH was restarted and all 22 demo phones came back on their own. On LXC 800: the SIPp echo `vox-spike-a0-echo`.
+- **Tooling:** Go 1.27.5 in `~/opt/go` (for vox-gateway). Playwright: `spikes/a0-webrtc` pins `playwright-core` to web/'s version and
+  launches the cached Chromium 1248 (`SPIKE_CHROME`).
+- **Next:** the gateway prototype (spike 2b): Go, `sipgo`, registering a device's contact to an extension and passing SDP to a browser over
+  its own WebSocket; then TURN (2c). Still waiting for GATE A0a (devices, a Mac or Xcode Cloud) for the push, CallKit and 911 spikes.
