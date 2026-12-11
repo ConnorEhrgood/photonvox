@@ -1,0 +1,10 @@
+{
+  "why": "every frame has a type",
+  "direction": "to_gateway",
+  "field": "/type",
+  "message": {
+    "id": "m-0002",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {}
+  }
+}

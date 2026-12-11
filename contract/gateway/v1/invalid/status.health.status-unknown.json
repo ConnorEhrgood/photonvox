@@ -1,0 +1,10 @@
+{
+  "why": "up, ready or not_ready",
+  "schema": "status.schema.json",
+  "def": "health",
+  "field": "/status",
+  "document": {
+    "status": "fine",
+    "version": "dev"
+  }
+}

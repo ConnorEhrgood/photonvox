@@ -1,0 +1,14 @@
+{
+  "id": "g-0017",
+  "type": "presence",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "changes": [
+      {
+        "extension": "202",
+        "state": "ringing",
+        "since": "2026-12-15T14:03:11.402Z"
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "why": "times are UTC with Z",
+  "direction": "to_gateway",
+  "field": "/ts",
+  "message": {
+    "id": "m-0002",
+    "type": "ice",
+    "ts": "2026-12-15T14:03:11.402+00:00",
+    "body": {}
+  }
+}

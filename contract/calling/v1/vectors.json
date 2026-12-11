@@ -1,0 +1,349 @@
+{
+  "note": "TEST VECTORS ONLY (docs/A1-PLAN.md P1, §6.3). Both keys are derived from the public labels below (d = SHA-256 of the label): they protect nothing and must never sign anything real. Regenerate with contract/make_vectors.py. Valid signatures are RFC 6979 (deterministic), so Python and Go reproduce them byte for byte; WebCrypto signs at random and checks them instead.",
+  "keys": {
+    "device": {
+      "label": "photonvox calling v1 TEST-ONLY device key",
+      "d_hex": "5409ea09a2e237d73997623ca58832900739fe673e89d3110eaf42cfa6ae8594",
+      "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVAnqCaLiN9c5l2I8pYgykAc5_mc-idMRDq9Cz6auhZShRANCAARtDavUGQcc3D6iugGHJ9bcHEr1dLMBlheU9BTZIXQhg-tAWoKVeGWiEtIB8Uhk_HVf8Tlw-PkzqblDU1-D1rR7",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbQ2r1BkHHNw-oroBhyfW3BxK9XSzAZYXlPQU2SF0IYPrQFqClXhlohLSAfFIZPx1X_E5cPj5M6m5Q1Nfg9a0ew",
+      "key_sha256": "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "bQ2r1BkHHNw-oroBhyfW3BxK9XSzAZYXlPQU2SF0IYM",
+        "y": "60BagpV4ZaIS0gHxSGT8dV_xOXD4-TOpuUNTX4PWtHs"
+      }
+    },
+    "other": {
+      "label": "photonvox calling v1 TEST-ONLY other key",
+      "d_hex": "d29562d91d442649d5c183f6604c8066ef6d66e34f2cb745ccca2ccc073064cd",
+      "pkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0pVi2R1EJknVwYP2YEyAZu9tZuNPLLdFzMoszAcwZM2hRANCAAQnMMPfMuvX_cRU_sbXW5WIcmC0DZrNr40Y5R9btaSpNZYB8AS-qCH5RHAoPWd3DHZy2zetB1LdOn6DgtUITtZC",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJzDD3zLr1_3EVP7G11uViHJgtA2aza-NGOUfW7WkqTWWAfAEvqgh-URwKD1ndwx2cts3rQdS3Tp-g4LVCE7WQg",
+      "key_sha256": "82a174c979aa91c4e67a1665be838e2ee41f8e56f8309d1314508b610c36b3f3",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "JzDD3zLr1_3EVP7G11uViHJgtA2aza-NGOUfW7WkqTU",
+        "y": "lgHwBL6oIflEcCg9Z3cMdnLbN60HUt06foOC1QhO1kI"
+      }
+    }
+  },
+  "labels": {
+    "connect": "photonvox-connect.v1",
+    "enroll": "photonvox-enroll.v1",
+    "pair": "photonvox-pair.v1"
+  },
+  "fields": {
+    "connect": [
+      "device_id",
+      "nonce",
+      "host"
+    ],
+    "enroll": [
+      "tenant_id",
+      "user_key",
+      "key_sha256",
+      "t"
+    ],
+    "pair": [
+      "code",
+      "key_sha256",
+      "t"
+    ]
+  },
+  "signatures": [
+    {
+      "name": "connect",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZA",
+      "valid": true
+    },
+    {
+      "name": "connect to a gateway on port 443 (no port in the host)",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "gw1.vox.example"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\ngw1.vox.example",
+      "key": "device",
+      "sig": "Dua2FzyWk5M93wf-W8tonyyZdgic9az95e8PY77vkv1a0_axSuJ6y6csBs2t5elPVdvh795WNQe7o64lBsA5aQ",
+      "valid": true
+    },
+    {
+      "name": "enroll",
+      "label": "enroll",
+      "fields": {
+        "tenant_id": "0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40",
+        "user_key": "u-ada",
+        "key_sha256": "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+        "t": 1765900000
+      },
+      "string": "photonvox-enroll.v1\n0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40\nu-ada\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
+      "key": "device",
+      "sig": "59PFZl24Y2kkyNnBR4MyTMzXt0V2tmIJlncdNR-5SDhI_HIfKehYUNZhb1-TG_Lm3DWWzpaUYdawNKlab-jEoA",
+      "valid": true
+    },
+    {
+      "name": "pair",
+      "label": "pair",
+      "fields": {
+        "code": "K7MPQ2XR",
+        "key_sha256": "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+        "t": 1765900000
+      },
+      "string": "photonvox-pair.v1\nK7MPQ2XR\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
+      "key": "device",
+      "sig": "e2pxVyP8KlLkzLxJ2rPNjEk8DQ-FJdqvv8B-ubotbkx1IekV3ztjhX6y9hrx-RqkisD9YqciVlsMf5zHwXeUPA",
+      "valid": true
+    },
+    {
+      "name": "connect: one bit flipped in s",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZQ",
+      "valid": false
+    },
+    {
+      "name": "connect: the same signature DER-encoded",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "MEUCIFBeswLQcTLY5hV8eNum3dsfBuO9c01Mea66v7Hhk8ljAiEAi_WlkAzvyihJxkib1AilYeKqLFFjNd4U8EW-XZoGQGQ",
+      "valid": false
+    },
+    {
+      "name": "connect: signed by another key",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "9AuVZvf_Qhn3uCdwEYtDBHud6hhFbCJ3BMZJQJH05hhXymIcX90L6FbINWgRfStWIUkgy5zaRl15JoGBGXi1bw",
+      "valid": false
+    },
+    {
+      "name": "connect: signed under the pair label",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "3kOwwmI03WJicwaEGQoQxSUEtpQQb_WWxEickpB73yNzzEH-YtBXB-wMWzxluE7VFSfeChk16VtMra9XrS6csg",
+      "valid": false
+    },
+    {
+      "name": "connect: signed for another host",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "82r3YeLhvc9Pikv8vAabE40uGbEtrCVvUy27yUMREcDZOh3UlLqWi14dYO8RM8RSaH_1SyvZH0hJECDbIOopPg",
+      "valid": false
+    },
+    {
+      "name": "connect: r and s zero",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "connect: 63 bytes",
+      "label": "connect",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+        "host": "10.10.0.60:8443"
+      },
+      "string": "photonvox-connect.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nXDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY\n10.10.0.60:8443",
+      "key": "device",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZA",
+      "valid": false
+    },
+    {
+      "name": "enroll: signed for another organization",
+      "label": "enroll",
+      "fields": {
+        "tenant_id": "0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40",
+        "user_key": "u-ada",
+        "key_sha256": "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+        "t": 1765900000
+      },
+      "string": "photonvox-enroll.v1\n0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40\nu-ada\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
+      "key": "device",
+      "sig": "EmLgtzJ9NojiCD009WNPxpmOnAFPJC4FfxAub6tbB3JT7rcjMG4CaIM7CDZyhXXr46al4uiJ59qdKElDdFCfWw",
+      "valid": false
+    },
+    {
+      "name": "pair: signed for another code",
+      "label": "pair",
+      "fields": {
+        "code": "K7MPQ2XR",
+        "key_sha256": "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+        "t": 1765900000
+      },
+      "string": "photonvox-pair.v1\nK7MPQ2XR\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
+      "key": "device",
+      "sig": "3IR1S9e7DXLjO45sSlunWcVeV3Yx4O0NIIFJK87rcSpVLP7GZrxymUbDk1YuKi7ZlrB9KvrjJK4iBfRPgQqVHw",
+      "valid": false
+    }
+  ],
+  "base64url": [
+    {
+      "text": "",
+      "hex": ""
+    },
+    {
+      "text": "AQID",
+      "hex": "010203"
+    },
+    {
+      "text": "AQI",
+      "hex": "0102"
+    },
+    {
+      "text": "AQ",
+      "hex": "01"
+    },
+    {
+      "text": "-_8",
+      "hex": "fbff"
+    },
+    {
+      "text": "A",
+      "hex": null
+    },
+    {
+      "text": "AQ==",
+      "hex": null
+    },
+    {
+      "text": "AQI=",
+      "hex": null
+    },
+    {
+      "text": "AQ+/",
+      "hex": null
+    },
+    {
+      "text": "AR",
+      "hex": null
+    },
+    {
+      "text": " AQID",
+      "hex": null
+    },
+    {
+      "text": "AQ\nID",
+      "hex": null
+    },
+    {
+      "text": "AQ.D",
+      "hex": null
+    }
+  ],
+  "hosts": [
+    {
+      "url": "wss://10.10.0.60:8443/v1/device",
+      "host": "10.10.0.60:8443"
+    },
+    {
+      "url": "wss://GW1.Vox.Example/v1/device",
+      "host": "gw1.vox.example"
+    },
+    {
+      "url": "wss://gw1.vox.example:443/v1/device",
+      "host": "gw1.vox.example"
+    },
+    {
+      "url": "wss://gw1.vox.example:8443/v1/device",
+      "host": "gw1.vox.example:8443"
+    },
+    {
+      "url": "wss://[fd00::60]:8443/v1/device",
+      "host": "[fd00::60]:8443"
+    }
+  ],
+  "codes": [
+    {
+      "typed": "K7MP-Q2XR",
+      "normalized": "K7MPQ2XR"
+    },
+    {
+      "typed": "k7mp-q2xr",
+      "normalized": "K7MPQ2XR"
+    },
+    {
+      "typed": " k7mp q2xr ",
+      "normalized": "K7MPQ2XR"
+    },
+    {
+      "typed": "K7MPQ2XR",
+      "normalized": "K7MPQ2XR"
+    },
+    {
+      "typed": "K7MP-Q2X0",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP-Q2XI",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP-Q2X",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP-Q2XRS",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP-Q2ß",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP-Q2ﬀ",
+      "normalized": null
+    },
+    {
+      "typed": "K7MP_Q2XR",
+      "normalized": null
+    }
+  ]
+}

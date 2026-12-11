@@ -1,0 +1,15 @@
+{
+  "why": "ok is true or false",
+  "direction": "to_gateway",
+  "field": "/body/ok",
+  "message": {
+    "id": "m-0007",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "g-0005",
+      "ok": "yes",
+      "result": {}
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "why": "a device never sends hello",
+  "direction": "to_gateway",
+  "field": "/type",
+  "message": {
+    "id": "g-0001",
+    "type": "hello",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "protocol": 1,
+      "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5HHqY",
+      "server_time": "2026-12-15T14:03:11.402Z",
+      "expires_in_s": 30,
+      "features": [
+        "hold",
+        "dtmf",
+        "transfer",
+        "park"
+      ]
+    }
+  }
+}

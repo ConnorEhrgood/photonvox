@@ -1,0 +1,10 @@
+{
+  "id": "m-0010",
+  "type": "dtmf",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "call_id": "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24",
+    "digits": "1#",
+    "duration_ms": 100
+  }
+}

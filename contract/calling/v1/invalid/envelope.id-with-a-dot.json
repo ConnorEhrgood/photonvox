@@ -1,0 +1,11 @@
+{
+  "why": "ids are [A-Za-z0-9_-]",
+  "direction": "to_gateway",
+  "field": "/id",
+  "message": {
+    "id": "m.1",
+    "type": "ice",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {}
+  }
+}

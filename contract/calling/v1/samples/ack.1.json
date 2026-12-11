@@ -1,0 +1,49 @@
+{
+  "id": "g-0002",
+  "type": "ack",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "ack": "m-0001",
+    "ok": true,
+    "result": {
+      "session": "s-7Qm2xY9pLw",
+      "line": {
+        "user": "u-ada",
+        "extension": "201",
+        "name": "Ada Park",
+        "ring": "everywhere",
+        "state": "ready"
+      },
+      "features": [
+        "hold",
+        "dtmf",
+        "transfer",
+        "park"
+      ],
+      "limits": {
+        "calls": 3,
+        "message_bytes": 65536
+      },
+      "ice": {
+        "servers": [
+          {
+            "urls": [
+              "stun:10.10.0.60:3478"
+            ]
+          },
+          {
+            "urls": [
+              "turn:10.10.0.60:3478?transport=udp",
+              "turn:10.10.0.60:3478?transport=tcp",
+              "turns:10.10.0.60:5349"
+            ],
+            "username": "1765914400:0a1b2c3d",
+            "credential": "sample-not-a-real-credential="
+          }
+        ],
+        "ttl_s": 14400
+      },
+      "calls": []
+    }
+  }
+}

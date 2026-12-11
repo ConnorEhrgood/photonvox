@@ -1,0 +1,9 @@
+{
+  "why": "a 409 says current",
+  "schema": "envelope.schema.json",
+  "def": "conflict_answer",
+  "field": "/revision",
+  "document": {
+    "revision": 1
+  }
+}

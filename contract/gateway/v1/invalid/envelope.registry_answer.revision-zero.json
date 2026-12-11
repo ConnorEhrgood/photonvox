@@ -1,0 +1,11 @@
+{
+  "why": "revisions start at 1",
+  "schema": "envelope.schema.json",
+  "def": "registry_answer",
+  "field": "/domains/a1.vox.test",
+  "document": {
+    "domains": {
+      "a1.vox.test": 0
+    }
+  }
+}

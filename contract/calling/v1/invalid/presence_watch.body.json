@@ -1,0 +1,13 @@
+{
+  "why": "presence_watch watches the device's own domain",
+  "direction": "to_gateway",
+  "field": "/body/extension",
+  "message": {
+    "id": "m-0015",
+    "type": "presence_watch",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "extension": "202"
+    }
+  }
+}

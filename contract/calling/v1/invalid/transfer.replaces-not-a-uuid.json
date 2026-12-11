@@ -1,0 +1,14 @@
+{
+  "why": "replaces names the device's other call",
+  "direction": "to_gateway",
+  "field": "/body/replaces",
+  "message": {
+    "id": "m-0012",
+    "type": "transfer",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "call_id": "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24",
+      "replaces": "the other one"
+    }
+  }
+}

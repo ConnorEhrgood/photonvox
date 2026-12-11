@@ -1,0 +1,17 @@
+{
+  "why": "an empty result is empty",
+  "direction": "to_gateway",
+  "field": "/body/result/sip_password",
+  "message": {
+    "id": "m-0007",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "g-0005",
+      "ok": true,
+      "result": {
+        "sip_password": "x"
+      }
+    }
+  }
+}

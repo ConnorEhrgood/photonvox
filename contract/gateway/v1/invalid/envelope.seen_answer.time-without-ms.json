@@ -1,0 +1,9 @@
+{
+  "why": "RFC 3339 UTC with milliseconds",
+  "schema": "envelope.schema.json",
+  "def": "seen_answer",
+  "field": "/6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+  "document": {
+    "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36": "2026-12-15T14:03:11Z"
+  }
+}

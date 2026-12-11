@@ -1,0 +1,15 @@
+{
+  "why": "connect is signed",
+  "direction": "to_gateway",
+  "field": "/body/sig",
+  "message": {
+    "id": "m-0001",
+    "type": "connect",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+      "platform": "browser",
+      "app_version": "0.1.0"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "why": "at least a nonce and a tag",
+  "schema": "envelope.schema.json",
+  "field": "/sealed",
+  "document": {
+    "instance_id": "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
+    "revision": 1765483200123,
+    "sealed": "AAECAwQFBgcICQoLG7DDw_XQwF-zGxLRouAPF"
+  }
+}

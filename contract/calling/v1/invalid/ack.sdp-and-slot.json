@@ -1,0 +1,18 @@
+{
+  "why": "a result has one shape: sdp first",
+  "direction": "to_device",
+  "field": "/body/result/slot",
+  "message": {
+    "id": "g-0002",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "m-0001",
+      "ok": true,
+      "result": {
+        "sdp": "v=0\r\no=- 1765807391 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111 0 8 101\r\nc=IN IP4 0.0.0.0\r\na=sendrecv\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\na=rtpmap:101 telephone-event/8000\r\n",
+        "slot": "5901"
+      }
+    }
+  }
+}

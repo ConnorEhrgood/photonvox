@@ -1,0 +1,13 @@
+{
+  "why": "signed_out, revoked or removed",
+  "direction": "to_device",
+  "field": "/body/reason",
+  "message": {
+    "id": "g-0019",
+    "type": "signed_out",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "reason": "expired"
+    }
+  }
+}

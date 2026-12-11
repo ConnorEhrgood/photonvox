@@ -1,0 +1,22 @@
+{
+  "why": "32 bytes",
+  "direction": "to_device",
+  "field": "/body/nonce",
+  "message": {
+    "id": "g-0001",
+    "type": "hello",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "protocol": 1,
+      "nonce": "XDUeN5vUd8TSNZxaCocuSAFfkKdZrpE8CFJGLA5H",
+      "server_time": "2026-12-15T14:03:11.402Z",
+      "expires_in_s": 30,
+      "features": [
+        "hold",
+        "dtmf",
+        "transfer",
+        "park"
+      ]
+    }
+  }
+}

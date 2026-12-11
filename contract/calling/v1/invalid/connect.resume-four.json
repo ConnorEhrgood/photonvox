@@ -1,0 +1,22 @@
+{
+  "why": "at most 3 calls resume",
+  "direction": "to_gateway",
+  "field": "/body/resume",
+  "message": {
+    "id": "m-0001",
+    "type": "connect",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+      "sig": "UF6zAtBxMtjmFXx426bd2x8G471zTUx5rrq_seGTyWOL9aWQDO_KKEnGSJvUCKVh4qosUWM13hTwRb5dmgZAZA",
+      "platform": "browser",
+      "app_version": "0.1.0",
+      "resume": [
+        "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24",
+        "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+        "00000000-0000-4000-8000-000000000000",
+        "11111111-0000-4000-8000-000000000000"
+      ]
+    }
+  }
+}

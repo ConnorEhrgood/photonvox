@@ -1,0 +1,16 @@
+{
+  "why": "a DER signature is refused: P1363 r||s only",
+  "direction": "to_gateway",
+  "field": "/body/sig",
+  "message": {
+    "id": "m-0001",
+    "type": "connect",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+      "sig": "MEUCIFBeswLQcTLY5hV8eNum3dsfBuO9c01Mea66v7Hhk8ljAiEAi_WlkAzvyihJxkib1AilYeKqLFFjNd4U8EW-XZoGQGQ",
+      "platform": "browser",
+      "app_version": "0.1.0"
+    }
+  }
+}

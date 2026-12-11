@@ -1,0 +1,15 @@
+{
+  "why": "ack names a message id",
+  "direction": "to_gateway",
+  "field": "/body/ack",
+  "message": {
+    "id": "m-0007",
+    "type": "ack",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "ack": "g 5",
+      "ok": true,
+      "result": {}
+    }
+  }
+}

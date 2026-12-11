@@ -1,0 +1,14 @@
+{
+  "why": "a device's cancel names only the call",
+  "direction": "to_gateway",
+  "field": "/body/reason",
+  "message": {
+    "id": "g-0010",
+    "type": "cancel",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "call_id": "a7d03e5b-6c19-4f82-9e47-1b8c5d2f0a63",
+      "reason": "answered_elsewhere"
+    }
+  }
+}
