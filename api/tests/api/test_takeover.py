@@ -166,13 +166,14 @@ def test_the_first_publish_writes_nothing_and_registers_no_911_numbers(client, w
     assert got["status"] == "ready"
 
 
-def test_where_calls_ring_is_not_offered_on_a_phone_system_taken_over_in_place(client, world, instance, eng, connect):
+def test_where_calls_ring_is_not_offered_on_a_phone_system_taken_over_in_place(client, world, instance, eng, connect, monkeypatch):
     """docs/A1-PLAN.md D11: the summary says the phone system was adopted; a draft may say otherwise (saving never stops on a problem) but
-    shows the problem, and it is not published."""
+    shows the problem, and it is not published, even on an engine that serves the app."""
     assert adopt(client, world, instance).status_code == 201
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
     a = f"/tenants/{world.a}"
     got = client.get(f"{a}/phone-system", headers=auth("a-owner")).json()
-    assert got["adopted"] is True
+    assert got["adopted"] is True and got["apps"] is True
     d = got["draft"]
     d["users"]["u-101"]["ring"] = "app"
     r = client.put(f"{a}/phone-system/draft", headers=auth("a-owner"), json={"document": d})

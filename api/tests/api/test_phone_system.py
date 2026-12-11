@@ -300,10 +300,35 @@ def test_hand_edits_are_found_and_the_next_publish_replaces_them(client, world, 
     assert ps_row(world).status == "ready" and ps_row(world).drift == {}
 
 
-def test_a_dial_string_set_by_hand_is_a_hand_edit_and_app_only_is_published_as_built(client, world, built, connect, eng):
+def test_where_calls_ring_is_not_a_choice_until_the_engine_serves_the_app(client, world, built, connect, agent, eng, monkeypatch):
+    """docs/A1-PLAN.md §1: A1 lands dormant. An instance without a gateway has nothing on its `apps` profile, so "app only" there would ring no
+    phone: the draft says so and is not published. A version queued while the engine served the app fails, untouched, if it no longer does
+    (the gateway turned off in between)."""
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["apps"] is False and got["adopted"] is False
+    d = got["draft"]
+    d["users"]["u-ben-office"]["ring"] = "desk"
+    r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    assert r.status_code == 200 and [(p["path"], p["code"]) for p in r.json()["problems"]] == [("users.u-ben-office.ring", "ring_not_available")]
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 422 and [p["code"] for p in r.json()["detail"]["problems"]] == ["ring_not_available"]
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
+    assert client.get(f"{built}/phone-system", headers=auth("tech")).json()["problems"] == []
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
+    monkeypatch.setattr(service, "serves_apps", lambda instance: False)
+    run(connect)
+    v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v["state"] == "failed" and v["error"].startswith("not publishable") and agent.calls == []
+    with eng.connect() as c:
+        assert c.execute(text("select count(*) from v_extensions")).scalar() == 0
+
+
+def test_a_dial_string_set_by_hand_is_a_hand_edit_and_app_only_is_published_as_built(client, world, built, connect, eng, monkeypatch):
     """docs/A1-PLAN.md §9.3: the dial string is PhotonVox's column on the extensions it builds, so a hand edit of it shows as drift and the
-    next publish puts the document's back."""
-    assert client.get(f"{built}/phone-system", headers=auth("tech")).json()["adopted"] is False
+    next publish puts the document's back. (The engine serves the app here: its instance has a gateway.)"""
+    monkeypatch.setattr(service, "serves_apps", lambda instance: True)
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["adopted"] is False and got["apps"] is True
     d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
     d["users"]["u-ben-office"]["ring"] = "app"
     r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})

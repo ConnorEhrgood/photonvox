@@ -15,8 +15,9 @@ from tests.unit.test_document import S1, S2, SAMPLE, VALID
 GOLDEN = pathlib.Path(__file__).resolve().parents[1] / "golden/small-office.plan.json"
 APP_USERS = json.loads((pathlib.Path(__file__).resolve().parents[3] / "contract/phone-system/app-users.sample.json").read_text())
 APP_GOLDEN = pathlib.Path(__file__).resolve().parents[1] / "golden/app-users.plan.json"
+# An engine that serves the PhotonVox app (`apps`: it has a gateway), so where calls ring may be chosen; it changes nothing else in a plan.
 CTX = Context(domain="k3x9q2.sip.photoninfra.xyz", timezones={S1: "America/New_York", S2: "America/New_York"},
-              upstreams={"national": ["htc"], "international": ["upstream-b", "htc"]}, emergency_gateway="htc", validated_locations=VALID)
+              upstreams={"national": ["htc"], "international": ["upstream-b", "htc"]}, emergency_gateway="htc", validated_locations=VALID, apps=True)
 
 
 def plan(d=None, ctx=CTX):
@@ -258,6 +259,27 @@ def test_a_users_ring_choice_changes_only_that_users_extension(ring):
     assert changed == ["extensions"]
     diff = [(a, b) for a, b in zip(before["extensions"], after["extensions"]) if a != b]
     assert len(diff) == 1 and {**diff[0][0], "ring": ring} == diff[0][1] and diff[0][1]["user"] == "u-ben"
+
+
+def test_where_calls_ring_is_not_compiled_for_an_engine_without_the_apps_gateway():
+    """docs/A1-PLAN.md §1: A1 lands dormant. On an engine with no gateway nothing registers on `apps`, so "app only" would ring no phone."""
+    import dataclasses
+    no_apps = dataclasses.replace(CTX, apps=False)
+    with pytest.raises(CompileError) as e:
+        plan(APP_USERS, no_apps)
+    assert [(p.path, p.code) for p in e.value.problems] == [("users.u-ben.ring", "ring_not_available"), ("users.u-cy.ring", "ring_not_available")]
+    assert plan(None, no_apps) == plan()                                # everything else compiles as it did
+
+
+def test_an_engine_serves_the_app_only_once_its_instance_has_a_gateway():
+    """`Context.apps` comes from `service.serves_apps`: the instance's gateway (docs/A1-PLAN.md §8.1, set by `manage set-gateway`). Main has no
+    such column yet (migration 0011, P2), so there no instance serves the app."""
+    from types import SimpleNamespace
+    from app.engine import service
+    from app.models import PbxInstance
+    assert service.serves_apps(PbxInstance(name="colo-a")) is False
+    assert service.serves_apps(SimpleNamespace(gateway={})) is False                 # 0011's default, and `set-gateway off`
+    assert service.serves_apps(SimpleNamespace(gateway={"kind": "http", "admin_url": "http://10.10.0.60:8782"})) is True
 
 
 def test_a_phone_system_taken_over_in_place_cannot_change_where_calls_ring():

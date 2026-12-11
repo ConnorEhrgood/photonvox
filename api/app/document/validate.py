@@ -4,7 +4,7 @@ Everything here is checked before the compiler runs and before anything reaches 
 the integrator sees each problem by its path ("numbers.+17245550100.open") in words. The rules are ARCHITECTURE §8 and §11: every reference
 resolves; every site has a validated emergency location and an emergency number the organization holds (so a PSAP's call back rings something);
 caller ID only from held numbers; extensions unique and never colliding with service codes or a site's outside-line prefix; no loop of automatic
-forwards.
+forwards; where calls ring changed only where the engine serves the PhotonVox app (docs/A1-PLAN.md D10, D11).
 """
 from __future__ import annotations
 
@@ -69,11 +69,12 @@ def _loops(doc: PhoneSystem) -> List[Problem]:
 
 
 def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str]], assigned: Optional[AbstractSet[str]] = None,
-             adopted: bool = False) -> List[Problem]:
+             adopted: bool = False, apps: bool = False) -> List[Problem]:
     """Every problem in the document, sorted by path. `validated_locations`: site id -> the emergency locations validated for that site.
     `assigned`: the numbers Photon has assigned to this organization (the held-number inventory); a document may only use those (security
     review C2). Every caller that publishes passes it; None is for checking a document's own consistency alone. `adopted`: the phone system
-    was taken over in place (decision 32); where calls ring stays as the engine has it there (docs/A1-PLAN.md D11)."""
+    was taken over in place (decision 32); where calls ring stays as the engine has it there (docs/A1-PLAN.md D11). `apps`: the phone
+    system's engine serves the PhotonVox app (its instance has a gateway); until then calls ring everywhere (A1 lands dormant, §1)."""
     out: List[Problem] = []
     held = set(doc.numbers)
     if assigned is not None:
@@ -152,9 +153,10 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
             out.append(Problem(f"{p}.show", "no_direct_number", "This user has no direct number to show."))
         if u.caller_id and u.caller_id not in held:
             out.append(Problem(f"{p}.caller_id", "not_held", "What a user's calls show must be one of the organization's numbers."))
-        if adopted and u.ring != "everywhere":
-            # A domain taken over in place has no app lines in A1: its extensions' SIP passwords are not PhotonVox's (decision 32), and a
-            # dial string set by hand there must never be written over (D11).
+        if u.ring != "everywhere" and (adopted or not apps):
+            # Not on an engine without the app's gateway: "app only" would reach no phone there (A1 lands dormant). Nor, in A1, on a domain
+            # taken over in place: its extensions' SIP passwords are not PhotonVox's (decision 32), and a dial string set by hand there must
+            # never be written over (D11).
             out.append(Problem(f"{p}.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."))
 
     for did, d in doc.doors.items():

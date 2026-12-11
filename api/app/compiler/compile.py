@@ -36,6 +36,9 @@ class Context:
     # How an upstream wants North American numbers: "e164" (+1 and ten digits, the default) or "nanp10" (ten digits, as HUEPC's hand-built
     # routes send HTC today). Upstream key -> format.
     dial_formats: Mapping[str, str] = field(default_factory=dict)
+    # The instance's engine serves the PhotonVox app (it has a gateway, docs/A1-PLAN.md §8.1). Until then every user's calls ring everywhere: a
+    # dial string that reaches only the `apps` profile would reach no phone (A1 lands dormant, §1).
+    apps: bool = False
 
 
 class CompileError(Exception):
@@ -68,7 +71,7 @@ def _send(ctx: Context, cls: str) -> str:
 
 
 def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
-    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted)
+    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
     protected = ctx.adopted and doc.protections is True      # the adopted domain's protections version: routes generated, 911 address validated
     if ctx.adopted and not protected:
         found = [p for p in found if p.code != "emergency_location_unvalidated"]

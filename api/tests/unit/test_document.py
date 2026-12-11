@@ -195,10 +195,17 @@ def test_calls_ring_everywhere_unless_the_document_says_otherwise():
             PhoneSystem.model_validate(d)
 
 
-def test_where_calls_ring_is_a_choice_on_a_phone_system_photonvox_built_and_not_yet_on_one_taken_over():
+NOT_AVAILABLE = [("users.u-ada.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."),
+                 ("users.u-cy.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet.")]
+
+
+def test_where_calls_ring_is_a_choice_only_where_the_engine_serves_the_app_and_photonvox_built_the_phone_system():
     chosen = doc(**{"users__u-ada__ring": "app", "users__u-cy__ring": "desk", "users__u-ben__ring": "everywhere"})
-    assert problems(chosen, VALID) == [] and problems(chosen, VALID, adopted=False) == []
-    assert [(p.path, p.code, p.message) for p in problems(chosen, VALID, adopted=True)] == [
-        ("users.u-ada.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet."),
-        ("users.u-cy.ring", "ring_not_available", "Where calls ring can't be changed on this phone system yet.")]
-    assert problems(doc(), VALID, adopted=True) == []                  # everywhere is today's behavior: fine anywhere
+    assert problems(chosen, VALID, apps=True) == [] and problems(chosen, VALID, adopted=False, apps=True) == []
+    # Lands dormant (docs/A1-PLAN.md §1): no engine has the app's gateway until L1, and "app only" there would reach no phone at all.
+    assert [(p.path, p.code, p.message) for p in problems(chosen, VALID)] == NOT_AVAILABLE
+    # Taken over in place (D11): not in A1, gateway or not.
+    for apps in (False, True):
+        assert [(p.path, p.code, p.message) for p in problems(chosen, VALID, adopted=True, apps=apps)] == NOT_AVAILABLE
+    for adopted in (False, True):
+        assert problems(doc(), VALID, adopted=adopted) == []          # everywhere is today's behavior: fine anywhere
