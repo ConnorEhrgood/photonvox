@@ -64,14 +64,16 @@ export class IdbKeyStore implements KeyStore<CryptoKeyPair> {
     return this.opened
   }
 
+  /** One request in its own transaction: its result once the transaction has committed (a write is durable then), or the first error. */
   private async request<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const tx = (await this.db()).transaction(STORE, mode)
-    const result = done(f(tx.objectStore(STORE)))
-    await new Promise<void>((resolve, reject) => {
+    const committed = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error)
     })
+    // Both are awaited together, so a failed request and its aborted transaction never leave a rejection unheard.
+    const [result] = await Promise.all([done(f(tx.objectStore(STORE))), committed])
     return result
   }
 }

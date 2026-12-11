@@ -75,6 +75,35 @@ describe('IdbKeyStore', () => {
     expect(await store.get(SLOT)).toBeUndefined()
   })
 
+  it('a request that fails, or a transaction that aborts, rejects with its error', async () => {
+    // A minimal IndexedDB whose requests fail the way a full disk does (fake-indexeddb has no quota).
+    const failing = (how: 'error' | 'abort'): IDBFactory => ({
+      open: () => {
+        const r = {} as { result: unknown; onsuccess?: () => void }
+        void Promise.resolve().then(() => {
+          r.result = {
+            objectStoreNames: { contains: () => true },
+            transaction: () => {
+              const tx = { error: new DOMException('full', 'QuotaExceededError') } as { error: DOMException; onerror?: () => void; onabort?: () => void }
+              const request = () => {
+                const q = { error: tx.error } as { error: DOMException; onerror?: () => void }
+                void Promise.resolve().then(() => {
+                  if (how === 'error') { q.onerror?.(); tx.onerror?.() } else tx.onabort?.()
+                })
+                return q
+              }
+              return Object.assign(tx, { objectStore: () => ({ get: request, put: request, delete: request }) })
+            },
+          }
+          r.onsuccess?.()
+        })
+        return r
+      },
+    }) as unknown as IDBFactory
+    await expect(new IdbKeyStore(failing('error')).remove(SLOT)).rejects.toThrow('full')
+    await expect(new IdbKeyStore(failing('abort')).get(SLOT)).rejects.toThrow('full')
+  })
+
   it('a write that fails rejects', async () => {
     const store = new IdbKeyStore(new IDBFactory())
     // A function cannot be cloned into IndexedDB.
