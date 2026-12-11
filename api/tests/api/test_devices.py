@@ -528,7 +528,9 @@ def test_pairing_and_code_making_are_throttled(client, world, ready, monkeypatch
         assert pair(client, Dev(), "ABCD-EFGH").status_code == 404
     r = pair(client, Dev(), "ABCD-EFGH")
     assert r.status_code == 429                                                     # 10 a minute from one address
-    assert client.post("/devices/v1/pair", json={"nothing": True}).status_code == 429          # counted before the body is read
+    assert client.post("/devices/v1/pair", json={"nothing": True}).status_code == 429          # JSON that is no pairing is counted too
+    # A body that is not JSON at all is refused before the throttles run (FastAPI parses it first); it cannot try a code.
+    assert client.post("/devices/v1/pair", content=b"{not json", headers={"content-type": "application/json"}).status_code == 422
     monkeypatch.setitem(routes.THROTTLES, "pair_ip", Throttle(1000, 60))
     monkeypatch.setitem(routes.THROTTLES, "pair_all", Throttle(2, 60))
     assert [pair(client, Dev(), "ABCD-EFGH").status_code for _ in range(3)] == [404, 404, 429]       # host-wide

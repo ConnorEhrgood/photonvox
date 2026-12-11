@@ -550,7 +550,9 @@ def cancel_code(code_id: uuid.UUID, ctx: Ctx = Depends(require(ENROLL, sites=Tru
 # ---- pairing (no token) ----------------------------------------------------------------------------------------------------------------------
 
 def _pair_throttles(request: Request) -> None:
-    """Before anything else, also before the body is read: per address, then host-wide."""
+    """Per address, then host-wide. FastAPI runs dependencies after it has parsed the body as JSON and before it validates it, so every
+    request whose body is JSON counts, also one that then fails validation; a body that is not JSON is a 422 before this runs (it cannot
+    try a code)."""
     THROTTLES["pair_ip"].check(request)
     if not THROTTLES["pair_all"].allow("all"):
         raise _too_many()

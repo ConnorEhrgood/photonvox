@@ -297,23 +297,42 @@ or says what they left open:
   state), and shows a linked user no longer published as `not_published` with `extension`, `name` and `site_id` null. `/me/directory` answers
   only a person with a link in the organization, and only the users at sites their access reaches.
 - **Pairing** needs no link (the admin who made the code for that user vouches): `linked` and `site_reached` are passed as true, the rest is
-  the enrollment's table, and every refusal is logged at info with the code's id (never the code) before the uniform 404. A malformed body is
-  a 422, after the throttles (they are a dependency, so they count before the body is read). The hint is the code's first 4 characters. The
-  payload's origin is the first `CORS_ORIGINS` entry (the web app's, required in production), `http://localhost:5183` when none is set.
-- **Concurrency.** Enrollments and pairings on one line serialize on a transaction-scoped advisory lock (`hashtextextended` of the phone
-  system and user key), so the 10-device cap holds; making codes serializes per organization (the 50 cap and "a new code cancels the
-  earlier one"). A replaced code is audited `pairing_code.canceled` with `reason: replaced`.
+  the enrollment's table, and every refusal is logged at info with the code's id (never the code) before the uniform 404. A code whose phone
+  system is gone, or is no longer the organization's, is one more such refusal (`no_phone_system`). A malformed body is a 422. The throttles
+  are a dependency: FastAPI runs them after it parses the body as JSON and before it validates it, so they count every request whose body is
+  JSON, also one that then fails validation; a body that is not JSON is a 422 before they run (it cannot try a code). The proof's `t` must be
+  0 to 2^53 − 1 (a 422 otherwise), and `devices.fresh` compares without floats, so no time can overflow it. The payload's origin is the first
+  `CORS_ORIGINS` entry (the web app's, required in production), `http://localhost:5183` when none is set.
+- **The hint** is the code's first **2** characters (`devices.HINT_CHARS`; `pairing_code.hint` is String(2), not §7.3's 4). Admins see it
+  in the list, and owners and Photon staff in the audit rows; 4 characters would leave 20 of the code's 40 bits, which the throttles' 9,000
+  guesses over a code's life find about 1 time in 117. Two leave 30 bits (about 1 in 119,000). Telling codes apart needs little: at most
+  one code waits per user.
+- **Suspended organizations.** Making a code is refused (403 `organization_suspended`) also for Photon staff, whom `tenant_ctx` lets change
+  things there (§7.4: no new codes). Staff may still link a user while suspended: a link gives no device, and enrolling and codes are refused.
+- **Concurrency.** Enrollments, pairings, links and unlinks on one line serialize on a transaction-scoped advisory lock (`hashtextextended`
+  of the phone system and user key), so the 10-device cap holds and an unlink removes and audits the link it finds once it holds the lock;
+  making codes serializes per organization (the 50 cap and "a new code cancels the earlier one"). A replaced code is audited
+  `pairing_code.canceled` with `reason: replaced`.
 - **Who writes.** Enrollment and admin actions go through the person's own session (row-level security: `app_device_self_insert`,
-  `_team`); pairing (no person) and `DELETE /me/devices/{id}` are written as the system. The sign-out filters on `person_id` itself, so a
-  person whose access to that organization has ended can still sign out (the audit insert policy needs live access); it is audited with
+  `_team_update`); pairing (no person) and `DELETE /me/devices/{id}` are written as the system. The sign-out filters on `person_id` itself, so
+  a person whose access to that organization has ended can still sign out (the audit insert policy needs live access); it is audited with
   `actor_source` `direct`.
+- **`app_device` policies, narrower than §8.1.** A signed-out device stays signed out for the app role: `_self_update` and `_team_update`
+  both have `USING (… AND revoked_at IS NULL)`, so no UPDATE (and no `SELECT … FOR UPDATE`) reaches a revoked row;
+  `DELETE /tenants/{tid}/devices/{id}` answers a revoked device as it is, without locking it. `_self_insert` also needs the person's link
+  to that line in that organization (`EXISTS` on `phone_user_link`). `_team` is SELECT only, not FOR ALL: admins add no device (a pairing is
+  the system's), and an admin's INSERT would otherwise pass beside the narrower `_self_insert`. vox_system is not held back: P3's hooks must
+  revoke only active devices (`revoked_at IS NULL`), as the routes do.
 - **Migration extras.** Two more named checks, `ck_app_device_how` (enrolled with PhotonID ⇔ a person and no code; paired ⇔ a code and no
   person) and `ck_app_device_revoked` (revoked exactly when there is a reason), and the indexes `ix_app_device_person_id` and
   `ix_app_device_line`. `ck_app_device_wake` holds only `none`; A3 widens it with push.
 - **Throttles** live in `routes/devices.THROTTLES` (`pair_ip`, `pair_all`, `pairing_make`, `enroll`); `conftest.clean()` clears them all.
+- **`manage demo remove`** also deletes the demo phone system's `phone_user_link`, `app_device`, `pairing_code` and `gateway_push` rows: a
+  demo seeded again has the same phone system id, and they would come back with it.
 - **Left for P3:** the immediate push after an enrollment or a revocation (§8.4, a `BackgroundTasks` push in these routes), the revocation
-  hooks of §8.5 (until then a person removed by the directory keeps their links and devices), and refreshing `app_device.site_id` at
-  publish. **For P10:** `GET /tenants/{tid}/devices` is the device list that narrows the "app only" note to people with no active device (§9.6).
+  hooks of §8.5 (until then a person removed by the directory keeps their links and devices), refreshing `app_device.site_id` at
+  publish, and on `demo remove` a `DELETE` of the demo's domain on its instance's gateway (when it has one), beside the rows deleted now.
+  **For P10:** `GET /tenants/{tid}/devices` is the device list that narrows the "app only" note to people with no active device (§9.6).
 
 ### P3: registry, push and revocation (spec §8.4–8.6)
 
