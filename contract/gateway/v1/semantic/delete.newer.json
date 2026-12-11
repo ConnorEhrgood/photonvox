@@ -1,0 +1,23 @@
+{
+  "why": "a DELETE newer than the snapshot held: the domain is dropped and its revision kept",
+  "held": {
+    "a1.vox.test": {
+      "revision": 1765483200123,
+      "devices": [
+        "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "d4e8a2c6-0b9f-4e13-a7d5-2c6e8b0f4a19",
+        "b1c7d3e9-5f2a-4b86-8e14-7a3d9c0f2b65"
+      ]
+    }
+  },
+  "request": {
+    "method": "DELETE",
+    "domain": "a1.vox.test",
+    "instance_id": "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
+    "revision": 1765483200124
+  },
+  "status": 200,
+  "answer": {
+    "revision": 1765483200124
+  }
+}

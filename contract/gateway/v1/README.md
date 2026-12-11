@@ -16,6 +16,7 @@ listens for it on a wildcard or public address.
 | `status.schema.json` | The `GET /v1/status` answer (§10.8), and `$defs/health` for `/healthz` and `/readyz` |
 | `samples/<schema>[.<def>].<n>.json` | Valid documents: `registry.1.json` and `envelope.1.json` are written by `make_vectors.py` (the envelope carries `registry.1.json` sealed) |
 | `invalid/*.json` | `{why, schema, def?, field, document}`: a document the schema (or its `def`) must refuse, with one thing wrong, and the field that names it |
+| `semantic/<method>.<case>.json` | `{why, held?, request, status, field?, answer?}`: a request every schema accepts, what the gateway holds before it, and its answer. They test the rules across fields below; P5's `internal/registry` runs them (README "Rules across fields") |
 | `vectors.json` | HKDF → AES-256-GCM sealing with a fixed nonce, the `X-PhotonVox-Signature` header, the TURN REST credential. Written by [`../../make_vectors.py`](../../make_vectors.py) |
 
 Checked from Python (`api/tests/unit/test_gateway_contract.py`, which makes the header with `app.engine.agent.sign` itself and, where
@@ -35,8 +36,8 @@ exceptions.
 
 | Route | Body | Answers |
 |---|---|---|
-| `PUT /v1/registry/{domain}` (≤ 16 MiB) | `{instance_id, revision, sealed}` | 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current (or equal with another body); 403 for a foreign `instance_id`; 400 when the seal does not open or the snapshot fails `registry.schema.json` |
-| `DELETE /v1/registry/{domain}` | `{instance_id, revision}` (`$defs/delete_body`) | 200 `{revision}`: the domain is dropped and its devices get `signed_out` |
+| `PUT /v1/registry/{domain}` (≤ 16 MiB) | `{instance_id, revision, sealed}` | 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current (or equal with another body), where current counts a DELETE's revision too; 403 for a foreign `instance_id`; 400 when the seal does not open, the snapshot fails `registry.schema.json`, or it breaks a rule across fields (below) |
+| `DELETE /v1/registry/{domain}` | `{instance_id, revision}` (`$defs/delete_body`) | 200 `{revision}`: the domain is dropped and its devices get `signed_out`. The revision must be greater than the domain's current one (409 `{current}` otherwise); 403 for a foreign `instance_id`. The gateway **keeps the revision** after the drop, on disk like a snapshot, so a later PUT at that revision or lower gets 409 and cannot bring the domain back. A DELETE of a domain the gateway does not hold is 200 and keeps the revision too |
 | `GET /v1/registry` | — | `{domains: {"<domain>": revision}}` |
 | `GET /v1/status` | — | `status.schema.json` |
 | `GET /v1/devices/seen` | — | `{"<device_id>": "<last connect>"}` |
@@ -92,6 +93,24 @@ Every snapshot `registry.schema.json` accepts fits the transport, so a schema-va
 | `devices` | an active device has `wake` (always `none` in A1; A3 adds push, the gateway first) and no `until`; a `signed_out` tombstone has `until` (30 days after revocation, so its holder can be told to wipe) and no `wake` |
 | `public_key` | the 91-byte **uncompressed** P-256 SubjectPublicKeyInfo in base64url: its fixed 27-byte header (`MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE`), then the point. A compressed point, another curve or any private material is refused by the form |
 | `domain` | the FusionPBX domain, lower case |
+
+## Rules across fields
+
+JSON Schema cannot say that ids are unique or that two documents agree, so the gateway (P5's `internal/registry`) checks these after the
+schema and refuses a snapshot that breaks one with **400**. vox-api's `registry.build` (P3) never makes such a snapshot.
+
+| Rule | |
+|---|---|
+| The snapshot matches its request | its `instance_id` and `revision` equal the envelope's, and its `domain` equals the URL's (the AAD binds the same three, so a mismatch means vox-api sealed the wrong snapshot) |
+| Device ids are unique | within the snapshot, tombstones included, and across the gateway: no other domain it holds has the id (its index is `device_id → (domain, device)`). A deleted domain's devices are free again |
+| Public keys are unique | within the snapshot (vox-api's `key_sha256` is unique everywhere) |
+| Lines are unique | no two lines share a `user` or an `extension` |
+| Lines are exactly the users with an active device | every active device's `user` has a line, and every line's `user` has an active device (D5); a tombstone needs no line |
+
+The gateway checks a request in this order, and answers the first failure: the signature (401), the size (413), `instance_id` (403), the
+revision (409), the seal (400), the schemas (400), then the rules above (400, in the table's order). The `semantic/` cases assume a gateway
+configured with the sample's `instance_id`; each names the field it is refused for, as a JSON pointer into `request`
+(`/snapshot/devices/3/id`, `/revision`). `api/tests/unit/test_gateway_contract.py` `judge()` is a reference that answers every case.
 
 ## Status
 

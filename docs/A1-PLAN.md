@@ -491,7 +491,7 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
 | Route | Body / answer |
 |---|---|
 | `PUT /v1/registry/{domain}` (≤ 16 MiB; P1, 2026-12-11: 2 MiB could not carry every snapshot the schema accepts, gateway README "Size") | `{"instance_id", "revision", "sealed": "<b64url(nonce12 ‖ ciphertext ‖ tag)>"}`. Answers 200 `{revision}`; 200 for an equal revision with an identical body; 409 `{current}` for a revision ≤ current; 403 for a foreign `instance_id`; 400 when the schema fails or the seal does not open. |
-| `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. |
+| `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. The revision must be newer than the current one, and the gateway keeps it after the drop, so an older PUT cannot bring the domain back (P1, 2026-12-11; gateway README). |
 | `GET /v1/registry` | `{"domains": {"<domain>": revision}}` |
 | `GET /v1/status` | §10.8 |
 | `GET /v1/devices/seen` | `{"<device_id>": "<last connect, ISO>"}` |
@@ -832,8 +832,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 **Applying a `PUT`:**
 1. Check the signature (header before body), then the size.
 2. `instance_id` must equal the configured one.
-3. The revision must be greater than the current one.
-4. Open the seal with `secret`, then `previous-secret`, and validate against the schema.
+3. The revision must be greater than the current one (a DELETE's revision counts: the gateway keeps it after dropping the domain).
+4. Open the seal with `secret`, then `previous-secret`, and validate against the schema, then against the rules across fields: the snapshot matches its envelope and URL; device ids, public keys, line users and extensions are unique; lines are exactly the users with an active device; no other domain holds one of its device ids (P1, 2026-12-11; gateway README "Rules across fields", cases in `contract/gateway/v1/semantic/`).
 5. Write the **envelope as received** to `$STATE_DIRECTORY/registry/<domain>.json` (0600, fsync, then rename: Guard's `writeDurable`). Plaintext never touches disk.
 6. Swap the in-memory index (`device_id → (domain, device)`, `(domain, user) → line`) atomically.
 7. Reconcile:
@@ -976,7 +976,7 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 **Unit:**
 - protocol: every contract sample, strict decode, fuzz;
 - devauth: vectors and every negative;
-- registry: seal vectors, tamper, wrong AAD, foreign instance, revision rule, an equal but different body gets 409, persistence round trip with 0600/0700 checked, "no plaintext on disk", tombstones;
+- registry: seal vectors, tamper, wrong AAD, foreign instance, revision rule, an equal but different body gets 409, every `contract/gateway/v1/semantic/` case (the rules across fields and DELETE's kept revision), persistence round trip with 0600/0700 checked, "no plaintext on disk", tombstones;
 - admin: unsigned, stale, replayed and wrong-path requests refused before the body is read; body cap; ported from `agent/tests/test_vox_agent.py`;
 - limits: the emergency exemption across number forms;
 - config: each refusal;

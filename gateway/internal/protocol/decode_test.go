@@ -237,6 +237,43 @@ func TestTheGatewayContract(t *testing.T) {
 			t.Errorf("%s: errors name %v, not %s", filepath.Base(path), got, tc.Field)
 		}
 	}
+	// semantic/: requests every schema accepts, refused (or not) only by the rules across fields that P5's internal/registry applies.
+	for _, path := range files(t, filepath.Join(gatewayDir, "semantic")) {
+		var tc struct {
+			Request struct {
+				Method     string          `json:"method"`
+				InstanceID string          `json:"instance_id"`
+				Revision   json.Number     `json:"revision"`
+				Snapshot   json.RawMessage `json:"snapshot"`
+			} `json:"request"`
+			Status int `json:"status"`
+		}
+		raw, _ := os.ReadFile(path)
+		if err := json.Unmarshal(raw, &tc); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		body := `{"instance_id":"` + tc.Request.InstanceID + `","revision":` + string(tc.Request.Revision)
+		if tc.Request.Method == "PUT" {
+			snap, err := jsonschema.UnmarshalJSON(strings.NewReader(string(tc.Request.Snapshot)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := compile(t, c, loc("registry.schema.json", "")).Validate(snap); err != nil {
+				t.Errorf("%s: the snapshot is not schema-valid: %v", filepath.Base(path), err)
+			}
+			body += `,"sealed":"` + strings.Repeat("A", 38) + `"}`
+		} else {
+			body += `}`
+		}
+		inst, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		def := map[string]string{"PUT": "", "DELETE": "delete_body"}[tc.Request.Method]
+		if err := compile(t, c, loc("envelope.schema.json", def)).Validate(inst); err != nil {
+			t.Errorf("%s: the %s body is not schema-valid: %v", filepath.Base(path), tc.Request.Method, err)
+		}
+	}
 }
 
 func TestAnEmergencyCallBesideAFullDeviceCanBeListed(t *testing.T) {

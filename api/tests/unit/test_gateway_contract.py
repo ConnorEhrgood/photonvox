@@ -11,7 +11,7 @@ import importlib.util
 import json
 import pathlib
 import re
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -95,6 +95,86 @@ def test_the_registry_samples_follow_the_plans_rules():
     keys = {d["public_key"] for d in reg["devices"]}
     assert CALLING["keys"]["device"]["spki"] in keys and CALLING["keys"]["other"]["spki"] in keys
     assert reg["devices"][0]["id"] == CALLING["signatures"][0]["fields"]["device_id"]
+
+
+# ---- rules the schema cannot hold (README "Rules across fields"; semantic/) ----
+
+SEMANTIC = sorted((ROOT / "semantic").glob("*.json"))
+CONFIGURED_INSTANCE = load(ROOT / "samples/registry.1.json")["instance_id"]
+
+
+def first_repeat(items, key) -> Optional[int]:
+    seen = set()
+    for i, item in enumerate(items):
+        if item[key] in seen:
+            return i
+        seen.add(item[key])
+    return None
+
+
+def judge(held: Dict[str, Any], req: Dict[str, Any]) -> Tuple[int, str, Optional[Dict[str, int]]]:
+    """What a gateway configured with the sample's instance answers a request whose envelope and snapshot are schema-valid and whose seal
+    opened: (status, the field it refuses, the answer). A reference for P5's internal/registry, in the README's order. An equal revision
+    with an identical body (200) needs the held body, which the cases do not carry: none of them has one."""
+    current = held.get(req["domain"], {}).get("revision", 0)
+    if req["instance_id"] != CONFIGURED_INSTANCE:
+        return 403, "/instance_id", None
+    if req["revision"] <= current:
+        return 409, "/revision", {"current": current}
+    if req["method"] == "DELETE":
+        return 200, "", {"revision": req["revision"]}
+    snap = req["snapshot"]
+    for f in ("instance_id", "domain", "revision"):
+        if snap[f] != req[f]:
+            return 400, f"/snapshot/{f}", None
+    for items, key, where in ((snap["devices"], "id", "devices"), (snap["devices"], "public_key", "devices"),
+                              (snap["lines"], "user", "lines"), (snap["lines"], "extension", "lines")):
+        i = first_repeat(items, key)
+        if i is not None:
+            return 400, f"/snapshot/{where}/{i}/{key}", None
+    line_users = {line["user"] for line in snap["lines"]}
+    active_users = {d["user"] for d in snap["devices"] if d["state"] == "active"}
+    for i, d in enumerate(snap["devices"]):
+        if d["state"] == "active" and d["user"] not in line_users:
+            return 400, f"/snapshot/devices/{i}/user", None
+    for i, line in enumerate(snap["lines"]):
+        if line["user"] not in active_users:
+            return 400, f"/snapshot/lines/{i}/user", None
+    elsewhere = {d for domain, h in held.items() if domain != req["domain"] and not h.get("deleted") for d in h.get("devices", [])}
+    for i, d in enumerate(snap["devices"]):
+        if d["id"] in elsewhere:
+            return 400, f"/snapshot/devices/{i}/id", None
+    return 200, "", {"revision": req["revision"]}
+
+
+def test_there_are_semantic_cases_of_each_outcome():
+    statuses = [load(p)["status"] for p in SEMANTIC]
+    assert {200, 400, 403, 409} <= set(statuses) and statuses.count(400) >= 9
+
+
+@pytest.mark.parametrize("path", SEMANTIC, ids=lambda p: p.stem)
+def test_every_semantic_case_is_schema_valid_and_answered_as_it_says(path):
+    """Each request passes every schema (so only a rule across fields can refuse it), and the reference judge gives its status, field and
+    answer. P5's internal/registry runs the same files."""
+    case = load(path)
+    assert set(case) <= {"why", "held", "request", "status", "field", "answer"}
+    req, held = case["request"], case.get("held", {})
+    assert path.stem.split(".")[0] == req["method"].lower()
+    body = {"instance_id": req["instance_id"], "revision": req["revision"]}
+    if req["method"] == "PUT":
+        assert validator("registry.schema.json").is_valid(req["snapshot"]), sorted(e.message for e in validator("registry.schema.json").iter_errors(req["snapshot"]))
+        assert validator("envelope.schema.json").is_valid(dict(body, sealed="A" * 38))
+    else:
+        assert set(req) == {"method", "domain", "instance_id", "revision"}
+        assert validator("envelope.schema.json", "delete_body").is_valid(body)
+    for domain, h in held.items():
+        assert validator("envelope.schema.json", "registry_answer").is_valid({"domains": {domain: h["revision"]}})
+        assert set(h) in ({"revision", "devices"}, {"revision", "deleted"}) and h.get("deleted", True) is True
+    status, field, answer = judge(held, req)
+    assert (status, field) == (case["status"], case.get("field", ""))
+    if answer is not None or "answer" in case:
+        assert answer == case["answer"]
+        validator("envelope.schema.json", "put_answer" if status == 200 else "conflict_answer").validate(answer)
 
 
 # ---- size (README "Size") ----
