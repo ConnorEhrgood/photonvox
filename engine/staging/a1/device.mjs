@@ -224,7 +224,10 @@ async function browser(o, profile, pin) {
   }
   const bundle = await build()
   const args = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${tone()}`,
-                '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns']
+                '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns,LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights']
+  // The page is fulfilled by Playwright with no real connection behind it, so Chrome treats its origin as public and its Local Network
+  // Access check blocks the socket to staging's private 10.10.0.60 ("the socket did not open", L1 2026-12-12; SPIKES §2a). A real
+  // gateway has a public address (decision 21), so this is the harness's alone.
   if (pin) args.push(`--ignore-certificate-errors-spki-list=${pin}`)
   if (o.proxy) args.push(`--proxy-server=${o.proxy}`, '--proxy-bypass-list=<-loopback>')
   mkdirSync(profile, { recursive: true, mode: 0o700 })

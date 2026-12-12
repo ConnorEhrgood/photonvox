@@ -147,7 +147,7 @@ afterEach(() => {
 describe('browserMedia', () => {
   it('makes an audio-only peer with the ICE servers, bundled', () => {
     const { pc } = setup()
-    expect(pc.config).toEqual({ iceServers: ICE, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' })
+    expect(pc.config).toEqual({ iceServers: ICE, bundlePolicy: 'balanced', rtcpMuxPolicy: 'require' })
   })
 
   it('an offer asks for the microphone once, sends its track, and is set as the local description', async () => {

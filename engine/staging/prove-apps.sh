@@ -159,7 +159,7 @@ audible() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); a=d.get('aud
 # Pair a device to a user once (a code from `manage pairing-code`, piped straight in; never shown).
 pair() {   # pair <name> <user key>
   local info; info=$(D "$1" info 2>/dev/null | tail -n 1)
-  if [ "$(field "$info" held)" = True ] && [ "$(field "$info" line.user)" = "$2" ]; then note "$1 is paired already (device $(field "$info" device_id | cut -c1-8))"; return 0; fi
+  if [ "$(field "$info" held)" = True ] && [ "$(field "$info" line.user)" = "$2" ]; then note "$1 is paired already (device $(field "$info" device_id | cut -c1-8))" >&2; return 0; fi
   manage pairing-code "$ORG" "$2" | D "$1" --again pair | tail -n 1
 }
 

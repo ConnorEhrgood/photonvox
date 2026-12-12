@@ -57,7 +57,10 @@ class BrowserPeer implements Peer {
 
   constructor(o: Required<BrowserMediaOptions>, iceServers: IceServer[]) {
     this.o = o
-    this.pc = new o.RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' })
+    // 'balanced', not 'max-bundle': FreeSWITCH's WebRTC answer carries no a=mid, and with max-bundle Chrome takes the BUNDLE group as
+    // established by the offer and refuses that answer ("cannot remove m= section with mid='0' from already-established BUNDLE
+    // group"; L1 on CT 610, 2026-12-12). One audio m= section, so bundling changes nothing on the wire.
+    this.pc = new o.RTCPeerConnection({ iceServers, bundlePolicy: 'balanced', rtcpMuxPolicy: 'require' })
     this.pc.ontrack = (e: RTCTrackEvent) => {
       this.stopPlaying?.()
       this.stopPlaying = o.play(e.streams[0] ?? o.stream(e.track))
