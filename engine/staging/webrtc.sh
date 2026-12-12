@@ -83,7 +83,7 @@ case $CMD in
     fi
     if [ "$(loaded)" = true ]; then echo "FreeSWITCH: mod_opus already loaded"
     else fs_cli -x 'load mod_opus' > /dev/null; [ "$(loaded)" = true ] || { echo "FAIL  mod_opus did not load" >&2; exit 1; }; echo "FreeSWITCH: mod_opus loaded"; fi
-    fs_cli -x 'show codec' | grep -i ',opus,' > /dev/null && echo "ok    FreeSWITCH lists the OPUS codec" || { echo "FAIL  FreeSWITCH does not list OPUS" >&2; exit 1; }
+    fs_cli -x 'show codec' | grep -iE '^codec,opus( \(|,)' > /dev/null && echo "ok    FreeSWITCH lists the OPUS codec" || { echo "FAIL  FreeSWITCH does not list OPUS" >&2; exit 1; }
     ;;
   restore-spike)
     # Every row the steps below change or delete, in one read (the tables are FusionPBX 5.5's; a missing one stops the script here,
