@@ -1,13 +1,13 @@
 """A1's staging seed (api/scripts/dev_a1_seed.py, docs/A1-PLAN.md §12.7), its pure parts: the document validates and compiles only on an
 engine with the app's gateway (app only and desk only are refused elsewhere), no 911 call-back reaches an app-only user, every number is
-fictional, and the seed's constants are never the demo's, spike 2a's or production's. tests/api/test_dev_a1_seed.py runs the whole seed."""
+fictional, and the seed's constants are never the demo's, spike 2a's or production's. tests/api/test_dev_a1_seed.py runs the whole seed;
+engine/tests/test_a1_seed_stack.py checks scripts/dev-stack.sh seed-a1 and that the seed names the gateway gateway/install.sh sets up."""
 from __future__ import annotations
 
 import importlib.util
 import pathlib
 import re
 
-import pytest
 
 from app import demo
 from app.compiler.compile import Context, compile_plan
@@ -98,19 +98,3 @@ def test_people_are_fixed_and_one_per_user_plus_an_admin():
     assert set(SEED.PEOPLE) == set(SEED.DOC["users"]) | {"admin"}
     assert len({p["id"] for p in SEED.PEOPLE.values()}) == len(SEED.PEOPLE) == 6
     assert SEED.PEOPLE["u-ada"]["id"] == load().PEOPLE["u-ada"]["id"]                       # the same ids every run
-
-
-def test_it_reaches_the_gateway_the_installer_sets_up():
-    env = dict(ln.split("=", 1) for ln in (PATH.parents[2] / "engine/staging/vox-gateway.env").read_text().splitlines()
-               if ln and not ln.startswith("#"))
-    assert env["VOX_GATEWAY_INSTANCE_ID"] == str(SEED.INSTANCE)
-    assert SEED.GATEWAY_ADMIN == "http://" + env["VOX_GATEWAY_ADMIN_LISTEN"]
-    assert SEED.GATEWAY_DEVICES == f"wss://{env['VOX_GATEWAY_PUBLIC_NAMES'].split(',')[0]}/v1/device"
-
-
-@pytest.mark.parametrize("name", ["URL", "SECRET", "GATEWAY_SECRET", "SUBJECTS", "MODE"])
-def test_its_inputs_come_with_the_code_never_on_a_command_line(name):
-    """scripts/dev-stack.sh seed-a1 hands the inputs over on standard input, read before the code (never as arguments)."""
-    stack = (PATH.parents[2] / "scripts/dev-stack.sh").read_text()
-    block = stack.split("seed-a1)", 1)[1].split(";;", 1)[0]
-    assert name in block and "python -c" in block and "sys.stdin.readline()" in block
