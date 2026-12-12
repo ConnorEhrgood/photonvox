@@ -795,3 +795,20 @@ func TestSeenIsNowWhileConnected(t *testing.T) {
 		t.Fatalf("cy, gone an hour after connecting: %q, want %q", seen[cy.id], want)
 	}
 }
+
+// LineChanged: the engine's word that a line reads differently now reaches the session at once, without waiting for a ping.
+func TestLineChangedReachesTheSessionAtOnce(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.push(domain)
+	c, ready := b.connect(ada)
+	if ready.Line.State != "ready" {
+		t.Fatalf("%+v", ready.Line)
+	}
+	b.engine.setReason("credential_refused")
+	b.hub.LineChanged(ada.id)
+	if l := c.next("line").Body.(protocol.Line); l.State != "unavailable" || l.Reason != "credential_refused" {
+		t.Fatalf("%+v", l)
+	}
+	b.hub.LineChanged("00000000-0000-4000-8000-000000000000") // no session: nothing
+}

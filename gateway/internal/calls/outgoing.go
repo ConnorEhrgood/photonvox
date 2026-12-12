@@ -1,0 +1,255 @@
+package calls
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
+)
+
+// Handle answers one of a device's call messages (session.Engine). It runs on the session's worker, one request at a time; it may wait on
+// FreeSWITCH (a re-INVITE's answer, a REFER's 202, park's slot), never on the device.
+func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
+	switch b := m.Body.(type) {
+	case protocol.Call:
+		return e.dial(s, b.CallID, b.To, b.SDP)
+	case protocol.Pickup:
+		return e.pickup(ctx, s, b)
+	case protocol.Answer:
+		return e.settle(s, b.CallID, decision{answer: true, sdp: []byte(b.SDP)})
+	case protocol.Decline:
+		code, reason := 603, "Decline"
+		if b.Reason == "busy" {
+			code, reason = 486, "Busy Here"
+		}
+		return e.settle(s, b.CallID, decision{code: code, reason: reason})
+	case protocol.CancelRequest:
+		return e.cancel(s, b.CallID)
+	case protocol.Bye:
+		return e.bye(s, b.CallID)
+	case protocol.Reoffer:
+		return e.reoffer(ctx, s, b)
+	case protocol.DTMF:
+		return e.dtmf(ctx, s, b)
+	case protocol.Transfer:
+		return e.transfer(ctx, s, b)
+	case protocol.Park:
+		return e.park(ctx, s, b.CallID)
+	}
+	return nil, perr(protocol.ErrNotSupported, "This gateway does not offer that yet.")
+}
+
+// dial places a device's outgoing call (docs/A1-PLAN.md §10.6 "Outgoing call"): the ack is {} once the INVITE is on its way; progress,
+// answered or bye follow. A call_id the device already holds is acked again without a second INVITE (a resent call).
+func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protocol.AckResult, *protocol.Error) {
+	if s.Revoked() {
+		return nil, perr(protocol.ErrNotAllowed, "This device was signed out; only its emergency call goes on.")
+	}
+	if !reTo.MatchString(to) {
+		return nil, perr(protocol.ErrBadRequest, "The number is not one the gateway dials.")
+	}
+	if _, ok := validSDP([]byte(sdp)); !ok {
+		return nil, perr(protocol.ErrBadRequest, "The offer is not an SDP.")
+	}
+	now := e.now()
+	e.mu.Lock()
+	dev := e.deviceFor(s)
+	if dev.calls[callID] != nil {
+		e.mu.Unlock()
+		return nil, nil
+	}
+	held := len(dev.calls)
+	e.mu.Unlock()
+	v, st := e.d.Store.Lookup(s.Device(), now)
+	emergency := e.d.Limits.Emergency().Is(to)
+	switch {
+	case st != registry.Active:
+		return nil, perr(protocol.ErrLineUnavailable, "This device's line is not available.")
+	case v.Line.Credential.Empty():
+		return nil, perr(protocol.ErrLineUnavailable, "PhotonVox holds no credential for this line.")
+	case e.d.Store.Stale(now) && !emergency:
+		return nil, perr(protocol.ErrLineUnavailable, "The gateway has not heard from PhotonVox for too long.")
+	}
+	if up, _ := e.ua.Connected(); !up {
+		return nil, perr(protocol.ErrEngineUnavailable, "FreeSWITCH cannot be reached now.")
+	}
+	key := limits.CallKey{Device: s.Device(), Extension: v.Domain + "/" + v.Line.Extension, Org: v.TenantID}
+	if code := e.d.Limits.Admit(key, to, held, e.draining(), now); code != "" {
+		detail := "Too many calls; try again shortly."
+		if code == protocol.ErrDraining {
+			detail = "The gateway is restarting; try again in a few seconds."
+		}
+		return nil, perr(code, detail)
+	}
+	c := newCall(callID, dev, false)
+	c.state, c.emergency, c.local = stateSetup, emergency, []byte(sdp)
+	e.mu.Lock()
+	if dev.calls[callID] != nil {
+		e.mu.Unlock()
+		return nil, nil
+	}
+	dev.calls[callID] = c
+	e.mu.Unlock()
+	e.logCall("calling", "call_started", c, "to", to, "emergency", emergency)
+	go e.place(c, sipua.InviteParams{Domain: v.Domain, Extension: v.Line.Extension, Password: v.Line.Credential.Reveal(), To: to,
+		Contact: sipua.ContactUser(s.Device()), SDP: []byte(sdp)})
+	return nil, nil
+}
+
+// place sends the INVITE and reports what comes of it.
+func (e *Engine) place(c *call, p sipua.InviteParams) {
+	out, err := e.ua.Invite(p, e.inDialog(c))
+	if err != nil {
+		e.failed.Add(1)
+		e.logCall("the call could not be placed", "call_failed", c)
+		e.tell(c, protocol.Bye{CallID: c.id, Reason: "failed"})
+		e.end(c)
+		return
+	}
+	e.mu.Lock()
+	c.out = out
+	canceled := c.canceled
+	e.mu.Unlock()
+	if canceled {
+		out.Cancel()
+	}
+	for ev := range out.Events() {
+		switch {
+		case ev.Dialog != nil:
+			sdp, ok := validSDP(ev.SDP)
+			e.mu.Lock()
+			c.dlg, c.state = ev.Dialog, stateActive
+			canceled = c.canceled
+			e.mu.Unlock()
+			if canceled { // the device gave up as the answer came: hang it up
+				e.end(c)
+				go ev.Dialog.Bye(context.Background())
+				return
+			}
+			if !ok {
+				e.failed.Add(1)
+				e.tell(c, protocol.Bye{CallID: c.id, Reason: "failed"})
+				e.end(c)
+				go ev.Dialog.Bye(context.Background())
+				return
+			}
+			e.answered.Add(1)
+			e.logCall("answered", "call_answered", c)
+			e.tell(c, protocol.Answered{CallID: c.id, SDP: sdp})
+		case ev.Status >= 100 && ev.Status < 200:
+			p := protocol.Progress{CallID: c.id, State: "ringing"}
+			if sdp, ok := validSDP(ev.SDP); ok && len(ev.SDP) > 0 {
+				p.State, p.SDP = "early", sdp
+			} else if ev.Status == 100 {
+				p.State = "trying"
+			}
+			e.tell(c, p)
+		default:
+			e.mu.Lock()
+			canceled = c.canceled
+			e.mu.Unlock()
+			if canceled {
+				e.canceled.Add(1)
+				e.logCall("canceled", "call_ended", c, "reason", "canceled")
+			} else {
+				e.failed.Add(1)
+				bye := protocol.Bye{CallID: c.id, Reason: "failed"}
+				if ev.Status >= 300 && ev.Status <= 699 {
+					bye.SIPStatus = ev.Status
+				}
+				e.logCall("the call failed", "call_failed", c, "sip_status", ev.Status)
+				e.tell(c, bye)
+			}
+			e.end(c)
+		}
+	}
+}
+
+// pickup takes a parked call: an INVITE to the retrieve code, as a call. The code is the slot's own lot key when the agent lists one that
+// a valet retrieve dials (*5901), else the pickup template with the slot (§12.4: the lot key's form is L1's to settle).
+func (e *Engine) pickup(ctx context.Context, s *session.Session, b protocol.Pickup) (protocol.AckResult, *protocol.Error) {
+	number := strings.ReplaceAll(e.cfg.PickupTemplate, "{slot}", b.Slot)
+	if e.d.Agent != nil {
+		lctx, cancel := context.WithTimeout(ctx, time.Second)
+		live, err := e.d.Agent.Live(lctx, s.Domain())
+		cancel()
+		if err == nil {
+			for _, p := range live.Parked {
+				if p.Slot == b.Slot && strings.HasPrefix(p.LotKey, "*") && reTo.MatchString(p.LotKey) {
+					number = p.LotKey
+					break
+				}
+			}
+		}
+	}
+	return e.dial(s, b.CallID, number, b.SDP)
+}
+
+// cancel: the device gives up its outgoing call. One answered meanwhile is hung up.
+func (e *Engine) cancel(s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
+	c := e.own(s, callID)
+	if c == nil {
+		return nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+	}
+	e.mu.Lock()
+	incoming, state, out, dlg := c.incoming, c.state, c.out, c.dlg
+	if !incoming {
+		c.canceled = true
+	}
+	e.mu.Unlock()
+	switch {
+	case incoming && state == stateRinging:
+		return e.settle(s, callID, decision{code: 603, reason: "Decline"})
+	case state == stateActive:
+		e.logCall("hung up", "call_ended", c, "reason", "hung_up")
+		e.end(c)
+		go dlg.Bye(context.Background())
+	case out != nil:
+		out.Cancel()
+	}
+	return nil, nil
+}
+
+// bye: the device hangs up. A ringing incoming call is declined, an outgoing setup canceled.
+func (e *Engine) bye(s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
+	c := e.own(s, callID)
+	if c == nil {
+		return nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+	}
+	e.mu.Lock()
+	incoming, state, dlg := c.incoming, c.state, c.dlg
+	e.mu.Unlock()
+	switch {
+	case incoming && state == stateRinging:
+		return e.settle(s, callID, decision{code: 603, reason: "Decline"})
+	case state == stateSetup:
+		return e.cancel(s, callID)
+	}
+	e.logCall("hung up", "call_ended", c, "reason", "hung_up")
+	e.end(c)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), e.t.Request)
+		defer cancel()
+		dlg.Bye(ctx)
+	}()
+	return nil, nil
+}
+
+// active is device s's answered call callID, or the error to give.
+func (e *Engine) active(s *session.Session, callID string) (*call, *sipua.Dialog, *protocol.Error) {
+	c := e.own(s, callID)
+	if c == nil {
+		return nil, nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c.state != stateActive || c.dlg == nil {
+		return nil, nil, perr(protocol.ErrCallGone, "The call is not answered.")
+	}
+	return c, c.dlg, nil
+}

@@ -1,0 +1,289 @@
+package calls
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
+)
+
+// A call's states, as ready.calls names them.
+const (
+	stateSetup   = "setup"   // an outgoing call before its answer
+	stateRinging = "ringing" // an incoming call before the device answered
+	stateActive  = "active"
+)
+
+// call is one of a device's calls. Its fields are guarded by the engine's lock.
+type call struct {
+	id        string
+	dev       *device
+	incoming  bool
+	emergency bool
+	state     string
+
+	dlg   *sipua.Dialog   // once answered
+	out   *sipua.Outgoing // an outgoing call's INVITE
+	local []byte          // the device's last SDP (a body-less re-INVITE is answered with it)
+
+	controlled   bool        // the device's current session holds it (made in it, or listed in its resume)
+	orphan       *time.Timer // the grace while no session holds it
+	transferring bool        // a REFER was accepted: FreeSWITCH's BYE is the transfer's
+	canceled     bool        // the device gave up its outgoing call
+
+	decide chan decision // an incoming call while it rings: the device's answer or decline, or the gateway's stop
+	done   chan struct{} // closed when the call ends
+	ended  bool
+}
+
+// decision settles a ringing incoming call: answer with sdp, or refuse with code (486, 603, or 480 when the gateway stops it).
+type decision struct {
+	answer bool
+	sdp    []byte
+	code   int
+	reason string
+	reply  chan *protocol.Error // nil: nobody waits
+}
+
+func newCall(id string, dev *device, incoming bool) *call {
+	return &call{id: id, dev: dev, incoming: incoming, controlled: true, done: make(chan struct{}), decide: make(chan decision, 1)}
+}
+
+func (c *call) stopOrphan() {
+	if c.orphan != nil {
+		c.orphan.Stop()
+		c.orphan = nil
+	}
+}
+
+// orphan starts the grace for a call no session holds; an emergency call has none (D15). e.mu is held.
+func (e *Engine) orphan(c *call) {
+	if c.emergency || c.orphan != nil || c.ended {
+		return
+	}
+	c.orphan = time.AfterFunc(e.t.Grace, func() {
+		e.mu.Lock()
+		gone := c.controlled || c.ended
+		c.orphan = nil
+		e.mu.Unlock()
+		if !gone {
+			e.logCall("a call no session holds is ended", "call_orphaned", c)
+			e.hangup(c, "lost", false)
+		}
+	})
+}
+
+// own is device s's call callID, or nil: another device's call is never found (unknown_call).
+func (e *Engine) own(s *session.Session, callID string) *call {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if dev := e.devices[s.Device()]; dev != nil {
+		return dev.calls[callID]
+	}
+	return nil
+}
+
+// tell sends the device a message about c, through the session that holds the call; nothing when none does.
+func (e *Engine) tell(c *call, body protocol.Body) {
+	e.mu.Lock()
+	var s *session.Session
+	if c.controlled {
+		s = c.dev.session
+	}
+	e.mu.Unlock()
+	if s != nil {
+		s.Send(body)
+	}
+}
+
+// end forgets a call (once): its dialog, its place in the device's table. A signed-out device's session closes once its last call ended.
+func (e *Engine) end(c *call) {
+	e.mu.Lock()
+	if c.ended {
+		e.mu.Unlock()
+		return
+	}
+	c.ended = true
+	c.stopOrphan()
+	if c.dev.calls[c.id] == c {
+		delete(c.dev.calls, c.id)
+	}
+	close(c.done)
+	dlg, revoked, id := c.dlg, c.dev.revoked, c.dev.id
+	e.mu.Unlock()
+	if dlg != nil {
+		dlg.End()
+	}
+	if h := e.hub.Load(); h != nil && revoked {
+		go h.CallsEnded(id)
+	}
+	e.gc(id)
+}
+
+// hangup ends a call from the gateway's side, whatever its state: a ringing incoming call is refused with 480, an outgoing setup is
+// canceled, an answered call gets BYE. With tell, the device hears bye{reason}.
+func (e *Engine) hangup(c *call, reason string, tell bool) {
+	e.mu.Lock()
+	if c.ended {
+		e.mu.Unlock()
+		return
+	}
+	state, dlg, out := c.state, c.dlg, c.out
+	if !c.incoming && state == stateSetup {
+		c.canceled = true
+	}
+	e.mu.Unlock()
+	switch {
+	case c.incoming && state == stateRinging:
+		select {
+		case c.decide <- decision{code: 480, reason: "Temporarily Unavailable"}:
+		default:
+		}
+		if tell {
+			e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: "caller_gone"})
+		}
+		return // the ring ends the call
+	case state == stateSetup:
+		if out != nil {
+			out.Cancel()
+		}
+		if tell {
+			e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
+		}
+		return // the INVITE's end ends the call
+	}
+	if tell {
+		e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
+	}
+	e.end(c)
+	if dlg != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), e.t.Request)
+		defer cancel()
+		dlg.Bye(ctx)
+	}
+}
+
+// inDialog handles FreeSWITCH's requests inside a call's dialog.
+func (e *Engine) inDialog(c *call) func(*sipua.Request) {
+	return func(r *sipua.Request) {
+		switch r.Method {
+		case "BYE":
+			r.Respond(200, "OK")
+			e.mu.Lock()
+			reason := "remote_hung_up"
+			if c.transferring {
+				reason = "transferred"
+			}
+			e.mu.Unlock()
+			e.logCall("the far end hung up", "call_ended", c, "reason", reason)
+			e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
+			e.end(c)
+		case "INVITE":
+			e.remoteReoffer(c, r)
+		case "NOTIFY":
+			e.transferNotify(c, r) // told before the 200, so the next NOTIFY's progress never overtakes it
+			r.Respond(200, "OK")
+		case "INFO", "OPTIONS":
+			r.Respond(200, "OK")
+		default:
+			r.Respond(501, "Not Implemented")
+		}
+	}
+}
+
+// remoteReoffer: FreeSWITCH's re-INVITE. Its offer goes to the device as reoffer{remote}, and the device's answer back in the 200. A
+// body-less re-INVITE is answered with the device's last SDP.
+func (e *Engine) remoteReoffer(c *call, r *sipua.Request) {
+	e.mu.Lock()
+	local := c.local
+	var s *session.Session
+	if c.controlled {
+		s = c.dev.session
+	}
+	e.mu.Unlock()
+	if len(r.Body()) == 0 {
+		r.RespondSDP(local)
+		return
+	}
+	offer, ok := validSDP(r.Body())
+	if !ok || s == nil {
+		r.Respond(488, "Not Acceptable Here")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), e.t.Reoffer)
+	defer cancel()
+	ack, err := s.Request(ctx, protocol.Reoffer{CallID: c.id, SDP: offer, Purpose: "remote"})
+	res, isSDP := ack.Result.(protocol.SDPResult)
+	if err != nil || !ack.OK || !isSDP {
+		r.Respond(488, "Not Acceptable Here")
+		return
+	}
+	e.mu.Lock()
+	c.local = []byte(res.SDP)
+	e.mu.Unlock()
+	r.RespondSDP([]byte(res.SDP))
+}
+
+// transferNotify reports a REFER's NOTIFY sipfrag as transfer_progress.
+func (e *Engine) transferNotify(c *call, r *sipua.Request) {
+	if !strings.HasPrefix(strings.ToLower(r.Header("Event")), "refer") {
+		return
+	}
+	line, _, _ := strings.Cut(string(r.Body()), "\n")
+	parts := strings.Fields(line)
+	if len(parts) < 2 || parts[0] != "SIP/2.0" {
+		return
+	}
+	code, err := strconv.Atoi(parts[1])
+	if err != nil || code < 100 || code > 699 {
+		return
+	}
+	tp := protocol.TransferProgress{CallID: c.id, SIPStatus: code}
+	switch {
+	case code < 180:
+		tp.Status = "trying"
+	case code < 200:
+		tp.Status = "ringing"
+	case code < 300:
+		tp.Status = "done"
+	default:
+		tp.Status = "failed"
+		e.mu.Lock()
+		c.transferring = false
+		e.mu.Unlock()
+	}
+	e.tell(c, tp)
+}
+
+// sipError is a device's error for a SIP failure: status (or none, when err said no answer came).
+func sipError(status int, err error, what string) *protocol.Error {
+	if status == 0 {
+		if err == context.DeadlineExceeded {
+			return perr(protocol.ErrTimeout, "FreeSWITCH did not answer the "+what+" in time.")
+		}
+		return perr(protocol.ErrEngineUnavailable, "FreeSWITCH could not be reached for the "+what+".")
+	}
+	e := &protocol.Error{SIPStatus: status}
+	switch {
+	case status == 481:
+		e.Code, e.Detail = protocol.ErrCallGone, "The call ended before the "+what+"."
+	case status == 491 || status == 486 || status == 600:
+		e.Code, e.Detail = protocol.ErrBusy, "The call is busy with another change; try again."
+	case status == 408:
+		e.Code, e.Detail = protocol.ErrTimeout, "The "+what+" timed out."
+	case status >= 500 && status < 600:
+		e.Code, e.Detail = protocol.ErrEngineUnavailable, "FreeSWITCH could not do the "+what+"."
+	default:
+		e.Code, e.Detail = protocol.ErrNotAllowed, "FreeSWITCH refused the "+what+"."
+	}
+	if status < 300 || status > 699 {
+		e.SIPStatus = 0
+	}
+	return e
+}
+
+func sleep(d time.Duration) <-chan time.Time { return time.After(d) }
