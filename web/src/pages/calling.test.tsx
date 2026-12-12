@@ -1,0 +1,585 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { App } from '../App'
+import type { AppDevice, Line, Links, PairingCode } from '../api/types'
+import { FAKE_URL, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
+import { lockName } from '../calling/lock'
+import { meWith, OWNER, renderApp, USER } from '../test/helpers'
+
+// The browser softphone through the whole app (docs/A1-PLAN.md §13.5): the real SignalingClient and CallingEngine of @photonvox/calling
+// against the scripted gateway of src/calling/fakeEngine.ts, and vox-api's routes as P2 shapes them (fakeFetch).
+
+const LINE: Line = { phone_system_id: 'ps1', user: 'u-bo', extension: '201', name: 'Bo User', site_id: 's1', ring: 'everywhere', state: 'ready', device_url: FAKE_URL }
+const DEVICE_ID = '6a9e2f14-3b7c-4d18-a5e0-0000000000b0'
+const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-bo', name: 'Bo User', extension: '201', site_name: 'Main office' },
+  { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
+
+function app(route: string, o: { f?: FakeCalling; lines?: Line[]; me?: ReturnType<typeof meWith>; routes?: Record<string, unknown>; enrolled?: boolean } = {}) {
+  const f = o.f ?? fakeCalling()
+  if (o.enrolled !== false && !o.f) f.enrolled('t1', 'u-bo', DEVICE_ID)
+  const r = renderApp(<App calling={f.deps} />, {
+    route, me: o.me ?? meWith(USER), bare: true,
+    routes: { 'GET /tenants/t1/me/lines': { lines: o.lines ?? [LINE] }, 'GET /tenants/t1/me/directory': DIRECTORY, ...o.routes },
+  })
+  return { ...r, f }
+}
+
+const nav = () => within(screen.getAllByRole('navigation')[0]).queryAllByRole('link').map((a) => a.textContent)
+const available = () => screen.findByText('Available', {}, { timeout: 3000 })
+const call = (name = 'Dana Whitfield') => screen.findByRole('article', { name: `Call with ${name}` }, { timeout: 3000 })
+
+describe('who sees calling', () => {
+  it('a user with a line a device can use gets Calls in the sidebar', async () => {
+    app('/org/t1/my-phone')
+    expect(await screen.findByRole('link', { name: /Calls/ })).toBeInTheDocument()
+    expect(nav()).toEqual(['Calls', 'My phone'])
+  })
+
+  it('no Calls without a line, or with a line no device can use yet', async () => {
+    const { calls } = app('/org/t1/my-phone', { lines: [] })
+    await waitFor(() => expect(calls.some((c) => c.path === '/tenants/t1/me/lines')).toBe(true))
+    expect(await screen.findByText(/Your PhotonVox phone isn’t set up yet/)).toBeInTheDocument()
+    expect(nav()).toEqual(['My phone'])
+  })
+
+  it('a line that is not callable says so on My phone, and gets no Calls item', async () => {
+    app('/org/t1/my-phone', { lines: [{ ...LINE, state: 'no_gateway', device_url: undefined }] })
+    expect(await screen.findByText('Calling from the browser isn’t available for this line yet.')).toBeInTheDocument()
+    expect(nav()).toEqual(['My phone'])
+  })
+
+  it('an admin keeps the Dashboard first and gets Calls right after it (no My phone)', async () => {
+    app('/org/t1/calls', { me: meWith(OWNER) })
+    await screen.findByRole('link', { name: /Calls/ })
+    expect(nav().slice(0, 3)).toEqual(['Dashboard', 'Calls', 'Users'])
+    expect(nav()).not.toContain('My phone')
+  })
+
+  it('partner staff hold no lines: nothing is asked for them', async () => {
+    const { calls } = app('/org/t1/calls', { me: meWith({ ...OWNER, source: 'partner' }) })
+    expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    expect(calls.some((c) => c.path.endsWith('/me/lines'))).toBe(false)
+  })
+})
+
+describe('setting up a browser', () => {
+  it('turns calls on: the microphone, a new key, POST /me/devices, then Available', async () => {
+    const f = fakeCalling()
+    const { calls } = app('/org/t1/calls', { f, routes: {
+      'POST /tenants/t1/me/devices': { device_id: DEVICE_ID, gateway_url: FAKE_URL, line: { user: 'u-bo', extension: '201', name: 'Bo User' } },
+    } })
+    expect(await screen.findByText('Make and take calls in this browser.')).toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Dial' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
+    await available()
+    expect(screen.getByRole('form', { name: 'Dial' })).toBeInTheDocument()
+    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ user_key: 'u-bo', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS' })
+    expect(f.store.records.get('t1:u-bo')?.device_id).toBe(DEVICE_ID)
+    expect(f.ringer.unlocks).toBeGreaterThan(0)
+  })
+
+  it('a refusal is said in vox-api’s own sentence', async () => {
+    const f = fakeCalling()
+    app('/org/t1/calls', { f, routes: {
+      'POST /tenants/t1/me/devices': new Response(JSON.stringify({ detail: { code: 'too_many_devices', detail: 'This line already has 10 devices. Sign one out first.' } }), { status: 409 }),
+    } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This line already has 10 devices. Sign one out first.')
+  })
+
+  it('a blocked microphone keeps calls off and says how to allow it; Try again turns them on', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.microphone.permission = 'denied'
+    app('/org/t1/calls', { f })
+    expect(await screen.findByText('The microphone is blocked for this site, so calls are off in this browser.')).toBeInTheDocument()
+    expect(screen.getByText(/set Microphone to Allow/)).toBeInTheDocument()
+    expect(f.gateway.urls).toEqual([])
+    f.microphone.answer = 'granted'
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await available()
+  })
+
+  it('a microphone refused while setting up shows the same help, and nothing is enrolled', async () => {
+    const f = fakeCalling()
+    f.microphone.answer = 'denied'
+    const { calls } = app('/org/t1/calls', { f })
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    expect(await screen.findByText(/The microphone is blocked for this site/)).toBeInTheDocument()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('a gateway this build does not allow says so (a CSP mismatch made visible)', async () => {
+    const f = fakeCalling({ origins: ['wss://other.example'] })
+    app('/org/t1/calls', { f })
+    expect(await screen.findByText('Calling isn’t available in this build.')).toBeInTheDocument()
+  })
+
+  it('a key store another tab upgraded offers a reload', async () => {
+    const f = fakeCalling()
+    f.store.fail = Object.assign(new Error('version'), { name: 'VersionError' })
+    app('/org/t1/calls', { f })
+    expect(await screen.findByText(/PhotonVox was updated in another tab/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+  })
+})
+
+describe('calls', () => {
+  it('an incoming call is answered, shows its time and controls, and ends in this session’s recent calls', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    const id = f.gateway.ring()
+    const card = await call()
+    expect(within(card).getByRole('status')).toHaveTextContent('Incoming call')
+    expect(f.ringer.tone).toBe('ring')
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent(/^0:0\d/))
+    expect(f.gateway.received.some((m) => m.type === 'answer' && m.body.call_id === id)).toBe(true)
+    await userEvent.click(within(card).getByRole('button', { name: 'Mute' }))
+    expect(within(card).getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'true')
+    expect(f.media.made[0].muted).toBe(true)
+    await userEvent.click(within(card).getByRole('button', { name: 'Keypad' }))
+    await userEvent.click(within(within(card).getByRole('group', { name: 'Keypad' })).getByRole('button', { name: '5' }))
+    await waitFor(() => expect(f.media.made[0].digits).toEqual(['5']))
+    await userEvent.click(within(card).getByRole('button', { name: 'Hold' }))
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent('On hold'))
+    await userEvent.click(within(card).getByRole('button', { name: 'Resume' }))
+    await waitFor(() => expect(within(card).getByRole('button', { name: 'Hold' })).toBeInTheDocument())
+    await userEvent.click(within(card).getByRole('button', { name: 'Hang up' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    expect(await within(recent).findByText(/Incoming · .* · You hung up\./)).toBeInTheDocument()
+    expect(f.gateway.refused).toEqual([])
+  })
+
+  it('a declined call and a missed call are said as such', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.ring()
+    await userEvent.click(within(await call()).getByRole('button', { name: 'Decline' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    expect(await within(recent).findByText(/Declined\./)).toBeInTheDocument()
+    const id = f.gateway.ring({ number: '+17245550123' })
+    await call('(724) 555-0123')
+    f.gateway.cancel(id, 'caller_gone')
+    expect(await within(recent).findByText(/Missed call\./)).toBeInTheDocument()
+  })
+
+  it('dials from the keypad or a pasted number, and calls back from recent calls', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    const dial = screen.getByRole('form', { name: 'Dial' })
+    const pad = within(dial).getByRole('group', { name: 'Keypad' })
+    for (const k of ['2', '0', '3']) await userEvent.click(within(pad).getByRole('button', { name: k }))
+    await userEvent.click(within(pad).getByRole('button', { name: '9' }))
+    await userEvent.click(within(dial).getByRole('button', { name: 'Delete' }))
+    expect(within(dial).getByLabelText('Number to call')).toHaveValue('203')
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
+    const card = await call('203')
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent(/^0:0\d/))
+    await userEvent.click(within(card).getByRole('button', { name: 'Hang up' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    await within(recent).findByText(/Outgoing · .* · You hung up\./)
+    await userEvent.click(within(recent).getByRole('button', { name: 'Call 203 back' }))
+    await call('203')
+    expect(f.gateway.received.filter((m) => m.type === 'call').map((m) => (m.body as { to: string }).to)).toEqual(['203', '203'])
+    await userEvent.type(within(dial).getByLabelText('Number to call'), 'tel:+1 (724) 555-0100')
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
+    await call('(724) 555-0100')
+    await userEvent.type(within(dial).getByLabelText('Number to call'), 'abc')
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
+    expect(within(dial).getByRole('alert')).toHaveTextContent('Enter a number or extension to call.')
+  })
+
+  it('blind transfer to a colleague from the directory', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.ring()
+    const card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await userEvent.click(await within(card).findByRole('button', { name: 'Transfer' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Transfer Dana Whitfield' })
+    expect(await within(dialog).findByText('Cy Annex')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Bo User')).toBeNull() // not yourself
+    await userEvent.type(within(dialog).getByLabelText('Name, extension or number'), 'ada')
+    expect(within(dialog).queryByText('Cy Annex')).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: /Ada Front/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Transfer now' }))
+    expect(await within(screen.getByRole('region', { name: 'Recent calls' })).findByText(/Transferred\./)).toBeInTheDocument()
+    expect(f.gateway.received.find((m) => m.type === 'transfer')?.body).toMatchObject({ to: '100' })
+  })
+
+  it('attended transfer: talk first, then complete it; or cancel and get the caller back', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.ring()
+    const card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    const talkFirst = async () => {
+      await userEvent.click(await within(card).findByRole('button', { name: 'Transfer' }))
+      const dialog = await screen.findByRole('dialog')
+      await userEvent.type(within(dialog).getByLabelText('Name, extension or number'), '200')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Talk first' }))
+      return call('Cy Annex') // 200, named from the directory
+    }
+    let consult = await talkFirst()
+    expect(within(consult).getByText('Talking first, before a transfer')).toBeInTheDocument()
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent('On hold'))
+    expect(within(card).getByText('On hold for a transfer')).toBeInTheDocument()
+    await userEvent.click(within(consult).getByRole('button', { name: 'Cancel transfer' }))
+    await waitFor(() => expect(within(card).getByRole('button', { name: 'Hold' })).toBeInTheDocument())
+    consult = await talkFirst()
+    await userEvent.click(await within(consult).findByRole('button', { name: 'Complete transfer' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    await waitFor(() => expect(within(recent).getAllByText(/Transferred\./)).toHaveLength(2))
+    expect(f.gateway.received.filter((m) => m.type === 'transfer').map((m) => m.body)).toEqual([expect.objectContaining({ replaces: expect.any(String) })])
+  })
+
+  it('park says the slot', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.ring()
+    const card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await userEvent.click(await within(card).findByRole('button', { name: 'Park' }))
+    expect(await within(screen.getByRole('region', { name: 'Recent calls' })).findByText(/Parked in 5901\./)).toBeInTheDocument()
+  })
+
+  it('a gateway without hold, transfer or park offers none of them', async () => {
+    const f = fakeCalling({ gateway: { features: [] } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    await available()
+    f.gateway.ring()
+    const card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await within(card).findByRole('button', { name: 'Mute' })
+    for (const name of ['Hold', 'Transfer', 'Park']) expect(within(card).queryByRole('button', { name })).toBeNull()
+  })
+
+  it('911 is placed at once even with calls off, under an Emergency call banner, and says the microphone is not working', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.microphone.permission = 'denied'
+    app('/org/t1/calls', { f })
+    await screen.findByText(/The microphone is blocked/)
+    const dial = screen.getByRole('form', { name: 'Dial' })
+    await userEvent.type(within(dial).getByLabelText('Number to call'), '202')
+    expect(within(dial).getByRole('button', { name: 'Call' })).toBeDisabled()
+    await userEvent.clear(within(dial).getByLabelText('Number to call'))
+    await userEvent.type(within(dial).getByLabelText('Number to call'), '9911')
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call 911' }))
+    expect(await screen.findByText(/Emergency call/, { selector: 'strong' })).toBeInTheDocument()
+    const card = await call('911')
+    expect(within(card).getByText('Emergency call')).toBeInTheDocument()
+    expect(await within(card).findByText(/the 911 operator can’t hear you/)).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Hold' })).toBeNull()
+  })
+
+  it('the gateway’s line state shows: offline while the registry is stale', async () => {
+    const f = fakeCalling({ gateway: { line: { state: 'unavailable', reason: 'registry_stale' } as never } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    expect(await screen.findByText(/calls from this browser are paused/)).toBeInTheDocument()
+    expect(screen.getAllByText('Offline').length).toBeGreaterThan(0)
+  })
+})
+
+describe('the session ends', () => {
+  it('signed out (4410): the key is deleted, and the page says so and offers to set up again', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.signOut()
+    expect(await screen.findByText('This browser was signed out of calls.', {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Set up again' })).toBeInTheDocument()
+    await waitFor(() => expect(f.store.records.size).toBe(0))
+  })
+
+  it('another tab has the device: "Use here" takes it', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.locks.elsewhere.add(lockName(DEVICE_ID))
+    app('/org/t1/calls', { f })
+    expect(await screen.findByText('Calls are open in another tab.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Use here' }))
+    await available()
+    expect(f.locks.holds(lockName(DEVICE_ID))).toBe(true)
+  })
+
+  it('a call rings on every page, through the banner, and can be answered and hung up there', async () => {
+    const { f } = app('/org/t1/my-phone', { routes: { 'GET /me/devices': { devices: [] } } })
+    await available()
+    f.gateway.ring()
+    const banner = await screen.findByRole('alert')
+    expect(banner).toHaveTextContent('Incoming call from Dana Whitfield')
+    await userEvent.click(within(banner).getByRole('button', { name: 'Answer' }))
+    const bars = document.querySelector('.pv-callbars') as HTMLElement
+    await userEvent.click(await within(bars).findByRole('button', { name: 'Mute' }))
+    expect(await within(bars).findByRole('button', { name: 'Unmute' })).toBeInTheDocument()
+    expect(within(bars).getByRole('status')).toHaveTextContent(/Dana Whitfield \(724\) 555-0199 · 0:0\d · Muted/)
+    expect(within(bars).getByRole('link', { name: 'Calls' })).toHaveAttribute('href', '/org/t1/calls')
+    await userEvent.click(within(bars).getByRole('button', { name: 'Hang up' }))
+    await waitFor(() => expect(document.querySelector('.pv-callbars')).toBeNull())
+  })
+
+  it('sound that the browser keeps off is offered from the banner', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.ringer.isLocked = true
+    app('/org/t1/my-phone', { f, routes: { 'GET /me/devices': { devices: [] } } })
+    await available()
+    await userEvent.click(await screen.findByRole('button', { name: 'Click to turn on sound for incoming calls' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Click to turn on sound for incoming calls' })).toBeNull())
+  })
+})
+
+const dev = (o: Partial<AppDevice>): AppDevice => ({
+  id: DEVICE_ID, user: 'u-bo', site_id: 's1', person_id: 'p1', enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS', app_version: '0.1.0',
+  label: 'Chrome on macOS', key_hint: '0a1b2c3d', created_at: '2026-12-10T09:00:00Z', last_seen_at: null, state: 'active', revoked_at: null, revoked_reason: '',
+  tenant_id: 't1', organization: 'Cedar Works', ...o,
+})
+
+describe('My phone', () => {
+  it('lists your lines and devices, marks this browser, and signs devices out', async () => {
+    let devices = [dev({}), dev({ id: 'd2', label: '', model: '', platform: 'ios', last_seen_at: new Date().toISOString() }), dev({ id: 'd3', state: 'signed_out' })]
+    const { f, calls } = app('/org/t1/my-phone', { routes: {
+      'GET /me/devices': () => ({ devices }),
+      'DELETE /me/devices/d2': () => { devices = devices.filter((d) => d.id !== 'd2'); return null },
+      [`DELETE /me/devices/${DEVICE_ID}`]: () => { devices = devices.filter((d) => d.id !== DEVICE_ID); return null },
+    } })
+    await available()
+    expect(screen.getByText('Where calls ring: Everywhere. Your admin sets this.')).toBeInTheDocument()
+    const table = await screen.findByRole('table')
+    expect(within(table).getAllByRole('row')).toHaveLength(3) // the heading and two active devices
+    expect(within(table).getByText('This browser')).toBeInTheDocument()
+    expect(within(table).getByText('iPhone app', { selector: 'strong' })).toBeInTheDocument()
+    expect(within(table).getByText('just now')).toBeInTheDocument()
+    await userEvent.click(within(within(table).getAllByRole('row')[2]).getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2))
+    await userEvent.click(within(table).getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByText('Make and take calls in this browser.')).toBeInTheDocument()
+    expect(f.store.records.size).toBe(0)
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/me/devices/d2', `/me/devices/${DEVICE_ID}`])
+    expect(await screen.findByText('None yet.')).toBeInTheDocument()
+  })
+
+  it('a sign-out the API refuses says why', async () => {
+    app('/org/t1/my-phone', { routes: {
+      'GET /me/devices': { devices: [dev({ id: 'd2' })] },
+      'DELETE /me/devices/d2': new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 }),
+    } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not found')
+  })
+})
+
+// ---- admins: the app on the Users page ----
+
+const PS = {
+  id: 'ps1', status: 'ready', domain: 'k3x9q2.sip.photoninfra.xyz', instance: 'colo-a', published_version: 3, adopted: false, apps: true, draft_updated_at: '2026-11-13T12:00:00Z',
+  draft: { version: 1, users: { 'u-ada': { name: 'Ada Front', site: 's1', extension: '100', ring: 'app' }, 'u-bo': { name: 'Bo User', site: 's1', extension: '201', ring: 'app' },
+    'u-new': { name: 'New Hire', site: 's1', extension: '202' } } },
+  problems: [], drift: { checked_at: null, changed: 0, missing: 0, extra: [] },
+}
+const LINKS: Links = {
+  users: [
+    { user: 'u-ada', name: 'Ada Front', extension: '100', site_id: 's1', email: 'ada@example.com', link: null, suggested: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }] },
+    { user: 'u-bo', name: 'Bo User', extension: '201', site_id: 's1', email: null, link: { person_id: 'p2', name: 'Bo User', email: 'bo@example.com', linked_by: 'Ada Owner', linked_at: '2026-12-10T09:00:00Z' }, suggested: [] },
+  ],
+  people: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }, { person_id: 'p2', name: 'Bo User', email: 'bo@example.com' }],
+}
+const CODES: PairingCode[] = [{ id: 'c1', user: 'u-bo', hint: 'K7', created_by: 'Ada Owner', created_at: '2026-12-12T09:00:00Z', expires_at: '2026-12-12T09:15:00Z', used_at: null, canceled_at: null }]
+
+function users(me = meWith(OWNER), extra: Record<string, unknown> = {}) {
+  return app('/org/t1/users', { me, enrolled: false, lines: [], routes: {
+    'GET /tenants/t1/phone-system': PS, 'GET /tenants/t1/sites': [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'America/New_York' }],
+    'GET /tenants/t1/phone-system/links': LINKS, 'GET /tenants/t1/devices': { devices: [dev({ person_name: 'Bo User' })] },
+    'GET /tenants/t1/phone-system/pairing-codes': { codes: CODES }, ...extra,
+  } })
+}
+
+describe('the app on the Users page', () => {
+  it('shows each user’s link and devices, and narrows the app-only note to people with no device', async () => {
+    users()
+    const table = await screen.findByRole('table')
+    expect(await within(table).findByText('PhotonVox app')).toBeInTheDocument()
+    const row = (name: string) => within(table).getByText(name, { selector: 'strong' }).closest('tr') as HTMLElement
+    expect(within(row('Ada Front')).getByText(/Not linked · suggested: Ada Owner/)).toBeInTheDocument()
+    expect(within(row('Ada Front')).getByText(/Calls will go/)).toBeInTheDocument() // app only, and no device
+    expect(within(row('Bo User')).getByText(/1 device/)).toBeInTheDocument()
+    expect(within(row('Bo User')).queryByText(/Calls will go/)).toBeNull() // app only, with a device
+    expect(within(row('New Hire')).getByText('Publish first')).toBeInTheDocument()
+  })
+
+  it('links all suggested people, one request each', async () => {
+    const { calls } = users(meWith(OWNER), { 'PUT /tenants/t1/phone-system/users/u-ada/link': { user: 'u-ada', person_id: 'p1' } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Link all suggested (1)' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])).toEqual([['/tenants/t1/phone-system/users/u-ada/link', { person_id: 'p1' }]]))
+  })
+
+  it('manages one user: link, unlink, sign a device out, and pair a phone with a one-time code', async () => {
+    const { calls } = users(meWith(OWNER), {
+      'PUT /tenants/t1/phone-system/users/u-ada/link': { user: 'u-ada' }, 'DELETE /tenants/t1/phone-system/users/u-bo/link': { user: 'u-bo', devices_signed_out: 1 },
+      [`DELETE /tenants/t1/devices/${DEVICE_ID}`]: dev({ state: 'signed_out' }), 'DELETE /tenants/t1/phone-system/pairing-codes/c1': null,
+      'DELETE /tenants/t1/phone-system/pairing-codes/c2': null,
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': { id: 'c2', code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() },
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Ada Front' }))
+    let dialog = await screen.findByRole('dialog', { name: 'PhotonVox app: Ada Front (100)' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link Ada Owner' }))
+    await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
+    dialog = await screen.findByRole('dialog', { name: 'PhotonVox app: Bo User (201)' })
+    expect(within(dialog).getByText(/Linked to/)).toHaveTextContent('Linked to Bo User (bo@example.com), by Ada Owner.')
+    expect(within(dialog).getByRole('button', { name: 'Link' })).toBeDisabled()
+    await userEvent.selectOptions(within(dialog).getByLabelText('Link to'), 'p1')
+    expect(within(dialog).getByRole('button', { name: 'Link' })).toBeEnabled()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink' }))
+    await userEvent.click(within(within(dialog).getByRole('region', { name: 'Devices' })).getByRole('button', { name: 'Sign out' }))
+    expect(within(dialog).getByText(/A code starting/)).toHaveTextContent('A code starting K7, made by Ada Owner, is waiting')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel code' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
+    const pair = await screen.findByRole('dialog', { name: 'Pair a phone for Bo User' })
+    expect(within(pair).getByLabelText('Pairing code')).toHaveTextContent('K7QD-3MWX')
+    expect(within(pair).getByText('https://vox.test/pair#K7QD3MWX')).toBeInTheDocument()
+    expect(within(pair).getByRole('timer')).toHaveTextContent(/Expires in 1[45]:\d\d/)
+    await userEvent.click(within(pair).getByRole('button', { name: 'Cancel code' }))
+    expect(await screen.findByRole('dialog', { name: 'PhotonVox app: Bo User (201)' })).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
+      '/tenants/t1/phone-system/users/u-bo/link', `/tenants/t1/devices/${DEVICE_ID}`, '/tenants/t1/phone-system/pairing-codes/c1', '/tenants/t1/phone-system/pairing-codes/c2',
+    ])
+  })
+
+  it('a refused pairing code says why, and an expired code says so', async () => {
+    users(meWith(OWNER), {
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': new Response(JSON.stringify({ detail: { code: 'organization_suspended', detail: 'This organization is suspended.' } }), { status: 403 }),
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This organization is suspended.')
+  })
+
+  it('needs vox.phone.enroll: a viewer sees no app column and nothing is asked for', async () => {
+    const viewer = { ...OWNER, role: 'user' as const, capabilities: ['vox.phone_system.view', 'vox.self.manage'] }
+    const { calls } = users(meWith(viewer))
+    await screen.findByRole('table')
+    expect(screen.queryByText('PhotonVox app')).toBeNull()
+    expect(calls.some((c) => c.path.includes('/links') || c.path.endsWith('/devices') || c.path.includes('pairing-codes'))).toBe(false)
+  })
+
+  it('a plain user is not shown the Users page at all', async () => {
+    app('/org/t1/users', { lines: [] })
+    expect(await screen.findByText('Your role doesn’t include this page.')).toBeInTheDocument()
+  })
+})
+
+describe('more of the softphone', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('a call’s timer and the banner’s count every second', async () => {
+    const { f } = app('/org/t1/my-phone', { routes: { 'GET /me/devices': { devices: [] } } })
+    await available()
+    f.gateway.ring()
+    const banner = await screen.findByRole('alert')
+    await userEvent.click(within(banner).getByRole('button', { name: 'Answer' }))
+    const bars = document.querySelector('.pv-callbars') as HTMLElement
+    await waitFor(() => expect(within(bars).getByRole('status')).toHaveTextContent('· 0:01'), { timeout: 2500 })
+    await userEvent.click(within(bars).getByRole('link', { name: 'Calls' }))
+    const card = await call()
+    const first = within(card).getByRole('status').textContent
+    await waitFor(() => expect(within(card).getByRole('status').textContent).not.toBe(first), { timeout: 2500 })
+  })
+
+  it('a call can be declined from the banner', async () => {
+    const { f } = app('/org/t1/my-phone', { routes: { 'GET /me/devices': { devices: [] } } })
+    await available()
+    f.gateway.ring()
+    await userEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(f.gateway.received.some((m) => m.type === 'decline')).toBe(true))
+  })
+
+  it('after a sign-out, "Set up again" makes a new device', async () => {
+    const { f } = app('/org/t1/calls', { routes: {
+      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-0000000000b1', gateway_url: FAKE_URL, line: { user: 'u-bo', extension: '201', name: 'Bo User' } },
+    } })
+    await available()
+    f.gateway.signOut()
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up again' }, { timeout: 3000 }))
+    await available()
+    expect(f.store.records.get('t1:u-bo')?.device_id).toBe('6a9e2f14-3b7c-4d18-a5e0-0000000000b1')
+  })
+
+  it('with two lines, the dialer asks which one to call from', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.enrolled('t1', 'u-desk', '6a9e2f14-3b7c-4d18-a5e0-0000000000d0')
+    app('/org/t1/calls', { f, lines: [LINE, { ...LINE, user: 'u-desk', extension: '100', name: 'Front desk' }] })
+    await waitFor(() => expect(screen.getAllByText('Available')).toHaveLength(2), { timeout: 3000 })
+    const dial = screen.getByRole('form', { name: 'Dial' })
+    await userEvent.selectOptions(within(dial).getByLabelText('Call from'), 't1:u-desk')
+    expect(within(dial).getByLabelText('Call from')).toHaveValue('t1:u-desk')
+  })
+
+  it('a transfer target that is not a number is refused in words', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    f.gateway.ring()
+    const card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await userEvent.click(await within(card).findByRole('button', { name: 'Transfer' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.type(within(dialog).getByLabelText('Name, extension or number'), '+')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Transfer now' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter a number or extension to call.')
+  })
+
+  it('this browser cannot be signed out during a 911 call', async () => {
+    app('/org/t1/calls', { routes: { 'GET /me/devices': { devices: [dev({})] } } })
+    await available()
+    await userEvent.type(within(screen.getByRole('form', { name: 'Dial' })).getByLabelText('Number to call'), '911')
+    await userEvent.click(screen.getByRole('button', { name: 'Call 911' }))
+    await call('911')
+    await userEvent.click(screen.getByRole('link', { name: 'My phone' }))
+    const table = await screen.findByRole('table')
+    expect(within(table).getByRole('button', { name: 'Sign out' })).toBeDisabled()
+  })
+
+  it('the Calls page offers to turn sound on', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.ringer.isLocked = true
+    app('/org/t1/calls', { f })
+    await userEvent.click(await screen.findByRole('button', { name: 'Click to turn on sound for incoming calls' }, { timeout: 3000 }))
+    expect(f.ringer.unlocks).toBe(1)
+  })
+
+  it('a development build with VITE_FAKE_CALLING loads the fake (and the page waits for it)', async () => {
+    vi.stubEnv('VITE_FAKE_CALLING', '1')
+    renderApp(<App />, { route: '/org/t1/calls', me: meWith(USER), bare: true, routes: { 'GET /tenants/t1/me/lines': { lines: [LINE] } } })
+    // Calls shows "Loading calls…" until the fake's module is in; then the fake, against the build's own (empty) gateway list.
+    expect(await screen.findByText('Calling isn’t available in this build.')).toBeInTheDocument()
+  })
+
+  it('an admin links a chosen person, closes the pairing code, and sees a failed "link all" said', async () => {
+    const { calls } = users(meWith(OWNER), {
+      'PUT /tenants/t1/phone-system/users/u-ada/link': new Response(JSON.stringify({ detail: { code: 'not_a_member', detail: 'Only a member of this organization can be linked.' } }), { status: 422 }),
+      'PUT /tenants/t1/phone-system/users/u-bo/link': { user: 'u-bo' },
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': { id: 'c2', code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + 1500).toISOString() },
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Link all suggested (1)' }))
+    expect(await screen.findByText('Only a member of this organization can be linked.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.selectOptions(within(dialog).getByLabelText('Link to'), 'p1')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link' }))
+    await waitFor(() => expect(calls.find((c) => c.path === '/tenants/t1/phone-system/users/u-bo/link')?.body).toEqual({ person_id: 'p1' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
+    const pair = await screen.findByRole('dialog', { name: 'Pair a phone for Bo User' })
+    await waitFor(() => expect(within(pair).getByRole('alert')).toHaveTextContent('Expired'), { timeout: 3000 })
+    await userEvent.click(within(pair).getByRole('button', { name: 'Done' }))
+    expect(await screen.findByRole('dialog', { name: 'PhotonVox app: Bo User (201)' })).toBeInTheDocument()
+  })
+})
+

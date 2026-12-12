@@ -5,6 +5,8 @@ import { orgPath, useOrgPath, useTenant } from '../auth/TenantContext'
 import { AppShell, type NavGroup, type NavItem } from '../shell/AppShell'
 import { loadApps } from '../shell/AppSwitcher'
 import { settingsTabs } from '../pages/Hubs'
+import { useCalling } from '../calling/CallingProvider'
+import { CallBanner, useCallBanner } from './CallBanner'
 
 /** "Manage organization": people, sites and products are managed in the PhotonID directory app, not here. */
 export const DIRECTORY_URL = config.directoryAppUrl
@@ -18,6 +20,8 @@ export function Layout() {
   const at = useOrgPath()
   const nav = useNavigate()
   const siteMatch = useMatch('/org/:orgSlug/site/:siteSlug/*')
+  const calling = useCalling()
+  const callBanner = useCallBanner()
   // Photon staff may belong to no organization at all: they still get the shell, with Platform.
   if (!current && !me?.is_staff) return <NoOrganization />
 
@@ -38,6 +42,11 @@ export function Layout() {
   const visible = items.filter((i) => !i.cap || can(i.cap))
   // An admin has both; the self-service page is for people who have nothing else.
   const trimmed = visible.some((i) => i.to === at('')) ? visible.filter((i) => i.to !== at('/my-phone')) : visible
+  // Calls (the browser softphone, docs/A1-PLAN.md §13.2) only where this organization has a line a device can use now. It is kept out of
+  // the trimming above: admins make calls too. It goes after the Dashboard, or first.
+  if (current && can('vox.self.manage') && calling?.callable(current.id)) {
+    trimmed.splice(trimmed[0]?.to === at('') ? 1 : 0, 0, { to: at('/calls'), label: 'Calls', icon: 'calls' })
+  }
   const groups: NavGroup[] = [{ items: trimmed.map(({ cap: _cap, ...i }) => i) }]
   const footer: NavItem[] = []
   if (current && settingsTabs(can).length > 0) footer.push({ to: at('/settings'), label: 'Settings', icon: 'settings' })
@@ -63,13 +72,16 @@ export function Layout() {
           {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       ) : <span className="ph-hint">{current.name}</span>}
-      banner={current?.status === 'suspended' ? (
-        <div className="ph-banner ph-banner-warning" role="alert">
-          This organization’s PhotonVox plan needs attention: new numbers and outside calling beyond the usual are paused. Phones, incoming calls and 911 keep working.
-        </div>
-      ) : ends ? (
-        <div className="ph-banner ph-banner-info" role="status">Your access to {current?.name} ends {ends.toLocaleString()}.</div>
-      ) : undefined}
+      banner={callBanner || current?.status === 'suspended' || ends ? <>
+        {callBanner && calling && <CallBanner calling={calling} />}
+        {current?.status === 'suspended' ? (
+          <div className="ph-banner ph-banner-warning" role="alert">
+            This organization’s PhotonVox plan needs attention: new numbers and outside calling beyond the usual are paused. Phones, incoming calls and 911 keep working.
+          </div>
+        ) : ends && (
+          <div className="ph-banner ph-banner-info" role="status">Your access to {current?.name} ends {ends.toLocaleString()}.</div>
+        )}
+      </> : undefined}
       account={{
         name: who,
         detail: me?.email && me.email !== who ? me.email : undefined,

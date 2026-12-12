@@ -4,6 +4,10 @@ import { useAuth } from './auth/AuthContext'
 import { DevTokenPage } from './auth/DevTokenPage'
 import { OrgRoute, orgPath, rememberedTenant, TenantProvider, ToCurrentOrg, useTenant } from './auth/TenantContext'
 import { isIntegrator, Layout } from './components/Layout'
+import { CallingProvider } from './calling/CallingProvider'
+import type { CallingDeps } from './calling/deps'
+import { CallsPage } from './pages/Calls'
+import { MyPhonePage } from './pages/MyPhone'
 import { CustomersPage } from './pages/Customers'
 import { DashboardPage } from './pages/Dashboard'
 import { NotForYou, PlatformHub, SettingsHub, SettingsIndex } from './pages/Hubs'
@@ -15,7 +19,7 @@ import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
 import { SitesPage } from './pages/Sites'
 import {
-  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, MyPhonePage, PhonesPage,
+  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, PhonesPage,
   TemplatesPage, UpstreamsPage,
 } from './pages/Soon'
 import { TeamPage } from './pages/Team'
@@ -24,8 +28,9 @@ import { AccessPending, CallbackRoute, NoAccess, RequireSignIn, SignedOutRoute, 
 import { EntryPage } from './pages/Entry'
 
 /** Everything but the auth routes needs a session. Signed out: straight to PhotonID with the deep link kept (the suite's sign-in contract, ph-auth).
- *  A 401 just after signing in, and any 403, are pages here: never another redirect. */
-function Protected() {
+ *  A 401 just after signing in, and any 403, are pages here: never another redirect. The browser softphone sits above every organization's
+ *  pages, so a call survives navigation and organization switches (docs/A1-PLAN.md §13.2); `calling` replaces the browser in tests. */
+function Protected({ calling }: { calling?: CallingDeps }) {
   const { status, error, source, signIn, signOut } = useAuth()
   const out = () => void signOut()
   if (status === 'loading') return <SigningIn logo={logo} title="Loading" hint="Opening PhotonVox." />
@@ -39,9 +44,11 @@ function Protected() {
   if (status === 'signOutFailed') return <div className="ph-auth"><div className="ph-card"><h1>Sign out</h1><p className="ph-error" role="alert">Sign-out did not complete. Try again.</p><button className="ph-btn" onClick={out}>Try again</button></div></div>
   if (status === 'error') return <div className="ph-auth"><div className="ph-card"><h1>Something went wrong</h1><p className="ph-error">{error}</p><button className="ph-btn" onClick={() => location.reload()}>Try again</button></div></div>
   return (
-    <TenantProvider>
-      <Outlet />
-    </TenantProvider>
+    <CallingProvider deps={calling}>
+      <TenantProvider>
+        <Outlet />
+      </TenantProvider>
+    </CallingProvider>
   )
 }
 
@@ -96,21 +103,22 @@ function PlatformOnly() {
   return me?.is_staff ? <Outlet /> : <Navigate to="/" replace />
 }
 
-const LEGACY = ['overview', 'phone-system', 'users', 'phones', 'numbers', 'call-flows', 'sites', 'monitor', 'my-phone', 'settings']
+const LEGACY = ['overview', 'phone-system', 'users', 'phones', 'numbers', 'call-flows', 'sites', 'monitor', 'my-phone', 'calls', 'settings']
 
-export function App() {
+export function App({ calling }: { calling?: CallingDeps } = {}) {
   return (
     <Routes>
       {/* `/login` is the development paste-a-token page; in production an old address for home. There is no sign-in page. */}
       <Route path="/login" element={<DevTokenPage />} />
       <Route path="/auth/callback" element={<Callback />} />
       <Route path="/auth/signed-out" element={<SignedOut />} />
-      <Route element={<Protected />}>
+      <Route element={<Protected calling={calling} />}>
         {/* An organization's pages live at /org/<slug>/… (the suite's addresses: switching product keeps the organization and site). */}
         <Route path="org/:orgSlug" element={<OrgRoute />}>
           <Route element={<Layout />}>
             <Route index element={<OrgHome />} />
             <Route path="my-phone" element={<MyPhonePage />} />
+            <Route path="calls" element={<CallsPage />} />
             <Route element={<Needs cap="vox.phone_system.view" />}>
               <Route path="phone-system" element={<OverviewPage />} />
               <Route path="overview" element={<Navigate to="../phone-system" replace />} />
