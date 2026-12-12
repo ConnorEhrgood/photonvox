@@ -1,0 +1,364 @@
+"""Phones (ARCHITECTURE §13, §14): what the scan screen needs for a site, adding a phone by its MAC and serial (scanned, typed or pasted) for
+a user, a new user or nobody yet, its live card (added, online in GDMS, registered on the engine), removing it, and GDMS's push notices.
+
+The decisions are app/phones/rules.py's; the GDMS steps run as the system (app/phones/enroll.py), first straight after the request (a
+background task) and then by the worker until they are done. Every route answers only for the sites the person reaches with the capability
+it asks (`vox.phone.enroll` to add or remove, `vox.phone_system.view` to look); another organization's phones read as "not found".
+"""
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app import audit
+from app.compiler.compile import CompileError, compile_plan
+from app.db import SystemSession, get_db
+from app.deps import Ctx, Who, platform_admin, require
+from app.document import importer
+from app.document.model import Label, PhoneSystem as Document
+from app.document.validate import RESERVED
+from app.engine import service
+from app.gdms import credentials
+from app.gdms.client import colon
+from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
+from app.phones import enroll, rules
+from app.routes.tenants import visible_sites
+
+router = APIRouter(prefix="/tenants/{tenant_id}")
+notify = APIRouter()
+platform = APIRouter(prefix="/platform")
+ENROLL, BUILD, VIEW = "vox.phone.enroll", "vox.phone_system.build", "vox.phone_system.view"
+EXT = re.compile(r"^[1-8][0-9]{1,4}$")
+
+
+def get_client_factory() -> enroll.ClientFactory:  # overridden in tests
+    return enroll.default_client
+
+
+def _who(ctx: Ctx) -> Dict[str, Any]:
+    return {"actor_id": ctx.who.id, "actor_label": ctx.who.label, "actor_source": ctx.grant.source, "tenant_id": ctx.tenant_id}
+
+
+def _ps(db: Session, ctx: Ctx) -> Optional[PhoneSystem]:
+    return db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == ctx.tenant_id)).scalar_one_or_none()
+
+
+def _published(db: Session, ps: Optional[PhoneSystem]) -> Optional[Document]:
+    if ps is None or ps.published_version is None:
+        return None
+    v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one()
+    return Document.model_validate(v.document)
+
+
+def _connected() -> bool:
+    with SystemSession() as s:       # the connection is the system's own (its secrets): only whether it exists is read here
+        return s.execute(select(func.count()).select_from(GdmsConnection)).scalar() > 0
+
+
+def _instance(ps: PhoneSystem) -> PbxInstance:
+    with SystemSession() as s:
+        i = s.get(PbxInstance, ps.instance_id)
+        s.expunge(i)
+        return i
+
+
+class _Site:
+    """One site's facts for the rules, gathered once per request."""
+
+    def __init__(self, db: Session, ctx: Ctx, site_id: uuid.UUID) -> None:
+        reached = {s.id: s for s in visible_sites(db, ctx, ENROLL)}
+        self.site = reached.get(site_id)
+        self.ps = _ps(db, ctx)
+        self.doc = _published(db, self.ps)
+        validated = False
+        if self.doc is not None and str(site_id) in self.doc.sites:
+            key = self.doc.sites[str(site_id)].emergency_location
+            validated = db.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == site_id, EmergencyLocation.key == key,
+                                                                   EmergencyLocation.status == "validated")).scalar_one_or_none() is not None
+        instance = _instance(self.ps) if self.ps is not None else None
+        self.facts = rules.Facts(site_reached=self.site is not None and ctx.can(ENROLL, site_id), gdms=_connected(),
+                                 published=self.doc is not None, adopted=bool(self.ps is not None and self.ps.adoption is not None),
+                                 simulated=bool(instance is not None and instance.simulated), address_validated=validated)
+
+
+def _refuse(r: Optional[rules.Refusal]) -> None:
+    if r:
+        raise HTTPException(r[0], {"code": r[1], "detail": r[2]})
+
+
+def _user_view(doc: Optional[Document], key: Optional[str]) -> Optional[Dict[str, str]]:
+    u = doc.users.get(key) if (doc is not None and key) else None
+    return {"key": key, "name": u.name, "extension": u.extension} if u else None
+
+
+def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = None) -> Dict[str, Any]:
+    g = p.gdms or {}
+    out = {"id": str(p.id), "mac": colon(p.mac), "serial": p.serial, "model": p.model or g.get("model", ""), "site_id": str(p.site_id),
+           "user": _user_view(doc, p.user_key) or ({"key": p.user_key, "name": "", "extension": p.extension or ""} if p.user_key else None),
+           "state": p.state,
+           "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
+           "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
+           "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
+           "warnings": _warnings(p.mac, p.serial)}
+    if enrollment is not None:
+        out["enrollment"] = {"state": enrollment.state, "steps": list(enrollment.steps or []), "waiting_for_publish":
+                             enrollment.wait_version is not None and "published" not in (enrollment.steps or []), "retrying": enrollment.error_code == "retrying"}
+    return out
+
+
+def _warnings(mac: str, serial: str) -> List[str]:
+    out = []
+    if not rules.is_grandstream(mac):
+        out.append("This MAC is not one of Grandstream's. Check it against the label.")
+    if not rules.serial_matches_mac(serial, mac):
+        out.append("The serial number does not end with the MAC's last six characters, as Grandstream's usually do. Check both.")
+    return out
+
+
+def _latest(db: Session, phone_id: uuid.UUID) -> Optional[Enrollment]:
+    return db.execute(select(Enrollment).where(Enrollment.phone_id == phone_id).order_by(Enrollment.created_at.desc())).scalars().first()
+
+
+def _run_now(enrollment_id: uuid.UUID, factory: enroll.ClientFactory) -> None:
+    """After the response: the steps as far as they go now (the worker carries on with anything left)."""
+    with SystemSession() as s:
+        try:
+            enroll.run_one(s, enrollment_id, factory)
+        except Exception:  # noqa: BLE001 - the worker retries; a background task must never raise into the server
+            enroll.log.exception("enrollment %s: the first try failed", enrollment_id)
+
+
+# ---- the scan screen ----
+
+@router.get("/phones/setup")
+def setup(site_id: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The sites this person may add phones at, each with whether phones can be added there now and, if not, why (the 911 rule is said
+    here, before any scan); for the chosen site, its users and the next free extension."""
+    sites = []
+    for s in visible_sites(db, ctx, ENROLL):
+        refused = rules.site_refusal(_Site(db, ctx, s.id).facts)
+        sites.append({"id": str(s.id), "slug": s.slug, "name": s.name, "ready": refused is None,
+                      "code": refused[1] if refused else "", "reason": refused[2] if refused else ""})
+    out: Dict[str, Any] = {"sites": sites, "site": None, "users": [], "next_extension": None}
+    if site_id is not None and any(x["id"] == str(site_id) for x in sites):
+        f = _Site(db, ctx, site_id)
+        out["site"] = str(site_id)
+        if f.doc is not None:
+            taken = {p.user_key for p in db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed")).scalars()}
+            out["users"] = sorted(({"key": k, "name": u.name, "extension": u.extension, "has_phone": k in taken}
+                                   for k, u in f.doc.users.items() if u.site == str(site_id)), key=lambda u: u["name"].lower())
+            out["next_extension"] = _next_extension(f.doc, _draft(f.ps))
+    return out
+
+
+def _draft(ps: Optional[PhoneSystem]) -> Document:
+    return Document.model_validate(ps.draft if ps is not None and ps.draft else {"version": 1})
+
+
+def _used(*docs: Document) -> set:
+    return {x.extension for d in docs for part in (d.users, d.doors, d.pages) for x in part.values()}
+
+
+def _next_extension(doc: Document, draft: Document) -> str:
+    used = _used(doc, draft)
+    return next(str(n) for n in range(100, 100000) if str(n) not in used and str(n) not in RESERVED)
+
+
+# ---- phones ----
+
+@router.get("/phones")
+def list_phones(site: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(require(VIEW, sites=True)),
+                db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    sites = {s.id for s in visible_sites(db, ctx, VIEW)}
+    if site is not None:
+        sites &= {site}
+    doc = _published(db, _ps(db, ctx))
+    rows = db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed", Phone.site_id.in_(sites or {uuid.UUID(int=0)}))
+                      .order_by(Phone.created_at.desc())).scalars().all()
+    return [_view(p, doc, _latest(db, p.id)) for p in rows]
+
+
+def _phone(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone:
+    p = db.get(Phone, phone_id)
+    if p is None or p.tenant_id != ctx.tenant_id or p.site_id not in {s.id for s in visible_sites(db, ctx, capability)} \
+            or not ctx.can(capability, p.site_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_phone", "detail": "There is no such phone."})
+    return p
+
+
+@router.get("/phones/{phone_id}")
+def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    p = _phone(db, ctx, phone_id, VIEW)
+    return _view(p, _published(db, _ps(db, ctx)), _latest(db, p.id))
+
+
+class Assign(BaseModel):
+    kind: str = Field(pattern=r"^(user|new|none)$")
+    user: Optional[str] = Field(None, max_length=40)
+    name: Optional[Label] = None
+    extension: Optional[str] = Field(None, max_length=5)
+
+
+class EnrollIn(BaseModel):
+    site_id: uuid.UUID
+    mac: str = Field(max_length=40)
+    serial: str = Field(max_length=40)
+    assign: Assign
+
+
+def _new_user(db: Session, ctx: Ctx, f: _Site, body: EnrollIn) -> Tuple[str, str, int]:
+    """Add the new user to the published phone system and queue that version (and to the draft, so the builder shows them). Returns the
+    user's key, extension and the version to wait for."""
+    a = body.assign
+    if not a.name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_name", "detail": "Give the new user a name."})
+    draft = _draft(f.ps)
+    if a.extension:
+        if not EXT.fullmatch(a.extension) or a.extension in RESERVED:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_extension", "detail":
+                                "An extension is 2 to 5 digits, not starting with 0 or 9, and not a service code."})
+        if a.extension in _used(f.doc, draft):
+            raise HTTPException(status.HTTP_409_CONFLICT, {"code": "extension_taken", "detail": f"Extension {a.extension} is taken."})
+    ext = a.extension or _next_extension(f.doc, draft)
+    key = importer._slug(a.name, set(f.doc.users) | set(draft.users))
+    user = {"name": a.name, "site": str(body.site_id), "extension": ext}
+    live = f.doc.model_dump(mode="json")
+    new = Document.model_validate({**live, "users": {**live["users"], key: user}})
+    # Who may: rules.enroll_refusal already required vox.phone_system.build at this site, and the change adds one user at this site and nothing
+    # else (app/document/policy.py would ask no more of it).
+    if service.busy(db, f.ps):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": "A change to the phone system is being published. Try again in a minute."})
+    try:
+        compile_plan(new, service.context(db, f.ps, _instance(f.ps)))
+    except CompileError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "not_publishable", "detail": str(e)})
+    v = service.queue(db, f.ps, new.model_dump(mode="json"), ctx.who.id, ctx.who.label, f"user {a.name} added with a phone")
+    d = draft.model_dump(mode="json")
+    f.ps.draft = {**d, "users": {**d["users"], key: user}}
+    f.ps.draft_updated_at = utcnow()
+    db.flush()
+    audit.record(db, **_who(ctx), action="phone_system.user_added_for_phone", target_type="phone_system", target_id=f.ps.id, user=key,
+                 extension=ext, version=v.number)
+    return key, ext, v.number
+
+
+@router.post("/phones", status_code=202)
+def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
+              factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+    mac, serial = rules.normalize_mac(body.mac), rules.normalize_serial(body.serial)
+    if mac is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_mac", "detail": "That is not a MAC address (12 letters A–F and digits)."})
+    if serial is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_serial", "detail": "That is not a serial number (letters and digits)."})
+    f = _Site(db, ctx, body.site_id)
+    with SystemSession() as s:          # a MAC is one live phone in all of PhotonVox, whichever organization holds it
+        taken = s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
+    a = body.assign
+    u = f.doc.users.get(a.user) if (f.doc is not None and a.user) else None
+    choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(body.site_id),
+                          can_build=ctx.can(BUILD, body.site_id))
+    _refuse(rules.enroll_refusal(f.facts, taken, choice))
+    key, ext, wait = (a.user, u.extension, None) if a.kind == "user" else (None, None, None)
+    if a.kind == "new":
+        key, ext, wait = _new_user(db, ctx, f, body)
+    phone = Phone(tenant_id=ctx.tenant_id, site_id=body.site_id, phone_system_id=f.ps.id, mac=mac, serial=serial, user_key=key, extension=ext,
+                  created_by=ctx.who.id, created_by_label=ctx.who.label[:320])
+    db.add(phone)
+    db.flush()
+    e = Enrollment(tenant_id=ctx.tenant_id, phone_id=phone.id, kind="add", wait_version=wait)
+    db.add(e)
+    db.flush()
+    audit.record(db, **_who(ctx), action="phone.add_requested", target_type="phone", target_id=phone.id, mac=mac, site=body.site_id, user=key,
+                 new_user=a.kind == "new")
+    db.commit()
+    if wait is None:
+        background.add_task(_run_now, e.id, factory)
+    return _view(phone, f.doc, e)
+
+
+@router.post("/phones/{phone_id}/retry", status_code=202)
+def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
+          factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+    p = _phone(db, ctx, phone_id, ENROLL)
+    if p.state != "failed":
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed", "detail": "Only a phone that could not be added can be tried again."})
+    last = _latest(db, p.id)
+    p.state, p.error_code, p.error = "enrolling", "", ""
+    e = Enrollment(tenant_id=ctx.tenant_id, phone_id=p.id, kind="add", wait_version=last.wait_version if last else None)
+    db.add(e)
+    db.flush()
+    audit.record(db, **_who(ctx), action="phone.retry_requested", target_type="phone", target_id=p.id, mac=p.mac)
+    db.commit()
+    background.add_task(_run_now, e.id, factory)
+    return _view(p, _published(db, _ps(db, ctx)), e)
+
+
+@router.delete("/phones/{phone_id}", status_code=202)
+def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
+                 factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+    """Delete the phone in GDMS and record it removed. Its extension and the user stay. (Rotating the extension's password is deferred:
+    docs/GDMS.md §8.)"""
+    p = _phone(db, ctx, phone_id, ENROLL)
+    if p.state not in ("ready", "failed"):
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": "This phone is still being added or removed."})
+    p.state = "removing"
+    e = Enrollment(tenant_id=ctx.tenant_id, phone_id=p.id, kind="remove")
+    db.add(e)
+    db.flush()
+    audit.record(db, **_who(ctx), action="phone.remove_requested", target_type="phone", target_id=p.id, mac=p.mac)
+    db.commit()
+    background.add_task(_run_now, e.id, factory)
+    return _view(p, _published(db, _ps(db, ctx)), e)
+
+
+# ---- GDMS's push (a notice: the status is then read from GDMS) ----
+
+MAX_NOTICE_BYTES = 256 * 1024
+
+
+@notify.post("/integrations/gdms/v1/notify/{token}")
+async def gdms_notice(token: str, request: Request) -> Dict[str, Any]:
+    """GDMS's callback (docs/GDMS.md §5). GDMS does not sign it, so the address carries a secret token (kept hashed), and nothing in the body
+    is believed: the MACs it names are only looked at sooner, through device/list. A wrong token is "not found"."""
+    with SystemSession() as s:
+        row = s.execute(select(GdmsConnection).where(GdmsConnection.name == "default")).scalar_one_or_none()
+        if not credentials.notify_token_ok(row, token):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    raw = await request.body()
+    if len(raw) > MAX_NOTICE_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Too large")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not JSON")
+    messages = body.get("messages") if isinstance(body, dict) else None
+    macs = []
+    for m in (messages if isinstance(messages, list) else [])[:500]:
+        mac = rules.normalize_mac(str(m.get("mac", ""))) if isinstance(m, dict) else None
+        if mac:
+            macs.append(mac)
+    with SystemSession() as s:
+        n = enroll.notice(s, macs)
+    return {"ok": True, "phones": n}
+
+
+# ---- Platform: the GDMS connection (Photon staff) ----
+
+@platform.get("/gdms")
+def gdms_status(who: Who = Depends(platform_admin)) -> Dict[str, Any]:
+    """Whether GDMS is connected and answering; never a credential."""
+    with SystemSession() as s:
+        row = s.execute(select(GdmsConnection).where(GdmsConnection.name == "default")).scalar_one_or_none()
+        phones = s.execute(select(func.count()).select_from(Phone).where(Phone.state != "removed")).scalar()
+        if row is None:
+            return {"connected": False, "phones": phones}
+        return {"connected": True, "host": row.host, "org_id": row.org_id, "root_site_id": row.root_site_id, "push": bool(row.notify_token_hash),
+                "last_ok_at": row.last_ok_at.isoformat() if row.last_ok_at else None, "last_error": row.last_error, "phones": phones}

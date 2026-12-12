@@ -28,6 +28,12 @@ SITE_AWARE = {
     ("GET", T + "/numbers"): "the organization's assigned numbers (needed to give one to their site)",
     ("GET", T + "/members"): "only people who share a site where they may see members",
     ("GET", T + "/dashboard"): "only the sites where they may view",
+    ("GET", T + "/phones/setup"): "only the sites where they may enroll (app/phones/rules.py)",
+    ("GET", T + "/phones"): "only phones at sites where they may view",
+    ("GET", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may view",
+    ("POST", T + "/phones"): "the capability at the named site (rules.site_refusal), and build there for a new user",
+    ("POST", T + "/phones/{phone_id}/retry"): "not found unless the phone's site is one where they may enroll",
+    ("DELETE", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may enroll",
 }
 
 

@@ -30,16 +30,34 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     recover <organization id>                                                       a version left "publishing" by a stopped process: marked failed now
     set-911 <organization id> <site id> <key> <street> <city> <state> <zip> <note>    a site's 911 address, validated (the carrier has it on file:
                                                                                     the note says who confirmed it, and when)
+    unpublish <organization id> <its domain, typed again>                          a phone system PhotonVox built, taken off its engine: every row
+                                                                                    it wrote removed (the domain's own row and FusionPBX's standard
+                                                                                    dial plans stay, empty); PhotonVox keeps its document and versions.
+                                                                                    Never a domain taken over in place, never the demo. The rollback
+                                                                                    of a first publish (docs/DEPLOY.md, the Step 4 demo)
     demo seed <simulated instance name>                                             the demo organization's phone system (docs/DEMO.md): made if it
                                                                                     is missing, its document put back as written, published. Run
                                                                                     again, it is as written again (scripts/demo-sim.sh reset does the
                                                                                     engine's side: the call history re-made, the voicemails cleared)
     demo remove                                                                     the demo's phone system removed from PhotonVox, and everything
                                                                                     it wrote from the simulated engine
+    set-sip-access <instance name> [port=<n>] [transport=udp|tcp|tls] [outbound_proxy=<host[:port]>|outbound_proxy=]
+                                                                                    how devices reach the engine over SIP (GDMS's SIP server and
+                                                                                    PhotonEntry's intercoms use it); with no setting: shows it
+    gdms set < key-file                                                             Photon's GDMS connection from a key file on standard input
+                                                                                    (docs/GDMS.md §3): sealed; prints only which names were present.
+                                                                                    Without GDMS_ORG_ID, the one organization the account sees
+    gdms check                                                                      read only: a token, the organizations, sites and devices (counts)
+    gdms push <public API origin>                                                   a new push token, and GDMS told to call
+                                                                                    <origin>/integrations/gdms/v1/notify/<token> for device and line
+                                                                                    status (a change in GDMS: Connor's go). The token is never printed
+    gdms off                                                                        the connection removed (phones stay recorded)
 """
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import sys
 import uuid
 from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple
@@ -50,11 +68,14 @@ from app import audit, crypto, demo
 from app.db import SystemSession
 from app.engine import service, takeover
 from app.engine.agent import HttpAgent
+from app.gdms import credentials as gdms_credentials
+from app.gdms.client import GdmsClient
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
 
 OPERATOR = "operator (app.manage)"
+SIP_HOST = re.compile(r"^[A-Za-z0-9.-]{1,200}(:[0-9]{1,5})?$")
 # set-monitor's settings -> pbx_instance.monitor's keys (app/monitor/classify.py MonitorSettings)
 MONITOR_KEYS = {"pinging": "pinging_profiles", "trunk": "trunk_profiles", "app": "app_profiles", "required": "required_profiles",
                 "live-every": "live_every_s"}
@@ -193,7 +214,57 @@ def _demo_remove(s, connect: service.Connect) -> dict:
     return out
 
 
-def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None) -> int:
+def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None:
+    """The `gdms` commands. Nothing secret is ever written to `out`."""
+    if args == ["set"]:
+        env = gdms_credentials.parse_env(stdin.read())
+        try:
+            if not env.get("GDMS_ORG_ID"):
+                # Photon's API user has no default organization, so every call names one (docs/GDMS.md §1): the only one it sees, else say which.
+                orgs = client_factory(gdms_credentials.credentials_from_env(env)).org_list()
+                if len(orgs) != 1:
+                    raise SystemExit(f"not stored: the account sees {len(orgs)} organizations; put GDMS_ORG_ID in the key file")
+                env = {**env, "GDMS_ORG_ID": str(orgs[0]["id"])}
+            row, _token = gdms_credentials.store(s, env)
+        except gdms_credentials.CredentialError as e:
+            raise SystemExit(f"not stored: {e}") from None
+        s.flush()
+        audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="gdms.connected", target_type="gdms_connection",
+                     target_id=row.id, host=row.host, org_id=row.org_id)
+        s.commit()
+        json.dump({"stored": True, "host": row.host, "org_id": row.org_id, "root_site_id": row.root_site_id,
+                   "key_file": gdms_credentials.describe(env)}, out, indent=1)
+        return
+    loaded = gdms_credentials.load(s)
+    if loaded is None:
+        raise SystemExit("GDMS is not connected (gdms set)")
+    row, creds = loaded
+    if args == ["check"]:
+        c = client_factory(creds)
+        orgs = c.org_list()
+        json.dump({"host": row.host, "token": "ok", "organizations": [{"id": o.get("id"), "name": o.get("organization")} for o in orgs],
+                   "sites": len(c.site_list()), "devices": len(c.device_list())}, out, indent=1)
+    elif len(args) == 2 and args[0] == "push" and args[1].startswith("https://"):
+        token = secrets.token_urlsafe(32)
+        client_factory(creds).set_callback(f"{args[1].rstrip('/')}/integrations/gdms/v1/notify/{token}")
+        client_factory(creds).subscribe()
+        row.notify_token_hash = gdms_credentials.token_hash(token)
+        audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="gdms.push_set", target_type="gdms_connection",
+                     target_id=row.id, origin=args[1])
+        s.commit()
+        json.dump({"push": f"{args[1].rstrip('/')}/integrations/gdms/v1/notify/…", "subscribed": ["deviceStatus", "accountStatus"]}, out)
+    elif args == ["off"]:
+        s.delete(row)
+        audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="gdms.disconnected", target_type="gdms_connection",
+                     target_id=row.id)
+        s.commit()
+        json.dump({"connected": False}, out)
+    else:
+        raise SystemExit("gdms set | check | push <https://origin> | off")
+
+
+def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None,
+         gdms_client=GdmsClient) -> int:
     if not argv:
         out.write(__doc__ or "")
         return 2
@@ -380,6 +451,39 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             res = _demo_remove(s, connect)
             s.commit()
             json.dump(res, out)
+        elif cmd == "set-sip-access" and args:
+            i = s.execute(select(PbxInstance).where(PbxInstance.name == args[0])).scalar_one()
+            access = dict(i.sip_access or {})
+            for kv in args[1:]:
+                key, _, value = kv.partition("=")
+                if key == "port" and value.isdigit() and 0 < int(value) < 65536:
+                    access["port"] = int(value)
+                elif key == "transport" and value in ("udp", "tcp", "tls"):
+                    access["transport"] = value
+                elif key == "outbound_proxy" and (value == "" or SIP_HOST.fullmatch(value)):
+                    access["outbound_proxy"] = value or None
+                else:
+                    raise SystemExit(f"not a setting: {kv!r} (port=<n>, transport=udp|tcp|tls, outbound_proxy=<host[:port]>)")
+            if args[1:]:
+                i.sip_access = access
+                audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="instance.sip_access", target_type="pbx_instance",
+                             target_id=i.id, sip_access=access)
+                s.commit()
+            json.dump({"instance": args[0], "sip_access": access}, out)
+        elif cmd == "unpublish" and len(args) == 2:
+            ps = _ps(s, args[0])
+            i, tenant = s.get(PbxInstance, ps.instance_id), s.get(Tenant, ps.tenant_id)
+            if ps.adoption is not None or (tenant is not None and tenant.demo) or args[1] != ps.domain_name:
+                raise SystemExit("only a phone system PhotonVox built (not taken over, not the demo), with its domain typed again")
+            _not_busy(s, ps)
+            removed = service.remove(s, ps, i, connect)
+            ps.published_version, ps.status, ps.drift = None, "new", {}
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.unpublished", tenant_id=ps.tenant_id,
+                         target_type="phone_system", target_id=ps.id, domain=ps.domain_name, engine_rows_removed=removed)
+            s.commit()
+            json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed}, out)
+        elif cmd == "gdms":
+            _gdms(s, args, stdin, out, gdms_client)
         elif cmd == "busy":
             out.write(str(len(s.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state.in_(service.BUSY))).all())))
         elif cmd == "recover":

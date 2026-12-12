@@ -2,7 +2,7 @@
 
 Now: keep the directory copy current (a periodic pull, so a lost notice delays a change and never loses it) and publish our role catalog to the
 directory; publish queued phone-system versions (with the post-publish check); look for hand edits on the engines; email open 911 address
-requests to carriers. Later steps add engine and GDMS status collection, the fraud breaker and enrollment retries.
+requests to carriers; add and remove phones in GDMS and keep their status (Step 4). Later steps add the monitor and the fraud breaker.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app import emergency, sync
+from app.phones import enroll
 from app.config import settings
 from app.db import SystemSession
 from app.deps import get_directory
@@ -47,6 +48,9 @@ def engine_jobs(state: dict, now: float, connect: service.Connect = service.conn
     if published:
         log.info("published %d version(s)", published)
     run_job("carrier requests", emergency.send_open)
+    # Phones (Step 4): enrollments whose time has come (a new user's publish, just above, lets its phone go on at once), then status.
+    run_job("enrollment", enroll.run_due)
+    run_job("phone status", lambda db: enroll.refresh_status(db, connect=connect))
     if now - state.get("drift", float("-inf")) >= DRIFT_EVERY_S:
         state["drift"] = now
         run_job("drift", lambda db: service.check_all_drift(db, connect))

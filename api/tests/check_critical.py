@@ -23,6 +23,10 @@ CRITICAL = [
     "app/monitor/rules.py",     # what customers and staff are told: phone, site and engine states, whose problem it is, which problems open
     "app/monitor/classify.py",  # which registrations count as a phone (an app or a softphone never hides a desk phone's absence)
     "app/monitor/useragent.py", # the User-Agent table classify reads
+    "app/gdms/signing.py",      # GDMS request signing (docs/GDMS.md §2)
+    "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
+    "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone
+    "app/routes/phones.py",     # phones: every route's organization and site scope, the push receiver
 ]
 
 data = json.load(open(sys.argv[1]))["files"]
