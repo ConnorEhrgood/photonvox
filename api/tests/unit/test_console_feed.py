@@ -461,4 +461,21 @@ def test_names_are_one_printable_line():
     assert feed.text("y" * 300, 200, "x") == "y" * 199 + "…"
     assert feed.message("Call +17245550199 at 192.0.2.10", "phone_offline") == "Call …0199 at …"
     assert feed.message("", "emergency_address_invalid") == "Emergency address invalid"
+    assert feed.name("Lobby\x00phone", "Door 150") == "Lobby phone" and feed.name("", "Door 150") == "Door 150"
+
+
+def test_names_carry_no_address_and_no_full_number_as_messages():
+    """A door's label, a site's name and the organization's may be an address or hold a number (the document's Label allows dots and
+    digits): PhotonConsole sees them masked as a problem's message is, so the Settings page's "never sees a caller's full number or a
+    phone's address" holds for every string."""
+    org, system, tz = with_door()
+    church = system.site_order[0]
+    for door, shown in (("Intercom 192.168.1.50", "Intercom …"), ("Gate (call 570-555-0100)", "Gate (call …0100)"),
+                        ("Desk fe80::1:2", "Desk …"), ("Front door 2", "Front door 2")):
+        specs = tuple(replace(x, name=door) if x.extension == "150" else x for x in system.specs)
+        o = replace(org, name="Harbor Church 724-555-0100", sites={church: "Plant 10.20.0.1"})
+        doc = valid(feed.document(o, replace(system, specs=specs), tz, NOW))
+        ps = doc["phoneSystems"][0]
+        assert ps["phones"][0]["name"] == shown
+        assert (doc["organization"]["name"], ps["name"], ps["sites"][0]["name"]) == ("Harbor Church …0100",) * 2 + ("Plant …",)
     assert re.fullmatch(SCHEMA["$defs"]["phoneSystem"]["properties"]["windows"]["properties"]["timezone"]["pattern"], "UTC")

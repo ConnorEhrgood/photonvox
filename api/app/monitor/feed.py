@@ -21,8 +21,9 @@ schema refuse a document that breaks them; tests/api/test_console_feed_api.py va
   `v_extensions` is listed (`system_status.usage`, usage.py), and so is any other extension with a registration (kind `other`). A door
   station's `phones[]` entry (`phone_<id>_*`) has its endpoint's id and its extension's figures.
 - **Problems** are the organization's customer problems (open, and back to normal while they wait out RECOVER_AFTER), never Photon staff's;
-  worst first, then the oldest. A 933 call (the 911 address check) is `info`. A message never carries an address, and shows an outside number
-  by its last four digits (alerts.mask_numbers).
+  worst first, then the oldest. A 933 call (the 911 address check) is `info`.
+- **No address and no full number:** a problem's message and every name (the organization's, a site's, a door's label) are masked alike:
+  an IPv4 or IPv6 address becomes "…", and an outside number shows its last four digits (alerts.mask_numbers).
 """
 from __future__ import annotations
 
@@ -93,10 +94,20 @@ def text(value: Any, limit: int, fallback: str) -> str:
     return out or fallback
 
 
+def _plain(words: Any) -> str:
+    """Words with no address (classify's own patterns) and an outside number by its last four digits (alerts.mask_numbers)."""
+    return alerts.mask_numbers(classify.IPV6.sub("…", classify.IPV4.sub("…", str(words or ""))))
+
+
+def name(value: Any, fallback: str) -> str:
+    """A name PhotonConsole shows (an organization's, a site's, a door's): one printable line, as message() masks it. A door's label may be
+    its address or carry a number ("Intercom 192.168.1.50", "Gate (call 570-555-0100)"), and PhotonConsole sees neither."""
+    return text(_plain(value), NAME_MAX, fallback)
+
+
 def message(words: str, kind: str) -> str:
-    """A problem's words for PhotonConsole: never an address (classify's own patterns), an outside number by its last four digits."""
-    plain = alerts.mask_numbers(classify.IPV6.sub("…", classify.IPV4.sub("…", words or "")))
-    return text(plain, MESSAGE_MAX, kind.replace("_", " ").capitalize())
+    """A problem's words for PhotonConsole: never an address, an outside number by its last four digits."""
+    return text(_plain(words), MESSAGE_MAX, kind.replace("_", " ").capitalize())
 
 
 def _uuid(value: Any) -> Optional[str]:
@@ -156,7 +167,7 @@ def _verdict(e: Optional[Endpoint], engine_ok: bool, view: pane.View, site: str,
     return rules.phone_verdict(e, None, site, instance).code, e.state_since
 
 
-def _site(st: pane.Stored, sid: str, name: str, eps: List[Endpoint], shown: bool, listed: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _site(st: pane.Stored, sid: str, site_name: str, eps: List[Endpoint], shown: bool, listed: List[Dict[str, Any]]) -> Dict[str, Any]:
     """`eps` are the site's endpoints by the published document read now; the site's state is the rules' at the monitor's last round. A
     stored outage is told only while it still holds for them: all of at least 2 down (a phone kept up only by an unrecognized second device
     counts as down, as the site rule counts it) and its `site_offline` problem listed. A version published since the round that moved or
@@ -172,7 +183,7 @@ def _site(st: pane.Stored, sid: str, name: str, eps: List[Endpoint], shown: bool
                 offline, outage = len(members), True
         elif state != "unknown":
             offline, outage = sum(1 for e in members if e.state == "offline"), False
-    return {"id": sid, "name": text(name, NAME_MAX, "Site"), "phonesTotal": len(members), "phonesOffline": offline, "outage": outage}
+    return {"id": sid, "name": name(site_name, "Site"), "phonesTotal": len(members), "phonesOffline": offline, "outage": outage}
 
 
 def _problems(st: pane.Stored) -> List[Dict[str, Any]]:
@@ -245,7 +256,7 @@ def phone_system(org: Org, s: System, tz: str, engine_ok: bool, usage_ok: bool, 
     for p in providers.phones(eps.values(), kinds=providers.FEED_KINDS):
         spec = specs[p.id]
         ext = figures.get(spec.extension, {})
-        phones.append({"id": uuid.UUID(p.id).hex, "kind": p.kind, "name": text(spec.name, NAME_MAX, f"Door {spec.extension}"),
+        phones.append({"id": uuid.UUID(p.id).hex, "kind": p.kind, "name": name(spec.name, f"Door {spec.extension}"),
                        "siteId": spec.site_id, "extension": spec.extension, "registered": ext.get("registered"), "online": None,
                        "verdict": ext.get("verdict", "unknown"), "lastSeenAt": iso(p.last_seen_at)})
 
@@ -258,7 +269,7 @@ def phone_system(org: Org, s: System, tz: str, engine_ok: bool, usage_ok: bool, 
         return usage[key] if usage is not None else None
 
     return {
-        "id": s.id, "name": text(org.name, NAME_MAX, "Organization"), "status": s.status,
+        "id": s.id, "name": name(org.name, "Organization"), "status": s.status,
         "windows": {"timezone": tz, "dayStart": fig("dayStart"), "monthStart": fig("monthStart")},
         "totals": {"cdrCount7d": fig("cdrCount7d"), "enabledExtensions": fig("enabledExtensions"), "totalExtensions": fig("totalExtensions"),
                    "registeredExtensions": sum(1 for x in extensions if x["registered"] is True) if engine_ok else None,
@@ -279,7 +290,7 @@ def document(org: Org, system: Optional[System], tz: str, now: datetime) -> Dict
     engine, usage = (engine_source(system, made), usage_source(system, tz, made)) if system is not None else ((UNAVAILABLE, None),) * 2
     return {
         "contract": CONTRACT,
-        "organization": {"id": org.id, "name": text(org.name, NAME_MAX, "Organization"), "consoleTenantId": org.id},
+        "organization": {"id": org.id, "name": name(org.name, "Organization"), "consoleTenantId": org.id},
         "generatedAt": iso(made),
         "sources": {"engine": _source(*engine), "usage": _source(*usage), "gdms": {"state": NOT_CONNECTED, "collectedAt": None}},
         "phoneSystems": [phone_system(org, system, tz, engine[0] == OK, usage[0] == OK, made)] if system is not None else [],

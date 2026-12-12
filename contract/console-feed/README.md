@@ -104,8 +104,10 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
   `engine_down`, `trunk_trouble`, `emergency_route_down` (WP1's: 911 calls will not go through, Photon's emergency carrier line being
   down), `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). The open ones, and those back to normal
   while they wait out `RECOVER_AFTER`. Severity is `error`, `warning` or `info` (the web's tones); `info` is a 933 call, the 911 address
-  check, which needs no one's attention. Messages never carry an address (IPv4 or IPv6), and show an outside number by its last 4
-  digits only (a date such as 2026-12-10 is not a number).
+  check, which needs no one's attention.
+- **No address and no full number, anywhere.** Messages and names (the organization's, a site's, a door's label) never carry an address
+  (IPv4 or IPv6), and show an outside number by its last 4 digits only (a date such as 2026-12-10 is not a number). PhotonVox masks a
+  name as it masks a message: a door labeled "Intercom 192.168.1.50" reads "Intercom …".
 - Photon's platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token. It is a later feed
   with its own scope, `vox:platform:read` (STEP5-PLAN §9 7g).
 
