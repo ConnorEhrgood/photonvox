@@ -102,6 +102,10 @@ const DETAILS: Record<ErrorCode, string> = {
   internal: 'The device could not handle the message.',
 }
 const NOT_ACKED: ReadonlySet<string> = new Set(['ack', 'hello', 'signed_out', 'going_away'])
+/** The device's messages that belong to a feature: sent only when the gateway announced it (§6.1 "Versioning"). */
+const NEEDS: Partial<Record<Outgoing['type'], Feature>> = {
+  reoffer: 'hold', dtmf: 'dtmf', transfer: 'transfer', park: 'park', pickup: 'park', presence_watch: 'presence', presence_unwatch: 'presence',
+}
 
 export class SignalingClient {
   private readonly o: ClientOptions
@@ -169,12 +173,14 @@ export class SignalingClient {
 
   /**
    * Sends a request and resolves to its ack's result. Rejects with a RequestError: the gateway's error, `timeout`, `lost` (the session
-   * dropped meanwhile), `offline` (no session; nothing is queued: the call machine re-sends what a new session must hear), or
-   * `bad_request` without sending when the gateway would refuse the message.
+   * dropped meanwhile), `offline` (no session; nothing is queued: the call machine re-sends what a new session must hear), and without
+   * sending: `not_supported` for a message of a feature the gateway did not announce, or `bad_request` when the gateway would refuse it.
    */
   request(msg: Outgoing): Promise<AckResult> {
-    if (this.st === 'ready') return this.send(msg)
-    return Promise.reject(new RequestError('offline', 'There is no connection to the gateway.'))
+    if (this.st !== 'ready') return Promise.reject(new RequestError('offline', 'There is no connection to the gateway.'))
+    const feature = NEEDS[msg.type]
+    if (feature !== undefined && !this.features.has(feature)) return Promise.reject(new RequestError('not_supported', 'The gateway did not announce that feature.'))
+    return this.send(msg)
   }
 
   /** Whether the client has stopped for good (until start()): signed out, replaced, not recognized or stopped. */

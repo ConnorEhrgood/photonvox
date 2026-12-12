@@ -3,6 +3,7 @@
 // resume, and what each close code does (4410 wipes; 4401 never does).
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '../src/core/protocol/envelope'
+import type { Outgoing } from '../src/core/protocol/envelope'
 import { CLOSE, SUBPROTOCOL } from '../src/core/protocol/messages'
 import type { AckResult } from '../src/core/protocol/messages'
 import {
@@ -209,6 +210,20 @@ describe('requests', () => {
     expect((bad as RequestError).code).toBe('bad_request')
     expect(t.gw.of('call')).toHaveLength(0)
     expect(t.gw.refused).toEqual([])
+  })
+
+  it("of a feature the gateway did not announce are refused as not_supported, and never sent", async () => {
+    const t = await up({ features: ['dtmf'] })
+    const refused: [string, unknown][] = []
+    const featured: Outgoing[] = [
+      { type: 'reoffer', body: { call_id: CALL, sdp: 'v=0', purpose: 'ice_restart' } }, { type: 'transfer', body: { call_id: CALL, to: '202' } },
+      { type: 'park', body: { call_id: CALL } }, { type: 'pickup', body: { call_id: CALL, slot: '5901', sdp: 'v=0' } },
+      { type: 'presence_watch', body: {} }, { type: 'presence_unwatch', body: {} },
+    ]
+    for (const m of featured) refused.push([m.type, ((await t.client.request(m).catch((x: unknown) => x)) as RequestError).code])
+    expect(refused).toEqual(featured.map((m) => [m.type, 'not_supported']))
+    expect(await t.client.request({ type: 'dtmf', body: { call_id: CALL, digits: '1', duration_ms: 100 } })).toEqual({})
+    expect(t.gw.frames.map((f) => f.type)).toEqual(['connect', 'dtmf'])
   })
 
   it('in flight when the session drops reject as lost; an ack for nothing is ignored', async () => {
