@@ -1216,6 +1216,95 @@ Also, `scripts/smoke-stack.sh` with the project override shows `monitor` healthy
   app device, a viewer without the capability (no buttons), and a user (NotForYou).
 - The screenshots `dashboard`, `dashboard-site-outage`, `dashboard-engine-down` and `dashboard-blind` are taken at three sizes and looked at.
 
+**As built (branch `s5/wp6`, on `lead` with WP1–WP5).** Where the build departs from §3.12 and the list above, the code is the spec for
+WP7–WP10:
+- **A pure module decides what customers see** (`app/monitor/pane.py`, CRITICAL, 100% from `tests/unit/test_monitor_pane.py`), and
+  `app/monitor/reads.py` reads the rows for it. Words are the rules' own (`rules.phone_verdict`, the problems' words); the module only
+  chooses which apply and counts. The dashboard, the nav badge and `/v1/summary` all use it, so they agree.
+- **Whether the snapshot can be shown** (`pane.view`): `none` (the monitor has not read this phone system: no `system_status` row),
+  `stale` (its `live_at`, written on every read good or not, is older than `SNAPSHOT_STALE_S` = `STALE_AFTER_S` + `LIVE_EVERY_MAX_S` = 90 s),
+  `engine_down` (the instance reads `engine_down`, or the organization's own `engine_down` problem is open), `blind` (its `live` is not
+  answering and the instance is `blind` or `unknown`, or `live` has failed for `STALE_AFTER_S`; one failed read is not blindness), or `ok`.
+  Only `ok` shows phones online or offline. Otherwise the card says the one sentence ("Live phone status isn't available yet." / "…right
+  now." / `CUSTOMER_ENGINE_WORDS` / "We can't see this phone system right now.") with its since, and the counts are **null, never 0**. A
+  `blind` instance whose phone system's `live` still answers shows its phones as read (WP1 as built).
+- **`instance_health` is staff's** (0015), so the route reads it as the system, and only the instance's state, its since and the states
+  the rules gave this organization's sites leave `reads.py`. Everything else (`system_status`, `endpoint_status`, `problem`) is read as the
+  person, so row-level security is the second line behind the routes' own site filter. Only customer problems are read.
+- **The Phones card** (`phones`, replacing the live-derived one; `dashboard._phones` and its app-profile unit test are gone, `classify`
+  covers the app and `pane` counts it):
+  - a phone is an endpoint the rules monitor (`rules.site_members`: a user's extension or a door station a fixed device has used, or one an
+    admin marked expected). `online` (working or working_unverified) of `total`, `unknown` (held or stale), `devices`;
+  - `offline[]` keeps `extension`, `name`, `site` and adds `id`, `kind`, `since`, the verdict (`verdict`, `tone`, `whose`, `words`) and
+    `folded`: at a site in outage, a phone without its own `phone_offline` problem is told by the site's sentence and not listed. An
+    expected extension no phone has used reads "Expected, but no phone has connected to it yet.";
+  - `sites[]`: per site with phones, its state (the rules' last, from `instance_health.rules_state`; one not judged yet reads from its phones
+    with `rules.site_verdict`), the counts, `outage` (that state, or its `site_offline` problem open), the outage's words and since, and
+    the summary's `summary`/`short`;
+  - `no_phone` (never seen, not monitored: "N extensions without a phone", never offline), `app_only` (those only the PhotonVox app has
+    used), `not_monitored` (set to "no"), `apps` (app registrations, never a phone online), and `state`, `words`, `since`, `as_of`, `stale`.
+- **`problems[]`** (`pane.troubles`): open customer problems at the person's (or the chosen) sites and those with no site, the most urgent
+  first (911 and the 911 route, then the engine and the carrier, then sites, then the rest; back to normal last; then severity and since).
+  Each has `whose`, `words`, `since`, `site_name`, `cleared_at` (back to normal while it waits out `RECOVER_AFTER`), an acknowledgement as
+  made (who by name, the note) and **`meanwhile`**, added: what callers get while the phones are offline, from the site's `unreachable` and
+  the user's `voicemail` (§3.7 asks it of the emails; WP7 can reuse `pane.meanwhile`).
+- **`sources`** = `{engine: {state, since, as_of}, gdms: {state: not_connected, as_of: null}}`. `engine.state` uses the view's names above,
+  not the feed's `ok|stale|unavailable` (WP10 maps them). GDMS stays `not_connected` although Step 4's slice is on `lead`: the monitor
+  reads no GDMS status yet, so `phone_verdict` gets `gdms=None`.
+- **Added route `GET /tenants/{id}/problems`** (`require(VIEW, sites=True)`, in `test_site_scope.SITE_AWARE`): `{problems, open}` from the
+  snapshot, never the engine, for the Dashboard nav item's badge. "Right now" (calls in progress, lines) stays the request-time `live` read.
+- **Acknowledge and Snooze are not built here.** §3.12 puts them in `<Problems>`, but WP7's package lists the acknowledge and snooze routes
+  and the buttons (snooze needs 0016's `alert_setting`). `<Problems>` shows an acknowledgement already made, and its only action is "Fix
+  the 911 address" (to Sites) on `emergency_address_invalid` for people with `vox.site.emergency`. Done-when's "a viewer without the
+  capability (no buttons)" is tested against that; WP7 adds its buttons in the same list.
+- **`/v1/summary`** (`pane.org_line`, `pane.across`): once the monitor reads the phone system the line counts phones ("5 of 5 phones
+  online") and names what is wrong ("Main office lost its connection", "outside calls are not getting through", "911 calls will not go
+  through right now", "911 was called", "a 911 address needs fixing", the phone system's own changed/failed words). `down` for an open
+  site outage, engine, carrier or 911-route problem; `attention` for any other open problem, any phone offline, or the phone system's own
+  attention; `unknown` when every phone reads unknown. `sites[]` has a line per site with phones (`down` / `attention` / `unknown` /
+  `ok`, "Lost its connection · 0 of 3 phones online", "2 of 3 phones online", "Checking the phones"); none while the engine is down or the
+  snapshot can't be shown. Before the monitor reads it: the old line with "phones not monitored yet"; stale or blind: the phone system's
+  words with "phone status isn't available right now" / "we can't see the phones right now", `unknown` unless the phone system itself needs
+  attention; engine down: `down` with `CUSTOMER_ENGINE_WORDS`. Across organizations: "N of M phone systems need attention · X of Y phones
+  online across K organizations" once any is monitored (the worst state; ok before unknown), else the old wording. **Who sees what:** the
+  line keeps to the sites where the person may view the phone system (a person limited to some sites hears only of theirs, and the cache
+  is per organization and site reach); a person who may not view it (a plain user) gets the phone system's own state alone, now without
+  "phones not monitored yet"; staff with no grant see all of it, audited as before. Every answer in the tests is validated against the
+  vendored contract.
+- **Web.** `api/monitor.ts` (`MonitorView`, `PhoneRow`, `SiteStatus`, `PhonesCard`, `Trouble`, `Sources`, `Troubles`; `CustomerLine`
+  waits for WP9); `components/PhonesCard.tsx`, `components/Problems.tsx` (with `useOpenProblems` and the badge, asked on every page and
+  every 30 s while visible, only for people who may view the pane) and `components/SiteStatus.tsx`; `lib/usePolling.ts`; the moves to
+  `lib/format.ts` (`whenIn` too) and `components/ui.tsx`. Shared files changed by a few lines: `App.tsx` (the site home), `Layout.tsx`
+  (the badge), `types.ts` (the Dashboard's fields), `Sites.tsx` (a `status` slot under the site's title: the status card sits under the
+  page's heading, not above it; the "that site alone" test holds). `DashboardPage` tells a person without `vox.phone_system.view` the
+  page is not theirs and asks the API nothing. Below 900 px the Phones card comes first across the row and the outside lines last. With
+  the snapshot readable, "Right now"'s calls card says "Not available right now." when the request-time read fails (it said "isn't
+  switched on yet").
+- **WP0's screenshot items, done here:** `SHOT_PORT`, fixtures looked up by path and query, and the Dashboard's answer for the organization
+  home and a site home (`org-home` showed the error state before). The shots ran with `SHOT_PORT=5196`.
+- **`scripts/demo-dashboard.sh`** adds the monitored parts (read as the system). On the dev stack the monitor is off, so its card says the
+  status isn't available yet; S9 turns it on.
+- **Tests.** `tests/unit/test_monitor_pane.py` (26 tests, `pane.py` at 100% line and branch, every kind of summary line validated against
+  the vendored contract) and `tests/api/test_monitor_pane_api.py` (12 tests): the real monitor (WP5's rig, a scripted agent and a fake clock)
+  feeds the routes, which are read back: before the first read, all working then a cable pull, a site outage, the engine reporting itself
+  broken, a silent agent, a stale snapshot, extensions without a phone and the app, who sees what (another organization, a stranger, a plain
+  user, a person limited to one site, the whole organization, across organizations), staff rows never shown, an acknowledgement's name,
+  and the snapshot routes never reading the engine; every `/v1/summary` answer is validated against the contract. `test_tenants.py` walks
+  `/problems` for isolation and a token; `test_site_scope.py` lists it. `test_dashboard_api.py`, `test_summary.py` and
+  `tests/unit/test_dashboard.py` follow the moved card (a plain user's summary no longer says "phones not monitored yet"). On LXC 800 as
+  `VOX_TEST_PROJECT=photonvox-test-wp6`, `VOX_TEST_DIR=/root/vox-test/wp6`, `COVERAGE=1 scripts/remote-test.sh`: 2170 passed, 7 skipped;
+  every critical module at 100%, `pane.py` included; `reads.py` and `routes/summary.py` at 100%, `routes/dashboard.py` at 97% (the two
+  misses predate WP6: the address loop's branch and the cache's clean-up). The API unit tests on the runner: 1603 passed, 3 skipped. Web:
+  `make test-web` 529 passed; `npx vitest run --coverage` 98.86 / 92.78 / 98.36 / 99.43 (statements, branches, functions, lines) against
+  98 / 88 / 85 / 98, nothing lowered; `src/pages/monitor.test.tsx` has one test per state of the list above, the badge and the site home.
+  Screenshots (`SHOT_PORT=5196 node scripts/screenshots.mjs dashboard`, then `-home`): `dashboard`, `dashboard-site-outage`,
+  `dashboard-engine-down`, `dashboard-blind`, `org-home` and `site-home` at 1440×900, 820×1180 and 390×844, no horizontal scroll, looked at;
+  the narrow layout and the site card's place changed after looking.
+- **For the lead or Connor.** Deploy checkpoint A (0015, the `monitor` service, this package) is Connor's (§9 #1). After it, Hickory's
+  card reads "N of N online · M extensions without a phone" unless its unused extensions are marked expected (§9 #8; marking needs WP8's
+  route). The trunk card's "Photon has been told." is unchanged until WP7 (`notified_at`). Whether the site home becomes the site's whole
+  dashboard is still §9 7f. WP5's open item (departure (2), the registration collapse) is untouched: `rules.py` is not changed here.
+
 ### WP7: alerts (migration 0016)
 - 0016 also adds `system_status.registrations` (JSONB, null until filled), which the collector fills from each `live` read by
   `figures.registration`: the feed's per-extension registration figures, which WP10 serves (WP5 as built, "Not stored yet").
