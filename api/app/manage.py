@@ -235,8 +235,11 @@ def _instance(s, name: str) -> PbxInstance:
 
 
 def device_url_problem(url: str, production: bool) -> Optional[str]:
-    """Why devices could not be sent to this URL, or None: wss://<host>[:port]/v1/device (calling contract §6.1). In production a private,
-    loopback or link-local address is refused: Chrome's Local Network Access would block a public web page from it (SPIKES §2a)."""
+    """Why devices could not be sent to this URL, or None: wss://<host>[:port]/v1/device (calling contract §6.1). Its host is a name or an
+    IPv4 address, never an IPv6 one: the browser softphone may reach only the gateways its Content-Security-Policy lists, and a CSP source
+    cannot hold an IPv6 address (no brackets in its grammar; web/Dockerfile and web/src/config.ts refuse one, docs/A1-PLAN.md §13.4), so
+    no browser could ever call through it. In production a private, loopback or link-local address is refused: Chrome's Local Network
+    Access would block a public web page from it (SPIKES §2a)."""
     try:
         parts = urlsplit(url)
         parts.port
@@ -244,6 +247,9 @@ def device_url_problem(url: str, production: bool) -> Optional[str]:
         return "the device URL is not a URL"
     if parts.scheme != "wss" or not parts.hostname or parts.path != "/v1/device" or parts.query or parts.fragment or parts.username or parts.password:
         return "the device URL is wss://<host>[:port]/v1/device"
+    if ":" in parts.hostname:            # an IPv6 literal (urlsplit gives it without its brackets)
+        return ("the device URL's host must be a name or an IPv4 address: a browser's Content-Security-Policy cannot list an IPv6 address, "
+                "so the browser softphone could never reach it")
     if production:
         host = parts.hostname
         try:

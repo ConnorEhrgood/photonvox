@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
@@ -110,13 +110,19 @@ describe('setting up a browser', () => {
     expect(f.ringer.unlocks).toBeGreaterThan(0)
   })
 
-  it('a refusal is said in vox-api’s own sentence', async () => {
+  it('a refusal is said in vox-api’s own sentence; a full line in ours, which says who can sign a device out', async () => {
     const f = fakeCalling()
-    app('/org/t1/calls', { f, routes: {
-      'POST /tenants/t1/me/devices': API.response(API.REFUSED.too_many_devices),
+    const { unmount } = app('/org/t1/calls', { f, routes: {
+      'POST /tenants/t1/me/devices': API.response(API.REFUSED.key_in_use),
     } })
     await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('This line already has 10 devices. Sign one out first.')
+    expect(await screen.findByRole('alert')).toHaveTextContent("This device's key is already in use. Make a new key and try again.")
+    unmount()
+    // vox-api's "Sign one out first" counts phones an admin paired, which this person's own devices (My phone) never list.
+    app('/org/t1/calls', { enrolled: false, routes: { 'POST /tenants/t1/me/devices': API.response(API.REFUSED.too_many_devices) } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This line already has 10 devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out.')
   })
 
   it('a refusal that says the line changed (its link moved) reads the lines again, and the page shows what is true now', async () => {
@@ -822,5 +828,90 @@ describe('the softphone after review', () => {
     await signOut()
     await waitFor(() => expect(source.signOut).toHaveBeenCalledTimes(1))
     expect(f.gateway.received.filter((m) => m.type === 'bye')).toHaveLength(2)
+  })
+})
+
+// ---- after P2 and P3 merged (main c80499f): the gateway moving, the ring words, a full line, admins' own lines ----
+
+describe('the softphone against P2 and P3 as built', () => {
+  const OLD_URL = 'wss://gw-old.example.com:8443/v1/device'
+
+  it('a browser set up before set-gateway moved the line’s gateway is told to set up again (not "not in this build"), and is', async () => {
+    const f = fakeCalling() // only the new address (FAKE_URL's origin) is in this build
+    f.enrolled('t1', 'u-bo', 'old-device', OLD_URL)
+    const { calls } = app('/org/t1/my-phone', { f, routes: {
+      'GET /me/devices': { devices: [dev({ id: 'old-device' })] },
+      'POST /tenants/t1/me/devices': ENROLLED(DEVICE_ID), 'DELETE /me/devices/old-device': API.SIGNED_OUT,
+    } })
+    expect(await screen.findByText('The phone system’s address for calls changed since this browser was set up. Set it up again to use calls here.')).toBeInTheDocument()
+    expect(screen.getByText('Setup needed')).toBeInTheDocument()
+    expect(screen.queryByText('Calling isn’t available in this build.')).toBeNull()
+    expect(within(await screen.findByRole('table')).getByText('This browser')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Set up again' }))
+    await available()
+    expect(f.gateway.urls).toEqual([FAKE_URL])
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/me/devices/old-device'])
+  })
+
+  it('My phone says where calls ring only where that is a fact: the engine’s own setting when taken over, nothing for a line no longer published', async () => {
+    app('/org/t1/my-phone', { enrolled: false, lines: [{ ...LINE, user: 'u-adopted', state: 'adopted', device_url: undefined }],
+      routes: { 'GET /me/devices': { devices: [] } } })
+    expect(await screen.findByText('Where calls ring: As set on the engine. Your admin sets this.')).toBeInTheDocument()
+    cleanup()
+    app('/org/t1/my-phone', { enrolled: false, lines: [{ ...API.LINE_NOT_PUBLISHED, user: 'u-old' }], routes: { 'GET /me/devices': { devices: [] } } })
+    expect(await screen.findByText('A line no longer on the phone system')).toBeInTheDocument()
+    expect(screen.queryByText(/Where calls ring/)).toBeNull()
+  })
+
+  it('a site-limited admin sees “Not at your sites” for a user elsewhere, and “Publish first” only for one not published at their sites', async () => {
+    const scoped = meWith({ ...OWNER, role: 'admin', scope: { sites: ['s1'] } })
+    const draft = { ...PS.draft, users: { ...PS.draft.users, 'u-cy': { name: 'Cy Annex', site: 's2', extension: '130' } } }
+    users(scoped, { 'GET /tenants/t1/phone-system': { ...PS, draft } }) // the links list only s1's published users (routes/devices.py list_links)
+    const table = await screen.findByRole('table')
+    await within(table).findByText('PhotonVox app')
+    const row = (name: string) => within(table).getByText(name, { selector: 'strong' }).closest('tr') as HTMLElement
+    expect(within(row('Cy Annex')).getByText('Not at your sites')).toBeInTheDocument()
+    expect(within(row('Cy Annex')).queryByText('Publish first')).toBeNull()
+    expect(within(row('New Hire')).getByText('Publish first')).toBeInTheDocument()
+  })
+
+  it('an admin who links themselves gets Calls at once, without a reload', async () => {
+    let lines: Line[] = []
+    users(meWith(OWNER), {
+      'GET /tenants/t1/me/lines': () => ({ lines }),
+      'PUT /tenants/t1/phone-system/users/u-ada/link': () => { lines = [{ ...LINE, user: 'u-ada', name: 'Ada Front', extension: '100' }]; return LINKED('u-ada', 'p1') },
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Ada Front' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(nav()).not.toContain('Calls')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link Ada Owner' }))
+    await waitFor(() => expect(nav()).toContain('Calls'))
+  })
+
+  it('a line that turns ready meanwhile (a publish, a gateway set) brings Calls on the next page opened', async () => {
+    let lines: Line[] = [{ ...LINE, state: 'no_credential', device_url: undefined }]
+    const { calls } = users(meWith(OWNER), { 'GET /tenants/t1/me/lines': () => ({ lines }) })
+    await screen.findByRole('table')
+    await waitFor(() => expect(calls.some((c) => c.path === '/tenants/t1/me/lines')).toBe(true))
+    expect(nav()).not.toContain('Calls')
+    lines = [LINE]
+    await userEvent.click(screen.getByRole('link', { name: /Sites/ }))
+    await waitFor(() => expect(nav()).toContain('Calls'))
+  })
+
+  it('an admin’s own devices stay reachable: My phone is in the account menu (not for partner staff, who hold no line here)', async () => {
+    app('/org/t1/calls', { me: meWith(OWNER), routes: { 'GET /me/devices': { devices: [dev({})] } } })
+    await screen.findByRole('link', { name: /Calls/ })
+    expect(nav()).not.toContain('My phone')
+    await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'My phone' }))
+    expect(await screen.findByRole('heading', { name: 'My phone' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Your devices' })).toBeInTheDocument()
+    cleanup()
+    app('/org/t1/calls', { me: meWith({ ...OWNER, source: 'partner' }) })
+    await screen.findByRole('heading', { name: 'Calls' })
+    await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+    expect(screen.queryByRole('menuitem', { name: 'My phone' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Manage organization' })).toBeInTheDocument()
   })
 })

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Outlet, useMatch, useNavigate } from 'react-router-dom'
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { config } from '../config'
 import { useAuth } from '../auth/AuthContext'
 import { orgPath, useOrgPath, useTenant } from '../auth/TenantContext'
@@ -24,6 +24,12 @@ export function Layout() {
   const siteMatch = useMatch('/org/:orgSlug/site/:siteSlug/*')
   const calling = useCalling()
   const callBanner = useCallBanner()
+  // The person's lines are read again on every page they open here, so Calls appears (or goes) once a link, a publish or a gateway change
+  // made it so, without a reload. (Before the provider has attached, the hub reads them itself.)
+  const { pathname } = useLocation()
+  const hub = calling?.hub
+  const tid = current?.id
+  useEffect(() => { if (tid) hub?.refresh(tid) }, [hub, tid, pathname])
   // Signing out leaves the page for PhotonID, which would cut a 911 call (D15): it waits until the call ends. Ordinary calls are hung up
   // cleanly first, so the other party is not left on a silent line.
   const [signOutAsked, setSignOutAsked] = useState(false)
@@ -55,6 +61,9 @@ export function Layout() {
   const visible = items.filter((i) => !i.cap || can(i.cap))
   // An admin has both; the self-service page is for people who have nothing else.
   const trimmed = visible.some((i) => i.to === at('')) ? visible.filter((i) => i.to !== at('/my-phone')) : visible
+  // It stays in the account menu for an admin whose own lines are here (a direct member: partner staff hold none, D7): their devices and
+  // Sign out are there.
+  const myPhone = !!current && current.source === 'direct' && can('vox.self.manage') && !trimmed.some((i) => i.to === at('/my-phone'))
   // Calls (the browser softphone, docs/A1-PLAN.md §13.2) only where this organization has a line a device can use now. It is kept out of
   // the trimming above: admins make calls too. It goes after the Dashboard, or first.
   if (current && can('vox.self.manage') && calling?.callable(current.id)) {
@@ -100,6 +109,7 @@ export function Layout() {
         name: who,
         detail: me?.email && me.email !== who ? me.email : undefined,
         actions: [
+          ...(myPhone ? [{ label: 'My phone', to: at('/my-phone') }] : []),
           { label: 'Manage organization', onClick: () => window.open(DIRECTORY_URL, '_blank', 'noopener') },
           { label: 'Sign out', onClick: leave },
         ],

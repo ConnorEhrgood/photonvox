@@ -29,6 +29,11 @@ export const LINE_STATE: Record<Exclude<LineState, 'ready'>, string> = {
   no_credential: 'Calling from the browser isn’t available for this line until your admin publishes the phone system again.',
 }
 export const lineStateText = (s: LineState): string => (s === 'ready' ? NOT_CALLABLE : LINE_STATE[s])
+/** The most active devices a line may have (vox-api's devices.MAX_DEVICES_PER_LINE; src/api/devices.test.ts holds it to it). */
+export const MAX_DEVICES_PER_LINE = 10
+/** POST /me/devices answered 409 too_many_devices. vox-api's own sentence ("Sign one out first") counts phones an admin paired, which no
+ *  person's own device list shows, so only an admin can sign those out. */
+export const ENROLL_LINE_FULL = `This line already has ${MAX_DEVICES_PER_LINE} devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out.`
 /** POST /me/devices answered 429: 20 enrollments an hour a person. */
 export const ENROLL_TOO_MANY = 'Calls were turned on too many times in the last hour. Try again later.'
 /** POST /me/devices answered 422 with no code: vox-api could not read what this browser sent (its key, most likely). */
@@ -41,6 +46,8 @@ export const NOT_IN_BUILD = 'Calling isn’t available in this build.'
 export const OTHER_TAB = 'Calls are open in another tab.'
 export const SIGNED_OUT = 'This browser was signed out of calls.'
 export const NOT_RECOGNIZED = 'This browser isn’t recognized. Set it up again.'
+/** The line's gateway moved (a new address) since this browser was set up: its device still names the old one. */
+export const MOVED = 'The phone system’s address for calls changed since this browser was set up. Set it up again to use calls here.'
 export const INSECURE = 'Calls need a secure (https) connection to this page.'
 export const UNSUPPORTED = 'This browser can’t make calls. Use a current version of Chrome, Edge, Firefox or Safari.'
 export const STORE_STALE = 'PhotonVox was updated in another tab. Reload this page to use calls here.'
@@ -64,6 +71,7 @@ export const BADGE: Record<Phase, ['ok' | 'info' | 'warning' | 'error', string]>
   mic_denied: ['warning', 'Microphone blocked'],
   signed_out: ['warning', 'Signed out'],
   not_recognized: ['error', 'Not recognized'],
+  moved: ['warning', 'Setup needed'],
   not_enrolled: ['info', 'Not set up'],
   enrolling: ['info', 'Setting up'],
   loading: ['info', 'Loading'],
@@ -83,6 +91,7 @@ export const PHASE_TEXT: Partial<Record<Phase, string>> = {
   mic_denied: MIC_BLOCKED,
   signed_out: SIGNED_OUT,
   not_recognized: NOT_RECOGNIZED,
+  moved: MOVED,
   not_in_build: NOT_IN_BUILD,
   insecure: INSECURE,
   unsupported: UNSUPPORTED,

@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Api } from '../api/client'
 import * as API from '../api/fixtures'
 import type { EnrollRefusal, Line, TenantAccess } from '../api/types'
-import { ENROLL_TOO_MANY, ENROLL_UNREADABLE } from './copy'
+import { ENROLL_LINE_FULL, ENROLL_TOO_MANY, ENROLL_UNREADABLE } from './copy'
 import { OWNER, TECH_A, USER } from '../test/helpers'
-import { FAKE_URL, fakeCalling, type FakeCalling } from './fakeEngine'
+import { FAKE_ORIGIN, FAKE_URL, fakeCalling, type FakeCalling } from './fakeEngine'
 import { Hub, lineTenants, ROUTE, type SessionView } from './hub'
 import { lockName } from './lock'
 
@@ -143,7 +143,7 @@ describe('the hub', () => {
     expect(session()!.error).toMatch(/No microphone could be used/)
     f.microphone.answer = 'granted'
     await hub.enroll(SLOT)
-    expect(session()!.error).toBe('This line already has 10 devices. Sign one out first.')
+    expect(session()!.error).toBe(ENROLL_LINE_FULL)
     expect(f.store.records.size).toBe(0)
   })
 
@@ -262,7 +262,7 @@ describe('the hub, less often', () => {
     await waitFor(() => expect(hub.getSnapshot().sessions).toEqual([]))
   })
 
-  it('each enrollment refusal is said in vox-api’s sentence; those that say the line changed read the lines again', async () => {
+  it('each enrollment refusal is said in vox-api’s sentence (but a full line); those that say the line changed read the lines again', async () => {
     // routes/devices.py REFUSALS: the link moved, the line's state or site changed → the list of lines is out of date.
     const stale: EnrollRefusal[] = ['not_linked', 'site_not_reached', 'not_published', 'adopted', 'no_credential', 'no_gateway']
     for (const code of API.ENROLL_CODES) {
@@ -271,7 +271,7 @@ describe('the hub, less often', () => {
       const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': API.apiError(refused) })
       await waitFor(() => expect(phase()).toBe('not_enrolled'))
       await hub.enroll(SLOT)
-      expect(session()!.error, code).toBe((refused.body.detail as { detail: string }).detail)
+      expect(session()!.error, code).toBe(code === 'too_many_devices' ? ENROLL_LINE_FULL : (refused.body.detail as { detail: string }).detail)
       await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines'), code).toHaveLength(stale.includes(code) ? 2 : 1))
       expect(f.store.records.size).toBe(0)
     }
@@ -319,11 +319,12 @@ describe('the hub, less often', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/me/devices/new-device']))
   })
 
-  it('a stored gateway URL this build does not allow is not used', async () => {
+  it('a full line says who can sign a device out: vox-api counts phones an admin paired, which the person’s own list never shows', async () => {
     const f = fakeCalling()
-    f.enrolled('t1', 'u-ada', undefined, 'wss://elsewhere.example/v1/device')
-    const { phase } = start(f)
-    await waitFor(() => expect(phase()).toBe('not_in_build'))
+    const { hub, phase, session } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': API.apiError(API.REFUSED.too_many_devices) })
+    await waitFor(() => expect(phase()).toBe('not_enrolled'))
+    await hub.enroll(SLOT)
+    expect(session()!.error).toBe('This line already has 10 devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out.')
   })
 
   it('signs this browser out: the API, then the key; never during a 911 call', async () => {
@@ -531,6 +532,130 @@ describe('the hub when things change while it waits', () => {
     await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
     f.microphone.set('granted')
     expect(f.gateway.urls).toHaveLength(1)
+  })
+})
+
+describe('the line’s gateway moves (P3’s set-gateway writes a new device_url)', () => {
+  const OLD_URL = 'wss://gw-old.example.com:8443/v1/device'
+  const NEW_URL = 'wss://gw-new.example.com:8443/v1/device'
+
+  it('a device stored for the old address is never dialed: the line says to set it up again, which signs the old device out', async () => {
+    // With the old origin still in the build, and without it (where it used to end at "not in this build" with nothing to click).
+    for (const origins of [[FAKE_ORIGIN, 'wss://gw-old.example.com:8443'], [FAKE_ORIGIN]]) {
+      const f = fakeCalling({ origins })
+      f.enrolled('t1', 'u-ada', 'old-device', OLD_URL)
+      const { hub, phase, session, calls } = start(f, [LINE], [OWNER], {
+        'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000004'),
+        'DELETE /me/devices/old-device': API.SIGNED_OUT,
+      })
+      await waitFor(() => expect(phase()).toBe('moved'))
+      expect(f.gateway.urls).toEqual([])
+      expect(session()!.deviceId).toBe('old-device') // "This browser" on My phone, with its Sign out
+      expect(hub.localDevices()).toEqual(new Set(['old-device']))
+      await hub.enroll(SLOT)
+      await waitFor(() => expect(phase()).toBe('available'))
+      expect(f.gateway.urls).toEqual([FAKE_URL])
+      expect(f.store.records.get(SLOT)?.gateway_url).toBe(FAKE_URL)
+      expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/me/devices/old-device'])
+    }
+  })
+
+  it('the same address written another way is no move; a stored address that is not a URL is one', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada', undefined, 'wss://GATEWAY.fake.test:8443/v1/device')
+    const { phase } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    const g = fakeCalling()
+    g.enrolled('t1', 'u-ada', undefined, 'not a url')
+    const { phase: p2 } = start(g)
+    await waitFor(() => expect(p2()).toBe('moved'))
+  })
+
+  it('a line that moves between two reads lets the device at the old address go, but never while a call is up', async () => {
+    const f = fakeCalling({ origins: [FAKE_ORIGIN, 'wss://gw-new.example.com:8443'] })
+    f.enrolled('t1', 'u-ada')
+    let lines = [LINE]
+    const { hub, phase, session } = start(f, [LINE], [OWNER], { 'GET /tenants/t1/me/lines': () => ({ lines }) })
+    await waitFor(() => expect(phase()).toBe('available'))
+    const id = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    hub.answer(SLOT, id)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    lines = [{ ...LINE, device_url: NEW_URL }]
+    hub.refresh('t1')
+    await waitFor(() => expect(session()!.line.device_url).toBe(NEW_URL))
+    expect(phase()).toBe('available')
+    expect(session()!.calls[0].state).toBe('active')
+    hub.hangup(SLOT, id)
+    await waitFor(() => expect(session()!.calls).toEqual([]))
+    hub.refresh('t1') // the next read, once the call is over
+    await waitFor(() => expect(phase()).toBe('moved'))
+    expect(f.gateway.connected).toBe(false)
+    expect(f.store.records.size).toBe(1) // kept, to sign it out after setting up again
+    lines = [LINE] // and back (set-gateway to the first address again): the device there is used again
+    hub.refresh('t1')
+    await waitFor(() => expect(phase()).toBe('available'))
+    expect(f.gateway.urls).toEqual([FAKE_URL, FAKE_URL])
+  })
+
+  it('a line not set up here follows its address out of this build and back; the same address again changes nothing', async () => {
+    const f = fakeCalling()
+    let lines = [LINE]
+    const { hub, phase, calls } = start(f, [LINE], [OWNER], { 'GET /tenants/t1/me/lines': () => ({ lines }) })
+    await waitFor(() => expect(phase()).toBe('not_enrolled'))
+    lines = [{ ...LINE, device_url: OLD_URL }]
+    hub.refresh('t1')
+    await waitFor(() => expect(phase()).toBe('not_in_build'))
+    lines = [LINE]
+    hub.refresh('t1')
+    await waitFor(() => expect(phase()).toBe('not_enrolled'))
+    hub.refresh('t1')
+    await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines')).toHaveLength(4))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(phase()).toBe('not_enrolled')
+  })
+
+  it('an enrollment that answers another gateway than the line named reads the lines again; the device dials what vox-api answered', async () => {
+    const f = fakeCalling({ origins: [FAKE_ORIGIN, 'wss://gw-new.example.com:8443'] })
+    let lines = [LINE]
+    const { hub, phase, calls } = start(f, [LINE], [OWNER], {
+      'GET /tenants/t1/me/lines': () => ({ lines }),
+      'POST /tenants/t1/me/devices': () => {
+        lines = [{ ...LINE, device_url: NEW_URL }]
+        return { ...ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000005'), gateway_url: NEW_URL }
+      },
+    })
+    await waitFor(() => expect(phase()).toBe('not_enrolled'))
+    await hub.enroll(SLOT)
+    await waitFor(() => expect(phase()).toBe('available'))
+    await waitFor(() => expect(hub.getSnapshot().sessions[0].line.device_url).toBe(NEW_URL))
+    expect(calls.filter((c) => c.path === '/tenants/t1/me/lines')).toHaveLength(2)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(phase()).toBe('available')
+    expect(f.gateway.urls).toEqual([NEW_URL])
+  })
+})
+
+describe('the line’s gateway moves, at enrollment', () => {
+  it('a gateway outside this build is never dialed, even one vox-api answers when enrolling (the device stores and signs that URL, D9)', async () => {
+    const f = fakeCalling()
+    const ELSEWHERE = 'wss://gw-elsewhere.example/v1/device'
+    let lines = [LINE]
+    const { hub, phase, calls } = start(f, [LINE], [OWNER], {
+      'GET /tenants/t1/me/lines': () => ({ lines }),
+      'POST /tenants/t1/me/devices': () => {
+        lines = [{ ...LINE, device_url: ELSEWHERE }]
+        return { ...ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000006'), gateway_url: ELSEWHERE }
+      },
+    })
+    await waitFor(() => expect(phase()).toBe('not_enrolled'))
+    await hub.enroll(SLOT)
+    expect(phase()).toBe('not_in_build')
+    await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines')).toHaveLength(2))
+    await waitFor(() => expect(hub.getSnapshot().sessions[0].line.device_url).toBe(ELSEWHERE))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(phase()).toBe('not_in_build')
+    expect(f.gateway.urls).toEqual([])
   })
 })
 

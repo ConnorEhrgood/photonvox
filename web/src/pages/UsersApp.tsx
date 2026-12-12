@@ -5,8 +5,10 @@
 
 import { useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
+import { useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
-import type { LinkBody, Linked, LinkRow, Links, NewPairingCode, PairingCode, TeamDevice } from '../api/types'
+import type { LinkBody, Linked, LinkRow, Links, NewPairingCode, PairingCode, Scope, TeamDevice } from '../api/types'
+import { useCalling } from '../calling/CallingProvider'
 import { CODES_TOO_MANY, NO_PAIRING } from '../calling/copy'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
@@ -23,15 +25,21 @@ export interface AppAdmin {
   active: (user: string) => TeamDevice[]
 }
 
-/** The app's admin data for the organization; nothing is read without vox.phone.enroll. */
+/** The app's admin data for the organization; nothing is read without vox.phone.enroll. Reading it again after an admin's action also reads
+ *  the admin's own lines again: linking themselves (or being unlinked) changes what their browser can call on, and the Calls item with it. */
 export function useAppAdmin(enabled: boolean, base: string): AppAdmin {
   const { api } = useAuth()
+  const { current } = useTenant()
+  const hub = useCalling()?.hub
   const links = useLoad(async () => (enabled ? api.get<Links>(`${base}/phone-system/links`) : null), [api, base, enabled])
   const devices = useLoad(async () => (enabled ? (await api.get<{ devices: TeamDevice[] }>(`${base}/devices`)).devices : null), [api, base, enabled])
   const codes = useLoad(async () => (enabled ? (await api.get<{ codes: PairingCode[] }>(`${base}/phone-system/pairing-codes`)).codes : null), [api, base, enabled])
   return {
     links, devices, codes,
-    reload: async () => { await Promise.all([links.reload(), devices.reload(), codes.reload()]) },
+    reload: async () => {
+      await Promise.all([links.reload(), devices.reload(), codes.reload()])
+      if (current) hub?.refresh(current.id)
+    },
     row: (user) => links.data?.users.find((u) => u.user === user),
     active: (user) => (devices.data ?? []).filter((d) => d.user === user && d.state === 'active'),
   }
@@ -40,10 +48,14 @@ export function useAppAdmin(enabled: boolean, base: string): AppAdmin {
 /** The users with no link and exactly one suggestion: "Link all suggested" links each of them (one PUT each; there is no bulk route). */
 export const suggestedLinks = (links: Links | null): LinkRow[] => (links?.users ?? []).filter((u) => u.link === null && u.suggested.length === 1)
 
-/** The app column's cell for one user. */
-export function AppCell({ admin, user, name, onManage }: { admin: AppAdmin; user: string; name: string; onManage: () => void }) {
+/** Whether the person's access reaches a site (GET …/phone-system/links lists only the published users at the admin's sites). */
+export const reaches = (scope: Scope, site: string): boolean => 'all' in scope || scope.sites.includes(site)
+
+/** The app column's cell for one user. A user missing from the links is not published yet, or (for an admin limited to some sites) is at
+ *  a site outside their access: the draft lists every user, the links only those the admin may link. */
+export function AppCell({ admin, user, name, reached, onManage }: { admin: AppAdmin; user: string; name: string; reached: boolean; onManage: () => void }) {
   const row = admin.row(user)
-  if (row === undefined) return <span className="ph-hint">Publish first</span>
+  if (row === undefined) return <span className="ph-hint">{reached ? 'Publish first' : 'Not at your sites'}</span>
   const n = admin.active(user).length
   return (
     <div className="pv-app-cell">

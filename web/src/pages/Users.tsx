@@ -6,7 +6,7 @@ import { useDraft } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
 import { ImportReview } from './Setup'
-import { AppCell, AppModal, suggestedLinks, useAppAdmin } from './UsersApp'
+import { AppCell, AppModal, reaches, suggestedLinks, useAppAdmin } from './UsersApp'
 
 /** Where calls ring (docs/A1-PLAN.md D10), as the select offers it. */
 export const RINGS: [Ring, string][] = [['everywhere', 'Everywhere'], ['app', 'PhotonVox app only'], ['desk', 'Desk phone only']]
@@ -98,7 +98,7 @@ export function UsersPage() {
                           && <small className="ph-hint pv-ring-note">{appOnlyNote(u, ps.data?.draft.sites?.[u.site])}</small>}
                     </td>
                   )}
-                  {appShown && <td data-label="App"><AppCell admin={admin} user={id} name={u.name} onManage={() => setManaging(id)} /></td>}
+                  {appShown && <td data-label="App"><AppCell admin={admin} user={id} name={u.name} reached={reaches(current!.scope, u.site)} onManage={() => setManaging(id)} /></td>}
                 </tr>
               ))}
             </tbody>

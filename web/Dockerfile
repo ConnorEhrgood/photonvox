@@ -37,7 +37,8 @@ COPY --from=build /app/web/dist /usr/share/nginx/html
 COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 # The Content-Security-Policy allows calls only to the API's own origin, PhotonID (sign-in), the directory's API (the app switcher's list) and
 # the vox-gateways (the softphone's WebSockets); all known only at build time. A gateway origin that is not wss://host[:port] (lower case) fails
-# the build: it would otherwise be written into the policy as it is.
+# the build: it would otherwise be written into the policy as it is. The host is a name or an IPv4 address: a CSP source cannot hold an IPv6
+# one, and vox-api's set-gateway refuses a device URL with one (docs/A1-PLAN.md §13.4).
 USER root
 RUN set -f \
     && API_ORIGIN="$(echo "${VITE_API_URL:-http://localhost:8113}" | sed -E 's#^([a-z]+://[^/]+).*#\1#')" \

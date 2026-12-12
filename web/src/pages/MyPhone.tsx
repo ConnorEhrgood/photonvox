@@ -51,7 +51,9 @@ function MyLine({ line, s }: { line: Line; s?: SessionView }) {
         <div><strong>{line.name ?? 'A line no longer on the phone system'}</strong>{line.extension && <span className="ph-hint"> Extension {line.extension}</span>}</div>
         {s && <PhaseBadge s={s} />}
       </div>
-      <p className="ph-hint">Where calls ring: {ringLabel(line.ring)}. Your admin sets this.</p>
+      {/* A line no longer published has no ring of its own (vox-api fills in everywhere); on a phone system taken over in place, everywhere
+          is the engine's own setting (D11). */}
+      {line.state !== 'not_published' && <p className="ph-hint">Where calls ring: {ringLabel(line.ring, line.state === 'adopted')}. Your admin sets this.</p>}
       {!s ? <p>{lineStateText(line.state)}</p> : (
         <>
           <LineStatus s={s} />

@@ -19,7 +19,9 @@ export interface AppConfig {
 type Raw = Partial<Record<'VITE_API_URL' | 'VITE_OIDC_ISSUER' | 'VITE_OIDC_CLIENT_ID' | 'VITE_OIDC_AUDIENCE_PROJECT' | 'VITE_DIRECTORY_APP_URL'
   | 'VITE_DIRECTORY_API_URL' | 'VITE_DIRECTORY_AUDIENCE_PROJECT' | 'VITE_GATEWAY_ORIGINS', string>>
 
-/** A gateway origin as web/Dockerfile accepts it for the CSP: `wss://`, a lower-case host name or IPv4 address, an optional port. */
+/** A gateway origin as web/Dockerfile accepts it for the CSP: `wss://`, a lower-case host name or IPv4 address, an optional port. Never an
+ *  IPv6 address: a CSP source cannot hold one (its grammar has no brackets), so vox-api's set-gateway refuses a device URL with one
+ *  (manage.device_url_problem; docs/A1-PLAN.md §13.4). */
 const GATEWAY_ORIGIN = /^wss:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/
 
 /** The origin a WebSocket URL connects to, as the browser and the CSP compare it (`wss://h:443` is `wss://h`); null for anything but wss:. */

@@ -51,7 +51,7 @@ export function LineStatus({ s }: { s: SessionView }) {
       ) : (
         <>
           {text && <p>{text}</p>}
-          {(s.phase === 'signed_out' || s.phase === 'not_recognized') && s.calls.length === 0 && (
+          {(s.phase === 'signed_out' || s.phase === 'not_recognized' || s.phase === 'moved') && s.calls.length === 0 && (
             <button className="ph-btn" disabled={busy} onClick={() => run(() => hub.enroll(s.slot))}>Set up again</button>
           )}
           {s.phase === 'other_tab' && <button className="ph-btn" disabled={busy} onClick={() => run(() => hub.useHere(s.slot))}>Use here</button>}

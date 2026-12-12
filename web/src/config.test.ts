@@ -25,6 +25,9 @@ describe('web settings', () => {
     expect(parseGatewayOrigins('ws://plain:80 wss://UPPER.example wss://ok.example/path wss://ok.example;script-src https://x wss://good.example')).toEqual(['wss://good.example'])
     expect(parseGatewayOrigins(undefined)).toEqual([])
   })
+  it('an IPv6 gateway is never listed: a CSP source cannot hold one, and vox-api’s set-gateway refuses one (A1-PLAN §13.4)', () => {
+    expect(parseGatewayOrigins('wss://[2606:4700:4700::1111]:8443 wss://[fd00::60] wss://gw1.vox.example')).toEqual(['wss://gw1.vox.example'])
+  })
   it('a WebSocket URL’s origin drops the path and the default port', () => {
     expect(wsOrigin('wss://10.10.0.60:8443/v1/device')).toBe('wss://10.10.0.60:8443')
     expect(wsOrigin('wss://GW.example.com:443/v1/device')).toBe('wss://gw.example.com')

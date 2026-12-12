@@ -3,9 +3,9 @@
 //
 // For each organization where the person uses their own phone (vox.self.manage, as a direct member: partner staff hold no lines, D7):
 //   GET /tenants/{tid}/me/lines; for each line `ready` with a device_url, a Session:
-//     the build's CSP allows the gateway's origin → this browser can call → the key store holds this line's device (else: set it up) →
-//     a SignalingClient and its CallingEngine (always made, so a 911 call can start them) → the microphone is not blocked → this tab owns
-//     the device (Web Lock) → client.start().
+//     the build's CSP allows the gateway's origin → this browser can call → the key store holds this line's device (else: set it up), stored
+//     for the gateway the line names now (else: the gateway moved, set it up again) → a SignalingClient and its CallingEngine (always made,
+//     so a 911 call can start them) → the microphone is not blocked → this tab owns the device (Web Lock) → client.start().
 // The gateway signs a device out with 4410: the engine says `wipe` once no emergency call is left, and the key is deleted. 4401 is never a
 // wipe (it proves nothing): after 60 s the device is "not recognized" and can be set up again.
 //
@@ -20,7 +20,7 @@ import type { ActionResult, CallView, DeviceRecord, LineState as GatewayLine, No
 import { ApiError, ignoreNotFound, type Api } from '../api/client'
 import type { EnrollBody, Enrolled, EnrollRefusal, Line, TenantAccess } from '../api/types'
 import { wsOrigin } from '../config'
-import { ENROLL_TOO_MANY, ENROLL_UNREADABLE, SETTING_UP_ELSEWHERE } from './copy'
+import { ENROLL_LINE_FULL, ENROLL_TOO_MANY, ENROLL_UNREADABLE, SETTING_UP_ELSEWHERE } from './copy'
 import type { BrowserInfo, CallingDeps } from './deps'
 import { enrollLockName, lockName, type Held } from './lock'
 
@@ -38,6 +38,7 @@ export type Phase =
   | 'line_unavailable' // connected, but the gateway cannot use the line now (gatewayLine.reason)
   | 'signed_out' // the gateway signed this browser out (4410): its key is deleted
   | 'not_recognized' // 4401 for 60 s, or a stored key that cannot sign
+  | 'moved' // the line's gateway is at another address than the one this browser's device stored at enrollment (P3's set-gateway): set it up again
 
 /** A call as the pages show it: the engine's view, which line it is on, its last notice, and when it started, was answered and ended. */
 export interface LiveCall extends CallView {
@@ -117,7 +118,17 @@ function enrollError(e: unknown): string {
     if (e.status === 429) return ENROLL_TOO_MANY
     if (e.status === 422) return ENROLL_UNREADABLE
   }
+  // vox-api's "Sign one out first" counts phones an admin paired, which the person's own device list never shows.
+  if (refusal(e) === 'too_many_devices') return ENROLL_LINE_FULL
   return message(e)
+}
+/** Two WebSocket URLs that dial the same place (`wss://GW.example:443/v1/device` is `wss://gw.example/v1/device`). */
+function sameUrl(a: string | null | undefined, b: string | null | undefined): boolean {
+  try {
+    return new URL(a as string).href === new URL(b as string).href
+  } catch {
+    return a === b
+  }
 }
 /** For a request whose failure changes nothing (a best-effort sign-out, a key store that is already gone). */
 const ignore = (): void => undefined
@@ -291,6 +302,8 @@ export class Hub {
         s.dropped.add(old)
         void api.del(`/me/devices/${old}`).catch(ignore)
       }
+      // The gateway moved since the lines were read: read them again, so the line says where it is now.
+      if (!sameUrl(record.gateway_url, s.line.device_url)) this.refresh(s.tenantId)
       if (!s.closed) await this.open(s, record)
     } catch (e) {
       // Enrolled but not kept (the key store failed): sign the new device out again, so it does not count against the line's ten.
@@ -478,14 +491,31 @@ export class Hub {
     for (const [slot, line] of usable) {
       const s = this.sessions.get(slot)
       if (s !== undefined) {
+        const was = s.line.device_url
         s.line = line
         s.retiring = false
+        if (this.moved(s, was)) {
+          this.shut(s)
+          s.fixed = 'loading'
+          void this.begin(s)
+        }
         continue
       }
       const fresh = new Session(tenantId, line)
       this.sessions.set(slot, fresh)
       void this.begin(fresh)
     }
+  }
+
+  /**
+   * The line's gateway moved since this session began (P3's `set-gateway` writes a new device_url and keeps the devices, or `off` and on
+   * again signs them out first): the session begins again, and so says what is true now (set up again, or not in this build). A device
+   * running here is let go only once it dials elsewhere than the line now says, and never while a call is up or a setup is under way.
+   */
+  private moved(s: Session, was: string | null | undefined): boolean {
+    if (s.calls.length > 0 || s.fixed === 'enrolling' || s.fixed === 'loading') return false
+    const now = s.line.device_url
+    return s.client !== undefined && s.record !== undefined ? !sameUrl(s.record.gateway_url, now) : !sameUrl(was, now)
   }
 
   // ---- one device ----
@@ -511,7 +541,11 @@ export class Hub {
       return this.fix(s, storeFailure(e))
     }
     if (s.closed) return
+    s.record = record
     if (record === undefined) return this.fix(s, 'not_enrolled')
+    // The device dials and signs the URL it stored at enrollment (D9), so one stored before the gateway moved is set up again ("Set up
+    // again" signs it out once the new one is enrolled); it is never pointed at the new address.
+    if (!sameUrl(record.gateway_url, s.line.device_url)) return this.fix(s, 'moved')
     await this.open(s, record)
   }
 

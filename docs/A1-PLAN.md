@@ -999,7 +999,7 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 
 | Command | What it does |
 |---|---|
-| `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
+| `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, its host a name or an IPv4 address (an IPv6 one is refused everywhere: the web's CSP cannot list it, §13.4), and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
 | `set-gateway <instance> off` | `DELETE` every domain, then clear the fields; audit `instance.gateway_off`. This is the instance kill switch. *(As built, the fields are cleared first, and `off` is refused while a version is queued or publishing there: P3 "Built".)* |
 | `gateway-push <organization id>` | Push now. The dev stack has no worker. |
 | `gateway-sweep` | Run the sweep once. |
@@ -1867,6 +1867,11 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 - `web/nginx.conf`: `Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=()`. `connect-src` gains `__GATEWAY_ORIGINS__`.
 - A new build argument `VITE_GATEWAY_ORIGINS`, default empty, wired through the Dockerfile ARG/ENV and sed step, `docker-compose.yml`'s web build args, `src/config.ts` and `vite-env.d.ts`.
 - The gateway URL itself always comes from vox-api.
+- **A gateway's host is a name or an IPv4 address, never an IPv6 one** (decided 2026-12-12, after P3): a CSP source cannot hold an IPv6
+  address (its grammar has no brackets), so the web's `GATEWAY_ORIGIN` (`src/config.ts`) and the Dockerfile's check refuse one, and
+  vox-api's `set-gateway` refuses a `device_url` with one in every environment (`manage.device_url_problem`), so it can never write an
+  address every browser would show as "Calling isn't available in this build". The calling contract's IPv6 connect host (`[fd00::60]:8443`)
+  stays for the signing string; a native app could dial one, but `device_url` is one per instance for every device.
 - Dev: `getUserMedia` needs a secure context, so use `http://localhost:5183` through a tunnel. Accept the staging certificate once by opening `https://10.10.0.60:8443/healthz`.
 
 ### 13.5 Tests
@@ -1939,7 +1944,8 @@ and a development build with the fake was checked to carry it, so the grep can f
 - **Calls** in the sidebar goes after the Dashboard, or first; the brand's home link follows the first item, so it is Calls for a user with
   a callable line.
 - A line's gateway must be in the build's `VITE_GATEWAY_ORIGINS`, and so must the URL a device stored at enrollment (it is what the device
-  dials and signs, D9).
+  dials and signs, D9). A device whose stored URL is not the line's `device_url` now (P3's `set-gateway` moved the gateway) is never
+  dialed: the line shows *Setup needed* with "Set up again" (below, *After P3*).
 
 **Setting up.** "Turn on calls" asks for the **microphone first**, then makes the key, proves it and enrolls (§13.2 lists the key and the
 enrollment before the microphone): a refused or missing microphone leaves no device on the line's ten. The click also unlocks audio. A
@@ -2045,6 +2051,29 @@ refusal codes (`EnrollRefusal`, `LinkRefusal`, `CodeRefusal`); `client.errorOf` 
 handling in the table's right column (re-reading after a stale-line refusal or any admin answer, the two throttles' and the unreadable
 body's sentences, a 404 sign-out, the line states' words, no "Pair a phone" where every code is refused); and the screenshot fixtures (the
 my-phone row's iPhone was a paired device, which `/me/devices` never lists).
+
+**After P3 (review against main, 2026-12-12).** Six findings against P2 and P3 as built, each fixed with a test:
+- *The gateway moves.* `set-gateway` can write a new `device_url` (keeping every device, or after `off`, which signs them out). A session
+  compares the device's stored `gateway_url` with the line's `device_url` (as URLs: `wss://GW:443/…` is `wss://gw/…`) when it begins, and
+  again at each read of the lines: a different one is the phase `moved` (*Setup needed*: "The phone system's address for calls changed
+  since this browser was set up. Set it up again to use calls here.") with "Set up again", which enrolls a new device and signs the old one
+  out (the not-recognized path). Before, the browser kept dialing the old address, or, with only the new origin in the build, ended at
+  *not in this build* with nothing to click. A running device is let go only once its stored URL differs, never while a call is up (the
+  next read after the call does it) or while it is being set up. The device is not pointed at the new address in place: it signs the URL it
+  stored at enrollment (D9, the contract's connect host). An enrollment answered with another `gateway_url` than the line named reads the
+  lines again. In `moved` there is no engine (as in *not in this build*), so the Calls page offers no dialer there.
+- *IPv6 gateways:* §13.4.
+- *Users, site-limited admins.* The draft lists every user, the links only the published users at the admin's sites: a user with no link
+  row whose draft site is outside the admin's `scope` shows "Not at your sites" in the app column, not "Publish first".
+- *My phone's ring.* "Where calls ring" reads "As set on the engine" for an `adopted` line (D11) and is left out for `not_published` (vox-api
+  fills in `everywhere` there).
+- *A full line.* `too_many_devices` counts paired phones, which `/me/devices` never lists, so the web says "This line already has 10
+  devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out." (`copy.ENROLL_LINE_FULL`;
+  `devices.test.ts` holds its 10 to `devices.MAX_DEVICES_PER_LINE`). vox-api's sentence stays for pairing (an admin sees every device).
+- *Admins' own lines.* Layout reads the person's lines again on every page opened in the organization, and the Users page after every
+  admin answer (link, unlink, "Link all suggested"), so Calls appears once a link, a publish or a gateway change makes a line callable,
+  without a reload. "My phone" stays out of an admin's sidebar but is in the account menu for a direct member with `vox.self.manage`
+  (not partner staff, who hold no line), so their devices and Sign out stay reachable.
 
 **Open.**
 - The pairing link (`<web origin>/pair#CODE`, P2) is for A3's app to scan; the web app has no `/pair` page, so a browser that opens it lands

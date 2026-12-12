@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { VERSION, type KeyMaker } from '@photonvox/calling'
 import { webCryptoKeys } from '@photonvox/calling/web'
 import { describe, expect, it } from 'vitest'
+import { MAX_DEVICES_PER_LINE } from '../calling/copy'
 import { browserInfo } from '../calling/deps'
 import { fakeKeys } from '../calling/fakeEngine'
 import { describeError } from './client'
@@ -182,6 +183,10 @@ describe('every refusal the web handles, as vox-api answers it', () => {
 
   it.each(coded)('%s', (_name, r) => {
     expect(statusOf(r.body.detail.code, r.body.detail.detail), `${r.body.detail.code}: "${r.body.detail.detail}" with ${r.status} in api/app`).toBe(r.status)
+  })
+
+  it('the most devices a line may have, which the web names in its own sentence for too_many_devices, is vox-api’s', () => {
+    expect(constants['devices.MAX_DEVICES_PER_LINE']).toBe(String(MAX_DEVICES_PER_LINE))
   })
 
   it('the plain ones: 404 "Not found", 429 "Too many attempts"', () => {
