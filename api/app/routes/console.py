@@ -10,12 +10,15 @@ PhotonConsole reads the organization's phone system with it, never writing anyth
 - **`timezone`** must be one of the organization's sites' timezones (400 otherwise); the default is its main site's: the first of the
   monitor's own order (collector.site_timezones: the published document's sites first). It sets the day and month windows.
 - **Cached `CACHE_S` per organization and timezone, in this process; at most `PER_MINUTE` answers a minute per token** (429 after, cached
-  ones included: the limit is the token's, not the engine's). `Cache-Control: no-store` on every answer.
+  ones included: the limit is the token's, not the engine's). The cache is read and written under a lock: the route runs in FastAPI's
+  threadpool, and several organizations' polls land together. `Cache-Control: no-store` on the feed (200), its 400 and its 429 (the
+  token's 401 and 403 come from app/tokens.py, and FastAPI's 422 for a `timezone` over 64 characters, without it).
 - A `vox:entry` token is 403 here, and this route's `vox:read` token is 403 on PhotonEntry's (app/tokens.py); an organization the directory
   removed is 401. The token's first use each day is in the organization's audit log.
 """
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any, Dict, Optional, Tuple
@@ -43,6 +46,7 @@ PER_MINUTE = 30
 NO_STORE = {"Cache-Control": "no-store"}
 caller = tokens.token_caller(tokens.CONSOLE)
 _cache: Dict[Tuple[uuid.UUID, str], Tuple[float, Dict[str, Any]]] = {}
+_cache_lock = threading.Lock()
 # Per token, in this process (one API process today; a shared limiter would be needed with several).
 feed_throttle = Throttle(limit=PER_MINUTE, window_s=60)
 
@@ -82,6 +86,21 @@ def _system(s: Session, ps: PhoneSystem, doc: Optional[Document]) -> feed.System
         gateways=gateways, primary=next((k for k in routed if k in gateways), None))
 
 
+def _cached(key: Tuple[uuid.UUID, str]) -> Optional[Dict[str, Any]]:
+    with _cache_lock:
+        hit = _cache.get(key)
+    return hit[1] if hit and time.monotonic() - hit[0] < CACHE_S else None
+
+
+def _keep(key: Tuple[uuid.UUID, str], body: Dict[str, Any]) -> None:
+    """Keeps an answer, dropping those no longer fresh (another thread may be keeping its own: hence the lock)."""
+    with _cache_lock:
+        now = time.monotonic()
+        for k in [k for k, (t, _b) in _cache.items() if now - t >= CACHE_S]:
+            del _cache[k]
+        _cache[key] = (now, body)
+
+
 @router.get("/phone-systems")
 def phone_systems(response: Response, tz: Optional[str] = Query(None, alias="timezone", max_length=64),
                   c: tokens.Caller = Depends(caller)) -> Dict[str, Any]:
@@ -90,9 +109,9 @@ def phone_systems(response: Response, tz: Optional[str] = Query(None, alias="tim
                             headers={**NO_STORE, "Retry-After": "30"})
     response.headers.update(NO_STORE)
     key = (c.tenant_id, tz or "")
-    hit = _cache.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_S:
-        return hit[1]
+    hit = _cached(key)
+    if hit is not None:
+        return hit
     with SystemSession() as s:
         tenant = s.get(Tenant, c.tenant_id)
         sites = {str(x.id): x for x in s.execute(select(Site).where(Site.tenant_id == c.tenant_id)).scalars()}
@@ -109,8 +128,5 @@ def phone_systems(response: Response, tz: Optional[str] = Query(None, alias="tim
                                 f"({', '.join(sorted(zones)) or 'it has none'})", headers=NO_STORE)
         org = feed.Org(str(tenant.id), tenant.name, {k: x.name for k, x in sites.items()})
         body = feed.document(org, _system(s, ps, doc) if ps is not None else None, tz or main, reads.clock())
-    now = time.monotonic()
-    for k in [k for k, (t, _b) in _cache.items() if now - t >= CACHE_S]:        # answers no longer fresh are dropped
-        del _cache[k]
-    _cache[key] = (now, body)
+    _keep(key, body)
     return body
