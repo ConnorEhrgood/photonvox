@@ -53,8 +53,9 @@ Changes to the script, all made by `build.sh` with `sed` so the diff is short an
 - The admin's password, which the install prints, goes to `/root/vox-staging-admin.txt` (mode 600) and never into `/root/vox-build.log`.
 
 Left as the script does it, like production: the iptables rules (legacy iptables, policy DROP; they sit beside Connor's nftables guard and do not
-touch it, and `build.sh` checks the guard is unchanged at the end), fail2ban, FusionPBX's event guard, the SNMP daemon (its port is closed by the
-iptables rules), the single domain named after the container's address.
+touch it, and `build.sh` checks the guard is unchanged at the end), fail2ban, FusionPBX's event guard, the SNMP daemon (community `public` on
+every address; its port is closed by the iptables rules, but not to traffic from the host itself over `lo`, which is why A1's TURN relay has a
+drop line: A1-PLAN §12.6), the single domain named after the container's address.
 
 ### Built
 
