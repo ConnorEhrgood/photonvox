@@ -235,3 +235,33 @@ func TestScenario22PresenceWithinThreeSeconds(t *testing.T) {
 	}
 	_ = ben
 }
+
+// With vox-agent unreachable, presence_watch is refused at once, so it never holds the device's session worker: a 911 call sent right
+// behind it is answered as fast as without it, however often the device asks again (presence's own clocks; §13.3: an emergency call is
+// never delayed).
+func TestScenario22ARefusedWatchHoldsNothing(t *testing.T) {
+	b := newBed(t, withPresence(presence.Config{}))
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	b.agent.Close() // vox-agent unreachable
+	for round := range 3 {
+		watched := make(chan protocol.Ack, 1)
+		go func() {
+			a, _ := d.Request(context.Background(), protocol.PresenceWatch{})
+			watched <- a
+		}()
+		time.Sleep(50 * time.Millisecond)
+		start, id := time.Now(), newID()
+		a, err := d.Request(context.Background(), protocol.Call{CallID: id, To: "911", SDP: fakedevice.SDP("")})
+		took := time.Since(start)
+		if err != nil || !a.OK || took > 300*time.Millisecond {
+			t.Fatalf("round %d: the 911 call's ack after %v: %v %+v", round, took, err, a.Error)
+		}
+		if w := <-watched; w.OK || w.Error.Code != protocol.ErrEngineUnavailable || w.Error.RetryAfterMS != 2000 {
+			t.Fatalf("round %d: the watch: %+v", round, w)
+		}
+		d.Request(context.Background(), protocol.Bye{CallID: id})
+	}
+}

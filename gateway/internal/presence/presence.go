@@ -4,17 +4,27 @@
 //   - A domain is polled only while a device watches it, and for Linger after the last one left (a person who leaves the Calls page and comes
 //     back finds it warm): one poller per domain, however many watch, and at most Concurrent polls at once on the engine, so vox-api's
 //     monitor keeps its share of vox-agent's 16 slots. The gateway's agent secret reaches `live` alone (vox-agent 0.2.0).
-//   - presence_watch is answered with the domain's states and parked calls (a snapshot) once a poll newer than Stale has succeeded. A watch
-//     that finds none waits up to FirstWait for one (the device's session worker waits with it), else it is refused engine_unavailable with
-//     retry_after_ms, and the domain keeps being polled for the retry.
+//   - presence_watch is answered with the domain's states and parked calls (a snapshot) once a poll newer than Stale has succeeded. The
+//     device's session worker handles its requests one at a time, so a watch never waits on a domain that has been polled: one whose last
+//     poll failed (or whose last good poll is stale) is refused engine_unavailable with retry_after_ms at once, and the domain keeps being
+//     polled for the retry. Only a cold domain (no poll finished yet) is waited for, up to FirstWait, and its first poll ends that wait
+//     whether it succeeded or failed.
 //   - After the snapshot, each poll's changes go to every watcher of the domain as `presence` messages, from one goroutine per watcher: a
 //     device slow to take them gets them merged (each extension's newest state, the newest parked list), never an unbounded queue. A change
 //     may reach the device before its watch's ack (the ack goes out after Engine.Handle returns): the device keeps such changes and applies
 //     them after the snapshot (packages/calling's PresenceWatcher).
 //   - A watch ends with presence_unwatch, with the session (closed, replaced, dropped), when the device is signed out (even while an
-//     emergency call keeps its session, D15) and when it detaches. A signed-out device's session may not watch.
+//     emergency call keeps its session, D15) and when it detaches. A signed-out device's session may not watch: that is checked under the
+//     hub's lock, which a sign-out's Drop also takes, so a watch either is refused or is ended by the Drop.
+//   - presence_unwatch, and a second watch on the same session (which replaces the first), return only once the ended watch's sender has
+//     stopped: every message of that watch goes out before the ack, so a device that waits for presence_unwatch's ack before it watches
+//     again never takes an older change for a newer one. That wait is at most one message's write (the session's write timeout).
+//   - A domain holds at most MaxStates extensions: the first it sees (in one poll, the lowest-numbered first); the others are left out and
+//     the domain is logged once.
 //   - A failed poll changes nothing the devices see (the contract has no word for "not known now"): they keep the last states, and the
-//     failure is logged at once, then at most once a minute with a count; the status's presence.last_poll_ok shows how old the states are.
+//     failure is logged at once, then at most once a minute with a count, naming the domain (presence_poll_failed). The status's
+//     presence.last_poll_ok is the last good poll of any domain, all domains together: with several phone systems on one engine, one
+//     domain's failing polls show only in that log line.
 //
 // Nothing here is a secret: a state names an extension, never a number, a name, an address or a channel. The log names neither.
 package presence
@@ -23,6 +33,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -64,7 +75,7 @@ type Watcher interface {
 // Config is presence's clocks; zero values take the defaults.
 type Config struct {
 	Poll       time.Duration // between the end of one poll of a watched domain and the next (2 s: colleagues' states change within 3 s, L3)
-	FirstWait  time.Duration // how long a watch waits for a good poll before it is refused (1.5 s)
+	FirstWait  time.Duration // how long a watch waits for a cold domain's first poll before it is refused (500 ms)
 	Linger     time.Duration // a domain is polled this long after its last watcher left (15 s)
 	Stale      time.Duration // a domain whose last good poll is older is not served to a new watcher (30 s)
 	Concurrent int           // polls at once, every domain together (4)
@@ -78,7 +89,7 @@ func (c Config) withDefaults() Config {
 		}
 	}
 	def(&c.Poll, 2*time.Second)
-	def(&c.FirstWait, 1500*time.Millisecond)
+	def(&c.FirstWait, 500*time.Millisecond)
 	def(&c.Linger, 15*time.Second)
 	def(&c.Stale, 30*time.Second)
 	def(&c.RetryAfter, 2*time.Second)
@@ -111,7 +122,7 @@ type Hub struct {
 	closed   bool
 	domains  map[string]*domain
 	watchers map[Watcher]*watcher
-	okAt     time.Time // the last good poll of any domain
+	okAt     time.Time // the last good poll of any domain (the status's last_poll_ok: all domains together)
 }
 
 // domain is one phone system's presence: what the last good poll found, and who watches it. Guarded by Hub.mu.
@@ -121,14 +132,15 @@ type domain struct {
 	parked    []protocol.ParkedCall
 	firstSeen map[string]time.Time // when each parked slot was first seen (a parked call the agent gives no time for)
 	okAt      time.Time            // the last good poll
-	ok        chan struct{}        // closed at the next good poll, then replaced
+	polls     int                  // polls finished, good or failed: none means cold (a watch may wait for the first)
+	polled    chan struct{}        // closed when the next poll finishes, good or failed, then replaced
 	watchers  map[*watcher]bool
 	waiting   int       // watches waiting for a good poll
 	wanted    time.Time // the last time anyone watched or waited (the linger counts from it)
 	failures  int       // polls failed since the last good one
 	unlogged  int       // of them, failures not logged yet
 	loggedAt  time.Time
-	dropped   bool // more than MaxStates extensions: the rest are left out (logged once)
+	dropped   bool // more than MaxStates extensions: those seen later are left out (logged once)
 }
 
 // entry is an extension's state and since when.
@@ -163,7 +175,8 @@ func (h *Hub) Close() {
 	h.wg.Wait()
 }
 
-// Status is the status's presence (docs/A1-PLAN.md §10.8): devices watching now, and the last good poll of any domain.
+// Status is the status's presence (docs/A1-PLAN.md §10.8): devices watching now, and the last good poll of any domain (all domains
+// together: one domain whose polls fail while another's succeed shows only in the presence_poll_failed log line, which names it).
 func (h *Hub) Status() status.Presence {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -176,31 +189,37 @@ func unavailable(retry time.Duration) *protocol.Error {
 }
 
 // Watch is presence_watch: w watches its own domain from now on, and gets the domain's states and parked calls. A second watch on the
-// same session replaces the first (a fresh snapshot; one watcher).
+// same session replaces the first (a fresh snapshot; one watcher), once the first's sender has stopped.
 func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, *protocol.Error) {
-	if w.Revoked() {
-		return protocol.PresenceSnapshot{}, &protocol.Error{Code: protocol.ErrNotAllowed, Detail: "This device was signed out."}
-	}
 	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return protocol.PresenceSnapshot{}, unavailable(h.cfg.RetryAfter)
-	}
-	if old := h.watchers[w]; old != nil {
+	for old := h.watchers[w]; old != nil; old = h.watchers[w] {
 		h.removeLocked(old)
+		h.mu.Unlock()
+		if !old.stop(ctx) {
+			return protocol.PresenceSnapshot{}, unavailable(h.cfg.RetryAfter)
+		}
+		h.mu.Lock()
+	}
+	if perr := h.refusedLocked(w); perr != nil {
+		h.mu.Unlock()
+		return protocol.PresenceSnapshot{}, perr
 	}
 	d := h.domainLocked(w.Domain())
 	if snap, ok := h.activateLocked(d, w); ok {
 		h.mu.Unlock()
 		return snap, nil
 	}
+	if d.polls > 0 { // polled, and the last poll failed (or the last good one is stale): nothing to wait for
+		h.mu.Unlock()
+		return protocol.PresenceSnapshot{}, unavailable(h.cfg.RetryAfter)
+	}
 	d.waiting++
-	ok := d.ok
+	polled := d.polled
 	h.mu.Unlock()
 	t := time.NewTimer(h.cfg.FirstWait)
 	defer t.Stop()
 	select {
-	case <-ok:
+	case <-polled:
 	case <-t.C:
 	case <-ctx.Done():
 	case <-w.Context().Done():
@@ -209,7 +228,10 @@ func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, 
 	defer h.mu.Unlock()
 	d.waiting--
 	d.wanted = h.now()
-	if !h.closed && ctx.Err() == nil && w.Context().Err() == nil && !w.Revoked() {
+	if perr := h.refusedLocked(w); perr != nil {
+		return protocol.PresenceSnapshot{}, perr
+	}
+	if ctx.Err() == nil && w.Context().Err() == nil {
 		if snap, ok := h.activateLocked(d, w); ok {
 			return snap, nil
 		}
@@ -217,12 +239,29 @@ func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, 
 	return protocol.PresenceSnapshot{}, unavailable(h.cfg.RetryAfter)
 }
 
-// Unwatch is presence_unwatch: w's watch ends (none: nothing happens).
-func (h *Hub) Unwatch(w Watcher) {
+// refusedLocked is why w may not watch now: the gateway is stopping, or w's device was signed out. h.mu is held: a sign-out marks the
+// session before its Drop takes h.mu, so a watch this lets through is ended by that Drop.
+func (h *Hub) refusedLocked(w Watcher) *protocol.Error {
+	switch {
+	case h.closed:
+		return unavailable(h.cfg.RetryAfter)
+	case w.Revoked():
+		return &protocol.Error{Code: protocol.ErrNotAllowed, Detail: "This device was signed out."}
+	}
+	return nil
+}
+
+// Unwatch is presence_unwatch: w's watch ends (none: nothing happens). It returns once that watch's sender has stopped, so nothing of the
+// watch is sent after the ack (or ctx or w's session ended first).
+func (h *Hub) Unwatch(ctx context.Context, w Watcher) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if wt := h.watchers[w]; wt != nil {
+	wt := h.watchers[w]
+	if wt != nil {
 		h.removeLocked(wt)
+	}
+	h.mu.Unlock()
+	if wt != nil {
+		wt.stop(ctx)
 	}
 }
 
@@ -242,7 +281,7 @@ func (h *Hub) domainLocked(name string) *domain {
 	d := h.domains[name]
 	if d == nil {
 		d = &domain{name: name, states: map[string]entry{}, parked: []protocol.ParkedCall{}, firstSeen: map[string]time.Time{},
-			ok: make(chan struct{}), watchers: map[*watcher]bool{}}
+			polled: make(chan struct{}), watchers: map[*watcher]bool{}}
 		h.domains[name] = d
 		h.wg.Add(1)
 		go h.run(d)
@@ -256,7 +295,8 @@ func (h *Hub) activateLocked(d *domain, w Watcher) (protocol.PresenceSnapshot, b
 	if d.okAt.IsZero() || h.now().Sub(d.okAt) > h.cfg.Stale {
 		return protocol.PresenceSnapshot{}, false
 	}
-	wt := &watcher{w: w, d: d, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	wt := &watcher{w: w, d: d, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1), done: make(chan struct{}),
+		stopped: make(chan struct{})}
 	d.watchers[wt] = true
 	h.watchers[w] = wt
 	states := d.list()
@@ -328,6 +368,9 @@ func (h *Hub) poll(d *domain) {
 	<-h.sem
 	now := h.now()
 	h.mu.Lock()
+	d.polls++
+	close(d.polled) // a watch waiting on a cold domain is answered now, whether this poll succeeded or not
+	d.polled = make(chan struct{})
 	if err != nil {
 		d.failures++
 		d.unlogged++
@@ -352,8 +395,6 @@ func (h *Hub) poll(d *domain) {
 	changes, dropped := d.apply(derive(live), now)
 	parked, moved := d.park(live.Parked, now)
 	d.okAt, h.okAt = now, now
-	close(d.ok)
-	d.ok = make(chan struct{})
 	targets := make([]*watcher, 0, len(d.watchers))
 	for wt := range d.watchers {
 		targets = append(targets, wt)
@@ -377,12 +418,14 @@ func (h *Hub) poll(d *domain) {
 }
 
 // apply takes one poll's observations: each extension whose state changed (a new one, one gone offline) is a change, since now; an
-// extension seen for the first time ringing or on a call is so since its calls' start. It reports whether extensions were left out for
-// MaxStates.
+// extension seen for the first time ringing or on a call is so since its calls' start. New extensions are taken in extension order (never
+// Go's map order), so a domain past MaxStates keeps the same ones every time: those it held already, then the lowest-numbered. It reports
+// whether extensions were left out for MaxStates.
 func (d *domain) apply(obs map[string]observed, now time.Time) ([]protocol.PresenceState, bool) {
 	var changes []protocol.PresenceState
 	dropped := false
-	for ext, o := range obs {
+	for _, ext := range slices.SortedFunc(maps.Keys(obs), byNumber) {
+		o := obs[ext]
 		e, known := d.states[ext]
 		switch {
 		case known && e.state == o.state:
@@ -470,10 +513,11 @@ func byNumber(a, b string) int {
 
 // watcher is one session's watch: the changes it has not been sent yet, merged, and the goroutine that sends them.
 type watcher struct {
-	w    Watcher
-	d    *domain
-	wake chan struct{} // a change is waiting (capacity 1)
-	done chan struct{} // closed when the watch ends
+	w       Watcher
+	d       *domain
+	wake    chan struct{} // a change is waiting (capacity 1)
+	done    chan struct{} // closed when the watch ends
+	stopped chan struct{} // closed when its sender has returned: nothing more of this watch is sent
 
 	mu        sync.Mutex
 	changes   map[string]protocol.PresenceState // the newest state of each extension not sent yet
@@ -523,8 +567,21 @@ func (wt *watcher) take() []protocol.Presence {
 	return out
 }
 
+// stop waits for wt's sender to return (its watch has ended): at most the message it is writing, which the session's write timeout bounds.
+// It reports false when ctx or the session ended first.
+func (wt *watcher) stop(ctx context.Context) bool {
+	select {
+	case <-wt.stopped:
+		return true
+	case <-ctx.Done():
+	case <-wt.w.Context().Done():
+	}
+	return false
+}
+
 // send sends wt's changes until its watch ends. A session that is closing, signed out, or cannot be written to ends the watch.
 func (h *Hub) send(wt *watcher) {
+	defer close(wt.stopped)
 	for {
 		select {
 		case <-wt.done:

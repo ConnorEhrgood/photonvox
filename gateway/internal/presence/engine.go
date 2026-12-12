@@ -16,7 +16,8 @@ type Engine struct {
 	Presence *Hub
 }
 
-// Handle answers presence_watch with the domain's snapshot and presence_unwatch with {}, and hands every other message on.
+// Handle answers presence_watch with the domain's snapshot and presence_unwatch with {} (once nothing more of the watch can be sent), and
+// hands every other message on.
 func (e Engine) Handle(ctx context.Context, s *session.Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
 	switch m.Body.(type) {
 	case protocol.PresenceWatch:
@@ -26,7 +27,7 @@ func (e Engine) Handle(ctx context.Context, s *session.Session, m protocol.Messa
 		}
 		return snap, nil
 	case protocol.PresenceUnwatch:
-		e.Presence.Unwatch(s)
+		e.Presence.Unwatch(ctx, s)
 		return protocol.Empty{}, nil
 	}
 	return e.Engine.Handle(ctx, s, m)

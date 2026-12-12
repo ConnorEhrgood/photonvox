@@ -83,7 +83,7 @@ type dev struct {
 	cancel   context.CancelFunc
 	revoked  atomic.Bool
 	fail     atomic.Bool
-	block    chan struct{} // when set, Send waits for it
+	block    chan struct{} // when set, Send waits for it (set it before the watch, or with hold)
 	sending  chan struct{} // told when a Send starts (capacity 1000)
 	mu       sync.Mutex
 	messages []protocol.Presence
@@ -104,8 +104,11 @@ func (w *dev) Revoked() bool            { return w.revoked.Load() }
 
 func (w *dev) Send(b protocol.Body) error {
 	w.sending <- struct{}{}
-	if w.block != nil {
-		<-w.block
+	w.mu.Lock()
+	block := w.block
+	w.mu.Unlock()
+	if block != nil {
+		<-block
 	}
 	if w.fail.Load() {
 		return errors.New("the socket is gone")
@@ -119,6 +122,14 @@ func (w *dev) Send(b protocol.Body) error {
 	w.mu.Unlock()
 	w.arrived <- struct{}{}
 	return nil
+}
+
+// hold makes each Send from now on wait for the channel it gives (closed by the caller).
+func (w *dev) hold() chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.block = make(chan struct{})
+	return w.block
 }
 
 func (w *dev) sent() []protocol.Presence {
@@ -405,19 +416,34 @@ func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
 		t.Fatalf("status: %+v", st)
 	}
 
-	// Domain B's agent fails: refused, engine_unavailable with retry_after_ms, after FirstWait.
+	// Domain B's agent fails: refused, engine_unavailable with retry_after_ms, as soon as the cold domain's first poll fails (not after
+	// FirstWait: the device's session worker waits with the watch).
 	cfg := fast()
-	cfg.FirstWait = 30 * time.Millisecond
+	cfg.FirstWait = 5 * time.Second
 	h2, l2 := newHub(t, cfg, a, nil)
 	wb := newDev(t, "22222222-1111-4000-8000-000000000002", domainB)
 	start := time.Now()
 	if _, perr := h2.Watch(context.Background(), wb); perr == nil || perr.Code != protocol.ErrEngineUnavailable || perr.RetryAfterMS != 1500 ||
-		time.Since(start) < cfg.FirstWait {
-		t.Fatalf("%+v", perr)
+		time.Since(start) > time.Second {
+		t.Fatalf("%+v after %v", perr, time.Since(start))
 	}
 	if h2.Status().Watchers != 0 {
 		t.Fatal("a refused watch is no watcher")
 	}
+	// A domain that has been polled is never waited for: with its next poll stuck on the engine, a watch is refused at once.
+	h.Close() // domain A's poller: only domain B's polls reach the engine now
+	a.mu.Lock()
+	a.hold = make(chan struct{})
+	a.mu.Unlock()
+	eventually(t, "a poll stuck on the engine", func() bool { return a.running.Load() == 1 })
+	start = time.Now()
+	if _, perr := h2.Watch(context.Background(), wb); perr == nil || perr.Code != protocol.ErrEngineUnavailable || time.Since(start) > time.Second {
+		t.Fatalf("%+v after %v", perr, time.Since(start))
+	}
+	a.mu.Lock()
+	close(a.hold)
+	a.hold = nil
+	a.mu.Unlock()
 	polls := a.count(domainB)
 	eventually(t, "polled on for the retry", func() bool { return a.count(domainB) > polls+2 })
 	a.live(domainB, agentclient.Live{Registrations: reg("301")})
@@ -451,6 +477,15 @@ func TestWatchGivesUp(t *testing.T) {
 	}()
 	if _, perr := h.Watch(context.Background(), w); perr == nil {
 		t.Fatal("a closed session's watch")
+	}
+	// A cold domain whose first poll does not finish within FirstWait: refused after it, no later.
+	cfg := fast()
+	cfg.FirstWait = 30 * time.Millisecond
+	h2, _ := newHub(t, cfg, a, nil)
+	start := time.Now()
+	if _, perr := h2.Watch(context.Background(), newDev(t, "d2", domainB)); perr == nil || perr.Code != protocol.ErrEngineUnavailable ||
+		time.Since(start) < cfg.FirstWait || time.Since(start) > time.Second {
+		t.Fatalf("%+v after %v", perr, time.Since(start))
 	}
 	a.mu.Lock()
 	close(a.hold)
@@ -519,8 +554,8 @@ func TestWatchEnds(t *testing.T) {
 	if h.Status().Watchers != 6 {
 		t.Fatal(h.Status())
 	}
-	h.Unwatch(unwatched)
-	h.Unwatch(unwatched) // twice: nothing
+	h.Unwatch(context.Background(), unwatched)
+	h.Unwatch(context.Background(), unwatched) // twice: nothing
 	h.Drop("d2")
 	closed.cancel()
 	revoked.revoked.Store(true)
@@ -589,7 +624,7 @@ func TestPollingFollowsWatchers(t *testing.T) {
 		t.Fatalf("%d polls in %v for 20 watchers", polls, time.Since(start))
 	}
 	for _, w := range ws {
-		h.Unwatch(w)
+		h.Unwatch(context.Background(), w)
 	}
 	eventually(t, "the poller stops after the linger", func() bool {
 		h.mu.Lock()
@@ -720,7 +755,7 @@ func TestClose(t *testing.T) {
 
 func TestDefaults(t *testing.T) {
 	c := Config{}.withDefaults()
-	if c.Poll != 2*time.Second || c.FirstWait != 1500*time.Millisecond || c.Linger != 15*time.Second || c.Stale != 30*time.Second ||
+	if c.Poll != 2*time.Second || c.FirstWait != 500*time.Millisecond || c.Linger != 15*time.Second || c.Stale != 30*time.Second ||
 		c.Concurrent != 4 || c.RetryAfter != 2*time.Second {
 		t.Fatalf("%+v", c)
 	}
@@ -754,8 +789,8 @@ func TestCloseWhilePolling(t *testing.T) {
 	}
 }
 
-// A watch that ends while its sender is between messages (a large domain's states, in chunks) sends no more.
-func TestUnwatchBetweenChunks(t *testing.T) {
+// presence_unwatch returns only once the watch's sender has stopped: the message it is writing goes out before the ack, and nothing after.
+func TestUnwatchWaitsForTheMessageUnderWay(t *testing.T) {
 	a := newAgent()
 	var exts []string
 	for i := range SnapshotMax + 2*ChunkMax {
@@ -769,11 +804,155 @@ func TestUnwatchBetweenChunks(t *testing.T) {
 		t.Fatal(perr)
 	}
 	<-w.sending // the sender waits in its first Send
-	h.Unwatch(w)
+	unwatched := make(chan int)
+	go func() {
+		h.Unwatch(context.Background(), w)
+		unwatched <- len(w.sent())
+	}()
+	select {
+	case <-unwatched:
+		t.Fatal("presence_unwatch returned with a message of the watch under way")
+	case <-time.After(50 * time.Millisecond):
+	}
 	close(w.block)
-	eventually(t, "the message under way", func() bool { return len(w.sent()) == 1 })
+	if n := <-unwatched; n != 1 {
+		t.Fatalf("%d messages before the unwatch returned", n)
+	}
 	time.Sleep(50 * time.Millisecond)
 	if len(w.sent()) != 1 {
 		t.Fatalf("%d messages after the watch ended", len(w.sent()))
+	}
+	// A session that ends meanwhile does not wait for the sender.
+	w2 := newDev(t, "d2", domainA)
+	w2.block = make(chan struct{})
+	defer close(w2.block)
+	if _, perr := h.Watch(context.Background(), w2); perr != nil {
+		t.Fatal(perr)
+	}
+	<-w2.sending
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.Unwatch(ctx, w2)
+}
+
+// The same session watching again (the Calls page left and opened again) while its old watch's sender writes an older change: the new
+// snapshot is taken once that message is out, so the old change goes before the ack, never after it.
+func TestWatchAgainWaitsForTheOldWatchsMessage(t *testing.T) {
+	a := newAgent()
+	a.live(domainA, agentclient.Live{Registrations: reg("201", "202")})
+	h, _ := newHub(t, fast(), a, nil)
+	w := newDev(t, "d1", domainA)
+	w.block = make(chan struct{})
+	if _, perr := h.Watch(context.Background(), w); perr != nil {
+		t.Fatal(perr)
+	}
+	a.live(domainA, agentclient.Live{Registrations: reg("201", "202"), Channels: []agentclient.Channel{leg("202", "outbound", "RINGING", 0)}})
+	<-w.sending // the old watch's sender is writing 202=ringing
+	a.live(domainA, agentclient.Live{Registrations: reg("201", "202"), Channels: []agentclient.Channel{leg("202", "outbound", "ACTIVE", 0)}})
+	eventually(t, "202 on a call in the hub", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.domains[domainA].states["202"].state == OnCall
+	})
+	type watched struct {
+		snap protocol.PresenceSnapshot
+		sent int
+	}
+	got := make(chan watched)
+	go func() {
+		snap, perr := h.Watch(context.Background(), w)
+		if perr != nil {
+			t.Error(perr)
+		}
+		got <- watched{snap, len(w.sent())}
+	}()
+	select {
+	case <-got:
+		t.Fatal("the new watch was answered with the old watch's message under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(w.block)
+	r := <-got
+	if r.sent != 1 || states(w.sent()[0].Changes) != "202=ringing" || states(r.snap.States) != "201=available 202=on_call" {
+		t.Fatalf("before the ack %+v; the snapshot %+v", w.sent(), r.snap)
+	}
+	if h.Status().Watchers != 1 {
+		t.Fatal(h.Status())
+	}
+	// A watch again whose session ends while the old message is under way is refused.
+	defer close(w.hold())
+	a.live(domainA, agentclient.Live{Registrations: reg("201")})
+	eventually(t, "the next message under way", func() bool { return len(w.sending) > 0 })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, perr := h.Watch(ctx, w); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
+		t.Fatalf("%+v", perr)
+	}
+}
+
+// revokingDev is signed out just after Watch's first look at Revoked(): the sign-out's Drop runs at once unless the hub's lock holds it
+// off, as the admin API's push may run beside the session's worker (session.Hub.revoke: markRevoked, then Engine.Revoke, then Drop).
+type revokingDev struct {
+	*dev
+	h      *Hub
+	looked atomic.Bool
+}
+
+func (r *revokingDev) Revoked() bool {
+	if r.looked.Swap(true) {
+		return r.dev.revoked.Load()
+	}
+	r.dev.revoked.Store(true)
+	dropped := make(chan struct{})
+	go func() {
+		r.h.Drop(r.dev.device)
+		close(dropped)
+	}()
+	select {
+	case <-dropped:
+	case <-time.After(50 * time.Millisecond): // held off by the hub's lock: it runs once Watch lets go
+	}
+	return false
+}
+
+// A sign-out that lands while a watch is being set up never leaves a watcher on the signed-out session.
+func TestSignOutDuringAWatchLeavesNoWatcher(t *testing.T) {
+	a := newAgent()
+	a.live(domainA, agentclient.Live{Registrations: reg("201", "202")})
+	h, _ := newHub(t, fast(), a, nil)
+	warm := newDev(t, "d0", domainA)
+	if _, perr := h.Watch(context.Background(), warm); perr != nil {
+		t.Fatal(perr)
+	}
+	h.Unwatch(context.Background(), warm)
+	w := &revokingDev{dev: newDev(t, "d1", domainA), h: h}
+	h.Watch(context.Background(), w)
+	eventually(t, "no watcher left", func() bool { return h.Status().Watchers == 0 })
+	time.Sleep(30 * time.Millisecond)
+	if h.Status().Watchers != 0 {
+		t.Fatal("a watcher on the signed-out session")
+	}
+}
+
+// Past MaxStates, the extensions a domain holds do not depend on Go's map order: the lowest-numbered are kept, then those it held already.
+func TestTooManyKeepsTheLowest(t *testing.T) {
+	obs := map[string]observed{}
+	for i := range MaxStates + 100 {
+		obs[fmt.Sprint(10000+i)] = observed{state: Available}
+	}
+	d := &domain{states: map[string]entry{}}
+	changes, dropped := d.apply(obs, time.Now())
+	if !dropped || len(changes) != MaxStates || changes[0].Extension != "10000" || changes[MaxStates-1].Extension != fmt.Sprint(10000+MaxStates-1) {
+		t.Fatalf("%v %d changes", dropped, len(changes))
+	}
+	for i := range MaxStates + 100 {
+		if _, held := d.states[fmt.Sprint(10000+i)]; held != (i < MaxStates) {
+			t.Fatalf("%d held: %v", 10000+i, held)
+		}
+	}
+	// A lower extension that appears later is left out: the domain keeps those it holds.
+	obs["9999"] = observed{state: Available}
+	if changes, dropped := d.apply(obs, time.Now()); !dropped || len(changes) != 0 {
+		t.Fatalf("%v %+v", dropped, changes)
 	}
 }
