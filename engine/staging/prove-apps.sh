@@ -248,7 +248,7 @@ fresh_phones
 if want 1; then
   header "1  browser and desk phone, both ways"
   r=$(ask cy call 201); m=$(ask cy measure 3); ask cy hangup > /dev/null
-  check "cy calls the desk phone 201: answered, Opus over DTLS on the app leg" "$(field "$r" state)/$(field "$m" inbound.codec)/$(field "$m" dtls)" active/audio/opus/connected
+  check "cy calls the desk phone 201: answered, Opus over DTLS on the app leg" "$(field "$r" state)/$(field "$m" outbound.codec)/$(field "$m" dtls)" active/audio/opus/connected
   tell cy answer-next 0
   desk_call b1 201 203 8000 speak > "$T/b1" &
   r=$(hear cy); m=$(ask cy measure 4); wait $!; rc=$(cat "$T/b1")
@@ -261,13 +261,18 @@ if want 2; then
   fresh_phones
   r=$(ask cy call 2125550123); ask cy hangup > /dev/null
   check "cy calls an outside number: the upstream answers" "$(field "$r" state)/$(invites up)" active/1
-  check "  showing the site's caller ID ($ADA_NUMBER)" "$($SIPP log up | grep -q "^From: .*${ADA_NUMBER#+}" && echo yes)" yes
+  # The number as the engine sends it upstream: ten digits on staging's route (as for HTC), so the last ten are what must show.
+  # FusionPBX's gateway sends its own username in From (caller-id-in-from false), the caller ID in P-Asserted-Identity or Remote-Party-ID.
+  from=$($SIPP log up | grep -i -m 3 -E '^(From|P-Asserted-Identity|Remote-Party-ID):' || true)
+  check "  showing the site's caller ID ($ADA_NUMBER)" "$(grep -q "${ADA_NUMBER: -10}" <<<"$from" && echo yes)" yes
+  [ -n "$from" ] && note "the upstream saw: $(tr '\n' ' ' <<<"$from" | cut -c1-240)"
   fresh_phones
-  tell ada answer-next 0
+  # 201's SIPp desk phone answers at once by default and would win the race (LOSE_RACE on the app leg): give it 9 s here.
+  phone 201 9000; tell ada answer-next 0
   rc=$(did_call i-did "$ADA_NUMBER" 3000)
   r=$(hear ada)
   check "the DID $ADA_NUMBER rings the desk phone 201 and Ada's browser; the browser answers" "$(field "$r" state)/$rc/$(invites ph201)" active/0/1
-  ask ada hangup > /dev/null
+  ask ada hangup > /dev/null; phone 201 0
 fi
 
 if want 3; then
@@ -294,6 +299,7 @@ fi
 
 if want 5; then
   header "5  transfer"
+  phone 201 9000          # Ada's browser must answer these outside calls before her desk phone does (proof 2)
   base=$(channels)
   tell ada answer-next 0
   did_call i-blind "$ADA_NUMBER" 15000 > "$T/b5" &
@@ -308,10 +314,12 @@ if want 5; then
   check "Ada consults cy (203), then completes the attended transfer" "$(field "$r" state)/$(field "$t" ok)/$(field "$rc" state)" active/True/active
   ask cy hangup > /dev/null; wait $!; sleep 2
   check "nothing left in show channels" "$(channels)" "$base"
+  phone 201 0
 fi
 
 if want 6; then
   header "6  park and pickup"
+  phone 201 9000          # as in 5
   tell ada answer-next 0
   did_call i-park "$ADA_NUMBER" 25000 speak > "$T/p6" & local_park=$!
   r=$(hear ada); p=$(ask ada park)
@@ -330,6 +338,7 @@ if want 6; then
     check "cy picks up slot $slot: audio (the caller's tone)" "$(field "$r" state)/$(audible "$m")" active/yes
   fi
   wait "$local_park"   # only the call above: a bare wait would also wait for the serving devices, which never end
+  phone 201 0
 fi
 
 if want 7; then
@@ -518,12 +527,13 @@ if want 13; then
     check "cy dials $n: refused by the engine, nothing reached the upstream" "$(field "$r" state)/$(invites up)" ended/0
   done
   fresh_phones
+  phone 201 9000          # Ada's browser must have the call first (proof 2), or "refused" proves nothing
   tell ada answer-next 0
   did_call i13 "$ADA_NUMBER" 12000 > "$T/c13" &
   r=$(hear ada); t=$(ask ada transfer 9005550100)
   check "Ada transfers a call to a premium number: refused (the transferor's class), nothing at the upstream for it" \
-    "$(field "$t" ok)/$($SIPP log up | grep -c '^INVITE sip:+19005550100@')" "False/0"
-  ask ada hangup > /dev/null; wait $!
+    "$(field "$r" state)/$(field "$t" ok)/$($SIPP log up | grep -c '^INVITE sip:+19005550100@')" "active/False/0"
+  ask ada hangup > /dev/null; wait $!; phone 201 0
 fi
 
 if want 14; then header "14 [by hand] limit_max with a desk phone and three browsers; an ICE restart after a forced network drop (recorded as found)"; fi

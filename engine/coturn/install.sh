@@ -132,3 +132,11 @@ off=$(awk -v ip="$LISTEN" '{ a = $2; sub(/:[0-9]+$/, "", a); if (a != ip) print 
 echo "ok    coturn listens on $LISTEN only ($(awk '{ p = $2; sub(/.*:/, "", p); print $1 "/" p }' <<<"$socks" | sort -u | tr '\n' ' '))"
 grep -q '^use-auth-secret$' /etc/turnserver.conf && echo "ok    use-auth-secret" || { echo "FAIL  no use-auth-secret" >&2; exit 1; }
 REMOTE
+
+# 4. With --test-cert, the certificate's SPKI pin (public, not a secret) for the headless devices, which trust staging's self-signed
+#    certificates by pin only (engine/staging/a1/device.mjs reads turn-<host>.pin beside gateway-<host>.pin; L2 #11, TURN over TLS).
+if [ "$TESTCERT" = 1 ]; then
+  pin=$(on "cat /etc/coturn/tls/turn.crt" | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)
+  (umask 077; printf '%s\n' "$pin" > ~/.config/photonvox/turn-$HOST.pin)
+  echo "certificate SPKI pin (public; kept in ~/.config/photonvox/turn-$HOST.pin for engine/staging/a1/device.mjs): $pin"
+fi
