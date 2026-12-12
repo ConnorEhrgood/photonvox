@@ -1,13 +1,15 @@
 """The A1 harness (engine/staging/a1/: device.mjs and page/device.ts; docs/A1-PLAN.md §12.7), in real headless Chromium on this machine.
 
   - it parses and type-checks (web's TypeScript, as web/ checks its own source)                          test_the_harness_*_checks
-  - it never dials 911, 933, 988, 112 or an N11, in any form, and refuses before a browser starts        test_it_never_dials_*
+  - it never dials 911, 933, 988, 112 or an N11, in any form (after a feature code, non-ASCII digits),
+    nor sends 911, 933 or 988 as digits, and refuses before a browser starts                            test_it_never_dials_*
   - measuring works: a call inside the page, Opus over DTLS-SRTP, the fake microphone's tone heard        test_selftest_*
   - against vox-gateway-testbed (P6: the real gateway with a fake FreeSWITCH, when
     gateway/cmd/vox-gateway-testbed exists; skipped with a message otherwise): it pairs through a fake
     vox-api that verifies the pair proof, keeps its key non-extractable in IndexedDB, connects with the
     real connect signature, calls, holds, resumes, sends digits, parks, picks up and hangs up, and the
-    gateway refuses a replayed connect, another key's and a wrong host's with 4401                       test_against_the_testbed
+    gateway refuses a replayed connect, another key's and a wrong host's with 4401; no-ring passes only
+    for a device that stayed connected (an xfail while a park's slot never reaches the device: P6/P7)   test_against_the_testbed
 The testbed allows no browser origin (every browser sends one, and its hub has none listed), so the test puts a relay between Chromium and
 it: a CONNECT proxy that ends Chromium's TLS with a certificate of its own (taken by its SPKI pin, as the gateway's is on staging), drops
 the WebSocket upgrade's Origin header, and opens TLS to the testbed. Nothing here reaches a host.
@@ -88,7 +90,8 @@ def test_the_harness_uses_webs_pinned_playwright_and_the_real_package():
 # ---------------------------------------------------------------------------------------------------------------- never an emergency number
 
 FORBIDDEN = ["911", "9911", "9-911", "1-911", "+1911", "*67911", "933", "9933", "988", "9988", "112", "211", "311", "411", "511", "611", "711",
-             "811", "tel:911", "(911)", "９１１", "٩١١", "9​11"]
+             "811", "tel:911", "(911)", "９１１", "٩١١", "9\u200b11", "*67411", "*67711", "*67811", "*67211", "*67112", "*82411", "9*67411",
+             "*31*67911", "２０１"]
 
 
 @pytest.mark.parametrize("cmd", ["call", "transfer", "attend"])
@@ -102,11 +105,16 @@ def test_it_never_dials_an_emergency_or_service_number_and_refuses_before_a_brow
         assert rc == 2 and "never dials" in text, (cmd, n)
     rc, _, text = device(tmp_path, "cy", "pickup", "911")
     assert rc == 2 and "not a parking slot" in text
+    for digits in ("911", "1911#", "*933", "29880"):            # digits in a call can dial too
+        rc, _, text = device(tmp_path, "cy", "dtmf", digits)
+        assert rc == 2 and "never dials" in text, digits
     assert not (tmp_path / "devices").exists() and not (tmp_path / "home/.config").exists()     # refused before anything was made
     # Ordinary numbers pass the guard (and stop only because this device was never paired).
     for n in ("201", "*9196", "2125550123", "9005550100", "4125550911", "5901"):
         rc, _, text = device(tmp_path, "cy", cmd, n)
         assert rc == 2 and "never dials" not in text and "is not paired" in text, (n, text)
+    rc, _, text = device(tmp_path, "cy", "dtmf", "1#")
+    assert rc == 2 and "never dials" not in text and "is not paired" in text
 
 
 def test_bad_usage_is_refused(tmp_path):
@@ -334,8 +342,9 @@ def test_against_the_testbed(tmp_path, testbed):
         # and the late ack is dropped: the slot is then fakefs's first, 5901 (an open item for P6/P7, docs/A1-PLAN.md §12.7 as built).
         rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "park")
         assert rc == 0, text
-        assert lines[-1]["reason"] == "parked" and lines[-1]["slot"] in ("5901", None)
-        slot = lines[-1]["slot"] or "5901"
+        park_slot = lines[-1]["slot"]
+        assert lines[-1]["reason"] == "parked" and park_slot in ("5901", None)
+        slot = park_slot or "5901"
         rc, lines, text = device(tmp_path, "tb", *common, "pickup", slot, "then", "hangup")
         assert rc == 0 and lines[0]["state"] == "active", text
         # A blind transfer: the gateway's REFER, fakefs's NOTIFY, the transferor's call ended as transferred.
@@ -348,12 +357,38 @@ def test_against_the_testbed(tmp_path, testbed):
         # Even here, never an emergency number.
         rc, _, text = device(tmp_path, "tb", *common, "call", "911")
         assert rc == 2 and "never dials" in text
+        # no-ring, as prove-apps.sh drives it (serve): ok while the device stays connected and nothing rings; with the gateway gone, the
+        # device is not rung either, and that must not pass (L2 #9 and #10's "browser not rung").
+        serve = subprocess.Popen([NODE, str(DEVICE), "tb", *common, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                 env={**os.environ, "A1_DEVICES": str(tmp_path / "devices"), "HOME": str(tmp_path / "home"),
+                                      **({"A1_CHROME": str(CHROME[-1])} if CHROME and not os.environ.get("A1_CHROME") else {})})
+
+        def say(cmd: str) -> dict:
+            serve.stdin.write(cmd + "\n")
+            serve.stdin.flush()
+            return json.loads(serve.stdout.readline())
+        try:
+            assert say("start")["state"] == "ready"
+            r = say("no-ring 1")
+            assert r["ok"] and r["rang"] is False and r["ready_throughout"] and r["after"] == {"session": "ready", "line": "ready"}, r
+            api.proc.terminate()
+            api.proc.wait(10)
+            r = say("no-ring 2")
+            assert r["ok"] is False and r["rang"] is False and r["ready_throughout"] is False, r
+            serve.stdin.write("quit\n")
+            serve.stdin.flush()
+            assert serve.wait(60) == 0
+        finally:
+            serve.kill()
         # Forgotten: the key and the profile are gone.
         rc, lines, _ = device(tmp_path, "tb", *common, "forget")
         assert rc == 0 and lines[-1]["forgotten"] == api.device_id and not (tmp_path / "devices/tb").exists()
     finally:
         api.close()
         relay.close()
+    if park_slot is None:
+        pytest.xfail("open for P6/P7 (docs/A1-PLAN.md §12.7 as built): a park's slot never reaches the device; the gateway acks the park "
+                     "after FreeSWITCH's BYE ended the call as parked, and the device drops the late ack (everything else above passed)")
 
 
 # ---------------------------------------------------------------------------------------------------------------- prove-apps.sh
@@ -380,12 +415,13 @@ def test_prove_apps_lists_its_proofs_and_refuses_bad_usage_without_touching_a_ho
     assert not log.exists()
 
 
-NUMBERS = sorted({*(f"{p}{n:03d}" for p in ("", "1", "8", "9", "91", "81") for n in range(1000)), "*67911", "*9196", "2125550123", "9005550100",
-                  "01133123456789", "4125550911", "+1911", "+12125550700", "5901", "5911", "250", "*5900"})
+NUMBERS = sorted({*(f"{p}{n:03d}" for p in ("", "1", "8", "9", "91", "81", "*67", "9*67", "*82", "*31") for n in range(1000)), "*67911",
+                  "*9196", "2125550123", "9005550100", "01133123456789", "4125550911", "+1911", "+12125550700", "5901", "5911", "250",
+                  "*5900", "(212) 555-0123", "1-212-555-0123", "tel:201", "９１１", "٩١١", "２０１", "9\u200b11", "20\t1", "201\u00a0"})
 
 
 def test_prove_apps_never_dials_what_device_mjs_never_dials():
-    """The script's `safe` and device.mjs's `forbidden` are one rule (ASCII numbers, as the script dials)."""
+    """The script's `safe` and device.mjs's `forbidden` are one rule: after feature codes, and outside ASCII (both refuse it)."""
     if NODE is None:
         pytest.skip("no node here")
     js = subprocess.run([NODE, "--input-type=module", "-e", f"import {{ forbidden }} from {json.dumps(str(DEVICE))}\n"
@@ -397,8 +433,10 @@ def test_prove_apps_never_dials_what_device_mjs_never_dials():
     assert len(js) == len(sh) == len(NUMBERS)
     differ = [n for n, a, b in zip(NUMBERS, js, sh) if a != b]
     assert differ == []
-    assert all(js[NUMBERS.index(n)] == "1" for n in ("911", "9911", "933", "988", "112", "211", "811", "*67911", "+1911", "5911"))
-    assert all(js[NUMBERS.index(n)] == "0" for n in ("201", "250", "*9196", "2125550123", "9005550100", "4125550911", "5901", "*5900"))
+    assert all(js[NUMBERS.index(n)] == "1" for n in ("911", "9911", "933", "988", "112", "211", "811", "*67911", "+1911", "5911", "*67411",
+                                                       "*67711", "9*67411", "*82411", "*67112", "９１１", "２０１", "9\u200b11"))
+    assert all(js[NUMBERS.index(n)] == "0" for n in ("201", "250", "*9196", "2125550123", "9005550100", "4125550911", "5901", "*5900",
+                                                       "(212) 555-0123"))
 
 
 def test_every_number_prove_apps_dials_passes_the_guard():
@@ -425,3 +463,63 @@ def test_prove_apps_runs_staging_check_first_and_last():
     cleanup = text[text.index("cleanup() {"):text.index("trap cleanup EXIT")]
     assert trap < before < first_call and "bash scripts/staging-check.sh" in cleanup
     assert "STOP: staging-check.sh failed; no call was made" in text
+
+
+def run_cleanup(tmp: Path, check_rc: int, script_exit: int) -> subprocess.CompletedProcess:
+    """prove-apps.sh's exit trap, taken from the script as it is, with staging-check.sh replaced by one that exits <check_rc> after two
+    FAIL lines (or none), and stubs for what reaches a host; the script exits <script_exit> with 7 passed and none failed."""
+    repo = tmp / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    lines = "ok    a\nFAIL  coturn denies every peer but the media address\nok    b\nFAIL  apps listens only on 127.0.0.1\n" if check_rc else "ok    a\nok    b\n"
+    (repo / "scripts/staging-check.sh").write_text(f"printf '%s' '{lines}'\nexit {check_rc}\n")
+    text = PROVE.read_text()
+    cleanup = text[text.index("cleanup() {"):text.index("trap cleanup EXIT")]
+    body = (f'cd {repo}\nunserve() {{ :; }}\nssh() {{ :; }}\nheader() {{ echo "== $*"; }}\nSIPP=true PHONES="201:1" pass=7 fail=0\n'
+            f'declare -A IN\nT=$(mktemp -d)\n{cleanup}\ntrap cleanup EXIT\nexit {script_exit}\n')
+    return subprocess.run(["bash", "-c", body], capture_output=True, text=True)
+
+
+def test_prove_apps_fails_when_staging_check_fails_at_the_end(tmp_path):
+    """A run that leaves staging out of policy is a failed run: every FAIL line shown, counted, and exit 1, whatever the proofs said."""
+    r = run_cleanup(tmp_path, check_rc=1, script_exit=0)
+    assert r.returncode == 1, r.stdout + r.stderr
+    out = r.stdout.splitlines()
+    assert "FAIL  coturn denies every peer but the media address" in out and "FAIL  apps listens only on 127.0.0.1" in out
+    assert "FAIL  staging-check.sh failed after the run (exit 1): staging is out of policy" in out and out[-1] == "7 passed, 1 failed"
+    # Passing, the proofs' own exit code stands, either way.
+    for script_exit in (0, 1):
+        r = run_cleanup(tmp_path / str(script_exit), check_rc=0, script_exit=script_exit)
+        assert r.returncode == script_exit and r.stdout.splitlines()[-1] == "7 passed, 0 failed" and "FAIL" not in r.stdout
+
+
+def test_prove_apps_times_a_sign_out_from_the_api_call():
+    """L2 #7 measures from the API call: the device's `mark` comes right before the curl of either route, and the system's path has Python
+    started and its session open ("ready") before the mark, revoking only on the go sent after it. The three times are each checked."""
+    text = PROVE.read_text()
+    seven = text[text.index("if want 7; then"):text.index("if want 8; then")]
+    mark = [m.start() for m in re.finditer(r'ask "\$n" mark > /dev/null; SIGNOUT_T0=\$\(date \+%s%N\)', seven)]
+    assert len(mark) == 2
+    curl, ready, go = seven.index("curl -s"), seven.index('grep -qx ready "$T/revoke.out"'), seven.index('echo go >&"$go"')
+    assert ready < mark[0] < go and mark[1] < curl
+    py = seven[seven.index("python -c '"):seven.index("' $id\"")]
+    assert py.index('print(\\"ready\\", flush=True)') < py.index("sys.stdin.readline()") < py.index("sync.revoke(")
+    assert "wait-signed-out" in seven and '"True/the mark"' in seven
+    for what in ("signed_out/4410 at the device", "its registration gone from the apps profile", "the desk phone's BYE for the call up"):
+        assert what in seven
+    assert "/me/devices/$id" in seven and "/tenants/$ORG/devices/$id" in seven and "A1_SELF_TOKEN" in seven
+    assert "Authorization: Bearer %s" in seven and '-H @"$T/auth"' in seven          # the token in a 0600 file, never on a command line
+    page = (A1 / "page/device.ts").read_text()
+    assert "const began = markAt ?? performance.now()" in page
+    assert "case 'mark': markAt = performance.now()" in page
+
+
+def test_prove_apps_checks_not_rung_with_the_device_ready_and_the_gateways_480():
+    text = PROVE.read_text()
+    nine, ten = text[text.index("if want 9; then"):text.index("if want 10; then")], text[text.index("if want 10; then"):text.index("if want 11; then")]
+    assert '$(field "$r" ready_throughout)" 0/1/False/True' in nine
+    assert '$(field "$r" ready_throughout)/$(invites ph201)" False/True/1' in ten and 'refused480 "$adaid" "$since"' in ten
+    assert "'\"event\":\"auto_answer_refused\"'" in text
+    eight = text[text.index("if want 8; then"):text.index("if want 9; then")]
+    assert "is connected again after the gateway's restart" in eight
+    six = text[text.index("if want 6; then"):text.index("if want 7; then")]
+    assert 'the gateway reported the slot to the device' in six and '"$([ -n "$gslot" ] && echo reported)" reported' in six

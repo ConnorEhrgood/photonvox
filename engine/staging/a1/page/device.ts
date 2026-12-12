@@ -8,9 +8,9 @@
 
 import {
   BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SUBPROTOCOL, SignalingClient, VERSION, base64url, connectHost, connectString, isoMs,
-  pairProof, signConnect, signString,
+  pairProof, route, signConnect, signString,
 } from '@photonvox/calling'
-import type { CallView, ClientState, MediaAdapter, Signer } from '@photonvox/calling'
+import type { CallView, ClientState, MediaAdapter, RouteConfig, Signer } from '@photonvox/calling'
 import { IdbKeyStore, browserMedia, randomUuid, systemClock, webCryptoKeys, webSigner, wsTransport } from '@photonvox/calling/web'
 import { FakeMedia } from '../../../../packages/calling/test/fakePeer'
 
@@ -44,6 +44,10 @@ let opts: StartOptions | undefined
 let lastState: ClientState = 'idle'
 let wiped = false
 let signedOutAt: number | undefined
+/** When the driver said a sign-out was about to be asked for (`mark`, right before the API call): what wait-signed-out measures from. */
+let markAt: number | undefined
+/** The engine's route() configuration, also used here to refuse an emergency or service number before the engine is asked to dial it. */
+const ROUTE: RouteConfig = { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] }
 const rings: { id: string; at: number }[] = []
 const notices: { call: string; code: string; slot?: string | null; at: number }[] = []
 
@@ -158,8 +162,7 @@ async function start(o: StartOptions): Promise<Result> {
   const began = performance.now()
   client = new SignalingClient({ transport: wsTransport(), url: rec.gateway_url, deviceId: rec.device_id, signer, platform: 'browser',
                                  appVersion: VERSION, clock: systemClock })
-  engine = new CallingEngine({ client, media: media(o), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE,
-                               route: { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] } })
+  engine = new CallingEngine({ client, media: media(o), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE, route: ROUTE })
   client.on({
     state: (s) => {
       lastState = s
@@ -203,9 +206,23 @@ function stop(): Result {
   client = undefined
   engine = undefined
   signedOutAt = undefined
+  markAt = undefined
   wiped = false
   return { ok: true, was }
 }
+
+/** What device.mjs refuses already, again here, through the package's own route(): never ask the engine to dial an emergency, 933 or
+ *  test number (dial() places one at once, as a softphone must, so a check after it would come too late). */
+function refusedHere(to: string): string | undefined {
+  const r = route(to, BROWSER_DEVICE, ROUTE)
+  return r.kind === 'ordinary' ? undefined : `a ${r.kind} number: the harness never dials one`
+}
+
+/** Whether the device can be rung now: its session and its line both ready. A "not rung" means nothing unless this held throughout. */
+function readiness(): { session: string; line: string } {
+  return { session: client?.state ?? 'idle', line: client?.current?.line.state ?? 'none' }
+}
+const ready = (r: { session: string; line: string }): boolean => r.session === 'ready' && r.line === 'ready'
 
 async function waitCall(id: string, states: Set<string>, timeoutMs: number): Promise<CallView | undefined> {
   await until(`call ${states.size === 1 ? [...states][0] : 'state'}`, () => {
@@ -217,11 +234,12 @@ async function waitCall(id: string, states: Set<string>, timeoutMs: number): Pro
 
 async function call(to: string, timeoutMs: number): Promise<Result> {
   if (engine === undefined) return { ok: false, error: 'not started' }
+  const no = refusedHere(to)
+  if (no !== undefined) return { ok: false, refused: no }
   const began = performance.now()
   const r = engine.dial(to)
   if (!r.ok) return { ok: false, refused: r.reason }
   if (!('call' in r)) return { ok: false, refused: 'handoff' }
-  if (r.kind !== 'ordinary') return { ok: false, refused: `a ${r.kind} call: the harness never places one` }   // never reached: device.mjs refuses first
   const c = await waitCall(r.call, new Set(['active']), timeoutMs)
   return { ok: c?.state === 'active', ...(c ? view(c) : {}), ms_to_answer: Math.round(performance.now() - began) }
 }
@@ -232,7 +250,7 @@ async function answerNext(delayMs: number, timeoutMs: number, decline?: 'busy' |
   const began = performance.now()
   // A ring that arrived before this command counts if it is still ringing.
   const ringing = (): CallView | undefined => engine?.list().find((c) => c.state === 'ringing_in')
-  if (!(await until('a ring', () => ringing() !== undefined || rings.length > seen, timeoutMs))) return { ok: false, rang: false }
+  if (!(await until('a ring', () => ringing() !== undefined || rings.length > seen, timeoutMs))) return { ok: false, rang: false, ...readiness() }
   const id = ringing()?.id ?? rings[rings.length - 1]?.id ?? ''
   const rangAt = performance.now()
   if (delayMs > 0) await until('the delay', () => find(id)?.state === 'ended', delayMs)
@@ -245,10 +263,21 @@ async function answerNext(delayMs: number, timeoutMs: number, decline?: 'busy' |
            ms_to_ring: Math.round(rangAt - began), ms_ring_to_active: Math.round(performance.now() - rangAt) }
 }
 
+/** Nothing rings for <seconds>. ok only if nothing rang AND the session and the line were ready from start to end (sampled every 100 ms):
+ *  a device that was not connected is never rung either, and must not pass for one the gateway chose not to ring. */
 async function noRing(seconds: number): Promise<Result> {
   const seen = rings.length
-  await sleep(seconds * 1000)
-  return { ok: rings.length === seen, rang: rings.length > seen }
+  const before = readiness()
+  let throughout = ready(before)
+  const end = performance.now() + seconds * 1000
+  while (performance.now() < end) {
+    await sleep(100)
+    if (!ready(readiness())) throughout = false
+  }
+  const after = readiness()
+  throughout = throughout && ready(after)
+  const rang = rings.length > seen
+  return { ok: !rang && throughout, rang, ready_throughout: throughout, before, after }
 }
 
 async function action(kind: 'hold' | 'resume' | 'transfer' | 'park' | 'hangup' | 'dtmf' | 'attend', arg: string, timeoutMs: number): Promise<Result> {
@@ -273,6 +302,8 @@ async function action(kind: 'hold' | 'resume' | 'transfer' | 'park' | 'hangup' |
   }
   if (kind === 'transfer') {
     // Done when the call ends as transferred; refused (the engine's call class, a bad target) when the call says transfer_failed.
+    const no = refusedHere(arg)
+    if (no !== undefined) return { ok: false, refused: no }
     const since = notices.length
     const r = engine.transfer(c.id, arg)
     if (!r.ok) return { ok: false, refused: r.reason }
@@ -314,17 +345,20 @@ async function pickup(slot: string, timeoutMs: number): Promise<Result> {
   return { ok: c?.state === 'active', ...(c ? view(c) : {}) }
 }
 
+/** The sign-out's time: from the `mark` the driver sent right before the API call (or, without one, from this command), to signed_out. */
 async function waitSignedOut(timeoutMs: number): Promise<Result> {
-  const began = performance.now()
+  const began = markAt ?? performance.now()
+  const from = markAt === undefined ? 'this command' : 'the mark'
+  markAt = undefined
   await until('the sign-out', () => signedOutAt !== undefined, timeoutMs)
-  if (signedOutAt === undefined) return { ok: false, state: lastState }
+  if (signedOutAt === undefined) return { ok: false, state: lastState, from }
   if (!opts?.keepKey) await until('the wipe', () => wiped, 2000)
-  return { ok: true, ms: Math.round(signedOutAt - began), state: lastState, wiped, key_kept: opts?.keepKey === true }
+  return { ok: true, ms: Math.round(signedOutAt - began), from, state: lastState, wiped, key_kept: opts?.keepKey === true }
 }
 
 // ---- measuring what the user would hear, and the call's transport (types and counts only, never an address) ----
 
-async function analyse(stream: MediaStream, seconds: number): Promise<Record<string, unknown>> {
+async function analyze(stream: MediaStream, seconds: number): Promise<Record<string, unknown>> {
   const ac = new AudioContext()
   await ac.resume().catch(() => undefined)
   const an = ac.createAnalyser()
@@ -397,7 +431,7 @@ async function transport(pc: RTCPeerConnection): Promise<Record<string, unknown>
 async function measure(seconds: number): Promise<Result> {
   const leg = [...legs].reverse().find((l) => l.stream !== undefined && l.pc.connectionState !== 'closed')
   if (leg?.stream === undefined) return { ok: false, error: 'no call with audio to measure' }
-  const audio = await analyse(leg.stream, seconds)
+  const audio = await analyze(leg.stream, seconds)
   return { ok: true, audio, ...(await transport(leg.pc)) }
 }
 
@@ -420,7 +454,7 @@ async function selftest(seconds: number): Promise<Result> {
   el.srcObject = stream
   void el.play().catch(() => undefined)
   await until('ICE', () => b.iceConnectionState === 'connected' || b.iceConnectionState === 'completed', 5000)
-  const audio = await analyse(stream, seconds)
+  const audio = await analyze(stream, seconds)
   const t = await transport(b)
   for (const tr of mic.getTracks()) tr.stop()
   a.close()
@@ -510,6 +544,7 @@ export async function run(cmd: string, a: Record<string, unknown>): Promise<Resu
       case 'pickup': return await pickup(a['slot'] as string, timeoutMs)
       case 'measure': return await measure(a['seconds'] as number)
       case 'wait': await sleep((a['seconds'] as number) * 1000); return { ok: true }
+      case 'mark': markAt = performance.now(); return { ok: true }
       case 'wait-signed-out': return await waitSignedOut(timeoutMs)
       case 'probe': return await probe(a['slot'] as string, a['kind'] as 'good' | 'replay' | 'other-key' | 'wrong-host')
       case 'selftest': return await selftest(a['seconds'] as number)

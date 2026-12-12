@@ -9,9 +9,11 @@
 //   node engine/staging/a1/device.mjs <device> [options] <command> [args] [then <command> [args]]...     one session, in order
 //   node engine/staging/a1/device.mjs <device> [options] serve                     commands one a line on standard input, `quit` ends
 //   node engine/staging/a1/device.mjs build | selftest [seconds]                   the page's bundle; a call inside the page, measured
-// Commands: info | forget | start | status | call <to> | answer-next [delay ms] | decline-next [busy|decline] | no-ring <seconds> | hold |
-//   resume | transfer <to> | attend <to> (a consultation call to <to>, then the attended transfer) | park | pickup <slot> | hangup |
-//   dtmf <digits> | measure [seconds] | wait <seconds> | wait-signed-out [seconds] | probe good|replay|other-key|wrong-host | events
+// Commands: info | forget | start | status | call <to> | answer-next [delay ms] | decline-next [busy|decline] | no-ring <seconds> (ok only
+//   if nothing rang and the session and the line were ready all along) | hold | resume | transfer <to> | attend <to> (a consultation call
+//   to <to>, then the attended transfer) | park | pickup <slot> | hangup | dtmf <digits> | measure [seconds] | wait <seconds> | mark (the
+//   time a sign-out is measured from: sent right before the API call) | wait-signed-out [seconds] | probe good|replay|other-key|wrong-host |
+//   events
 // Options: --api <url> (vox-api, default http://10.10.0.80:8113) | --pin <SPKI pin> (default: ~/.config/photonvox/gateway-<host>.pin, which
 //   gateway/install.sh writes) | --ca <PEM> (the pin of that certificate) | --media browser|fake | --relay[=udp|tcp|tls] | --keep-key |
 //   --timeout <seconds> | --origin <url> (default http://localhost:5183, in the gateway's VOX_GATEWAY_ORIGINS) | --proxy <url> | --again
@@ -19,8 +21,10 @@
 // Each command prints one JSON line (states, reasons, counts, codec names, candidate types, audio levels; never a code, a key, SDP, an
 // address or a TURN credential). The exit code is 0 when every command did what it was asked, 1 otherwise, 2 for a refusal or bad usage.
 //
-// Never 911, 933, 988, 112 or an N11: `call`, `transfer`, `attend` and `pickup` refuse them in any form, with an outside-line prefix or after a
-// feature code, before a browser starts (docs/A1-PLAN.md §4; the emergency rules are proven against in-process fakes only).
+// Never 911, 933, 988, 112 or an N11: `call`, `transfer`, `attend` and `pickup` refuse any 8 digits or fewer that end in one (so with an
+// outside-line prefix, a leading 1 or after a feature code: *67411), and anything but digits and * # + - ( ) . and space (full-width or other
+// scripts' digits, invisible characters), before a browser starts; `dtmf` refuses digits holding 911, 933 or 988 (docs/A1-PLAN.md §4; the
+// emergency rules are proven against in-process fakes only). The page also refuses what @photonvox/calling's route() reads as one.
 // Chromium is Playwright's cached build (~/.cache/ms-playwright/chromium-*), driven by web/'s playwright-core (web/package-lock.json pins it);
 // its fake microphone plays .build/tone.wav (440 Hz and 660 Hz halves, as spikes/a0-webrtc/make-tone.py), and the gateway's self-signed
 // certificate is taken by its SPKI pin alone (--ignore-certificate-errors-spki-list), never by ignoring every certificate. `--media fake` uses
@@ -42,7 +46,7 @@ const DEVICES = process.env.A1_DEVICES || join(CONF, 'a1-devices')
 
 const SESSION = new Set(['status', 'call', 'answer-next', 'decline-next', 'no-ring', 'hold', 'resume', 'transfer', 'attend', 'park', 'pickup',
   'hangup', 'dtmf', 'measure', 'wait', 'wait-signed-out'])
-const ARGS = { info: [0, 0], forget: [0, 0], start: [0, 0], status: [0, 0], stop: [0, 0], events: [0, 0], call: [1, 1], 'answer-next': [0, 1],
+const ARGS = { info: [0, 0], forget: [0, 0], start: [0, 0], status: [0, 0], stop: [0, 0], events: [0, 0], mark: [0, 0], call: [1, 1], 'answer-next': [0, 1],
   'decline-next': [0, 1], 'no-ring': [1, 1], hold: [0, 0], resume: [0, 0], transfer: [1, 1], attend: [1, 1], park: [0, 0], pickup: [1, 1],
   hangup: [0, 0], dtmf: [1, 1], measure: [0, 1], wait: [1, 1], 'wait-signed-out': [0, 1], probe: [1, 1] }
 const PROBES = ['good', 'replay', 'other-key', 'wrong-host']
@@ -52,18 +56,15 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 
 // ---- what the harness never dials ----
 
-/** Whether a dialed string is, or could become, an emergency, 933, 988, 112 or N11 call: broad on purpose, as a test never needs one. */
+/** Whether a dialed string is, or could become, an emergency, 933, 988, 112 or N11 call: broad on purpose, as a test never needs one.
+ *  Anything but ASCII digits and * # + - ( ) . and space is refused outright (full-width or other scripts' digits, invisible characters,
+ *  letters); then any 8 digits or fewer that end in an N11, 933, 988 or 112 are, so with an outside-line prefix (9911), a leading 1 (1911)
+ *  or after a feature code (*67411: FusionPBX's call privacy code transfers to what follows). prove-apps.sh's `safe` is the same rule. */
 export function forbidden(dialed) {
-  let digits = ''
-  for (const ch of String(dialed).normalize('NFKC').replace(/^tel:/iu, '')) if (/\p{Nd}/u.test(ch)) digits += digitValue(ch)
-  return /^(?:[89])?1?(?:[2-9]11|988|933|112)$/u.test(digits) || (digits.length <= 8 && /(?:911|933|988)$/u.test(digits))
-}
-/** A decimal digit of any script (NFKC leaves Arabic-Indic and the like alone) as ASCII: Unicode keeps each script's 0-9 in a run of ten. */
-function digitValue(ch) {
-  const cp = ch.codePointAt(0)
-  let start = cp
-  while (/\p{Nd}/u.test(String.fromCodePoint(start - 1))) start--
-  return String((cp - start) % 10)
+  const s = String(dialed)
+  if (/[^0-9*#+\-(). ]/u.test(s)) return true
+  const digits = s.replace(/[^0-9]/gu, '')
+  return digits.length <= 8 && /(?:[2-9]11|933|988|112)$/u.test(digits)
 }
 
 function checkCommand(cmd, args) {
@@ -88,6 +89,8 @@ function checkCommand(cmd, args) {
     case 'wait-signed-out': return args[0] ? { timeout_s: n(args[0], 'the time') } : {}
     case 'dtmf':
       if (!/^[0-9*#A-D]{1,32}$/u.test(args[0])) throw new Refused('dtmf: digits, * # and A-D')
+      // Digits sent in a call can dial too (a far end that gives a dial tone): never 911, 933 or 988 among them.
+      if (/911|933|988/u.test(args[0])) throw new Refused(`dtmf ${args[0]}: the harness never dials an emergency, 933 or 988 number, as digits either`)
       return { digits: args[0] }
     case 'probe':
       if (!PROBES.includes(args[0])) throw new Refused(`probe: one of ${PROBES.join(', ')}`)
