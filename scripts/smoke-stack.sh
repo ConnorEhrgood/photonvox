@@ -13,6 +13,8 @@
 # The run passes only if it ends with "smoke: every check passed", so a run cut short can never pass silently.
 # Ships api/, web/, packages/ and the root .dockerignore: the web image builds from the repo root, as in production (docs/A1-PLAN.md P0).
 # Passwords are made on LXC 800 for this run only and never printed. The stack runs as "development" (no directory to connect to yet).
+# The web image is built with a made-up gateway origin, so the run can check what the browser softphone needs from it (docs/A1-PLAN.md P10):
+# the microphone for the page itself, the gateway in connect-src, and no trace of the development-only fake engine in the bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${VOX_TEST_SSH:-lxc800}
@@ -27,6 +29,7 @@ case "$DIR" in /root/vox-test/sipp|/root/vox-test/sipp/*) echo "refused: VOX_TES
 # Ports from the project's name, so runs with different projects do not collide: the API on an even port in 18200-19198, the web on the next.
 N=$(( $(printf '%s' "$PROJECT" | cksum | cut -d' ' -f1) % 500 ))
 PORT=$((18200 + 2 * N)); WEB_PORT=$((PORT + 1))
+GATEWAY=wss://gateway.smoke.test:8443          # made up: nothing connects to it, the web image only names it in its CSP
 ssh "$HOST" 'test ! -e /opt/photon' || { echo "refused: $HOST has /opt/photon (a production host), or did not answer" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -42,10 +45,10 @@ if ss -Hltn "( sport = :$PORT or sport = :$WEB_PORT )" 2>/dev/null | grep -q .; 
 fi
 rm -rf $DIR && mkdir -p $DIR && tar -xzf /tmp/$PROJECT-smoke.tgz -C $DIR && rm -f /tmp/$PROJECT-smoke.tgz && cd $DIR
 umask 077
-{ grep -v '^\(POSTGRES_PASSWORD\|APP_DB_PASSWORD\|SYSTEM_DB_PASSWORD\|OIDC_AUDIENCE\)=' .env.example
+{ grep -v '^\(POSTGRES_PASSWORD\|APP_DB_PASSWORD\|SYSTEM_DB_PASSWORD\|OIDC_AUDIENCE\|VITE_GATEWAY_ORIGINS\)=' .env.example
   echo "POSTGRES_PASSWORD=\$(openssl rand -hex 24)"; echo "APP_DB_PASSWORD=\$(openssl rand -hex 24)"; echo "SYSTEM_DB_PASSWORD=\$(openssl rand -hex 24)"
   echo "OIDC_AUDIENCE=smoke"; echo "ENVIRONMENT=development"; echo "API_PORT=$PORT"; echo "WEB_PORT=$WEB_PORT"; echo "IMAGE_TAG=$PROJECT"
-  echo "DIRECTORY_URL="; echo "DB_HOST=$PROJECT-db-1"; } > .env
+  echo "DIRECTORY_URL="; echo "DB_HOST=$PROJECT-db-1"; echo "VITE_GATEWAY_ORIGINS=$GATEWAY"; } > .env
 cleanup() { docker compose -p $PROJECT down -v --remove-orphans >/dev/null 2>&1 || true; docker image rm photonvox-api:$PROJECT photonvox-web:$PROJECT >/dev/null 2>&1 || true; rm -rf $DIR; }
 trap cleanup EXIT
 docker compose -p $PROJECT up -d --build --quiet-pull >build.log 2>&1 || { tail -30 build.log; exit 1; }
@@ -67,8 +70,15 @@ echo "migration: \$(docker compose -p $PROJECT ps -a --format '{{.Service}} {{.S
 web_code=\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$WEB_PORT/ || true)
 web_index=\$(curl -s http://127.0.0.1:$WEB_PORT/ | grep -c 'id=.root.' || true)
 web_headers=\$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -ci '^\(content-security-policy\|permissions-policy\|x-frame-options\):' || true)
+# The browser softphone (docs/A1-PLAN.md §13.4): the page may use the microphone itself (and nothing else may), connect-src names the build's
+# gateway, and the bundle carries the real calling code (its subprotocol) but nothing of src/calling/fakeEngine.ts (its FAKE_MARK).
+web_mic=\$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -i '^permissions-policy:' | grep -c 'microphone=(self)' || true)
+web_gateway=\$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -i '^content-security-policy:' | grep -c "connect-src [^;]*$GATEWAY" || true)
+web_calling=\$(docker compose -p $PROJECT exec -T web grep -rlF 'photonvox.calling.v1' /usr/share/nginx/html 2>/dev/null | wc -l || true)
+web_fake=\$(docker compose -p $PROJECT exec -T web grep -rlF 'photonvox-fake-calling' /usr/share/nginx/html 2>/dev/null | wc -l || true)
 echo "web on 8080 (inside): \$([ \$web_ok = 1 ] && echo answers || echo 'no answer')"
 echo "web from outside: \$web_code  index: \$web_index  security headers: \$web_headers of 3"
+echo "softphone: microphone=(self): \$web_mic  gateway in connect-src: \$web_gateway  files with the calling code: \$web_calling  files with the fake engine: \$web_fake"
 sleep 35
 docker compose -p $PROJECT ps --format '{{.Service}} {{.State}} {{.Health}}'
 echo "api user: \$(docker compose -p $PROJECT exec -T api id -u)  read-only root: \$(docker compose -p $PROJECT exec -T api sh -c 'touch /app/x 2>&1 || true' | grep -c 'Read-only')"
@@ -76,6 +86,8 @@ echo "web user: \$(docker compose -p $PROJECT exec -T web id -u)  read-only root
 [ \$ok = 1 ] || { docker compose -p $PROJECT logs --tail 40 api; exit 1; }
 [ \$web_ok = 1 ] && [ "\$web_code" = 200 ] && [ "\$web_index" = 1 ] && [ "\$web_headers" = 3 ] \\
   || { echo "the web check failed" >&2; docker compose -p $PROJECT logs --tail 40 web; exit 1; }
+[ "\$web_mic" = 1 ] && [ "\$web_gateway" = 1 ] && [ "\$web_calling" -ge 1 ] && [ "\$web_fake" = 0 ] \\
+  || { echo "the softphone check failed" >&2; exit 1; }
 echo "smoke: every check passed"
 REMOTE
 scp -q "$TMP/smoke.tgz" "$HOST":/tmp/$PROJECT-smoke.tgz
