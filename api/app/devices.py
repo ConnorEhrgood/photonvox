@@ -1,0 +1,217 @@
+"""The PhotonVox app's devices: their keys, the proofs they sign, pairing codes, and who may enroll one on which line (docs/A1-PLAN.md §7,
+§8.2). Pure: no database. CRITICAL module (100% branch coverage).
+
+A device makes its own ECDSA P-256 key and never exports the private half (D9). vox-api keeps the public key, as the 91-byte uncompressed
+SubjectPublicKeyInfo in base64url (the form contract/gateway/v1 carries), and accepts a device only with a proof of possession: a signature over
+the enroll or pair string of contract/calling/v1 (README "Signing strings"), IEEE P1363 r‖s in base64url, made within five minutes. The vectors
+in contract/calling/v1/vectors.json are reproduced by tests/unit/test_devices.py.
+
+A pairing code (QR, decision 25) is 8 characters of a 32-letter alphabet (40 bits), shown as XXXX-XXXX, good for 15 minutes and one use, and
+kept only as an HMAC under every SECRETS_KEY (photonguard's enroll.py), so a code a device is showing survives a key rotation that keeps the
+old key in the list. Its first two characters are kept as a hint (HINT_CHARS).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import re
+import secrets
+from dataclasses import dataclass
+from typing import Callable, List, Optional, Tuple
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+from app.config import settings
+
+MAX_DEVICES_PER_LINE = 10
+PAIRING_TTL_S = 900
+PENDING_CODES_PER_ORG = 50
+PROOF_WINDOW_S = 300
+
+ENROLL_LABEL = "photonvox-enroll.v1"
+PAIR_LABEL = "photonvox-pair.v1"
+PAIRING_MAC_LABEL = b"photonvox-pairing.v1"
+KEY_ALG = "ES256"
+PLATFORMS = ("browser", "desktop", "ios", "android")
+
+# Every P-256 public key in uncompressed SPKI DER starts with these 27 bytes (the algorithm, the curve, the bit string's header and the 0x04
+# that says uncompressed); the 64 bytes of the point follow. A compressed point, another curve or private material cannot match.
+SPKI_HEADER = base64.b64decode("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE")
+SPKI_BYTES = 91
+MAX_KEY_CHARS = 200
+
+# The two TEST-ONLY keys of contract/calling/v1/vectors.json: their private halves are published, so a device holding one proves nothing.
+TEST_ONLY_KEYS = frozenset({
+    "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
+    "82a174c979aa91c4e67a1665be838e2ee41f8e56f8309d1314508b610c36b3f3",
+})
+
+ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"          # no I, O, 0 or 1
+CODE_LEN = 8
+# Admins see a waiting code's hint, and owners and Photon staff its audit rows. Half the code (4 characters) would leave 20 bits: the
+# pairing throttles' 9,000 guesses over a code's life would find it about 1 time in 117. Two leave 30 bits: about 1 in 119,000.
+HINT_CHARS = 2
+_TYPED = re.compile(r"[A-Za-z0-9]{8}")
+_B64U = re.compile(r"[A-Za-z0-9_-]*")
+
+
+# ---- keys and proofs ------------------------------------------------------------------------------------------------------------------------
+
+def b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def b64u_decode(text: str) -> Optional[bytes]:
+    """Strict base64url: the 64 characters only (no padding, no whitespace), and canonical (no stray bits in the last character); else None."""
+    if not _B64U.fullmatch(text) or len(text) % 4 == 1:
+        return None
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    return raw if b64u(raw) == text else None
+
+
+def parse_public_key(text: str) -> Tuple[ec.EllipticCurvePublicKey, bytes]:
+    """A device's public key as sent (base64url SPKI DER): the key and its DER. Only the uncompressed P-256 form is accepted, so nothing but a
+    P-256 public key can pass. ValueError otherwise."""
+    raw = b64u_decode(text) if len(text) <= MAX_KEY_CHARS else None
+    if raw is None or len(raw) != SPKI_BYTES or not raw.startswith(SPKI_HEADER):
+        raise ValueError("a P-256 public key: uncompressed SubjectPublicKeyInfo in base64url")
+    key = serialization.load_der_public_key(raw)          # raises ValueError for a point that is not on the curve
+    return key, raw                                         # type: ignore[return-value]
+
+
+def key_sha256(spki: bytes) -> str:
+    return hashlib.sha256(spki).hexdigest()
+
+
+def is_test_key(sha: str) -> bool:
+    return sha in TEST_ONLY_KEYS
+
+
+def enroll_string(tenant_id: str, user_key: str, sha: str, t: int) -> str:
+    return "\n".join((ENROLL_LABEL, tenant_id, user_key, sha, str(t)))
+
+
+def pair_string(code: str, sha: str, t: int) -> str:
+    return "\n".join((PAIR_LABEL, code, sha, str(t)))
+
+
+def verify(pub: ec.EllipticCurvePublicKey, message: bytes, sig_b64url: str) -> bool:
+    """A P1363 signature (r‖s, 64 bytes, base64url) by `pub` over `message`. DER, short forms and anything else are simply not valid."""
+    raw = b64u_decode(sig_b64url)
+    if raw is None or len(raw) != 64:
+        return False
+    der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+    try:
+        pub.verify(der, message, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature:
+        return False
+    return True
+
+
+def fresh(t: int, now: float) -> bool:
+    """A proof's time is within five minutes of ours, either way. Compared without turning `t` into a float, so a time of any size is simply
+    not fresh (a float overflows above about 10^308)."""
+    return now - PROOF_WINDOW_S <= t <= now + PROOF_WINDOW_S
+
+
+# ---- pairing codes --------------------------------------------------------------------------------------------------------------------------
+
+def normalize_code(typed: str) -> Optional[str]:
+    """A code as typed (any case, with or without the dash, with spaces) as its bare 8 characters, or None. Anything but ASCII letters and
+    digits is refused before upper-casing (Python upper-cases "ß" to "SS"; contract/calling/v1 README "Signing strings")."""
+    bare = typed.replace("-", "").replace(" ", "")
+    if not _TYPED.fullmatch(bare):
+        return None
+    bare = bare.upper()
+    return bare if all(c in ALPHABET for c in bare) else None
+
+
+def show_code(code: str) -> str:
+    return f"{code[:4]}-{code[4:]}"
+
+
+def code_hint(code: str) -> str:
+    """What admins and the audit trail see of a code, to tell codes apart: its first HINT_CHARS characters, which leave 30 of its 40 bits."""
+    return code[:HINT_CHARS]
+
+
+def new_code() -> str:
+    return "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
+
+
+def code_mac(code: str, key: str) -> str:
+    """The code's HMAC under one SECRETS_KEY entry, through a key made for this use only."""
+    mac_key = hmac.new(key.encode(), PAIRING_MAC_LABEL, hashlib.sha256).digest()
+    return hmac.new(mac_key, code.encode(), hashlib.sha256).hexdigest()
+
+
+def code_macs(code: str, secrets_key: Optional[str] = None) -> List[str]:
+    """The code's HMAC under every key in SECRETS_KEY, the first (the one new codes are stored under) first."""
+    keys = [k.strip() for k in (settings.secrets_key if secrets_key is None else secrets_key).split(",") if k.strip()]
+    if not keys:
+        raise RuntimeError("SECRETS_KEY is not set")
+    return [code_mac(code, k) for k in keys]
+
+
+# ---- who may enroll a device on a line ------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Line:
+    """What the published phone system says about a phone user's line."""
+    published: bool          # the user is in the published version
+    adopted: bool            # the phone system was taken over in place (decision 32): it has no SIP passwords of ours (D11)
+    credential: bool         # PhotonVox holds the extension's SIP password (engine_secret "extension:<ext>")
+    gateway: bool            # the instance has a vox-gateway
+
+
+@dataclass(frozen=True)
+class Enrollment:
+    """Everything an enrollment is decided on. For a pairing code there is no person: `linked` and `site_reached` are the admin's, true."""
+    active: bool             # the organization is active (a suspended one keeps its devices, takes no new ones)
+    linked: bool             # the line is linked to this person, and they are a direct member (not partner staff: D7)
+    line: Line
+    site_reached: bool       # the person's grant reaches the user's site
+    active_devices: int      # on the line now
+    key_in_use: bool         # another device has this key (keys are unique everywhere)
+    proof_valid: bool
+    proof_fresh: bool
+
+
+LINE_RULES: Tuple[Tuple[str, Callable[[Line], bool]], ...] = (
+    ("not_published", lambda x: not x.published),
+    ("adopted", lambda x: x.adopted),
+    ("no_credential", lambda x: not x.credential),
+    ("no_gateway", lambda x: not x.gateway),
+)
+
+
+
+def _on_line(rule: Callable[[Line], bool]) -> Callable[[Enrollment], bool]:
+    return lambda e: rule(e.line)
+
+
+ENROLL_RULES: Tuple[Tuple[str, Callable[[Enrollment], bool]], ...] = (
+    ("suspended", lambda e: not e.active),
+    ("not_linked", lambda e: not e.linked),
+    *((code, _on_line(rule)) for code, rule in LINE_RULES),
+    ("site_not_reached", lambda e: not e.site_reached),
+    ("too_many_devices", lambda e: e.active_devices >= MAX_DEVICES_PER_LINE),
+    ("key_in_use", lambda e: e.key_in_use),
+    ("bad_proof", lambda e: not e.proof_valid),
+    ("stale_proof", lambda e: not e.proof_fresh),
+)
+
+
+def line_state(line: Line) -> str:
+    """`ready`, or why a device cannot use the line: not_published, adopted, no_credential, no_gateway (in that order)."""
+    return next((code for code, refused in LINE_RULES if refused(line)), "ready")
+
+
+def may_enroll(e: Enrollment) -> Optional[str]:
+    """None, or the first refusal of ENROLL_RULES: suspended, not_linked, the line's, site_not_reached, too_many_devices, key_in_use, bad_proof,
+    stale_proof."""
+    return next((code for code, refused in ENROLL_RULES if refused(e)), None)

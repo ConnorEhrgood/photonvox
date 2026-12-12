@@ -6,6 +6,10 @@ PhotonVox's own data will point at: an organization that is no longer entitled i
 its history stays), as are sites; a person who is removed is deactivated and loses all access. An archived organization is also `removed`, with
 its access rows kept for when it comes back; app/deps.py serves a `removed` organization to nobody but Photon staff, and a `suspended` one read
 only.
+
+Removals also end the PhotonVox app's right to call (docs/A1-PLAN.md §8.5; app/gateway/hooks.py), in the same transaction: a person removed
+or made inactive, a person's access to an organization removed (or a role this build does not know), and an organization removed or archived
+sign their devices out and end their links; a change between active and suspended marks the organization's phone system due for its gateway.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app import audit
+from app.gateway import hooks, sync as gateway
 from app.models import Access, IntegrationToken, Person, Site, SyncState, Tenant, utcnow
 from app.roles import ROLES
 from photonid_directory_client.projection import Doc, Projection
@@ -106,8 +111,13 @@ class DbProjection(Projection):
         row.demo = doc.get("demo") is True            # documents from before the directory sent it are not demos
         # An archived organization is not ours to serve: its access rows are kept (for when it comes back), but the tenant is "removed" like one
         # that lost its entitlement, and app/deps.py serves it to nobody but Photon staff.
-        row.status = {"active": "active", "suspended": "suspended"}.get(doc["status"], "removed")
+        status = {"active": "active", "suspended": "suspended"}.get(doc["status"], "removed")
+        changed, row.status = row.status != status, status
         self.db.flush()
+        if status == "removed":
+            hooks.org_removed(self.db, tid)           # its devices signed out, links ended, codes canceled (idempotent)
+        elif changed:
+            gateway.bump_organization(self.db, tid)   # the snapshot's status: a suspended organization's devices keep calling
 
     def upsert_site(self, doc: Doc) -> None:
         sid = _uuid(doc["id"])
@@ -131,6 +141,8 @@ class DbProjection(Projection):
         row.active = doc["status"] == "active"
         self._set_flags(row, *staff_flags(doc))
         self.db.flush()
+        if not row.active:
+            hooks.person_removed(self.db, pid)        # their links end and their devices are signed out (idempotent)
 
     def _set_flags(self, row: Person, is_staff: bool, is_platform_admin: bool) -> None:
         """Staff and platform admin come from the directory only. A change is audited: it widens or narrows what someone may do across every
@@ -146,6 +158,7 @@ class DbProjection(Projection):
         if doc["role"] not in ROLES:
             # A role this build does not know (retired, or from a newer catalog): no access, and never a guess at what it meant.
             self.db.execute(delete(Access).where(Access.person_id == pid, Access.tenant_id == tid))
+            hooks.access_removed(self.db, pid, tid)
             return
         all_, sites = _scope(doc["scope"])
         others: List[Dict[str, Any]] = [{"role": o["role"], "scope": o["scope"], "source": o["source"]} for o in doc.get("others") or [] if o["role"] in ROLES]
@@ -170,6 +183,7 @@ class DbProjection(Projection):
             # Its integration tokens end with it (audit XP-1): a token kept by a former admin no longer reads its door stations.
             self.db.execute(update(IntegrationToken).where(IntegrationToken.tenant_id == tid, IntegrationToken.revoked_at.is_(None))
                             .values(revoked_at=utcnow()))
+            hooks.org_removed(self.db, tid)
         elif kind == "site":
             self.db.execute(update(Site).where(Site.id == _uuid(key)).values(status="removed"))
         elif kind == "person":
@@ -179,9 +193,11 @@ class DbProjection(Projection):
             if row is not None:
                 self._set_flags(row, False, False)
             self.db.execute(delete(Access).where(Access.person_id == pid))
+            hooks.person_removed(self.db, pid)
         else:
             person, _, org = key.partition(":")
             self.db.execute(delete(Access).where(Access.person_id == _uuid(person), Access.tenant_id == _uuid(org)))
+            hooks.access_removed(self.db, _uuid(person), _uuid(org))
         self.db.flush()
 
     def known_keys(self, kind: str) -> Iterable[str]:

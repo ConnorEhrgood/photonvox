@@ -272,8 +272,8 @@ def test_where_calls_ring_is_not_compiled_for_an_engine_without_the_apps_gateway
 
 
 def test_an_engine_serves_the_app_only_once_its_instance_has_a_gateway():
-    """`Context.apps` comes from `service.serves_apps`: the instance's gateway (docs/A1-PLAN.md §8.1, set by `manage set-gateway`). Main has no
-    such column yet (migration 0011, P2), so there no instance serves the app."""
+    """`Context.apps` comes from `service.serves_apps`: the instance's gateway (docs/A1-PLAN.md §8.1, migration 0011, set by `manage
+    set-gateway`). An instance has none until an operator sets it, so no instance serves the app on its own."""
     from types import SimpleNamespace
     from app.engine import service
     from app.models import PbxInstance

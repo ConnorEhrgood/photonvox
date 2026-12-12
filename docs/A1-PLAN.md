@@ -274,6 +274,66 @@ What P1 settled or changed:
 
 **Done when:** `make test-unit` passes, and `COVERAGE=1 scripts/remote-test.sh` passes on LXC 800 with `check_critical` at 100% (including `app/devices.py` and `app/deps.py`).
 
+**Built (2026-12-11, branch `a1/p2`).** Migration `0011_app_devices.py`, the four models and the three `PbxInstance` fields, `app/devices.py`,
+`app/routes/devices.py` (routers `tenant`, `me`, `pair`), `deps.require(…, while_suspended=True)` with `deps.WHILE_SUSPENDED`, and every
+bookkeeping item above. `service.serves_apps` now reads the `gateway` column (P4 left `getattr`). Where the build differs from §7 and §8.1–8.3,
+or says what they left open:
+- **Keys.** `parse_public_key(b64url)` returns the key and its SPKI DER, and accepts only the 91-byte uncompressed P-256 SPKI, the form
+  `contract/gateway/v1` carries (README "The snapshot"), not any SPKI up to 200 characters. The two TEST-ONLY keys of
+  `contract/calling/v1/vectors.json` are refused (422): their private halves are published. A key that does not parse is a 422 from the body's
+  validation, so `may_enroll`'s codes stay the plan's eleven.
+- **`line_state(line)`** sits beside `may_enroll` in `devices.py` (the same rule table): `/me/lines` shows it, and making a pairing code is
+  refused (409 with the state) for a line a device could not use (`not_published`, `adopted`, `no_credential`, `no_gateway`), so an admin is
+  never handed a code that can only fail.
+- **Answers.** Refusals are `{code, detail}`: 403 for `suspended` (as `organization_suspended`), `not_linked` and `site_not_reached`; 409 for
+  the line's states, `too_many_devices` and `key_in_use`; 422 for `bad_proof` and `stale_proof`. Lists are wrapped: `{lines}`, `{people}`,
+  `{devices}`, `{codes}`, and `GET …/phone-system/links` answers `{users, people}`, where `people` are the direct members who can be linked
+  (the admin UI's choice list). A device is shown with `key_hint` (the first 8 hex digits of `key_sha256`), never its key.
+- **Links.** A link held by a partner grant counts for nothing (`_my_links`): partner staff see no lines and no directory, and enrolling is
+  `not_linked`, whatever a row says. Ending a link (DELETE, or PUT to another person) signs out **every** active device of the line, paired
+  ones too (`link_removed`). PUT to the same person changes nothing and records nothing. There is no bulk "link all suggested" route: the UI
+  sends one PUT per user. The person linked must be someone the admin sees (`sees_member`).
+- **Your lines and directory.** `/me/lines` leaves out a line at a site your grant does not reach (the route narrows; it is not shown as a
+  state), and shows a linked user no longer published as `not_published` with `extension`, `name` and `site_id` null. `/me/directory` answers
+  only a person with a link in the organization, and only the users at sites their access reaches.
+- **Pairing** needs no link (the admin who made the code for that user vouches): `linked` and `site_reached` are passed as true, the rest is
+  the enrollment's table, and every refusal is logged at info with the code's id (never the code) before the uniform 404. A code whose phone
+  system is gone, or is no longer the organization's, is one more such refusal (`no_phone_system`). A malformed body is a 422. The throttles
+  are a dependency: FastAPI runs them after it parses the body as JSON and before it validates it, so they count every request whose body is
+  JSON, also one that then fails validation; a body that is not JSON is a 422 before they run (it cannot try a code). The proof's `t` must be
+  0 to 2^53 − 1 (a 422 otherwise), and `devices.fresh` compares without floats, so no time can overflow it. The payload's origin is the first
+  `CORS_ORIGINS` entry (the web app's, required in production), `http://localhost:5183` when none is set.
+- **The hint** is the code's first **2** characters (`devices.HINT_CHARS`; `pairing_code.hint` is String(2), not §7.3's 4). Admins see it
+  in the list, and owners and Photon staff in the audit rows; 4 characters would leave 20 of the code's 40 bits, which the throttles' 9,000
+  guesses over a code's life find about 1 time in 117. Two leave 30 bits (about 1 in 119,000). Telling codes apart needs little: at most
+  one code waits per user.
+- **Suspended organizations.** Making a code is refused (403 `organization_suspended`) also for Photon staff, whom `tenant_ctx` lets change
+  things there (§7.4: no new codes). Staff may still link a user while suspended: a link gives no device, and enrolling and codes are refused.
+- **Concurrency.** Enrollments, pairings, links and unlinks on one line serialize on a transaction-scoped advisory lock (`hashtextextended`
+  of the phone system and user key), so the 10-device cap holds and an unlink removes and audits the link it finds once it holds the lock;
+  making codes serializes per organization (the 50 cap and "a new code cancels the earlier one"). A replaced code is audited
+  `pairing_code.canceled` with `reason: replaced`.
+- **Who writes.** Enrollment and admin actions go through the person's own session (row-level security: `app_device_self_insert`,
+  `_team_update`); pairing (no person) and `DELETE /me/devices/{id}` are written as the system. The sign-out filters on `person_id` itself, so
+  a person whose access to that organization has ended can still sign out (the audit insert policy needs live access); it is audited with
+  `actor_source` `direct`.
+- **`app_device` policies, narrower than §8.1.** A signed-out device stays signed out for the app role: `_self_update` and `_team_update`
+  both have `USING (… AND revoked_at IS NULL)`, so no UPDATE (and no `SELECT … FOR UPDATE`) reaches a revoked row;
+  `DELETE /tenants/{tid}/devices/{id}` answers a revoked device as it is, without locking it. `_self_insert` also needs the person's link
+  to that line in that organization (`EXISTS` on `phone_user_link`). `_team` is SELECT only, not FOR ALL: admins add no device (a pairing is
+  the system's), and an admin's INSERT would otherwise pass beside the narrower `_self_insert`. vox_system is not held back: P3's hooks must
+  revoke only active devices (`revoked_at IS NULL`), as the routes do.
+- **Migration extras.** Two more named checks, `ck_app_device_how` (enrolled with PhotonID ⇔ a person and no code; paired ⇔ a code and no
+  person) and `ck_app_device_revoked` (revoked exactly when there is a reason), and the indexes `ix_app_device_person_id` and
+  `ix_app_device_line`. `ck_app_device_wake` holds only `none`; A3 widens it with push.
+- **Throttles** live in `routes/devices.THROTTLES` (`pair_ip`, `pair_all`, `pairing_make`, `enroll`); `conftest.clean()` clears them all.
+- **`manage demo remove`** also deletes the demo phone system's `phone_user_link`, `app_device`, `pairing_code` and `gateway_push` rows: a
+  demo seeded again has the same phone system id, and they would come back with it.
+- **Left for P3** (built there, see P3 "Built"): the immediate push after an enrollment or a revocation (§8.4, a `BackgroundTasks` push in these routes), the revocation
+  hooks of §8.5 (until then a person removed by the directory keeps their links and devices), refreshing `app_device.site_id` at
+  publish, and on `demo remove` a `DELETE` of the demo's domain on its instance's gateway (when it has one), beside the rows deleted now.
+  **For P10:** `GET /tenants/{tid}/devices` is the device list that narrows the "app only" note to people with no active device (§9.6).
+
 ### P3: registry, push and revocation (spec §8.4–8.6)
 
 **Files:**
@@ -295,6 +355,127 @@ What P1 settled or changed:
 - `tests/unit/test_dashboard.py`: `apps` registrations are not counted as desk phones.
 
 **Done when:** `COVERAGE=1 scripts/remote-test.sh` passes, with `app/gateway/registry.py` added to CRITICAL at 100%.
+
+**Built (2026-12-12, branch `a1/p3`).** `app/gateway/registry.py` (CRITICAL), `client.py`, `sync.py` and `hooks.py` (the revocation hooks,
+split out of `sync.py`), `app/netaddr.py` (the inside-address rule, moved from `routes/platform.py` and shared), the hooks in the projection,
+`engine/service.py`, the device routes and the worker, the `manage` commands, the dashboard filter, `tests/api/fake_gateway.py`, and the
+tests the plan lists plus `tests/unit/test_gateway_client.py`. No migration: 0011's columns were enough. Where the build differs from §8.4–8.6,
+or settles what they left open:
+- **`registry.build(head, users, devices, links, secret_for, key, now) -> (body, content_hash)`**, then `stamp(body, revision, issued_at)`,
+  `plaintext()` (compact JSON, `ensure_ascii=False`, as `make_vectors.py`) and `seal()`. `head` carries the instance, phone system,
+  organization, domain and status: `active`, or `suspended` for any organization that is not active (a removed one has only tombstones);
+  `key` is the gateway secret, for the hash. A device is carried as active while it is not revoked, its user is published, and, when it was
+  enrolled with PhotonID, its person is still linked to its line (a paired device needs no link). So a hook that never ran still leaves
+  nothing callable that should not be. A credential outside the contract's form (8–128 printable ASCII) is sent as `null`. Lines are sorted
+  by user; devices are the active ones, then the tombstones, each sorted by id. A tombstone lasts until revocation plus 30 days (P5 treats one
+  past `until` as unknown), and over the 20,000 cap the newest are kept. The build reproduces `samples/registry.1.json` and `registry.2.json`,
+  and the seal reproduces `vectors.json` `seal` and `samples/envelope.1.json`, byte for byte. Every mix of devices, links and states passes
+  `registry.schema.json` and the contract's reference judge.
+- **Due** means `gateway_push.revision > pushed_revision`. `bump` is one upsert (`revision = greatest(revision, pushed_revision) + 1`) and
+  takes the row's lock. Instead of a separate advisory lock, `push` locks that row (`FOR UPDATE`) and only then reads, afresh (sessions keep
+  rows across commits): the phone system and its instance too, which it had loaded before the lock (a review fix, 2026-12-12). So a change
+  committed while a push is in flight leaves the phone system due for the next push, a publish committed while the push waited for the row is
+  in that push, and a push that waited behind `set-gateway … off` sends nothing (all tested). Only a phone
+  system on an instance with a gateway that was not taken over in place (D11) is ever due. A domain outside the contract's form is never
+  pushed: the error is recorded.
+- **Timeouts (P1's note):** 2 s to connect and 3 s for each read or write, except a PUT's, which get 3 s plus 1 s per MiB of its body (19 s at
+  16 MiB). httpx applies these to each socket operation, not to the whole request (corrected 2026-12-12; this note first said 3 s would cut
+  off a large PUT on a slow link, which it would not while bytes keep moving). The extension sizes the gateway's time to answer: its first
+  byte waits for it to open, check and store the snapshot. Nothing here bounds a request's total time; see "Left open".
+- **Admin URL:** `http(s)://<inside address>:<port>` and nothing else, whatever the scheme: the admin API is never public (§10.2), and a
+  name could resolve anywhere.
+- **Immediate push:** enrolling, pairing, signing out, an admin's revocation and a link's change (PUT or DELETE) mark the phone system due,
+  then push it in a `BackgroundTasks` task. A route that writes through a system session marks it due in that transaction; the others
+  (vox_app has no grant on `gateway_push`) mark it due in a system session right after their commit. A failure there is logged, and the
+  sweep catches the phone system within five minutes. A push that fails stays due for the worker.
+- **Worker:** `push_due` comes first every tick, and runs again after a tick that published, so a user a publish removed loses their devices
+  then, not a tick later. A gateway that did not answer (a timeout or a failed connection), or whose stored settings cannot be used, is tried
+  once a pass: its instance's other phone systems stay due for the next pass, so a hung gateway costs a tick one timeout, not one per phone
+  system, ahead of publishing (a review fix, 2026-12-12; tested). The sweep runs every 300 s. One phone system or instance that fails never holds the others up.
+- **Sweep:** as §8.4, and:
+  - A gateway whose status names another instance is trusted for nothing: no last-seen times, no idle sign-outs, no pushes.
+  - Idle sign-outs happen only after that instance's `seen` was read, so a gateway vox-api cannot reach never makes devices look idle.
+  - `last_seen_at` is never set later than now.
+  - Device ids and domains vox-api does not hold there are logged as counts.
+  - `gateway_status` is `{read_at, status, error?}`, and the last good status is kept beside an error.
+- **Hooks** (`hooks.py`; the table in its docstring):
+  - **Extra causes:** a role this build does not know (no access) is an access removal, an archived organization (`removed`) is an
+    organization removal, and a change between active and suspended marks the phone system due.
+  - **Ending a link ends the line:** every active device on it is signed out, paired ones too, as P2's unlink does. A person's own
+    devices on lines linked to someone else are signed out as well, without touching that line.
+  - **Locking:** one order everywhere, as the routes take them: waiting pairing codes (`FOR UPDATE`, in id order), then the line's advisory
+    lock (`hooks.line_lock`, which the routes now call too, so they cannot drift apart), then the device rows, then the `gateway_push` row.
+    `org_removed` first took lines, then codes; with a pairing on one of its lines (code, then line) that deadlocked, and Postgres rolled back
+    the directory pull (review, 2026-12-12; a two-session test now proves it waits instead).
+  - **Order of arrival:** when the directory removes an organization's access rows before the organization, its lines end as
+    `access_removed`.
+  - **`after_publish`** cancels the codes of users gone first (a pairing holds its code's row while it pairs). It then ends those users'
+    lines as `user_removed` (actor `publish`), refreshes `site_id`, and marks the phone system due.
+  - **Where it runs:** in `_publish`, and in `_fail` (only marking it due, when the engine was written: extensions written again get new
+    SIP passwords). Both run in a savepoint, and a failure is logged and noted on the version; it never undoes a publish the engine holds.
+- **Commands:**
+  - **`set-gateway`:** the secret is 32 or more printable characters, proved by a signed status whose `instance_id` must be this
+    instance's. The device URL is `wss://<host>[:port]/v1/device`, and in production an address that is not global, `localhost` or
+    `*.localhost` is refused. Every phone system on the instance is then due.
+  - **`gateway-status`:** also stores the status, and lists what each phone system was last sent.
+  - **`pairing-code`:** refused when its output is a terminal. It follows the route's rules through the shared
+    `routes.devices.issue_code` and is audited as the operator.
+  - **`demo remove`:** deletes the demo's domain from its instance's gateway first, when the instance has one.
+- **P4's open point, decided: `set-gateway <x> off` is refused while a published user on the instance rings `app` or `desk`**, and the
+  refusal names them (§9.6).
+  - **Also refused while any phone system on the instance has a version queued or being published** (every phone system, not only the
+    ringing ones; `off reset-ring` too). A version compiled while the gateway was on could otherwise finish after it, publishing an
+    app-only user on an instance with no gateway (review, 2026-12-12: a probe did exactly that). The check is made first, and again in
+    the final transaction, which locks the instance's row (`FOR UPDATE`) and then reads what is published afresh. On the publish side, a
+    version in which anyone rings `app` or `desk` reads the instance again as it completes, holding its row (`FOR SHARE`) until it
+    commits (`service._still_serves_apps`). So either `off` sees that version ready and refuses, or the version sees the gateway gone and
+    fails, the previous version put back. Both are tested.
+  - **Why no silent reset:** that would change customers' documents. To stop app calling at once, stop the gateway itself
+    (`systemctl disable --now vox-gateway`).
+  - **`set-gateway <x> off reset-ring`:** first publishes each such phone system from its published document, with only those users'
+    `ring` removed and the draft patched the same way, while the gateway is still on, so no call reaches nothing in between. It stops at
+    the first one that does not publish.
+  - **Every app device is signed out:** `off` signs out every active app device on the instance (`revoked`, by the operator) in the
+    transaction that clears the gateway's fields, because the DELETE tells each device to wipe its key (P5: `signed_out`, close 4410).
+    Turned on again, devices enroll again. **Connor: confirm** (§17 #21).
+  - **Deleting the domains:** then every domain is deleted, PhotonVox's and any other the gateway lists, with a 409 tried once more above
+    the gateway's revision. A domain that could not be reached is listed, with exit code 1 and the advice to stop the gateway.
+  - **Deviation from §8.6 ("`DELETE` every domain, then clear the fields"):** the fields are cleared first, in the transaction that signs
+    the devices out, and the DELETEs follow. So no push, the worker's or a route's, can put a domain back on the gateway after its DELETE.
+    A push that loaded the instance before that commit reads it again under the row's lock, so it sends nothing. The cost: vox-api no
+    longer holds the gateway's address or secret, so when a DELETE fails, `off` cannot be run again to retry it. Run again, it answers
+    "this instance has no gateway". The gateway keeps serving its devices from disk until it is stopped (`systemctl disable --now
+    vox-gateway`, as the command says); after 7 days without hearing from vox-api it takes no new connects (§17 #14). A retryable `off` would keep the secret, with a
+    "turning off" marker that `serves_apps` reads as off, until every DELETE lands. It was considered at the review (2026-12-12) and not
+    built: it adds a state that a gateway gone for good never leaves, and stopping the gateway is the surer kill switch anyway.
+- **Dashboard:** `phones.apps` counts registrations on the `apps` profile, which never make a desk phone online; `web/src/api/types.ts`
+  gains the optional field.
+- **Left open:**
+  - **A direct grant that becomes a partner grant** leaves the person's links in place. P2's `_my_links` already gives such a link
+    nothing, and enrolling refuses it, but devices already enrolled keep calling until an admin unlinks them.
+  - **`set-gateway` takes a simulated instance too.** The gateway's own instance id is what binds it to one instance.
+  - **No request has a total deadline.** httpx limits each socket operation, so a gateway that answers a byte at a time could hold one
+    request, and so the worker's tick, for longer than any figure above. The gateway is our own process on an inside address. A hung or
+    silent one fails at the next read's limit and is then skipped for the pass. A total deadline would need the request run on a thread of
+    its own; not built.
+
+*Done when, as run (2026-12-12):*
+- `make test-unit`: 1,249 passed, 3 skipped.
+- `COVERAGE=1 scripts/remote-test.sh` on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-p3`): 1,617 passed, 7 skipped (the staging-only tests and
+  two existing skips). `check_critical` is at 100% for every CRITICAL module, `app/gateway/registry.py` included, and so are `app/gateway/`
+  `sync.py`, `hooks.py` and `client.py`, and `app/routes/devices.py`.
+- `make test-web`: `tsc` passes, and 277 tests pass.
+
+*Review fixes (2026-12-12), as above: a push reads afresh under the row's lock; a silent gateway is tried once a pass; the client's
+timeouts described as per-operation; `org_removed` takes codes before lines; `off` waits for versions in flight, and a version that rings
+anyone elsewhere fails if the gateway went away; the `off` deviation from §8.6 recorded. Each fix has a test that failed on the code
+before it. Done when, as run again:*
+- `make test-unit`: 1,250 passed, 3 skipped.
+- `COVERAGE=1 scripts/remote-test.sh` on LXC 800 (`VOX_TEST_DIR=/root/vox-test/p3`, `VOX_TEST_PROJECT=photonvox-test-p3`, a run with its
+  own network and database): 1,627 passed, 7 skipped. `check_critical` is at 100% for every CRITICAL module. `app/gateway/` (all of it),
+  `app/engine/service.py` and `app/routes/devices.py` are fully covered; `app/manage.py` is at 99% (`demo remove`'s gateway-error path,
+  a new `set-911` location and `__main__`).
+- `make test-web`: `tsc` passes, and 277 tests pass.
 
 ### P4: where calls ring (spec §9)
 
@@ -425,6 +606,29 @@ As built, P8 also covers `agent/install.sh --gateway` and `--gateway-off`, and `
 - the rendered SQL for staging and for production binds only 127.0.0.1, has no `wss-binding`, no `apply-inbound-acl`, `apply-register-acl` or `apply-proxy-acl`, and literal codec lists;
 - the rendered coturn config denies every peer but the media address;
 - the installer never writes a secret to stdout.
+
+**P9a built (2026-12-12, branch `a1/p9a`): the engine side.** `engine/apps-profile.sql.tmpl` with `engine/apps_profile.py` (the read
+query, the render, the review diff and the checks) and `engine/staging/apps-profile.sh`; `engine/staging/webrtc.sh`;
+`engine/coturn/turnserver.conf.tmpl` and `engine/coturn/install.sh`; `engine/staging/a1-firewall.sh`; the event guard's loopback allow; the
+A1 checks in `scripts/staging-check.sh`; `engine/tests/test_a1_scripts.py`, a step of `scripts/test-all.sh`. They are installed nowhere:
+the lead runs them in L1 (§14). Where the build differs from §12, the subsection says so under "As built (P9a)". P9b (`gateway/install.sh`,
+the unit, the seed and the harness) follows P5–P7.
+- **The tests run the scripts against a fake engine.** Their ssh runs each command on the runner, with the engine's `/etc`, `/var/cache`,
+  `/root` and `/usr/sbin/policy-rc.d` moved under the test's folder. `engine/tests/fake_engine.py` plays FreeSWITCH, `ss`, `systemctl`,
+  `iptables`, fail2ban, nft and apt. The SQL runs on a **real** PostgreSQL 15 that the tests start (socket only), holding FusionPBX 5.5.12's
+  columns and staging's internal profile as SPIKES §2e read it; the SQL tests skip on a machine without PostgreSQL's server. The fake
+  `fs_cli` builds the `apps` profile from those rows, and refuses to start it while FusionPBX's stale sofia cache is there, as FreeSWITCH would.
+- **The output formats the scripts parse come from mod_sofia's source** (`sofia status`, `sofia status profile`: the keys of bindings and
+  addresses that are not set are left out (`WS-BIND-URL`, `WSS-BIND-URL`, `TLS-URL`, `TLS-BIND-URL`, `Ext-RTP-IP`, `Ext-SIP-IP`), and
+  `Ext-RTP-IP` is spelled so). The fake engine prints them that way, and `verify` passes whether an unset key is absent or empty. L1
+  still confirms the format on CT 610.
+- **Review fixes (2026-12-12, same branch):**
+  - `restore-spike` deletes only what FusionPBX's own extension delete removes, and backs all of it up (§12.2).
+  - The event guard's list must be default deny (§12.1), and `alias` and `bind-params` are never cloned (§12.1).
+  - `apply` starts or restarts nothing unless the rows are the render's in full, the profile row and the guard's list included (§12.1).
+  - A firewall line keeps coturn's relay to FreeSWITCH's RTP range, and the installer refuses to run without it (§12.3, §12.6).
+  - `a1-firewall.sh` finds its lines by their comment (§12.6).
+  - `staging-check.sh` lists what it checks, and checks coturn's auth, its TCP relay and the relay line (§12.6).
 
 ### L1, L2, L3: staging (spec §14)
 
@@ -792,7 +996,7 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 | Command | What it does |
 |---|---|
 | `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
-| `set-gateway <instance> off` | `DELETE` every domain, then clear the fields; audit `instance.gateway_off`. This is the instance kill switch. |
+| `set-gateway <instance> off` | `DELETE` every domain, then clear the fields; audit `instance.gateway_off`. This is the instance kill switch. *(As built, the fields are cleared first, and `off` is refused while a version is queued or publishing there: P3 "Built".)* |
 | `gateway-push <organization id>` | Push now. The dev stack has no worker. |
 | `gateway-sweep` | Run the sweep once. |
 | `gateway-status <instance>` | Prints the status with no secrets. |
@@ -849,7 +1053,7 @@ It never publishes an admin's unfinished draft. A test asserts the two versions 
   `{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(apps/${dialed_user}@${dialed_domain})}`.
   `check_dial_string()` accepts only `None` and that string, exactly (the default spelled out, `''` and every other profile are refused).
 - **NULL for the default.** Every row on staging holds NULL (SPIKES §2e), so the builder names `dial_string = None` on every non-adopted extension. The first publish after this change rewrites no existing row (an API test proves it). `tests/api/fpbx.py` needed no change: the sample build now carries the column.
-- **Only where the engine serves the app (A1 lands dormant, §1).** `Context.apps` comes from `service.serves_apps(instance)`, which is true only when the instance has a gateway (`pbx_instance.gateway`, §8.1, set by `manage set-gateway`). Elsewhere a non-default `ring` is the same `ring_not_available` problem as on an adopted phone system, so it is never published. The column arrives with migration 0011: until P2 merges, `serves_apps` reads it with `getattr`, so on main no instance serves the app. P2 or P3 should read the column directly once it exists. A version queued while the engine served the app fails without touching the engine if the gateway is turned off before the worker publishes it (an API test proves this).
+- **Only where the engine serves the app (A1 lands dormant, §1).** `Context.apps` comes from `service.serves_apps(instance)`, which is true only when the instance has a gateway (`pbx_instance.gateway`, §8.1, set by `manage set-gateway`). Elsewhere a non-default `ring` is the same `ring_not_available` problem as on an adopted phone system, so it is never published. The column arrives with migration 0011; P2 switched `serves_apps` from `getattr` to the column (2026-12-11). No instance has a gateway until an operator sets one, so no instance serves the app on its own. A version queued while the engine served the app fails without touching the engine if the gateway is turned off before the worker publishes it (an API test proves this).
 - **`adopted` and `apps` in the phone-system summary.** `GET /tenants/{tid}/phone-system` gains `adopted` (`ps.adoption is not None`) and `apps` (`serves_apps`). The Users page shows the "Where calls ring" column only where it is a choice (`apps` and not `adopted`). Elsewhere it shows the column only while a user holds a refused value, offering only the way back, so production's Users page is unchanged. On an adopted phone system, "everywhere" shows as "As set on the engine", because a dial string set by hand there is kept (D11). A problem on a user's `ring` shows under their choice.
 - **A 911 call-back must reach the desk phone.** A user's `caller_id`, or else their site's emergency number, is what their 911 calls show, so it is the number a PSAP calls back. "App only" still lets the desk phone place calls, 911 included. Validation therefore refuses `ring == "app"` with `Problem("users.<uid>.ring", "ring_emergency_callback", …)` for a user whom a number rings directly (open or closed) when that number is a call-back number: any site's emergency number, or any user's `caller_id`. A call-back through a ring group or a menu reaches others too and is not refused. The mirror case, a desk-only user who called 911 from the app, is left for Connor (§17 #19).
 - **App only does not hold for ring groups and pages yet (open; L2 settles it).** FusionPBX 5.5's `app/ring_groups/index.lua` dials a member that is an extension with `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so **a ring group still rings an app-only member's desk phones**. `page.lua` originates `user/<ext>@<domain>`, which does use the dial string, so **a page reaches only the app**, and the gateway refuses pages (D16). An app-only person then gets no pages anywhere. The builder writes such members as bare extensions, like any other member (`test_engine_build.py` pins this). L2 proves both on staging (proof 9) and settles the fix before GATE A1a:
@@ -857,7 +1061,7 @@ It never publishes an admin's unfinished draft. A test asserts the two versions 
   - for pages, whether an app-only member's desk phone should take pages is for Connor (§17 #20).
 - **The note under "app only" follows where unanswered calls go.** The note reads "Calls will go to voicemail until this person sets up the app." only when the site sends unreachable calls to voicemail and the user's voicemail is on. Otherwise it reads "Calls will go unanswered until this person sets up the app." (the site hangs up, or there is no box to take the call). The warnings themselves wait for P2: "app only with no device" and "desk only with no desk phone" need the device list (§8.3). Until then the API returns no warning, and the note shows under every app-only choice. P2 or P10 narrows it to people with no active device. *(P10, 2026-12-12: narrowed in the web, for whoever may read `GET /tenants/{tid}/devices`, §13.7.)*
 - **Desk only stays the gateway's.** The plan carries `"ring": "desk"` and the builder writes nothing for it. P3's registry build must leave a desk-only user's devices unregistered (D10).
-- **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result.
+- **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result. *P3 (2026-12-12): both. `off` is refused while a published user rings `app` or `desk`, naming them; `off reset-ring` first publishes those phone systems with them ringing everywhere (P3 "Built"). After the review, `off` is also refused while any phone system on the instance has a version queued or publishing, and a version that rings anyone elsewhere fails, the previous one put back, if the gateway went away while it was publishing.*
 
 ---
 
@@ -1343,6 +1547,47 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 
 If `start` fails, the script stops and prints the FreeSWITCH restart that would be needed. That restart happens only in a window Connor has OK'd. Never `sofia profile … restart`.
 
+**As built (P9a, 2026-12-12):**
+- **Rendered on the runner from what the engine holds.** `apps-profile.sh` reads internal's enabled settings in one query (password-like
+  values masked), and `engine/apps_profile.py` writes them as literal rows into the template. `check` saves the SQL in
+  `engine/staging/.state/apps-profile.sql` for review. Production (P12, GATE A1a) renders the same template with `--target production`:
+  only the candidate ACL differs (`wan.auto`).
+- **What the clone leaves out:** every `apply-*` setting, not only the four in the table (the overrides set `apply-candidate-acl` again),
+  `ws-binding`, `wss-binding`, `tls` and every `tls-*`, and mod_sofia's other listener settings: `alias` (another SIP listener at its
+  URL) and `bind-params` (appended to the bind URL). FusionPBX ships both disabled, so they matter only for a hand-tuned internal such as
+  CT 600's; `verify` refuses them, enabled or not. Only enabled settings are copied. A setting whose name looks secret (`pass`,
+  `secret`, `key`) and is not left out stops the render. On staging that gives 57 settings: 44 as internal, 13 from the table.
+- **The transaction stops unless** internal is the one enabled profile for the host, and its settings are unchanged since the read (an md5
+  that PostgreSQL computes in the read and again in the write). It also stops if an `apps` profile exists, if another enabled profile
+  uses 5090 or 5091 (any setting ending in `port` with that value, or any value ending in `:5090` or `:5091`; the render refuses it
+  first), or if `photonvox-local` exists and is not one access control with default deny holding no node or exactly the node it writes
+  (the default is checked on its own, so a list with no node and default allow stops it too). The rendered SQL never names a setting the
+  profile must not hold. It checks what it wrote before the commit. The ids
+  are uuid5s from a fixed namespace.
+- **The event guard's allow (SPIKES §2e) is in the same transaction:** access control `photonvox-local`, default deny, one allow node
+  127.0.0.1/32. The event guard reads allow nodes from the database on every failure, so nothing restarts. No profile may apply the list:
+  `verify` and `staging-check.sh` fail when any profile setting or global setting names it. `undo` removes it only after the profile has
+  stopped.
+- **`apply`** clears `/var/cache/fusionpbx/<FreeSWITCH's hostname>.configuration.sofia.conf`, then runs `reloadxml` and
+  `sofia profile apps start` (which reloads the XML itself too). It waits up to `WAIT` seconds (default 20) for RUNNING.
+  - If the profile does not come up, it stops and names `apply --restart`. With `--restart` it runs `systemctl restart freeswitch`, and
+    only after a failed start.
+  - It never restarts a profile and never touches internal.
+  - A rerun writes nothing when the rows are already as rendered, so `apply --restart` after a failed `apply` is the restart path.
+  - "As rendered" means all of it: the settings (none disabled), one enabled profile row with FreeSWITCH's hostname (otherwise
+    `sofia.conf.lua` leaves the profile out, and neither a start nor a restart brings it up), its one domain row, and `photonvox-local`
+    exactly as written. Anything else stops `apply`, with each difference named, before anything starts: `undo` first. `check` names the
+    differences too.
+  - Just before `sofia profile apps start`, and so before any `--restart`, the rows are read again and must pass `verify`'s database
+    checks (which also fail when a profile applies `photonvox-local`). A FAIL stops it with nothing started or restarted.
+  - The read answer is backed up first, in `/root/photonvox-a1/apps-profile.bak-a1-<ts>.json` on the engine.
+- **`verify`** checks the rows, then FreeSWITCH: RUNNING, URL 127.0.0.1:5090, `WS-BIND-URL` 127.0.0.1:5091, no (or empty) `WSS-BIND-URL`,
+  `TLS-URL` and `TLS-BIND-URL`, Opus first in `CODECS IN` and `CODECS OUT`, internal running, and (`ss`) every socket on 5090 and 5091 on 127.0.0.1.
+  `apply` also fails if the engine's registration count fell, and prints the calls before and after.
+- **For L1 (§12.8 item 1):** a client on 127.0.0.1 is outside `localnet.auto`, so FreeSWITCH's SDP to the gateway carries `ext-rtp-ip`,
+  which is cloned from internal. On CT 600 that is the public address, which remote devices need. On staging, `check` prints what internal
+  advertises.
+
 ### 12.2 `engine/staging/webrtc.sh check|apply|restore-spike`
 
 - `apply` scripts what spike 2a did by hand: `mod_opus` loaded and persisted (the `v_modules` row and `modules.conf.xml`, with backups), idempotent. `global_codec_prefs` stays as it is: the `apps` profile has its own lists.
@@ -1350,6 +1595,27 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
   - puts `internal`'s `apply-candidate-acl` back (`rescan`, no restart);
   - removes `spike.vox.test` and extensions 9001–9010;
   - marks `wss-binding 7443` for removal at the next FreeSWITCH restart window.
+
+**As built (P9a, 2026-12-12):**
+- **`restore-spike` keeps `spike.vox.test`** (a deviation). The domain is the write-path spike's reference (ENGINE.md, SPIKES §1), and
+  `prove-publish.sh` counts its dial plans.
+- **It removes extensions 9001–9010 as FusionPBX's own extension delete does** (`extension.php` `delete()`, `voicemail.php`
+  `voicemail_delete()`), in one transaction:
+  - their extension users, extension settings, follow me and its destinations, and the domain's ring group destinations to 9001–9010;
+  - voicemail boxes 9001–9010 with their options, messages, destinations (also another box's copy to them) and greetings.
+  - Call records (`v_xml_cdr`, `v_xml_cdr_extensions`, …) and call blocks stay, as FusionPBX leaves them, so the spike's calls stay in
+    the history. The boxes' files on disk stay too.
+- **Every row it changes or deletes is backed up first**, in one read, in `/root/photonvox-a1/webrtc-restore-spike.bak-a1-<ts>.json`.
+  SIP passwords, voicemail PINs and the values of extension settings whose names look secret are left out. The tables are FusionPBX
+  5.5's: a missing one stops the script at that read, before anything changes.
+- **The candidate ACL is set to `none`, rescanned, then deleted.** A rescan only appends the candidate lists it reads; in mod_sofia's
+  parser only the value `none` empties them. Deleting the row and rescanning would therefore leave `rfc1918.auto` live. The script clears
+  the cache before the rescan, and the deleted row is FusionPBX's stock.
+- **`wss-binding` is switched off in the database**, as FusionPBX ships it. The cache is cleared and nothing is rescanned. The change is
+  listed in `/root/photonvox-a1/next-restart.txt` on the engine, and port 7443 closes at the next FreeSWITCH restart.
+- **`apply`:** enables the `v_modules` row (inserting it if missing), puts the load line before `</modules>` (a commented line is left
+  alone), runs `load mod_opus` if needed, and checks that `show codec` lists OPUS. Backups are `*.bak-a1-<ts>`, and
+  `/root/photonvox-a1/webrtc-<command>.bak-a1-<ts>.json` for rows.
 
 ### 12.3 coturn
 
@@ -1367,6 +1633,31 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
 - **`denied-peer-ip=0.0.0.0-255.255.255.255`** and `::-ffff:…`, with **`allowed-peer-ip=<FreeSWITCH media address>`** only, so coturn is never a relay into 10.10.0.0/16.
 
 On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is removed after L2 (SPIKES §2c).
+
+**As built (P9a, 2026-12-12):**
+- **The package never runs its stock configuration**, which relays for anyone. A temporary `/usr/sbin/policy-rc.d` (`exit 101`) holds back
+  the package's own start during `apt-get install --no-install-recommends -o Dpkg::Options::=--force-confold`. The script stops if a
+  policy-rc.d is already there. The unit stays disabled until the configuration is written, so a reboot in between cannot start it. Then
+  `apt-mark hold coturn`.
+- **Relay ports 49152–49407**, checked on the engine against `switch.conf.xml`'s RTP range (16384–32768 when unset).
+- **The relay reaches FreeSWITCH's RTP range only.** coturn 4.6.1 checks a peer's address and never its port (`good_peer_addr()`), so
+  `allowed-peer-ip=<media ip>` alone would let anyone holding TURN credentials (any paired device) send UDP to every port on that
+  address. Relayed packets come from the engine's own address over `lo`, which FusionPBX's rules accept before their policy DROP and
+  after the event guard's chains: snmpd (FusionPBX's installer gives it community `public` on every address) would answer, and SIP
+  REGISTERs with wrong passwords would get the engine's own address blocked. So `install.sh` checks first, and installs and starts
+  nothing unless a line commented `photonvox-a1-turn-relay` is live and in rules.v4 ahead of `-i lo -j ACCEPT`: UDP over `lo` to the
+  media address from the relay ports, to any port outside the RTP range, is dropped (§12.6). `no-tcp-relay` keeps the relay to UDP,
+  which that line covers.
+- **The secret** is the first line of ssh's input. It is written as `static-auth-secret` and as
+  `/etc/vox-gateway/credentials/turn-secret` (0600, in a 0700 folder). **P9b:** `gateway/install.sh` must keep that file, or write it from
+  the same runner file.
+- **Added to the list above:** `relay-ip`, `no-tcp-relay`, `no-software-attribute`, `no-rfc5780`, `no-stun-backward-compatibility`,
+  `response-origin-only-with-rfc5780`, `stale-nonce=600` and `syslog`. Quotas are 12 per credential and 1200 in all; the realm is `photonvox`.
+- **`--print-config <listen ip> <media ip>`** prints the configuration without the secret, for review.
+- **The certificate:** `--test-cert` makes a self-signed P-256 certificate for the listen address when `/etc/coturn/tls/turn.crt` is
+  missing. Without the flag, the script stops unless a certificate is there.
+- **For L1 and L2:** Debian 12's coturn is 4.6.1, and the option names are 4.6's. Whether coturn accepts its own host as the allowed peer
+  (relay-ip equals the media address) is §12.8 item 14's question, with the relay drop line proven there too.
 
 ### 12.4 vox-agent (P8)
 
@@ -1442,6 +1733,39 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 - coturn denies every peer but the media address;
 - no new public SIP has appeared.
 
+**As built (P9a, 2026-12-12):**
+- **`a1-firewall.sh` writes six lines** with comments `photonvox-a1-*`, in the form `iptables -S` prints:
+  - tcp 8782 from 10.10.0.80;
+  - tcp 8443, 3478 and 5349, and udp 3478, from 10.10.0.80 and from `RUNNER_IP` (default 10.10.0.11);
+  - **the relay drop line** (`photonvox-a1-turn-relay`): `-d <MEDIA_IP>/32 -i lo -p udp --sport 49152:49407 ! --dport <RTP range> -j
+    DROP`. It keeps coturn's relay to FreeSWITCH's RTP range (§12.3). `MEDIA_IP` defaults to the staging host's address, the relay ports
+    are `install.sh`'s (a test holds them equal), and the RTP range is read from `switch.conf.xml` (the script stops if the two meet).
+- **Where they go:** right after the last anchor (the mgmtnet line when present), both live and in rules.v4, so ahead of FusionPBX's
+  `-i lo -j ACCEPT`; the script stops if the anchors come after it. For rules.v4, every A1 line is taken out and put back after the
+  anchor. The file is written only when it differs, after a backup and `iptables-restore --test`.
+- **Its own lines are found by their comment.** `apply` first takes out live `photonvox-a1-*` lines that are not among the six (an
+  earlier `RUNNER_IP`'s, say), and moves any of the six that is live but out of place (before the anchors, or after the lo accept).
+  `undo` takes out every live `photonvox-a1-*` line, whatever address it names, and refuses while coturn runs, since the relay drop line
+  must stay as long as coturn does. `check` lists stale lines, live or saved, and where the relay drop line sits.
+- **No relay-range accept (a deviation).** coturn's only peer is FreeSWITCH on the same host, which reaches the relay ports over `lo`. udp
+  5349 (DTLS) is not opened either.
+- **`staging-check.sh` also checks that:**
+  - only FusionPBX's four profiles and `apps` run, and FreeSWITCH's off-loopback SIP ports are only 5060, 5080 and spike 2a's 7443;
+  - 127.0.0.1 is in neither event-guard chain;
+  - `photonvox-local` is applied by nothing, and allows 127.0.0.1 whenever the `apps` rows exist;
+  - fail2ban bans 127.0.0.1 in no jail, and while the `apps` rows exist every jail ignores it (`ignoreself` or `ignoreip`);
+  - every INPUT accept that could take TCP 8782 names 10.10.0.80/32, the runner gets no answer on 8782, and nothing listens on 8782 on
+    every address;
+  - coturn denies every IPv4 and IPv6 peer, allows `MEDIA_IP` alone and no loopback peer (`allow-loopback-peers`), and listens on
+    `MEDIA_IP` only (default: the staging host);
+  - coturn takes the shared secret's credentials alone: `use-auth-secret`, and no `no-auth`, `lt-cred-mech`, `oauth`, static `user=` or
+    user database. Lines that hold no secret are read one by one; lines that can (`user=`, the `*userdb=` lines) are only counted on the
+    engine, because the file holds the secret;
+  - coturn relays UDP only (`no-tcp-relay`), and the relay drop line, built from coturn's own `min-port`/`max-port` and the RTP range, is
+    live ahead of the lo accept and in rules.v4.
+- **Its header lists every check**, and the one TCP connection it opens from the runner (to `<staging>:8782`, which must not answer).
+- Each check passes while its piece is not installed.
+
 ### 12.7 Seed and harness
 
 - **`api/scripts/dev_a1_seed.py`, run by `scripts/dev-stack.sh seed-a1`:**
@@ -1472,7 +1796,9 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 11. The CANCEL `Reason` header when another fork answers.
 12. ICE-restart re-INVITE; hold through a `sendonly` re-INVITE with hold music.
 13. RFC 4733 DTMF from Chrome on the Opus leg, and the INFO fallback.
-14. coturn allocation refresh past the TTL, and relay refused to 10.10.0.80.
+14. coturn allocation refresh past the TTL, and relay refused to 10.10.0.80. Relay to the media address works on an RTP port, and UDP
+    relayed there to a port outside the RTP range (161, 5060) is dropped by the relay drop line (its packet counter rises; FreeSWITCH
+    logs no REGISTER).
 15. `live` reports `profile: apps`, and the dashboard filter works.
 16. A page with auto-answer does not reach apps.
 
@@ -1840,11 +2166,14 @@ Sign each line with its test or evidence.
 P12 writes these files as proposals. Nothing runs without Connor's go, per command.
 - `engine/live/apps-profile.sh` (gate style, the same SQL template with `wan.auto` and CT 600's media addresses);
 - `engine/live/vox-gateway-live.{conf,env}`;
-- `engine/live/coturn-live.conf`;
+- `engine/live/coturn-live.conf`, and CT 600's relay drop line (§12.6) in its rules.v4 and live before coturn is installed
+  (`install.sh` refuses without it);
+- snmpd on CT 600 (and CT 610) answers community `public` on every address, as FusionPBX's installer leaves it; only iptables keeps it
+  in. Bind it to 127.0.0.1 (`agentAddress udp:127.0.0.1:161`) or drop the community, in the same window;
 - a DEPLOY.md section "Proposed for GATE A1a" with the read-only checks first (free ports, `-i lo`, fail2ban `ignoreip`, the dial string identical to staging's, `mod_opus` present, `show calls count`), then one change at a time with its undo and test calls (inbound to each HUEPC number, outbound, 933 where supported).
 
 **Order on a new instance:**
-1. coturn;
+1. the relay drop line, then coturn;
 2. the gateway with an empty registry;
 3. `mod_opus` live and persisted;
 4. `apps` and `start`;
@@ -1907,6 +2236,7 @@ P12 writes these files as proposals. Nothing runs without Connor's go, per comma
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
 | 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
 | 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
+| 21 | `set-gateway <instance> off` (the instance's kill switch) signs every app device there out, because the gateway's DELETE tells each one to wipe its key. It is refused while a user rings "app only" or "desk only", unless `reset-ring` republishes them ringing everywhere first, and while a version is being published there. It forgets the gateway before the DELETEs, so a DELETE that fails is not retried by running `off` again; the gateway is then stopped by hand (P3) | Confirm |
 
 ## 18. Not in A1
 

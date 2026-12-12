@@ -700,3 +700,24 @@ nothing in production was read or changed.
 - **In progress:** A1 P1 (contracts), P4 (where calls ring), P8 (vox-agent); Step 5 WP1 (pure rules) and WP2 (Console feed contract).
 - Worktrees live in `~/projects/photonvox-wt/` (sibling repos are symlinked there so `../photon-ui` resolves); branches `a1/*` and `s5/*` are
   merged by the lead and removed.
+
+## 2026-12-12 — A1 and Step 5: wave 3 merged so far
+
+Each package below was built in its own worktree, reviewed by two independent reviewers (spec conformance; adversarial), fixed with a
+test per finding, and merged by the lead after the suites ran again on `main`. Nothing on staging or production changed.
+
+- **Merged:** A1 **P1** (contracts in three languages), **P4** (where calls ring; full API suite 1351 passed), **P8** (vox-agent gateway
+  secret, `parked` in `live`), **P7** (`@photonvox/calling`: 1008 tests), **P5** (vox-gateway core), **P9a** (engine scripts); Step 5
+  **WP1** (with a second review round: 25 more findings fixed, one blocker: alternating broken and unanswered status reads never became an
+  outage), **WP2** (Console feed contract), **WP3** (vox-agent 0.3.0 with bounded reads, the monitoring client, the simulator answering OPTIONS).
+- **Go raised to 1.27.5 for PhotonVox** (A1-PLAN D18, lead's call): govulncheck found GO-2026-7052 (net/http http2) and GO-2026-7038
+  (encoding/json) reachable in 1.27.4; both fixed in 1.27.5, installed checksum-verified at `~/.local/go1.27.5`. The shared `~/.local/go`
+  (PhotonGuard, PhotonEdge, still 1.27.4 with the same advisories) is untouched: **Connor's call**.
+- **Extension 112** (P7): the app does not treat 112 as an emergency number by default, because PhotonVox lets an organization use 112 as
+  an extension (staging's `build.vox.test` has one); 911 always is. Reserving 112/8112/9112 as extensions is **Connor's call**.
+- **Found by P9a's review:** coturn checks a peer's address but not its port, so its relay could reach any UDP port on the engine over `lo`.
+  A drop line keeps relayed packets to FreeSWITCH's RTP range, and coturn will not install without it. **snmpd** on CT 610 answers community
+  `public` on 0.0.0.0:161 (read on staging today: only `lo` reaches it, INPUT is DROP with no 161 rule); CT 600 likely the same; a GATE A1a item.
+- **Connor (2026-12-11 late):** FreeSWITCH restarts on CT 610 are fine for the next few days (no meaningful demos).
+- **Running:** A1 P2→P3 (vox-api devices, pairing, registry push), P6 (gateway SIP and calls, the testbed), P10 (browser softphone).
+  Step 5 WP4 waits for P2's migration 0011.

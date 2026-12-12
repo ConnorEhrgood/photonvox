@@ -26,7 +26,8 @@ from app.deps import get_directory, get_verifier, resolve_throttle  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.oidc import TokenVerifier  # noqa: E402
-from app.routes import directory_notify  # noqa: E402
+from app.routes import devices as device_routes, directory_notify  # noqa: E402
+from tests.api.fake_gateway import FakeGateways  # noqa: E402
 from tests.fake_directory import FakeDirectory  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -50,6 +51,8 @@ def clean(schema):
         c.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
     resolve_throttle.hits.clear()
     directory_notify.notify_throttle.hits.clear()
+    for throttle in device_routes.THROTTLES.values():          # pair_ip, pair_all, pairing_make, enroll (docs/A1-PLAN.md §8.3)
+        throttle.hits.clear()
 
 
 @pytest.fixture()
@@ -72,9 +75,16 @@ def fake() -> FakeDirectory:
 
 
 @pytest.fixture()
-def client(fake):
+def gateways() -> FakeGateways:
+    """The routes' and the worker's way to a gateway in tests: fakes by admin URL (tests/api/fake_gateway.py); anything else is unreachable."""
+    return FakeGateways()
+
+
+@pytest.fixture()
+def client(fake, gateways):
     app.dependency_overrides[get_verifier] = lambda: VERIFIER
     app.dependency_overrides[get_directory] = lambda: fake.factory()
+    app.dependency_overrides[device_routes.get_gateways] = lambda: gateways
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

@@ -369,15 +369,24 @@ def _now(live: Mapping[str, Any], sh: Shape, mine: Any, carrier: Set[str], now: 
     return {"calls": rows, "count": len(rows), "lines": lines}
 
 
+APP_PROFILE = "apps"        # the sofia profile the PhotonVox app's gateway registers on (docs/A1-PLAN.md D1, §12.1)
+
+
 def _phones(live: Mapping[str, Any], sh: Shape, chosen: Set[str]) -> Dict[str, Any]:
+    """Desk phones online and offline. A registration on the `apps` profile is the PhotonVox app, not a desk phone: it never makes an
+    extension count as online, and is counted on its own as `apps` (docs/A1-PLAN.md §8.6)."""
     registered: Dict[str, List[Mapping[str, Any]]] = defaultdict(list)
+    apps: Dict[str, int] = defaultdict(int)
     for r in live.get("registrations") or []:
-        registered[r.get("extension")].append(r)
+        if r.get("profile") == APP_PROFILE:
+            apps[r.get("extension")] += 1
+        else:
+            registered[r.get("extension")].append(r)
     expected = [(x, s) for s in chosen for x in sh.endpoints.get(s, [])]
     online = [x for x, _s in expected if registered.get(x)]
     offline = [{"extension": x, "name": sh.ext_name.get(x, x), "site": s} for x, s in expected if not registered.get(x)]
     return {"online": len(online), "total": len(expected), "offline": sorted(offline, key=lambda o: o["extension"]),
-            "devices": sum(len(registered.get(x, [])) for x, _s in expected)}
+            "devices": sum(len(registered.get(x, [])) for x, _s in expected), "apps": sum(apps.get(x, 0) for x, _s in expected)}
 
 
 def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], carrier: Set[str], now: datetime) -> Dict[str, Any]:

@@ -1,0 +1,90 @@
+-- PhotonVox A1: the `apps` sofia profile and the event guard's loopback allow (docs/A1-PLAN.md §12.1; SPIKES §2b, §2e).
+-- Rendered by engine/apps_profile.py ({{TARGET}}) from internal's enabled settings as read on the engine, and run as postgres by
+-- engine/staging/apps-profile.sh apply in one transaction. Nothing here makes FreeSWITCH load it: the script clears FusionPBX's sofia cache
+-- and starts the profile (`sofia profile apps start`), never a restart unless asked.
+--   - The profile: {{SETTING_COUNT}} settings. SIP on 127.0.0.1:{{SIP_PORT}} and WS on 127.0.0.1:{{WS_PORT}}, nothing else bound; no WSS, no TLS; no
+--     ACL a request could use to skip digest (apply-inbound/register/proxy/nat-acl are left out of the clone); codecs listed literally, Opus
+--     first; one domain row `all`, as internal has.
+--   - The event guard: FusionPBX's event guard blocks an address in iptables after one register failure unless an allow node of ANY access
+--     control covers it, and its chains come before `-i lo -j ACCEPT`. 127.0.0.1 is in none on a stock install, so a gateway's first wrong
+--     password would block localhost. `{{GUARD_LIST}}` (default deny, one allow node {{GUARD_CIDR}}) is for the event guard only: no profile may ever
+--     apply it (`verify` and scripts/staging-check.sh fail if one does).
+-- Ids are uuid5 from a fixed namespace, so the same render writes the same rows. Undo: engine/staging/apps-profile.sh undo.
+\set ON_ERROR_STOP on
+begin;
+
+do $$
+declare
+  n int;
+begin
+  -- STOP unless internal is the one profile that was read, unchanged since.
+  select count(*) into n from v_sip_profiles p where p.sip_profile_name = 'internal' and p.sip_profile_enabled is true
+     and (p.sip_profile_hostname = '{{HOSTNAME}}' or coalesce(p.sip_profile_hostname, '') = '');
+  if n <> 1 then raise exception 'STOP: % enabled internal profiles for {{HOSTNAME}}, wanted 1', n; end if;
+  if {{FINGERPRINT_EXPR}} is distinct from '{{FINGERPRINT}}' then
+    raise exception 'STOP: internal''s settings changed since they were read: run check again';
+  end if;
+  -- STOP unless there is no apps profile yet, and no other enabled profile uses the two ports.
+  if exists (select 1 from v_sip_profiles where sip_profile_name = 'apps' or sip_profile_uuid = '{{PROFILE_UUID}}') then
+    raise exception 'STOP: an apps profile is already there (apps-profile.sh undo first)';
+  end if;
+  if exists (select 1 from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid)
+              where p.sip_profile_enabled is true and s.sip_profile_setting_enabled is true
+                and ((s.sip_profile_setting_name like '%port' and s.sip_profile_setting_value in ('{{SIP_PORT}}', '{{WS_PORT}}'))
+                  or s.sip_profile_setting_value ~ ':({{SIP_PORT}}|{{WS_PORT}})$')) then
+    raise exception 'STOP: another profile uses port {{SIP_PORT}} or {{WS_PORT}}';
+  end if;
+  -- STOP unless the guard's list is absent, or is one access control with default deny holding no node or exactly the one this writes.
+  -- The default is checked on its own: a list with no node never meets the node join below.
+  if exists (select 1 from v_access_controls c where c.access_control_name = '{{GUARD_LIST}}')
+     and ((select count(*) from v_access_controls c left join v_access_control_nodes x using (access_control_uuid)
+            where c.access_control_name = '{{GUARD_LIST}}') <> 1
+          or exists (select 1 from v_access_controls c where c.access_control_name = '{{GUARD_LIST}}'
+                      and c.access_control_default is distinct from 'deny')
+          or exists (select 1 from v_access_controls c join v_access_control_nodes x using (access_control_uuid)
+                      where c.access_control_name = '{{GUARD_LIST}}'
+                        and (x.node_type is distinct from 'allow' or x.node_cidr is distinct from '{{GUARD_CIDR}}'))) then
+    raise exception 'STOP: access control {{GUARD_LIST}} exists and is not default deny with one allow node {{GUARD_CIDR}}: fix it by hand';
+  end if;
+end $$;
+
+insert into v_sip_profiles (sip_profile_uuid, sip_profile_name, sip_profile_hostname, sip_profile_enabled, sip_profile_description, insert_date)
+values ('{{PROFILE_UUID}}', 'apps', '{{HOSTNAME}}', true, 'PhotonVox apps profile', now());
+
+insert into v_sip_profile_settings (sip_profile_setting_uuid, sip_profile_uuid, sip_profile_setting_name, sip_profile_setting_value,
+                                    sip_profile_setting_enabled, sip_profile_setting_description, insert_date)
+values
+{{SETTINGS}};
+
+insert into v_sip_profile_domains (sip_profile_domain_uuid, sip_profile_uuid, sip_profile_domain_name, sip_profile_domain_alias,
+                                   sip_profile_domain_parse, insert_date)
+values ('{{DOMAIN_UUID}}', '{{PROFILE_UUID}}', 'all', 'false', 'false', now());
+
+-- The event guard's loopback allow, written only if it is not there yet (the guard above stopped on anything else).
+insert into v_access_controls (access_control_uuid, access_control_name, access_control_default, access_control_description, insert_date)
+select '{{GUARD_UUID}}', '{{GUARD_LIST}}', 'deny', 'PhotonVox: localhost for the event guard only. Never apply to a SIP profile.', now()
+ where not exists (select 1 from v_access_controls where access_control_name = '{{GUARD_LIST}}');
+insert into v_access_control_nodes (access_control_node_uuid, access_control_uuid, node_type, node_cidr, node_description, insert_date)
+select '{{GUARD_NODE_UUID}}', c.access_control_uuid, 'allow', '{{GUARD_CIDR}}', 'vox-gateway on this host (FusionPBX event guard)', now()
+  from v_access_controls c
+ where c.access_control_name = '{{GUARD_LIST}}'
+   and not exists (select 1 from v_access_control_nodes x where x.access_control_uuid = c.access_control_uuid);
+
+-- What was written, checked before the commit.
+do $$
+begin
+  if (select count(*) from v_sip_profile_settings where sip_profile_uuid = '{{PROFILE_UUID}}') <> {{SETTING_COUNT}} then
+    raise exception 'STOP: the apps profile did not get its {{SETTING_COUNT}} settings';
+  end if;
+  if (select count(*) from v_access_controls c join v_access_control_nodes x using (access_control_uuid)
+       where c.access_control_name = '{{GUARD_LIST}}' and c.access_control_default = 'deny' and x.node_type = 'allow'
+         and x.node_cidr = '{{GUARD_CIDR}}') <> 1
+     or (select count(*) from v_access_controls c left join v_access_control_nodes x using (access_control_uuid)
+          where c.access_control_name = '{{GUARD_LIST}}') <> 1 then
+    raise exception 'STOP: the event guard''s list is not default deny with one allow node {{GUARD_CIDR}}';
+  end if;
+  if exists (select 1 from v_sip_profile_settings where sip_profile_setting_value ~* '{{GUARD_LIST}}') then
+    raise exception 'STOP: a profile applies {{GUARD_LIST}}';
+  end if;
+end $$;
+commit;
