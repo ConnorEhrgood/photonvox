@@ -59,8 +59,9 @@ type Timings struct {
 	// TransferAfterBye: once FreeSWITCH has hung up the transferor, its transfer's result is waited for this much longer at most (2 s;
 	// FreeSWITCH sends the result first, so it is normally in already).
 	TransferAfterBye time.Duration
-	// TransferHangup: after a transfer's 2xx result, how long FreeSWITCH's own BYE of the transferor is waited for before the gateway
-	// sends one (1 s).
+	// TransferHangup: after an attended transfer's 2xx result, how long FreeSWITCH's own BYE of the transferor is waited for before the
+	// gateway sends one (1 s; a blind transfer's transferor is hung up at once, since confirm-blind-transfer keeps it). Also how long an
+	// ack waits for a call FreeSWITCH is hanging up to end, so that its bye goes first.
 	TransferHangup time.Duration
 }
 
