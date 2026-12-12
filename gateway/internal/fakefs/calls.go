@@ -247,10 +247,13 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	raw := header(req, "Refer-To")
 	r := Refer{CallID: leg.CallID, ReferTo: raw, ReferredBy: header(req, "Referred-By")}
+	// As FreeSWITCH (sofia.c, sofia_handle_sip_i_refer): only Refer-To's user is the extension; the transfer, or the park, runs in the
+	// call's own domain (leg.Domain, FreeSWITCH's ${domain_name}), never Refer-To's host, which FreeSWITCH only logs ("Process REFER to
+	// [*5900@127.0.0.1]" on CT 610). Tests read the host from the record.
 	inner := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "<"), ">")
 	uri, headers, _ := strings.Cut(inner, "?")
-	if user, _, ok := strings.Cut(strings.TrimPrefix(uri, "sip:"), "@"); ok {
-		r.Target = user
+	if user, host, ok := strings.Cut(strings.TrimPrefix(uri, "sip:"), "@"); ok {
+		r.Target, r.Host = user, host
 	}
 	for _, h := range strings.Split(headers, "&") {
 		if v, ok := strings.CutPrefix(h, "Replaces="); ok {
@@ -460,7 +463,10 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 		from = `"` + *opt.FromName + `" ` + from
 	}
 	req.AppendHeader(sip.NewHeader("From", from))
-	to := sip.Uri{Scheme: "sip", User: ext, Host: domain}
+	// As FreeSWITCH sends a call to a registered contact (the dial string's sofia_contact): the Request-URI and To are both the contact, on
+	// its host, which for the gateway's contacts is 127.0.0.1, never <ext>@<domain> (L2 on CT 610). So the dialog's local URI names no
+	// domain, and the gateway must take a call's domain from its line (park and transfer did not, before commit b405461).
+	to := *b.Contact.Clone()
 	req.AppendHeader(&sip.ToHeader{Address: to})
 	cid := sip.CallIDHeader(f.CallID)
 	req.AppendHeader(&cid)

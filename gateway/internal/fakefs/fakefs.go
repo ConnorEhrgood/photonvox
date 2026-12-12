@@ -4,10 +4,13 @@
 // It is a sipgo server on a loopback WebSocket, as FreeSWITCH's `ws-binding` is. It:
 //   - digest-challenges REGISTER (401) and INVITE (407) against each user's password (a per-test canary), and keeps contacts by Call-ID, so
 //     a re-register with the same Call-ID replaces its binding;
-//   - forks a call (Originate) to every contact of a user, and cancels the losers with Reason: SIP;cause=200 when one answers;
+//   - forks a call (Originate) to every contact of a user, and cancels the losers with Reason: SIP;cause=200 when one answers; each INVITE is
+//     addressed as FreeSWITCH addresses a registered contact, Request-URI and To both the contact, on its host (127.0.0.1), never the
+//     domain;
 //   - answers the gateway's INVITEs with canned WebRTC SDP (holding canaries for a=fingerprint, a=candidate and a=ice-pwd), puts a UDP
 //     Contact in its responses and requests (the gateway must pin, spike 2b), and sends the 200 again until it is ACKed;
-//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag, then hangs up the transferor; parks a call referred to the park
+//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag, then hangs up the transferor, acting on Refer-To's user only
+//     in the call's own domain, as FreeSWITCH does (never Refer-To's host); parks a call referred to the park
 //     code in a valet-like lot that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee
 //     reaches valet_park only then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
@@ -87,7 +90,8 @@ type Invite struct {
 type Refer struct {
 	CallID, ReferTo, ReferredBy string
 	Replaces                    string // the Replaces in Refer-To, unescaped, or ""
-	Target                      string // Refer-To's user
+	Target                      string // Refer-To's user: all that fakefs acts on, as FreeSWITCH
+	Host                        string // Refer-To's host: recorded for tests, never acted on
 }
 
 // Info is an INFO from the gateway.

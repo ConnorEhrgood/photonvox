@@ -207,6 +207,10 @@ func TestIncomingAnswered(t *testing.T) {
 			in.Respond(404, "Not Found")
 			return
 		}
+		// FreeSWITCH addresses a registered contact: the Request-URI and To are both the contact, on 127.0.0.1, never the domain.
+		if in.req.Recipient.Host != ContactHost || in.req.To().Address.Host != ContactHost || in.req.To().Address.User != in.User() {
+			t.Errorf("INVITE to %s, To %s", in.req.Recipient.String(), in.req.To().Address.String())
+		}
 		in.Respond(180, "Ringing")
 		_, confirmed, err := in.Answer([]byte("v=0\r\n"), func(r *Request) { r.Respond(200, "OK") })
 		if err != nil {
