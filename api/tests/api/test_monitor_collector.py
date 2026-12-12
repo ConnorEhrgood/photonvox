@@ -6,7 +6,7 @@ that cannot read what GATE 1c withholds). It proves WP5's done-when:
 3. an engine that reports itself broken gives engine_down (staff at once, customers after the grace) and no site problems;
 4. a silent agent makes everything unknown and opens only monitoring_blind, no customer problem;
 5. one failing engine does not stop the others from being collected, also when it fails only after every wait (a dark or a hung engine
-   with many phone systems);
+   with many phone systems), and staff are told of an engine whose rounds keep failing;
 6. one failing `live` read turns only that phone system unknown;
 7. a second monitor is refused by the lock;
 8. at most one engine connection is held per instance, and the agent is never read inside one;
@@ -889,6 +889,38 @@ def test_a_monitor_whose_every_round_fails_is_told_to_staff(office, monkeypatch)
     drive(o, 600)
     with SystemSession() as db:
         assert watchdog.check(db, state, o.clock.t, lambda *a: sent.append(a)) == "resumed"
+
+
+def test_an_engine_whose_rounds_keep_failing_beside_a_good_one_is_told_to_staff(rig, monkeypatch, caplog):
+    """Review: one engine's rounds failing every time (a login that cannot be unsealed) while another is collected kept the heartbeat
+    fresh and told nobody. The worker's watchdog looks at each engine's collected_at too."""
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    broken = rig.instance("a-broken")
+    good = rig.instance("c-good", reader=2)
+    rig.publish(rig.world.b, good, doc_b(rig.world), "birch.vox.test")
+    good.fake.lives["birch.vox.test"] = live(*everyone_b())
+    with SystemSession() as s:
+        s.execute(update(PbxInstance).where(PbxInstance.id == broken.id).values(database_url_sealed="not sealed"))
+        s.commit()
+    sent: List[tuple] = []
+    state: Dict[str, Any] = {}
+    caplog.set_level(logging.WARNING, "photonvox.monitor")
+    told = []
+    for minute in range(0, 7):
+        drive(rig, minute * 60)
+        with SystemSession() as db:
+            told.append(watchdog.check(db, state, rig.clock.t, lambda *a: sent.append(a)))
+    assert told[:5] == [None] * 5 and told[5] == "engines" and told[6] is None
+    assert [x[1] for x in sent] == [watchdog.ENGINES]
+    assert "- a-broken: last collected never" in sent[0][2] and "c-good" not in sent[0][2]
+    assert health(broken) is None and health(good).state == "ok"
+    with SystemSession() as s:
+        s.execute(update(PbxInstance).where(PbxInstance.id == broken.id).values(database_url_sealed=crypto.seal(rig.readers[0])))
+        s.commit()
+    drive(rig, 450)
+    with SystemSession() as db:
+        assert watchdog.check(db, state, rig.clock.t, lambda *a: sent.append(a)) == "engines back"
+    assert health(broken).state == "ok" and sent[-1][1] == watchdog.ENGINES_BACK
 
 
 def test_the_usage_figures_go_on_after_a_failure_and_one_that_always_fails_never_keeps_the_others_from_theirs(office, monkeypatch):

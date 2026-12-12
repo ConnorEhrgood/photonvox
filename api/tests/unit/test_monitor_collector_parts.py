@@ -396,8 +396,12 @@ def test_door_stations_and_extensions_are_phones_and_desk_and_app_wait_for_their
 # ---- the worker's watchdog ----
 
 class DB:
-    def __init__(self, last=None): self.row = MonitorState(id=1, last_cycle_at=last) if last is not None else None
+    def __init__(self, last=None, engines=()):
+        self.row = MonitorState(id=1, last_cycle_at=last) if last is not None else None
+        self.engines = list(engines)                     # (id, name, collected_at) of the active and standby instances
     def get(self, _model, _id): return self.row
+    def execute(self, _stmt): return self
+    def all(self): return self.engines
 
 
 def test_the_watchdog_tells_staff_once_then_hourly_and_when_it_is_back(monkeypatch):
@@ -427,3 +431,51 @@ def test_without_a_staff_address_the_watchdog_only_logs(monkeypatch, caplog):
     assert watchdog.check(DB(NOW - timedelta(hours=2)), state, NOW, lambda *a: sent.append(a)) == "stopped"
     assert sent == [] and any("OPS_ALERT_EMAIL is not set" in r.message for r in caplog.records)
 
+
+def test_the_watchdog_tells_staff_of_engines_the_monitor_no_longer_completes(monkeypatch):
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    sent: List[tuple] = []
+    send = lambda to, subject, body: sent.append((to, subject, body))   # noqa: E731
+    state: Dict[str, Any] = {}
+    a, b, c = (uuid.uuid4() for _ in range(3))
+
+    def look(minutes, engines, beat=None):
+        t = NOW + timedelta(minutes=minutes)
+        return watchdog.check(DB(t - timedelta(seconds=beat or 10), engines), state, t, send)
+
+    def ago(minutes, m):
+        return NOW + timedelta(minutes=minutes - m)
+
+    # engine-a is collected, engine-b has not been since 15:00, and a new engine-c has never been: seen by the worker from now
+    assert look(0, [(a, "engine-a", NOW), (b, "engine-b", NOW), (c, "engine-c", None)]) is None
+    assert look(4, [(a, "engine-a", ago(4, 0)), (b, "engine-b", NOW), (c, "engine-c", None)]) is None
+    assert look(5, [(a, "engine-a", ago(5, 0)), (b, "engine-b", NOW), (c, "engine-c", None)]) == "engines"
+    assert sent[-1][:2] == ("ops@photon.test", watchdog.ENGINES)
+    assert "- engine-b: last collected 2026-12-14 15:00 UTC\n- engine-c: last collected never" in sent[-1][2]
+    assert "engine-a" not in sent[-1][2]
+    assert look(30, [(a, "engine-a", ago(30, 0)), (b, "engine-b", NOW), (c, "engine-c", None)]) is None     # told: hourly
+    # engine-a joins them: told again at once
+    assert look(40, [(a, "engine-a", ago(40, 5)), (b, "engine-b", NOW), (c, "engine-c", None)]) == "engines"
+    assert "engine-a" in sent[-1][2] and len(sent) == 2
+    assert look(100, [(a, "engine-a", ago(100, 5)), (b, "engine-b", NOW), (c, "engine-c", None)]) == "engines"   # an hour on
+    # while the monitor itself is stopped, its own email says it all
+    assert look(110, [(a, "engine-a", NOW), (b, "engine-b", NOW)], beat=600) == "stopped"
+    assert look(120, [(a, "engine-a", NOW), (b, "engine-b", NOW)], beat=1200) is None
+    # back: the monitor's pass and every engine's round
+    assert look(121, [(a, "engine-a", ago(121, 0)), (b, "engine-b", ago(121, 0))]) == "resumed, engines back"
+    assert [x[1] for x in sent[-2:]] == [watchdog.RESUMED, watchdog.ENGINES_BACK]
+    assert sent[-1][2] == "PhotonVox's monitor is completing its rounds of every engine again (engine-a, engine-b, engine-c)."
+    assert look(122, [(a, "engine-a", ago(122, 0)), (b, "engine-b", ago(122, 0))]) is None
+
+
+def test_an_engine_back_in_the_monitors_roles_is_given_its_time_again():
+    sent: List[tuple] = []
+    state: Dict[str, Any] = {}
+    a = uuid.uuid4()
+    long_ago = NOW - timedelta(days=3)                                     # collected before it was drained
+    assert watchdog.check(DB(NOW, [(a, "engine-a", long_ago)]), state, NOW, lambda *x: sent.append(x)) is None
+    later = NOW + timedelta(minutes=10)
+    assert watchdog.check(DB(later, []), state, later, lambda *x: sent.append(x)) is None            # draining: not watched
+    back = later + timedelta(minutes=1)
+    assert watchdog.check(DB(back, [(a, "engine-a", long_ago)]), state, back, lambda *x: sent.append(x)) is None   # seen afresh
+    assert sent == []

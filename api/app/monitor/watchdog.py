@@ -1,21 +1,32 @@
-"""Nothing watches itself alone (docs/STEP5-PLAN.md decision 9): the worker checks the monitor every minute (CHECK_EVERY_S). The monitor
-writes `monitor_state.last_cycle_at` after each pass that collected; when that is more than STALE_AFTER old, or the monitor has never
-written it while the worker has been running that long, Photon staff (OPS_ALERT_EMAIL) get "monitoring stopped": once, then every
-REMIND_EVERY while it lasts, and "monitoring is running again" once it is back. Meanwhile the pane and the feed say their data is stale.
+"""Nothing watches itself alone (docs/STEP5-PLAN.md decision 9): the worker checks the monitor every minute (CHECK_EVERY_S).
 
-What the worker remembers of it (when it last told staff) lives in its own state, so a restarted worker tells staff once more.
+- **The monitor.** It writes `monitor_state.last_cycle_at` after each pass in which a round stored what the rules decided
+  (app/monitor/collector.py). When that is more than STALE_AFTER old, or the monitor has never written it while the worker has been
+  running that long, Photon staff (OPS_ALERT_EMAIL) get "monitoring stopped": once, then every REMIND_EVERY while it lasts, and
+  "monitoring is running again" once it is back. Meanwhile the pane and the feed say their data is stale.
+- **Each engine.** While the monitor runs, an engine (an instance whose role is active or standby) whose round keeps failing is collected
+  by nobody: a login that cannot be unsealed, a published document that no longer validates, a write the database refuses. Its
+  `instance_health.collected_at` then stops, and the rules' own `monitoring_blind` never opens, since no round reaches them. When that is
+  STALE_AFTER old (or, with no row, the worker has seen the engine in that role that long), staff get "engines not monitored" naming them:
+  once, again hourly or when another joins them, and "every engine is monitored again" once none is left. Not judged while the monitor
+  itself is stopped: its own email says so.
+
+What the worker remembers of it (when it last told staff, which engines it has seen) lives in its own state, so a restarted worker tells
+staff once more.
 """
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import mail
 from app.config import settings
-from app.models import MonitorState
+from app.models import InstanceHealth, MonitorState, PbxInstance
+from app.monitor.collector import ACTIVE_ROLES
 
 log = logging.getLogger("photonvox.monitor.watchdog")
 
@@ -24,6 +35,8 @@ STALE_AFTER = timedelta(minutes=5)
 REMIND_EVERY = timedelta(hours=1)
 STOPPED = "PhotonVox: monitoring stopped"
 RESUMED = "PhotonVox: monitoring is running again"
+ENGINES = "PhotonVox: engines not monitored"
+ENGINES_BACK = "PhotonVox: every engine is monitored again"
 
 
 def _when(t: Optional[datetime]) -> str:
@@ -31,8 +44,19 @@ def _when(t: Optional[datetime]) -> str:
 
 
 def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender = mail.send) -> Optional[str]:
-    """One look: "stopped" or "resumed" when staff were told so now, else None. `state` is the worker's own (it keeps `monitor_watch_since`,
-    when it began watching, and `monitor_told_at`, when it last said "stopped")."""
+    """One look: what staff were told now ("stopped", "resumed", "engines", "engines back", comma-separated when more than one), else None.
+    `state` is the worker's own (it keeps `monitor_watch_since`, when it began watching, `monitor_told_at`, when it last said "stopped", and
+    the engines' `monitor_engines_seen`, `monitor_engines_told_at` and `monitor_engines_told`)."""
+    stale, said = _monitor(db, state, now, send)
+    told = [said] if said else []
+    if not stale:
+        said = _engines(db, state, now, send)
+        told += [said] if said else []
+    return ", ".join(told) or None
+
+
+def _monitor(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender) -> Tuple[bool, Optional[str]]:
+    """Whether the monitor's heartbeat is stale, and what staff were told of it now."""
     row = db.get(MonitorState, 1)
     last = row.last_cycle_at if row is not None else None
     since = state.setdefault("monitor_watch_since", now)
@@ -40,7 +64,7 @@ def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender =
     told = state.get("monitor_told_at")
     if stale:
         if told is not None and now - told < REMIND_EVERY:
-            return None
+            return True, None
         age = f"{int((now - last).total_seconds() // 60)} minutes ago" if last is not None else "not since the worker started"
         body = (f"PhotonVox's monitor has not completed a pass since {_when(last)} ({age}).\n\n"
                 "Phones, sites and engines are not being watched meanwhile: the pane and the PhotonConsole feed show their data as stale, "
@@ -49,11 +73,50 @@ def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender =
                 "is repeated every hour while it lasts.")
         _tell(STOPPED, body, send)
         state["monitor_told_at"] = now
-        return "stopped"
+        return True, "stopped"
     if told is not None:
         _tell(RESUMED, f"PhotonVox's monitor completed a pass at {_when(last)}: monitoring is running again.", send)
         state.pop("monitor_told_at", None)
-        return "resumed"
+        return False, "resumed"
+    return False, None
+
+
+def _engines(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender) -> Optional[str]:
+    """The engines the monitor has not completed a round of for STALE_AFTER while it runs, and what staff were told of them now."""
+    rows = db.execute(select(PbxInstance.id, PbxInstance.name, InstanceHealth.collected_at)
+                      .outerjoin(InstanceHealth, InstanceHealth.instance_id == PbxInstance.id)
+                      .where(PbxInstance.role.in_(ACTIVE_ROLES)).order_by(PbxInstance.name)).all()
+    seen: Dict[str, datetime] = state.setdefault("monitor_engines_seen", {})
+    ids = {str(iid) for iid, _n, _c in rows}
+    for k in [k for k in seen if k not in ids]:          # no longer collected (draining, removed): seen afresh if it comes back
+        del seen[k]
+    late: List[Tuple[str, Optional[datetime]]] = []
+    for iid, name, collected in rows:
+        first = seen.setdefault(str(iid), now)
+        if now - max(collected or first, first) >= STALE_AFTER:
+            late.append((name, collected))
+    told_at: Optional[datetime] = state.get("monitor_engines_told_at")
+    told_names = set(state.get("monitor_engines_told", ()))
+    names = {n for n, _c in late}
+    if late:
+        if told_at is not None and now - told_at < REMIND_EVERY and names <= told_names:
+            return None
+        lines = "\n".join(f"- {n}: last collected {_when(c)}" for n, c in late)
+        minutes = int(STALE_AFTER.total_seconds() // 60)
+        body = (f"PhotonVox's monitor is running, but it has not completed a round of these engines for {minutes} minutes or more:\n"
+                f"{lines}\n\n"
+                "Their phones, sites and problems are not being updated meanwhile: the pane shows what was last read, and no monitoring "
+                "alert can be sent for them.\n\n"
+                "Look for \"the round of instance <name> failed\" in the monitor's log (docker compose logs --tail 200 monitor). This "
+                "email is repeated every hour while it lasts.")
+        _tell(ENGINES, body, send)
+        state["monitor_engines_told_at"], state["monitor_engines_told"] = now, sorted(names)
+        return "engines"
+    if told_at is not None:
+        _tell(ENGINES_BACK, f"PhotonVox's monitor is completing its rounds of every engine again ({', '.join(sorted(told_names))}).", send)
+        state.pop("monitor_engines_told_at", None)
+        state.pop("monitor_engines_told", None)
+        return "engines back"
     return None
 
 
