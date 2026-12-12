@@ -1,0 +1,26 @@
+{
+  // The A1 harness's page (page/device.ts), type-checked as web/ checks its own source: strict, the DOM, @photonvox/calling from source.
+  // Run with web's TypeScript: web/node_modules/.bin/tsc -p engine/staging/a1/tsconfig.json (engine/tests/test_a1_harness.py does).
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "types": [],
+    "paths": {
+      "@photonvox/calling": ["../../../packages/calling/src/core/index.ts"],
+      "@photonvox/calling/web": ["../../../packages/calling/src/web/index.ts"]
+    }
+  },
+  "include": ["page/**/*.ts"]
+}

@@ -1,0 +1,353 @@
+"""The A1 harness (engine/staging/a1/: device.mjs and page/device.ts; docs/A1-PLAN.md §12.7), in real headless Chromium on this machine.
+
+  - it parses and type-checks (web's TypeScript, as web/ checks its own source)                          test_the_harness_*_checks
+  - it never dials 911, 933, 988, 112 or an N11, in any form, and refuses before a browser starts        test_it_never_dials_*
+  - measuring works: a call inside the page, Opus over DTLS-SRTP, the fake microphone's tone heard        test_selftest_*
+  - against vox-gateway-testbed (P6: the real gateway with a fake FreeSWITCH, when
+    gateway/cmd/vox-gateway-testbed exists; skipped with a message otherwise): it pairs through a fake
+    vox-api that verifies the pair proof, keeps its key non-extractable in IndexedDB, connects with the
+    real connect signature, calls, holds, resumes, sends digits, parks, picks up and hangs up, and the
+    gateway refuses a replayed connect, another key's and a wrong host's with 4401                       test_against_the_testbed
+The testbed allows no browser origin (every browser sends one, and its hub has none listed), so the test puts a relay between Chromium and
+it: a CONNECT proxy that ends Chromium's TLS with a certificate of its own (taken by its SPKI pin, as the gateway's is on staging), drops
+the WebSocket upgrade's Origin header, and opens TLS to the testbed. Nothing here reaches a host.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import datetime
+import hashlib
+import ipaddress
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.x509.oid import NameOID
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+A1 = REPO / "engine/staging/a1"
+DEVICE = A1 / "device.mjs"
+NODE = shutil.which("node")
+GO = Path(os.environ.get("GO", Path.home() / ".local/go1.27.5/bin/go"))
+CHROME = sorted(Path.home().glob(".cache/ms-playwright/chromium-*/chrome-linux64/chrome"))
+
+
+def needs_browser():
+    if NODE is None:
+        pytest.skip("no node here")
+    if not (REPO / "web/node_modules/playwright-core").exists() or not (REPO / "web/node_modules/vite").exists():
+        pytest.skip("web/node_modules is missing (npm ci in web/): the harness uses web's playwright-core and vite")
+    if not CHROME and not os.environ.get("A1_CHROME"):
+        pytest.skip("no Chromium in ~/.cache/ms-playwright")
+
+
+def device(tmp: Path, *args: str, stdin: str = "", timeout: int = 120) -> tuple[int, list[dict], str]:
+    r = subprocess.run([NODE, str(DEVICE), *args], input=stdin, capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, "A1_DEVICES": str(tmp / "devices"), "HOME": str(tmp / "home"),     # nothing of the real ~/.config
+                            **({"A1_CHROME": str(CHROME[-1])} if CHROME and not os.environ.get("A1_CHROME") else {})})
+    lines = [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
+    return r.returncode, lines, r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------------------------------------------------------- static
+
+def test_the_harness_parses_and_type_checks():
+    if NODE is None:
+        pytest.skip("no node here")
+    assert subprocess.run([NODE, "--check", str(DEVICE)], capture_output=True).returncode == 0
+    tsc = REPO / "web/node_modules/.bin/tsc"
+    if not tsc.exists():
+        pytest.skip("web/node_modules is missing (npm ci in web/)")
+    r = subprocess.run([str(tsc), "-p", str(A1 / "tsconfig.json")], capture_output=True, text=True, cwd=REPO)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_harness_uses_webs_pinned_playwright_and_the_real_package():
+    """web/package-lock.json pins playwright-core; the page imports @photonvox/calling (core and web), never a copy of it."""
+    text = DEVICE.read_text()
+    assert "createRequire(join(WEB, 'package.json'))" in text and "need('playwright-core')" in text
+    page = (A1 / "page/device.ts").read_text()
+    assert "from '@photonvox/calling'" in page and "from '@photonvox/calling/web'" in page
+    assert "packages/calling/src/core/index.ts" in text and "packages/calling/src/web/index.ts" in text
+    assert "--ignore-certificate-errors-spki-list" in text and "--ignore-certificate-errors'" not in text
+
+
+# ---------------------------------------------------------------------------------------------------------------- never an emergency number
+
+FORBIDDEN = ["911", "9911", "9-911", "1-911", "+1911", "*67911", "933", "9933", "988", "9988", "112", "211", "311", "411", "511", "611", "711",
+             "811", "tel:911", "(911)", "９１１", "٩١١", "9​11"]
+
+
+@pytest.mark.parametrize("cmd", ["call", "transfer", "attend"])
+def test_it_never_dials_an_emergency_or_service_number_and_refuses_before_a_browser_starts(tmp_path, cmd):
+    if NODE is None:
+        pytest.skip("no node here")
+    for n in FORBIDDEN:
+        rc, _, text = device(tmp_path, "cy", cmd, n)
+        assert rc == 2 and "never dials" in text, (cmd, n, text)
+        rc, _, text = device(tmp_path, "cy", "start", "then", cmd, n)
+        assert rc == 2 and "never dials" in text, (cmd, n)
+    rc, _, text = device(tmp_path, "cy", "pickup", "911")
+    assert rc == 2 and "not a parking slot" in text
+    assert not (tmp_path / "devices").exists() and not (tmp_path / "home/.config").exists()     # refused before anything was made
+    # Ordinary numbers pass the guard (and stop only because this device was never paired).
+    for n in ("201", "*9196", "2125550123", "9005550100", "4125550911", "5901"):
+        rc, _, text = device(tmp_path, "cy", cmd, n)
+        assert rc == 2 and "never dials" not in text and "is not paired" in text, (n, text)
+
+
+def test_bad_usage_is_refused(tmp_path):
+    if NODE is None:
+        pytest.skip("no node here")
+    for args in (["Cy", "info"], ["cy"], ["cy", "nonsense"], ["cy", "call"], ["cy", "probe", "evil"], ["cy", "--media", "real", "info"],
+                 ["cy", "--relay=quic", "info"], ["cy", "--pin", "short", "info"], ["cy", "dtmf", "12;3"], ["cy", "answer-next", "-1"]):
+        rc, _, _ = device(tmp_path, *args)
+        assert rc == 2, args
+
+
+# ---------------------------------------------------------------------------------------------------------------- measuring
+
+def test_selftest_hears_the_tone_through_opus_and_dtls(tmp_path):
+    needs_browser()
+    rc, lines, text = device(tmp_path, "selftest", "3")
+    assert rc == 0, text
+    r = lines[-1]
+    assert r["ok"] and r["inbound"]["codec"] == "audio/opus" and r["dtls"] == "connected" and r["inbound"]["packets_lost"] == 0
+    assert r["audio"]["share_audible"] >= 0.8 and r["audio"]["silent_gaps"] == 0
+    assert {t["hz"] for t in r["audio"]["tones"]} & {440, 660}, r["audio"]
+    assert r["path"]["local"] == "host" and "address" not in json.dumps(r) and "candidate" not in json.dumps(r)
+
+
+# ---------------------------------------------------------------------------------------------------------------- against the testbed
+
+def b64u(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def b64u_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def certificate(tmp: Path, name: str) -> tuple[Path, Path, str]:
+    """A self-signed P-256 certificate for 127.0.0.1, and its SPKI pin."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(hours=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .sign(key, hashes.SHA256()))
+    crt, k = tmp / f"{name}.crt", tmp / f"{name}.key"
+    crt.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    k.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return crt, k, base64.b64encode(hashlib.sha256(spki).digest()).decode()
+
+
+class OriginRelay:
+    """Chromium's proxy for the testbed: CONNECT, TLS ended here (pinned), the upgrade's Origin dropped, TLS on to the testbed."""
+
+    def __init__(self, tmp: Path) -> None:
+        crt, key, self.pin = certificate(tmp, "relay")
+        self.server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.server_tls.load_cert_chain(crt, key)
+        self.client_tls = ssl.create_default_context()
+        self.client_tls.check_hostname = False
+        self.client_tls.verify_mode = ssl.CERT_NONE           # the testbed's own self-signed certificate, on 127.0.0.1
+        self.origins: list[bytes] = []
+        self.refused: list[str] = []
+        self.loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def serve() -> None:
+            asyncio.set_event_loop(self.loop)
+            self.server = self.loop.run_until_complete(asyncio.start_server(self.handle, "127.0.0.1", 0))
+            self.url = f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
+            ready.set()
+            self.loop.run_forever()
+        self.thread = threading.Thread(target=serve, daemon=True)
+        self.thread.start()
+        ready.wait(5)
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            method, target = head.split(b" ")[:2]
+            if method != b"CONNECT":
+                writer.close()
+                return
+            host, port = target.decode().rsplit(":", 1)
+            if host != "127.0.0.1":            # only ever the testbed: Chromium's own background requests go nowhere
+                self.refused.append(host)
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                writer.close()
+                return
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await writer.drain()
+            await writer.start_tls(self.server_tls)
+            request = await reader.readuntil(b"\r\n\r\n")
+            lines = request.split(b"\r\n")
+            self.origins += [ln for ln in lines if ln.lower().startswith(b"origin:")]
+            request = b"\r\n".join(ln for ln in lines if not ln.lower().startswith(b"origin:"))
+            up_r, up_w = await asyncio.open_connection(host, int(port), ssl=self.client_tls, server_hostname=host)
+            up_w.write(request)
+
+            async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+                try:
+                    while data := await src.read(65536):
+                        dst.write(data)
+                        await dst.drain()
+                finally:
+                    dst.close()
+            await asyncio.gather(pipe(reader, up_w), pipe(up_r, writer), return_exceptions=True)
+        except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):
+            writer.close()
+
+    def close(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+class FakePairing:
+    """vox-api's POST /devices/v1/pair for one code: the proof verified as app/devices.py does (P1363 over the pair string), then
+    vox-gateway-testbed started with the device's key, and its URL answered as the gateway URL. Any other code: the uniform 404."""
+    CODE = "ABCDEFGH"
+
+    def __init__(self, testbed: str) -> None:
+        self.testbed, self.proc, self.bodies, self.device_id = testbed, None, [], None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.bodies.append(body)
+                status, answer = outer.pair(body) if self.path == "/devices/v1/pair" else (404, {"detail": "Not found"})
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def pair(self, body: dict) -> tuple[int, dict]:
+        no = (404, {"detail": {"code": "invalid_code", "detail": "That code isn't valid. Ask your admin for a new one."}})
+        code = body["code"].replace("-", "").replace(" ", "").upper()
+        if code != self.CODE or self.proc is not None:
+            return no
+        assert body["key_alg"] == "ES256" and body["platform"] == "browser" and body["label"].startswith("A1 harness ")
+        spki = b64u_decode(body["public_key"])
+        assert len(spki) == 91
+        sig = b64u_decode(body["proof"]["sig"])
+        message = f"photonvox-pair.v1\n{code}\n{hashlib.sha256(spki).hexdigest()}\n{body['proof']['t']}".encode()
+        serialization.load_der_public_key(spki).verify(
+            utils.encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")), message, ec.ECDSA(hashes.SHA256()))
+        self.device_id = str(uuid.uuid4())
+        self.proc = subprocess.Popen([self.testbed, "-device", f"{self.device_id}={body['public_key']}"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True)
+        line = self.proc.stdout.readline()
+        assert line.startswith("VOX_TESTBED "), line
+        self.info = json.loads(line[len("VOX_TESTBED "):])
+        return 201, {"device_id": self.device_id, "tenant_id": "00000000-0000-4000-8000-0000000000a3", "gateway_url": self.info["url"],
+                     "line": {"user": "u-testbed", "extension": "201", "name": "Testbed"}}
+
+    def close(self) -> None:
+        self.http.shutdown()
+        if self.proc is not None:
+            self.proc.terminate()
+            self.proc.wait(10)
+
+
+@pytest.fixture(scope="module")
+def testbed(tmp_path_factory) -> str:
+    """vox-gateway-testbed (P6), built here as make test-calling builds it, or the binary $VOX_GATEWAY_TESTBED names."""
+    if os.environ.get("VOX_GATEWAY_TESTBED"):
+        return os.environ["VOX_GATEWAY_TESTBED"]
+    if not (REPO / "gateway/cmd/vox-gateway-testbed").is_dir():
+        pytest.skip("gateway/cmd/vox-gateway-testbed is not built yet (P6): the harness's run against the testbed is skipped")
+    if not GO.exists():
+        pytest.skip(f"no Go at {GO}")
+    out = tmp_path_factory.mktemp("testbed") / "vox-gateway-testbed"
+    subprocess.run([str(GO), "build", "-o", str(out), "./cmd/vox-gateway-testbed"], cwd=REPO / "gateway", check=True, capture_output=True,
+                   env={**os.environ, "GOTOOLCHAIN": "local", "CGO_ENABLED": "0", "GOFLAGS": "-buildvcs=false"})
+    return str(out)
+
+
+def test_against_the_testbed(tmp_path, testbed):
+    needs_browser()
+    api, relay = FakePairing(testbed), OriginRelay(tmp_path)
+    try:
+        common = ["--api", api.url, "--media", "fake", "--pin", relay.pin, "--proxy", relay.url, "--timeout", "20"]
+        # A wrong code: the uniform 404, and the code never printed.
+        rc, lines, text = device(tmp_path, "tb", *common, "pair", stdin='{"code": "ZZZZ-ZZZZ"}')
+        assert rc == 1 and lines[-1]["status"] == 404 and lines[-1]["refused"] == "invalid_code" and "ZZZZ" not in text
+        # Paired with what `manage pairing-code` prints; the proof verified; the code never printed.
+        rc, lines, text = device(tmp_path, "tb", *common, "pair", stdin=json.dumps({"id": "x", "user": "u-testbed", "code": "abcd-efgh",
+                                                                                     "payload": "http://localhost:5183/pair#ABCDEFGH"}))
+        assert rc == 0, text
+        assert lines[-1]["ok"] and lines[-1]["device_id"] == api.device_id
+        assert not [c for c in ("abcd-efgh", "ABCD-EFGH", "ABCDEFGH", "abcdefgh") if c in text]
+        assert api.bodies[-1]["app_version"] == "0.1.0" and api.bodies[-1]["model"] == "headless Chromium (A1 harness)"
+        # Paired already: refused without --again.
+        rc, _, text = device(tmp_path, "tb", *common, "pair", stdin='{"code": "ABCD-EFGH"}')
+        assert rc == 2 and "--again" in text
+        # The key is in this profile's IndexedDB, never extractable; the profile folder is the device's own (0700).
+        rc, lines, text = device(tmp_path, "tb", *common, "info")
+        assert rc == 0 and lines[-1]["held"] is True and lines[-1]["extractable"] is False and lines[-1]["device_id"] == api.device_id
+        assert oct((tmp_path / "devices").stat().st_mode & 0o777) == "0o700"
+        meta = json.loads((tmp_path / "devices/tb/meta.json").read_text())
+        assert meta["gateway_url"] == api.info["url"] and oct((tmp_path / "devices/tb/meta.json").stat().st_mode & 0o777) == "0o600"
+        # One session: connect with the real signature, call the number fakefs answers, hold, resume, digits, hang up.
+        rc, lines, text = device(tmp_path, "tb", *common, "start", "then", "call", api.info["answer"], "then", "hold", "then", "resume", "then",
+                                 "dtmf", "1#", "then", "hangup", "then", "status")
+        assert rc == 0, text
+        by = {ln["cmd"]: ln for ln in lines}
+        assert by["start"]["state"] == "ready" and by["start"]["line"] == {"user": "u-testbed", "extension": "201", "state": "ready",
+                                                                            "ring": "everywhere"}
+        assert set(by["start"]["features"]) >= {"hold", "dtmf", "transfer", "park"}
+        assert by["call"]["state"] == "active" and by["call"]["direction"] == "out" and by["hold"]["state"] == "held"
+        assert by["resume"]["state"] == "active" and by["hangup"]["ended"][0]["reason"] == "hung_up" and by["status"]["calls"] == []
+        assert relay.origins == [b"Origin: http://localhost:5183"] * len(relay.origins) and relay.origins
+        # Park, then pick the call up again from its slot (fakefs's valet lot, through its fake vox-agent). The gateway acks the park with
+        # the slot only after polling `live`, and fakefs (as FreeSWITCH) BYEs the transferor first, so the device's call ends as parked
+        # and the late ack is dropped: the slot is then fakefs's first, 5901 (an open item for P6/P7, docs/A1-PLAN.md §12.7 as built).
+        rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "park")
+        assert rc == 0, text
+        assert lines[-1]["reason"] == "parked" and lines[-1]["slot"] in ("5901", None)
+        slot = lines[-1]["slot"] or "5901"
+        rc, lines, text = device(tmp_path, "tb", *common, "pickup", slot, "then", "hangup")
+        assert rc == 0 and lines[0]["state"] == "active", text
+        # A blind transfer: the gateway's REFER, fakefs's NOTIFY, the transferor's call ended as transferred.
+        rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "transfer", "202")
+        assert rc == 0 and lines[-1]["reason"] == "transferred", text
+        # The gateway's refusals (L2 #12): a good connect is ready; a replayed one, another key's and a wrong host's get 4401.
+        for kind, ok_code in (("good", 1000), ("replay", 4401), ("other-key", 4401), ("wrong-host", 4401)):
+            rc, lines, text = device(tmp_path, "tb", *common, "probe", kind)
+            assert rc == 0 and lines[-1]["close_code"] == ok_code and lines[-1]["got_ready"] is (kind == "good"), (kind, text)
+        # Even here, never an emergency number.
+        rc, _, text = device(tmp_path, "tb", *common, "call", "911")
+        assert rc == 2 and "never dials" in text
+        # Forgotten: the key and the profile are gone.
+        rc, lines, _ = device(tmp_path, "tb", *common, "forget")
+        assert rc == 0 and lines[-1]["forgotten"] == api.device_id and not (tmp_path / "devices/tb").exists()
+    finally:
+        api.close()
+        relay.close()
