@@ -739,7 +739,8 @@ tests the domain fix of commit b405461 lacked:
   - the wait holds the device's session worker, which takes its requests one at a time, for up to the 9 s budget: a 911 `call`, a `bye`
     or an `answer` sent meanwhile waits behind it (review, 2026-12-12; a park's look already does this, for up to 6 s). With FreeSWITCH's
     default the result comes at once and nothing waits. Before confirm-blind-transfer is adopted, an emergency `call` (and ideally a
-    `bye`) should skip the queue, or the transfer should wait for its result off the worker.
+    `bye`) should skip the queue, or the transfer should wait for its result off the worker. *Resolved in P6c: an emergency call and every
+    later request of it take a lane of their own, and the `apps` profile sets confirm-blind-transfer.*
 - **The line's domain (commit b405461) now has tests.** fakefs addresses an INVITE to a device as FreeSWITCH does: the Request-URI and To
   are both the contact, on 127.0.0.1. Before, it put `<ext>@<domain>` in To, so the dialog named the domain and no test could see the bug.
   Its REFER acts on Refer-To's user only, in the call's own domain (FreeSWITCH's `${domain_name}`), never Refer-To's host.
@@ -772,7 +773,93 @@ tests the domain fix of commit b405461 lacked:
   `[progress trying progress failed ack not_allowed 403]`), and the page test fails without `endText`'s fix. `make test-calling` passed
   (1053 tests, the e2e test against the testbed 3 of 3), `make test-web` passed (493), the engine's tests passed (134), `govulncheck`
   found no vulnerabilities, and `scripts/build.sh` gave the same SHA-256 twice. Open: the transfer's hold on the session worker (above;
-  §12.8 item 19).
+  §12.8 item 19); resolved in P6c.
+
+
+**P6c: emergency calls never wait; confirm-blind-transfer; stale presence (built 2026-12-12, branch `a1/p6c`).** What P6b's caveats
+(§12.8 item 19) and P11's open item left:
+- **An emergency call never waits behind the device's other requests.** The session's worker takes a device's requests one at a time,
+  and some wait on FreeSWITCH or vox-agent for seconds: a transfer's result (with confirm-blind-transfer until the target answers, up to
+  the 9 s budget), a park's look at the lot (up to 6 s), a re-INVITE (8 s), a cold presence watch (500 ms), a pickup's read of the lot
+  (1 s). A session now has a second lane (`Session.urgentLane`): a request naming a call goes to an urgent worker when the engine says it
+  is an emergency call's (`Engine.Urgent`, new in `session.Engine`: a `call` to a number the limits' broad match calls emergency, so 911
+  and 933 with an optional leading digit or `*NN`, 112 and `VOX_GATEWAY_EMERGENCY`; or a request naming a call the engine holds that was
+  made so, one a newer session resumed), and so does every later request naming that call (the session remembers its 32 newest), so one
+  call's requests keep their order on one lane. `ice` takes that lane too: it waits on nothing and changes nothing, and the browser
+  client asks for fresh TURN servers before it makes a call's offer when its own are older than 90% of their TTL (`iceConfig`), which
+  would otherwise have put a 911 call behind a transfer. Every other request keeps the worker's single order, exactly as before.
+  - *Why a lane and not acks off the worker:* producing transfer and park acks off the worker would have reordered a call's own requests
+    (a `bye` sent while its park is out is answered after the park, `park_test.go`) and still left a re-INVITE or a slow agent read in the
+    911 call's way. The broad match, not D15's narrow `Kept`, as for the limits: it changes when a call is placed, never its route.
+  - *What changes for a device:* it may get a 911 call's ack, or an `ice` ack, before the ack of a transfer it sent first; one call's
+    acks, and every other request's, keep the order sent (the calling contract's README, "The order of a device's requests").
+  - `Session.Queued()` became `session.Queued(ctx)`, per request, since two workers answer at once. `dial` counts the device's calls again
+    under the engine's lock before it records a new one (the bound of 16, the cap of 3 for ordinary calls), since two lanes may place
+    calls at once. The urgent inbox holds 16; a full one closes 4429, as the worker's does.
+- **The `apps` profile sets `confirm-blind-transfer` = `true`** (§12.1's table; `engine/apps_profile.py`, staging and production; an
+  internal that sets it otherwise is overridden; the render's invariants and `verify-db` refuse rows without it). What FreeSWITCH 1.10.12
+  then does, read in `sofia.c` (`sofia_handle_sip_i_refer`), `mod_sofia.c` (`SWITCH_MESSAGE_INDICATE_BLIND_TRANSFER_RESPONSE`),
+  `switch_core_session.c`, `switch_core_state_machine.c`, `switch_ivr.c` and `mod_valet_parking.c`: it parks the transferor
+  (`park_timeout` 600 s) and sends the transfer's 200 when the transferee is bridged, or its failure (403, or the target's status) when the
+  dial plan ends without a bridge or finds no route, and gives the transferee back. P6b's handling of each result is unchanged, and so are
+  its first two caveats (a block route's `hangup` sends no result: `timeout` at 9 s with the call up; a target that rings past 9 s).
+- **A park under confirm-blind-transfer.** `valet_park` never bridges the parked call, so FreeSWITCH reports nothing until it is picked up
+  (the pickup's bridge then sends 200 to the transferor, if it is still there), and keeps the transferor parked meanwhile, where its
+  default hung it up at once. The gateway now hangs up the transferor itself as soon as the park's REFER is accepted, unless FreeSWITCH
+  has (`endTransferor`, shared with a transfer's 200): the device hears `bye {transferred}` at once and the slot in the ack after it, as
+  before. The transferee is in the dial plan by then: sofia.c transfers it before the REFER's handler returns, and
+  `switch_ivr_session_transfer` clears both legs' signal bond, so `valet_park`'s auto mode parks the transferee, not the transferor (L2
+  checks it, below).
+- **fakefs acts as the profile now does:** blind transfers default to confirm-blind-transfer (`SetConfirmBlindTransfer(false)` gives
+  FreeSWITCH's default; `transfer_test.go`'s proof-13 test names it); a park keeps the transferor and reports 200 at its pickup;
+  `SetAgentDelay` (a slow vox-agent) and `SetAgentDown` (503). The testbed relies on the default.
+- **Stale presence (P11's finding 3; feature `presence_stale`).** A v1 addition behind a feature, as contract/calling/v1's versioning rules
+  want: the gateway announces `presence_stale` beside `presence`; a device that knows it watches with `presence_watch {stale: true}`; only
+  such a watch is ever sent the field.
+  - *The gateway:* once a failed poll finds a domain's last good poll older than presence's `Stale` (30 s, the age past which a new watch
+    is refused), each such watch gets `presence {changes: [], stale: true}`, once, and the domain is logged (`presence_stale`, Warn, with
+    the watchers and the age). The next good poll sends the changes since with `stale: false` (an empty list when nothing moved). A watch
+    that went stale and current again before its sender woke gets only the changes. No status schema change: the per-domain fact is in the
+    log lines.
+  - *The contract, in three languages:* the schema (an optional boolean `stale` on both bodies), samples `presence_watch.2`, `presence.3`
+    and `presence.4`, invalid cases for a `stale` that is not a boolean and a watch with another field; Python's contract test, Go's
+    `protocol.PresenceWatch.Stale` and `Presence.Stale` (`*bool`, so a frame encodes back to itself) and strict decoder, TypeScript's guard
+    and `FEATURES`.
+  - *The client:* `PresenceWatcher` asks when the gateway announces the feature, and gains the status `stale` (the states are the last
+    known; changes still apply; `stale: false` makes it `live`).
+  - *The web:* People and the transfer picker show stale states as last known: a note ("PhotonVox can't check who's available right now,
+    so these are the last known states. You can still call and transfer."), plain badges (a dashed border, no status color), ", last
+    known" for screen readers. Parked calls are not offered meanwhile: a slot that emptied would park whoever dials it. Screenshot row
+    `calls-people-stale` (§13.6), shot at the three sizes and looked at with `calls-people` and `calls-people-transfer`.
+- **`park_test.go` gofmt'd** (one goroutine on one line, which gofmt splits).
+- **For the lead on CT 610 (§12.8 item 19):** re-apply the apps profile with the new render. `scripts/staging-check.sh`, then
+  `engine/staging/apps-profile.sh check` (the diff adds `confirm-blind-transfer = true`, and says the rows in the database are DIFFERENT
+  from the render, so `apply` alone would stop), then `apps-profile.sh undo` and `apps-profile.sh apply`, then `verify` (it now checks
+  the setting), then `staging-check.sh` again. `undo` and `apply` stop and start the `apps` profile only, with no FreeSWITCH restart: the
+  gateway's link drops and comes back, its devices register again (paced), and an app call up at that moment ends; internal, the desk
+  phones and the production demo are untouched. (`sofia profile apps rescan` would read the setting without dropping app calls, since
+  mod_sofia's settings loop also runs for a started profile, but no script does it and `apply` would still see the rows as different.)
+  Then rerun proofs 5, 6 and 13 (`engine/staging/prove-apps.sh m2 5 6 13`):
+  - proof 13's transfer to the premium number is refused (`ok: false`: `not_allowed` 403, or `timeout` when the block route ends in
+    `hangup` and sends no result);
+  - proof 5's blind transfer is acked once 203 answers, and the gateway then hangs up Ada's leg (FreeSWITCH no longer does);
+  - proof 6's park: the gateway hangs up the transferor.
+  Read on CT 610: the NOTIFYs of a blind transfer (sofia-sip's own 100 first?) and their order against the gateway's BYE; that a park's
+  transferee reaches the lot after the gateway's BYE of the transferor (P6c assumes it from the source); and nothing left in
+  `show channels` after each.
+- **Done-when results (2026-12-12):** `make test-gateway` passed twice in a row (vet clean, every package under `-race`, the gate's
+  self-test and every target at 100%: `internal/presence/presence.go` 284 statements, `derive.go` 23, `session/revoke.go` 35).
+  `-race -count=8` of the new and touched call tests (the 911 lane, the ordinary order, the stale scenario, every park and transfer test,
+  scenarios 6 and 7) passed in 345 s, and `-race -count=20` of the session's lane tests and presence's stale tests passed. The three 911
+  tests fail with `Engine.Urgent` answering false (the call's ack after 4.0 s behind a transfer, 2.0 s behind a park, 1.5 s behind a
+  slow agent). `make test-calling`: both type checks, check-typed (46 files), 1,083 tests with the testbed's e2e, statements 100%,
+  branches 99.53%, functions 100%, lines 100%, `presence/watch.ts` at 100%. `make test-web`: tsc clean, 553 tests; coverage statements
+  98.90%, branches 93.12%, functions 98.41%, lines 99.45% (P11's were 98.82%, 92.58%, 98.30%, 99.43%; no threshold touched); the
+  vendored shell check passes. The contract in three languages: Python's calling and gateway contract tests (319 passed), Go's
+  (`internal/protocol`, in `make test-gateway`), TypeScript's (`test/contract.test.ts`, in `make test-calling`). Engine tests: 138
+  passed; vox-agent: 129 passed. `govulncheck ./...` (v1.10.0, Go 1.27.5): no vulnerabilities. `gateway/scripts/build.sh` gave the
+  same SHA-256 twice. Not run: anything on a host (no API change for `remote-test.sh`; the web image's headers and CSP are unchanged
+  for `smoke-stack.sh`), and nothing on CT 610: the steps above are the lead's.
 
 ### P7: `@photonvox/calling` (spec §11)
 
@@ -976,9 +1063,9 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
     one that came before the new snapshot. `presence.Engine` wraps the call engine as the hub's `session.Engine`: it answers the two
     messages and drops a device's watch on `Detach` and `Revoke`. vox-gateway announces `presence` (`main.Features()`); the testbed too
     (polled every 250 ms), with `-colleague <ext>[=ringing|on_call]` desk phones and `extension` and `colleagues` in `VOX_TESTBED`.
-  - **Failures** change nothing the devices see (the contract has no v1 word for "not known now"): they keep the last states. A domain's
-    failing polls are logged at once (`presence_poll_failed`), then at most once a minute with the count, and the recovery
-    (`presence_poll_ok`). The status's `presence` gives the watchers and `last_poll_ok`, the last good poll of any domain, all domains
+  - **Failures** change no state the devices see: they keep the last states (P6c: a watch that asks is told when those are the last
+    known, `presence_stale`; P6's notes, "P6c"). A domain's failing polls are logged at once (`presence_poll_failed`), then at most once
+    a minute with the count, and the recovery (`presence_poll_ok`). The status's `presence` gives the watchers and `last_poll_ok`, the last good poll of any domain, all domains
     together: with several phone systems on one engine (CT 600), one domain's failing polls show only in its `presence_poll_failed` line,
     which names the domain. No log line names an extension.
   - **fakefs's vox-agent** reports what presence reads: the gateway's registrations (profile apps), a leg per call as FreeSWITCH names it
@@ -1012,13 +1099,13 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
   watched while that page is open (not for the whole session). §13.3 "click to call or transfer" is a button per row, not the row itself.
   D19 said `live` gains only `parked`; P11's review added `presence_in_domain` (vox-agent 0.5.0).
 - **Open (for the lead and P12):**
-  - *Not known now (the lead decides before GATE A1).* While vox-agent's `live` keeps failing, the gateway sends its watchers nothing, so
-    the client stays `live` and the People list (`Calls.tsx`) shows the last states, badges and all, as if current, for as long as the
-    outage lasts (§15's restart table says a vox-agent restart drops presence "for a few seconds"; a longer outage is not shown). The
-    options: a v1 addition behind a feature (say `presence {stale: true}`, sent once a domain's last good poll is older than 30 s and
-    cleared when polls recover), or the gap accepted as a known limitation (§13.3) and in P12's review. Until then the gateway's side
-    shows it: `status.presence.last_poll_ok` for the engine as a whole (all domains together), and the `presence_poll_failed` log line,
-    which names the domain. A per-domain status field would change `contract/gateway/v1`'s status schema: the lead's or P12's call.
+  - *Not known now: resolved in P6c (`presence_stale`; P6's notes, "P6c").* While vox-agent's `live` kept failing, the gateway sent its
+    watchers nothing, so the client stayed `live` and the People list (`Calls.tsx`) showed the last states, badges and all, as if
+    current, for as long as the outage lasted (§15's restart table says a vox-agent restart drops presence "for a few seconds"; a longer
+    outage was not shown). Of the two options (a v1 addition behind a feature, `presence {stale: true}` once a domain's last good poll is
+    older than 30 s and cleared when polls recover; or the gap accepted as a known limitation), P6c built the first. The gateway's status
+    still says `last_poll_ok` for the engine as a whole (all domains together); the `presence_poll_failed` and `presence_stale` log lines
+    name the domain. A per-domain status field would change `contract/gateway/v1`'s status schema: the lead's or P12's call.
   - *Presence is per phone system, the directory per site.* Every device in a domain is sent every extension's state (extension and
     state only), while `GET /me/directory` lists only the sites the person's grant reaches; the web shows only directory people. For P12's
     review: whether a site-limited person may see other sites' states.
@@ -1136,9 +1223,9 @@ Either can slip to A3 without blocking GATE A1.
 | `park` | D→G | `{call_id}` | `{slot: string\|null}` | `park` |
 | `pickup` | D→G | `{call_id, slot: ^[0-9]{1,4}$, sdp}` (P1, 2026-12-11: 1–4 digits, because FusionPBX's slots are `*5901`–`*5999`, SPIKES §2e) | like `call` | `park` |
 | `line` | G→D | `{user, extension, name, ring, state, reason?}` when the registry changes this device's line | `{}` | core |
-| `presence_watch` | D→G | `{}` (own domain) | `{states: [...], parked: [...]}` | `presence` |
+| `presence_watch` | D→G | `{}` (own domain); `{stale: true}` asks to be told when the states go out of date (P6c, 2026-12-12; sent only when `presence_stale` is announced) | `{states: [...], parked: [...]}` | `presence` (`stale`: `presence_stale`) |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
-| `presence` | G→D | `{changes: [{extension, state: available\|ringing\|on_call\|offline, since}], parked?: [{slot, since}]}` | `{}` | `presence` |
+| `presence` | G→D | `{changes: [{extension, state: available\|ringing\|on_call\|offline, since}], parked?: [{slot, since}], stale?: true\|false}` (`stale` only to a watch that asked: `true`, the states are the last known; `false`, current again with the changes since; P6c) | `{}` | `presence` (`stale`: `presence_stale`) |
 | `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
 | `going_away` | G→D | `{retry_after_ms}` (2–5 s with jitter), then close 1012 | not acked | core |
 
@@ -1589,6 +1676,8 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 
 **While the session lasts:**
 - the device's state is checked on every request (revocation applies to open sessions at once);
+- requests are answered one at a time, in the order sent, except an emergency call's: a `call` to an emergency number and every later
+  request naming it, and `ice`, are answered at once on a lane of their own (P6c, 2026-12-12; P6's notes, "P6c");
 - messages are limited to 20 a second (burst 40);
 - frames larger than 64 KiB close the session with 4413.
 
@@ -1638,7 +1727,7 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 | `dtmf` | INFO `application/dtmf-relay` |
 | blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). (As built, 2026-12-12: never an emergency call, `not_allowed`; a BYE before the REFER's answer is told after it, `remote_hung_up` when the REFER failed. P6b, 2026-12-12: the ack is the transfer's result, not the 202, and the bye waits for it; the domain is always the line's. P6's notes, "P6b".) |
 | attended `transfer` | REFER on call A with `Replaces=<B's Call-ID;to-tag;from-tag>` taken from the gateway's own dialog B |
-| `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). (As built, 2026-12-12: parks in a domain take turns; the ack goes out within 6 s of the request's arrival; FreeSWITCH's BYE of the parked leg is told at once, before the ack; never an emergency call. P6's notes.) |
+| `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). (As built, 2026-12-12: parks in a domain take turns; the ack goes out within 6 s of the request's arrival; FreeSWITCH's BYE of the parked leg is told at once, before the ack; never an emergency call. P6's notes. P6c: with the `apps` profile's confirm-blind-transfer FreeSWITCH keeps the transferor, so the gateway hangs it up once the REFER is accepted, and the device still hears `bye {transferred}` before the slot.) |
 | `pickup` | INVITE to `PICKUP_TEMPLATE` with the slot, like `call` |
 
 **Ownership:** the call table is keyed by (device, call_id). A request naming any other call gets `unknown_call`, even on the same line.
@@ -1748,7 +1837,13 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 22. (P11) presence through the whole gateway: desk phones and devices, ring, answer, park and pickup, two domains apart, unwatch, a replaced,
     dropped or signed-out session (during 911, D15), not offered without the feature, a change within 3 s on presence's own clocks, an
     outside call on a carrier's profile whose caller ID is a colleague's extension (not taken for that colleague), and a 911 call sent
-    right behind a watch that vox-agent cannot answer (answered as fast as without it) (`internal/calls/presence_test.go`).
+    right behind a watch that vox-agent cannot answer (answered as fast as without it) (`internal/calls/presence_test.go`); P6c: stale
+    states, told to a watch that asked (`presence_watch {stale: true}`) and current again when vox-agent answers, and nothing to one that
+    did not (`TestScenario22StaleStates`).
+23. (P6c) an emergency call never waits behind the device's other requests: a 911 call sent while a transfer waits for its result
+    (confirm-blind-transfer, a target that rings 3 s), while a park looks at the lot, and while a cold watch and a pickup wait on a slow
+    vox-agent reaches fakefs and is acked within 500 ms, and so are the `ice` before it and its bye; ordinary requests sent during a
+    transfer's wait are answered after it, in order (`internal/calls/urgent_test.go`; the lane itself in `internal/session/urgent_test.go`).
 
 **Coverage gate:** Go measures statements, not branches. The `[100%]` packages are kept small, each branch is a table row, and BUILD-LOG records the gap honestly.
 
@@ -1868,7 +1963,8 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 `presence_watch` and `presence_unwatch`, an `onPresence` callback, and the parked list for the pickup picker.
 
 *Built (P11, 2026-12-12):* `PresenceWatcher` (`src/core/presence/watch.ts`), beside the engine on the same client; the callback is
-`on({presence})`. P11 "Built" says how it behaves.
+`on({presence})`. P11 "Built" says how it behaves. P6c added the status `stale`: from a gateway that announces `presence_stale` the watch
+asks to be told, and `presence {stale: true}` keeps the states as the last known until `stale: false` (P6's notes, "P6c").
 
 ### 11.6 Built (P7, 2026-12-11; review fixes 2026-12-12): where it differs from 11.1–11.4
 
@@ -1997,6 +2093,7 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 | `auth-calls` | `true`; `accept-blind-reg` and `accept-blind-auth` `false`; `inbound-reg-force-matching-username` `true` | Calls run as the extension, so `toll_allow`, call classes, the block route and 911 apply |
 | `multiple-registrations` | `contact` | One registration per device |
 | `dtmf-type` / `rfc2833-pt` | `rfc2833` / `101` | PhotonEntry's `#` |
+| `confirm-blind-transfer` | `true` (P6c, 2026-12-12; `verify` refuses rows without it) | FreeSWITCH reports a blind transfer's real outcome (its target answered, or the dial plan refused it), not 200 before the dial plan runs (§12.8 item 19) |
 
 **`check`** prints the rendered settings as a diff against `internal`, for review. **`apply`:**
 1. Delete `/var/cache/fusionpbx/<hostname>.configuration.sofia.conf`.
@@ -2014,7 +2111,8 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
   `ws-binding`, `wss-binding`, `tls` and every `tls-*`, and mod_sofia's other listener settings: `alias` (another SIP listener at its
   URL) and `bind-params` (appended to the bind URL). FusionPBX ships both disabled, so they matter only for a hand-tuned internal such as
   CT 600's; `verify` refuses them, enabled or not. Only enabled settings are copied. A setting whose name looks secret (`pass`,
-  `secret`, `key`) and is not left out stops the render. On staging that gives 57 settings: 44 as internal, 13 from the table.
+  `secret`, `key`) and is not left out stops the render. On staging that gives 57 settings: 44 as internal, 13 from the table (58 and 14
+  since P6c added `confirm-blind-transfer`).
 - **The transaction stops unless** internal is the one enabled profile for the host, and its settings are unchanged since the read (an md5
   that PostgreSQL computes in the read and again in the write). It also stops if an `apps` profile exists, if another enabled profile
   uses 5090 or 5091 (any setting ending in `port` with that value, or any value ending in `:5090` or `:5091`; the render refuses it
@@ -2426,6 +2524,10 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
     and a transfer's wait holds the device's session worker for up to 9 s, a 911 call included), or the proof's transfer check is
     recorded as found. Either way, read the NOTIFYs FreeSWITCH sends for a blind transfer from the app (whether sofia-sip sends its own
     100 Trying first), and their order against its BYE of the transferor.
+    **Settled by P6c (2026-12-12):** the `apps` profile sets `confirm-blind-transfer` (§12.1), and the third caveat is gone: an emergency
+    call's requests never wait behind a transfer, a park or a slow agent read (P6's notes, "P6c"). The first two stay as P6b describes
+    them. **The lead's staging step:** re-apply the apps profile with the new render (`apps-profile.sh check`, then `undo` and `apply`,
+    then `verify`; P6c lists what it drops and what to read), then rerun proofs 5, 6 and 13.
 
 ---
 
@@ -2481,7 +2583,7 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 | Not recognized (4401 after 60 s) | "This browser isn’t recognized. Set it up again." |
 | Calls | Incoming (Answer, Decline); Dialing; Ringing; Active; Held; Consulting (Complete transfer, Cancel); Ended or failed, with the reason in a plain sentence |
 | Emergency (`route()` gives `voip911`) | Placed at once with an "Emergency call" banner; never delayed or confirmed |
-| Presence (P11) | A People list on Calls: name, extension, state as text plus icon; click to call or transfer; parked calls for pickup. Known gap until the lead decides (P11 "Open"): while vox-agent's `live` keeps failing, the list keeps the last states as if current |
+| Presence (P11) | A People list on Calls: name, extension, state as text plus icon; click to call or transfer; parked calls for pickup. While the gateway says its states are stale (vox-agent's `live` has failed for 30 s; P6c, `presence_stale`): "PhotonVox can’t check who’s available right now, so these are the last known states. You can still call and transfer.", the badges plain (dashed, no status color, "last known" for screen readers), no parked calls |
 
 ### 13.4 Headers and configuration
 
@@ -2530,6 +2632,7 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 | `users-ring` | `/org/cedar-works/users` | admin |
 | `calls-people` (P11) | `/org/cedar-works/calls` | user |
 | `calls-people-transfer` (P11) | `/org/cedar-works/calls` | user |
+| `calls-people-stale` (P6c) | `/org/cedar-works/calls` | user |
 
 Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
 
