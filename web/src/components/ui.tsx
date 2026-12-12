@@ -61,3 +61,22 @@ export function NotYet({ title, arrives, children, as }: { title: string; arrive
     </>
   )
 }
+
+/** How much of something is so ("21 of 22 phones online"), as a bar with its words for screen readers. */
+export function Meter({ value, max, tone, label }: { value: number; max: number; tone: 'ok' | 'warning' | 'error'; label: string }) {
+  return (
+    <div className="pv-meter" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} aria-label={label}>
+      <span className={`pv-meter-fill pv-tone-${tone}`} style={{ width: `${max ? (100 * value) / max : 0}%` }} />
+    </div>
+  )
+}
+
+/** One figure with its label and an optional note; `tone` marks it with the edge of that status color. */
+export function Tile({ value, label, note, tone }: { value: string; label: string; note?: string | null; tone?: 'warning' | 'info' }) {
+  return (
+    <div className={`ph-stat pv-dash-tile${tone ? ` ph-edge ph-edge-${tone}` : ''}`}>
+      <b>{value}</b><span>{label}</span>
+      {note && <small className="ph-hint">{note}</small>}
+    </div>
+  )
+}
