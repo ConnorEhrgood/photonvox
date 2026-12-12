@@ -6,6 +6,8 @@ What the plan's done-when asks, and where:
   - the rendered SQL, staging and production: binds only 127.0.0.1, no
     wss-binding, no apply-inbound/register/proxy-acl, literal codec lists   test_the_render_*
   - the rendered coturn config denies every peer but the media address      test_coturn_config_*
+  - (review) the relay reaches the media address on the RTP range only      test_coturn_install_refuses_*, test_firewall_relay_*,
+                                                                            test_staging_check_*
   - installers never write a secret to stdout                               test_coturn_install_*, test_no_script_prints_a_secret
 """
 from __future__ import annotations
@@ -525,6 +527,7 @@ def test_coturn_config_denies_every_peer_but_the_media_address():
 
 
 def test_coturn_install_holds_the_package_back_writes_the_secret_unseen_and_checks_it(engine):
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
     r = engine.run("engine/coturn/install.sh", "root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60", "--test-cert")
     assert r.returncode == 0, r.stdout + r.stderr
     secret_file = engine.home / ".config/photonvox/turn-10.10.0.60.secret"
@@ -574,6 +577,38 @@ def test_coturn_install_refuses_bad_input_before_touching_the_engine(engine):
     assert not engine.calls("ssh") and not (engine.root / "etc/vox-gateway").exists()
 
 
+def test_coturn_install_refuses_without_the_relay_drop_line(engine):
+    """coturn checks a peer's address and never its port: without the firewall line that keeps relayed UDP to FreeSWITCH's RTP range, a
+    TURN client could reach every UDP port on the media address over lo. The installer then installs nothing."""
+    key = str(engine.tmp / "key")
+    r = engine.run("engine/coturn/install.sh", "root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--test-cert")
+    assert r.returncode != 0 and "drops UDP from the relay ports 49152-49407 to 10.10.0.60" in r.stderr and "a1-firewall.sh apply" in r.stderr
+    assert not engine.state().get("coturn_installed") and not (engine.root / "etc/turnserver.conf").exists()
+    assert not (engine.root / "etc/vox-gateway").exists()
+    # Live but not saved (a reboot would lose it), or saved but placed after the lo accept: refused too.
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    rules = engine.root / "etc/iptables/rules.v4"
+    good = rules.read_text()
+    rules.write_text("\n".join(ln for ln in good.splitlines() if "photonvox-a1-turn-relay" not in ln) + "\n")
+    assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--test-cert").returncode != 0
+    rules.write_text(good)
+    s = engine.state()
+    live = s["iptables"]["INPUT"]
+    relay = next(ln for ln in live if "photonvox-a1-turn-relay" in ln)
+    live.remove(relay)
+    live.append(relay)                                           # after "-A INPUT -i lo -j ACCEPT": it would never see a relayed packet
+    engine.write_state(s)
+    assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--test-cert").returncode != 0
+    assert not engine.state().get("coturn_installed")
+    # apply puts an out-of-place line back after the anchors; a relay line for another media address does not count.
+    r = engine.run("engine/staging/a1-firewall.sh", "apply")
+    assert r.returncode == 0 and "out of place, taken out to go back after the anchors: -d 10.10.0.60/32" in r.stdout
+    live = engine.state()["iptables"]["INPUT"]
+    assert live.count(relay) == 1 and live.index(relay) < live.index("-A INPUT -i lo -j ACCEPT")
+    assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", key, "10.10.0.60", "10.10.0.61", "--test-cert").returncode != 0
+    assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--test-cert").returncode == 0
+
+
 def test_coturn_install_stops_when_the_relay_range_meets_freeswitchs_rtp_range(engine):
     (engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml").write_text(
         '<settings>\n    <param name="rtp-start-port" value="40000"/>\n    <param name="rtp-end-port" value="60000"/>\n</settings>\n')
@@ -590,6 +625,7 @@ A1_LINES = [
     "-A INPUT -s 10.10.0.80/32 -p udp -m udp --dport 3478 -m comment --comment photonvox-a1-turn -j ACCEPT",
     "-A INPUT -s 10.10.0.11/32 -p tcp -m multiport --dports 8443,3478,5349 -m comment --comment photonvox-a1-devices -j ACCEPT",
     "-A INPUT -s 10.10.0.11/32 -p udp -m udp --dport 3478 -m comment --comment photonvox-a1-turn -j ACCEPT",
+    "-A INPUT -d 10.10.0.60/32 -i lo -p udp -m udp --sport 49152:49407 ! --dport 16384:32768 -m comment --comment photonvox-a1-turn-relay -j DROP",
 ]
 
 
@@ -603,10 +639,13 @@ def test_firewall_apply_inserts_after_the_anchors_live_and_saved_once(engine):
     assert after == before[:mgmt + 1] + A1_LINES + before[mgmt + 1:]
     live = engine.state()["iptables"]["INPUT"]
     m = next(i for i, ln in enumerate(live) if "10.2.1.5/32" in ln)
-    assert live[m + 1:m + 6] == A1_LINES and len(live) == len(before) - 7 + 2 + 5     # 2: the event guard's jumps on top
+    assert live[m + 1:m + 7] == A1_LINES and len(live) == len(before) - 7 + 2 + 6     # 2: the event guard's jumps on top
+    # The relay drop line sits ahead of FusionPBX's lo accept, live and saved, or it would never see a relayed packet.
+    for chain in (live, after):
+        assert chain.index(A1_LINES[5]) < chain.index("-A INPUT -i lo -j ACCEPT")
     assert len(list(rules.parent.glob("rules.v4.bak-a1-*"))) == 1
     assert engine.calls("iptables-restore") == ["iptables-restore --test"] and not engine.calls("iptables-save")
-    assert r.stdout.count("live, saved:") == 5
+    assert r.stdout.count("live, saved:") == 6 and "relay drop line: live, before '-A INPUT -i lo -j ACCEPT'" in r.stdout
     engine.clear_log()
     r = engine.run("engine/staging/a1-firewall.sh", "apply")
     assert r.returncode == 0 and "already as wanted" in r.stdout and "live: 0 line(s) inserted" in r.stdout
@@ -614,9 +653,57 @@ def test_firewall_apply_inserts_after_the_anchors_live_and_saved_once(engine):
     assert len(list(rules.parent.glob("rules.v4.bak-a1-*"))) == 1 and not [c for c in engine.calls("iptables") if " -I " in f" {c} "]
     r = engine.run("engine/staging/a1-firewall.sh", "undo")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert rules.read_text().splitlines() == before and "live: 5 line(s) removed" in r.stdout
+    assert rules.read_text().splitlines() == before and "live: 6 line(s) removed" in r.stdout
     assert not [ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1" in ln]
     assert not engine.calls("iptables-save") and not engine.calls("nft")
+
+
+def test_firewall_takes_out_every_a1_line_by_its_comment_whatever_runner_ip_was(engine):
+    """undo, and apply with another RUNNER_IP, find A1's live lines by comment, so lines written for an earlier runner address never stay
+    live while rules.v4 no longer holds them; check names any that do."""
+    rules = engine.root / "etc/iptables/rules.v4"
+    before = rules.read_text().splitlines()
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    r = engine.run("engine/staging/a1-firewall.sh", "check", env={"RUNNER_IP": "10.10.0.99"})
+    assert r.returncode == 0 and r.stdout.count("stale, live: -s 10.10.0.11/32") == 2 and r.stdout.count("not live, not saved") == 2
+    r = engine.run("engine/staging/a1-firewall.sh", "undo", env={"RUNNER_IP": "10.10.0.99"})
+    assert r.returncode == 0 and "live: 6 line(s) removed" in r.stdout, r.stdout + r.stderr
+    assert not [ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1" in ln] and rules.read_text().splitlines() == before
+    assert "stale" not in r.stdout
+    # apply with a new runner address: the old address's lines go, live and saved; only the new ones stay.
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    r = engine.run("engine/staging/a1-firewall.sh", "apply", env={"RUNNER_IP": "10.10.0.99"})
+    assert r.returncode == 0 and r.stdout.count("live: stale line removed: -s 10.10.0.11/32") == 2, r.stdout + r.stderr
+    new = [ln.replace("10.10.0.11/32", "10.10.0.99/32") for ln in A1_LINES]
+    live = [ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1" in ln]
+    assert live == new and [ln for ln in rules.read_text().splitlines() if "photonvox-a1" in ln] == new
+    assert r.stdout.count("live, saved:") == 6 and "stale" not in r.stdout.split("live: 2 line(s) inserted", 1)[1]
+
+
+def test_firewall_undo_keeps_the_relay_line_while_coturn_runs(engine):
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60",
+                      "--test-cert").returncode == 0
+    r = engine.run("engine/staging/a1-firewall.sh", "undo")
+    assert r.returncode == 1 and "coturn runs" in r.stderr
+    assert len([ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1" in ln]) == 6
+
+
+def test_firewall_relay_line_follows_coturns_ports_and_freeswitchs_rtp_range(engine):
+    fw, coturn = (REPO / "engine/staging/a1-firewall.sh").read_text(), (REPO / "engine/coturn/install.sh").read_text()
+    lo, hi = re.search(r"MIN_PORT=(\d+) MAX_PORT=(\d+)", coturn).groups()
+    assert re.search(r"RELAY_MIN=(\d+) RELAY_MAX=(\d+)", fw).groups() == (lo, hi)
+    (engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml").write_text(
+        '<settings>\n    <param name="rtp-start-port" value="20000"/>\n    <param name="rtp-end-port" value="30000"/>\n</settings>\n')
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    relay = [ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1-turn-relay" in ln]
+    assert relay == [A1_LINES[5].replace("16384:32768", "20000:30000")]
+    (engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml").write_text(
+        '<settings>\n    <param name="rtp-start-port" value="40000"/>\n    <param name="rtp-end-port" value="60000"/>\n</settings>\n')
+    r = engine.run("engine/staging/a1-firewall.sh", "apply")
+    assert r.returncode == 1 and "overlap FreeSWITCH's RTP range 40000-60000" in r.stderr
+    for bad in ("127.0.0.1", "0.0.0.0", "10.10.0.300", "x"):
+        assert engine.run("engine/staging/a1-firewall.sh", "check", env={"MEDIA_IP": bad}).returncode == 2, bad
 
 
 def test_firewall_refuses_without_its_anchors_or_a_good_file(engine):
@@ -676,6 +763,9 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
     assert rc == 0 and not fails, fails
     for want in ("apps: every socket on 5090 and 5091 is on 127.0.0.1", "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist",
                  "coturn allows one peer: FreeSWITCH's media address 10.10.0.60", "iptables: TCP 8782 is accepted from 10.10.0.80 only",
+                 "coturn takes only the shared secret's credentials", "coturn relays UDP only (no-tcp-relay)",
+                 "coturn's relay reaches 10.10.0.60 on FreeSWITCH's RTP range 16384:32768 only (UDP from relay ports 49152-49407 to other "
+                 "ports dropped, ahead of the lo accept, saved)",
                  "fail2ban ignores 127.0.0.1 in every jail", "no SIP profile or global setting applies photonvox-local",
                  "SIP profiles: apps,external,internal (no new one)"):
         assert want in oks, (want, oks)
@@ -695,8 +785,16 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
     ("wildcard 8782", "something listens on 8782 on every address"),
     ("coturn peer", "coturn's allowed peers are not exactly 10.10.0.60"),
     ("coturn open", "coturn does not deny every peer by default"),
+    ("coturn loopback", "coturn's allowed peers are not exactly 10.10.0.60: allowed-peer-ip=10.10.0.60, and loopback"),
+    ("coturn static user", "coturn is not on use-auth-secret alone (no other mechanism; 1 static user"),
+    ("coturn lt-cred-mech", "coturn is not on use-auth-secret alone (lt-cred-mech"),
+    ("coturn tcp relay", "coturn may relay TCP"),
+    ("relay line gone", "no relay drop line for coturn"),
+    ("relay line after lo", "no relay drop line for coturn"),
+    ("relay line not saved", "no relay drop line for coturn"),
 ])
 def test_staging_check_fails_on_each_thing_a1_must_never_open(engine, breakage, expect):
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
     assert engine.run("engine/staging/apps-profile.sh", "apply").returncode == 0
     assert engine.run("engine/coturn/install.sh", "root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60",
                       "--test-cert").returncode == 0
@@ -727,9 +825,28 @@ def test_staging_check_fails_on_each_thing_a1_must_never_open(engine, breakage, 
         conf.write_text(conf.read_text() + "allowed-peer-ip=10.10.0.80\n")
     elif breakage == "coturn open":
         conf.write_text(conf.read_text().replace("denied-peer-ip=0.0.0.0-255.255.255.255\n", ""))
+    elif breakage == "coturn loopback":
+        conf.write_text(conf.read_text() + "allow-loopback-peers\n")
+    elif breakage == "coturn static user":
+        conf.write_text(conf.read_text() + "user=canary-user:canary-password\n")
+    elif breakage == "coturn lt-cred-mech":
+        conf.write_text(conf.read_text() + "lt-cred-mech\n")
+    elif breakage == "coturn tcp relay":
+        conf.write_text(conf.read_text().replace("no-tcp-relay\n", ""))
+    elif breakage == "relay line gone":
+        s["iptables"]["INPUT"] = [ln for ln in s["iptables"]["INPUT"] if "photonvox-a1-turn-relay" not in ln]
+    elif breakage == "relay line after lo":
+        relay = next(ln for ln in s["iptables"]["INPUT"] if "photonvox-a1-turn-relay" in ln)
+        s["iptables"]["INPUT"].remove(relay)
+        s["iptables"]["INPUT"].append(relay)
+    elif breakage == "relay line not saved":
+        rules = engine.root / "etc/iptables/rules.v4"
+        rules.write_text("\n".join(ln for ln in rules.read_text().splitlines() if "photonvox-a1-turn-relay" not in ln) + "\n")
     engine.write_state(s)
-    rc, oks, fails = _check(engine)
+    r = engine.run("scripts/staging-check.sh")
+    rc, fails = r.returncode, [ln[6:] for ln in r.stdout.splitlines() if ln.startswith("FAIL  ")]
     assert rc == 1 and any(expect in f for f in fails), (expect, fails)
+    assert "canary" not in r.stdout + r.stderr + engine.log_file.read_text()          # a static user's password is counted, never read
 
 
 def test_staging_check_fails_when_8782_answers_this_runner(engine):
@@ -760,6 +877,7 @@ def test_no_script_prints_a_secret(engine):
     outs = []
     for script, args in (("engine/staging/webrtc.sh", ["check"]), ("engine/staging/webrtc.sh", ["restore-spike"]),
                          ("engine/staging/apps-profile.sh", ["check"]), ("engine/staging/apps-profile.sh", ["apply"]),
+                         ("engine/staging/a1-firewall.sh", ["apply"]),
                          ("engine/coturn/install.sh", ["root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60", "--test-cert"]),
                          ("scripts/staging-check.sh", [])):
         r = engine.run(script, *args)

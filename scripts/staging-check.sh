@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
-# Staging never reaches a carrier (Connor, 2026-11-13; BUILD-GUIDE Step 0.6). Run from the runner; read-only apart from two test packets that
-# the staging guard drops on the way out. Fails if:
+# Staging never reaches a carrier (Connor, 2026-11-13; BUILD-GUIDE Step 0.6), and A1's pieces open nothing (docs/A1-PLAN.md §12.6). Run from
+# the runner; read-only apart from two test packets that the staging guard drops on the way out, and one TCP connection attempt from the
+# runner to <staging>:8782 (vox-gateway's admin port must not answer it). Fails if:
 #   - Connor's guard (nftables table inet vox_guard) is missing a rule;
 #   - FusionPBX or FreeSWITCH has any gateway that does not point at LXC 800 (10.10.0.80, where only SIPp answers: the upstream stand-in, also
 #     for the takeover rehearsal's copy, whose gateway keeps the live one's id);
-#   - a SIP INVITE from FreeSWITCH to a public address, or a packet to the HTC trunk's network, is not dropped by the guard.
+#   - a SIP INVITE from FreeSWITCH to a public address, or a packet to the HTC trunk's network, is not dropped by the guard;
+#   A1 (each check passes while its piece is not installed):
+#   - a SIP profile other than FusionPBX's four and `apps` runs, or FreeSWITCH listens off loopback on a SIP port other than 5060, 5080 and
+#     spike 2a's 7443;
+#   - the `apps` profile runs and fails engine/apps_profile.py verify-fs (SIP and WS on 127.0.0.1 only, no WSS or TLS, Opus first);
+#   - 127.0.0.1 is in an event-guard chain; any profile or global setting applies photonvox-local; the apps rows exist and photonvox-local
+#     does not allow exactly 127.0.0.1/32;
+#   - fail2ban bans 127.0.0.1 in a jail, or (while the apps rows exist) a jail neither ignores itself nor lists 127.0.0.x in ignoreip;
+#   - an INPUT accept could take TCP 8782 from anything but 10.10.0.80/32, 8782 answers this runner, or something listens on 8782 on every
+#     address;
+#   - coturn is installed and: does not deny every IPv4 and IPv6 peer, allows a peer other than MEDIA_IP, or allows loopback peers; takes
+#     credentials other than the shared secret's (no use-auth-secret, or no-auth, lt-cred-mech, oauth, a static user= or a user database);
+#     relays TCP; has no live and saved relay drop line ahead of the lo accept (UDP from its relay ports to MEDIA_IP outside FreeSWITCH's RTP
+#     range); or listens anywhere but MEDIA_IP.
+# MEDIA_IP: FreeSWITCH's media address, coturn's only peer and where it listens (default: the staging host's address).
 set -euo pipefail
 STAGING="${STAGING:-root@10.10.0.60}"
 KEY="${KEY:-$HOME/.ssh/vox_staging}"
@@ -110,17 +125,42 @@ else ok "$HOST:8782 does not answer this runner$(awk '$5 ~ /:8782$/ { f = 1 } EN
 wild="$(awk '$5 ~ /^(0\.0\.0\.0|\*|\[::\]|::):8782$/' <<<"$socks")"
 [ -z "$wild" ] && ok "nothing listens on 8782 on every address" || bad "something listens on 8782 on every address: $wild"
 
-# coturn: only FreeSWITCH's media address may be a peer, auth by the shared secret, listening on the engine's address only. The peer and
-# auth lines are read one by one: the file holds the secret.
+# coturn: only FreeSWITCH's media address may be a peer, and only on FreeSWITCH's RTP range; auth by the shared secret alone; listening on the
+# engine's address only. Lines that hold no secret are read one by one; lines that can (static users, user databases) are only counted on
+# the engine: the file holds the shared secret.
 if on 'test -f /etc/turnserver.conf'; then
-  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^use-auth-secret\$|^no-auth\$' /etc/turnserver.conf" || true)"
+  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^(min|max)-port=[0-9]+\$|^(use-auth-secret|no-auth|lt-cred-mech|oauth|no-tcp-relay|allow-loopback-peers)\$' /etc/turnserver.conf" || true)"
+  users="$(on "grep -cE '^(user|userdb|psql-userdb|mysql-userdb|mongo-userdb|redis-userdb)=' /etc/turnserver.conf" || true)"
   grep -qx 'denied-peer-ip=0.0.0.0-255.255.255.255' <<<"$peers" && grep -qx 'denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' <<<"$peers" \
     && ok "coturn denies every IPv4 and IPv6 peer by default" || bad "coturn does not deny every peer by default"
   allowed="$(grep '^allowed-peer-ip=' <<<"$peers" || true)"
-  [ "$allowed" = "allowed-peer-ip=$MEDIA_IP" ] && ok "coturn allows one peer: FreeSWITCH's media address $MEDIA_IP" \
-    || bad "coturn's allowed peers are not exactly $MEDIA_IP: $(paste -sd, - <<<"${allowed:-none}")"
-  grep -qx 'use-auth-secret' <<<"$peers" && ! grep -qx 'no-auth' <<<"$peers" && ok "coturn takes only the shared secret's credentials" \
-    || bad "coturn is not on use-auth-secret alone"
+  [ "$allowed" = "allowed-peer-ip=$MEDIA_IP" ] && ! grep -qx 'allow-loopback-peers' <<<"$peers" && ok "coturn allows one peer: FreeSWITCH's media address $MEDIA_IP" \
+    || bad "coturn's allowed peers are not exactly $MEDIA_IP: $(paste -sd, - <<<"${allowed:-none}")$(grep -qx 'allow-loopback-peers' <<<"$peers" && echo ', and loopback (allow-loopback-peers)')"
+  other="$(grep -xE 'no-auth|lt-cred-mech|oauth' <<<"$peers" | paste -sd, - || true)"
+  grep -qx 'use-auth-secret' <<<"$peers" && [ -z "$other" ] && [ "${users:-0}" = 0 ] && ok "coturn takes only the shared secret's credentials" \
+    || bad "coturn is not on use-auth-secret alone (${other:-no other mechanism}; ${users:-?} static user or user-database lines)"
+  grep -qx 'no-tcp-relay' <<<"$peers" && ok "coturn relays UDP only (no-tcp-relay)" || bad "coturn may relay TCP (no no-tcp-relay)"
+  # The relay drop line (engine/staging/a1-firewall.sh): coturn checks a peer's address and never its port, so this line keeps relayed UDP
+  # to FreeSWITCH's RTP range. Built from coturn's own min-port/max-port and switch.conf.xml's RTP range, and looked for live (ahead of
+  # FusionPBX's lo accept, or it does nothing) and in rules.v4.
+  rmin="$(sed -n 's/^min-port=//p' <<<"$peers" | tail -n 1)" rmax="$(sed -n 's/^max-port=//p' <<<"$peers" | tail -n 1)"
+  relay="$(on "bash -s -- $MEDIA_IP ${rmin:-none} ${rmax:-none}" <<'REMOTE'
+f=/etc/freeswitch/autoload_configs/switch.conf.xml
+get() { [ -f $f ] && sed -n "s/^[[:space:]]*<param name=\"$1\" value=\"\([0-9]*\)\".*/\1/p" $f | tail -n 1 || true; }
+s=$(get rtp-start-port); e=$(get rtp-end-port); s=${s:-16384}; e=${e:-32768}
+line="-A INPUT -d $1/32 -i lo -p udp -m udp --sport $2:$3 ! --dport $s:$e -m comment --comment photonvox-a1-turn-relay -j DROP"
+n=$(iptables -S INPUT | grep -nxF -- "$line" | head -n 1 | cut -d: -f1)
+lo=$(iptables -S INPUT | grep -nxF -- '-A INPUT -i lo -j ACCEPT' | head -n 1 | cut -d: -f1)
+saved=no; grep -qxF -- "$line" /etc/iptables/rules.v4 2> /dev/null && saved=yes
+echo "${n:-0} ${lo:-0} $saved $s:$e"
+REMOTE
+)" || true
+  read -r rn rlo rsaved rtp <<<"$relay"
+  if [ "${rn:-0}" != 0 ] && { [ "${rlo:-0}" = 0 ] || [ "$rn" -lt "$rlo" ]; } && [ "${rsaved:-}" = yes ]; then
+    ok "coturn's relay reaches $MEDIA_IP on FreeSWITCH's RTP range ${rtp:-?} only (UDP from relay ports $rmin-$rmax to other ports dropped, ahead of the lo accept, saved)"
+  else
+    bad "no relay drop line for coturn (UDP over lo from ${rmin:-?}-${rmax:-?} to $MEDIA_IP outside ${rtp:-the RTP range}; live line ${rn:-?}, lo accept line ${rlo:-?}, saved ${rsaved:-?}): a TURN client reaches every UDP port on $MEDIA_IP; engine/staging/a1-firewall.sh apply"
+  fi
   tsocks="$(awk '/"turnserver"/ { a = $5; sub(/:[0-9]+$/, "", a); print a }' <<<"$socks" | sort -u)"
   [ "$tsocks" = "$MEDIA_IP" ] && ok "coturn listens on the engine's address $MEDIA_IP only" || bad "coturn listens on: $(paste -sd, - <<<"${tsocks:-nothing}")"
 else

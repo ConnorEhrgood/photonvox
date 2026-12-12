@@ -6,7 +6,7 @@ listening-ip={{LISTEN_IP}}
 relay-ip={{LISTEN_IP}}
 listening-port=3478
 tls-listening-port=5349
-# Relay ports: outside FreeSWITCH's RTP range ({{RTP_RANGE}}); nothing off the host needs to reach them (the only peer is FreeSWITCH here).
+# Relay ports: outside FreeSWITCH's RTP range ({{RTP_RANGE}}); nothing off the host needs to reach them (the only peer is on this host).
 min-port={{MIN_PORT}}
 max-port={{MAX_PORT}}
 
@@ -30,7 +30,9 @@ pkey=/etc/coturn/tls/turn.key
 syslog
 
 # Never a relay into the colo LAN or anywhere else: every peer is refused but FreeSWITCH's media address (an allowed address wins over a
-# denied range).
+# denied range). coturn checks only the peer's address, never its port, and relayed packets reach that address over lo: the firewall line
+# commented photonvox-a1-turn-relay (engine/staging/a1-firewall.sh; install.sh refuses to run without it) drops any that are not for
+# FreeSWITCH's RTP range. no-tcp-relay keeps the relay to UDP, which that line covers.
 denied-peer-ip=0.0.0.0-255.255.255.255
 denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 allowed-peer-ip={{MEDIA_IP}}

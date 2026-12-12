@@ -5,7 +5,10 @@
 #   e.g. engine/coturn/install.sh root@10.10.0.60 ~/.ssh/vox_staging 10.10.0.60 10.10.0.60 --test-cert      (staging, L1)
 # What it does on the engine:
 #   - checks first (nothing changed if one fails): 3478 and 5349 free or already coturn's; the relay range clear of FreeSWITCH's RTP range
-#     (switch.conf.xml, 16384-32768 when unset);
+#     (switch.conf.xml, 16384-32768 when unset); and the relay drop line live and in /etc/iptables/rules.v4, ahead of `-i lo -j ACCEPT`:
+#     UDP over lo to <media ip> from the relay ports, to any port outside the RTP range, is dropped (comment photonvox-a1-turn-relay;
+#     engine/staging/a1-firewall.sh writes it on staging). coturn checks a peer's address, never its port, so without that line anyone
+#     holding TURN credentials could reach every UDP port on <media ip> (snmpd, SIP) from the engine's own address, past the firewall;
 #   - `apt-get install --no-install-recommends coturn` with the package's own start held back (policy-rc.d), so the stock configuration,
 #     which relays for anyone, never runs; then `apt-mark hold coturn`;
 #   - /etc/turnserver.conf from engine/coturn/turnserver.conf.tmpl (root:turnserver 0640; the one before kept as .bak-a1-<ts>): use-auth-secret,
@@ -58,13 +61,20 @@ fi
 chmod 600 "$LOCAL"
 
 # 1. Checks, then the package (its own start held back).
-RTP=$(on "bash -s -- $MIN_PORT $MAX_PORT" <<'REMOTE'
+RTP=$(on "bash -s -- $MIN_PORT $MAX_PORT $MEDIA" <<'REMOTE'
 set -euo pipefail
-MIN=$1 MAX=$2
+MIN=$1 MAX=$2 MEDIA=$3
 f=/etc/freeswitch/autoload_configs/switch.conf.xml
 get() { [ -f $f ] && sed -n "s/^[[:space:]]*<param name=\"$1\" value=\"\([0-9]*\)\".*/\1/p" $f | tail -n 1 || true; }
 start=$(get rtp-start-port); end=$(get rtp-end-port); start=${start:-16384}; end=${end:-32768}
 [ "$MAX" -lt "$start" ] || [ "$MIN" -gt "$end" ] || { echo "STOP: the relay range $MIN-$MAX overlaps FreeSWITCH's RTP range $start-$end; nothing changed" >&2; exit 1; }
+relay="-A INPUT -d $MEDIA/32 -i lo -p udp -m udp --sport $MIN:$MAX ! --dport $start:$end -m comment --comment photonvox-a1-turn-relay -j DROP"
+n=$(iptables -S INPUT | grep -nxF -- "$relay" | head -n 1 | cut -d: -f1 || true)
+lo=$(iptables -S INPUT | grep -nxF -- '-A INPUT -i lo -j ACCEPT' | head -n 1 | cut -d: -f1 || true)
+{ [ -n "$n" ] && { [ -z "$lo" ] || [ "$n" -lt "$lo" ]; } && grep -qxF -- "$relay" /etc/iptables/rules.v4 2> /dev/null; } || {
+  echo "STOP: no INPUT line, live and in /etc/iptables/rules.v4 ahead of '-A INPUT -i lo -j ACCEPT', drops UDP from the relay ports" \
+    "$MIN-$MAX to $MEDIA outside FreeSWITCH's RTP range $start-$end. Without it a TURN client reaches every UDP port on $MEDIA." \
+    "On staging: engine/staging/a1-firewall.sh apply. Nothing changed" >&2; exit 1; }
 others=$(ss -H -lntup | awk '$5 ~ /:(3478|5349)$/ && $0 !~ /"turnserver"/' || true)
 [ -z "$others" ] || { echo "STOP: something else listens on 3478 or 5349; nothing changed:" >&2; echo "$others" >&2; exit 1; }
 if ! dpkg-query -W -f='${Status}' coturn 2>/dev/null | grep 'install ok installed' > /dev/null; then
