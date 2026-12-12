@@ -290,10 +290,11 @@ def apply_instance(instance: PbxInstance, connect: Connect = connect) -> Dict[st
 
 
 def serves_apps(instance: PbxInstance) -> bool:
-    """Whether the instance's engine serves the PhotonVox app: it has a gateway (`pbx_instance.gateway`, set by `manage set-gateway` once the
-    gateway and the `apps` profile are installed: docs/A1-PLAN.md §8.1, §8.6, §12). Only then can where calls ring be changed (D10). The
-    column comes with migration 0011 (A1-PLAN P2); until it exists no instance serves the app, so on main every user's calls ring everywhere."""
-    return bool(getattr(instance, "gateway", None))
+    """Whether the instance's engine serves the PhotonVox app: it has a gateway (`pbx_instance.gateway`, migration 0011, set by `manage
+    set-gateway` once the gateway and the `apps` profile are installed: docs/A1-PLAN.md §8.1, §8.6, §12). Only then can where calls ring be
+    changed (D10), and only then can a device enroll on its lines (app/devices.py). No instance has one until an operator sets it, so A1
+    lands dormant: every user's calls ring everywhere."""
+    return bool(instance.gateway)
 
 
 def context(db: Session, ps: PhoneSystem, instance: PbxInstance) -> Context:
@@ -442,10 +443,15 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     if not all(r["ok"] for r in results):
         bad = [r for r in results if not r["ok"]]
         return _fail(db, ps, v, f"{len(bad)} of {len(results)} checks failed; the first: {bad[0]['kind']} {bad[0]['number']}", (eng, agent))
+    users = Document.model_validate(v.document).users
+    if any(u.ring != "everywhere" for u in users.values()) and not _still_serves_apps(db, instance):
+        return _fail(db, ps, v, "not publishable: the app's gateway was turned off while this version was being published, so where calls "
+                     "ring can't be changed on this phone system now", (eng, agent))
     for old in db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")).scalars():
         old.state = "superseded"
     v.state, v.published_at = "ready", utcnow()
     ps.published_version, ps.status, ps.drift = v.number, "ready", {}
+    _app_devices(db, ps, v, users)
     from app.emergency import sync_numbers     # 911 registrations follow what is published (decision 31)
     try:
         if plan.get("adopted"):
@@ -469,6 +475,32 @@ class _Kept(Exception):
     pass
 
 
+def _still_serves_apps(db: Session, instance: PbxInstance) -> bool:
+    """Whether the engine still serves the app as a version that rings someone only on the app or only on the desk completes (it was compiled
+    while it did). The instance's row is read afresh and held (FOR SHARE) until this publish commits; `manage set-gateway … off` locks it
+    (FOR UPDATE) before it reads what is published, so either it sees this version ready and refuses, or this sees the gateway gone and the
+    version fails, the previous one put back (docs/A1-PLAN.md P3)."""
+    fresh = db.execute(select(PbxInstance).where(PbxInstance.id == instance.id).with_for_update(read=True)
+                       .execution_options(populate_existing=True)).scalar_one()
+    return serves_apps(fresh)
+
+
+def _app_devices(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, users: Optional[Mapping[str, Any]]) -> None:
+    """The PhotonVox app follows what is on the engine (docs/A1-PLAN.md §8.5): with `users` (a version now published), a user gone loses their
+    link, devices and codes; either way the phone system is due for its gateway. A failure here never undoes a publish the engine holds:
+    the registry carries no device whose user is not published anyway (app/gateway/registry.py), and the sweep pushes within minutes."""
+    from app.gateway import hooks, sync as gateway
+    try:
+        with db.begin_nested():
+            if users is None:
+                gateway.bump(db, ps.id)
+            else:
+                hooks.after_publish(db, ps, users)
+    except Exception:  # noqa: BLE001
+        log.exception("the app's devices of %s were not brought up to date after version %s", ps.id, v.number)
+        v.note = ((v.note + "; " if v.note else "") + "app devices not updated (Photon has been told)")[-200:]
+
+
 def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engine: Optional[Tuple[Engine, Agent]]) -> str:
     previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
                           .order_by(PhoneSystemVersion.number.desc())).scalars().first()
@@ -484,6 +516,10 @@ def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engin
             log.warning("restoring %s after a failed publish failed too: %s: %s", ps.id, type(e).__name__, e)
             restored = "putting the previous version back failed too (Photon has been told)"
     v.state, v.error, ps.status = "failed", f"{error}; {restored}" if restored else error, "failed"
+    if engine is not None:
+        # The engine was written and put back: extensions written again have new SIP passwords (app/engine/writer.py), so the gateway's
+        # credentials follow (docs/A1-PLAN.md §8.5). The published version, and so its users, did not change.
+        _app_devices(db, ps, v, None)
     audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.publish_failed",
                  tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number, error=error[:300], restored=restored)
     db.commit()

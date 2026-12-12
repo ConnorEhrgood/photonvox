@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Set, Tuple
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
@@ -177,32 +177,47 @@ def load_ctx(db: Session, who: Who, tenant_id: uuid.UUID) -> Optional[Ctx]:
 READS = ("GET", "HEAD", "OPTIONS")
 
 
-def tenant_ctx(request: Request, tenant_id: uuid.UUID, who: Who = Depends(current_person), db: Session = Depends(get_db)) -> Ctx:
-    """404 (not 403) for organizations the caller has no access to, so organization ids can't be probed. A suspended organization is read
-    only (audit VOX-A-2): nothing is saved or published until the directory makes it active again; Photon staff are not held back."""
+def _tenant_ctx(request: Request, tenant_id: uuid.UUID, who: Who, db: Session, while_suspended: bool) -> Ctx:
     ctx = load_ctx(db, who, tenant_id)
     if ctx is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    if request.method not in READS and not who.is_staff and db.get(Tenant, tenant_id).status != "active":
+    if not while_suspended and request.method not in READS and not who.is_staff and db.get(Tenant, tenant_id).status != "active":
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "organization_suspended",
                             "detail": "This organization is suspended: its phone system keeps running, but nothing can be changed. Contact Photon."})
     return ctx
 
 
+def tenant_ctx(request: Request, tenant_id: uuid.UUID, who: Who = Depends(current_person), db: Session = Depends(get_db)) -> Ctx:
+    """404 (not 403) for organizations the caller has no access to, so organization ids can't be probed. A suspended organization is read
+    only (audit VOX-A-2): nothing is saved or published until the directory makes it active again; Photon staff are not held back."""
+    return _tenant_ctx(request, tenant_id, who, db, False)
+
+
+def tenant_ctx_while_suspended(request: Request, tenant_id: uuid.UUID, who: Who = Depends(current_person), db: Session = Depends(get_db)) -> Ctx:
+    """As tenant_ctx, but a suspended organization's people may still make this change: only signing a device out and canceling a pairing
+    code, which take access away and never give any (docs/A1-PLAN.md §8.3). A removed organization stays 404."""
+    return _tenant_ctx(request, tenant_id, who, db, True)
+
+
 # Every `require` dependency made, with what it asks: tests walk every route through this (audit 2026-11-17 §3.1).
 REQUIRED: Dict[Any, Tuple[str, bool]] = {}
+# The `require` dependencies that also work while the organization is suspended: tests assert which routes use them.
+WHILE_SUSPENDED: Set[Any] = set()
 
 
-def require(capability: str, sites: bool = False):
+def require(capability: str, sites: bool = False, while_suspended: bool = False):
     """A dependency: the tenant context, provided the person has `capability` (403 otherwise).
 
     By default the route acts on the whole organization, so the capability must come from an entry covering the whole organization: a person
     limited to some sites is refused, whatever their role there (audit 2026-11-17 §3.1). `sites=True` marks a route that looks after sites
     itself (it lists only `visible_site_ids`, checks the site it acts on, or runs the site policy of app/document/policy.py): there the
-    person's strongest role decides, and the route narrows."""
-    def dep(ctx: Ctx = Depends(tenant_ctx)) -> Ctx:
+    person's strongest role decides, and the route narrows. `while_suspended=True` lets the route change things in a suspended organization
+    too (tenant_ctx_while_suspended); it is recorded in WHILE_SUSPENDED."""
+    def dep(ctx: Ctx = Depends(tenant_ctx_while_suspended if while_suspended else tenant_ctx)) -> Ctx:
         if not (ctx.can(capability) if sites else ctx.can_everywhere(capability)):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed")
         return ctx
     REQUIRED[dep] = (capability, sites)
+    if while_suspended:
+        WHILE_SUSPENDED.add(dep)
     return dep

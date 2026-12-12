@@ -23,6 +23,8 @@ CRITICAL = [
     "app/monitor/rules.py",     # what customers and staff are told: phone, site and engine states, whose problem it is, which problems open
     "app/monitor/classify.py",  # which registrations count as a phone (an app or a softphone never hides a desk phone's absence)
     "app/monitor/useragent.py", # the User-Agent table classify reads
+    "app/devices.py",           # the PhotonVox app's devices: their keys and proofs, pairing codes, who may enroll one on which line
+    "app/gateway/registry.py",  # what each gateway is sent: which devices may call, credentials only for their lines, the seal
 ]
 
 data = json.load(open(sys.argv[1]))["files"]

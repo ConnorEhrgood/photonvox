@@ -1,8 +1,8 @@
 """Background jobs. `python -m app.worker` runs them; keep it a single process.
 
 Now: keep the directory copy current (a periodic pull, so a lost notice delays a change and never loses it) and publish our role catalog to the
-directory; publish queued phone-system versions (with the post-publish check); look for hand edits on the engines; email open 911 address
-requests to carriers. Later steps add engine and GDMS status collection, the fraud breaker and enrollment retries.
+directory; keep each engine's vox-gateway current (pushes first, every tick; the sweep every five minutes: docs/A1-PLAN.md §8.4); publish
+queued phone-system versions (with the post-publish check); look for hand edits on the engines; email open 911 address requests to carriers. Later steps add engine and GDMS status collection, the fraud breaker and enrollment retries.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.deps import get_directory
 from app.engine import service
+from app.gateway import sync as gateway
 from app.models import utcnow
 
 log = logging.getLogger("photonvox.worker")
@@ -24,6 +25,7 @@ log = logging.getLogger("photonvox.worker")
 TICK_S = 15
 PUBLISH_RETRY_S = 600
 DRIFT_EVERY_S = 300
+GATEWAY_SWEEP_EVERY_S = 300
 HEARTBEAT_FILE = os.environ.get("WORKER_HEARTBEAT_FILE", "/tmp/worker.ok")   # the container healthcheck reads its age
 
 
@@ -38,24 +40,32 @@ def run_job(what: str, job: Callable[[Any], Any]) -> Any:
             return None
 
 
-def engine_jobs(state: dict, now: float, connect: service.Connect = service.connect) -> None:
-    """Publishing comes first and every tick (an integrator is waiting); hand edits every few minutes; carrier requests every tick."""
+def engine_jobs(state: dict, now: float, connect: service.Connect = service.connect, make: gateway.Make = gateway.HttpGateway) -> None:
+    """The gateways first (a sign-out must reach them within seconds, and a publish can hold a tick for minutes): due pushes every tick, the
+    sweep every five minutes. Then publishing, every tick (an integrator is waiting), and the gateways again if it published (a user it
+    removed loses their devices now, not a tick later); hand edits every few minutes; carrier requests every tick."""
+    run_job("gateway registry", lambda db: gateway.push_due(db, make))
+    if now - state.get("gateway_sweep", float("-inf")) >= GATEWAY_SWEEP_EVERY_S:
+        state["gateway_sweep"] = now
+        run_job("gateway sweep", lambda db: gateway.sweep(db, make))
     interrupted = run_job("interrupted publishes", service.recover_interrupted)
     if interrupted:
         log.warning("marked %d interrupted publish(es) failed", interrupted)
     published = run_job("publish", lambda db: service.publish_queued(db, connect))
     if published:
         log.info("published %d version(s)", published)
+        run_job("gateway registry", lambda db: gateway.push_due(db, make))
     run_job("carrier requests", emergency.send_open)
     if now - state.get("drift", float("-inf")) >= DRIFT_EVERY_S:
         state["drift"] = now
         run_job("drift", lambda db: service.check_all_drift(db, connect))
 
 
-def tick(state: dict, clock: Callable[[], float] = time.monotonic, connect: service.Connect = service.connect) -> None:
+def tick(state: dict, clock: Callable[[], float] = time.monotonic, connect: service.Connect = service.connect,
+         make: gateway.Make = gateway.HttpGateway) -> None:
     """One pass: whatever is due. `state` remembers when each job last ran."""
     now = clock()
-    engine_jobs(state, now, connect)
+    engine_jobs(state, now, connect, make)
     directory = get_directory()
     if directory is None:
         return

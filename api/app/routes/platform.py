@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ipaddress
 import re
 import uuid
 from typing import Any, Dict, List, Optional
@@ -15,21 +14,11 @@ from app.engine import service
 from app.db import SystemSession, get_db
 from app.deps import Who, platform_admin
 from app.document.model import E164
+from app.netaddr import inside
 from app.models import CarrierRequest, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, SyncState, Tenant, utcnow
 
 router = APIRouter(prefix="/platform")
-
-
-def _inside(host: str) -> bool:
-    """A private (RFC 1918), shared/overlay (100.64/10) or loopback address."""
-    try:
-        a = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        return False
-    return a.is_loopback or any(a in ipaddress.ip_network(n) for n in INSIDE if ipaddress.ip_network(n).version == a.version)
-
-
-INSIDE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+_inside = inside           # the agent URL's rule (audit VOX-A-10), shared with the gateway client (app/netaddr.py)
 
 
 @router.get("/organizations")
