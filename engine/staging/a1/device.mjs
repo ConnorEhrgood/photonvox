@@ -332,6 +332,7 @@ async function main(argv) {
       return { ok: true, forgotten: meta?.device_id ?? null, note: 'the device stays active in vox-api until it is signed out there' }
     }
     const m = metaOf(dir)
+    if (cmd === 'stop') { started = false; return b.run('stop', {}) }
     if (cmd === 'probe') return b.run('probe', { slot: m.slot, kind: a.kind, timeout_s: o.timeout })
     if ((SESSION.has(cmd) || cmd === 'start') && !started) {
       const s = await b.run('start', { slot: m.slot, media: o.media, relay: o.relay, keepKey: o.keepKey, timeout_s: o.timeout })

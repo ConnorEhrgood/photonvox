@@ -195,6 +195,18 @@ async function start(o: StartOptions): Promise<Result> {
                      features: r.features, ice_servers: r.ice.servers.map((s) => [s.urls].flat().map((u) => u.split(':')[0]).join(',')) } : {}) }
 }
 
+/** Ends the session (calls left as they are) so a later start opens a new one: after a sign-out with --keep-key, it shows the gateway's 4410. */
+function stop(): Result {
+  const was = client?.state ?? 'idle'
+  client?.stop()
+  engine?.dispose()
+  client = undefined
+  engine = undefined
+  signedOutAt = undefined
+  wiped = false
+  return { ok: true, was }
+}
+
 async function waitCall(id: string, states: Set<string>, timeoutMs: number): Promise<CallView | undefined> {
   await until(`call ${states.size === 1 ? [...states][0] : 'state'}`, () => {
     const c = find(id)
@@ -260,10 +272,14 @@ async function action(kind: 'hold' | 'resume' | 'transfer' | 'park' | 'hangup' |
     return { ok: r.ok, ...(r.ok ? {} : { refused: r.reason }) }
   }
   if (kind === 'transfer') {
+    // Done when the call ends as transferred; refused (the engine's call class, a bad target) when the call says transfer_failed.
+    const since = notices.length
     const r = engine.transfer(c.id, arg)
     if (!r.ok) return { ok: false, refused: r.reason }
-    const after = await waitCall(c.id, new Set(['ended']), timeoutMs)
-    return { ok: after?.reason === 'transferred', ...(after ? view(after) : {}) }
+    const failed = (): boolean => notices.slice(since).some((n) => n.call === c.id && n.code === 'transfer_failed')
+    await until('the transfer', () => failed() || find(c.id)?.state === 'ended', timeoutMs)
+    const after = find(c.id)
+    return { ok: after?.reason === 'transferred', ...(after ? view(after) : {}), ...(failed() ? { transfer_failed: true } : {}) }
   }
   if (kind === 'attend') {
     const b = await call(arg, timeoutMs)                    // the consultation call; A is put on hold by the engine
@@ -498,7 +514,7 @@ export async function run(cmd: string, a: Record<string, unknown>): Promise<Resu
       case 'probe': return await probe(a['slot'] as string, a['kind'] as 'good' | 'replay' | 'other-key' | 'wrong-host')
       case 'selftest': return await selftest(a['seconds'] as number)
       case 'events': return { ok: true, events: log.slice() }
-      case 'stop': client?.stop(); engine?.dispose(); return { ok: true }
+      case 'stop': return stop()
       default: return { ok: false, error: `no command ${cmd}` }
     }
   } catch (e) {

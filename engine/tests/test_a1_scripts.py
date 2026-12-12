@@ -872,7 +872,7 @@ def test_every_script_parses(script):
 
 def test_the_new_scripts_are_listed_and_executable():
     for s in ("engine/staging/apps-profile.sh", "engine/staging/webrtc.sh", "engine/staging/a1-firewall.sh", "engine/coturn/install.sh",
-              "gateway/install.sh", "scripts/dev-stack.sh"):
+              "gateway/install.sh", "scripts/dev-stack.sh", "engine/staging/prove-apps.sh"):
         assert s in SCRIPTS and (REPO / s).stat().st_mode & 0o111, s
 
 

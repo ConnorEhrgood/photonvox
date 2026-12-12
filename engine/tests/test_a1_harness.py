@@ -20,6 +20,7 @@ import datetime
 import hashlib
 import ipaddress
 import json
+import re
 import os
 import shutil
 import ssl
@@ -317,14 +318,15 @@ def test_against_the_testbed(tmp_path, testbed):
         assert meta["gateway_url"] == api.info["url"] and oct((tmp_path / "devices/tb/meta.json").stat().st_mode & 0o777) == "0o600"
         # One session: connect with the real signature, call the number fakefs answers, hold, resume, digits, hang up.
         rc, lines, text = device(tmp_path, "tb", *common, "start", "then", "call", api.info["answer"], "then", "hold", "then", "resume", "then",
-                                 "dtmf", "1#", "then", "hangup", "then", "status")
+                                 "dtmf", "1#", "then", "hangup", "then", "stop", "then", "status")
         assert rc == 0, text
         by = {ln["cmd"]: ln for ln in lines}
         assert by["start"]["state"] == "ready" and by["start"]["line"] == {"user": "u-testbed", "extension": "201", "state": "ready",
                                                                             "ring": "everywhere"}
         assert set(by["start"]["features"]) >= {"hold", "dtmf", "transfer", "park"}
         assert by["call"]["state"] == "active" and by["call"]["direction"] == "out" and by["hold"]["state"] == "held"
-        assert by["resume"]["state"] == "active" and by["hangup"]["ended"][0]["reason"] == "hung_up" and by["status"]["calls"] == []
+        assert by["resume"]["state"] == "active" and by["hangup"]["ended"][0]["reason"] == "hung_up" and by["stop"]["was"] == "ready"
+        assert by["status"]["state"] == "ready" and by["status"]["calls"] == []          # a new session after the stop
         assert relay.origins == [b"Origin: http://localhost:5183"] * len(relay.origins) and relay.origins
         # Park, then pick the call up again from its slot (fakefs's valet lot, through its fake vox-agent). The gateway acks the park with
         # the slot only after polling `live`, and fakefs (as FreeSWITCH) BYEs the transferor first, so the device's call ends as parked
@@ -351,3 +353,74 @@ def test_against_the_testbed(tmp_path, testbed):
     finally:
         api.close()
         relay.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------- prove-apps.sh
+
+PROVE = REPO / "engine/staging/prove-apps.sh"
+
+
+def fake_hosts(tmp: Path) -> tuple[dict, Path]:
+    """A PATH where every tool that reaches a host or a browser only writes down that it was called."""
+    bin_, log = tmp / "bin", tmp / "calls.log"
+    bin_.mkdir()
+    for tool in ("ssh", "scp", "node", "curl", "docker", "sipp"):
+        (bin_ / tool).write_text(f"#!/bin/sh\necho {tool} \"$@\" >> {log}\nexit 1\n")
+        (bin_ / tool).chmod(0o755)
+    return {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(tmp / "home")}, log
+
+
+def test_prove_apps_lists_its_proofs_and_refuses_bad_usage_without_touching_a_host(tmp_path):
+    env, log = fake_hosts(tmp_path)
+    r = subprocess.run(["bash", str(PROVE), "--list"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout.startswith("m1: ") and all(f"  {n} " in r.stdout for n in range(1, 17))
+    for args in ([], ["m3"], ["m2", "17"], ["m2", "x"], ["--check-number"], ["m1"]):      # m1: no a1-phones.json in this HOME
+        assert subprocess.run(["bash", str(PROVE), *args], capture_output=True, text=True, env=env).returncode == 2, args
+    assert not log.exists()
+
+
+NUMBERS = sorted({*(f"{p}{n:03d}" for p in ("", "1", "8", "9", "91", "81") for n in range(1000)), "*67911", "*9196", "2125550123", "9005550100",
+                  "01133123456789", "4125550911", "+1911", "+12125550700", "5901", "5911", "250", "*5900"})
+
+
+def test_prove_apps_never_dials_what_device_mjs_never_dials():
+    """The script's `safe` and device.mjs's `forbidden` are one rule (ASCII numbers, as the script dials)."""
+    if NODE is None:
+        pytest.skip("no node here")
+    js = subprocess.run([NODE, "--input-type=module", "-e", f"import {{ forbidden }} from {json.dumps(str(DEVICE))}\n"
+                         "let s = ''; process.stdin.on('data', (d) => { s += d }); process.stdin.on('end', () => "
+                         "{ for (const n of s.split('\\n').filter(Boolean)) console.log(forbidden(n) ? 1 : 0) })"],
+                        input="\n".join(NUMBERS), capture_output=True, text=True, check=True).stdout.split()
+    sh = subprocess.run(["bash", "-c", 'source <(sed -n "/^safe() {/,/^}/p" "$1"); shift; for n; do safe "$n" && echo 0 || echo 1; done', "x",
+                         str(PROVE), *NUMBERS], capture_output=True, text=True, check=True).stdout.split()
+    assert len(js) == len(sh) == len(NUMBERS)
+    differ = [n for n, a, b in zip(NUMBERS, js, sh) if a != b]
+    assert differ == []
+    assert all(js[NUMBERS.index(n)] == "1" for n in ("911", "9911", "933", "988", "112", "211", "811", "*67911", "+1911", "5911"))
+    assert all(js[NUMBERS.index(n)] == "0" for n in ("201", "250", "*9196", "2125550123", "9005550100", "4125550911", "5901", "*5900"))
+
+
+def test_every_number_prove_apps_dials_passes_the_guard():
+    text = PROVE.read_text()
+    seed = (REPO / "api/scripts/dev_a1_seed.py").read_text()
+    consts = dict(zip(("ADA_NUMBER", "GROUP_NUMBER", "ANNEX_NUMBER"), re.search(
+        r'^ADA_NUMBER, GROUP_NUMBER, ANNEX_NUMBER = "(\+\d+)", "(\+\d+)", "(\+\d+)"$', seed, re.M).groups()))
+    dialed = re.findall(r"(?:ask|tell) \w+ (?:call|transfer|attend|pickup) '?([^'\s)]+)", text)
+    dialed += re.findall(r"desk_call \S+ \S+ (\S+) \d+", text) + re.findall(r"did_call \S+ (\S+) \d+", text)
+    dialed += re.findall(r"--relay=\$tr call '([^']+)'", text) + re.findall(r"for n in ((?:\d+ ?)+); do\n\s+fresh_phones", text)[0].split()
+    # Two are variables: the class test's loop ($n, its numbers read above) and the slot a park reported ($slot, which device.mjs's
+    # pickup guards at run time).
+    resolved = [consts.get(d.strip('"$').strip("{}"), d) for d in dialed if d not in ('$n', '"$slot"')]
+    assert len(resolved) >= 20 and not [d for d in resolved if "$" in d]
+    for d in resolved:
+        assert subprocess.run(["bash", str(PROVE), "--check-number", d], capture_output=True).returncode == 0, d
+
+
+def test_prove_apps_runs_staging_check_first_and_last():
+    text = PROVE.read_text()
+    first_call = min(text.index(s) for s in ("ask cy", "desk_call o", "did_call i"))
+    trap = text.index("trap cleanup EXIT")
+    before = text.index('if ! bash scripts/staging-check.sh > "$T/check.txt"')
+    cleanup = text[text.index("cleanup() {"):text.index("trap cleanup EXIT")]
+    assert trap < before < first_call and "bash scripts/staging-check.sh" in cleanup
+    assert "STOP: staging-check.sh failed; no call was made" in text
