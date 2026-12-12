@@ -183,8 +183,8 @@ func (u *UA) regsLost() {
 	}
 }
 
-// registrations takes devices off the queue and starts their work, while the connection is up. Each REGISTER waits for its turn in the
-// pacing (pace), so the instance sends at most 50 a second however many devices come back at once.
+// registrations takes devices off the queue and starts their work, while the connection is up. Each registration waits for its turn in
+// the pacing (pace), so the instance starts at most 50 a second however many devices come back at once.
 func (u *UA) registrations() {
 	defer u.wg.Done()
 	for {
@@ -224,7 +224,11 @@ func (u *UA) registrations() {
 	}
 }
 
-// pace waits for the next REGISTER's turn.
+// pace waits for the next registration's turn: Timings.Pace after the turn before it, across the instance. A turn is one REGISTER and,
+// when FreeSWITCH challenges it with 401, the digest REGISTER sent at once after it, so FreeSWITCH sees up to two REGISTER requests a
+// turn (100 a second at 20 ms). The digest does not wait for a turn of its own: every device's first REGISTER takes its turn as soon as
+// it is queued, so after a reconnect of 5,000 devices a digest's own turn would come up to 100 s after its challenge, past the nonce's
+// life (sofia's nonce-ttl).
 func (u *UA) pace() bool {
 	u.paceMu.Lock()
 	now, at := time.Now(), u.paceAt

@@ -52,7 +52,7 @@ type Timings struct {
 	BackoffMin time.Duration // the connection is redialed after 0.5 s,
 	BackoffMax time.Duration // doubling up to 10 s
 	Request    time.Duration // a request's wait for its final response (10 s)
-	Pace       time.Duration // REGISTERs start at least this far apart across the instance (20 ms: 50 a second)
+	Pace       time.Duration // registrations start at least this far apart across the instance (20 ms: 50 a second; see pace)
 	ACK        time.Duration // how long a 2xx is sent again while no ACK comes, and a re-INVITE's transaction runs at most (64 × T1 = 32 s)
 }
 
