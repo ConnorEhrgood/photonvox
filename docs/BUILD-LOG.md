@@ -819,3 +819,33 @@ at aee07d4: `engine/domain-add` (c95039a) first, cleanly, then `s4/enroll` (f65e
   492 (98.78 / 92.27 / 98.25 / 99.41) and its build.
 - Still says `seed-domain` (A1's files, left for A1): `engine/staging/prove-apps.sh` and A1-PLAN's L2 #16 list it among the checks done
   by hand; with 0.4.0 there is no `seed-domain`, so that check has nothing left to run.
+
+## 2026-12-12 — A1 on staging: M1 reached, M2's proofs pass but one; Step 5 WP4-WP5 merged
+
+Connor: keep going while he is away; CT 610 restarts are fine for a few days. All work below is on CT 610 (staging) and LXC 800; production
+was neither read nor changed. A separate session (Step 4) merged its work to main the same morning; the two coordinated by message
+(migration numbers, CT 610's agent update, SIPp/port 5071 windows).
+
+- **L1 (M1, 9/9):** the first calls through the real vox-gateway: echo (Opus, DTLS-SRTP, tone back, 0 lost), browser to desk phone and back.
+  Installed on CT 610: the A1 firewall lines, Opus, the `apps` profile (started without a FreeSWITCH restart), coturn, vox-gateway,
+  vox-agent's gateway secret. Details and numbers: SPIKES §2f.
+- **L2 (M2):** proofs 1-13 pass on staging except one: browser and desk phone both ways, outside calls (caller ID in Remote-Party-ID),
+  browser to browser, ring together (both orders), blind and attended transfer, park and pickup with the slot from the gateway, sign-out
+  within seconds (20 tries), calls with vox-api stopped, where calls ring (app only, desk only, voicemail, unreachable), a page never rings
+  an app, relay through coturn over UDP, TCP and TLS, the gateway's refusals, call classes. **Open:** a blind transfer of an answered call
+  to a premium number is refused by the engine (nothing reaches the upstream) but the gateway tells the device it worked (it answers on the
+  REFER's 202): P6b fixes it. Proofs 14-16 are by hand or operational, still to run.
+- **Found by running on staging, all fixed:** Connor's guard drops SIP ports 5060-5099 to 127.0.0.1 (apps profile moved to 5190/5191);
+  Chrome refuses FreeSWITCH's answer under max-bundle (balanced now); the apps profile advertised the LAN address (ext-sip-ip); the
+  webrtc check's codec pattern; **CT 610's /tmp was 755 since the demo-sim install on 12-10** (apt broken; demo-sim.sh fixed, staging-check
+  checks it); **park and transfer took the domain from the dialog, which is 127.0.0.1 on a call FreeSWITCH sends to the device** (they use
+  the line's domain now; the slot then reached the device); FusionPBX's valet park fills the lot ~3 s after the transfer (park waits 6 s in a
+  9 s budget); harness issues (Chrome's Local Network Access, desk calls from the providers address, coturn's test-certificate pin, a bare
+  `wait`, SIPp's instant answer winning races). **Also found and fixed in review before staging:** an emergency call could be parked or
+  transferred away (refused now), a slot claimed by the wrong park when two overlap.
+- **Merged to main:** P9b, the park fix, L1/L2 fixes, Step 5 WP4 (migration 0015 now after Step 4's 0017; one head) and WP5 (the collector
+  as its own `monitor` service). **The next production deploy starts that monitor service**, and deploy.sh waits for it to be healthy;
+  OPS_ALERT_EMAIL must be set in production's .env first (STEP5-PLAN §9).
+- **Slips:** `hupall` was run once more on CT 610 (a filtered one, for a test call); `uuid_kill` only from now on. The demo carrier
+  container was stopped during proofs (port 5071), restarted after each run.
+- **Running:** A1 P6b (transfer result, fakefs realism, link-failure logging) then P11 (presence); Step 5 WP6 (customer pane).
