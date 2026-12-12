@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -55,8 +55,24 @@ class Settings(BaseSettings):
     # Hickory Telephone's contact for 911 address changes (decision 31: an email per change, tracked until Hickory confirms).
     htc_e911_email: str = ""
     # Photon staff's address for monitoring (docs/STEP5-PLAN.md §3.7): the worker's "monitoring stopped" email (app/monitor/watchdog.py)
-    # and, from WP7, every staff alert. Empty: nothing is sent; the worker logs it instead.
+    # and every staff alert (app/alerts.py). Empty: nothing is sent to staff; the worker logs it, and the alerts are recorded as not sent.
     ops_alert_email: str = ""
+    # Monitoring alerts (app/alerts.py, STEP5-PLAN §3.7 "Modes"): `off` records what would be sent and sends nothing (the default); `staff`
+    # sends every alert to OPS_ALERT_EMAIL only, partners' as copies (the shadow week in production); `on` sends to the partners' contacts
+    # and to staff. `on` needs a Postmark token (or a MAIL_SINK outside production).
+    monitor_alerts: Literal["off", "staff", "on"] = "off"
+    # Whether a phone that dropped alone at a site where it was the last one working (the rules' `phone_or_site`: the phone, or the site's
+    # internet or power) is mailed on the site's confirm time like a site outage. Off: it is mailed only by the site's per-phone alert, as
+    # STEP5-PLAN §3.7 says (a decision for Connor: WP1 as built).
+    alert_phone_or_site: bool = False
+    # The Postmark message stream for alert email (the house pattern, photonguard ALERT_EMAIL_STREAM): give alerts their own ("alerts")
+    # once the account has one, so a burst of alerts never costs invitations' or voicemail's reputation.
+    alert_mail_stream: str = "outbound"
+    # Development only: `file:<folder>` writes every email (alerts, carrier requests, the watchdog's) there instead of sending it.
+    # Refused in production.
+    mail_sink: str = ""
+    # The web app's address, for the link in alert email (the organization's dashboard).
+    web_url: str = "https://vox.photonind.com"
 
     # Text-to-speech for greetings (decision 30): Google Cloud Text-to-Speech, an API key restricted to that API and this server's address.
     # Empty: menus are published without a spoken greeting (they answer and take keys silently) until a recording or a key is added.
@@ -98,6 +114,14 @@ class Settings(BaseSettings):
             return "CORS_ORIGINS must list the web app's origin"
         if any(not o.startswith("https://") for o in self.cors_list):
             return "CORS_ORIGINS must contain only https:// origins in production"
+        if self.mail_sink:
+            return "MAIL_SINK must be empty in production (it writes email to files instead of sending it)"
+        return self.alerts_problem()
+
+    def alerts_problem(self) -> Optional[str]:
+        """A reason the alert settings cannot work, in any environment (the monitor and the worker refuse to start on one), or None."""
+        if self.monitor_alerts == "on" and not self.postmark_token and not self.mail_sink:
+            return "MONITOR_ALERTS=on needs POSTMARK_TOKEN (alerts would otherwise be recorded as sent and never leave)"
         return None
 
 

@@ -1,0 +1,374 @@
+"""The alerts' sweep and outbox, in the monitor process (docs/STEP5-PLAN.md §3.7, WP7): app/alerts.py decides, this reads and writes.
+
+- **The sweep** (`Outbox.sweep`, called by the collector after each pass, at most every SWEEP_EVERY_S): it opens and closes the problem of a
+  rejected 911 address (emergency_address_invalid, which no cycle owns), reads the problems that may be due (open ones, those recovered
+  lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each organization's recipients (alerts.recipients) and
+  the emails (alerts.mails), and **records them before anything is sent**: the alert_mail rows (queued, or skipped with the reason) and the
+  problems' notices, in one transaction. Once a day it makes Photon staff's daily summary (alerts.summary). It never sends.
+- **The sender** (`Outbox.send_due`, on a thread of its own while this monitor holds the lock): every queued email whose time has come is
+  sent through mail.alert (the alert stream; MAIL_SINK in development) and committed as sent at once. A failure is tried again after a
+  growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times, then failed (the daily summary lists it). A person
+  whose access has ended meanwhile is not mailed. So a slow or failing mail service never delays the collection, a monitor stopped between
+  recording and sending sends after its restart, once, and a stop between sending and its commit resends one email at most: for alerts a
+  duplicate is better than a loss.
+
+Recipients are read as the system (alerts are the platform's to send); what an organization's people read of the outbox is migration
+0016's policies and routes/alerts.py's.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from app import alerts, mail
+from app.access import Grant, is_active
+from app.config import settings
+from app.db import SystemSession
+from app.document.model import PhoneSystem as Document
+from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, EndpointStatus, MonitorProblem, PbxInstance,
+                        Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
+from app.monitor import pane, rules, store
+
+log = logging.getLogger("photonvox.monitor.alerts")
+
+SWEEP_EVERY_S = 5.0            # the sweep after a pass, at most this often (its holds are minutes; the pane shows a problem at once anyway)
+ADDRESSES_EVERY = timedelta(minutes=1)
+SEND_EVERY_S = 2.0             # the sender looks for queued email this often
+SEND_BUDGET_S = 60.0           # and stops after this long in one look (it looks again at once)
+AGENTS_MAX = 20                # unrecognized User-Agents listed in the daily summary
+GONE = "Not sent: the person no longer has access to PhotonVox."
+NO_TOKEN = "Not sent: no Postmark token on this server."
+Clock = Callable[[], datetime]
+
+
+def item(row: Any) -> alerts.Item:
+    """A problem row as alerts see it."""
+    s = lambda v: str(v) if v is not None else None  # noqa: E731
+    return alerts.Item(str(row.id), row.kind, row.subject, row.audience, row.whose, row.words or "", row.opened_at, row.since, s(row.tenant_id),
+                       s(row.site_id), s(row.instance_id), dict(row.data or {}), row.cleared_at, row.closed_at, row.close_reason,
+                       row.notified_at, row.recovery_notified_at, row.staff_notified_at, row.staff_recovery_notified_at, row.acknowledged_at)
+
+
+def settings_of(row: Optional[AlertSetting]) -> Tuple[Dict[str, alerts.SiteSetting], List[str], List[str]]:
+    """(site id -> its settings, the extra addresses, the person ids opted out) of one organization's alert_setting row."""
+    if row is None:
+        return {}, [], []
+    sites = {str(k): alerts.SiteSetting.from_json(v) for k, v in (row.sites or {}).items()}
+    return sites, [str(a) for a in (row.extra_emails or [])][:alerts.EXTRA_EMAILS_MAX], [str(p) for p in (row.optouts or [])]
+
+
+class Outbox:
+    """The sweep and the sender. `deliver` sends one email (to, subject, body) and returns its reference, or None when nothing could be
+    sent (no Postmark token); `clock` gives the time."""
+
+    def __init__(self, sessions: Callable[[], Session] = SystemSession, deliver: mail.Sender = mail.alert, clock: Clock = utcnow) -> None:
+        self.sessions, self.deliver, self.clock = sessions, deliver, clock
+        self.active = threading.Event()        # set while this monitor holds the lock: only then does the sender send
+        self.swept_at: Optional[datetime] = None
+        self.addresses_at: Optional[datetime] = None
+        self.digest_day: Optional[str] = None
+        self.docs: Dict[Tuple[str, int], Document] = {}
+        self.thread: Optional[threading.Thread] = None
+
+    # ---- the sweep ----
+
+    def maybe_sweep(self, now: datetime) -> int:
+        """The sweep, unless one ran less than SWEEP_EVERY_S ago. Never raises: a failed sweep is logged and tried again next pass."""
+        if self.swept_at is not None and (now - self.swept_at).total_seconds() < SWEEP_EVERY_S:
+            return 0
+        self.swept_at = now
+        try:
+            return self.sweep(now)
+        except Exception:  # noqa: BLE001 - alerts must never stop the collection
+            log.exception("alerts: the sweep failed")
+            return 0
+
+    def sweep(self, now: datetime) -> int:
+        """Record what is due now. Returns how many emails were recorded (queued or skipped)."""
+        if self.addresses_at is None or now - self.addresses_at >= ADDRESSES_EVERY:
+            self.addresses_at = now
+            self._addresses(now)
+        with self.sessions() as db:
+            rows = self._candidates(db, now)
+            items = [item(r) for r in rows]
+            ctx = self._context(db, items, now)
+            dues = alerts.due(items, ctx, now)
+            recorded = 0
+            if dues:
+                world = self._world(db, dues, ctx, now)
+                made = alerts.mails(dues, world, self._counts(db, now))
+                self._record(db, made, now)
+                for d in dues:
+                    db.execute(update(MonitorProblem).where(MonitorProblem.id == uuid.UUID(d.item.id))
+                               .values({alerts.NOTICE_COLUMNS[(d.audience, d.event)]: now}))
+                recorded = len(made)
+                for m in made:
+                    log.info("alerts: %s %s email about %d problem(s): %s%s", m.audience, m.event, len(m.problem_ids), m.status,
+                             f" ({m.reason})" if m.reason else "")
+            db.commit()
+        return recorded + self._digest(now)
+
+    def _candidates(self, db: Session, now: datetime) -> List[MonitorProblem]:
+        """Open problems; those closed as recovered lately whose start was told and recovery not yet; 911 calls that ended lately, not yet
+        told; and problems closed lately whose re-announcement hold (alerts.held_until) a problem now open may need."""
+        P = MonitorProblem
+        told_not_back = or_(and_(P.notified_at.is_not(None), P.recovery_notified_at.is_(None)),
+                            and_(P.staff_notified_at.is_not(None), P.staff_recovery_notified_at.is_(None)))
+        return db.execute(select(P).where(or_(
+            P.closed_at.is_(None),
+            and_(P.closed_at >= now - alerts.RECOVERY_LOOKBACK, P.close_reason == alerts.RECOVERED, told_not_back),
+            and_(P.kind == "emergency_call", P.closed_at >= now - alerts.EMERGENCY_LOOKBACK,
+                 or_(P.notified_at.is_(None), P.staff_notified_at.is_(None))),
+            and_(P.closed_at >= now - alerts.REANNOUNCE_AFTER, or_(P.recovery_notified_at.is_not(None), P.staff_recovery_notified_at.is_not(None),
+                                                                   P.acknowledged_at.is_not(None))),
+        )).order_by(P.opened_at, P.id)).scalars().all()
+
+    def _doc(self, db: Session, tenant_id: str) -> Optional[Document]:
+        ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(tenant_id))).scalar_one_or_none()
+        if ps is None or ps.published_version is None:
+            return None
+        key = (str(ps.id), int(ps.published_version))
+        if key not in self.docs:
+            v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                            PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
+            if v is None:
+                return None
+            self.docs = {k: d for k, d in self.docs.items() if k[0] != key[0]}
+            self.docs[key] = Document.model_validate(v.document)
+        return self.docs[key]
+
+    def _context(self, db: Session, items: Sequence[alerts.Item], now: datetime) -> alerts.Context:
+        open_items = [i for i in items if i.closed_at is None]
+        recent = [i for i in items if i.closed_at is not None]
+        live = {(i.kind, i.subject) for i in open_items}
+        held = alerts.held_until(i for i in recent if (i.kind, i.subject) in live)
+        tenants = {i.tenant_id for i in items if i.tenant_id}
+        sites: Dict[str, alerts.SiteSetting] = {}
+        for row in db.execute(select(AlertSetting).where(AlertSetting.tenant_id.in_([uuid.UUID(t) for t in tenants]))).scalars() if tenants else ():
+            sites.update(settings_of(row)[0])
+        maintenance = {str(i.id): i.maintenance_until for i in db.execute(select(PbxInstance).where(PbxInstance.maintenance_until > now)).scalars()}
+        open_now: Dict[str, bool] = {}
+        for t in sorted({i.tenant_id for i in open_items if i.kind == "phone_offline" and i.tenant_id
+                         and sites.get(i.site_id or "", alerts.SiteSetting()).open_hours_only}):
+            doc = self._doc(db, t)
+            tz = {str(s.id): s.timezone for s in db.execute(select(Site).where(Site.tenant_id == uuid.UUID(t))).scalars()}
+            for sid, s in (doc.sites.items() if doc else ()):
+                hours = doc.hours.get(s.hours) if s.hours else None
+                open_now[sid] = alerts.is_open(hours.model_dump() if hours else None, tz.get(sid) or "America/New_York", now)
+        return alerts.Context(sites, maintenance, open_now, held, settings.alert_phone_or_site)
+
+    def _world(self, db: Session, dues: Sequence[alerts.Due], ctx: alerts.Context, now: datetime) -> alerts.World:
+        tenants = sorted({d.item.tenant_id for d in dues if d.item.tenant_id})
+        tids = [uuid.UUID(t) for t in tenants]
+        site_rows = db.execute(select(Site).where(Site.tenant_id.in_(tids)).order_by(Site.name)).scalars().all() if tids else []
+        first_tz: Dict[str, str] = {}
+        for s in site_rows:
+            first_tz.setdefault(str(s.tenant_id), s.timezone or "America/New_York")
+        orgs = {str(t.id): alerts.Org(t.name, t.slug or "", first_tz.get(str(t.id), "America/New_York"), bool(t.demo), t.status == "removed")
+                for t in db.execute(select(Tenant).where(Tenant.id.in_(tids))).scalars()} if tids else {}
+        instance_ids = {d.item.instance_id for d in dues if d.item.instance_id}
+        instances = {str(i.id): (i.name, bool(i.simulated)) for i in db.execute(
+            select(PbxInstance).where(PbxInstance.id.in_([uuid.UUID(x) for x in instance_ids]))).scalars()} if instance_ids else {}
+        people: Dict[Tuple[str, Optional[str]], List[alerts.Recipient]] = {}
+        meanwhile: Dict[str, str] = {}
+        for t in tenants:
+            mine = [d for d in dues if d.item.tenant_id == t and d.audience == "partner"]
+            if not mine:
+                continue
+            row = db.get(AlertSetting, uuid.UUID(t))
+            _sites, extra, optouts = settings_of(row)
+            members = [alerts.Member(str(p.id), p.name or "", p.email or "", bool(p.active), Grant.from_row(a)) for a, p in db.execute(
+                select(Access, Person).join(Person, Person.id == Access.person_id).where(Access.tenant_id == uuid.UUID(t))).all()]
+            org = orgs.get(t)
+            for site in sorted({d.item.site_id for d in mine}, key=str):
+                people[(t, site)] = alerts.recipients(members, site, extra, optouts, now, org is None or org.removed)[1]
+            meanwhile.update(self._meanwhile(db, t, [d.item for d in mine if d.event == "start"]))
+        sites = {str(s.id): (s.name, s.timezone or "America/New_York") for s in site_rows}
+        return alerts.World(orgs, instances, sites, meanwhile, people, settings.ops_alert_email, settings.monitor_alerts, settings.web_url)
+
+    def _meanwhile(self, db: Session, tenant_id: str, items: Sequence[alerts.Item]) -> Dict[str, str]:
+        """What callers get while the phones are offline (pane.meanwhile, as the Dashboard says it)."""
+        wanted = [i for i in items if i.kind in ("site_offline", "phone_offline")]
+        doc = self._doc(db, tenant_id) if wanted else None
+        if doc is None:
+            return {}
+        ring = {u.extension: u.ring for u in doc.users.values()}
+        apps = {e.extension: str(e.site_id) for e in db.execute(select(EndpointStatus).where(
+            EndpointStatus.tenant_id == uuid.UUID(tenant_id), EndpointStatus.kind == "user")).scalars()
+            if e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
+        return pane.meanwhile(wanted, {k: s.unreachable for k, s in doc.sites.items()},  # type: ignore[arg-type]
+                              {u.extension: u.voicemail for u in doc.users.values()}, apps)
+
+    def _counts(self, db: Session, now: datetime) -> alerts.Counts:
+        """What was queued or sent (not exempt, not the daily summary) in the last hour and day, per address and by the installation."""
+        c = alerts.Counts()
+        staff = settings.ops_alert_email.lower()
+        hour = now - timedelta(hours=1)
+        for pid, address, audience, at in db.execute(select(AlertMail.to_person_id, AlertMail.to_address, AlertMail.audience, AlertMail.created_at)
+                                                     .where(AlertMail.created_at >= now - timedelta(days=1), AlertMail.status.in_(("queued", "sent")),
+                                                            AlertMail.exempt.is_(False), AlertMail.event != "digest")).all():
+            key = (str(pid) if pid is not None else f"address:{address.lower()}" if audience == "partner" and address
+                   and address.lower() != staff else None)
+            if key is not None:
+                c.day[key] = c.day.get(key, 0) + 1
+                c.hour[key] = c.hour.get(key, 0) + (at >= hour)
+            c.all_hour += at >= hour
+        return c
+
+    @staticmethod
+    def _record(db: Session, made: Iterable[alerts.Mail], now: datetime) -> None:
+        rows = [{"id": uuid.uuid4(), "tenant_id": uuid.UUID(m.tenant_id) if m.tenant_id else None, "audience": m.audience, "event": m.event,
+                 "problem_ids": [uuid.UUID(i) for i in m.problem_ids], "to_person_id": uuid.UUID(m.to_person_id) if m.to_person_id else None,
+                 "to_address": m.to_address[:320], "subject": m.subject[:200], "body": m.body, "exempt": m.exempt, "status": m.status,
+                 "reason": m.reason[:200] if m.reason else None, "tries": 0, "created_at": now} for m in made]
+        if rows:
+            db.execute(pg_insert(AlertMail).values(rows))
+
+    # ---- a rejected 911 address (emergency_address_invalid: no cycle owns it) ----
+
+    def _addresses(self, now: datetime) -> None:
+        with self.sessions() as db:
+            rejected = db.execute(select(EmergencyLocation).where(EmergencyLocation.status == "rejected")).scalars().all()
+            tids = sorted({loc.tenant_id for loc in rejected}, key=str)
+            names = {str(s.id): s.name for s in db.execute(select(Site).where(Site.tenant_id.in_(tids))).scalars()} if tids else {}
+            placed = {str(p.tenant_id): str(p.instance_id) for p in db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id.in_(tids))).scalars()} \
+                if tids else {}
+            wants = []
+            for loc in rejected:
+                site = names.get(str(loc.site_id), "A site")
+                note = alerts.clean(loc.note, 200)
+                words = f"Photon could not validate {site}'s 911 address" + (f": {note}" if note else "") + ". Enter it again in PhotonVox (Sites)."
+                wants.append(rules.Want("emergency_address_invalid", f"location:{loc.id}", words, loc.validated_at or loc.created_at,
+                                        tenant_id=str(loc.tenant_id), site_id=str(loc.site_id), instance_id=placed.get(str(loc.tenant_id)),
+                                        data={"key": loc.key}))
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind == "emergency_address_invalid",
+                                                                MonitorProblem.closed_at.is_(None))).scalars().all()
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)
+            changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
+            if changed:
+                db.execute(update(MonitorProblem), changed)
+            if t.opened:
+                db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
+            db.commit()
+
+    # ---- the staff daily summary ----
+
+    def _digest(self, now: datetime) -> int:
+        day = now.astimezone(alerts.DIGEST_TZ).date().isoformat()
+        if self.digest_day == day:
+            return 0
+        with self.sessions() as db:
+            last = db.execute(select(func.max(AlertMail.created_at)).where(AlertMail.event == "digest")).scalar()
+            if not alerts.digest_due(now, last):
+                if last is not None and last.astimezone(alerts.DIGEST_TZ).date().isoformat() == day:
+                    self.digest_day = day
+                return 0
+            demo = select(Tenant.id).where(Tenant.demo.is_(True))
+            numbers = [(name, n.number, n.status) for n, name in db.execute(
+                select(EmergencyNumber, Tenant.name).join(Tenant, Tenant.id == EmergencyNumber.tenant_id)
+                .where(EmergencyNumber.status != "confirmed", EmergencyNumber.tenant_id.not_in(demo))
+                .order_by(Tenant.name, EmergencyNumber.number)).all()]
+            agents: Dict[str, int] = {}
+            for devices in db.execute(select(EndpointStatus.devices).where(EndpointStatus.state != "removed",
+                                                                           EndpointStatus.tenant_id.not_in(demo))).scalars():
+                for d in devices or []:
+                    if isinstance(d, Mapping) and d.get("class") == "unknown":
+                        agents[str(d.get("ua") or "")] = agents.get(str(d.get("ua") or ""), 0) + 1
+            failed = [(m.created_at, m.to_address, m.subject, m.reason or "") for m in db.execute(
+                select(AlertMail).where(AlertMail.status == "failed", AlertMail.created_at >= now - timedelta(days=1))
+                .order_by(AlertMail.created_at)).scalars()]
+            top = sorted(agents.items(), key=lambda kv: (-kv[1], kv[0]))[:AGENTS_MAX]
+            subject, body, anything = alerts.summary(numbers, top, failed, now)
+            reason = (None if anything and settings.monitor_alerts != "off" and settings.ops_alert_email else
+                      alerts.NOTHING if not anything else alerts.OFF if settings.monitor_alerts == "off" else alerts.NO_STAFF)
+            self._record(db, [alerts.Mail("staff", "digest", (), "skipped" if reason else "queued", subject, body, settings.ops_alert_email,
+                                          reason=reason)], now)
+            db.commit()
+        self.digest_day = day
+        return 1
+
+    # ---- the sender ----
+
+    def send_due(self, now: Optional[datetime] = None, budget_s: float = SEND_BUDGET_S, monotonic: Callable[[], float] = time.monotonic) -> int:
+        """Send every queued email whose time has come, one at a time, each committed as soon as it is sent. Returns how many were sent."""
+        started, sent = monotonic(), 0
+        tried: Set[uuid.UUID] = set()            # each email at most once per look
+        while monotonic() - started < budget_s:
+            at = now or self.clock()
+            with self.sessions() as db:
+                q = select(AlertMail).where(AlertMail.status == "queued", or_(AlertMail.next_at.is_(None), AlertMail.next_at <= at))
+                if tried:
+                    q = q.where(AlertMail.id.not_in(tried))
+                row = db.execute(q.order_by(AlertMail.created_at, AlertMail.id).limit(1)).scalar_one_or_none()
+                if row is None:
+                    return sent
+                tried.add(row.id)
+                if row.to_person_id is not None and not self._may_receive(db, row, at):
+                    row.status, row.reason = "skipped", GONE
+                    db.commit()
+                    continue
+                to, subject, body, mid = row.to_address, row.subject, row.body, row.id
+                db.commit()                     # no transaction is held while the mail service is waited on
+            try:
+                ref = self.deliver(to, subject, body)
+            except Exception as e:  # noqa: BLE001 - one email's failure never holds back (or resends) the others
+                self._failed(mid, at, e)
+                continue
+            with self.sessions() as db:
+                values: Dict[str, Any] = ({"status": "sent", "sent_at": at, "reference": str(ref)[:200]} if ref is not None
+                                          else {"status": "skipped", "reason": NO_TOKEN})
+                db.execute(update(AlertMail).where(AlertMail.id == mid, AlertMail.status == "queued").values(**values))
+                db.commit()
+            sent += ref is not None
+        return sent
+
+    def _failed(self, mid: uuid.UUID, at: datetime, e: BaseException) -> None:
+        with self.sessions() as db:
+            row = db.get(AlertMail, mid)
+            row.tries += 1
+            if row.tries >= alerts.TRIES_MAX:
+                row.status, row.reason = "failed", f"Failed {row.tries} times: {type(e).__name__}"[:200]
+            else:
+                row.next_at = at + timedelta(seconds=alerts.retry_wait(row.tries))
+                row.reason = f"Try {row.tries} failed: {type(e).__name__}"[:200]
+            log.warning("alerts: an email to %s was not sent (try %d): %s", "staff" if row.audience == "staff" else "a contact", row.tries,
+                        type(e).__name__)
+            db.commit()
+
+    @staticmethod
+    def _may_receive(db: Session, row: AlertMail, now: datetime) -> bool:
+        """The person is still active and still has access (to the organization the email is about, or to one at all): access that ended
+        since the email was made stops it."""
+        person = db.get(Person, row.to_person_id)
+        if person is None or not person.active:
+            return False
+        q = select(Access).where(Access.person_id == row.to_person_id)
+        if row.tenant_id is not None:
+            q = q.where(Access.tenant_id == row.tenant_id)
+        return any(is_active(Grant.from_row(a), now) for a in db.execute(q).scalars())
+
+    def run(self, stop: threading.Event) -> None:
+        """The sender's loop: while this monitor holds the lock, send what is due; look again every SEND_EVERY_S."""
+        while not stop.is_set():
+            if self.active.is_set():
+                try:
+                    self.send_due()
+                except Exception:  # noqa: BLE001 - tried again next look  # pragma: no cover - send_due handles each email's failure
+                    log.exception("alerts: the sender failed")
+            stop.wait(SEND_EVERY_S)
+
+    def start(self) -> threading.Event:
+        """The sender's thread (collector.main starts it); returns the event that stops it. The thread is `self.thread`."""
+        stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, args=(stop,), name="alert-sender", daemon=True)
+        self.thread.start()
+        return stop
+

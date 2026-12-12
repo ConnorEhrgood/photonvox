@@ -43,7 +43,7 @@ def _when(t: Optional[datetime]) -> str:
     return t.strftime("%Y-%m-%d %H:%M UTC") if t else "never"
 
 
-def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender = mail.send) -> Optional[str]:
+def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender = mail.alert) -> Optional[str]:
     """One look: what staff were told now ("stopped", "resumed", "engines", "engines back", comma-separated when more than one), else None.
     `state` is the worker's own (it keeps `monitor_watch_since`, when it began watching, `monitor_told_at`, when it last said "stopped", and
     the engines' `monitor_engines_seen`, `monitor_engines_told_at` and `monitor_engines_told`)."""
