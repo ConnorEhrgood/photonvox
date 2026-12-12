@@ -30,14 +30,14 @@ export function SiteStatus({ slug }: { slug: string }) {
   const ph = data.phones
   const site = ph.sites[0]
   const shown = ph.state === 'ok'
-  const [tone, word] = TONE[shown ? site?.summary ?? 'ok' : 'unknown']
+  const [tone, word] = TONE[shown ? site?.summary ?? 'ok' : 'unknown']      // (no badge for a site no phone has used yet)
   const problems = (data.problems ?? []).filter((p) => p.cleared_at === null)
   const offline = ph.offline.filter((o) => !o.folded)
   return (
     <section className="ph-card pv-site-status" aria-labelledby="site-phones">
       <div className="pv-line-head">
         <h2 id="site-phones" className="pv-h">Phones</h2>
-        <StatusBadge tone={tone}>{word}</StatusBadge>
+        {(site || !shown) && <StatusBadge tone={tone}>{word}</StatusBadge>}
       </div>
       {!shown && <p>{ph.words}{ph.since && <span className="ph-hint"> {sinceIn(ph.since, data.timezone)}</span>}</p>}
       {shown && !site && <p className="ph-hint">No phone has connected at this site yet.</p>}

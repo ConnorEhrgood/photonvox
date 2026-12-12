@@ -249,13 +249,14 @@ describe('the nav badge and a site home', () => {
       'Down', 'Headquarters lost its connection. since 1:02 PM'],
     ['an outage the rules see first', card({ offline: [], sites: [site({ outage: true, state: 'outage', summary: 'down', words: 'Lost its connection · 0 of 14 phones online' })] }),
       'Down', 'Lost its connection · 0 of 14 phones online'],
-    ['no phones yet', card({ offline: [], sites: [] }), 'Working', 'No phone has connected at this site yet.'],
+    ['no phones yet', card({ offline: [], sites: [] }), null, 'No phone has connected at this site yet.'],
     ['the engine down', card({ state: 'engine_down', words: ENGINE, since: '2026-11-12T20:01:00Z', online: null, offline: [] }), 'Checking', `${ENGINE} since 3:01 PM`],
     ['not read yet', card({ state: 'none', words: "Live phone status isn't available yet.", since: null, online: null, offline: [] }), 'Checking', "Live phone status isn't available yet."],
   ])('a site home with %s', async (_name, phones, badge, words) => {
     app('/org/cedar-works/site/demo-hq', { [`GET ${B}?site=demo-hq`]: { ...BUSY, site: 's1', problems: [], phones } })
     const status = await screen.findByRole('region', { name: 'Phones' })
-    expect(within(status).getByText(badge)).toBeInTheDocument()
+    if (badge) expect(within(status).getByText(badge)).toBeInTheDocument()
+    else expect(status.querySelector('.ph-badge')).toBeNull()
     expect(status).toHaveTextContent(words)
     expect(status).not.toHaveTextContent('open problem')
   })
