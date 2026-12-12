@@ -100,7 +100,7 @@ const answers = (who) => ({
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
-  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(), ...CUST.customers,
+  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(), ...CUST.tech,
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
 

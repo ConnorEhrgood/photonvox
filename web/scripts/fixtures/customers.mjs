@@ -1,6 +1,7 @@
 // The all-customers level and Platform's fixtures for scripts/screenshots.mjs (docs/STEP5-PLAN.md §3.12, WP9), shaped as
 // api/app/monitor/customers.py and api/app/routes/platform.py answer: GET /monitor/customers (a partner's technician with four customers,
-// one site down, one whose phones can't be seen right now, and the partner's demo organization), the same with ?all=true for Photon staff
+// one site down, one whose outside calls fail, one whose phones can't be seen right now, and the partner's demo organization; the default
+// technician's three of them), the same with ?all=true for Photon staff
 // (the engine and its carrier gateways' own state), GET /platform/instances (two engines: the live one with an upstream down, and the
 // simulated one for the demo) and GET /platform/monitor (the monitor running, the shadow week, one alert email that failed). Times are
 // minutes before now.
@@ -18,7 +19,7 @@ export function customerFixtures() {
       problems: [problem(), problem({ id: 'p2', kind: 'phone_offline', severity: 'warning', site_name: 'Annex', since: ago(95),
         words: 'Front desk (210) is offline: the phone, its cable or its power.' })],
       last_change: { at: ago(12), words: 'Main office: Lost its connection' } }),
-    line({ id: 't3', name: 'Elm Street Dental', slug: 'elm-street-dental', state: 'attention', calling: 'down', open: 1,
+    line({ id: 't3', name: 'Elm Street Dental', slug: 'elm-street-dental', state: 'down', calling: 'down', open: 1,     // trunk_trouble: down (pane.DOWN_KINDS)
       summary: '5 of 5 phones online · outside calls are not getting through',
       phones: { online: 5, offline: 0, unknown: 0, total: 5, no_phone: 0 },
       problems: [problem({ id: 'p3', kind: 'trunk_trouble', whose: 'carrier', site_name: null, since: ago(6),
@@ -31,11 +32,27 @@ export function customerFixtures() {
     line({ id: 't5', name: 'Demo Church', slug: 'demo-church', demo: true, summary: '22 of 22 phones online', phones: { online: 22, offline: 0, unknown: 0, total: 22, no_phone: 0 },
       last_change: { at: ago(600), words: 'Headquarters: All phones online' } }),
   ]
-  const totals = { organizations: 4, phone_systems: 4, down: 1, attention: 1, problems: 3, online: 15, total: 19, demo: 1, state: 'down',
-    summary: '2 of 4 phone systems need attention · 15 of 19 phones online across 4 organizations' }
-  const LINES = { as_of: ago(0), customers: CUSTOMERS, totals }
-  const engine = (name, state) => ({ id: name === 'demo-sim' ? 'i2' : 'i1', name, state })
-  const STAFF = { as_of: ago(0), totals, customers: CUSTOMERS.map((c) => ({ ...c, access: null,
+  // The totals as customers.answer and pane.across make them from these lines (the demo left out), so a shot's totals agree with its list:
+  // down 2, attention 0, "2 of 4 phone systems need attention · 15 of 19 phones online across 4 organizations". Only the fixtures' cases.
+  const RANK = { down: 0, attention: 1, ok: 2, unknown: 3 }
+  const totalsOf = (lines) => {
+    const counted = lines.filter((c) => !c.demo)
+    const systems = counted.filter((c) => c.phone_system)
+    const known = counted.filter((c) => c.phones && c.phones.online !== null)
+    const sum = (rows, f) => rows.reduce((n, c) => n + f(c), 0)
+    const [down, attention] = ['down', 'attention'].map((st) => counted.filter((c) => c.state === st).length)
+    const [online, total] = ['online', 'total'].map((k) => sum(known, (c) => c.phones[k]))
+    return { organizations: counted.length, phone_systems: systems.length, down, attention, problems: sum(counted, (c) => c.open), online, total,
+      demo: lines.length - counted.length, state: systems.reduce((w, c) => (RANK[c.state] < RANK[w] ? c.state : w), 'unknown'),
+      summary: [down + attention ? `${down + attention} of ${systems.length} phone systems need attention` : null,
+        `${online} of ${total} phones online across ${counted.length} organization${counted.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ') }
+  }
+  const linesOf = (customers) => ({ as_of: ago(0), customers, totals: totalsOf(customers) })
+  const LINES = linesOf(CUSTOMERS)
+  // the default technician of scripts/screenshots.mjs (customers-tech) has three of them: Cedar Works, Birch Co and Elm Street Dental
+  const TECH_LINES = linesOf(CUSTOMERS.filter((c) => ['t1', 't2', 't3'].includes(c.id)))
+  const engine = (name, state, lag_s = 12) => ({ id: name === 'demo-sim' ? 'i2' : 'i1', name, state, lag_s })
+  const STAFF = { ...LINES, customers: CUSTOMERS.map((c) => ({ ...c, access: null,
     instance: c.demo ? engine('demo-sim', 'ok') : engine('live-a', 'ok'),
     carrier: c.id === 't3' ? { state: 'down', since: ago(6) } : c.id === 't1' ? { state: 'some_down', since: ago(30) } : { state: 'up', since: null } })) }
 
@@ -68,6 +85,7 @@ export function customerFixtures() {
   }
   return {
     customers: { '/monitor/customers': [200, LINES] },
+    tech: { '/monitor/customers': [200, TECH_LINES] },
     staff: { '/monitor/customers?all=true': [200, STAFF], '/platform/instances': [200, INSTANCES], '/platform/monitor': [200, MONITOR],
              '/platform/organizations': [200, CUSTOMERS.map((c) => ({ id: c.id, name: c.name, status: c.status, plan_key: 'standard', home_region: 'us-east',
                partner_id: 'pa', products: c.id === 't1' ? ['console', 'vox'] : ['vox'] }))] },
