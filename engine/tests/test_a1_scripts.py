@@ -646,6 +646,55 @@ def test_coturn_install_stops_when_the_relay_range_meets_freeswitchs_rtp_range(e
     assert not engine.state().get("coturn_installed") and not (engine.root / "etc/vox-gateway").exists()
 
 
+TURN_LOCAL = "-A OUTPUT -d 198.51.100.60/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination 10.10.0.60"
+
+
+def test_coturn_config_behind_nat_reports_the_public_relay_and_allows_freeswitchs_public_address():
+    """CT 600 is behind NAT (FreeSWITCH's autonat; its candidate ACL is wan.auto): with --external-ip the relayed address is reported as
+    the public one, and FreeSWITCH's public address (what its SDP names) is the one peer beside the media address (P12, 2026-12-12)."""
+    run = lambda *a: subprocess.run(["bash", str(REPO / "engine/coturn/install.sh"), *a], capture_output=True, text=True)   # noqa: E731
+    r = run("--print-config", "10.10.0.21", "10.10.0.21", "--external-ip", "198.51.100.21")
+    assert r.returncode == 0, r.stderr
+    conf = _conf(r.stdout)
+    assert [v for k, v in conf if k == "external-ip"] == ["198.51.100.21/10.10.0.21"]
+    assert [v for k, v in conf if k == "allowed-peer-ip"] == ["10.10.0.21", "198.51.100.21"]
+    assert [v for k, v in conf if k == "denied-peer-ip"] == ["0.0.0.0-255.255.255.255", "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]
+    assert dict(conf)["relay-ip"] == dict(conf)["listening-ip"] == "10.10.0.21" and "{{" not in r.stdout
+    # Without the option the render is staging's, unchanged.
+    plain = _conf(run("--print-config", "10.10.0.21", "10.10.0.21").stdout)
+    assert "external-ip" not in dict(plain) and [v for k, v in plain if k == "allowed-peer-ip"] == ["10.10.0.21"]
+    for bad in ("10.1.2.3", "172.20.0.1", "192.168.1.1", "127.0.0.1", "0.0.0.0", "100.64.0.1", "169.254.1.1", "300.1.1.1", "x"):
+        assert run("--print-config", "10.10.0.21", "10.10.0.21", "--external-ip", bad).returncode == 2, bad
+    assert run("root@10.10.0.21", "key", "10.10.0.21", "10.10.0.21", "--test-cert", "--external-ip", "198.51.100.21").returncode == 2
+
+
+def test_coturn_install_behind_nat_needs_the_local_delivery_line(engine):
+    """Behind NAT, a packet from coturn to the engine's own public address would leave the host and come back through the colo router's
+    hairpin, past the relay drop line (which matches only over lo), to any port the router forwards. The installer refuses --external-ip
+    unless a nat OUTPUT line, live and saved, delivers UDP for the public address on the host itself."""
+    key = str(engine.tmp / "key")
+    (engine.root / "etc/coturn/tls").mkdir(parents=True)
+    for f in ("turn.crt", "turn.key"):                                      # a real certificate, put there by hand (no --test-cert)
+        (engine.root / "etc/coturn/tls" / f).write_text("-----BEGIN TEST-----\n")
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    args = ["root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--external-ip", "198.51.100.60"]
+    r = engine.run("engine/coturn/install.sh", *args)
+    assert r.returncode != 0 and "photonvox-a1-turn-local" in r.stderr and "Nothing changed" in r.stderr, r.stdout + r.stderr
+    assert not engine.state().get("coturn_installed") and not (engine.root / "etc/turnserver.conf").exists()
+    s = engine.state()
+    s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})["OUTPUT"].append(TURN_LOCAL)
+    engine.write_state(s)
+    assert engine.run("engine/coturn/install.sh", *args).returncode != 0          # live but not saved: a reboot would lose it
+    rules = engine.root / "etc/iptables/rules.v4"
+    rules.write_text(rules.read_text() + "*nat\n:OUTPUT ACCEPT [0:0]\n" + TURN_LOCAL + "\nCOMMIT\n")
+    r = engine.run("engine/coturn/install.sh", *args)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = _conf((engine.root / "etc/turnserver.conf").read_text())
+    assert ("external-ip", "198.51.100.60/10.10.0.60") in lines and [v for k, v in lines if k == "allowed-peer-ip"] == ["10.10.0.60", "198.51.100.60"]
+    secret = (engine.home / ".config/photonvox/turn-10.10.0.60.secret").read_text().strip()
+    assert secret not in r.stdout + r.stderr + engine.log_file.read_text()
+
+
 # ---------------------------------------------------------------------------------------------------------------- a1-firewall.sh
 
 A1_LINES = [

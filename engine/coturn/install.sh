@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 # coturn on an engine (docs/A1-PLAN.md §12.3), run by the lead from the runner:
-#   engine/coturn/install.sh <user@host> <ssh key> <listen ip> <media ip> [--test-cert]
-#   engine/coturn/install.sh --print-config <listen ip> <media ip>        the configuration it would write (no secret), for review
+#   engine/coturn/install.sh <user@host> <ssh key> <listen ip> <media ip> [--test-cert] [--external-ip <public ip>]
+#   engine/coturn/install.sh --print-config <listen ip> <media ip> [--external-ip <public ip>]
+#                                                                           the configuration it would write (no secret), for review
 #   e.g. engine/coturn/install.sh root@10.10.0.60 ~/.ssh/vox_staging 10.10.0.60 10.10.0.60 --test-cert      (staging, L1)
+# --external-ip is for an engine behind NAT (CT 600: FreeSWITCH's autonat, docs/DEPLOY.md "Proposed for GATE A1a"; P12, 2026-12-12). There
+# FreeSWITCH's SDP names its public address (ext-rtp-ip) and its candidate ACL is wan.auto, so (1) coturn must report its relayed address
+# as the public one (external-ip=<public>/<listen>), or FreeSWITCH refuses the relay candidate, and (2) the peer a device asks coturn to
+# reach is the public address, which is allowed beside <media ip>. A packet from coturn to the engine's own public address must never
+# leave the host (the colo router would hairpin it back past the relay drop line, to any port it forwards), so the installer then also
+# requires a nat OUTPUT line, live and in rules.v4, commented photonvox-a1-turn-local, that delivers UDP for the public address to
+# <media ip> on the host itself: `-A OUTPUT -d <public>/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT
+# --to-destination <media ip>` (engine/live/a1-firewall.sh writes it on CT 600). The relay drop line then sees those packets over lo.
+# UNPROVEN on staging (no NAT there): GATE A1a proves it with relay-only calls on CT 600 before devices are given the TURN servers.
 # What it does on the engine:
 #   - checks first (nothing changed if one fails): 3478 and 5349 free or already coturn's; the relay range clear of FreeSWITCH's RTP range
 #     (switch.conf.xml, 16384-32768 when unset); and the relay drop line live and in /etc/iptables/rules.v4, ahead of `-i lo -j ACCEPT`:
@@ -24,22 +34,42 @@ set -euo pipefail
 cd "$(dirname "$0")"
 MIN_PORT=49152 MAX_PORT=49407
 ipv4() { [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] && for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || return 1; done; }
-render() {   # render <host> <listen ip> <media ip> <rtp range>: the configuration without its secret line
+render() {   # render <host> <listen ip> <media ip> <rtp range> [<external ip>]: the configuration without its secret line
+  local ext=() peer=()
+  if [ -n "${5:-}" ]; then
+    ext=(-e "s#^relay-ip=.*#&\\n\\n\\# Behind NAT: the relayed address is reported as the public one (FreeSWITCH's candidate ACL is wan.auto)\\nexternal-ip=$5/$2#")
+    peer=(-e "s#^allowed-peer-ip=.*#&\\n\\# FreeSWITCH's public address, as its SDP names it (delivered on this host by the photonvox-a1-turn-local nat line)\\nallowed-peer-ip=$5#")
+  fi
   sed -e "s/{{HOST}}/$1/g" -e "s/{{LISTEN_IP}}/$2/g" -e "s/{{MEDIA_IP}}/$3/g" -e "s/{{RTP_RANGE}}/$4/g" \
-      -e "s/{{MIN_PORT}}/$MIN_PORT/g" -e "s/{{MAX_PORT}}/$MAX_PORT/g" -e "s/{{REALM}}/photonvox/g" turnserver.conf.tmpl
+      -e "s/{{MIN_PORT}}/$MIN_PORT/g" -e "s/{{MAX_PORT}}/$MAX_PORT/g" -e "s/{{REALM}}/photonvox/g" "${ext[@]}" "${peer[@]}" turnserver.conf.tmpl
 }
-
-if [ "${1:-}" = --print-config ]; then
-  [ $# = 3 ] && ipv4 "$2" && ipv4 "$3" || { echo "usage: install.sh --print-config <listen ip> <media ip>" >&2; exit 2; }
-  render "<host>" "$2" "$3" "16384-32768"
+# --external-ip <ip> (or --external-ip=<ip>): a public IPv4 address, never private, loopback, a wildcard or the listen address.
+public_ipv4() {
+  ipv4 "$1" && [[ ! "$1" =~ ^(0|10|127)\. ]] && [[ ! "$1" =~ ^192\.168\. ]] && [[ ! "$1" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]] \
+    && [[ ! "$1" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]] && [[ ! "$1" =~ ^169\.254\. ]]
+}
+TESTCERT=0 EXT='' ARGS=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --test-cert) TESTCERT=1 ;;
+    --external-ip) [ $# -ge 2 ] || { echo "--external-ip takes the engine's public IPv4 address" >&2; exit 2; }; EXT=$2; shift ;;
+    --external-ip=*) EXT=${1#*=} ;;
+    --print-config) ARGS+=("$1") ;;
+    --*) echo "unknown option $1 (known: --test-cert, --external-ip, --print-config)" >&2; exit 2 ;;
+    *) ARGS+=("$1") ;;
+  esac
+  shift
+done
+[ -z "$EXT" ] || public_ipv4 "$EXT" || { echo "--external-ip must be the engine's public IPv4 address (not private, loopback or a wildcard)" >&2; exit 2; }
+if [ "${ARGS[0]:-}" = --print-config ]; then
+  [ ${#ARGS[@]} = 3 ] && ipv4 "${ARGS[1]}" && ipv4 "${ARGS[2]}" \
+    || { echo "usage: install.sh --print-config <listen ip> <media ip> [--external-ip <public ip>]" >&2; exit 2; }
+  render "<host>" "${ARGS[1]}" "${ARGS[2]}" "16384-32768" "$EXT"
   exit 0
 fi
-TESTCERT=0 ARGS=()
-for a in "$@"; do
-  case $a in --test-cert) TESTCERT=1 ;; --*) echo "unknown option $a (known: --test-cert, --print-config)" >&2; exit 2 ;; *) ARGS+=("$a") ;; esac
-done
+[ "$TESTCERT" = 0 ] || [ -z "$EXT" ] || { echo "--test-cert is for staging; an engine behind NAT (--external-ip) takes a real certificate" >&2; exit 2; }
 set -- "${ARGS[@]}"
-[ $# = 4 ] || { echo "usage: engine/coturn/install.sh <user@host> <ssh key> <listen ip> <media ip> [--test-cert]" >&2; exit 2; }
+[ $# = 4 ] || { echo "usage: engine/coturn/install.sh <user@host> <ssh key> <listen ip> <media ip> [--test-cert] [--external-ip <public ip>]" >&2; exit 2; }
 DEST=$1 KEY=$2 LISTEN=$3 MEDIA=$4
 HOST=${DEST#*@}
 [[ "$DEST" =~ ^[a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+$ ]] || { echo "the destination must be user@host" >&2; exit 2; }
@@ -61,9 +91,9 @@ fi
 chmod 600 "$LOCAL"
 
 # 1. Checks, then the package (its own start held back).
-RTP=$(on "bash -s -- $MIN_PORT $MAX_PORT $MEDIA" <<'REMOTE'
+RTP=$(on "bash -s -- $MIN_PORT $MAX_PORT $MEDIA ${EXT:-none}" <<'REMOTE'
 set -euo pipefail
-MIN=$1 MAX=$2 MEDIA=$3
+MIN=$1 MAX=$2 MEDIA=$3 EXT=$4
 f=/etc/freeswitch/autoload_configs/switch.conf.xml
 get() { [ -f $f ] && sed -n "s/^[[:space:]]*<param name=\"$1\" value=\"\([0-9]*\)\".*/\1/p" $f | tail -n 1 || true; }
 start=$(get rtp-start-port); end=$(get rtp-end-port); start=${start:-16384}; end=${end:-32768}
@@ -75,6 +105,13 @@ lo=$(iptables -S INPUT | grep -nxF -- '-A INPUT -i lo -j ACCEPT' | head -n 1 | c
   echo "STOP: no INPUT line, live and in /etc/iptables/rules.v4 ahead of '-A INPUT -i lo -j ACCEPT', drops UDP from the relay ports" \
     "$MIN-$MAX to $MEDIA outside FreeSWITCH's RTP range $start-$end. Without it a TURN client reaches every UDP port on $MEDIA." \
     "On staging: engine/staging/a1-firewall.sh apply. Nothing changed" >&2; exit 1; }
+if [ "$EXT" != none ]; then
+  local_line="-A OUTPUT -d $EXT/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination $MEDIA"
+  { iptables -t nat -S OUTPUT | grep -qxF -- "$local_line" && grep -qxF -- "$local_line" /etc/iptables/rules.v4 2> /dev/null; } || {
+    echo "STOP: no nat OUTPUT line, live and in /etc/iptables/rules.v4, delivers UDP for the public address $EXT to $MEDIA on this host" \
+      "(comment photonvox-a1-turn-local). Without it coturn's packets to $EXT leave the host and come back past the relay drop line." \
+      "On CT 600: engine/live/a1-firewall.sh apply. Nothing changed" >&2; exit 1; }
+fi
 others=$(ss -H -lntup | awk '$5 ~ /:(3478|5349)$/ && $0 !~ /"turnserver"/' || true)
 [ -z "$others" ] || { echo "STOP: something else listens on 3478 or 5349; nothing changed:" >&2; echo "$others" >&2; exit 1; }
 if ! dpkg-query -W -f='${Status}' coturn 2>/dev/null | grep 'install ok installed' > /dev/null; then
@@ -96,7 +133,7 @@ REMOTE
 )
 
 # 2. The configuration and the gateway's credential: the secret is the first line of ssh's input, the configuration the rest.
-{ head -n 1 "$LOCAL"; render "$HOST" "$LISTEN" "$MEDIA" "$RTP"; } | on "set -euo pipefail; umask 027; IFS= read -r s
+{ head -n 1 "$LOCAL"; render "$HOST" "$LISTEN" "$MEDIA" "$RTP" "$EXT"; } | on "set -euo pipefail; umask 027; IFS= read -r s
   f=/etc/turnserver.conf
   { cat; printf 'static-auth-secret=%s\n' \"\$s\"; } > \$f.new
   chown root:turnserver \$f.new; chmod 0640 \$f.new
@@ -105,7 +142,8 @@ REMOTE
   umask 077; mkdir -p /etc/vox-gateway/credentials; chmod 700 /etc/vox-gateway/credentials
   printf '%s\n' \"\$s\" > /etc/vox-gateway/credentials/turn-secret.new; chmod 600 /etc/vox-gateway/credentials/turn-secret.new
   mv /etc/vox-gateway/credentials/turn-secret.new /etc/vox-gateway/credentials/turn-secret"
-echo "$HOST: /etc/turnserver.conf written (relay $MIN_PORT-$MAX_PORT, peers: $MEDIA only; RTP is $RTP), and vox-gateway's turn-secret, from $LOCAL"
+echo "$HOST: /etc/turnserver.conf written (relay $MIN_PORT-$MAX_PORT, peers: $MEDIA${EXT:+ and $EXT (external-ip $EXT/$LISTEN)} only; RTP is $RTP)," \
+  "and vox-gateway's turn-secret, from $LOCAL"
 
 # 3. The certificate, the restart, the checks.
 on "bash -s -- $LISTEN $TESTCERT" <<'REMOTE'
