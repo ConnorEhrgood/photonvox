@@ -1,3 +1,10 @@
+"""app.throttle: the sliding window, the sweep, the client key, and the same from several threads at once."""
+import itertools
+import sys
+import threading
+import time
+from collections import deque
+
 import pytest
 from fastapi import HTTPException
 
@@ -44,3 +51,100 @@ def test_only_the_hits_that_have_aged_out_are_forgotten():
     assert t.allow("a") and not t.allow("a")
     now[0] = 11                                   # the hit at 0 is out of the window, the one at 8 is not
     assert t.allow("a") and not t.allow("a")
+
+
+# ---- from several threads at once (FastAPI runs the sync routes that ask a throttle in its threadpool) ----
+# Before the lock, the first three failed on every run: the sweep walked the keys while another thread added one ("dictionary changed size
+# during iteration"), and two threads dropped the same aged-out hit, so one key let a request through past its limit. The last holds the
+# limit exactly with many threads on one key (the lock makes the check and the hit one step).
+
+def hammer(threads, work):
+    """Runs work(n) on `threads` threads started together, switching threads as often as the interpreter can; the errors they raised."""
+    errors, start = [], threading.Barrier(threads)
+
+    def run(n):
+        start.wait()
+        try:
+            work(n)
+        except Exception as e:                    # noqa: BLE001 (what the threadpool would have turned into a 500)
+            errors.append(repr(e))
+
+    switch = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        ts = [threading.Thread(target=run, args=(n,)) for n in range(threads)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+    finally:
+        sys.setswitchinterval(switch)
+    return errors
+
+
+def test_many_threads_with_new_keys_while_the_sweep_runs():
+    """Keys a stranger makes up (a guessed token, an address) arrive from every thread while the sweep forgets the old ones."""
+    for _round in range(3):
+        clock = [0.0]
+        t = Throttle(3, 1.0, clock=lambda: clock[0])
+        names = itertools.count()
+
+        def work(n):
+            for _ in range(2000):
+                assert t.allow(f"k{next(names)}"), "a new key is always allowed"
+                clock[0] += 0.01                  # the window empties every 100 calls, so the sweep runs throughout
+        assert hammer(8, work) == []
+        assert len(t.hits) <= 8 * 2000
+
+
+def test_one_key_from_many_threads_as_its_hits_age_out():
+    """One organization's polls (or one address's pairing attempts) on every thread, its hits ageing out and the sweep forgetting it."""
+    for _round in range(3):
+        clock = [0.0]
+        t = Throttle(2, 1.0, clock=lambda: clock[0])
+
+        def work(n):
+            for _ in range(3000):
+                t.allow("same")
+                clock[0] += 0.3
+        assert hammer(8, work) == []
+
+
+class SlowDeque(deque):
+    """A key's hits that hand the interpreter to another thread each time the oldest is read: between a thread finding the oldest hit
+    aged out and dropping it."""
+
+    def __getitem__(self, i):
+        value = super().__getitem__(i)
+        time.sleep(0.005)
+        return value
+
+
+def test_two_threads_never_drop_the_same_aged_out_hit():
+    """One hit aged out, one still in the window, room for one more: exactly one of two requests at once is allowed. Without the lock both
+    found the old hit aged out and each dropped one (the second, the hit still in the window), so both were allowed."""
+    clock = [0.0]
+    t = Throttle(2, 10.0, clock=lambda: clock[0])
+    assert t.allow("k")                           # at 0
+    clock[0] = 9.0
+    assert t.allow("k")                           # at 9: the limit
+    clock[0] = 10.5
+    assert t.allow("other")                       # the sweep runs now (and keeps k: its last hit is recent), not during the race
+    t.hits["k"] = SlowDeque(t.hits["k"])
+    clock[0] = 10.6                               # the hit at 0 has aged out, the one at 9 has not
+    allowed = []
+    assert hammer(2, lambda n: allowed.append(t.allow("k"))) == []
+    assert sorted(allowed) == [False, True]
+    assert list(t.hits["k"]) == [9.0, 10.6]
+
+
+def test_the_limit_holds_exactly_under_concurrent_use():
+    for _round in range(20):
+        t = Throttle(40, 60.0, clock=lambda: 5.0)
+        allowed = [0] * 8
+
+        def work(n):
+            for _ in range(25):
+                allowed[n] += t.allow("same")
+        assert hammer(8, work) == []
+        assert sum(allowed) == 40
