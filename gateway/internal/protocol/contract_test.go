@@ -331,7 +331,7 @@ func TestTheEnumsAndCodesAreTheSchemas(t *testing.T) {
 	if !slices.Equal(closes, CloseCodes) {
 		t.Errorf("close codes: schema %v, Go %v", closes, CloseCodes)
 	}
-	if want := []string{FeatureHold, FeatureDTMF, FeatureTransfer, FeaturePark, FeaturePresence}; !strings.Contains(
+	if want := []string{FeatureHold, FeatureDTMF, FeatureTransfer, FeaturePark, FeaturePresence, FeaturePresenceStale}; !strings.Contains(
 		at(t, schema, "#/$defs/feature/description").(string), strings.Join(want, ", ")) {
 		t.Errorf("the schema's feature list is not %v", want)
 	}
