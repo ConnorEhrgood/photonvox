@@ -243,7 +243,7 @@ export interface EngineColumn {
 }
 
 /** Grandstream's view of an extension, from Step 4's phones on it: "Not connected yet" (neutral) until Photon's GDMS account is. */
-export type GdmsState = 'not_connected' | 'no_phone' | 'adding' | 'removing' | 'failed' | 'online' | 'abnormal' | 'offline' | 'missing' | 'unknown' | 'stale'
+export type GdmsState = 'not_connected' | 'no_phone' | 'adding' | 'removing' | 'failed' | 'online' | 'abnormal' | 'offline' | 'missing' | 'unknown' | 'earlier' | 'stale'
 export interface GdmsColumn {
   state: GdmsState
   tone: Tone

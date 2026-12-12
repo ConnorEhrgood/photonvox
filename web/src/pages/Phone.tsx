@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
-import type { CheckResult, DeviceDetail, Expect, ExtensionDetail, Tone } from '../api/monitor'
+import type { CheckResult, DeviceDetail, Expect, ExtensionDetail, PhoneAction, Tone } from '../api/monitor'
 import { classLabel, devicesLine, FromLine, since, ToneBadge, VerdictBadge } from '../components/Extensions'
 import { REFRESH_MS } from '../components/PhonesCard'
 import { Problems } from '../components/Problems'
@@ -13,13 +13,25 @@ import { usePolling } from '../lib/usePolling'
 import { NotForYou } from './Hubs'
 
 const VIEW = 'vox.phone_system.view'
-/** The expectation's choices as the select says them (rules.EXPECT). */
+/** The expectation's choices as the select says them (rules.EXPECT), short enough to read closed on a phone; the hint under the select
+ *  says what the choice means for this extension (expect.words). */
 export const EXPECT_LABEL: Record<Expect, string> = {
-  auto: 'Automatically, once a phone has connected', yes: 'Expected: a phone belongs here', no: 'Not monitored',
+  auto: 'Automatically', yes: 'Expected: a phone belongs here', no: 'Not monitored',
 }
-/** What needs Grandstream GDMS or phone enrollment: listed disabled, with the server's reason, until it exists (STEP5-PLAN §3.12). */
+/** The phone's own controls PhotonVox can't do yet (rebooting, re-provisioning or resetting it through GDMS, moving it): listed disabled,
+ *  with the server's reason, until they are built (STEP5-PLAN §3.12). */
 const LATER = ['reboot', 'reprovision', 'factory_reset', 'move']
 const EDGE: Record<Tone, string> = { good: ' ph-edge ph-edge-ok', info: ' ph-edge ph-edge-info', warning: ' ph-edge ph-edge-warning', error: ' ph-edge ph-edge-error', neutral: '' }
+
+/** The disabled actions grouped by their reason, in order: one sentence under the buttons it explains (each button described by it). */
+export function reasons(actions: PhoneAction[]): [string, PhoneAction[]][] {
+  const out = new Map<string, PhoneAction[]>()
+  for (const a of actions) {
+    const why = a.why ?? 'Not on this page yet.'
+    out.set(why, [...(out.get(why) ?? []), a])
+  }
+  return [...out]
+}
 
 /** When a device must register again, at the monitor's last read: "within 5 min". */
 export const renews = (s: number | null) => (s === null ? '—' : s < 90 ? `within ${s} s` : `within ${Math.round(s / 60)} min`)
@@ -71,7 +83,8 @@ function Extension() {
         <p className="pv-ext-verdict-head"><VerdictBadge v={x.verdict} /> <span>{x.verdict.words}<span className="ph-hint">{since(x.verdict.since, tz)}</span></span></p>
         <dl className="pv-ext-sources">
           <div><dt>Phone system</dt><dd>{x.engine.words ?? '—'}</dd></div>
-          <div><dt>Grandstream</dt><dd><ToneBadge tone={x.gdms.tone}>{x.gdms.words}</ToneBadge></dd></div>
+          <div><dt>Grandstream</dt><dd><ToneBadge tone={x.gdms.tone}>{x.gdms.words}</ToneBadge>
+            {x.gdms.since && <small className="ph-hint"> Last read {whenIn(x.gdms.since, tz)}</small>}</dd></div>
         </dl>
         <FromLine sources={x.sources} tz={tz} />
       </div>
@@ -105,7 +118,7 @@ function Extension() {
       <section className="pv-ext-part" aria-labelledby="grandstream">
         <h2 id="grandstream" className="pv-h">Grandstream</h2>
         {x.gdms.state === 'not_connected'
-          ? <p className="ph-hint">Not connected yet. Each phone’s own status, and rebooting or re-provisioning it, arrive with Grandstream GDMS.</p>
+          ? <p className="ph-hint">Not connected yet. Each phone’s own status shows here once Photon’s Grandstream GDMS account is connected.</p>
           : x.phones.length === 0
             ? <p className="ph-hint">No phone was added on this extension through Grandstream GDMS. {can('vox.phone.enroll') && <Link to={at('/phones/add')}>Add phones</Link>}</p>
             : (
@@ -143,10 +156,10 @@ function Extension() {
           )}
           {later.length > 0 && (
             <ul className="pv-plain pv-ext-later">
-              {later.map((a) => (
-                <li key={a.key}>
-                  <button className="ph-btn ph-btn-secondary ph-btn-sm" type="button" disabled aria-describedby={`why-${a.key}`}>{a.label}</button>
-                  {' '}<small className="ph-hint" id={`why-${a.key}`}>{a.why ?? 'Not on this page yet.'}</small>
+              {reasons(later).map(([why, acts], i) => (
+                <li key={why}>
+                  {acts.map((a) => <button key={a.key} className="ph-btn ph-btn-secondary ph-btn-sm" type="button" disabled aria-describedby={`why-${i}`}>{a.label}</button>)}
+                  {' '}<small className="ph-hint" id={`why-${i}`}>{why}</small>
                 </li>
               ))}
             </ul>

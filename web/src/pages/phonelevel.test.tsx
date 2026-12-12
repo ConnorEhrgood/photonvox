@@ -43,10 +43,11 @@ const listRoutes = (list: unknown, extra: Record<string, unknown> = {}) => ({
   [`GET ${B}/phones/ext`]: list, [`GET ${B}/phones`]: [], [`GET ${B}/sites`]: SITES.map((s) => ({ ...s, address: '', timezone: 'America/New_York' })), ...extra })
 
 const action = (key: string, label: string, available = true, why: string | null = null): PhoneAction => ({ key, label, available, why })
-const GDMS_WHY = 'Needs Grandstream GDMS (arrives with Step 4).'
+const GDMS_WHY = 'Not available yet: PhotonVox can\'t reboot, re-provision or reset a phone through Grandstream GDMS.'
+const MOVE_WHY = 'Not available yet: moving a phone to another user isn\'t built.'
 const ACTIONS = [action('check', 'Check now'), action('expect', 'Monitor this extension'), action('acknowledge', 'Acknowledge the problem'),
   action('unreachable', 'Where calls go while this phone is offline'), action('reboot', 'Reboot', false, GDMS_WHY), action('reprovision', 'Re-provision', false, GDMS_WHY),
-  action('factory_reset', 'Factory reset', false, GDMS_WHY), action('move', 'Move to another user', false, 'Arrives with phone enrollment (Step 4).')]
+  action('factory_reset', 'Factory reset', false, GDMS_WHY), action('move', 'Move to another user', false, MOVE_WHY)]
 const device = (o: Record<string, unknown> = {}) => ({ class: 'desk', name: 'Grandstream GXP2170', vendor: 'Grandstream', model: 'GXP2170', firmware: '1.0.11.23',
   profile: 'internal', ping: 'Not answering pings', expires_s: 300, ...o })
 const DETAIL = (o: Partial<ExtensionDetail> = {}): ExtensionDetail => {
@@ -191,6 +192,28 @@ describe('an extension’s page', () => {
     expect(within(screen.getByRole('region', { name: 'Grandstream' })).getByText(/Not connected yet\. Each phone’s own status/)).toBeInTheDocument()
   })
 
+  it('says when Grandstream last read a phone whose reading came before the change, and the verdict is the phone system’s', async () => {
+    const earlier = { state: 'earlier' as const, tone: 'neutral' as const, words: 'Not checked since the change', since: '2026-11-12T19:56:00Z', phones: 1 }
+    one(DETAIL({ gdms: earlier, sources: { ...SOURCES, gdms: { state: 'connected', as_of: null } }, phones: [{ id: 'p1', mac: '00:0B:82:ED:16:CF', model: 'GRP2602G',
+      state: 'ready', status: 'online', firmware: '1.0.5.15', checked_at: '2026-11-12T19:56:00Z', adopted: false, error: null, words: 'Not checked since the change', tone: 'neutral' }] }))
+    const card = (await screen.findByText('Not connected: the phone, its network cable or its power.')).closest('.pv-ext-verdict')!
+    expect(card).toHaveTextContent('GrandstreamNot checked since the change Last read 2:56 PM')
+    expect(within(card as HTMLElement).getByText('Not checked since the change').className).toBe('ph-badge')
+    const gs = screen.getByRole('region', { name: 'Grandstream' })
+    expect(gs).toHaveTextContent('GRP2602G MAC 00:0B:82:ED:16:CF Not checked since the change')
+    expect(gs).toHaveTextContent('Firmware 1.0.5.15 · read 2:56 PM')
+  })
+
+  it('an extension not monitored reads gray, never red, beside its badge', async () => {
+    const off = row({ id: 'e104', extension: '104', name: 'Conference room', state: 'offline', monitored: false, expect: 'no',
+      verdict: verdict({ code: 'offline', tone: 'neutral', whose: 'phone', words: 'Not connected: the phone, its network cable or its power.' }) })
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: listRoutes(LIST({ rows: [ROWS[1], off] })) })
+    const ext = await screen.findByRole('region', { name: 'Extensions' })
+    const last = within(ext).getAllByRole('row').slice(-1)[0]
+    expect(within(last).getAllByRole('cell')[1].textContent).toMatch(/^Offline Not monitored/)
+    expect(within(last).getByText('Offline').className).toBe('ph-badge')
+  })
+
   it('lists what needs Grandstream GDMS disabled with its reason, and where calls go while the phone is offline', async () => {
     one(DETAIL())
     const can = await screen.findByRole('region', { name: 'What you can do' })
@@ -198,7 +221,9 @@ describe('an extension’s page', () => {
       expect(within(can).getByRole('button', { name })).toBeDisabled()
       expect(within(can).getByRole('button', { name })).toHaveAccessibleDescription(GDMS_WHY)
     }
-    expect(within(can).getByRole('button', { name: 'Move to another user' })).toHaveAccessibleDescription('Arrives with phone enrollment (Step 4).')
+    expect(within(can).getByRole('button', { name: 'Move to another user' })).toHaveAccessibleDescription(MOVE_WHY)
+    expect(within(can).getAllByText(GDMS_WHY)).toHaveLength(1)                                 // said once under the three buttons it explains
+    expect(can).not.toHaveTextContent('Step 4')                                              // what is missing, not a step
     expect(can).toHaveTextContent('While this phone is offline, calls to it go to voicemail.')
     expect(within(can).getByRole('link', { name: 'Where calls go at Main office' })).toHaveAttribute('href', '/org/t1/site/cw-main')
     const problem = screen.getByRole('region', { name: 'A problem' })
@@ -247,7 +272,7 @@ describe('an extension’s page', () => {
         return { expect: {} }
       } })
     const select = await screen.findByRole('combobox', { name: 'Monitor this extension' })
-    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Automatically, once a phone has connected', 'Expected: a phone belongs here', 'Not monitored'])
+    expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Automatically', 'Expected: a phone belongs here', 'Not monitored'])
     await userEvent.selectOptions(select, 'yes')
     expect(await screen.findByText('Expected: monitored even before a phone connects to it. Set by Ada Owner, 3:29 PM.')).toBeInTheDocument()
     expect(calls.filter((c) => c.method === 'PUT')[0].body).toEqual({ expect: 'yes' })
