@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The dashboard's screenshots from saved answers (real ones read from production, or the demo's): the page as it is built here, its API answered
-// from a file, at 1440x900 and 390x844. The file: {"org": {"name", "slug"}, "pages": {"": <the whole organization>, "<site slug>": <one site>}}.
+// from a file, at 1440x900, 820x1180 and 390x844 (the three sizes a changed page is looked at in).
+// The file: {"org": {"name", "slug"}, "pages": {"": <the whole organization>, "<site slug>": <one site>}}.
 //   node scripts/dashboard-shots.mjs <answers.json> <output dir>
 // SHOT_SCALE=2 for a picture a person will look at; SHOT_THEME=light for the light theme (the page is dark unless asked).
 // Output stays out of git (real customers' names and numbers). Chromium comes from Playwright's cache, as in screenshots.mjs.
@@ -17,7 +18,7 @@ const PORT = 5184
 const SCALE = Number(process.env.SHOT_SCALE || 1)
 const LIGHT = process.env.SHOT_THEME === 'light'
 const API = 'http://api.test'
-const SIZES = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
+const SIZES = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
 const cache = join(homedir(), '.cache/ms-playwright')
 const executablePath = join(cache, readdirSync(cache).find((d) => d.startsWith('chromium_headless_shell')), 'chrome-headless-shell-linux64/chrome-headless-shell')
 const ALL = ['vox.phone_system.view', 'vox.phone_system.build', 'vox.site.emergency', 'vox.number.manage', 'vox.members.view', 'vox.self.manage']

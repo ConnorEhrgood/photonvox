@@ -5,8 +5,11 @@ Checklist for the lead (STEP5-PLAN §6), written 2026-12-12 by WP11 on branch `s
 STEP5-PLAN §6 says what each step proves and its "done when"; this file says how, with the exact commands, what to expect, and each step's
 way back. Every command runs from the runner in the merged tree (`lead`, WP1-WP11), in one shell that has run the preamble below. The
 helpers it uses were written for it and tested without a host: `api/scripts/dev_s5_seed.py` (`scripts/dev-stack.sh seed-s5`; unit tests,
-and API tests on LXC 800), `engine/staging/step5/` (`phones.sh`, `monitor.yml`, `records.sql`, `usage_check.py`;
-`engine/tests/test_step5_staging.py`). None of them has met the engine yet: where one fails, fix it and say so in the BUILD-LOG.
+and API tests on LXC 800), `engine/staging/step5/` (`phones.sh`, `monitor.yml`, `calls.sql`, `records.sql`, `usage_check.py`;
+`engine/tests/test_step5_staging.py`, which also runs `calls.sql` and `records.sql` on a scratch PostgreSQL), and `scripts/demo-dashboard.sh
+s5` (S9). None of them has met the engine yet: where one fails, fix it and say so in the BUILD-LOG. Where a step departs from §6 it says
+so: S3 (`set-monitor staging`, not `demo-sim`), S8 (written call records before the comparison) and S9 (the test organization's pane, not
+the demo's).
 
 **Before starting** (STEP5-PLAN §6):
 - **Announce it.** Production's demo pane reads staging's agent (DEPLOY 2026-12-10), so S2 and S7 show there; A1's staging pieces share
@@ -113,7 +116,10 @@ S "rm -f /var/cache/fusionpbx/$H.configuration.sofia.conf && fs_cli -x 'sofia pr
 **Checks:** `S "fs_cli -x 'sofia status'"` lists `internal` RUNNING with its registrations; `regs demo.vox.test | wc -l` is still 22 and
 every one `Reachable`; `scripts/staging-check.sh` passes. Then on the dev PhotonVox (after S5's first two steps have brought it up):
 `ssh lxc800 "$DEV exec -T api python -m app.manage set-monitor staging pinging=internal"` (it prints the settings: `pinging_profiles`
-`["internal"]`, `app_profiles` `["apps"]`, `required_profiles` `["internal"]`, `live_every_s` 15). Whether the rescan applied the interval
+`["internal"]`, `app_profiles` `["apps"]`, `required_profiles` `["internal"]`, `live_every_s` 15). **Departs from §6 S3**, which names
+`demo-sim`: that instance is production's (DEPLOY.md, 2026-12-10), and the dev stack's demo was removed before the demo moved there, so
+the dev stack's instance on CT 610 is `staging` (`dev_entry_seed.py`), the one S5's organization uses. Production's `demo-sim` gets the same
+setting only with checkpoint A, after S10 keeps the pinging (DEPLOY.md). Whether the rescan applied the interval
 shows only in S5's measured time: if S5 measures P near 30 s more than expected, the rescan did not apply it, and a profile restart needs
 Connor's OK on the time (it drops every registration on `internal`, the demo's too). **Way back:**
 ```bash
@@ -182,11 +188,12 @@ sleep 330; problems                                        # the phone's problem
 ssh lxc800 "$DB -c \"update alert_setting set sites = jsonb_set(sites, '{$SITE_A,phone_offline_min}', '5') where tenant_id = '$ORG'\""
 t0=$(date +%s); $P pull a301; $P wait 301 offline $t0      # N within 60: the cable pull, measured from the pause
 problems                                                   # one phone_offline, no site_offline (the other three at site A are up)
-sleep 300; mail "Step 5 test"                              # exactly one: "PhotonVox: Step 5 test (dev): a phone is offline", to the owner
+sleep 330; mail "Step 5 test"                              # exactly one: "PhotonVox: Step 5 test (dev): a phone is offline", to the owner
 t1=$(date +%s); $P plug a301; $P wait 301 working $t1      # back within 60
 sleep 330; mail "Step 5 test"                              # exactly two: the start and "… back to normal"
 ```
-**Done when** (§6): both pulls read offline within 60 s of the pause, measured as printed; P (the ping detection time) is that time less
+The start email is due 5 minutes after the problem's `since` and is recorded at the monitor's next pass (every 15 s), then sent, so the
+count waits 330 s, not 300 (as the recoveries do). **Done when** (§6): both pulls read offline within 60 s of the pause, measured as printed; P (the ping detection time) is that time less
 the read's 15 s at most: if it is over 60 s, report P and shorten the interval (S3) or tune the debounce (§3.8). The email counts are
 exact: none with the alert off, one start and one recovery with it on. Also look at the rows: `ssh lxc800 "$DB -c \"select audience,
 event, status, to_address, subject from alert_mail where tenant_id = '$ORG' order by created_at\""` (sent, to the owner; staff never
@@ -250,8 +257,11 @@ with SystemSession() as s:
     s.commit()
 print(f"Authorization: Bearer {token}")
 EOF
-ssh lxc800 'curl -sS -H @- -w "\n%{http_code}\n" http://10.10.0.80:8113/integrations/console/v1/phone-systems' \
-  < ~/.config/photonvox/s5-console.header > ~/s5-feed.raw && tail -1 ~/s5-feed.raw && head -n -1 ~/s5-feed.raw > ~/s5-feed.json
+feed() {   # the feed's answer into ~/s5-feed.json; prints the HTTP status
+  ssh lxc800 'curl -sS -H @- -w "\n%{http_code}\n" http://10.10.0.80:8113/integrations/console/v1/phone-systems' \
+    < ~/.config/photonvox/s5-console.header > ~/s5-feed.raw && tail -1 ~/s5-feed.raw && head -n -1 ~/s5-feed.raw > ~/s5-feed.json
+}
+feed
 ```
 **Expected:** `200`. Validate it and map it (contract/console-feed/README.md, "Checking one answer by hand"):
 ```bash
@@ -269,14 +279,37 @@ started); the legacy keys (`ext_301_registered` … `ext_350_registered`, `regis
 `total_extension_count`, `cdr_count_7d`, `concurrent_calls_peak_month`, `trunk_sip_*` for `sipp-upstream`); `phone_<id>_registered`
 true for the door station 350.
 
+**Written call records** (rows, never calls), so the usage figures compared below are not all zero (§6: "the usage figures equal a
+direct read-only query"; on a domain with no records only the extension counts would be compared). `engine/staging/step5/calls.sql` writes
+six rows in s5.vox.test that ended 14 to 25 minutes ago: three outbound a-legs bridged to the `sipp-upstream` trunk (two answered, 290 s and
+185 s; one unanswered), an inbound call's a-leg and b-leg to the main office's number, and an internal call (302 to 303). Nothing is
+dialed; no row dials an emergency number. Then wait for the monitor's next usage read (every 300 s) to follow them:
+```bash
+GW=$(python3 -c 'import json, sys
+[p] = json.load(open(sys.argv[1]))["phoneSystems"]; print(next(t["engineGatewayId"] for t in p["trunks"] if t["id"] == "sipp-upstream"))' ~/s5-feed.json)
+[[ $GW =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && S "$PSQL -v gw=$GW" < engine/staging/step5/calls.sql
+tw=$(date -u -d '+10 seconds' +%Y-%m-%dT%H:%M:%SZ)        # a margin for the three hosts' clocks
+for i in $(seq 14); do feed > /dev/null; python3 -c 'import json, sys; from datetime import datetime as d
+u = json.load(open(sys.argv[1]))["sources"]["usage"]; f = lambda s: d.fromisoformat(s.replace("Z", "+00:00"))
+sys.exit(0 if u["state"] == "ok" and f(u["collectedAt"]) > f(sys.argv[2]) else 1)' ~/s5-feed.json "$tw" && echo "read after the rows" && break; sleep 30; done
+```
+**Expected:** `read after the rows` within 7 minutes (if not, the monitor's usage read is failing: its log). If the `[[ … ]]` test is
+false, the feed has no `sipp-upstream` trunk: stop and look at the instance's upstreams.
+
 **The usage figures against a direct read** of the same domain (read only on CT 610; the held numbers as the dev PhotonVox holds them):
 ```bash
 S "$PSQL" < engine/staging/step5/records.sql > ~/s5-records.json
 ssh lxc800 "$DB -c \"select coalesce(json_agg(json_build_object('number', number, 'carrier', carrier)), '[]') from held_number where tenant_id = '$ORG'\"" > ~/s5-held.json
 python3 engine/staging/step5/usage_check.py ~/s5-feed.json ~/s5-records.json ~/s5-held.json
+python3 -c 'import json, sys
+[p] = json.load(open(sys.argv[1]))["phoneSystems"]; print(p["totals"]); print([{k: v for k, v in t.items() if k != "engineGatewayId"} for t in p["trunks"]])' ~/s5-feed.json
 ```
-**Expected:** `equal: N figures` (exit 0). The figures are worked out at the feed's own `sources.usage.collectedAt`; the test domain has
-no calls, so nothing moves in between. Run this before the 911 record below, which adds a row.
+**Expected:** `equal: N figures` (exit 0). The figures are worked out at the feed's own `sources.usage.collectedAt`, so a read after it
+changes nothing. And they moved: `cdrCount7d` 6, `concurrentCallsPeakMonth` 3; `sipp-upstream`: `minutesMonth` and
+`minutesMonthOutbound` 7.9, `minutesMonthInbound` 0.0, `channelsPeakMonth` 3, `minutesToday` 7.9 (unless New York's midnight fell in the
+last half hour: then both sides split them the same way). Inbound minutes stay 0 on both sides: the seed holds its numbers with the
+carrier `htc`, not the instance's `sipp-upstream`, so no trunk claims a call to them (`figures.on_trunk`); S8 proves the outbound, total
+and peak figures and the extension counts, not inbound minutes per trunk. Run this before the 911 record below, which adds a row.
 
 **A written 911 call record** (a row, never a call) from Ana Ruiz (301), whose end is now, so the monitor's 911 look (every 60 s, records
 ended in the last 10 minutes) finds it:
@@ -290,21 +323,34 @@ S "$PSQL -c \"insert into v_xml_cdr (xml_cdr_uuid, domain_uuid, extension_uuid, 
 sleep 75; problems                     # emergency_call (call:5e500000-…-000000000911), "911 was called from Ana Ruiz (301) at Main office."
 mail "911 was called"                  # two: the owner's ("PhotonVox: Step 5 test (dev): 911 was called") and staff's copy
 ```
-**Done when:** the feed validates and maps, its usage figures equal the direct read, the 911 record opens `emergency_call` and puts
+**Done when:** the feed validates and maps, its usage figures equal the direct read with the written calls counted, the 911 record opens `emergency_call` and puts
 exactly one email per audience in the sink (§6 said "one email"; WP7 copies Photon staff on every 911 call, so there are two files).
-**Way back:** `S "$PSQL -c \"delete from v_xml_cdr where xml_cdr_uuid = '5e500000-0000-4000-8000-000000000911'\""`; revoke the token:
+**Way back:** the rows S8 wrote (its six calls and the 911 record):
+```bash
+S "$PSQL -c \"delete from v_xml_cdr where xml_cdr_uuid in ('5e500000-0000-4000-8000-000000000911', '5e500000-0000-4000-8000-0000000008c1',
+   '5e500000-0000-4000-8000-0000000008c2', '5e500000-0000-4000-8000-0000000008c3', '5e500000-0000-4000-8000-0000000008c4',
+   '5e500000-0000-4000-8000-0000000008c5', '5e500000-0000-4000-8000-0000000008c6')\""
+```
+Revoke the token:
 `ssh lxc800 "$DB -c \"update integration_token set revoked_at = now() where tenant_id = '$ORG' and revoked_at is null\""` and
 `rm ~/.config/photonvox/s5-console.header`.
 
-## S9. The dev PhotonVox's demo pane at three sizes (demo data only, never Hickory's)
+## S9. The pane at three sizes: Step 5's test organization (fictional data only, never Hickory's)
 
-With S5's monitor still on (it reads the demo's simulated instance too):
+**Departs from §6 S9**, which shoots "the dev PhotonVox's demo pane": the dev stack has no demo. Its demo was removed before the demo was
+seeded in production on 2026-12-10 (DEPLOY.md), and seeding it again on the dev stack would publish `demo.vox.test` to CT 610, which is
+production's demo domain; `scripts/demo-dashboard.sh` alone would stop at the demo's missing phone system. So S9 shoots the Step 5 test
+organization (fictional: "Step 5 test (dev)", s5.vox.test), whose pane the monitor has been filling since S5. Run it before S10 (the
+phones still up, the monitor still on):
 ```bash
-scripts/demo-dashboard.sh > ~/s5-demo-answers.json && (cd web && node scripts/dashboard-shots.mjs ~/s5-demo-answers.json ~/s5-demo-shots)
+scripts/demo-dashboard.sh s5 > ~/s5-answers.json && (cd web && node scripts/dashboard-shots.mjs ~/s5-answers.json ~/s5-shots)
 ```
-Look at every shot (1440×900, 820×1180, 390×844): the Phones card from the monitor, no horizontal scroll. Expect the demo's 22 phones
-working and the conference room (110) among the "extensions without a phone": decision 5 says the demo's seed marks every demo endpoint
-expected so that it reads offline, but `manage demo seed` marks none (not built; STEP5-PLAN WP11 as built). Way back: none.
+Nine shots (the whole organization, Main office and Annex, each at 1440×900, 820×1180 and 390×844); look at every one: the Phones card from
+the monitor with every phone and the door station working, no site problem (S8's 911 problem listed while it is open), and no horizontal
+scroll (the script prints `HORIZONTAL SCROLL` beside a shot that has one). The demo's own pane (the 22 simulated phones and the conference
+room, 110, among the "extensions without a phone": decision 5 says the demo's seed marks every demo endpoint expected so that it reads
+offline, but `manage demo seed` marks none; STEP5-PLAN WP11 as built) can be shot only from production's demo: a read of production,
+Connor's call. Way back: none (`rm -rf ~/s5-shots ~/s5-answers.json` in S10).
 
 ## S10. Clean up, then write it down
 
@@ -313,12 +359,17 @@ $P down
 ssh lxc800 "$DEV5 stop monitor && $DEV5 rm -f monitor && rm -f /root/vox-dev/step5-monitor.yml && rm -rf /root/vox-test/s5-mail"
 ssh lxc800 "$DEV exec -T api python -m app.manage unpublish $ORG s5.vox.test"     # every row PhotonVox wrote, off the engine
 ssh lxc800 "$DEV exec -T api python -m app.manage remove-domain $ORG"             # the domain and its standard rows
-S "$PSQL -c \"select count(*) from v_xml_cdr where xml_cdr_uuid = '5e500000-0000-4000-8000-000000000911'\""   # 0 (S8's way back)
-rm -f ~/s5-feed.raw ~/s5-feed.json ~/s5-records.json ~/s5-held.json ~/s5-demo-answers.json
+S "$PSQL -c \"select count(*) from v_xml_cdr where xml_cdr_uuid in ('5e500000-0000-4000-8000-000000000911',
+   '5e500000-0000-4000-8000-0000000008c1', '5e500000-0000-4000-8000-0000000008c2', '5e500000-0000-4000-8000-0000000008c3',
+   '5e500000-0000-4000-8000-0000000008c4', '5e500000-0000-4000-8000-0000000008c5', '5e500000-0000-4000-8000-0000000008c6')\""   # 0 (S8's way back)
+rm -rf ~/s5-feed.raw ~/s5-feed.json ~/s5-records.json ~/s5-held.json ~/s5-answers.json ~/s5-shots
 scripts/staging-check.sh
 ```
 The Step 5 test organization stays in the dev stack's database, unpublished (as the A1 and entry tests stay). **Keep or revert** S3's
 interval (S3's way back) and `set-monitor staging pinging=internal`; either way record in ENGINE.md what staging's `internal` pings and at
-what interval, and its agent version (0.5.0). Then the BUILD-LOG entry (§6 "done when"): each measured time, P, the email counts, S8's
-`equal: N figures`, S1's answers (pinging, the ping statuses, the User-Agents, the uuid match), and what this proves on staging and what
+what interval, and its agent version (0.5.0). If the pinging is kept, production's `demo-sim` instance (which reads this engine) still says
+"this engine doesn't ping phones" until `set-monitor demo-sim pinging=internal` is run there: that is DEPLOY.md's checkpoint A, with
+Connor's go, never part of this checklist. Then the BUILD-LOG entry (§6 "done when"): each measured time, P, the email counts, S8's
+`equal: N figures` (and that S8 proves the outbound, total and peak figures and the extension counts, not inbound
+minutes per trunk), S9's departure (the test organization's pane, not the demo's), S1's answers (pinging, the ping statuses, the User-Agents, the uuid match), and what this proves on staging and what
 stays unproven on CT 600 (its pinging, its HTC leg's channel name, agent 0.3.0 or later there: STEP5-PLAN §9 #2-#4).
