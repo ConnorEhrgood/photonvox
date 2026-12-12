@@ -9,8 +9,11 @@ device converted in place keeps its points, their history and the rules on them.
 - Null means "not known": no reading is made, so PhotonConsole's stale rule fires instead of a false alarm. A figure whose source is not
   `ok`, or is `ok` but older at generatedAt than its freshness window (FRESH_S), is treated as null even when a value is present.
 - `ext_<slug>_registered`: in the legacy mode (the default) only for an extension with a registration, exactly as today; in the new mode
-  also false for a monitored extension with none. Connor chooses the mode at the switch (STEP5-PLAN §9 7c).
-- `phone_<id>_registered` / `_online`: new points per device, from `phones[]`.
+  also false for a monitored extension with none whose verdict is known. While its verdict reads `unknown` (the rules hold its site after an
+  engine restart, whose registrations all collapse at once, and the engine source is still ok) no reading is made: a false there would be
+  the false alarm the hold exists to prevent. Connor chooses the mode at the switch (STEP5-PLAN §9 7c).
+- `phone_<id>_registered` / `_online`: new points per device, from `phones[]`. `_registered` false, like new mode's `ext_*` false, only
+  while the phone's verdict is known (in the engine hold its true still comes through: a registration answered).
 - With `proposed_points`, the PhotonBoard-style points for PhotonConsole's own rules (STEP5-PLAN §3.11 "proposed"): per site
   `site_<id>_outage` and `site_<id>_phones_offline`, and `alert_count` / `alert_worst`. All four are engine figures: none is written while
   the engine source is not ok (problems are neither opened nor closed then, so a count would read as a fresh all-clear).
@@ -203,7 +206,8 @@ def readings_for(body: Mapping[str, Any], config: Optional[Mapping[str, Any]] = 
     for x in ps.get("extensions") or []:
         regs = x.get("registrations") or {}
         has_registration = sum(_number(regs.get(c)) or 0.0 for c in ("fixed", "soft", "app")) > 0
-        if has_registration or (mode == NEW and x.get("monitored") is True):
+        known = x.get("verdict") not in (None, "unknown")  # new mode's false only where PhotonVox can tell (not while the rules hold it)
+        if has_registration or (mode == NEW and x.get("monitored") is True and known):
             ext = str(x.get("extension") or "")
             add(f"ext_{slug(ext)}_registered", from_engine(x.get("registered")), BOOL, f"Extension {ext} Registered")
     add("active_call_count", active, NUMBER, "Active Calls")
@@ -213,7 +217,10 @@ def readings_for(body: Mapping[str, Any], config: Optional[Mapping[str, Any]] = 
         pid = str(p.get("id") or "")
         if PHONE_ID.match(pid):  # a key that never changes and fits (49 characters at most)
             name = str(p.get("name") or f"Phone {pid[:8]}")
-            add(f"phone_{pid}_registered", from_engine(p.get("registered")), BOOL, _title(name, "Registered"))
+            registered = p.get("registered")
+            if registered is False and p.get("verdict") in (None, "unknown"):
+                registered = None  # not while the rules hold it (an engine restart): the false alarm the hold exists to prevent
+            add(f"phone_{pid}_registered", from_engine(registered), BOOL, _title(name, "Registered"))
             add(f"phone_{pid}_online", p.get("online") if gdms else None, BOOL, _title(name, "Online"))
 
     if config.get("proposed_points"):

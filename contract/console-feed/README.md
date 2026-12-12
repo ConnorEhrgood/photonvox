@@ -9,10 +9,14 @@ points, their history and the rules on them. It adds points per door station now
 `GET https://api.vox.photonind.com/integrations/console/v1/phone-systems?timezone=<IANA>`
 - **Auth:** `Authorization: Bearer pvx_console_…`, a per-organization `integration_token` with scope `vox:read`, made by the organization's
   admins (`vox.console.manage`) under Settings → PhotonConsole, shown once and revocable.
-- **Caching:** `Cache-Control: no-store`; cached 15 s per organization; at most 30 requests a minute per token.
+- **Caching:** `Cache-Control: no-store`; cached 15 s per organization (and timezone); at most 30 requests a minute per token (429 with
+  `Retry-After` past it, cached answers included).
+- **Refusals:** 401 for no token, an unknown or a revoked one, or an organization the directory removed; 403 for a token of another
+  product (PhotonEntry's `vox:entry`, which this one is on PhotonEntry's routes); 400 for a `timezone` none of the organization's sites
+  has. PHOTONCONSOLE-PROPOSAL.md §1 says what PhotonConsole does about each.
 - **Served only from PhotonVox's stored readings** (the monitor's snapshots). Answering never reads an engine.
-- **`timezone`** must be one of the organization's sites' timezones; the main site's is the default. PhotonConsole passes its own site's
-  timezone, so its day and month windows match exactly.
+- **`timezone`** must be one of the organization's sites' timezones; the main site's is the default (the timezone most of the published
+  document's users and doors are in). PhotonConsole passes its own site's timezone, so its day and month windows match exactly.
 - **The tenant check:** `organization.consoleTenantId` is the organization's directory id, which PhotonConsole's tenant ids are too.
   PhotonConsole refuses a document naming another tenant, when the source is added and on every poll (`points.check_linked`).
 
@@ -28,8 +32,28 @@ points, their history and the rules on them. It adds points per door station now
 | `figures.py` | The figures worked out in Python from engine rows, with PhotonConsole's semantics: what PhotonVox's usage SQL (WP5) must equal |
 | `check.py` | The rules JSON Schema cannot say (the tenant id, an ok source that is fresh, counts that must agree, no IPv4 or IPv6 address and no full number, the windows) |
 | `invalid/` | Invalid answers, each a valid sample with one defect; `invalid/index.json` says what is wrong and which check refuses it |
+| `PHOTONCONSOLE-PROPOSAL.md` | PhotonConsole's side, as a proposal only (STEP5-PLAN §8, GATE 5): what PhotonVox serves, and the source, poller and conversion PhotonConsole would build |
 
 The test is `api/tests/unit/test_console_feed_contract.py` (`cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_console_feed_contract.py`).
+The route that serves it (WP10) is `api/app/routes/console.py`, built by the pure `api/app/monitor/feed.py`: `tests/unit/test_console_feed.py`
+makes each sample here, exactly, from the stored readings it describes, and `tests/api/test_console_feed_api.py` (on LXC 800) validates
+every answer the route makes, driven by the real monitor, against `schema.json` and `check.py` and maps it with `points.py`.
+
+**Checking one answer by hand** (one fetched with `curl` into `answer.json`; neither `check.py` nor `points.py` has a command of its own):
+
+```
+cd contract/console-feed && ~/.venvs/photonvox/bin/python -c '
+import json, sys, jsonschema, check, points
+body = json.load(open(sys.argv[1]))
+jsonschema.Draft202012Validator(json.load(open("schema.json")), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER).validate(body)
+print(check.invariants(body) or "valid, and check.py finds nothing wrong")
+for r in points.readings_for(body, {"trunk_keys": points.trunk_keys_for(body), "ext_mode": "legacy"}):
+    print(r["key"], r["value"])
+' /path/to/answer.json
+```
+
+`validate` raises on the first schema error; `check.invariants` lists the rules broken, as sentences; the readings are what PhotonConsole
+would write (`"ext_mode": "new"` and `"proposed_points": True` show the others).
 
 ## The document
 
@@ -77,8 +101,12 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
   (the PhotonVox app). The mapper can then apply another rule later.
 - **`phones[]`** holds door stations only before Step 4, with ids equal to their endpoint ids (32 hex). Step 4 adds desk phones and A1 adds app
   devices, under their own ids.
+- **`trunks[].name`** is "PhotonVox Trunking" for the only trunk or the first the instance's routing names, and "PhotonVox Trunking
+  (<key>)" for the others: the name PhotonConsole gives a trunk's points when it creates them.
 - **`trunks[].id`** is the upstream's key or the own gateway's key (`htc`). `engineGatewayId` is `upstreams.gateway_uuid(instance, key)` or
   the `own_gateways` value, used once for PhotonConsole's key map (§8 C6).
+- **`sites[]`** lists every site with an extension, a phone or a problem (a site whose 911 address was rejected may have no extension
+  yet), the published document's sites first, in the order PhotonVox stores them (by site id), then any others.
 - **`sites[].phonesTotal`** counts the site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones
   (STEP5-PLAN §3.5).
 - **`sites[].outage`** is the site's state now (STEP5-PLAN §3.5): true while all of `phonesTotal` are offline, at least 2, and they went
@@ -89,9 +117,13 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
   site's state is `unknown` (an engine event holds, such as the grace after an engine restart, or one of its endpoints reads unknown). Writing
   `outage: false` then would be saying something not known.
 - **`problems[]`** holds the customer kinds of STEP5-PLAN §3.7, worst first, then the oldest: `site_offline`, `phone_offline`,
-  `engine_down`, `trunk_trouble`, `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). Severity is
-  `error`, `warning` or `info` (the web's tones). Messages never carry an address (IPv4 or IPv6), and show an outside number by its last 4
-  digits only (a date such as 2026-12-10 is not a number).
+  `engine_down`, `trunk_trouble`, `emergency_route_down` (WP1's: 911 calls will not go through, Photon's emergency carrier line being
+  down), `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). The open ones, and those back to normal
+  while they wait out `RECOVER_AFTER`. Severity is `error`, `warning` or `info` (the web's tones); `info` is a 933 call, the 911 address
+  check, which needs no one's attention.
+- **No address and no full number, anywhere.** Messages and names (the organization's, a site's, a door's label) never carry an address
+  (IPv4 or IPv6), and show an outside number by its last 4 digits only (a date such as 2026-12-10 is not a number). PhotonVox masks a
+  name as it masks a message: a door labeled "Intercom 192.168.1.50" reads "Intercom …".
 - Photon's platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token. It is a later feed
   with its own scope, `vox:platform:read` (STEP5-PLAN §9 7g).
 
@@ -134,7 +166,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 
 | PhotonConsole key (unchanged) | From | Semantics (PhotonConsole `pollers/fusionpbx.py`) |
 |---|---|---|
-| `ext_<slug>_registered` | `extensions[].registered` | slug: every character that is not a letter or digit becomes `_`, then leading and trailing `_` go (`*97` → `97`). **Legacy mode** (the default, and the comparison week's) writes it only for an extension with a registration (`fixed + soft + app > 0`), exactly as today. **New mode** also writes false for a monitored extension with none. Connor chooses the mode at the switch (STEP5-PLAN §9 7c) |
+| `ext_<slug>_registered` | `extensions[].registered` | slug: every character that is not a letter or digit becomes `_`, then leading and trailing `_` go (`*97` → `97`). **Legacy mode** (the default, and the comparison week's) writes it only for an extension with a registration (`fixed + soft + app > 0`), exactly as today. **New mode** also writes false for a monitored extension with none whose `verdict` is known. While the verdict reads `unknown` (the rules hold it: after an engine restart every registration collapses at once while the engine source stays ok) it writes nothing there, as legacy mode does, so PhotonConsole's rules see no false alarm. Connor chooses the mode at the switch (STEP5-PLAN §9 7c) |
 | `registered_extension_count` | `totals.registeredExtensions` | the number of true. **Missing from ARCHITECTURE §14; kept** |
 | `enabled_extension_count`, `total_extension_count` | `totals` | `v_extensions` with `enabled = 'true'` / all. **`total_` is missing from §14; kept** |
 | `cdr_count_7d` | `totals.cdrCount7d` | every row in a rolling 7 days, no leg filter, unanswered calls included |
@@ -143,7 +175,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 | `trunk_<key>_minutes_today` / `_month` / `_month_inbound` / `_month_outbound` | `trunks[]` | as above; unit `min`; rounded to 0.1 |
 | `trunk_<key>_channels_in_use` | `channelsInUse` | left out when null |
 | `trunk_<key>_channels_peak_month` | `channelsPeakMonth` | the higher of it and `channelsInUse` |
-| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; `online` only once GDMS is `ok`. At most 49 characters |
+| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; `registered` false only while the phone's `verdict` is known (not in the engine hold above); `online` only once GDMS is `ok`. At most 49 characters |
 | proposed: `site_<id>_outage`, `site_<id>_phones_offline`, `alert_count`, `alert_worst` | `sites[]`, `problems[]` | with `proposed_points` only, and only while the engine source is ok: problems are neither opened nor closed while the engine is not seen, so a count would read as a fresh all-clear. `<id>` is the site's uuid without dashes; `alert_worst` is `none`, `info`, `warning` or `error`. The PhotonBoard precedent, for PhotonConsole's own rules |
 
 - **`<key>`** is PhotonConsole's own trunk key (`sip`, `sip2`, …) from `config.trunk_keys[trunks[].id]`. **The poller calls
@@ -165,7 +197,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 ## What differs from the old poller
 
 These are the comparison week's **intended** differences (STEP5-PLAN §8 C6); anything else is unexplained and must not happen:
-- `ext_*` in new mode: false for a monitored extension with no registration, where the old poller wrote nothing.
+- `ext_*` in new mode: false for a monitored extension with no registration and a known verdict, where the old poller wrote nothing.
 - Registrations on every profile, where the old shim read only `internal`.
 - Inbound minutes by the dialed number's carrier, where the old poller used `network_addr`. A number Photon does not hold for the
   organization counts on no trunk.

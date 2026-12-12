@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { App, Home, OrgHome } from '../App'
 import { OrgRoute } from '../auth/TenantContext'
 import { Layout } from '../components/Layout'
+import { lines, MONITOR } from '../test/customers'
 import { meWith, OWNER, renderApp, TECH_A, TECH_B, USER } from '../test/helpers'
 import { CustomersPage } from './Customers'
 import { PlatformOrganizationsPage } from './Platform'
@@ -171,7 +172,7 @@ describe('customers', () => {
       <Routes>
         <Route path="/customers" element={<CustomersPage />} />
         <Route path="/org/:org/" element={<OrgSeen />} />
-      </Routes>, { route: '/customers', me: meWith(TECH_A, TECH_B), routes: {} })
+      </Routes>, { route: '/customers', me: meWith(TECH_A, TECH_B), routes: { 'GET /monitor/customers': lines([]) } })
     const rows = await screen.findAllByRole('row')
     expect(rows).toHaveLength(3)
     expect(screen.getAllByText('Admin (partner)')).toHaveLength(2)
@@ -179,7 +180,7 @@ describe('customers', () => {
     expect(await screen.findByText('org t2')).toBeInTheDocument()
   })
   it('a restricted customer says so', async () => {
-    renderApp(<CustomersPage />, { me: meWith({ ...TECH_A, status: 'suspended' }), routes: {} })
+    renderApp(<CustomersPage />, { me: meWith({ ...TECH_A, status: 'suspended' }), routes: { 'GET /monitor/customers': lines([]) } })
     expect(await screen.findByText('Restricted')).toBeInTheDocument()
   })
 })
@@ -214,17 +215,20 @@ describe('team', () => {
   })
 })
 
+// Platform's Organizations asks for every organization's line too (STEP5-PLAN WP9: src/pages/customers.test.tsx).
+const LINES = { 'GET /monitor/customers?all=true': lines([]) }
+
 describe('platform', () => {
   const ORGS = [{ id: 'o1', name: 'Cedar Works', status: 'active', plan_key: 'standard', home_region: 'us-east', partner_id: null, products: ['console', 'vox'] },
     { id: 'o2', name: 'Birch Co', status: 'suspended', plan_key: '', home_region: 'us-east', partner_id: null }]
   it('lists the organizations with the other products they have, and the directory copy’s freshness', async () => {
-    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': ORGS, 'GET /platform/directory': { cursor: 4, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: null } } })
-    expect(await screen.findByText('console')).toBeInTheDocument()
+    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': ORGS, 'GET /platform/directory': { cursor: 4, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: null }, ...LINES } })
+    expect(await screen.findByText('standard · us-east · also console')).toBeInTheDocument()
     expect(screen.getByText('Restricted')).toBeInTheDocument()
     expect(await screen.findByText(/Directory copy: up to date/)).toBeInTheDocument()
   })
   it('says when the directory copy cannot be refreshed', async () => {
-    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 0, last_pull_at: null, last_ok_at: null, last_error: 'down' } } })
+    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 0, last_pull_at: null, last_ok_at: null, last_error: 'down' }, ...LINES } })
     expect(await screen.findByRole('alert')).toHaveTextContent('It has never succeeded')
     expect(screen.getByText(/No organization has PhotonVox switched on yet/)).toBeInTheDocument()
   })
@@ -272,7 +276,8 @@ describe('the shell’s controls', () => {
     expect(source.signOut).toHaveBeenCalled()
   })
   it('the Platform hub has its tabs', async () => {
-    renderApp(<App />, { route: '/platform/instances', me: { ...meWith(OWNER), is_staff: true }, routes: {}, bare: true })
+    renderApp(<App />, { route: '/platform/instances', me: { ...meWith(OWNER), is_staff: true }, bare: true,
+      routes: { 'GET /platform/instances': [], 'GET /platform/monitor': MONITOR } })
     expect(await screen.findByRole('heading', { name: 'Instances' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Number stock' })).toBeInTheDocument()
   })
@@ -285,15 +290,15 @@ describe('words', () => {
     expect(scopeText({ all: true })).toBe('Whole organization')
   })
   it('a directly granted customer in the list has no “(partner)”', async () => {
-    renderApp(<CustomersPage />, { me: meWith(OWNER, { ...OWNER, id: 't2', name: 'Birch Co' }), routes: {} })
+    renderApp(<CustomersPage />, { me: meWith(OWNER, { ...OWNER, id: 't2', name: 'Birch Co' }), routes: { 'GET /monitor/customers': lines([]) } })
     expect(await screen.findAllByText('Owner')).toHaveLength(2)
   })
   it('a directory copy that failed after working says when it last worked', async () => {
-    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 3, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: 'down' } } })
+    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 3, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: 'down' }, ...LINES } })
     expect(await screen.findByRole('alert')).toHaveTextContent('Last good pull just now')
   })
   it('a directory copy never pulled says so', async () => {
-    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 0, last_pull_at: null, last_ok_at: null, last_error: null } } })
+    renderApp(<PlatformOrganizationsPage />, { routes: { 'GET /platform/organizations': [], 'GET /platform/directory': { cursor: 0, last_pull_at: null, last_ok_at: null, last_error: null }, ...LINES } })
     expect(await screen.findByText('Directory copy: not pulled yet.')).toBeInTheDocument()
   })
 })

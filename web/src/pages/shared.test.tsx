@@ -8,8 +8,8 @@ import * as Soon from './Soon'
 describe('pages for later steps', () => {
   const pages: [string, () => React.ReactElement, string][] = [
     ['Templates', Soon.TemplatesPage, 'Step 3'],
-    ['PhotonConsole connection', Soon.ConsolePage, 'Step 5'], ['Audit log', Soon.AuditPage, 'Step 3'], ['Instances', Soon.InstancesPage, 'Step 1'],
-    ['Upstreams', Soon.UpstreamsPage, 'Step 3'], ['GDMS', Soon.GdmsPage, 'Step 4'],
+    ['Audit log', Soon.AuditPage, 'Step 3'],
+    ['Upstreams', Soon.UpstreamsPage, 'Step 3'],
   ]
   it.each(pages)('%s says it is not built and when it comes', (name, Page, step) => {
     renderApp(<Page />, { routes: {} })
@@ -17,6 +17,13 @@ describe('pages for later steps', () => {
       expect(screen.getByText(new RegExp(step))).toBeInTheDocument()
       expect(screen.getByRole('heading', { name })).toBeInTheDocument()
     })
+  })
+  it('Platform’s GDMS tab says GDMS is not connected yet and arrives with Step 4 (STEP5-PLAN §3.12)', async () => {
+    renderApp(<Soon.GdmsPage />, { routes: {} })
+    expect(await screen.findByText('Not connected yet')).toBeInTheDocument()
+    expect(screen.getByText(/Step 4: GDMS and barcode enrollment/)).toBeInTheDocument()
+    expect(screen.queryByText('Not built yet')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'GDMS' })).toBeInTheDocument()
   })
 })
 

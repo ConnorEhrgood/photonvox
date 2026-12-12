@@ -134,8 +134,10 @@ export interface Version {
   checks: { passed: number; total: number; failed: { kind: string; number: string; expected: string[]; got: string | null }[] }
 }
 
-/** A PhotonEntry connection token (api/app/routes/integrations.py); `token` only in the answer that made it. */
-export interface EntryToken { id: string; label: string; scope: string; hint: string; created_at: string; revoked_at: string | null; last_used_at: string | null; token?: string }
+/** A connection token another Photon product reads with (api/app/tokens.py): PhotonEntry's (`vox:entry`) or PhotonConsole's (`vox:read`);
+ *  `token` only in the answer that made it. */
+export interface IntegrationToken { id: string; label: string; scope: string; hint: string; created_at: string; revoked_at: string | null; last_used_at: string | null; token?: string }
+export type EntryToken = IntegrationToken
 
 export interface Template { key: string; name: string; description: string }
 

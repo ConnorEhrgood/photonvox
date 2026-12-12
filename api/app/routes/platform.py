@@ -7,16 +7,20 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import audit, crypto, emergency
-from app.engine import service
+from app.config import settings
+from app.engine import service, upstreams
 from app.db import SystemSession, get_db
 from app.deps import Who, platform_admin
 from app.document.model import E164
 from app.netaddr import inside
-from app.models import CarrierRequest, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, SyncState, Tenant, utcnow
+from app.models import (AlertMail, CarrierRequest, EmergencyLocation, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance,
+                        PhoneSystem, PhoneSystemVersion, SyncState, Tenant, utcnow)
+from app.monitor import reads, watchdog
+from app.monitor.classify import MonitorSettings
 
 router = APIRouter(prefix="/platform")
 _inside = inside           # the agent URL's rule (audit VOX-A-10), shared with the gateway client (app/netaddr.py)
@@ -24,8 +28,11 @@ _inside = inside           # the agent URL's rule (audit VOX-A-10), shared with 
 
 @router.get("/organizations")
 def organizations(who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    """PhotonVox's view of every organization entitled to it. Platform staff see that they exist, not their phone systems or people: to look inside
-    a customer they need a grant there like anyone else (as partner "Photon"), and that is audited (suite §5)."""
+    """PhotonVox's view of every organization entitled to it: its name, plan, region and products. Not its phone system or people: to open a
+    customer, staff need a grant there like anyone else (as partner "Photon"), and that is audited (suite §5). The same Platform tab also shows
+    each organization's monitoring line (its phones, outside calls, open problems and last change, which can name a person: STEP5-PLAN §3.12,
+    WP9) through GET /monitor/customers?all=true, and every organization it shows staff more of than their own grant there would is recorded
+    in its audit log as `staff.viewed_monitor`."""
     return [{"id": str(t.id), "name": t.name, "status": t.status, "plan_key": t.plan_key, "home_region": t.home_region, "products": list(t.products or []),
              "partner_id": str(t.partner_id) if t.partner_id else None}
             for t in db.execute(select(Tenant).order_by(Tenant.name)).scalars()]
@@ -85,9 +92,110 @@ def _instance_json(i: PbxInstance) -> Dict[str, Any]:
             "maintenance_until": i.maintenance_until.strftime("%Y-%m-%dT%H:%M:%SZ") if i.maintenance_until else None}
 
 
+def _t(t: Optional[datetime]) -> Optional[str]:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ") if t else None
+
+
+def _carrier_keys(i: PbxInstance) -> Dict[str, str]:
+    """The instance's carrier gateways: the engine's gateway id -> its key (PhotonVox's upstreams, or the engine's own gateways)."""
+    keys = {upstreams.gateway_uuid(str(i.id), u["key"]): u["key"] for u in i.upstreams or []}
+    keys.update({str(v): k for k, v in (i.own_gateways or {}).items()})
+    return keys
+
+
+def _gateways(i: PbxInstance, h: Optional[InstanceHealth], stock: Dict[str, int]) -> List[Dict[str, Any]]:
+    """Each carrier gateway of the instance with what the monitor last read of it (the rules' `down` after two reads, and since when), and
+    how many numbers Photon holds in stock from that carrier; then any other gateway the engine reported (no key, no stock)."""
+    seen = {str(g.get("gateway")): g for g in (h.gateways if h is not None else []) if isinstance(g, dict)}
+    keys = _carrier_keys(i)
+
+    def row(gid: str, key: Optional[str]) -> Dict[str, Any]:
+        g = seen.get(gid, {})
+        return {"key": key, "gateway": gid, "profile": g.get("profile"), "state": g.get("state"), "status": g.get("status"),
+                "down": g.get("down"), "since": g.get("since"), "stock": stock.get(key, 0) if key else None}
+    return ([row(gid, k) for gid, k in sorted(keys.items(), key=lambda kv: kv[1])]
+            + [row(gid, None) for gid in sorted(seen) if gid not in keys])
+
+
+def _health(h: Optional[InstanceHealth], now: datetime) -> Optional[Dict[str, Any]]:
+    """What the monitor last read of the engine (STEP5-PLAN §3.12's Platform row): its state and since, when it was read (`lag_s`: how long
+    ago: the collector's lag for this engine), and what vox-agent's `status` said."""
+    if h is None:
+        return None
+    return {"state": h.state, "since": _t(h.state_since), "collected_at": _t(h.collected_at), "lag_s": max(0, int((now - h.collected_at).total_seconds())),
+            "agent_ok": h.agent_ok, "error": h.error, "agent_version": h.agent_version, "operations": h.operations, "freeswitch": h.freeswitch,
+            "uptime_s": h.uptime_s, "registrations": h.registrations, "calls": h.calls, "profiles": h.profiles or []}
+
+
+def _staff_problem(p: MonitorProblem) -> Dict[str, Any]:
+    return {"id": str(p.id), "kind": p.kind, "severity": p.severity, "whose": p.whose, "words": p.words, "since": _t(p.since or p.opened_at),
+            "cleared_at": _t(p.cleared_at), "told_at": _t(p.staff_notified_at)}
+
+
 @router.get("/instances")
 def instances(who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    return [_instance_json(i) for i in db.execute(select(PbxInstance).order_by(PbxInstance.name)).scalars()]
+    """Every engine with its health as the monitor last read it (STEP5-PLAN §3.12, WP9), how the monitor reads it (its settings and whether
+    it has a login of its own), its carrier gateways' state with the number stock of each carrier, its phone systems, and Photon staff's
+    open problems on it (an engine broken or restarted, an upstream down, PhotonVox unable to see it). Read as the person: all of it is staff's
+    (row-level security: privileged only)."""
+    now = reads.clock()
+    rows = db.execute(select(PbxInstance).order_by(PbxInstance.name)).scalars().all()
+    ids = [i.id for i in rows]
+    health = {h.instance_id: h for h in db.execute(select(InstanceHealth).where(InstanceHealth.instance_id.in_(ids))).scalars()} if ids else {}
+    problems: Dict[uuid.UUID, List[MonitorProblem]] = {}
+    for p in db.execute(select(MonitorProblem).where(MonitorProblem.instance_id.in_(ids), MonitorProblem.audience == "staff",
+                                                     MonitorProblem.closed_at.is_(None))
+                        .order_by(MonitorProblem.opened_at, MonitorProblem.subject)).scalars() if ids else ():
+        problems.setdefault(p.instance_id, []).append(p)
+    systems: Dict[uuid.UUID, List[int]] = {}
+    for iid, published in db.execute(select(PhoneSystem.instance_id, PhoneSystem.published_version)).all():
+        systems.setdefault(iid, []).append(published)
+    stock = _stock(db)
+    out = []
+    for i in rows:
+        mine = systems.get(i.id, [])
+        out.append({**_instance_json(i), "health": _health(health.get(i.id), now),
+                    "monitor": {**MonitorSettings.from_json(i.monitor).to_json(), "own_login": bool(i.monitor_database_url_sealed)},
+                    "gateways": _gateways(i, health.get(i.id), stock),
+                    "phone_systems": {"total": len(mine), "published": sum(1 for v in mine if v is not None)},
+                    "problems": [_staff_problem(p) for p in problems.get(i.id, [])]})
+    return out
+
+
+def _stock(db: Session) -> Dict[str, int]:
+    """Photon's number stock (assigned to no organization), by carrier."""
+    return {c: n for c, n in db.execute(select(HeldNumber.carrier, func.count()).where(HeldNumber.tenant_id.is_(None))
+                                        .group_by(HeldNumber.carrier)).all()}
+
+
+FAILED_WINDOW = timedelta(days=1)
+FRAUD_BREAKER = "Planned for Step 2: a daily spend limit per organization that stops outside calls (never 911)."
+
+
+@router.get("/monitor")
+def monitor_health(who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The monitor's own health (decision 9): when it last completed a pass (`running` while that is fresher than the worker's watchdog
+    allows, `stopped` after, `never` with no pass yet); the alerts' mode; the alert emails that failed in the last day, with why (§3.7
+    Sending, step 4: shown on Platform as well as in the staff daily summary); Photon's number stock; and the fraud breaker, not built."""
+    now = reads.clock()
+    with SystemSession() as s:          # monitor_state is the system's alone (0015: no grant to the API's role)
+        st = s.get(MonitorState, 1)
+        last, usage, host = (st.last_cycle_at, st.last_usage_at, st.host) if st is not None else (None, None, "")
+    failed = db.execute(select(AlertMail, Tenant.name).outerjoin(Tenant, Tenant.id == AlertMail.tenant_id)
+                        .where(AlertMail.status == "failed", AlertMail.created_at >= now - FAILED_WINDOW)
+                        .order_by(AlertMail.created_at.desc())).all()
+    stock = _stock(db)
+    return {
+        "monitor": {"state": "never" if last is None else "stopped" if now - last >= watchdog.STALE_AFTER else "running",
+                    "last_cycle_at": _t(last), "last_usage_at": _t(usage), "host": host,
+                    "lag_s": max(0, int((now - last).total_seconds())) if last else None, "stale_after_s": int(watchdog.STALE_AFTER.total_seconds())},
+        "alerts": {"mode": settings.monitor_alerts, "ops_email": bool(settings.ops_alert_email)},
+        "failed_mails": [{"id": str(m.id), "created_at": _t(m.created_at), "audience": m.audience, "event": m.event,
+                          "organization": name if m.tenant_id else None, "to": m.to_address, "subject": m.subject, "reason": m.reason,
+                          "tries": m.tries, "exempt": m.exempt} for m, name in failed],
+        "stock": {"total": sum(stock.values()), "by_carrier": dict(sorted(stock.items()))},
+        "fraud_breaker": {"state": "not_built", "words": FRAUD_BREAKER},
+    }
 
 
 @router.post("/instances", status_code=201)

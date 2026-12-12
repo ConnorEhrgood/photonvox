@@ -36,6 +36,14 @@
 /* A list without bullets (numbers with their 911 state). */
 .pv-plain { list-style: none; padding: 0; margin: 0.25rem 0 1rem; display: grid; gap: 0.35rem; }
 
+/* A connection token or address shown whole (Settings → PhotonEntry and PhotonConsole connection, components/TokenPanel.tsx): it wraps
+   anywhere rather than push the page sideways on a phone. */
+.pv-secret { display: inline-block; max-width: 100%; overflow-wrap: anywhere; word-break: break-all; }
+.pv-token { margin: 0 0 1rem; }
+.pv-token > p:first-child { margin-top: 0; }
+.pv-token .pv-secret { display: block; margin: 0.5rem 0 0.75rem; }
+.pv-console-reads { margin: 0.25rem 0 0.75rem; padding-left: 1.25rem; }
+
 /* The setup wizard: its steps as a short numbered line, fields side by side where there is room. */
 .pv-steps { display: flex; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.75rem; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text-dim); }
 .pv-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
@@ -300,3 +308,24 @@
 @media (max-width: 520px) {
   .pv-ext-history li { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* The all-customers level and Platform (pages/Customers.tsx, pages/Platform.tsx, pages/Instances.tsx; docs/STEP5-PLAN.md §3.12, WP9):
+   a customer's line in cells, the totals above them, and each engine as a card. */
+.pv-totals { margin: 0 0 0.75rem; }
+.pv-customers td { vertical-align: top; }
+.pv-customers .pv-line-words { display: block; margin-top: 0.25rem; }
+.pv-problem-error { color: var(--sev-error); }
+.pv-problem-warning { color: var(--sev-warning); }
+.pv-platform-card { margin-bottom: 1rem; }
+.pv-platform-card .ph-kv { margin-bottom: 0.75rem; }
+.pv-sub { font-size: var(--fs-md); margin: 1rem 0 0.5rem; }
+.pv-mono { font-family: var(--font-mono); font-size: 0.75rem; overflow-wrap: anywhere; }
+.pv-maintenance { margin-top: 1rem; align-items: center; flex-wrap: wrap; }
+.pv-maintenance .ph-input { width: auto; }
+@media (max-width: 520px) {
+  .pv-platform-card .ph-kv { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .pv-platform-card .ph-kv dd { margin-bottom: 0.4rem; }
+}
+.pv-customers .ph-btn { white-space: nowrap; }
+.pv-cell-line { display: block; }
+.pv-customers td[data-label="Phones"] { white-space: nowrap; }

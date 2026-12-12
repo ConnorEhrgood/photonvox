@@ -70,8 +70,10 @@ def problems(db: Session, ps: PhoneSystem) -> Stored:
     return Stored(problems=tuple(store.problem_from_row(p) for p in rows))
 
 
-def stored_many(s: Session, tenant_ids: List[uuid.UUID]) -> Dict[uuid.UUID, Tuple[PhoneSystem, Stored]]:
-    """Each organization's phone system and what the monitor stored for it, read as the system in a few queries."""
+def stored_many(s: Session, tenant_ids: List[uuid.UUID], system: Optional[Session] = None) -> Dict[uuid.UUID, Tuple[PhoneSystem, Stored]]:
+    """Each organization's phone system and what the monitor stored for it, in a few queries: all as `s` (the system, for /v1/summary), or,
+    with `system`, the rows as `s` (the person: row-level security is the second line) and the engine's state alone as `system`
+    (instance_health is staff's: only what `build` keeps of it leaves this function)."""
     if not tenant_ids:
         return {}
     systems = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id.in_(tenant_ids))).scalars().all()
@@ -84,7 +86,7 @@ def stored_many(s: Session, tenant_ids: List[uuid.UUID]) -> Dict[uuid.UUID, Tupl
     for p in s.execute(_open_problems(list(tenant_ids))).scalars():
         problems.setdefault(p.tenant_id, []).append(p)
     instances = {p.instance_id for p in systems}
-    health = {h.instance_id: h for h in s.execute(select(InstanceHealth).where(InstanceHealth.instance_id.in_(instances))).scalars()} \
+    health = {h.instance_id: h for h in (system or s).execute(select(InstanceHealth).where(InstanceHealth.instance_id.in_(instances))).scalars()} \
         if instances else {}
     return {p.tenant_id: (p, build(status.get(p.id), eps.get(p.id, []), problems.get(p.tenant_id, []), health.get(p.instance_id)))
             for p in systems}

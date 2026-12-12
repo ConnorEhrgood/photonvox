@@ -1668,6 +1668,118 @@ code is the spec for WP9–WP11:
   - staff-only fields are absent for everyone else.
 - The `customers-monitor` and `platform-instances` screenshots are taken at three sizes.
 
+**As built (branch `s5/wp9`, on `lead` with WP1–WP8).** Where the build departs from §3.12 and the list above, the code is the spec for
+WP10–WP11. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
+- **Two modules, as the pane is split.** `app/monitor/customers.py` is pure and CRITICAL (100% line and branch from
+  `tests/unit/test_monitor_customers.py` alone): each organization's line and the totals. `app/routes/monitor.py` reads the rows and is
+  CRITICAL too (100% from the API tests): it decides which organizations and sites each person's lines cover.
+- **`GET /monitor/customers`** answers any signed-in person (PhotonVox's own web client: `current_person`) with one line per organization
+  where they hold a live grant (not expired, the organization not removed) that allows `vox.phone_system.view` somewhere, for the sites where
+  it does (`summary._reach`, as /v1/summary): a partner's technician gets every customer of the partner they hold a grant in, a person limited
+  to some sites hears only of theirs (problems with no site, the engine's and the carrier's, reach everyone who views the phone system, as on
+  the Dashboard), a plain user gets no line, another partner's customer is never there. **`?all=true`** is Photon staff's alone (anyone else
+  403 `staff_only`): every organization not removed, each line covering the whole organization, with the staff-only fields; every organization
+  in it where the staff member's own grant would not show them the whole line (no grant; a plain user's, with no view of the phone system; one
+  limited to some sites: review) is recorded in that organization's audit log as `staff.viewed_monitor` on **every request**, the cached
+  answer's too (as /v1/summary records a staff read of one organization), so Platform's Organizations tab reads it once and never polls it.
+  Cached 30 s per person, question and reach (each organization, its sites and the person's grant there: a grant ended or narrowed is the next
+  answer's, never up to 30 s later: review); the audit is written before the cache is looked at. **Read as the person** (`system_status`,
+  `endpoint_status`, the customer problems, `status_event`, `phone_system`), so row-level security is the second line behind the reach (tested
+  with a reach forged to name another organization, and another site: nothing of either is read); the engine's state (`instance_health`, staff's),
+  the organizations' and sites' names and, for staff, the engines' names and when each was read are read as the system, and only what a line
+  needs of them leaves the route (`reads.stored_many` gained `system=`: the rows as one session, `instance_health` as the other; /v1/summary
+  still reads all as the system). Never the engine (tested with `service.connect` and `connect_monitor` refusing).
+- **A line** (`customers.line`): `state` and `summary` are `pane.org_line`'s (the suite's home line, so the two agree); `view` is
+  `pane.view`'s (null before the phone system is published); `phones` the Phones card's counts (`online`, `offline`, `unknown`, `total`,
+  `no_phone`; the first three null, never 0, while the snapshot can't be shown; the whole field null before publishing); **`calling`** (§3.12's
+  "outside calling") is `down` while the organization's customer `trunk_trouble` is open and not back to normal, `ok` while the snapshot can be
+  shown, else `unknown` (null before publishing): one carrier gateway of two down is failed over and never reaches it (decision 7);
+  `problems` are `pane.troubles`' rows (the most urgent first; cleared ones last) cut to `id, kind, severity, whose, words, since, site_name,
+  cleared_at`, and `open` counts those not back to normal; `sites` the line's per-site words; **`last_change`** (§3.12's "the last change") is
+  the latest `status_event` of a phone or a site at those sites, in words ("Main office: Lost its connection", "Pat Pastor (101): Offline: not
+  answering pings", `phone_level.event_words` for a phone); a site's change made in the same read as its phones' is the one said (it sums them
+  up); every organization's in one statement, a LATERAL index read each (review; it was one query per organization). An engine's or a
+  gateway's change has no organization and never reaches a line. Also `access` (the person's own role, source and scope; null for staff with
+  no grant there), `demo`, `status`, `slug` and `phone_system {status, version}`.
+- **Order and totals** (`customers.answer`): down, attention, unknown (PhotonVox can't tell yet, or no phone system), ok; within a state the
+  most open problems first, then by name; the demo organization last. `totals` leaves the demo out (`demo` counts how many were left out):
+  `organizations`, `phone_systems`, `down`, `attention`, `problems` (open), `online`/`total` (over the lines whose phones can be seen; null when
+  none can), and `state`/`summary` as `pane.across` says them across organizations (the suite's home line's own sentence).
+- **Staff-only fields** (`?all=true` only): `instance` (`{id, name, state, lag_s}`: the engine the phone system runs on, its state as the
+  monitor last judged it, and how long ago it read the engine, null never; a stopped monitor leaves that state as it was, so the age says so:
+  review) and `carrier` (`system_status.carrier`: the carrier gateways' own state, `up | some_down | down`, with since). Absent from every
+  other answer (tested for an integrator, a whole-organization admin, a site-limited admin and an owner), and no staff problem (an engine's, an
+  upstream's, PhotonVox unable to see) is ever in a line, staff's included: those are on the Instances tab.
+- **`/platform/instances` stays a list** (a wrapper object would change every caller). Each engine gains `health` (`instance_health` as the
+  monitor last wrote it: state and since, `collected_at`, **`lag_s`**: how long ago it was read, the collector's lag for that engine; `agent_ok`,
+  `error`, `agent_version`, `operations`, `freeswitch`, `uptime_s`, `registrations`, `calls`, `profiles`; null before the first read),
+  `monitor` (`MonitorSettings` with its defaults: pinging, trunk, app and required profiles, `live_every_s`, and `own_login`: whether
+  `photonvox_ro` is sealed for it), `gateways` (each carrier key of the instance, PhotonVox's upstreams by `upstreams.gateway_uuid` and the
+  engine's own gateways, with the monitor's last read of it: profile, state, status, the rules' `down` after two reads and since; then any other
+  gateway the engine reported, with no key), `phone_systems` (`{total, published}`) and `problems` (Photon staff's open problems on the engine:
+  words, since, back to normal, when staff were told). **The stock count is per carrier** (`gateways[].stock`: numbers assigned to no
+  organization whose `carrier` is that key), since numbers are held per carrier; the installation's total is on `/platform/monitor`. Read as
+  the person: all of it is privileged.
+- **`GET /platform/monitor`** (added; staff only): the monitor's own health (decision 9) is the installation's, not an engine's, so it has a
+  route of its own: `monitor_state` read as the system (it is `SYSTEM_ONLY`), `state` `running` while the last pass is younger than the
+  watchdog's `STALE_AFTER` (5 minutes), `stopped` after, `never` with no row; `last_cycle_at`, `last_usage_at`, `host`, `lag_s`. Then `alerts`
+  (`MONITOR_ALERTS` and whether `OPS_ALERT_EMAIL` is set), **`failed_mails`** (WP7's hand-over: `alert_mail` rows with `status = 'failed'`
+  created in the last day, newest first, with the organization's name (null for staff's and for one covering several organizations), the
+  address, subject, reason, tries and whether it told of 911), `stock` (`{total, by_carrier}`) and `fraud_breaker` (not built: "Planned for
+  Step 2: a daily spend limit per organization that stops outside calls (never 911).", ARCHITECTURE decision 17).
+- **Web.** `components/CustomerLine.tsx` lays a line out as cells, shared by both lists (the words are the server's). `pages/Customers.tsx`:
+  the totals line, then Customer (with the person's access under the name, Demo and Restricted badges), Status (the line's state as a word and
+  color, then its sentence; before publishing the sentence alone), Phones (online, then the offline ones in red and those being checked),
+  Outside calls, Problems (the most urgent in its words, "and N more"), Last change and an "Open" button whose accessible name stays "Open
+  <name>"; the lines' order, then any customer with no line ("Your role there doesn't include its status"); asked again every 30 s while
+  visible. `pages/Platform.tsx`: the same columns plus Engine (its name and state: Working, Broken, Can't see it, Not read yet; then "Not
+  read for N minutes" once the monitor has not read it for 5, as the Instances card says, one `ENGINE_LATE_S` for both: review), the plan,
+  region and other products under the name, one carrier gateway of two down said after "Working" in Outside calls. `pages/Instances.tsx`
+  replaces `Soon.InstancesPage` (and `shared.test.tsx`'s row): the monitor's card (its state, last pass, host, usage figures, the alert mode,
+  `OPS_ALERT_EMAIL` missing, the stock by carrier, the fraud breaker not built), the alert emails that failed in the last day, and a card per
+  engine (its state, when read, late after 5 minutes, FreeSWITCH and its uptime, vox-agent and its operations, load, profiles, pinging, how the
+  monitor reads it, phone systems, the carrier gateways with their stock, staff's open problems, and the maintenance window: start one for 1,
+  4, 12 or 24 hours, or end it, through WP7's route). Asked again every 30 s while visible (staff's own data: no audit). `App.tsx` changes by
+  two lines. **The GDMS tab** says §3.12's "Not connected yet", planned for Step 4 (`NotYet` takes its badge's words: review); making it
+  real from Step 4's `GET /platform/gdms`, which exists on `lead`, is Step 4's (or WP11's, as the lead assigns it). **Not changed:** the
+  Upstreams tab (the upstreams' state per instance is on Instances; the tab's own job, their order
+  per call class, is Step 3's).
+- **Screenshots** (`SHOT_PORT=5219`): `customers-monitor` (a partner's technician: a site down, outside calls failing, phones that can't be
+  seen, all working, the demo), `platform-orgs` (now with every line) and `platform-instances` (the live engine with an upstream down and a
+  maintenance window, the simulated one, one failed email), from `web/scripts/fixtures/customers.mjs`, at 1440×900, 820×1180 and 390×844, no
+  horizontal scroll, looked at. Looking at them moved the person's access and the organization's plan under its name, put the phones' counts on
+  two lines and the Open button's name out of sight, and stopped the fraud breaker saying "not built" twice. The review found two lines the
+  server never says: Elm Street Dental, its outside calls failing, read "Needs a look" (`trunk_trouble` is in `pane.DOWN_KINDS`: down), and
+  `customers-tech`'s totals counted four organizations beside three customers. The totals are now worked out from the lines (`totalsOf`, as
+  `customers.answer` and `pane.across` make them) and the default technician has its own three lines (`CUST.tech`); re-shot
+  (`SHOT_PORT=5219`) and looked at. **Fixed in passing:** `screenshots.mjs`'s staff identity lacked `is_staff`, so every Platform shot
+  (`platform-orgs`, `platform-gdms`, `platform-911`) had shown the organization's home instead.
+- **Tests.** `tests/unit/test_monitor_customers.py` (10: every field of a line, a site outage, a person limited to one site, outside calls
+  from the customer's problem only, before the monitor reads and before publishing, the engine down and blind, the last change's words for
+  every site state, the staff-only fields, the order and the totals with the demo out). `tests/api/test_monitor_customers_api.py` (17, the real
+  monitor with a scripted agent: who sees which organizations (a technician of a partner, an owner of each, another partner's customer, a
+  stranger, plain users, staff without asking for all), an ended grant and a removed organization, a site-limited admin's line, the demo
+  labeled and out of the totals, problems first with outside calls down, the staff-only fields absent for everyone else and every staff view
+  audited, staff problems never in a line (a silent agent: `monitoring_blind` on Instances only), staff with a grant everywhere or no
+  organization at all, row-level security under a forged reach, the cache and no engine read, `/platform/instances` and `/platform/monitor`
+  with failed emails, an engine not read yet and gateways that are not PhotonVox's, 403 for everyone but staff; and the review's four, each failing on the route
+  before it: a grant revoked or narrowed within the cache, staff holding a plain user's or a site-limited grant audited, the engine's age once
+  the monitor stops, every last change in one statement). Web:
+  `src/pages/customers.test.tsx` (23; the Engine column's "Not read for" added in review); `pages.test.tsx` follows the moved access text and
+  the new routes; `shared.test.tsx` holds the GDMS tab to §3.12's words.
+- **Runs** (2026-12-12): on LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp9`, `VOX_TEST_DIR=/root/vox-test/wp9`, `COVERAGE=1
+  scripts/remote-test.sh`: 2441 passed, 7 skipped; every CRITICAL module (33) at 100% line and branch, `app/monitor/customers.py` and
+  `app/routes/monitor.py` among them; `app/routes/platform.py` and `app/monitor/reads.py` at 100%; 99% in all. (The first full run found the
+  cache's clean-up untested: the test had cleared the cache before the request meant to clean it; fixed, then the run above.) The API unit
+  tests on the runner: 1742 passed, 3 skipped. Web: `make test-web` (tsc, then 609 tests) and `npx vitest run --coverage` at 99 / 93.8 /
+  98.55 / 99.49 (statements, branches, functions, lines) against 98 / 88 / 85 / 98, nothing lowered. **After the review** (2026-12-12): the
+  same `COVERAGE=1 scripts/remote-test.sh` run, 2445 passed, 7 skipped, every CRITICAL module (33) at 100% line and branch
+  (`app/routes/monitor.py` and `app/monitor/customers.py` among them), `app/routes/platform.py` and `app/monitor/reads.py` at 100%, 99% in all;
+  the review's four API tests run first against the route before it (all four failed) and after (17 passed); the API unit tests on the
+  runner 1742 passed, 3 skipped (`test_monitor_customers.py` alone: `customers.py` 100% line and branch); `make test-web` (tsc, then 609
+  tests) and `npx vitest run --coverage` at 99 / 93.8 / 98.55 / 99.49, nothing lowered; `customers-tech`, `customers-monitor`,
+  `platform-orgs`, `platform-gdms`, `platform-instances` and `platform-911` re-shot at three sizes, no horizontal scroll.
+
 ### WP10: the Console feed and its token (**deploy checkpoint C**)
 - Generalize `entry_tenant()` into `token_tenant(scope, label)` in a new `app/tokens.py`, which joins CRITICAL. `entry_tenant` is kept as an
   alias.
@@ -1688,6 +1800,150 @@ code is the spec for WP9–WP11:
 - `connect` is never called.
 
 The `settings-console` screenshot is taken at three sizes.
+
+**As built (branch `s5/wp10`, on `s5/wp9`).** Where the build departs from §3.11, §3.12 and the list above, the code is the spec for WP11
+and PhotonConsole's side. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
+- **Three CRITICAL modules.** `app/tokens.py` holds every product's integration tokens: a `Kind` (path, capability, scope, prefix,
+  product) with `ENTRY` and `CONSOLE`; `kind_routes(router, kind)` gives the organization's list, make and revoke routes for one kind;
+  `token_caller(kind)` and `token_tenant(kind)` are the dependency. The plan's `token_tenant(scope, label)` takes the `Kind` instead (the
+  routes share it), `integrations.entry_tenant` is `token_tenant(ENTRY)`, and the refusal of another scope reads "This token is not for
+  <product>". `app/monitor/feed.py` is the pure `document(org, system, timezone, now)` (100% line and branch from
+  `tests/unit/test_console_feed.py` alone). `app/routes/console.py` reads the rows (100% from the API tests).
+- **The routes.** `/tenants/{id}/integrations/console-tokens` (GET, POST, DELETE `/{token_id}`): `vox.console.manage`,
+  organization-wide (a person limited to some sites is refused; `test_site_scope.py`'s walk), scope `vox:read`, prefix `pvx_console_`,
+  default label "PhotonConsole". A token of one kind is neither listed nor revoked through the other's path. `GET
+  /integrations/console/v1/phone-systems` (`console.router`; `main.py` mounts it with `console.manage`, two lines).
+- **Served from the stored rows, as the system** (the caller is a token, not a person): `system_status`, `endpoint_status`, the
+  organization's open customer problems and `instance_health`, through `reads.build` as the Dashboard reads them; the published document's
+  users and doors (`rules.expected_endpoints`); the sites (the directory copy); the instance's carrier gateways and routing. Nothing takes
+  `get_connect` (tested with `service.connect`, `connect_monitor` and `get_connect` refusing).
+- **The sources** (§3.11, `check.py`):
+  - `engine` is `ok` while the latest `live` read answered, its registration figures and calls were stored, and it is at most 60 s old at
+    `generatedAt`; `stale` when older (`collectedAt` that read); `unavailable` when the latest read failed (`collectedAt` the last good one,
+    from `system_status.rules_state`) or there never was one (null). The pane's `engine_down` keeps the source ok (its registrations were
+    read), but every verdict reads `unknown` since the engine's trouble began and every site's offline count and outage are null. A blind
+    instance whose `live` still reads shows its phones as read (the pane's rule).
+  - `usage` is `ok` while the figures for the timezone asked for are at most 600 s old and the latest attempt did not fail; `stale` after;
+    `unavailable` when it failed (`collectedAt` the last good figures) or the timezone was never worked out (null: a sixth timezone and
+    beyond, `collector.TIMEZONES_MAX`).
+  - `gdms` reads `not_connected`. WP8 left "whether Step 4's records join `phones[]`" to WP10 and Step 4: they do not join yet
+    (`providers.DeskProvider` still gives nothing), so `phones[]` stays door stations only and no GDMS figure reaches the feed until Step 4
+    puts desk phones there under their own ids.
+  - `generatedAt` is the request's time, or the latest `collectedAt` when that is later (the monitor's clock and the API's, one host), so
+    no source ever reads as read after its document.
+- **The document.**
+  - `extensions[]`: the published document's users and doors (their kind and site; `monitored` from the endpoint; one published since the
+    monitor's last read, or under a key the monitor still holds as removed, reads `unknown` and not monitored), every `v_extensions` row as
+    last read (listed whatever the usage source's state, `enabled` only while it is ok), and, while the engine is ok, any other extension
+    with a registration (kind `other`). In number order; one the schema cannot hold (empty, over 64 characters, a control character) is left
+    out, and a user comes before a door sharing its number. `registered` and `registrations` are `system_status.registrations` (no entry:
+    false and zeros).
+  - The verdict is `rules.phone_verdict` with the site's state (`pane.site_state`) and no GDMS, `since` the endpoint's `state_since`. While
+    the engine is not ok: `unknown`, since the endpoint's own unknown since, else the start of the run of failed reads, else the latest read.
+  - `phones[]`: `providers.phones(…, FEED_KINDS)` (door stations), each with the published document's extension, name and site, its id
+    the endpoint id's 32 hex digits, `registered` and `verdict` its extension's, `lastSeenAt` the endpoint's.
+  - `sites[]`: every site named by an extension, a phone **or a problem** (departure: the schema said "an extension or a phone", but a
+    rejected 911 address's site may have no extension yet, and `check.py` needs every problem's site listed), the document's order first.
+    `phonesTotal` is `rules.site_members`. `phonesOffline` and `outage` are null unless the engine is ok, the pane's view is ok and the
+    rules do not hold the site `unknown`. `outage` is the rules' state `outage` (`phonesOffline` then `phonesTotal`: a phone kept up only by
+    an unrecognized second device counts as down, as the site rule counts it), told only beside its `site_offline` problem; stored rows
+    that say outage without it read null (not known).
+  - `problems[]`: the customer audience and the schema's codes, worst first then the oldest, cleared ones (inside `RECOVER_AFTER`)
+    included; words without an address (classify's patterns) and with outside numbers to their last four digits (`alerts.mask_numbers`),
+    at most 300 characters; a 933 call is `info`.
+  - `trunks[]`: with usage ok, the trunks its figures were worked out for; otherwise the instance's carrier gateways now
+    (`collector.gateway_ids`) with null figures. A row without a valid key or gateway uuid is left out. Named "PhotonVox Trunking" for the
+    only one or the first the routing names (`national` first), "PhotonVox Trunking (<key>)" for the others, as the two-timezones sample
+    names them. `channelsInUse` is `system_status.trunk_channels` while the engine is ok.
+  - `phoneSystems` holds the organization's phone system whatever its state (before publishing: status `new`, only its trunks listed), and
+    is empty without one.
+- **The timezone.** Any active site's timezone that the zone database knows and the schema's pattern allows; the default is the first of
+  `collector.site_timezones` (the published document's sites first) among them, else UTC. Another is a 400 naming them.
+- **Cache and limit.** Cached 15 s per organization and timezone in the process (`console._cache`; stale entries dropped on the next
+  miss); at most 30 answers a minute per token (`console.feed_throttle`, `app.throttle.Throttle`), cached ones counted: 429 with
+  `Retry-After: 30`. `Cache-Control: no-store` on 200, 400 and 429. Both are per API process (one today).
+- **The contract, where code reality differed** (`schema.json`, `README.md`): `emergency_route_down` joins the problem codes (WP1's
+  customer kind, which the schema lacked); severity `info` is a 933 call; `sites[]` also names a problem's site; the two-timezones sample's
+  extension 101, used only by a softphone, reads `app_only` as the rules say it (`no_phone` before), in the sample and its two invalid
+  copies. The README says how the route is tested and refuses.
+- **PhotonConsole's side is a proposal file only:** `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md` (§8 refined with what was built:
+  every answer and what PhotonConsole does about it, the poller's timezone and cadence, the trunk names, the questions for Connor; the
+  PhotonConsole facts read, read only, from branch `photonconsole` at 9c41c68). Nothing in `~/projects/photon` was changed. WP11 still
+  owes §8's copy into the README (it can point to the proposal).
+- **Web.** `components/TokenPanel.tsx` is factored out of `pages/Entry.tsx` (which keeps its words and tests); `pages/Console.tsx`
+  replaces `Soon.ConsolePage` (and its row in `shared.test.tsx`): what PhotonConsole reads, that it only reads and never sees a full
+  number or an address, that Photon sets up PhotonConsole's side for now (§8, GATE 5) with the address to give, then the tokens. A token
+  and the address wrap anywhere (`.pv-secret`), so nothing scrolls sideways at 390 px. `types.ts` names the token `IntegrationToken`
+  (`EntryToken` kept). `App.tsx` changes by two lines. `screenshots.mjs`: a fixture may name its method (`"POST /path"`), so a page that
+  makes something can be shot after the click (`web/scripts/fixtures/console.mjs`).
+- **Tests.** `tests/unit/test_console_feed.py` (20, 27 cases; `feed.py` at 100% line and branch from it alone): **the contract's four
+  samples are each made, exactly, from the stored readings they describe**; the feed's constants are the schema's, `check.py`'s and
+  `points.py`'s; `with-door`'s legacy keys equal its golden file; nothing known before the monitor reads; no phone system; the engine `ok`
+  up to 60 s and `stale` after, a failed read `unavailable` since the run began, a good read without its figures not ok; usage at 600 s,
+  601 s and after a failure; a timezone never worked out; `generatedAt` never before its data; an outage only beside its problem; a held
+  site null with the engine seen; the engine reporting itself broken; a problem's site with no phones; problems worst first with no address
+  and no full number, 933 as `info`, staff's and unknown kinds left out; the extension list (late, re-added, clashing, unholdable); a blind
+  instance; trunks' keys, gateway ids, names and channels; names. `tests/api/test_console_feed_api.py` (14, LXC 800, the real monitor with
+  a scripted agent, a fake clock and FusionPBX's tables; every answer validated against `schema.json` and `check.py`, `check_linked`, and
+  mapped by `points.py`): the console tokens made, listed and revoked (shown once, each product's apart, audited); 401 for none, an
+  unknown, a revoked or a person's sign-in token and for a removed organization; 403 for PhotonEntry's token here and this one on both of
+  PhotonEntry's routes; the first use each day audited; 429 past the limit, per token; the feed through the monitor (the legacy keys, the
+  door's `phone_<id>_registered`, HTC's channels from the `htc` profile, a cable pull false at once with its problem, new mode's false);
+  a site outage; stale readings null, never false or 0, for the engine and then the usage; a silent agent `unavailable` with no customer
+  problem; organization A's token never sees B; the timezone (the main site's, another site's windows, 400 for any other); the 15 s cache;
+  the engine never read; before publishing and with no phone system, and sites whose timezone cannot be named. `test_tenants.py` walks the
+  console-token list (isolation, a token needed); `test_site_scope.py` holds its routes organization-wide. Web:
+  `src/pages/console.test.tsx` (5: the Settings tab for admins and owners only, what the page says and the address, making a token
+  shown once and revoking with its own words, a cancelled revoke, a refusal); `entry.test.tsx` unchanged on the shared panel.
+- **Runs** (2026-12-12): on LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp10`, `VOX_TEST_DIR=/root/vox-test/wp10`, `COVERAGE=1
+  scripts/remote-test.sh`: 2488 passed, 7 skipped; every CRITICAL module (36) at 100% line and branch, `app/tokens.py`,
+  `app/monitor/feed.py` and `app/routes/console.py` among them; 99% in all (`routes/integrations.py` at 98%: a door without its SIP
+  secret yet, untested before WP10 too). The contract tests on the runner (`test_console_feed_contract.py` and `test_console_feed.py`):
+  119 passed; the API unit tests 1769 passed, 3 skipped. Web: `make test-web` (tsc, then 613 tests) and `npx vitest run --coverage` at
+  99.05 / 93.85 / 98.55 / 99.5 (statements, branches, functions, lines) against 98 / 88 / 85 / 98, nothing lowered. Screenshots
+  (`SHOT_PORT=5231 node scripts/screenshots.mjs settings-console`): `settings-console` and `settings-console-made` at 1440×900, 820×1180
+  and 390×844, no horizontal scroll, looked at; the made token's card was tightened and "every minute or so" (PhotonConsole's cadence,
+  not PhotonVox's to promise) dropped after looking.
+- **After the review (2026-12-12).** Fixed, each with a test that fails on the code before it:
+  - **A site's outage only while it holds for the site's phones now.** The stored state is the monitor's last round, but the members are
+    counted from the published document read at request time: a version published since the round that moved or removed one of an
+    outage's phones gave `outage` true at a one-phone site, which `check.py` refuses. `outage` is now told only while all of at least 2
+    of the site's phones are still down (one kept up only by an unrecognized second device counts as down); otherwise null until the next
+    round.
+  - **Names masked as messages are** (`feed.name()`): the organization's, a site's and a door's label. The document's Label allows dots
+    and digits, so "Intercom 192.168.1.50" or "Gate (call 570-555-0100)" made a document `check.py` refuses and broke the Settings page's
+    "never sees a caller's full number or a phone's address". The contract README says so for names too.
+  - **The answer cache under a lock** (`console._cached`, `_keep`): the route runs in FastAPI's threadpool, and dropping stale answers
+    while another thread kept its own raised "dictionary changed size during iteration" (or KeyError): a 500 for that poll
+    (`tests/unit/test_console_route.py`, 8 threads, failed every run without the lock). `app.throttle.Throttle` has the same unlocked
+    sweep; it is house-wide, used by A1's pairing routes, and left to the lead.
+  - **New mode writes no `ext_*` false while an extension's verdict is `unknown`** (`points.py`, WP2's mapper): during an engine hold
+    (FreeSWITCH restarts, every registration collapses, the engine source stays ok, the rules hold the sites) new mode wrote false for
+    every monitored extension, the false alarm the hold exists to prevent. No golden file changes (no sample holds an extension unknown
+    with the engine seen); the replay is tested in the contract tests and through `feed.document`. The proposal's 7c says so.
+  - **Found beside it: a door station's `phone_<id>_registered` false**, written in both modes during the same hold, is now written only
+    while its verdict is known (a registration that answered is still true).
+  - **Words:** `console.py`'s docstring says `no-store` is on the 200, 400 and 429 only (the token's 401 and 403 come from `tokens.py`,
+    FastAPI's 422 without it), as this note already said; DEV.md's screenshot row gives the fixture lookup's method-first order, and its
+    WP10 row points to the README's new "Checking one answer by hand" snippet (neither `check.py` nor `points.py` has a command).
+  - **Found by the reruns: the default timezone.** It was the first of the published document's sites, but the document is stored as
+    JSONB, which keeps an object's keys by length then bytes, so the "main site" was whichever site id sorted first, and
+    `test_the_timezone_is_one_of_the_organizations_sites_and_sets_the_windows` failed about one run in two with the test world's random
+    ids. The default is now the timezone most of the published document's users and doors are in (`console._main`; a tie goes to
+    `collector.site_timezones`' order, UTC when no site has one the feed can name). The document's sites in `sites[]` keep their stored
+    order (by site id), as the README now says. `tests/unit/test_console_route.py` holds the cache and the default; the API test swaps
+    the two sites' timezones.
+  - **Runs** (2026-12-12, on the final tree): LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp10`, `VOX_TEST_DIR=/root/vox-test/wp10`,
+    `COVERAGE=1 scripts/remote-test.sh`: 2495 passed, 7 skipped; all 36 CRITICAL modules at 100% line and branch; 99% in all
+    (`routes/integrations.py` still 98%). Earlier reruns: one failed only on the cache test's freshness assertion (fixed: an answer gone
+    stale stays until the next is kept), one passed, one failed only on the default timezone (above). On the runner: the API unit tests
+    1776 passed, 3 skipped (three runs in a row); the contract, feed and route tests 126 passed; `feed.py` at 100% line and branch from
+    `test_console_feed.py` alone. Web unchanged: `make test-web` (tsc, then 613 tests) and `npx vitest run --coverage` at 99.05 / 93.85 /
+    98.55 / 99.5; `settings-console` and `settings-console-made` shot again at the three sizes (`SHOT_PORT=5231`) and looked at, no
+    horizontal scroll.
+- **For the lead or Connor.** Deploy checkpoint C is this package with no migration and no new service (§9 #1). GATE 5 and §9 7c, 7d and
+  7g are listed in the proposal's §3. HUEPC's token is made in PhotonVox under Settings → PhotonConsole connection once checkpoint C is
+  deployed.
 
 ### WP11: docs and the full run
 - **ARCHITECTURE §14:**

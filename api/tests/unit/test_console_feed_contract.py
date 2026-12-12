@@ -419,6 +419,40 @@ def test_a_site_reads_null_while_its_state_is_unknown_even_with_the_engine_seen(
     assert any("known together" in e for e in check.invariants(half))
 
 
+def test_new_mode_writes_no_false_while_the_rules_hold_an_extension_unknown():
+    """The 2026-12-11 replay again, with FreeSWITCH's registrations all collapsed: the engine source is ok, every registration is gone and
+    every verdict reads unknown. New mode's false for a monitored extension with no registration would be the false alarm the hold exists
+    to prevent, so it is written only where the verdict is known; a registration the engine still reports is written in both modes."""
+    doc = _restart_grace()
+    ext = lambda v: {k: x for k, x in v.items() if k.startswith("ext_")}  # noqa: E731
+    assert ext(values(doc, ext_mode="new")) == ext(values(doc)) == {
+        "ext_100_registered": True, "ext_101_registered": True, "ext_102_registered": False}, "200 (monitored, none) is not written"
+    ps = doc["phoneSystems"][0]
+    for x in ps["extensions"]:
+        x.update(registered=False, registrations={"fixed": 0, "soft": 0, "app": 0})
+    ps["totals"]["registeredExtensions"] = 0
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    assert ext(values(doc, ext_mode="new")) == ext(values(doc)) == {}
+    assert values(doc, ext_mode="new")["registered_extension_count"] == 0.0, "the count is today's, in both modes"
+    ps["extensions"][-1]["verdict"] = "offline"                                       # 200 judged again: new mode's false is back
+    assert ext(values(doc, ext_mode="new")) == {"ext_200_registered": False}
+
+
+def test_a_door_stations_false_is_written_only_while_its_verdict_is_known():
+    doc = sample("with-door")
+    front, side = (f"phone_{p['id']}_registered" for p in doc["phoneSystems"][0]["phones"])
+    assert (values(doc)[front], values(doc)[side]) == (True, False), "working and offline: both written"
+    for p in doc["phoneSystems"][0]["phones"]:
+        p["verdict"] = "unknown"                                                      # the rules hold it: the engine restarted
+    for x in doc["phoneSystems"][0]["extensions"]:
+        if x["kind"] == "door":
+            x.update(verdict="unknown")
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    for mode in ("legacy", "new"):
+        v = values(doc, ext_mode=mode)
+        assert (v[front], side in v) == (True, False), "a registration that answered is still true; no false while held"
+
+
 def test_outage_is_the_site_state_now_and_its_problem_outlives_it_until_it_closes():
     doc = sample("two-timezones")
     chicago = doc["phoneSystems"][0]["sites"][1]

@@ -1,5 +1,6 @@
 """PhotonEntry's connection to PhotonVox (photonaccess docs/VOX.md, contract/vox/): the organization's admins make a token with scope
-`vox:entry` (shown once, kept as a hash, revocable), and PhotonEntry reads with it, never writing anything:
+`vox:entry` (shown once, kept as a hash, revocable; app/tokens.py, which PhotonConsole's `vox:read` tokens share), and PhotonEntry reads
+with it, never writing anything:
 
     GET /integrations/entry/v1/door-stations                          the published door stations, each with the SIP account its intercom uses
     GET /integrations/entry/v1/door-calls?station=&at=&window_s=      the station's call in progress at `at` (else the last one that ended within
@@ -11,111 +12,33 @@ progress). Call records are CPNI: a token reads only its own organization's door
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
-import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app import audit, crypto
+from app import crypto, tokens
 from app.throttle import Throttle
-from app.db import SystemSession, get_db
-from app.deps import Ctx, require
+from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import service
-from app.models import Access, EngineSecret, IntegrationToken, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, Tenant, utcnow
-from app.routes.phone_system import _who
+from app.models import Access, EngineSecret, PbxInstance, Person, PhoneSystem, PhoneSystemVersion
 from app.routes.platform import get_connect
 
 log = logging.getLogger(__name__)
-MANAGE, SCOPE, PREFIX = "vox.entry.manage", "vox:entry", "pvx_entry_"
 manage = APIRouter(prefix="/tenants/{tenant_id}/integrations")
 entry = APIRouter(prefix="/integrations/entry/v1")
 
+# The organization's admins make, list and revoke PhotonEntry's tokens (app/tokens.py; PhotonConsole's are app/routes/console.py's).
+tokens.kind_routes(manage, tokens.ENTRY)
 
-def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-# ---- the organization's admins: make, list and revoke tokens ----
-# Organization-wide routes (`require` without sites): a token reads every site's door stations, so a person limited to some sites may not make,
-# list or revoke one (audit VOX-A-5).
-
-class NewToken(BaseModel):
-    label: str = Field("PhotonEntry", min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$")
-
-
-def _token_json(t: IntegrationToken) -> Dict[str, Any]:
-    return {"id": str(t.id), "label": t.label, "scope": t.scope, "hint": t.hint, "created_at": t.created_at.isoformat(),
-            "revoked_at": t.revoked_at.isoformat() if t.revoked_at else None, "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
-
-
-@manage.get("/entry-tokens")
-def list_tokens(ctx: Ctx = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    rows = db.execute(select(IntegrationToken).where(IntegrationToken.tenant_id == ctx.tenant_id, IntegrationToken.scope == SCOPE)
-                      .order_by(IntegrationToken.created_at)).scalars()
-    return [_token_json(t) for t in rows]
-
-
-@manage.post("/entry-tokens", status_code=201)
-def make_token(body: NewToken, ctx: Ctx = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """The token is in this answer only: PhotonVox keeps its hash."""
-    token = PREFIX + secrets.token_urlsafe(32)
-    t = IntegrationToken(tenant_id=ctx.tenant_id, scope=SCOPE, label=body.label, token_hash=_hash(token), hint=token[-4:], created_by=ctx.who.id)
-    db.add(t)
-    db.flush()
-    audit.record(db, **_who(ctx), action="integration.token_made", target_type="integration_token", target_id=t.id, scope=SCOPE, label=body.label)
-    db.commit()
-    return {**_token_json(t), "token": token}
-
-
-@manage.delete("/entry-tokens/{token_id}")
-def revoke_token(token_id: uuid.UUID, ctx: Ctx = Depends(require(MANAGE)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    t = db.get(IntegrationToken, token_id)
-    if t is None or t.tenant_id != ctx.tenant_id or t.scope != SCOPE:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
-    if t.revoked_at is None:
-        t.revoked_at = utcnow()
-        audit.record(db, **_who(ctx), action="integration.token_revoked", target_type="integration_token", target_id=t.id)
-        db.commit()
-    return _token_json(t)
-
-
-# ---- PhotonEntry, with its token ----
-
-def entry_tenant(authorization: Optional[str] = Header(None)) -> uuid.UUID:
-    """The organization a live `vox:entry` token belongs to: 401 for none, an unknown or a revoked one, or one of an organization the directory
-    removed or archived (audit XP-1); 403 for a token of another scope."""
-    unauthorized = HTTPException(status.HTTP_401_UNAUTHORIZED, "Unauthorized", headers={"WWW-Authenticate": "Bearer"})
-    scheme, _, token = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        raise unauthorized
-    with SystemSession() as s:
-        t = s.execute(select(IntegrationToken).where(IntegrationToken.token_hash == _hash(token.strip()))).scalar_one_or_none()
-        if t is None or t.revoked_at is not None:
-            raise unauthorized
-        if t.scope != SCOPE:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "This token is not for PhotonEntry")
-        tenant = s.get(Tenant, t.tenant_id)
-        if tenant is None or tenant.status == "removed":
-            raise unauthorized
-        now = utcnow()
-        new_day = t.last_used_at is None or t.last_used_at.date() != now.date()
-        if new_day:
-            # The first read each day is in the audit log (audit VOX-A-12): a leaked token's use can be seen from PhotonVox's side too.
-            audit.record(s, actor_id=None, actor_label=f"PhotonEntry token …{t.hint}", actor_source="token", action="integration.token_used",
-                         tenant_id=t.tenant_id, target_type="integration_token", target_id=t.id)
-        if new_day or now - t.last_used_at > timedelta(minutes=1):
-            t.last_used_at = now
-            s.commit()
-        return t.tenant_id
+# PhotonEntry, with its token: the organization a live `vox:entry` token belongs to (app/tokens.py, which every product's token shares).
+entry_tenant = tokens.token_tenant(tokens.ENTRY)
 
 
 def _published(s: Session, tenant_id: uuid.UUID):

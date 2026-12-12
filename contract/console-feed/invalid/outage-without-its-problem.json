@@ -66,7 +66,7 @@
             "app": 0
           },
           "monitored": false,
-          "verdict": "no_phone",
+          "verdict": "app_only",
           "since": null
         },
         {

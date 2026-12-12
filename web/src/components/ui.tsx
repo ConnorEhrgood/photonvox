@@ -49,13 +49,14 @@ export function StatusBadge({ tone, children }: { tone: 'ok' | 'info' | 'warning
   return <span className={`ph-badge ph-badge-${tone}`}>{children}</span>
 }
 
-/** A page whose feature is not built yet says so plainly, and says when it arrives and what it will show. */
-export function NotYet({ title, arrives, children, as }: { title: string; arrives: string; children: ReactNode; as?: 'h1' | 'h2' }) {
+/** A page whose feature is not built yet says so plainly, and says when it arrives and what it will show. `badge`: its state in other words
+ *  ("Not connected yet"). */
+export function NotYet({ title, arrives, children, as, badge = 'Not built yet' }: { title: string; arrives: string; children: ReactNode; as?: 'h1' | 'h2'; badge?: string }) {
   return (
     <>
       <PageHeader title={title} as={as} />
       <div className="ph-empty pv-notyet">
-        <p><StatusBadge tone="info">Not built yet</StatusBadge> <span className="ph-hint">Planned for {arrives}</span></p>
+        <p><StatusBadge tone="info">{badge}</StatusBadge> <span className="ph-hint">Planned for {arrives}</span></p>
         {children}
       </div>
     </>
