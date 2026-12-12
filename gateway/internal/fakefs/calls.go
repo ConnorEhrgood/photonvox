@@ -233,6 +233,13 @@ func (fs *FS) onInfo(req *sip.Request, tx sip.ServerTransaction) {
 // ---- REFER: transfers and park ----
 
 func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
+	fs.mu.Lock()
+	wait := fs.referDelay
+	fs.mu.Unlock()
+	if wait > 0 { // a slow answer: a BYE meanwhile leaves the REFER no dialog (481)
+		fs.referHeld.Add(1)
+		time.Sleep(wait)
+	}
 	leg := fs.Leg(req.CallID().Value())
 	if leg == nil {
 		reply(tx, req, 481, "Call/Transaction Does Not Exist")
@@ -262,9 +269,14 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	go func() {
 		leg.Notify(100, "Trying", false)
 		if r.Target == fs.ParkCode {
-			fs.park(leg.Domain)
+			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
 			leg.Notify(200, "OK", true)
 			leg.Bye()
+			fs.mu.Lock()
+			wait := fs.parkDelay
+			fs.mu.Unlock()
+			time.Sleep(wait)
+			fs.park(leg.Domain, leg.CallID)
 			return
 		}
 		if status != 200 {
@@ -283,27 +295,30 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}()
 }
 
-// Parked is a call in a domain's lot, as vox-agent's `live` reports it.
+// Parked is a call in a domain's lot, as vox-agent's `live` reports it (Owner is fakefs's alone, never reported).
 type Parked struct {
 	Slot   string `json:"slot"`
 	LotKey string `json:"lot_key"`
 	Since  *int64 `json:"since"`
+	Owner  string `json:"-"` // the Call-ID of the gateway's leg whose far end is parked here; "" for a call parked from elsewhere
 }
 
-// park puts a call in the domain's lot (two when ParkTwice was set), on the next free slot.
-func (fs *FS) park(domain string) {
+// park puts owner's far end in the domain's lot, on the next free slot (and a call from elsewhere after it, when ParkTwice was set).
+func (fs *FS) park(domain, owner string) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	n := 1
+	fs.parkLocked(domain, owner)
 	if fs.parkTwice {
-		n, fs.parkTwice = 2, false
+		fs.parkTwice = false
+		fs.parkLocked(domain, "")
 	}
-	for range n {
-		slot := strconv.Itoa(fs.nextSlot)
-		fs.nextSlot++
-		now := time.Now().Unix()
-		fs.lots[domain] = append(fs.lots[domain], Parked{Slot: slot, LotKey: "*" + slot, Since: &now})
-	}
+}
+
+func (fs *FS) parkLocked(domain, owner string) {
+	slot := strconv.Itoa(fs.nextSlot)
+	fs.nextSlot++
+	now := time.Now().Unix()
+	fs.lots[domain] = append(fs.lots[domain], Parked{Slot: slot, LotKey: "*" + slot, Since: &now, Owner: owner})
 }
 
 // unpark takes the call on slot out of the domain's lot; false when none is there.

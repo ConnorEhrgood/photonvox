@@ -6,6 +6,7 @@
 // It lives in test/web/ rather than test/ (as §11.1 drew it) because it uses the browser's WebSocket, a DOM type.
 import { describe, expect, inject, it } from 'vitest'
 import { CallingEngine } from '../../src/core/call/engine'
+import type { Notice } from '../../src/core/call/machine'
 import { COMMON_EMERGENCY } from '../../src/core/emergency/numbers'
 import { BROWSER_DEVICE } from '../../src/core/emergency/route'
 import { SignalingClient } from '../../src/core/signaling/client'
@@ -26,16 +27,22 @@ async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void
 describe('against vox-gateway-testbed', () => {
   const tb = inject('testbed')
 
-  it('connects with the device key, calls, is answered, and hangs up', async (ctx) => {
-    if ('skip' in tb) return ctx.skip(tb.skip)
+  /** The contract's TEST-ONLY device, with the browser's adapters, against the testbed. */
+  async function device(url: string, deviceId: string): Promise<{ client: SignalingClient; engine: CallingEngine }> {
     const KEY = { name: 'ECDSA', namedCurve: 'P-256' } as const
     const k = vectors().keys['device'] as { pkcs8: string; spki: string }
     const signer = await webSigner({
       privateKey: await crypto.subtle.importKey('pkcs8', Uint8Array.from(bytes(k.pkcs8)), KEY, false, ['sign']),
       publicKey: await crypto.subtle.importKey('spki', Uint8Array.from(bytes(k.spki)), KEY, true, ['verify']),
     })
-    const client = new SignalingClient({ transport: wsTransport(), url: tb.url, deviceId: tb.deviceId, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
+    const client = new SignalingClient({ transport: wsTransport(), url, deviceId, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
     const engine = new CallingEngine({ client, media: new FakeMedia(), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE, route: { emergency: COMMON_EMERGENCY, outsidePrefixes: [] } })
+    return { client, engine }
+  }
+
+  it('connects with the device key, calls, is answered, and hangs up', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    const { client, engine } = await device(tb.url, tb.deviceId)
     try {
       client.start()
       await until('ready', () => client.state === 'ready')
@@ -47,6 +54,44 @@ describe('against vox-gateway-testbed', () => {
       expect(engine.hangup(id)).toEqual({ ok: true })
       await until('ended', () => engine.history().some((c) => c.id === id))
       expect(engine.history()[0]).toMatchObject({ id, reason: 'hung_up' })
+    } finally {
+      engine.dispose()
+      client.stop()
+    }
+  }, 30_000)
+
+  // The A1 harness's finding (2026-12-12): FreeSWITCH (fakefs too) hangs up the parked leg before the gateway has found the slot. The gateway
+  // tells the device that bye at once and the slot in the park's ack after it; the call waits for the ack in `ending` (§11.6).
+  it('parks a call: the slot reaches the device, and a pickup takes the call back', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    const { client, engine } = await device(tb.url, tb.deviceId)
+    const notices: [string, Notice][] = []
+    const states = new Map<string, string[]>()
+    engine.on({
+      notice: (c, n) => notices.push([c, n]),
+      calls: (cs) => { for (const c of cs) states.set(c.id, [...(states.get(c.id) ?? []), c.state]) },
+    })
+    try {
+      client.start()
+      await until('ready', () => client.state === 'ready')
+      const r = engine.dial(tb.answer)
+      const id = (r as { call: string }).call
+      await until('answered', () => engine.list().some((c) => c.id === id && c.state === 'active'))
+      expect(engine.park(id)).toEqual({ ok: true })
+      await until('parked', () => engine.history().some((c) => c.id === id))
+      const parked = engine.history().find((c) => c.id === id)
+      expect(parked).toMatchObject({ reason: 'parked' })
+      const slot = parked?.parkedSlot as string
+      expect(slot).toMatch(/^59[0-9]{2}$/u)
+      expect(notices).toContainEqual([id, { code: 'parked', slot }])
+      expect(notices.filter(([c, n]) => c === id && n.code === 'parked')).toHaveLength(1)
+      expect(states.get(id)).toContain('parking')
+      const p = engine.pickup(slot)
+      const pid = (p as { call: string }).call
+      await until('picked up', () => engine.list().some((c) => c.id === pid && c.state === 'active'))
+      expect(engine.hangup(pid)).toEqual({ ok: true })
+      await until('ended', () => engine.history().some((c) => c.id === pid))
+      expect(engine.history()[0]).toMatchObject({ id: pid, reason: 'hung_up' })
     } finally {
       engine.dispose()
       client.stop()

@@ -23,8 +23,9 @@
 # Not automated (each named where it falls; the lead does them by hand): L2 #7's self or admin route when its token is not given; L2 #11's
 # allocation toward 10.10.0.80 (turnutils_uclient); #14 (limit_max, an ICE restart after a network drop); #15 (the web softphone, P10);
 # and in #16 the SIGTERM drain, --rollback (it proves something only while vox-gateway.prev is another build; #16 prints what it is),
-# set-gateway off, seed-domain and the swarm. L2 #6's "slot reported" stays red while a park's slot never reaches the device (open for
-# P6/P7, docs/A1-PLAN.md §12.7 as built); the pickup still runs from valet_info's slot.
+# set-gateway off and the swarm (seed-domain left vox-agent in 0.4.0; FusionPBX's upgrade.php --defaults is a by-hand check, A1-PLAN §12.8 #8).
+# L2 #6's "slot reported" is the gateway's slot reaching the device (docs/A1-PLAN.md §12.7 as built); were it missing, the pickup would
+# still run from valet_info's slot.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -51,7 +52,7 @@ PROOFS_M2=(
   "3  browser to browser (202 rings the app only): audio both ways"
   "4  ring together: the desk phone answers first, then the browser first; the other stops (answered_elsewhere, CANCEL cause=200)"
   "5  blind and attended transfer from the browser; nothing left in show channels"
-  "6  park from one browser, pickup from another: the slot reported by the gateway (red until P6/P7 settle the late ack), audio after"
+  "6  park from one browser, pickup from another: the slot reported by the gateway, audio after"
   "   pickup (from valet_info's slot when the gateway gave none)"
   "7  sign-out (self with \$A1_SELF_TOKEN, admin with \$A1_ADMIN_TOKEN, in turn; else the system's path), a device on a call to 201:"
   "   from the API call to signed_out/4410, to its registration gone from apps, to 201's BYE; \$A1_SIGNOUT_TRIES tries (20), each p95"
@@ -66,7 +67,7 @@ PROOFS_M2=(
   "14 [by hand] limit_max with a desk phone and three browsers; an ICE restart after a forced network drop"
   "15 [by hand, P10] the web softphone against the real gateway, screenshots"
   "16 install.sh --when-idle during a call waits, then restarts after it; what vox-gateway.prev now is; [by hand] SIGTERM drain, --rollback"
-  "   (needs another build in .prev), set-gateway off, seed-domain, the swarm"
+  "   (needs another build in .prev), set-gateway off, the swarm"
 )
 if [ "${1:-}" = --list ]; then
   echo "m1: pair the devices; cy (203) connects (ms to ready); the echo *9196: Opus, DTLS-SRTP, the tone back, nothing lost; 203 calls the"
@@ -124,6 +125,14 @@ unserve() {   # unserve <name>: quit it (its tab closes)
 }
 ok() { [ "$(field "$1" ok)" = True ]; }
 
+# A desk phone's OUTGOING calls come from the demo's routed network (docs/DEMO.md §2: 172.31.61.0/29 on LXC 800, routed back by CT 610's
+# vox-demo-sim-route), not from LXC 800's 10.10.0.80: that address is in staging's providers list, which the internal profile applies to
+# every request, so a call from it skipped digest and landed in the public context (UNALLOCATED_NUMBER for 203; L1, 2026-12-12; SPIKES
+# §1c). The answering phones stay on 10.10.0.80, as the demo's do: a routed Docker network lets a container's own calls out but not an
+# INVITE in (FreeSWITCH's INVITE to a phone registered from 172.31.61.3 went unanswered), and calls TO a phone do not meet the list.
+DESK_NET=vox-demo-sim-phones
+DESK_CALL_IP=172.31.61.6       # one SIPp at a time places desk calls; the demo's phones use .2
+
 # A SIPp desk phone, answering after <delay ms> (phone-answer.xml's answer_delay), registered first.
 phone() {   # phone <extension> [delay ms]
   local ext=$1 port; port=$(tr ' ' '\n' <<<"$PHONES" | sed -n "s/^$ext://p")
@@ -137,7 +146,8 @@ phone() {   # phone <extension> [delay ms]
 desk_call() {   # desk_call <name> <from ext> <to> <hold ms> [speak]
   safe "$3" || { echo "FAIL  refused to dial $3" >&2; echo 99; return; }
   local sf=call.xml; [ "${5:-}" = speak ] && sf=call-speak.xml
-  $SIPP run "$1" -sf /scenarios/$sf -s "$3" -set from "$2" -set domain $DOMAIN -au "$2" -ap "$(pw "$2")" -i 10.10.0.80 -p 5129 -mi 10.10.0.80 \
+  SIPP_IP=$DESK_CALL_IP SIPP_NET=$DESK_NET $SIPP run "$1" -sf /scenarios/$sf -s "$3" -set from "$2" -set domain $DOMAIN -au "$2" -ap "$(pw "$2")" \
+    -i $DESK_CALL_IP -p 5129 -mi $DESK_CALL_IP \
     -m 1 -d "$4" -timeout 40s 10.10.0.60:5060 > /dev/null 2>&1; local rc=$?; sleep 1; echo $rc
 }
 # A call from the SIPp upstream to one of the A1 test's numbers (in through the external profile, as a carrier's).
@@ -186,6 +196,9 @@ cleanup() {
 trap cleanup EXIT
 
 header "staging-check.sh (before): nothing runs unless it passes"
+# The desk phones' network and CT 610's route back to it (scripts/demo-sim.sh up made both; the demo's own phones may be stopped).
+ssh lxc800 "docker network inspect $DESK_NET > /dev/null 2>&1" || { echo "STOP: no Docker network $DESK_NET on LXC 800 (scripts/demo-sim.sh up makes it); no call was made"; trap - EXIT; rm -rf "$T"; exit 1; }
+[ -n "$(S "ip route show 172.31.61.0/29")" ] || { echo "STOP: CT 610 has no route to 172.31.61.0/29 (vox-demo-sim-route.service); no call was made"; trap - EXIT; rm -rf "$T"; exit 1; }
 if ! bash scripts/staging-check.sh > "$T/check.txt"; then cat "$T/check.txt"; echo "STOP: staging-check.sh failed; no call was made"; trap - EXIT; rm -rf "$T"; exit 1; fi
 tail -n 2 "$T/check.txt"
 check "the gateway serves the A1 test (gateway-status: this instance, the domain held, FreeSWITCH connected)" \
@@ -215,10 +228,11 @@ if [ "$MODE" = m1 ]; then
   r=$(ask cy call 201)
   check "cy (203) calls the desk phone 201: answered" "$(field "$r" state)" active
   m=$(ask cy measure 3); ask cy hangup > /dev/null
-  check "  the desk phone got one INVITE; the app leg is Opus over DTLS" "$(invites ph201)/$(field "$m" inbound.codec)/$(field "$m" dtls)" 1/audio/opus/connected
+  # The app leg's codec from what the browser sends: phone-answer.xml answers without media, so there is no inbound RTP to name one.
+  check "  the desk phone got one INVITE; the app leg is Opus over DTLS" "$(invites ph201)/$(field "$m" outbound.codec)/$(field "$m" dtls)" 1/audio/opus/connected
   tell cy answer-next 0
   desk_call o-201-203 201 203 8000 speak > "$T/m1" &
-  r=$(hear cy); m=$(ask cy measure 4); wait; rc=$(cat "$T/m1")
+  r=$(hear cy); m=$(ask cy measure 4); wait $!; rc=$(cat "$T/m1")
   check "the desk phone 201 calls cy (203): the browser rings and answers" "$(field "$r" state)/$rc" active/0
   check "  the desk phone's tone is heard in the browser" "$(audible "$m")" yes
   note "INVITE to ring: about $(field "$r" ms_to_ring) ms after the device listened; answer to 200: $(field "$r" ms_ring_to_active) ms"
@@ -234,10 +248,10 @@ fresh_phones
 if want 1; then
   header "1  browser and desk phone, both ways"
   r=$(ask cy call 201); m=$(ask cy measure 3); ask cy hangup > /dev/null
-  check "cy calls the desk phone 201: answered, Opus over DTLS on the app leg" "$(field "$r" state)/$(field "$m" inbound.codec)/$(field "$m" dtls)" active/audio/opus/connected
+  check "cy calls the desk phone 201: answered, Opus over DTLS on the app leg" "$(field "$r" state)/$(field "$m" outbound.codec)/$(field "$m" dtls)" active/audio/opus/connected
   tell cy answer-next 0
   desk_call b1 201 203 8000 speak > "$T/b1" &
-  r=$(hear cy); m=$(ask cy measure 4); wait; rc=$(cat "$T/b1")
+  r=$(hear cy); m=$(ask cy measure 4); wait $!; rc=$(cat "$T/b1")
   check "the desk phone calls cy: answered, the desk phone's tone heard in the browser" "$(field "$r" state)/$(audible "$m")/$rc" active/yes/0
   ask cy hangup > /dev/null
 fi
@@ -247,13 +261,18 @@ if want 2; then
   fresh_phones
   r=$(ask cy call 2125550123); ask cy hangup > /dev/null
   check "cy calls an outside number: the upstream answers" "$(field "$r" state)/$(invites up)" active/1
-  check "  showing the site's caller ID ($ADA_NUMBER)" "$($SIPP log up | grep -q "^From: .*${ADA_NUMBER#+}" && echo yes)" yes
+  # The number as the engine sends it upstream: ten digits on staging's route (as for HTC), so the last ten are what must show.
+  # FusionPBX's gateway sends its own username in From (caller-id-in-from false), the caller ID in P-Asserted-Identity or Remote-Party-ID.
+  from=$($SIPP log up | grep -i -m 3 -E '^(From|P-Asserted-Identity|Remote-Party-ID):' || true)
+  check "  showing the site's caller ID ($ADA_NUMBER)" "$(grep -q "${ADA_NUMBER: -10}" <<<"$from" && echo yes)" yes
+  [ -n "$from" ] && note "the upstream saw: $(tr '\n' ' ' <<<"$from" | cut -c1-240)"
   fresh_phones
-  tell ada answer-next 0
+  # 201's SIPp desk phone answers at once by default and would win the race (LOSE_RACE on the app leg): give it 9 s here.
+  phone 201 9000; tell ada answer-next 0
   rc=$(did_call i-did "$ADA_NUMBER" 3000)
   r=$(hear ada)
   check "the DID $ADA_NUMBER rings the desk phone 201 and Ada's browser; the browser answers" "$(field "$r" state)/$rc/$(invites ph201)" active/0/1
-  ask ada hangup > /dev/null
+  ask ada hangup > /dev/null; phone 201 0
 fi
 
 if want 3; then
@@ -280,26 +299,29 @@ fi
 
 if want 5; then
   header "5  transfer"
+  phone 201 9000          # Ada's browser must answer these outside calls before her desk phone does (proof 2)
   base=$(channels)
   tell ada answer-next 0
   did_call i-blind "$ADA_NUMBER" 15000 > "$T/b5" &
   r=$(hear ada); tell cy answer-next 0
   t=$(ask ada transfer 203); rc=$(hear cy)
   check "Ada answers an outside call and transfers it blind to cy (203): it lands there" "$(field "$r" state)/$(field "$t" reason)/$(field "$rc" state)" active/transferred/active
-  ask cy hangup > /dev/null; wait
+  ask cy hangup > /dev/null; wait $!
   tell ada answer-next 0
   did_call i-attended "$ADA_NUMBER" 20000 > "$T/a5" &
   r=$(hear ada); tell cy answer-next 0
   t=$(ask ada attend 203); rc=$(hear cy)
   check "Ada consults cy (203), then completes the attended transfer" "$(field "$r" state)/$(field "$t" ok)/$(field "$rc" state)" active/True/active
-  ask cy hangup > /dev/null; wait; sleep 2
+  ask cy hangup > /dev/null; wait $!; sleep 2
   check "nothing left in show channels" "$(channels)" "$base"
+  phone 201 0
 fi
 
 if want 6; then
   header "6  park and pickup"
+  phone 201 9000          # as in 5
   tell ada answer-next 0
-  did_call i-park "$ADA_NUMBER" 25000 speak > "$T/p6" &
+  did_call i-park "$ADA_NUMBER" 25000 speak > "$T/p6" & local_park=$!
   r=$(hear ada); p=$(ask ada park)
   slot=$(field "$p" slot) gslot=$(field "$p" slot)
   if [ -z "$slot" ]; then
@@ -307,14 +329,16 @@ if want 6; then
     note "the gateway gave no slot; valet_info says ${slot:-none} (used for the pickup only)"
   fi
   check "Ada parks an outside call: parked, and one slot found (the gateway's or valet_info's)" "$(field "$p" reason)/$([ -n "$slot" ] && echo slot)" parked/slot
-  # L2 #6's "slot reported" is the gateway's slot reaching the device. It stays red while the gateway's ack (with the slot) comes after the
-  # call ended as parked and is dropped (open for P6/P7, docs/A1-PLAN.md §12.7 as built); the pickup below still runs, from valet_info.
-  check "  the gateway reported the slot to the device (L2 #6; open for P6/P7 while it fails)" "$([ -n "$gslot" ] && echo reported)" reported
+  # L2 #6's "slot reported" is the gateway's slot reaching the device: it tells FreeSWITCH's bye of the parked leg at once and the slot in
+  # the park's ack after it, and the device's call waits for the ack (docs/A1-PLAN.md §12.7 as built). Were it red, the pickup below would
+  # still run, from valet_info.
+  check "  the gateway reported the slot to the device (L2 #6)" "$([ -n "$gslot" ] && echo reported)" reported
   if [ -n "$slot" ]; then
     r=$(ask cy pickup "$slot"); m=$(ask cy measure 4); ask cy hangup > /dev/null
     check "cy picks up slot $slot: audio (the caller's tone)" "$(field "$r" state)/$(audible "$m")" active/yes
   fi
-  wait
+  wait "$local_park"   # only the call above: a bare wait would also wait for the serving devices, which never end
+  phone 201 0
 fi
 
 if want 7; then
@@ -503,12 +527,13 @@ if want 13; then
     check "cy dials $n: refused by the engine, nothing reached the upstream" "$(field "$r" state)/$(invites up)" ended/0
   done
   fresh_phones
+  phone 201 9000          # Ada's browser must have the call first (proof 2), or "refused" proves nothing
   tell ada answer-next 0
   did_call i13 "$ADA_NUMBER" 12000 > "$T/c13" &
   r=$(hear ada); t=$(ask ada transfer 9005550100)
   check "Ada transfers a call to a premium number: refused (the transferor's class), nothing at the upstream for it" \
-    "$(field "$t" ok)/$($SIPP log up | grep -c '^INVITE sip:+19005550100@')" "False/0"
-  ask ada hangup > /dev/null; wait
+    "$(field "$r" state)/$(field "$t" ok)/$($SIPP log up | grep -c '^INVITE sip:+19005550100@')" "active/False/0"
+  ask ada hangup > /dev/null; wait $!; phone 201 0
 fi
 
 if want 14; then header "14 [by hand] limit_max with a desk phone and three browsers; an ICE restart after a forced network drop (recorded as found)"; fi
@@ -518,6 +543,9 @@ if want 16; then
   header "16 operational"
   r=$(ask cy call '*9196')
   [ "$(field "$r" state)" = active ] || check "a call up for the restart" no yes
+  # install.sh needs a built binary (gateway/bin/vox-gateway, git-ignored); one built from this checkout differs from the running gateway
+  # whenever its commit does, so the install really swaps and restarts.
+  [ -x gateway/bin/vox-gateway ] || gateway/scripts/build.sh > /dev/null
   gateway/install.sh "$STAGING" $STAGING_KEY --when-idle=3m > "$T/install.out" 2>&1 &
   inst=$!
   sleep 20
@@ -528,6 +556,6 @@ if want 16; then
   # install.sh keeps vox-gateway.prev when it installs the build that runs (as here, normally), so say what a --rollback would put back.
   note "now: $(S 'cd /opt/vox-gateway; for b in vox-gateway vox-gateway.prev; do if [ -x $b ]; then echo "$b $(./$b -version), sha256 $(sha256sum $b | cut -c1-16)"; else echo "$b none"; fi; done' | paste -sd ';' | sed 's/;/; /')"
   note "by hand: SIGTERM drain; gateway/install.sh --rollback (it proves something only while vox-gateway.prev is another build: install one" \
-       "with --binary first); manage set-gateway staging off (signs every device out); seed-domain; the swarm"
+       "with --binary first); manage set-gateway staging off (signs every device out); the swarm"
 fi
 exit $((fail > 0))

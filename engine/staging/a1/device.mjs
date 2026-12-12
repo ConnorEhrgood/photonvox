@@ -261,8 +261,13 @@ function pinFor(o, meta) {
   if (o.pin) return o.pin
   if (o.ca) return pinOf(readFileSync(o.ca, 'utf8'))
   const host = meta ? new URL(meta.gateway_url.replace(/^wss:/u, 'https:')).hostname : undefined
-  const file = host ? join(CONF, `gateway-${host}.pin`) : undefined
-  return file && existsSync(file) ? readFileSync(file, 'utf8').trim() : undefined
+  // The gateway's pin, and coturn's when there is one (turn-<host>.pin: staging's coturn has a test certificate too, so TURN over TLS
+  // needs its pin as well; L2 #11, 2026-12-12). Chromium takes them comma-separated.
+  const pins = []
+  for (const f of host ? [`gateway-${host}.pin`, `turn-${host}.pin`] : []) {
+    if (existsSync(join(CONF, f))) pins.push(readFileSync(join(CONF, f), 'utf8').trim())
+  }
+  return pins.length ? pins.join(',') : undefined
 }
 
 async function readStdin() {
