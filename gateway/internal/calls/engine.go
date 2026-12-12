@@ -116,6 +116,9 @@ type Engine struct {
 	mu      sync.Mutex
 	devices map[string]*device
 	lots    map[string]*lot // by domain (midcall.go park)
+	// landing is for tests only (export_test.go): dial runs it once, between its first count of the device's calls and its record of the
+	// new one, to stand for another lane's call landing there.
+	landing func(*session.Session)
 
 	answered, failed, canceled atomic.Int64
 }

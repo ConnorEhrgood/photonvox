@@ -90,7 +90,12 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 		return nil, nil
 	}
 	held := len(dev.calls)
+	landing := e.landing
+	e.landing = nil
 	e.mu.Unlock()
+	if landing != nil {
+		landing(s)
+	}
 	v, st := e.d.Store.Lookup(s.Device(), now)
 	// The broad match (§10.7) only lets a call through: past the limits, the drain and a stale registry. Whether the gateway may ever end
 	// the call (D15), and whether its requests take the session's urgent lane (Urgent), is the narrow one, Kept: an internal extension

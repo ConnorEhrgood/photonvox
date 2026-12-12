@@ -8,6 +8,7 @@ package calls_test
 // request keeps the device's order.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakedevice"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 )
 
 // promptly is how soon a 911 call must reach fakefs, and its acks the device, while another request waits (a loaded runner included).
@@ -242,5 +244,96 @@ func TestA911CallNeverWaitsBehindACallToAColleaguesExtension(t *testing.T) {
 		t.Fatalf("bye %+v", a.Error)
 	}
 	<-leg.Ended()
+	b.idle(ada)
+}
+
+// A 911 call a newer session resumed: the new session's lane has never seen it, so the engine says it is an emergency call's (Urgent, a
+// call it holds as one), and its reoffer and its bye go at once while that session's transfer of another call waits for its result.
+func TestAResumedEmergencyCallsRequestsNeverWait(t *testing.T) {
+	b, ada, d := transferBed(t)
+	other, _ := b.answered(d, "9196")
+	emergency, leg := b.answered(d, "911")
+	d.Drop()
+	d2 := b.connect(ada, other, emergency)
+	if len(d2.Ready.Calls) != 2 {
+		t.Fatalf("ready.calls %+v", d2.Ready.Calls)
+	}
+	b.fs.SetReferFinalDelay(1500 * time.Millisecond)
+	transferred := send(t, d2, protocol.Transfer{CallID: other, To: "202"})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 1 })
+	sent := time.Now()
+	if a := request(d2, protocol.Reoffer{CallID: emergency, SDP: fakedevice.SDP(""), Purpose: "ice_restart"}); !a.OK ||
+		time.Since(sent) > promptly {
+		t.Fatalf("the 911 call's reoffer after %v: %+v", time.Since(sent), a.Error)
+	}
+	sent = time.Now()
+	if a := request(d2, protocol.Bye{CallID: emergency}); !a.OK || time.Since(sent) > promptly {
+		t.Fatalf("the 911 call's bye after %v: %+v", time.Since(sent), a.Error)
+	}
+	select {
+	case a := <-transferred:
+		t.Fatalf("the transfer was answered before the 911 call's requests (%+v): it did not wait long enough to tell", a)
+	default:
+	}
+	<-leg.Ended()
+	if a := <-transferred; !a.OK {
+		t.Fatalf("the transfer's ack: %+v", a.Error)
+	}
+	b.idle(ada)
+}
+
+// dial counts the device's calls again under the engine's lock before it records a new one (P6c): the urgent lane places an emergency
+// call beside the worker's requests, so a call may land between dial's first count and its record. Then the cap of 3 holds for an
+// ordinary call, and the bound of 16 for every call; neither INVITE leaves.
+func TestDialCountsTheCallsAgainBeforeItRecordsOne(t *testing.T) {
+	b, ada, d := transferBed(t)
+	b.answered(d, "9196")
+	b.answered(d, "9196")
+	// The cap: a third ordinary call passes the first count (2 calls), and a 911 call on the urgent lane lands meanwhile.
+	emergency := newID()
+	b.engine.WhileDialing(func(*session.Session) {
+		if a := request(d, protocol.Call{CallID: emergency, To: "911", SDP: fakedevice.SDP("")}); !a.OK {
+			t.Errorf("the 911 call: %+v", a.Error)
+		}
+	})
+	invites := len(b.fs.Invites())
+	_, a := b.call(d, "9196")
+	ackErr(t, a, protocol.ErrTooMany)
+	b.eventually("the 911 INVITE", func() bool {
+		for _, inv := range b.fs.Invites()[invites:] {
+			if strings.HasPrefix(inv.RURI, "sip:911@") && inv.Authorized {
+				return true
+			}
+		}
+		return false
+	})
+	for _, inv := range b.fs.Invites()[invites:] {
+		if !strings.HasPrefix(inv.RURI, "sip:911@") {
+			t.Fatalf("an INVITE to %s", inv.RURI)
+		}
+	}
+	// The bound: with 15 calls held, a 911 call passes the first count, and another lands meanwhile (an older session's, still at work).
+	for len(b.engine.Calls(ada.id)) < protocol.MaxListedCalls-1 {
+		if _, a := b.call(d, "911"); !a.OK {
+			t.Fatalf("911 call %d: %+v", len(b.engine.Calls(ada.id))+1, a.Error)
+		}
+		time.Sleep(150 * time.Millisecond) // within the session's 20 messages a second: the device acks each call's progress and answered
+	}
+	landed := newID()
+	b.engine.WhileDialing(func(s *session.Session) {
+		m := protocol.Message{Type: "call", ID: newID(), Body: protocol.Call{CallID: landed, To: "911", SDP: fakedevice.SDP("")}}
+		if _, err := b.engine.Handle(context.Background(), s, m); err != nil {
+			t.Errorf("the call that landed: %+v", err)
+		}
+	})
+	_, a = b.call(d, "911")
+	ackErr(t, a, protocol.ErrTooMany)
+	if n := len(b.engine.Calls(ada.id)); n != protocol.MaxListedCalls {
+		t.Fatalf("%d calls held", n)
+	}
+	for _, c := range b.engine.Calls(ada.id) { // hung up, so the engine's shutdown does not wait for them
+		request(d, protocol.Bye{CallID: c.CallID})
+		time.Sleep(60 * time.Millisecond)
+	}
 	b.idle(ada)
 }
