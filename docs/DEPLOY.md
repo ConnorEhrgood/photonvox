@@ -39,8 +39,8 @@ Where a step says "run block X", the exact commands are in that block further do
 | 9 | P6: vox-agent 0.4.0, operations unchanged | no (agent restart) | tonight |
 | 10 | P9: one sealed engine backup by hand, to the NAS | yes for FusionPBX | tonight |
 | 11 | H5 and E2's dry run: what the two HUEPC changes would do | yes | tonight |
-| 12 | E1: Connor's 911 decision | — | Connor |
-| 13 | Change 1: E2 + E3, Emergency-911 retired (911 entirely PhotonVox's route) | no | quiet hour |
+| 12 | E1: Connor's 911 decision (made 2026-12-12: retire it, and a 9 before any number is accepted) | — | Connor |
+| 13 | Change 1: E2 + E3, Emergency-911 retired and 9 accepted before any number (911, 9911 and every call entirely PhotonVox's routes) | no | quiet hour |
 | 14 | G1 + G2: the engine's global listen-in codes off, then the baseline | no (both domains) | quiet hour |
 | 15 | H4 (or P7): vox-agent may back up | no (agent restart) | tonight or with 16 |
 | 16 | Change 2: H6, the standard features without listen-in | no | quiet hour |
@@ -130,28 +130,32 @@ Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600
 **11. (read) What the two HUEPC changes would do** [tonight].
 - Change 2's dry run (H5): `ssh prod "$VOX exec -T api python -m app.manage standard-features $HUEPC"` → 22 in `add`, `"details": 178`,
   `"already_there": ["recordings"]`, **`"conflicts": []`**, 9 `excluded`, 5 `before_the_routes`. Any conflict or other counts: stop.
-- Change 1's dry run (E2's first command): `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 Emergency-911"` →
-  `"retired": ["Emergency-911"]`, `"changes": ["v_dialplans dialplan_enabled"]`, no new rows; in `calls_out`, 911's `now` names
-  Emergency-911 on a transfer and its `after` is `photonvox.emergency` alone.
+- Change 1's dry run (E2's first command, with the 9): `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 --outside-prefix 9
+  Emergency-911" > ~/vox-takeover/data/e2-dry-run.json`, then the summary command in E2 → `new_rows` 0, `changed_rows` 10, every form people
+  dial listed before and after, 911 and 933 read from the engine's own dial plans, all ok. Nothing is written.
 Undo: none.
 
-**12. E1: Connor's decision on HUEPC's 911** [Connor]. Connor asked for the hand-built 911 route to be managed by PhotonVox. The review
-found it cannot be kept as it is: Emergency-911 is skipped on a call's first hunt (PhotonVox's `photonvox.emergency` route carries every
-dialed 911 today) but takes 911 and 9911 on any transfer within the domain (`*870` redial after 911, `*67911`, a blind transfer), with
-HUEPC's outbound caller ID instead of the 911 one. So `import-routes` now refuses it, and a publish with it kept fails its emergency read.
-The choice: **retire it** (recommended; step 13: every 911, dialed or transferred, takes PhotonVox's managed emergency route) **or leave
-it as it is** (skip step 13; nothing is written; transfers to 911 keep using it).
+**12. E1: Connor's decision on HUEPC's 911** [Connor]. Decided 2026-12-12 (Connor: "go ahead", and "retire Emergency-911"; and, said directly,
+"I don't want users to have to dial 9 before dialing out. If they dial a valid number, it should go out."). The hand-built Emergency-911 is
+skipped on a call's first hunt (PhotonVox's `photonvox.emergency` route carries every dialed 911 today) but takes 911 and 9911 on any transfer
+within the domain (`*870` redial after 911, `*67911`, a blind transfer), with HUEPC's outbound caller ID instead of the 911 one; and 9911 and
+9933 (9 is the outside-line digit people at Hickory dial from habit) reach no dial plan today: the phone gets 480. So: retire Emergency-911,
+and set the site's outside-line digit to 9, which the compiler writes as an **optional** 9 in front of every outbound route (never required:
+a number dialed without it routes exactly as before; docs/ENGINE.md, "HUEPC: 911 with a 9", proves it form by form). One change, one publish.
 
-**13. Change 1: Emergency-911 retired, so 911 is PhotonVox's managed route only** [quiet hour]. Run block E2's `protect-apply`, then block
-E3 (the publish with HUEPC's checksums before and after).
-**How to confirm the publish wrote nothing else:** step 11's dry run lists exactly one change (`v_dialplans dialplan_enabled`) and no new
-rows; E3's `diff` of the two checksum files shows **one line pair, `v_dialplans`**, and `v_dialplan_details`, `v_extensions`,
-`v_voicemails`, `v_destinations`, the menu tables and the ring group tables **identical** (zero rows written there: Emergency-911's 12
-details are not touched); the publish reports `"state": "ready"` and 7 checks `"ok": true` (911 and 933 read, never dialed); drift all
-`[]`. On the restored copy of live-a: 1 row updated, 127 unchanged. (If Connor chose "leave it", there is no publish; step 4's drift is the
-check.)
-Undo: `ssh prod "$VOX exec -T api python -m app.manage protect-unretire $HUEPC Emergency-911"`, then E3's one-line switch-on on CT 600 →
-`Emergency-911`; drift `hand_built_changed` `[]` again.
+**13. Change 1: Emergency-911 retired and 9 accepted, so 911 is PhotonVox's managed route only and 9911 reaches it** [quiet hour]. Run block E2
+(dry run, then `protect-apply`), then block E3 (the publish with HUEPC's checksums before and after).
+**How to confirm the publish wrote nothing else:** step 11's dry run lists exactly 10 rows changed and none new (Emergency-911's `dialplan_enabled`;
+the five PhotonVox routes' XML: block, emergency, national, service, toll_free; and the pattern of the four that have one, as a dial plan
+detail), named one by one; E3's `diff` of the two checksum files shows **one line pair for `v_dialplans` and one for `v_dialplan_details`**, and
+`v_extensions`, `v_voicemails`, `v_destinations`, the menu tables and the ring group tables **identical**; the publish reports `"state": "ready"`
+and its checks all `"ok": true`, among them 911, 933, 9911 and 9933 read twice (`emergency, read`: from the plan; `emergency, live read`: from
+the engine's own dial plans, from every extension, on a first hunt and on a transfer), never dialed; drift all `[]`. If production's document
+differs from the one proved (an international country allowed, say), the dry run says so: more routes in the 10 rows. (If Connor chose "leave
+it", there is no publish; step 4's drift is the check.)
+Undo: block E3's undo (`protect-unretire`, the version before published again, one command on CT 600); drift `hand_built_changed` `[]` again.
+**Until this step is done, a publish of HUEPC fails its post-publish read** (the live read finds Emergency-911 taking 911 on a transfer), and
+the earlier version is put back: nobody publishes HUEPC between step 3 (the deploy) and this step; after the undo, the same holds.
 
 **14. G1 + G2: the engine's global listen-in codes off** [quiet hour; both domains]. `*97<ext>` (intercept another extension's call, no
 PIN) and `*30<n>` (join conference n) are global dial plans reaching every domain, so HUEPC's features are not "without listen-in" until
@@ -532,34 +536,72 @@ Expected: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed
 kept); `engine_listen_in` lists `intercept-ext-polycom` (290) and `nb-conference` (345) until G1. Anything else is a hand edit since the last
 publish: stop and look first. Undo: none (a read).
 
-**E1 Connor's decision on Emergency-911** (docs/ENGINE.md, "What actually carries 911 on HUEPC"): **retire it** (recommended: every 911,
-dialed or transferred, then takes PhotonVox's emergency route with the 911 caller ID; 9911 reaches nothing on any path, as a dialed 9911
-does today) **or leave it as it is** (skip E2-E3; transfers to 911 keep using it with the outbound caller ID). Keeping it under PhotonVox's
-management is no longer offered: `import-routes` refuses it, and a publish with it kept fails its emergency read.
+**E1 Connor's decision (made 2026-12-12)** (docs/ENGINE.md, "What actually carries 911 on HUEPC" and "HUEPC: 911 with a 9"): **retire
+Emergency-911** (every 911, dialed or transferred, then takes PhotonVox's emergency route with the 911 caller ID) **and set the site's
+outside-line digit to 9**: a 9 before a number is accepted, never needed (nothing dialed without it changes), and 9911 and 9933 reach the
+emergency route. Keeping Emergency-911 under PhotonVox's management is not offered: `import-routes` refuses it, and a publish with it kept
+fails its emergency read. Leaving it as it is means skipping E2-E3, and then every publish of HUEPC fails its read of the engine's own dial plans.
 
-**E2 (retire) dry run, then apply:**
-`ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 Emergency-911"`
-Expected: `"retired": ["Emergency-911"]`, `"changes": ["v_dialplans dialplan_enabled"]`, no `new` rows; in `calls_out`, 911's `now` ends
-with `; on a transfer within the domain: Emergency-911 (order 5): bridge gateway/…/911` and its `after` is `photonvox.emergency` alone.
-Then `ssh prod "$VOX exec -T api python -m app.manage protect-apply $HUEPC Emergency-911"` → `{"protections": true, "retire":
-["Emergency-911"]}`; the adoption's retire list then holds 6 (November's five and this one: retiring is additive since this branch).
-Undo: `ssh prod "$VOX exec -T api python -m app.manage protect-unretire $HUEPC Emergency-911"` (before E3: nothing else needed).
+**E2 dry run, then apply** (one change: retire Emergency-911, and the 9). Reads only; the document and the engine are not changed:
 
-**E3 (retire) publish it, with the domain's checksums around it:**
+```bash
+ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 --outside-prefix 9 Emergency-911" > ~/vox-takeover/data/e2-dry-run.json; echo "exit $?"
+python3 - ~/vox-takeover/data/e2-dry-run.json <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("outside prefix:", d["outside_prefix"], "| retired:", d["retired"], "| blocking:", d["blocking_the_publish"])
+print("rows:", d["new_rows"], "new,", d["changed_rows"], "changed")
+for x in d["would_write"]: print("  ", x["table"], x["kind"], x["what"], x["columns"])
+f = d["forms"]; print("forms:", f["forms"], "|", len(f["changed"]), "changed,", len(f["unchanged"]), "unchanged")
+for n, x in f["changed"].items(): print("  ", n, "|", x["what"], "|", x["now"], "=>", x["after"])
+print("911/933 read from the plan and from the engine's own dial plans:", [(e["kind"][11:], e["number"], e["ok"]) for e in d["emergency"]])
+PY
+```
+Expected (as on the restored copy of live-a; production's document decides): `exit 0`; `outside prefix: {'after': '9', 'now': None, 'site': …}`;
+`retired: ['Emergency-911']`; `blocking: []`; **`rows: 0 new, 10 changed`**: `v_dialplans` Emergency-911 (`dialplan_enabled`) and the XML of
+`photonvox.block`, `.emergency`, `.national`, `.service`, `.toll_free`, and `v_dialplan_details` the destination pattern of `.emergency`,
+`.national`, `.service`, `.toll_free` (each `^(?:9)?` in front of what is there); **forms: 55, 13 changed, 42 unchanged**: the changed ones are 911
+(on a transfer: Emergency-911, now `photonvox.emergency` alone) and 9 + ten digits, 9 + 1 + ten digits, 9 + toll-free, 9 + 911, 9 + 933, 9 + 988,
+9 + 711, 9 + 311, 9 + premium 900, 9 + premium 976, 9 + Caribbean and 9 + international (each from "no route" to the route of the number alone);
+all 8 results of the last line `True`. **Anything else (another row, a form without a 9 changed, a result `False`, `blocking` not empty):
+stop and read the line.** Nothing was written (undo: none).
+
+Then apply, in the draft only (no engine write):
+`ssh prod "$VOX exec -T api python -m app.manage protect-apply $HUEPC --outside-prefix 9 Emergency-911"` → `{"outside_prefix": {"now": "9",
+"site": …, "was": null}, "protections": true, "retire": ["Emergency-911"]}`; the adoption's retire list then holds 6 (November's five and this
+one: retiring is additive). Run again: the same, `"was": "9"` (nothing changes). Undo before E3: `protect-unretire $HUEPC Emergency-911`, and
+`protect-apply $HUEPC --outside-prefix none` (the draft's prefix cleared; nothing else needed).
+
+**E3 publish it, with the domain's checksums around it:**
 
 ```bash
 ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-pre-e3.txt
-ssh prod "$VOX exec -T api python -m app.manage publish $HUEPC 'Emergency-911 retired (transfers to 911 take the emergency route)'"
+ssh prod "$VOX exec -T api python -m app.manage publish $HUEPC '911 with a 9; Emergency-911 retired'"
 ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-post-e3.txt
 diff ~/vox-takeover/data/checksum-pre-e3.txt ~/vox-takeover/data/checksum-post-e3.txt
 ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
 ```
-Expected: `"state": "ready"`, 7 checks all `"ok": true` (4 numbers, premium blocked, 911 and 933 read, never dialed); the diff shows
-v_dialplans only (Emergency-911's row); drift all `[]`. On the restored copy: 1 row updated, 127 unchanged, the same 7 checks, drift 0;
-then 911, `*870` after 911 and `*67911` all took `photonvox.emergency`. Undo: `protect-unretire $HUEPC Emergency-911` (watched again; no
-publish touches it), then switch it back on:
-`ssh py 'pct exec 600 -- bash -c "runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -qtAX -c \"update v_dialplans set dialplan_enabled = true, update_date = now() where dialplan_name = '\''Emergency-911'\'' and domain_uuid = (select domain_uuid from v_domains where domain_name = '\''huepc.pbx-pa.photoninfra.xyz'\'') and not dialplan_enabled returning dialplan_name\"; rm -f /var/cache/fusionpbx/dialplan.huepc.pbx-pa.photoninfra.xyz"'`
-→ `Emergency-911`; drift `hand_built_changed` `[]` again (proved on the copy).
+Expected: `"state": "ready"`, 13 checks all `"ok": true` (4 numbers and a premium number as in the takeover's kind, `emergency, read` for 911 933 9911 9933,
+`emergency, live read` for the same four: never dialed); the diff shows **`v_dialplans` and `v_dialplan_details` lines only**; drift all `[]`
+(`engine_listen_in` still lists the two global codes until G1). Run the publish again: `ready`, and a checksum diff of nothing. On the restored
+copy: exactly those 10 rows changed in a snapshot of all 119 tables, the second publish changed none, drift 0; then every form as the
+dry run said (docs/ENGINE.md has the table), 911, `*870` after 911 and `*67911` all took `photonvox.emergency`, 9911 and 9933 too.
+If the publish says `"state": "failed"`: the read refused it and the version before is back on the engine (its checks are in the report): read
+the first failed check, then the drift; nothing needs undoing.
+Check (Connor, optional, with Hickory's okay; **never 911, 933 or 988**): from a desk phone, your own mobile with a 9 first and again without it:
+both ring it, showing the church's number.
+
+**Undo of E2-E3, in this order** (a publish with Emergency-911 on fails its read, so the undo switches it on last):
+```bash
+ssh prod "$VOX exec -T api python -m app.manage protect-unretire $HUEPC Emergency-911"
+ssh prod "$VOX exec -T api python -m app.manage republish $HUEPC <the version published before E3> 'undo: 911 with a 9'"
+ssh py 'pct exec 600 -- bash -c "runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -qtAX -c \"update v_dialplans set dialplan_enabled = true, update_date = now() where dialplan_name = '\''Emergency-911'\'' and domain_uuid = (select domain_uuid from v_domains where domain_name = '\''huepc.pbx-pa.photoninfra.xyz'\'') and not dialplan_enabled returning dialplan_name\"; rm -f /var/cache/fusionpbx/dialplan.huepc.pbx-pa.photoninfra.xyz"'
+ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
+```
+The version before E3 is the one `manage show $HUEPC` named as published before E3 (note it first). Expected: `unretired`/`switch_on` with
+Emergency-911's id; `"state": "ready"` (9 checks); `Emergency-911`; drift all `[]` with `hand_built_changed` `[]`. On the restored copy: every row
+of every table as before E2, but for FusionPBX's dates (0 rows differ), every form as before (9911 and 9933 at 480 again). Until HUEPC is
+retired again, a publish of it fails its read (E1).
 
 **G1 The engine's global listen-in codes switched off** (both domains: these are every domain's; FusionPBX's upgrade may switch them back
 on, which G2's baseline then reports). First read: `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select dialplan_name, dialplan_order, dialplan_enabled from v_dialplans where domain_uuid is null and dialplan_name in ('\''intercept-ext-polycom'\'', '\''nb-conference'\'')"'`
@@ -628,7 +670,8 @@ E3 and H6 work with the write role held to its own domains (P5, as revised after
 restored copy).
 
 **Found, not prepared as a change (Connor's decision):**
-- **9911**: reaches nothing on a first hunt today, and (with Emergency-911 retired) on a transfer too. Options in docs/ENGINE.md.
+- **9911 and 9933** (decided and built: E2-E3, a 9 accepted before any number): nothing else is open about them. Not built: 7-digit dialing
+  (no route today, with or without a 9; 724 should need ten digits anyway: Connor to confirm) and 211, 511, 811, 411, 611 (decision 33).
 - New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
   and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 

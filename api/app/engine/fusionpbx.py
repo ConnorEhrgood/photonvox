@@ -242,12 +242,32 @@ def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequen
     return out
 
 
+HABIT_PREFIXES = ("8", "9")      # the outside-line digits people dial from habit, at any site (validate.RESERVED keeps 8911 and 9911 from being extensions)
+
+
+def taken_by(routes: Sequence[Mapping[str, Any]], digits: str) -> Optional[str]:
+    """Which of the plan's outbound routes takes these digits, in the order FreeSWITCH tries them: its key, "block <category>" when the block
+    route rejects them (an exception gate lets them past it), None when no route does."""
+    for r in sorted(routes, key=lambda r: ORDER.get(r["key"], ORDER["international"])):
+        if r.get("reject"):
+            if r.get("except") and re.search(r["except"], digits):
+                continue
+            hit = next((c["category"] for c in r["categories"] if re.search(c["pattern"], digits)), None)
+            if hit:
+                return f"block {hit}"
+        elif re.search(r["pattern"], digits):
+            return str(r["key"])
+    return None
+
+
 def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, Any]]:
     """The emergency route, verified by reading the plan as built, never by calling: 911 and 933, with and without each outside-line prefix,
     are matched first by the emergency route (it is ordered before every other route), which sends the number dialed through the instance's
-    911 upstream; and no blocked category matches them. One result per number, in the checks' shape (kind "emergency, read"). And a kept
-    hand-built dial plan ordered before the emergency route that takes an emergency number (with or without 9) is a failed result of its
-    own: it carries that call on a transfer within the domain, with its own caller ID (kept_before_emergency)."""
+    911 upstream; and no blocked category matches them. One result per number, in the checks' shape (kind "emergency, read"). A habit
+    prefix the site does not declare (8 or 9 alone, HABIT_PREFIXES) must reach no other route: a result only when one does (the emergency
+    route itself, or none, is no hazard). And a kept hand-built dial plan ordered before the emergency route that takes an emergency number
+    (with or without 9) is a failed result of its own: it carries that call on a transfer within the domain, with its own caller ID
+    (kept_before_emergency)."""
     routes = plan["outbound_routes"]
     emergency = next(r for r in routes if r["key"] == "emergency")
     gws = [target.gateways.get(g) for g in emergency["gateways"]]
@@ -261,6 +281,11 @@ def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, An
                   and not any(re.search(b, p + code) for b in blocked))
             out.append({"kind": "emergency, read", "number": p + code, "expect": [f"emergency {','.join(map(str, gws))} {code}"],
                         "got": f"emergency {','.join(map(str, gws))} {m.group(1)}" if m else None, "ok": ok})
+    for p in HABIT_PREFIXES:
+        for code in ("911", "933"):
+            took = taken_by(routes, p + code) if p not in plan["outside_prefixes"] else None
+            if took not in (None, "emergency"):
+                out.append({"kind": "emergency, read", "number": p + code, "expect": ["no route, or the emergency route"], "got": f"route {took}", "ok": False})
     kept = target.adoption.kept if target.adoption else {}
     for name, order, n in kept_before_emergency(kept, emergency_numbers(plan)):
         out.append({"kind": "emergency, read", "number": n, "expect": ["only the emergency route"],

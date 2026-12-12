@@ -1013,3 +1013,37 @@ Details in docs/STEP5-STAGING.md ("Run notes"). Staging had **pinging off** (no 
 and staging pings the REGISTER source port for NAT'd-looking private addresses). Four of six test phones work and the monitor's Main
 office reads ok; the two Annex phones vanish from the profile's registration list ~30 s after registering (unexplained). S5-S10 not run.
 The Step 4 session was told what runs on CT 610; its guard and 0.5.0 operations line are untouched.
+
+## 2026-12-12 (night) — HUEPC: 911 with a 9, Emergency-911 retired (branch `hickory/prefix-911`; not merged, nothing run on live-a)
+
+Connor approved both ("Please go ahead", "Please do") and said the 9 must never be required ("If they dial a valid number, it should go out").
+Built from `main` at a921d18 in `photonvox-wt/p911`; proved on a scratch engine holding a copy of HUEPC's domain (`vox-scratch-p911`, a closed
+network on LXC 800; the pg_dump of 2026-11-13 23:59 whose HUEPC rows match November's fingerprints; the history replayed with today's code).
+CT 600, production's PhotonVox, CT 610 (A1's Step 5 verification was running there), DNS and GDMS were not touched. What it does and the
+before/after table of every form: docs/ENGINE.md, "HUEPC: 911 with a 9"; production steps: docs/DEPLOY.md, step 13 and E1-E3.
+
+- **The design is the site's `outside_prefix: "9"`, not a new list.** The compiler already writes the prefix as an optional `^(?:9)?` on every
+  outbound route, so it never requires a 9 and a number dialed without one routes exactly as before (9,208 strings checked, both prefixes; and
+  FreeSWITCH's own log for 57 forms). The earlier agent's warning meant "also accepts a 9". 9 + number (480 before, by the takeover's routes
+  and the hand-built ones) now goes out as the number; 9911 and 9933 reach `photonvox.emergency`.
+- **Code:** `manage protect` / `protect-apply` take `--outside-prefix <8|9|none>` (`--site`): the draft's site prefix (refused when an extension
+  starts with an 8; a 9 can never start one); the dry run prints `would_write` (every row, one by one), `forms` (55 forms, before and after) and
+  `emergency`; naming a dial plan already retired is no change (the retired row keeps its switched-on copy). `compare.FORMS`, `forms_diff`,
+  `takes`, `emergency_live`; `fusionpbx.taken_by` and `emergency_read` now check the habit forms 8 and 9 the site does not declare.
+- **A new post-publish read of the engine's own dial plans** (`emergency, live read`; adopted and protected domains): 911 and 933 and each
+  declared form, from every enabled extension, on a first hunt and on a transfer, must be taken by `photonvox.emergency` alone, sending exactly
+  911 or 933. It refuses a publish that leaves Emergency-911 on (the plan's own read passes it): proved on the copy. **Consequence for Connor:**
+  from the deploy until E2-E3 is done (and again after an undo), a publish of HUEPC fails and the version before is put back; nothing publishes it.
+- **Proved, closed network, FreeSWITCH's dial plan log, SIPp phones registered:** before/after for 57 forms (all without a 9 identical; the 9
+  forms where the rest goes; 911 by transfer now `photonvox.emergency`); the dry run wrote nothing (119 tables identical) and named 10 rows,
+  the rows the publish then changed (checked by the script); apply, publish and the drift check run twice without change; undo (unretire,
+  republish, the one command): every table as before but for dates, every form as before; the prefix without the retirement refused by the
+  live read (2 of 13 checks), nothing changed; the change again after the undo: the same.
+- **Not changed, found:** no seven-digit route (before or after; 724 needs ten digits), 211/511/811/411/611 not routed (decision 33), 9 before an
+  extension or the menu is not routed.
+- **Tests:** `tests/unit/test_prefix911.py` (the optional-prefix property, the read, the commands, the rows named), `engine/tests/test_prefix911.py`
+  (the script's reading of FreeSWITCH's log, its guard, the undo command in DEPLOY.md is the one the script runs), API tests in
+  `tests/api/test_takeover.py` (the whole change on a fixture engine, the refusal, the undo) and `test_scratch_prefix911.py` (the proof's test).
+- **Cleaned up:** the engine, its network, the dump copy, the snapshots (with SIP passwords), the test database and image on LXC 800; the
+  customer data copies on the runner stay only in `~/backups` and `~/vox-takeover` where they were. Kept: the scripts, the results (no secrets).
+

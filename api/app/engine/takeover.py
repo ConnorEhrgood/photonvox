@@ -12,7 +12,7 @@ import datetime as dt
 import decimal
 import re
 import uuid
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
@@ -150,25 +150,76 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
 
 
 def retire_ids(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) -> List[str]:
-    """The ids of the hand-built dial plans named (each must be one of the adoption's extras: PhotonVox never retires its own or another domain's)."""
+    """The ids of the hand-built dial plans named (each must be one of the adoption's extras: PhotonVox never retires its own or another domain's;
+    or already retired by it, which makes naming it again, as a repeated command does, no change)."""
     extras = {k.split(":", 1)[1] for k in (ps.adoption or {}).get("extras", {}) if k.startswith("v_dialplans:")}
     by_name = {r["dialplan_name"]: r["dialplan_uuid"] for r in export["tables"].get("v_dialplans") or []
                if r.get("domain_uuid") == export["domain"]["domain_uuid"] and r["dialplan_uuid"] in extras}
+    for row in ((ps.adoption or {}).get("retired_rows") or {}).values():
+        by_name.setdefault(row["dialplan_name"], row["dialplan_uuid"])
     missing = [n for n in names if n not in by_name]
     if missing:
         raise TakeoverError(f"not a hand-built dial plan of this domain: {', '.join(missing)}")
     return [by_name[n] for n in names]
 
 
-def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any, names: List[str], caller: str) -> Dict[str, Any]:
+OUTSIDE_PREFIXES = ("8", "9", "none")
+
+
+def with_outside_prefix(draft: Optional[Mapping[str, Any]], prefix: str, site: Optional[str] = None) -> Tuple[Dict[str, Any], str, Optional[str]]:
+    """The document with one site's outside-line prefix set ("8" or "9") or cleared ("none"): (the document, the site's key, what it was). The
+    prefix is optional on every outbound route the compiler writes (app/compiler/compile.py `_prefixed`: "^(?:9)?…"), never required: a
+    number dialed without it routes as before, and with it the same, which is also how 9911 and 9933 reach the emergency route. The site
+    is named when the document has more than one."""
+    if prefix not in OUTSIDE_PREFIXES:
+        raise TakeoverError("the outside-line prefix is 8, 9 or none")
+    sites = (draft or {}).get("sites") or {}
+    if site is None:
+        if len(sites) != 1:
+            raise TakeoverError(f"the document has {len(sites)} sites: name the one with --site <key> ({', '.join(sorted(sites)) or 'none'})")
+        site = next(iter(sites))
+    if site not in sites:
+        raise TakeoverError(f"the document has no site {site!r}")
+    was = sites[site].get("outside_prefix")
+    return {**(draft or {}), "sites": {**sites, site: {**sites[site], "outside_prefix": None if prefix == "none" else prefix}}}, site, was
+
+
+def _would_write(b: fusionpbx.Build, diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows a publish would write, one line each, in words: the table, new or changed, the dial plan's name (a detail by its dial plan),
+    the columns that change and, for a dial plan detail's data, the value now and as built."""
+    by_id = {(t, r[fusionpbx.KEYS[t]]): r for t in fusionpbx.TABLES for r in b.rows[t]}
+    names = {r["dialplan_uuid"]: r["dialplan_name"] for r in b.rows["v_dialplans"]}
+    out = []
+    for d in diff:
+        row = by_id[(d["table"], d["id"])]
+        if d["table"] == "v_dialplans":
+            what = row["dialplan_name"]
+        elif d["table"] == "v_dialplan_details":
+            what = f"{names.get(row['dialplan_uuid'], '?')}: {row['dialplan_detail_tag']} {row['dialplan_detail_type']}"
+        else:
+            what = d["id"]
+        line: Dict[str, Any] = {"table": d["table"], "kind": d["kind"], "what": what, "columns": d.get("columns", [])}
+        data = (d.get("values") or {}).get("dialplan_detail_data")
+        if data:
+            line["data"] = {"live": data["live"], "build": data["build"]}
+        out.append(line)
+    return sorted(out, key=lambda x: (x["table"], x["what"], x["kind"]))
+
+
+def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any, names: List[str], caller: str,
+                    outside_prefix: Optional[str] = None, site: Optional[str] = None) -> Dict[str, Any]:
     """The protections version, as a dry run against the engine as it is now (read): every row it would add or change, the hand-built dial plans
-    it would retire, and where a call out to each test number goes now and after (read from the dial plans, never called). Nothing is written,
-    here or on the engine."""
+    it would retire, the site's outside-line prefix if one is given (with_outside_prefix), and where a call out to each test number goes now
+    and after (read from the dial plans, never called): each form people dial in `forms`, one by one, and 911 and 933 as the engine's dial
+    plans would take them after the publish (`emergency`, the read the publish itself ends with). Nothing is written, here or on the engine."""
     from app.engine import service
     export = read_domain(conn, ps.domain_name)
     ids = retire_ids(ps, export, names)
     real, real_draft = ps.adoption, ps.draft
-    ps.adoption, ps.draft = _retiring(real or {}, export, ids), {**(ps.draft or {}), "protections": True}   # for this build only; restored below
+    draft, changed_site, was = (ps.draft or {}), None, None
+    if outside_prefix is not None:
+        draft, changed_site, was = with_outside_prefix(draft, outside_prefix, site)
+    ps.adoption, ps.draft = _retiring(real or {}, export, ids), {**draft, "protections": True}   # for this build only; restored below
     blocking: List[Dict[str, str]] = []
     try:
         ctx = service.context(db, ps, instance)
@@ -180,9 +231,11 @@ def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: A
             if any(p.code != "emergency_location_unvalidated" for p in e.problems):
                 raise TakeoverError(f"the document does not compile: {blocking[0]['message']}")
             doc = Document.model_validate(ps.draft)
-            assumed = {sid: {site.emergency_location} for sid, site in doc.sites.items()}       # as if the 911 address were validated
-            plan = compile_plan(doc, dataclasses.replace(ctx, validated_locations=assumed))
-        b = fusionpbx.build(plan, service.target(ps, instance))
+            assumed = {sid: {st.emergency_location} for sid, st in doc.sites.items()}       # as if the 911 address were validated
+            ctx = dataclasses.replace(ctx, validated_locations=assumed)
+            plan = compile_plan(doc, ctx)
+        target = service.target(ps, instance)
+        b = fusionpbx.build(plan, target)
     finally:
         ps.adoption, ps.draft = real, real_draft
     live = compare.live_rows(export)
@@ -194,21 +247,29 @@ def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: A
 
     D, name = export["domain"]["domain_uuid"], export["domain"]["domain_name"]
     before_calls, after_calls = compare.outbound(live, D, name, caller), compare.outbound(after, D, name, caller)
+    forms = tuple(n for n, _ in compare.FORMS)
     new, changed = compare.summary(diff)
     return {"blocking_the_publish": blocking, "new_rows": new, "changed_rows": changed,
             "changes": sorted({f"{d['table']} {', '.join(d.get('columns') or [])}".strip() for d in diff if d["kind"] == "changed"}),
             "new": sorted({f"{d['table']}" for d in diff if d["kind"] == "new row"}),
             "new_dialplans": sorted(r["dialplan_name"] for r in b.rows["v_dialplans"] if f"v_dialplans:{r['dialplan_uuid']}" not in live),
             "retired": sorted(n for n in names),
+            **({"outside_prefix": {"site": changed_site, "now": was, "after": None if outside_prefix == "none" else outside_prefix}}
+               if outside_prefix is not None else {}),
+            "would_write": _would_write(b, diff),
             "calls_out": {n: {"now": before_calls[n], "after": after_calls[n]} for n in before_calls},
-            "checks": [c["number"] for c in fusionpbx.checks(plan, service.target(ps, instance))]}
+            "forms": compare.forms_diff(compare.outbound(live, D, name, caller, forms), compare.outbound(after, D, name, caller, forms)),
+            "emergency": compare.emergency_live(after, D, name, plan, target.gateways) + fusionpbx.emergency_read(plan, target),
+            "checks": [c["number"] for c in fusionpbx.checks(plan, target)]}
 
 
 def _retiring(adoption: Mapping[str, Any], export: Mapping[str, Any], ids: List[str]) -> Dict[str, Any]:
     """The adoption with these hand-built dial plans managed from now on (their rows as they are now; no longer watched as hand-built extras),
     beside the ones retired before (since 2026-12-12: retiring one more, HUEPC's Emergency-911 say, never drops the earlier ones, which a
     publish would then delete)."""
-    rows = {f"v_dialplans:{r['dialplan_uuid']}": r for r in export["tables"].get("v_dialplans") or [] if r["dialplan_uuid"] in ids}
+    already = set(adoption.get("retire") or [])          # kept as they were when retired (switched on): the row on the engine now is switched off
+    rows = {f"v_dialplans:{r['dialplan_uuid']}": r for r in export["tables"].get("v_dialplans") or []
+            if r["dialplan_uuid"] in ids and r["dialplan_uuid"] not in already}
     extras = {k: v for k, v in (adoption.get("extras") or {}).items() if k.split(":", 1)[1] not in ids}
     retire = list(dict.fromkeys(list(adoption.get("retire") or []) + list(ids)))
     return {**adoption, "retire": retire, "retired_rows": {**(adoption.get("retired_rows") or {}), **rows}, "extras": extras}
@@ -238,13 +299,30 @@ def unretire(db: Session, ps: PhoneSystem, names: List[str]) -> Dict[str, Any]:
     return {"unretired": sorted(names), "switch_on": sorted(ids)}
 
 
-def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) -> Dict[str, Any]:
+def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str], outside_prefix: Optional[str] = None,
+                  site: Optional[str] = None) -> Dict[str, Any]:
     """The draft becomes the protections version (`protections: true`), with these hand-built dial plans switched off by it (and back on by any
-    version without protections, an undo included). The next publish publishes it. Nothing is written to the engine here."""
+    version without protections, an undo included), and, when given, the site's outside-line prefix set or cleared (with_outside_prefix).
+    The next publish publishes it. Nothing is written to the engine here. Run again, it is the same draft."""
     ids = retire_ids(ps, export, names)
+    draft, changed_site, was = (ps.draft or {}), None, None
+    if outside_prefix is not None:
+        draft, changed_site, was = with_outside_prefix(draft, outside_prefix, site)
+        doc = Document.model_validate({**draft, "protections": True})
+        clash = [p for p in document_problems(doc) if p.code == "extension_prefix"]
+        if clash:
+            raise TakeoverError(f"{clash[0].message} ({clash[0].path}); nothing changed")
     ps.adoption = _retiring(ps.adoption or {}, export, ids)
-    ps.draft = {**(ps.draft or {}), "protections": True}
-    return {"protections": True, "retire": names}
+    ps.draft = {**draft, "protections": True}
+    return {"protections": True, "retire": names,
+            **({"outside_prefix": {"site": changed_site, "was": was, "now": None if outside_prefix == "none" else outside_prefix}}
+               if outside_prefix is not None else {})}
+
+
+def document_problems(doc: Document) -> List[Any]:
+    """The document's own problems apart from the outside world's (numbers, validated addresses): for a change that must not break it."""
+    from app.document.validate import problems
+    return problems(doc, {sid: {st.emergency_location} for sid, st in doc.sites.items()}, None, adopted=True)
 
 
 # ---- hand-built dial plans managed exactly as they are (HUEPC's Emergency-911: docs/DEPLOY.md, "HUEPC: the 911 route managed") ----

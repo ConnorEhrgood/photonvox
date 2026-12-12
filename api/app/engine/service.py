@@ -34,6 +34,7 @@ from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, publish, upstreams, writer
+from app.engine import compare as rows_compare       # (this module has its own `compare`)
 from app.engine.compare import norm
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
@@ -369,6 +370,16 @@ def run_checks(agent: Agent, plan: Mapping[str, Any], t: fusionpbx.Target) -> Li
     return out
 
 
+def emergency_live(eng: Engine, plan: Mapping[str, Any], t: fusionpbx.Target) -> List[Dict[str, Any]]:
+    """911 and 933 as the engine's own dial plans take them, read back after a publish of an adopted domain (compare.emergency_live): the
+    hand-built dial plans and the engine's global ones are in the engine's rows, which the plan alone cannot show. Imported late: takeover
+    imports this module."""
+    from app.engine import takeover
+    with eng.connect() as conn:
+        export = takeover.read_domain(conn, plan["domain"])
+    return rows_compare.emergency_live(rows_compare.live_rows(export), t.domain_uuid, plan["domain"], plan, t.gateways)
+
+
 def _write(db: Session, ps: PhoneSystem, instance: PbxInstance, plan: Optional[Mapping[str, Any]], eng: Engine, agent: Agent) -> writer.Result:
     """Write a plan (or, with None, remove everything this phone system wrote) and record what is now on the engine. Greetings are spoken and
     put on the engine first, so no menu ever names a file that is not there."""
@@ -444,6 +455,8 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         # An adopted domain has none of PhotonVox's check gates (decision 32): its first publish is proven by the compare and by test calls.
         t = target(ps, instance, get_speech() is not None)
         results = [] if plan.get("adopted") and not plan.get("protected") else run_checks(agent, plan, t) + fusionpbx.emergency_read(plan, t)
+        if plan.get("adopted") and plan.get("protected"):
+            results += emergency_live(eng, plan, t)         # its hand-built dial plans are in the engine's rows, not in the plan
     except Exception as e:  # noqa: BLE001 - the engine refused or failed: record it, put the previous version back
         db.rollback()
         # The details (SQL, addresses) go to the log for Photon staff; integrators read a sentence (security review L4).
