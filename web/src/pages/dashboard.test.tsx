@@ -63,7 +63,7 @@ describe('the customer dashboard', () => {
   })
 
   it('reads well on a quiet day and when parts are not available yet', async () => {
-    page({ ...BUSY, unavailable: ['live', 'voicemail'], now: null, phones: null, voicemail: null,
+    page({ ...BUSY, unavailable: ['live', 'voicemail'], now: null, phones: null, voicemail: null, sources: undefined,
       trunk: { state: 'unknown', words: 'Calls in and out worked at the last call; the live view of the lines isn’t available yet.', gateways: 0, last_in: null, last_out: null },
       today: { ...BUSY.today!, calls: 0, minutes: 0, answered: 0, missed: 0, to_voicemail: 0, inbound: 0, outbound: 0, internal: 0, peak_lines: 0, by_hour: hours() },
       typical: { days: 0, weekday: 'Tuesday', by_hour: Array(24).fill(0), calls_so_far: null, minutes_so_far: null, missed_so_far: null },

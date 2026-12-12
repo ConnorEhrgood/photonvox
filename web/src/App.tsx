@@ -101,11 +101,11 @@ export function OrgHome() {
   return can('vox.phone_system.view') ? <DashboardPage /> : <Navigate to="my-phone" replace />
 }
 
-/** A site's home, /org/<slug>/site/<site-slug>/: its phones (a small status card), then the site set up for phones (its 911 address,
- *  numbers and hours). */
+/** A site's home, /org/<slug>/site/<site-slug>/: its phones (a small status card under its title), then the site set up for phones (its
+ *  911 address, numbers and hours). */
 function SiteHome() {
   const { siteSlug = '' } = useParams()
-  return <><SiteStatus slug={siteSlug} /><SitesPage only={siteSlug} /></>
+  return <SitesPage only={siteSlug} status={<SiteStatus slug={siteSlug} />} />
 }
 
 /** A page for people whose role includes `cap`; anyone else following a link there is told so (the API refuses them anyway). */

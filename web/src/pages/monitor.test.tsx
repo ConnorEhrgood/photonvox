@@ -83,6 +83,14 @@ describe('the Phones card', () => {
     expect(c).toHaveTextContent('From the phone system · Grandstream GDMS: not connected yet')     // no "read at" while it can't be shown
   })
 
+  it('blind: the calls in progress are not available right now (not "not switched on")', async () => {
+    page({ ...BUSY, unavailable: ['live'], now: null, problems: [],
+      phones: card({ state: 'blind', words: "We can't see this phone system right now.", online: null, offline: [] }),
+      sources: { engine: { state: 'blind', since: null, as_of: null }, gdms: { state: 'not_connected', as_of: null } } })
+    const now = await screen.findByRole('region', { name: 'Right now' })
+    expect(within(now).getByText('Not available right now.')).toBeInTheDocument()
+  })
+
   it('GDMS not connected reads in neutral gray, never as a failure', async () => {
     page(BUSY)
     const from = within(await phonesCard()).getByText(/Grandstream GDMS/)

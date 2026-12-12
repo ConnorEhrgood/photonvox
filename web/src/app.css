@@ -89,7 +89,7 @@
 .pv-problem .ph-btn { margin-top: 0.6rem; }
 .pv-dash-phones { overflow-wrap: anywhere; }
 .pv-dash-phones .pv-dash-offline { margin: 0.6rem 0 0; gap: 0.5rem; }
-.pv-dash-outage { color: var(--sev-error); }
+.pv-dash-outage { border-left: 3px solid var(--sev-error); padding-left: 0.6rem; }
 .pv-dash-from { margin: 0.6rem 0 0; font-size: 0.78rem; }
 .pv-nav-badge { margin-left: auto; padding: 0 0.45rem; font-variant-numeric: tabular-nums; }
 .pv-site-status { padding: 1rem 1.1rem; margin-bottom: 1.25rem; overflow-wrap: anywhere; }
@@ -122,6 +122,9 @@
 .pv-heat-hour { text-align: center; }
 @media (max-width: 900px) {
   .pv-dash-now { grid-template-columns: 1fr 1fr; }
+  /* two columns: the Phones card first and the outside lines last, each across both, so neither is squeezed into half a phone */
+  .pv-dash-now .pv-dash-phones { grid-column: 1 / -1; order: -1; }
+  .pv-dash-now .pv-dash-trunk { grid-column: 1 / -1; }
   .pv-dash-tiles { grid-template-columns: 1fr 1fr; }
   .pv-dash-pair { grid-template-columns: 1fr; }
 }

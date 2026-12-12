@@ -152,7 +152,8 @@ function CallsNow({ data, unavailable }: { data: Dashboard; unavailable: boolean
   return (
     <div className="ph-card pv-dash-card">
       <div className="pv-dash-big pv-dash-small"><b>{now ? now.count : '—'}</b><span>{now && now.count === 1 ? 'call in progress' : 'calls in progress'}</span></div>
-      {unavailable && <p className="ph-hint">The live view of this phone system isn’t switched on yet.</p>}
+      {unavailable && <p className="ph-hint">{data.sources && data.sources.engine.state !== 'none'
+        ? 'Not available right now.' : 'The live view of this phone system isn’t switched on yet.'}</p>}
       {now && now.count === 0 && <p className="ph-hint">Nobody is on the phone.</p>}
       {now && now.count > 0 && <p className="ph-hint">{now.count - ringing} talking{ringing ? `, ${ringing} ringing` : ''}</p>}
     </div>

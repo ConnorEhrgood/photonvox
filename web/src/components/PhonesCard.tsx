@@ -64,7 +64,7 @@ export function PhonesCard({ data }: { data: Dashboard }) {
       <div className="pv-dash-big pv-dash-small"><b>{p.online} of {p.total}</b><span>phones online</span></div>
       {p.total > 0 && <Meter value={p.online} max={p.total} tone={tone} label={`${p.online} of ${p.total} phones online`} />}
       {outages.map((s) => (
-        <p key={s.id} className="pv-dash-words pv-dash-outage"><strong>{s.words}</strong>{s.since && <span className="ph-hint"> ({sinceIn(s.since, tz)})</span>}</p>
+        <p key={s.id} className="pv-dash-words pv-dash-outage">{s.words}{s.since && <span className="ph-hint"> ({sinceIn(s.since, tz)})</span>}</p>
       ))}
       {offline.length > 0 && (
         <ul className="pv-plain pv-dash-offline" aria-label="Phones offline">
