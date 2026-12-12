@@ -1,0 +1,521 @@
+package fakefs
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/emiago/sipgo"
+	"github.com/emiago/sipgo/sip"
+)
+
+// ---- INVITEs from the gateway ----
+
+func (fs *FS) onInvite(req *sip.Request, tx sip.ServerTransaction) {
+	if req.To() == nil || req.From() == nil || req.CallID() == nil || req.CSeq() == nil {
+		reply(tx, req, 400, "Bad Request")
+		return
+	}
+	if _, ok := req.To().Params.Get("tag"); ok {
+		fs.onReinvite(req, tx)
+		return
+	}
+	fs.wait()
+	from := req.From()
+	ext, domain := from.Address.User, from.Address.Host
+	inv := Invite{CallID: req.CallID().Value(), RURI: req.Recipient.String(), From: from.Value(), To: req.To().Value(), Body: string(req.Body()),
+		At: time.Now()}
+	if c := req.Contact(); c != nil {
+		inv.Contact = c.Address.String()
+	}
+	for _, h := range req.Headers() {
+		inv.Headers = append(inv.Headers, h.Name()+": "+h.Value())
+	}
+	inv.Authorized = fs.authorized(req, "Proxy-Authorization", ext, domain)
+	fs.mu.Lock()
+	fs.invites = append(fs.invites, inv)
+	fs.mu.Unlock()
+	if !inv.Authorized {
+		if header(req, "Proxy-Authorization") != "" {
+			reply(tx, req, 403, "Forbidden")
+			return
+		}
+		reply(tx, req, 407, "Proxy Authentication Required", sip.NewHeader("Proxy-Authenticate", fs.challenge(domain).String()))
+		return
+	}
+	number := req.Recipient.User
+	tag := random(8)
+	inviteReq := req.Clone()
+	inviteReq.To().Params.Add("tag", tag)
+	respond := func(code int, reason, sdp string) error {
+		res := sip.NewResponseFromRequest(inviteReq, code, reason, nil)
+		if code > 100 {
+			res.AppendHeader(udpContact())
+		}
+		if sdp != "" {
+			res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+		}
+		res.SetBody([]byte(sdp))
+		return tx.Respond(res)
+	}
+	fs.mu.Lock()
+	b, set := fs.numbers[number]
+	fs.mu.Unlock()
+	if slot, ok := pickupSlot(number); ok && !set {
+		if !fs.unpark(domain, slot) {
+			respond(404, "Not Found", "")
+			return
+		}
+	}
+	respond(180, "Ringing", "")
+	if b.Early {
+		respond(183, "Session Progress", SDP(""))
+	}
+	switch {
+	case b.Delay < 0:
+		<-tx.Done()
+		return
+	case b.Delay > 0:
+		select {
+		case <-tx.Done():
+			return
+		case <-time.After(b.Delay):
+		}
+	}
+	if b.Status != 0 && b.Status != 200 {
+		respond(b.Status, "Refused", "")
+		return
+	}
+	leg := fs.newLeg(inv.CallID, domain, true, number, *req.To().Address.Clone(), *from.Address.Clone(), req.Source())
+	leg.localTag = tag
+	leg.remoteTag, _ = from.Params.Get("tag")
+	if c := req.Contact(); c != nil {
+		leg.target = *c.Address.Clone()
+	}
+	leg.cseq = req.CSeq().SeqNo
+	if err := respond(200, "OK", SDP("")); err != nil {
+		leg.end(false)
+		return
+	}
+	// The 200 goes again until the gateway's ACK comes, over the gateway's connection (it must never follow the UDP Contact).
+	res := sip.NewResponseFromRequest(inviteReq, 200, "OK", nil)
+	res.AppendHeader(udpContact())
+	res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	res.SetBody([]byte(SDP("")))
+	wait := sip.T1
+	give := time.After(8 * time.Second)
+	for {
+		select {
+		case <-leg.acked:
+			return
+		case <-give:
+			go leg.Bye()
+			return
+		case <-time.After(wait):
+			_ = tx.Respond(res)
+			wait = min(2*wait, sip.T2)
+		}
+	}
+}
+
+func pickupSlot(number string) (string, bool) {
+	if len(number) != 5 || !strings.HasPrefix(number, "*59") {
+		return "", false
+	}
+	if _, err := strconv.Atoi(number[1:]); err != nil {
+		return "", false
+	}
+	return number[1:], true
+}
+
+// onReinvite answers a re-INVITE from the gateway (hold, resume, an ICE restart) with fakefs's SDP, the direction mirrored.
+func (fs *FS) onReinvite(req *sip.Request, tx sip.ServerTransaction) {
+	leg := fs.Leg(req.CallID().Value())
+	if leg == nil {
+		reply(tx, req, 481, "Call/Transaction Does Not Exist")
+		return
+	}
+	offer := string(req.Body())
+	fs.mu.Lock()
+	fs.reinvites = append(fs.reinvites, offer)
+	fs.mu.Unlock()
+	dir := "sendrecv"
+	switch {
+	case strings.Contains(offer, "a=sendonly"):
+		dir = "recvonly"
+	case strings.Contains(offer, "a=inactive"):
+		dir = "inactive"
+	}
+	ack := leg.awaitACK(req.CSeq().SeqNo)
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	res.AppendHeader(udpContact())
+	res.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	res.SetBody([]byte(SDP(dir)))
+	_ = tx.Respond(res)
+	select {
+	case <-ack:
+	case <-time.After(8 * time.Second):
+	}
+}
+
+func (l *Leg) awaitACK(seq uint32) chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.acks == nil {
+		l.acks = map[uint32]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	l.acks[seq] = ch
+	return ch
+}
+
+func (fs *FS) onAck(req *sip.Request, _ sip.ServerTransaction) {
+	if req.CallID() == nil || req.CSeq() == nil {
+		return
+	}
+	leg := fs.Leg(req.CallID().Value())
+	if leg == nil {
+		return
+	}
+	leg.mu.Lock()
+	if ch, ok := leg.acks[req.CSeq().SeqNo]; ok {
+		close(ch)
+		delete(leg.acks, req.CSeq().SeqNo)
+	}
+	leg.mu.Unlock()
+	leg.ackOnce.Do(func() { close(leg.acked) })
+}
+
+func (fs *FS) onBye(req *sip.Request, tx sip.ServerTransaction) {
+	leg := fs.Leg(req.CallID().Value())
+	if leg == nil {
+		reply(tx, req, 481, "Call/Transaction Does Not Exist")
+		return
+	}
+	reply(tx, req, 200, "OK")
+	leg.end(true)
+}
+
+func (fs *FS) onInfo(req *sip.Request, tx sip.ServerTransaction) {
+	if fs.Leg(req.CallID().Value()) == nil {
+		reply(tx, req, 481, "Call/Transaction Does Not Exist")
+		return
+	}
+	fs.mu.Lock()
+	fs.infos = append(fs.infos, Info{CallID: req.CallID().Value(), ContentType: header(req, "Content-Type"), Body: string(req.Body())})
+	fs.mu.Unlock()
+	reply(tx, req, 200, "OK")
+}
+
+// ---- REFER: transfers and park ----
+
+func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
+	leg := fs.Leg(req.CallID().Value())
+	if leg == nil {
+		reply(tx, req, 481, "Call/Transaction Does Not Exist")
+		return
+	}
+	raw := header(req, "Refer-To")
+	r := Refer{CallID: leg.CallID, ReferTo: raw, ReferredBy: header(req, "Referred-By")}
+	inner := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "<"), ">")
+	uri, headers, _ := strings.Cut(inner, "?")
+	if user, _, ok := strings.Cut(strings.TrimPrefix(uri, "sip:"), "@"); ok {
+		r.Target = user
+	}
+	for _, h := range strings.Split(headers, "&") {
+		if v, ok := strings.CutPrefix(h, "Replaces="); ok {
+			r.Replaces, _ = url.PathUnescape(v)
+		}
+	}
+	fs.mu.Lock()
+	fs.refers = append(fs.refers, r)
+	status := fs.referStatus
+	fs.mu.Unlock()
+	if r.Target == "" {
+		reply(tx, req, 400, "Bad Request")
+		return
+	}
+	reply(tx, req, 202, "Accepted")
+	go func() {
+		leg.Notify(100, "Trying", false)
+		if r.Target == fs.ParkCode {
+			fs.park(leg.Domain)
+			leg.Notify(200, "OK", true)
+			leg.Bye()
+			return
+		}
+		if status != 200 {
+			leg.Notify(status, "Failed", true)
+			return
+		}
+		leg.Notify(180, "Ringing", false)
+		leg.Notify(200, "OK", true)
+		leg.Bye()
+		if r.Replaces != "" {
+			callID, _, _ := strings.Cut(r.Replaces, ";")
+			if other := fs.Leg(callID); other != nil {
+				other.Bye()
+			}
+		}
+	}()
+}
+
+// Parked is a call in a domain's lot, as vox-agent's `live` reports it.
+type Parked struct {
+	Slot   string `json:"slot"`
+	LotKey string `json:"lot_key"`
+	Since  *int64 `json:"since"`
+}
+
+// park puts a call in the domain's lot (two when ParkTwice was set), on the next free slot.
+func (fs *FS) park(domain string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n := 1
+	if fs.parkTwice {
+		n, fs.parkTwice = 2, false
+	}
+	for range n {
+		slot := strconv.Itoa(fs.nextSlot)
+		fs.nextSlot++
+		now := time.Now().Unix()
+		fs.lots[domain] = append(fs.lots[domain], Parked{Slot: slot, LotKey: "*" + slot, Since: &now})
+	}
+}
+
+// unpark takes the call on slot out of the domain's lot; false when none is there.
+func (fs *FS) unpark(domain, slot string) bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	lot := fs.lots[domain]
+	for i, p := range lot {
+		if p.Slot == slot {
+			fs.lots[domain] = append(lot[:i:i], lot[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// Lot is the domain's parked calls now.
+func (fs *FS) Lot(domain string) []Parked {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return append([]Parked(nil), fs.lots[domain]...)
+}
+
+// ---- calls to the gateway's contacts ----
+
+// OriginateOptions is who calls, and how.
+type OriginateOptions struct {
+	FromNumber string       // the From header's user part, as sent (any characters: a test of the gateway's caller ID handling)
+	FromName   *string      // its display name; nil sends none
+	Headers    []sip.Header // more headers (a page's Call-Info: answer-after)
+	SDP        string       // the offer; "" sends fakefs's SDP
+	NoSDP      bool         // send no offer at all
+}
+
+// Fork is one contact's INVITE of an origination.
+type Fork struct {
+	fs      *FS
+	Contact string
+	CallID  string
+	mu      sync.Mutex
+	status  int // the last status the contact answered
+	leg     *Leg
+	inviteR *sip.Request
+	tx      sip.ClientTransaction
+}
+
+// Status is the last status the fork's contact answered (180, 200, 486, 480, 487...), or 0.
+func (f *Fork) Status() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+
+// Origination is a call fakefs places to every contact of a user, as FusionPBX's dial string does.
+type Origination struct {
+	fs       *FS
+	Forks    []*Fork
+	answered chan *Leg
+	won      atomic.Bool
+	done     chan struct{}
+	wg       sync.WaitGroup
+}
+
+// Answered gets the leg of the first contact to answer.
+func (o *Origination) Answered() <-chan *Leg { return o.answered }
+
+// Done is closed when every fork has its final status.
+func (o *Origination) Done() <-chan struct{} { return o.done }
+
+// Originate calls every contact of aor (ext@domain). With no contact, it returns an origination already done with no forks.
+func (fs *FS) Originate(aor string, opt OriginateOptions) *Origination {
+	o := &Origination{fs: fs, answered: make(chan *Leg, 1), done: make(chan struct{})}
+	ext, domain, _ := strings.Cut(aor, "@")
+	for _, b := range fs.Bindings(aor) {
+		f := &Fork{fs: fs, Contact: b.Contact.String(), CallID: random(12) + "@fakefs"}
+		o.Forks = append(o.Forks, f)
+		o.wg.Add(1)
+		go o.fork(f, b, ext, domain, opt)
+	}
+	go func() {
+		o.wg.Wait()
+		close(o.done)
+	}()
+	return o
+}
+
+func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt OriginateOptions) {
+	defer o.wg.Done()
+	fs := o.fs
+	req := sip.NewRequest(sip.INVITE, *b.Contact.Clone())
+	req.SetTransport("WS")
+	req.SetDestination(b.Source)
+	tag := random(8)
+	from := `<sip:` + opt.FromNumber + `@` + domain + `>;tag=` + tag
+	if opt.FromNumber == "" {
+		from = `<sip:` + domain + `>;tag=` + tag
+	}
+	if opt.FromName != nil {
+		from = `"` + *opt.FromName + `" ` + from
+	}
+	req.AppendHeader(sip.NewHeader("From", from))
+	to := sip.Uri{Scheme: "sip", User: ext, Host: domain}
+	req.AppendHeader(&sip.ToHeader{Address: to})
+	cid := sip.CallIDHeader(f.CallID)
+	req.AppendHeader(&cid)
+	req.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+	mf := sip.MaxForwardsHeader(70)
+	req.AppendHeader(&mf)
+	req.AppendHeader(udpContact())
+	for _, h := range opt.Headers {
+		req.AppendHeader(h)
+	}
+	sdp := opt.SDP
+	if sdp == "" && !opt.NoSDP {
+		sdp = SDP("")
+	}
+	if sdp != "" {
+		req.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
+	}
+	req.SetBody([]byte(sdp))
+	tx, err := fs.cli.TransactionRequest(context.Background(), req, sipgo.ClientRequestAddVia)
+	if err != nil {
+		f.mu.Lock()
+		f.status = 503
+		f.mu.Unlock()
+		return
+	}
+	f.mu.Lock()
+	f.inviteR, f.tx = req, tx
+	f.mu.Unlock()
+	defer tx.Terminate()
+	for {
+		select {
+		case res := <-tx.Responses():
+			f.mu.Lock()
+			f.status = res.StatusCode
+			f.mu.Unlock()
+			if res.IsProvisional() {
+				continue
+			}
+			if !res.IsSuccess() {
+				return
+			}
+			gwTag, _ := res.To().Params.Get("tag")
+			// In the leg's own requests From names a plain caller: the tags are what match the dialog.
+			leg := fs.newLeg(f.CallID, domain, false, ext, sip.Uri{Scheme: "sip", User: "caller", Host: domain}, to, b.Source)
+			leg.localTag, leg.remoteTag = tag, gwTag
+			if c := res.Contact(); c != nil {
+				leg.target = *c.Address.Clone()
+			}
+			leg.cseq = 1
+			ack := leg.request(sip.ACK, "")
+			ack.CSeq().SeqNo = 1
+			_ = fs.cli.WriteRequest(ack, sipgo.ClientRequestAddVia)
+			f.mu.Lock()
+			f.leg = leg
+			f.mu.Unlock()
+			if o.won.CompareAndSwap(false, true) {
+				o.answered <- leg
+				for _, other := range o.Forks {
+					if other != f {
+						go other.cancel(`SIP;cause=200;text="Call completed elsewhere"`)
+					}
+				}
+			} else {
+				go leg.Bye() // two answered at once: the later is hung up
+			}
+			return
+		case <-tx.Done():
+			return
+		}
+	}
+}
+
+// cancel sends CANCEL for the fork's INVITE, with reason as its Reason header ("" for none).
+func (f *Fork) cancel(reason string) {
+	f.mu.Lock()
+	inv, status := f.inviteR, f.status
+	f.mu.Unlock()
+	if inv == nil || status >= 200 {
+		return
+	}
+	fs := f.fs
+	c := sip.NewRequest(sip.CANCEL, *inv.Recipient.Clone())
+	c.SetTransport("WS")
+	c.SetDestination(inv.Destination())
+	c.AppendHeader(sip.HeaderClone(inv.Via()))
+	for _, name := range []string{"From", "To", "Call-ID"} {
+		for _, h := range inv.GetHeaders(name) {
+			c.AppendHeader(sip.NewHeader(h.Name(), h.Value()))
+		}
+	}
+	c.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.CANCEL})
+	mf := sip.MaxForwardsHeader(70)
+	c.AppendHeader(&mf)
+	if reason != "" {
+		c.AppendHeader(sip.NewHeader("Reason", reason))
+	}
+	c.SetBody(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx, err := fs.cli.TransactionRequest(ctx, c, func(*sipgo.Client, *sip.Request) error { return nil })
+	if err != nil {
+		return
+	}
+	defer tx.Terminate()
+	select {
+	case <-tx.Responses():
+	case <-tx.Done():
+	case <-ctx.Done():
+	}
+}
+
+// Cancel gives up the call: the caller hung up (no Reason), or, with elsewhere, another phone answered (Reason: SIP;cause=200).
+func (o *Origination) Cancel(elsewhere bool) {
+	reason := ""
+	if elsewhere {
+		reason = `SIP;cause=200;text="Call completed elsewhere"`
+	}
+	for _, f := range o.Forks {
+		go f.cancel(reason)
+	}
+}
+
+// Wait waits for the origination to end (every fork final) or d to pass.
+func (o *Origination) Wait(d time.Duration) error {
+	select {
+	case <-o.done:
+		return nil
+	case <-time.After(d):
+		return errors.New("fakefs: the origination did not end")
+	}
+}
