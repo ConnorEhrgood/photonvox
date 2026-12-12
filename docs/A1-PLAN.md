@@ -373,9 +373,69 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
   if the unit reads `tls.crt` and `tls.key` from a path systemd does not snapshot (for example `BindReadOnlyPaths=`); otherwise a renewal
   needs a restart in a quiet window.
 - **govulncheck: met on 2026-12-12** after D18 moved PhotonVox to Go 1.27.5 (`No vulnerabilities found`). On go1.27.4 it reported GO-2026-7052 (net/http http2) and GO-2026-7038 (encoding/json), both reachable and fixed in 1.27.5.
+
+### P6: vox-gateway SIP, calls, fake FreeSWITCH and testbed (spec §10.5–10.6, 10.10)
+
+**Done when:**
 - every scenario in §10.10 passes under `-race`;
 - the canary sweep (no SIP password, `a=fingerprint`, `a=candidate`, `Authorization` or TURN credential in any device frame or log line) holds across all of them;
-- `gateway/scripts/build.sh` gives the same SHA-256 twice.
+- `gateway/scripts/build.sh` gives the same SHA-256 twice;
+- `govulncheck` is clean, and `make test-calling` runs P7's e2e test against `vox-gateway-testbed` (§11.6) and passes.
+
+**Built (2026-12-12, branch `a1/p6`).** `gateway/internal/sipua` (the SIP user agent), `internal/calls` (the call table, the hub's
+`session.Engine`) and `internal/agentclient` (vox-agent's `live`), wired into `cmd/vox-gateway`; `internal/fakefs` and
+`internal/fakedevice` (test code only); `cmd/vox-gateway-testbed` (§11.6's interface); `gateway/scripts/build.sh`. Where the build settled
+or changed §10.5–10.6 and §10.10:
+- **sipua uses sipgo's transactions, not its dialog caches.** The dialogs are the gateway's own (`Dialog`, `Incoming`, `Outgoing`), so
+  every request is built from fixed fields. Every request leaves through one choke point (sipgo's `Client.TxRequester`), which sets WS and
+  FreeSWITCH's address whatever the Request-URI says, and every remote target is pinned as spike 2b's `pin()` did. sipgo's own log lines
+  go through logx's redaction at Warn and above; there is no SIP trace.
+- **A lost connection is seen at once.** The WS dialer is the gateway's, so a failed read marks the link down. The gateway then redials
+  (an OPTIONS, 0.5 s doubling to 10 s) and sends every registration again, paced: one REGISTER starts per 20 ms across the instance, the
+  401 and the digest alike. Calls up are not ended by a reconnect.
+- **Registrations.** A device is registrable while connected and for 60 s after (D12), on every platform in A1 (`wake` is none), when
+  its line has a credential, does not ring desk only, and the device is not signed out. A 403, or a credential challenged again, is
+  `credential_refused` and is tried again after 5 minutes. No answer or a 5xx is tried again after 30 s. A refresh comes at 240 s ±10%,
+  sooner when FreeSWITCH grants less than 300 s. A renumbered line's old binding is removed (Expires 0, the same Call-ID) before the new
+  one is taken.
+- **A line's state reaches the device at once.** The engine calls the new `Hub.LineChanged` when the link to FreeSWITCH comes or goes, or
+  a registration is refused or taken, rather than leaving it to the next ping (25 s).
+- **Incoming calls.** A ring's `from` reads the display name's quoted pairs first (sipgo leaves `\"` as it came), so every `callers`
+  vector rings with exactly its `from` when the name crosses the wire as a quoted string. An INVITE whose offer the contract would refuse
+  (none, no `v=0`, too long) gets 488. Auto-answer markers (D16): `Call-Info` with `answer-after`, an `Alert-Info` naming intercom or auto
+  answer, and `Answer-Mode`/`Priv-Answer-Mode: Auto` (RFC 5373). `Pusher.Wake` is called for a device that is not connected, and the
+  INVITE gets 480 whatever it answers (A3 holds the call there).
+- **Outgoing calls.** While the registry is stale, ordinary calls get `line_unavailable` (an emergency number still goes). A line with no
+  credential gets `line_unavailable` for every number, 911 included: without the credential the INVITE cannot be authenticated, and the
+  app's emergency handling (§11.6) takes over. A `call` whose `call_id` the device already holds is acked again with no second INVITE. A
+  `bye` on a ringing incoming call declines it (603), and on an outgoing call still being set up cancels it. A `cancel` that crosses the
+  answer is ended with BYE.
+- **Errors from SIP:** 481 is `call_gone`; 486, 491 and 600 `busy`; 408 `timeout`; 5xx `engine_unavailable`; anything else
+  `not_allowed`, each with its `sip_status`.
+- **Transfers.** A NOTIFY's `transfer_progress` is sent before its 200, so the next NOTIFY's never overtakes it. Attended transfer's
+  Replaces is `<B's Call-ID>;to-tag=<FreeSWITCH's tag>;from-tag=<the gateway's>`, because RFC 3891 §3 matches them as an incoming
+  request's tags; it is escaped inside Refer-To, whose user part is B's far end normalized like a caller's number.
+- **Park and pickup.** Park compares `live.parked` by lot key before and after its REFER; the slot is null when the agent cannot be read,
+  or when no new call or more than one appears. Pickup dials the slot's own lot key when `live` lists one that starts with `*`, else the
+  pickup template (§12.4: the lot key's form is L1's to settle).
+- **Emergency calls** are never ended by the gateway: not by revocation, the grace, a `resume` that leaves them out, nor a drain. At the
+  end of a drain every other call is hung up with `bye {shutdown}`, then every device is unregistered.
+- **gobwas/ws v1.5.0.** govulncheck found GO-2026-6940 (an unbounded allocation from a peer-declared frame length) reachable through
+  sipgo's WS transport in v1.3.2, sipgo's own requirement. The module now requires v1.5.0 (released 2026-11-03), and govulncheck is clean.
+- **fakefs** is sipgo's own WS server on a loopback listener, not an `httptest` server: sipgo serves a `net.Listener`.
+- **The canary sweep, as read.** A device frame carries SDP (`a=fingerprint`, `a=candidate`) in `sdp` and a TURN credential in
+  `ice.servers[]` by design. So the sweep, run at the end of every scenario's bed, holds that no frame carries a SIP password, an
+  `Authorization`, `WWW-Authenticate` or `Proxy-Authenticate` header, or a digest, and no TURN credential outside `ice`. It also holds that
+  no log line carries any of those, any SDP (fakefs's and the device's fingerprint, candidate and ice-pwd canaries), a TURN credential, or
+  the gateway, TURN or agent secret.
+- **Scenario 20 (200 devices)** measured about 115 KiB of heap per device, for the gateway, fakefs and the fake devices in one process. The
+  swarm dials from 127.0.1.x, because the gateway allows 20 sockets per address; L2's swarm on LXC 800 needs the same, or several hosts.
+  L2 measures the gateway alone.
+- **Open for L1 and L2:** §10.5's fallback of one WS connection per device is not built. A `wss://` `VOX_GATEWAY_FS_WS` (§12.8 item 1's
+  fallback) needs a pinned certificate, so the gateway refuses to start with one.
+- **Done-when results (2026-12-12):** `make test-gateway` passes (vet, `-race`, the 100% gate); every §10.10 scenario is a test in
+  `internal/calls/scenarios_test.go` and passes under `-race`, as do the sweep and five repeated runs; `scripts/build.sh` gave the same
+  SHA-256 twice; `govulncheck ./...` found no vulnerabilities; `make test-calling` built the testbed and P7's e2e test passed against it.
 
 ### P7: `@photonvox/calling` (spec §11)
 
