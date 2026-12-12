@@ -9,8 +9,11 @@
 //     Contact in its responses and requests (the gateway must pin, spike 2b), and sends the 200 again until it is ACKed;
 //   - takes REFER with and without Replaces and reports with NOTIFY sipfrag, then hangs up the transferor; parks a call referred to the park
 //     code in a valet-like lot that its fake vox-agent (Agent) reports in `live`, and lets a pickup INVITE take it back;
-//   - sends re-INVITE and BYE when a test asks;
-//   - can drop its connections, refuse registrations with 403, answer slowly, or report two parked calls at once.
+//   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
+//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs too), hang up as soon as its 200 is ACKed, or
+//     report two parked calls at once.
+//
+// An ACK is matched by CSeq and fakefs's To tag, never by Call-ID alone, and a fork records every status it got.
 //
 // It never dials anything: 911 and 933 are answered like any other number, in process.
 package fakefs
@@ -54,9 +57,10 @@ func SDP(direction string) string {
 
 // Behavior is how fakefs answers the gateway's INVITE to a number.
 type Behavior struct {
-	Status int           // the final status: 0 or 200 answers, anything else refuses
-	Delay  time.Duration // ringing (180) this long before the final status; -1 rings until canceled
-	Early  bool          // 183 with SDP before the final status
+	Status   int           // the final status: 0 or 200 answers, anything else refuses
+	Delay    time.Duration // ringing (180) this long before the final status; -1 rings until canceled
+	Early    bool          // 183 with SDP before the final status
+	ByeOnAck bool          // hang up with BYE as soon as the gateway ACKs the 200
 }
 
 // Register is a REGISTER fakefs saw.
@@ -118,6 +122,8 @@ type FS struct {
 	refers      []Refer
 	infos       []Info
 	reinvites   []string // the SDP of each re-INVITE from the gateway
+	reDelay     time.Duration
+	reAcked     int // re-INVITEs whose 200 the gateway ACKed
 	numbers     map[string]Behavior
 	refuse      int // answer every REGISTER with this (403), or 0
 	delay       time.Duration
@@ -219,6 +225,20 @@ func (fs *FS) SetDelay(d time.Duration) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.delay = d
+}
+
+// SetReinviteDelay makes fakefs answer the gateway's re-INVITEs this much later.
+func (fs *FS) SetReinviteDelay(d time.Duration) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.reDelay = d
+}
+
+// ReinvitesAcked is how many of fakefs's 200s to the gateway's re-INVITEs the gateway ACKed.
+func (fs *FS) ReinvitesAcked() int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.reAcked
 }
 
 // ParkTwice makes the next park put two calls in the lot at once (the gateway must then answer slot null).
@@ -457,6 +477,7 @@ type Leg struct {
 	remoteTag string
 	target    sip.Uri // the gateway's Contact
 	cseq      uint32
+	inviteSeq uint32                   // the CSeq of the gateway's INVITE fakefs answered with 200 (FromGW)
 	acks      map[uint32]chan struct{} // re-INVITE ACKs awaited, by CSeq
 	acked     chan struct{}
 	ackOnce   sync.Once
@@ -475,7 +496,7 @@ func (l *Leg) ByGateway() bool {
 	return l.byeFromGW
 }
 
-// Acked is closed when the gateway ACKed the 200.
+// Acked is closed when the gateway ACKed the 200 to its INVITE (that CSeq, fakefs's To tag).
 func (l *Leg) Acked() <-chan struct{} { return l.acked }
 
 func (l *Leg) end(byGW bool) {
@@ -492,13 +513,16 @@ func (l *Leg) end(byGW bool) {
 	})
 }
 
+// newLeg makes a leg; the caller sets its tags, target and CSeq, then adds it (addLeg), so the SIP goroutines that find it see it whole.
 func (fs *FS) newLeg(callID, domain string, fromGW bool, number string, local, remote sip.Uri, source string) *Leg {
-	l := &Leg{fs: fs, CallID: callID, Domain: domain, FromGW: fromGW, Number: number, local: local, localTag: random(8), remote: remote,
+	return &Leg{fs: fs, CallID: callID, Domain: domain, FromGW: fromGW, Number: number, local: local, localTag: random(8), remote: remote,
 		source: source, acked: make(chan struct{}), ended: make(chan struct{}), cseq: 100}
+}
+
+func (fs *FS) addLeg(l *Leg) {
 	fs.mu.Lock()
-	fs.legs[callID] = l
+	fs.legs[l.CallID] = l
 	fs.mu.Unlock()
-	return l
 }
 
 // request is a request fakefs sends inside the leg, to the gateway's connection.

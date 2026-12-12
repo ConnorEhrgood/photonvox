@@ -97,7 +97,8 @@ func (fs *FS) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	if c := req.Contact(); c != nil {
 		leg.target = *c.Address.Clone()
 	}
-	leg.cseq = req.CSeq().SeqNo
+	leg.cseq, leg.inviteSeq = req.CSeq().SeqNo, req.CSeq().SeqNo
+	fs.addLeg(leg)
 	if err := respond(200, "OK", SDP("")); err != nil {
 		leg.end(false)
 		return
@@ -112,6 +113,9 @@ func (fs *FS) onInvite(req *sip.Request, tx sip.ServerTransaction) {
 	for {
 		select {
 		case <-leg.acked:
+			if b.ByeOnAck {
+				leg.Bye()
+			}
 			return
 		case <-give:
 			go leg.Bye()
@@ -143,7 +147,11 @@ func (fs *FS) onReinvite(req *sip.Request, tx sip.ServerTransaction) {
 	offer := string(req.Body())
 	fs.mu.Lock()
 	fs.reinvites = append(fs.reinvites, offer)
+	delay := fs.reDelay
 	fs.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	dir := "sendrecv"
 	switch {
 	case strings.Contains(offer, "a=sendonly"):
@@ -159,6 +167,9 @@ func (fs *FS) onReinvite(req *sip.Request, tx sip.ServerTransaction) {
 	_ = tx.Respond(res)
 	select {
 	case <-ack:
+		fs.mu.Lock()
+		fs.reAcked++
+		fs.mu.Unlock()
 	case <-time.After(8 * time.Second):
 	}
 }
@@ -174,21 +185,28 @@ func (l *Leg) awaitACK(seq uint32) chan struct{} {
 	return ch
 }
 
+// onAck matches an ACK to what it acknowledges by CSeq and the To tag fakefs gave, never by Call-ID alone: the ACK of a 407 (CSeq 1) shares
+// the Call-ID of the INVITE fakefs answers with 200 (CSeq 2), and may arrive after that INVITE made the leg.
 func (fs *FS) onAck(req *sip.Request, _ sip.ServerTransaction) {
-	if req.CallID() == nil || req.CSeq() == nil {
+	if req.CallID() == nil || req.CSeq() == nil || req.To() == nil {
 		return
 	}
 	leg := fs.Leg(req.CallID().Value())
 	if leg == nil {
 		return
 	}
+	seq := req.CSeq().SeqNo
+	tag, _ := req.To().Params.Get("tag")
 	leg.mu.Lock()
-	if ch, ok := leg.acks[req.CSeq().SeqNo]; ok {
+	if ch, ok := leg.acks[seq]; ok {
 		close(ch)
-		delete(leg.acks, req.CSeq().SeqNo)
+		delete(leg.acks, seq)
 	}
+	first := leg.FromGW && seq == leg.inviteSeq && tag == leg.localTag
 	leg.mu.Unlock()
-	leg.ackOnce.Do(func() { close(leg.acked) })
+	if first {
+		leg.ackOnce.Do(func() { close(leg.acked) })
+	}
 }
 
 func (fs *FS) onBye(req *sip.Request, tx sip.ServerTransaction) {
@@ -322,14 +340,15 @@ type OriginateOptions struct {
 
 // Fork is one contact's INVITE of an origination.
 type Fork struct {
-	fs      *FS
-	Contact string
-	CallID  string
-	mu      sync.Mutex
-	status  int // the last status the contact answered
-	leg     *Leg
-	inviteR *sip.Request
-	tx      sip.ClientTransaction
+	fs       *FS
+	Contact  string
+	CallID   string
+	mu       sync.Mutex
+	status   int   // the last status the contact answered
+	statuses []int // every status, in order
+	leg      *Leg
+	inviteR  *sip.Request
+	tx       sip.ClientTransaction
 }
 
 // Status is the last status the fork's contact answered (180, 200, 486, 480, 487...), or 0.
@@ -337,6 +356,19 @@ func (f *Fork) Status() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.status
+}
+
+// Saw says the fork's contact answered status at some point. A provisional status may be followed by another: sipgo sends its own 100
+// Trying when the gateway's handler has not answered within 200 ms, and it can land after the gateway's 180.
+func (f *Fork) Saw(status int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.statuses {
+		if s == status {
+			return true
+		}
+	}
+	return false
 }
 
 // Origination is a call fakefs places to every contact of a user, as FusionPBX's dial string does.
@@ -360,6 +392,27 @@ func (fs *FS) Originate(aor string, opt OriginateOptions) *Origination {
 	o := &Origination{fs: fs, answered: make(chan *Leg, 1), done: make(chan struct{})}
 	ext, domain, _ := strings.Cut(aor, "@")
 	for _, b := range fs.Bindings(aor) {
+		f := &Fork{fs: fs, Contact: b.Contact.String(), CallID: random(12) + "@fakefs"}
+		o.Forks = append(o.Forks, f)
+		o.wg.Add(1)
+		go o.fork(f, b, ext, domain, opt)
+	}
+	go func() {
+		o.wg.Wait()
+		close(o.done)
+	}()
+	return o
+}
+
+// OriginateContact sends one INVITE to contact user (pv-<device id hex>, or anything) over the connection a registration came on, as if
+// FreeSWITCH held that contact: a test of what the gateway answers a contact it does not know. With no registration, the origination is
+// done with no forks.
+func (fs *FS) OriginateContact(user string, opt OriginateOptions) *Origination {
+	o := &Origination{fs: fs, answered: make(chan *Leg, 1), done: make(chan struct{})}
+	if all := fs.AllBindings(); len(all) > 0 {
+		b := all[0]
+		b.Contact = sip.Uri{Scheme: "sip", User: user, Host: "127.0.0.1", UriParams: params("transport", "ws")}
+		ext, domain, _ := strings.Cut(b.AOR, "@")
 		f := &Fork{fs: fs, Contact: b.Contact.String(), CallID: random(12) + "@fakefs"}
 		o.Forks = append(o.Forks, f)
 		o.wg.Add(1)
@@ -422,6 +475,7 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 		case res := <-tx.Responses():
 			f.mu.Lock()
 			f.status = res.StatusCode
+			f.statuses = append(f.statuses, res.StatusCode)
 			f.mu.Unlock()
 			if res.IsProvisional() {
 				continue
@@ -437,6 +491,7 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 				leg.target = *c.Address.Clone()
 			}
 			leg.cseq = 1
+			fs.addLeg(leg)
 			ack := leg.request(sip.ACK, "")
 			ack.CSeq().SeqNo = 1
 			_ = fs.cli.WriteRequest(ack, sipgo.ClientRequestAddVia)
