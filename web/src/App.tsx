@@ -23,9 +23,10 @@ import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
 import { SitesPage } from './pages/Sites'
 import {
-  AuditPage, ConsolePage, GdmsPage,
+  AuditPage, GdmsPage,
   TemplatesPage, UpstreamsPage,
 } from './pages/Soon'
+import { ConsolePage } from './pages/Console'
 import { InstancesPage } from './pages/Instances'
 import { AlertsPage } from './pages/Alerts'
 import { TeamPage } from './pages/Team'

@@ -36,6 +36,14 @@
 /* A list without bullets (numbers with their 911 state). */
 .pv-plain { list-style: none; padding: 0; margin: 0.25rem 0 1rem; display: grid; gap: 0.35rem; }
 
+/* A connection token or address shown whole (Settings → PhotonEntry and PhotonConsole connection, components/TokenPanel.tsx): it wraps
+   anywhere rather than push the page sideways on a phone. */
+.pv-secret { display: inline-block; max-width: 100%; overflow-wrap: anywhere; word-break: break-all; }
+.pv-token { margin: 0 0 1rem; }
+.pv-token > p:first-child { margin-top: 0; }
+.pv-token .pv-secret { display: block; margin: 0.5rem 0 0.75rem; }
+.pv-console-reads { margin: 0.25rem 0 0.75rem; padding-left: 1.25rem; }
+
 /* The setup wizard: its steps as a short numbered line, fields side by side where there is room. */
 .pv-steps { display: flex; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.75rem; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text-dim); }
 .pv-steps [aria-current="step"] { color: var(--text); font-weight: 600; }

@@ -9,12 +9,6 @@ export const TemplatesPage = () => (
   </NotYet>
 )
 
-export const ConsolePage = () => (
-  <NotYet as="h2" title="PhotonConsole connection" arrives="Step 5: the monitoring pane">
-    <p>A token that lets PhotonConsole show this phone system beside the building’s other systems and run your own alert rules on it.</p>
-  </NotYet>
-)
-
 export const AuditPage = () => (
   <NotYet as="h2" title="Audit log" arrives="Step 3: the builder">
     <p>Every change to the phone system and every phone action, with who did it, including partner support.</p>
