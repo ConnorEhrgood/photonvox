@@ -109,6 +109,10 @@ const device = (o) => ({ ...DEVICE, tenant_id: 't1', organization: 'Cedar Works'
 const teamDevice = (o) => ({ ...DEVICE, person_name: null, ...o })
 const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-ben', name: 'Ben Office', extension: '101', site_name: 'Main office' },
   { user: 'u-pat', name: 'Pat Pastor', extension: '102', site_name: 'Main office' }, { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
+// Colleagues' states for the People list (P11): [extension, state, minutes since], and parked calls [slot, minutes since]. Every row with a
+// device in this browser shows the list (QUIET: no parked call); calls-people shows a parked call and each state.
+const QUIET = { states: [['100', 'available', 40], ['101', 'available', 40], ['102', 'available', 25], ['200', 'on_call', 5]] }
+const PRESENCE = { states: [['100', 'on_call', 6], ['101', 'available', 40], ['200', 'ringing', 0]], parked: [['5901', 3]] }
 const person = (person_id, name, email) => ({ person_id, name, email })
 const LINKS = {
   users: [
@@ -119,7 +123,7 @@ const LINKS = {
   ],
   people: [person('m1', 'Ada Owner', 'ada@example.com'), person('m2', 'Cy Admin', 'cy@example.com'), person('m3', 'Ben Office', 'ben@example.com'), person('m4', 'Bo User', 'bo@example.com')],
 }
-const ENROLLED = { enrolled: [['t1', 'u-ben', THIS_BROWSER]] }
+const ENROLLED = { enrolled: [['t1', 'u-ben', THIS_BROWSER]], presence: QUIET }
 const DANA = { number: '+17245550199', name: 'Dana Whitfield' }
 
 // [file name, route, who]
@@ -140,6 +144,10 @@ const PAGES = [
   ['calls-transfer', '/org/cedar-works/calls', 'user', ['Answer', ['wait', 300], 'Transfer', ['wait', 300]], { ...ENROLLED, ring: DANA }],
   ['calls-mic-blocked', '/org/cedar-works/calls', 'user', [], { ...ENROLLED, microphone: 'denied' }],
   ['calls-banner', '/org/cedar-works/my-phone', 'user', [], { ...ENROLLED, ring: DANA }],
+  // P11: the People list with each colleague's state and a parked call; then a call up, a colleague's Transfer opening the picker.
+  ['calls-people', '/org/cedar-works/calls', 'user', [['wait', 300]], { ...ENROLLED, presence: PRESENCE }],
+  ['calls-people-transfer', '/org/cedar-works/calls', 'user', ['Answer', ['wait', 300], 'Transfer to Ada Front', ['wait', 300]],
+    { ...ENROLLED, ring: DANA, presence: PRESENCE }],
   ['my-phone', '/org/cedar-works/my-phone', 'user', [], ENROLLED,
     { '/me/devices': [200, { devices: [device({}), device({ id: 'd-ios', platform: 'ios', label: 'Ben’s iPhone', model: 'iPhone 15', created_at: '2026-12-11T10:00:00Z', last_seen_at: '2026-12-11T18:00:00Z' })] }] }],
   ['my-phone-not-linked', '/org/cedar-works/my-phone', 'user', [], {}, { '/tenants/t1/me/lines': [200, { lines: [] }] }],

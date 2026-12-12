@@ -171,15 +171,17 @@ function People({ people, sessions, presence, calling, live, tid, onTransfer }: 
               <strong>{p.name}</strong>
               <span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
             </div>
-            {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
-            {call ? (
-              <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Transfer to ${p.name}`} onClick={() => onTransfer(call.id, p.extension)}>Transfer</button>
-            ) : (
-              <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Call ${p.name}`} disabled={!from} onClick={() => {
-                const d = calling.hub.dial((from as SessionView).slot, p.extension)
-                setError(d.ok ? null : DIAL_TEXT[d.why])
-              }}>Call</button>
-            )}
+            <div className="pv-people-act">
+              {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
+              {call ? (
+                <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Transfer to ${p.name}`} onClick={() => onTransfer(call.id, p.extension)}>Transfer</button>
+              ) : (
+                <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Call ${p.name}`} disabled={!from} onClick={() => {
+                  const d = calling.hub.dial((from as SessionView).slot, p.extension)
+                  setError(d.ok ? null : DIAL_TEXT[d.why])
+                }}>Call</button>
+              )}
+            </div>
           </li>
         ))}
       </ul>

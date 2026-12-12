@@ -156,14 +156,16 @@
 .pv-pick-item { display: flex; justify-content: space-between; gap: 0.75rem; width: 100%; text-align: left; padding: 0.5rem 0.75rem; background: none;
   color: inherit; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
 .pv-pick-item:hover, .pv-pick-item.pv-picked { border-color: var(--accent); background: var(--accent-soft); }
-.pv-pick-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.25rem 0.5rem; text-align: right; }
+.pv-pick-item:has(.pv-pick-meta) { flex-wrap: wrap; row-gap: 0.25rem; }
+.pv-pick-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.25rem 0.5rem; margin-left: auto; text-align: right; }
 
 /* People (P11): each colleague's name, extension and state (a badge with its word and icon), and Call or Transfer; the parked calls the same
-   way. A row wraps on a phone, the button last. */
+   way. The state and the button stay together, at the right; on a narrow row they move under the name together. */
 .pv-people-find { margin-bottom: 0.5rem; }
 .pv-people-list { list-style: none; padding: 0; margin: 0; }
 .pv-people-list li { display: flex; align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; padding: 0.5rem 0; border-top: 1px solid var(--border); }
-.pv-people-who { display: grid; gap: 0.1rem; min-width: 0; flex: 1 1 9rem; overflow-wrap: anywhere; }
+.pv-people-who { display: grid; gap: 0.1rem; min-width: 0; flex: 1 1 7rem; overflow-wrap: anywhere; }
+.pv-people-act { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; flex: none; }
 .pv-presence svg { flex: none; }
 .pv-people .ph-hint, .pv-parked .ph-hint { margin: 0 0 0.5rem; }
 .pv-people-who .ph-hint { margin: 0; }
