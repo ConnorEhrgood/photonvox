@@ -88,6 +88,7 @@ def test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_lite
     assert got["auth-calls"] == ["true"] and got["accept-blind-reg"] == got["accept-blind-auth"] == ["false"]
     assert got["inbound-reg-force-matching-username"] == ["true"] and got["multiple-registrations"] == ["contact"]
     assert got["dtmf-type"] == ["rfc2833"] and got["rfc2833-pt"] == ["101"]
+    assert got["confirm-blind-transfer"] == ["true"]                           # P6c: a blind transfer's real outcome, both targets
     assert got["vad"] == ["both", "in"]                                         # a name internal holds twice is cloned twice
     assert "photonvox-local" in sql and "'127.0.0.1/32'" in sql                # the event guard's allow rides along
     assert ap.render(st, target, TEMPLATE) == sql                               # name-based ids: the same render every time
@@ -131,11 +132,36 @@ def test_the_render_never_copies_a_setting_that_opens_or_changes_a_listener():
         assert any(not ok and name in what for ok, what in ap.verify_db(st, "staging")), name
 
 
+@pytest.mark.parametrize("target", ["staging", "production"])
+def test_the_render_confirms_blind_transfers_whatever_internal_says(target):
+    """P6c (docs/A1-PLAN.md §12.8 item 19): with FreeSWITCH's default a blind transfer is reported done before the dial plan runs, so a
+    transfer the transferor's class refuses read as done (L2's proof 13). The apps profile always sets confirm-blind-transfer to true: an
+    internal that sets it otherwise is overridden, never copied, and verify-db fails on rows that leave it out or turn it off."""
+    base = internal_state(target)
+    for internal in (base["internal"], base["internal"] + [["confirm-blind-transfer", "false"]]):
+        st = {**base, "internal": sorted(internal, key=lambda r: (r[0].encode(), r[1].encode()))}
+        rows = inserted_settings(ap.render(st, target, TEMPLATE))
+        assert [v for n, v in rows if n == "confirm-blind-transfer"] == ["true"]
+    out = ap.diff({**base, "internal": base["internal"] + [["confirm-blind-transfer", "false"]]}, target)
+    assert "changed  confirm-blind-transfer: false  ->  true" in out
+    good = [[n, v, True] for n, v in ap.plan(base, target)]
+    db = {**base, "apps_profiles": [{"enabled": True, "hostname": base["hostname"]}], "apps_domains": [["all", "false", "false"]],
+          "guard": [[ap.GUARD_LIST, "deny", "allow", ap.GUARD_CIDR]]}
+    assert all(ok for ok, _ in ap.verify_db({**db, "apps": good}, target))
+    for rows in ([r for r in good if r[0] != "confirm-blind-transfer"],
+                 [[n, "false" if n == "confirm-blind-transfer" else v, e] for n, v, e in good],
+                 [[n, v, n != "confirm-blind-transfer"] for n, v, _ in good]):
+        failed = [what for ok, what in ap.verify_db({**db, "apps": rows}, target) if not ok]
+        assert len(failed) == 1 and "confirm-blind-transfer" in failed[0], failed
+        assert not ap.same({**db, "apps": rows}, target)
+
+
 def test_the_diff_shows_every_change_against_internal():
     out = ap.diff(internal_state(), "staging")
     for line in ("changed  sip-ip: $${local_ip_v4}  ->  127.0.0.1", "changed  inbound-codec-prefs: $${global_codec_prefs}  ->  OPUS,G722",
                  "removed  wss-binding (:7443)", "removed  apply-inbound-acl (providers)", "removed  apply-nat-acl (nat.auto)",
                  "removed  tls-sip-port (5061)", "added    ws-binding = 127.0.0.1:5191", "added    multiple-registrations = contact",
+                 "added    confirm-blind-transfer = true",
                  "adds access control photonvox-local"):
         assert line in out, line
     assert "(hidden)" not in out.split("kept", 1)[1]

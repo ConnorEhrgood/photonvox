@@ -10,7 +10,8 @@ engine/staging/apps-profile.sh. Pure and stdlib only: the shell script runs SQL 
   apps_profile.py verify-fs                                 ok/FAIL lines from `sofia status`, `sofia status profile apps` and `ss`
 
 What the profile is: internal's enabled settings, minus every apply-* ACL, every setting that opens or changes a listener (the WS and WSS
-bindings, TLS, alias, bind-params), plus fixed overrides (overrides()).
+bindings, TLS, alias, bind-params), plus fixed overrides (overrides()). One of them, confirm-blind-transfer (P6c), makes FreeSWITCH report
+what came of a device's blind transfer (its target answered, or the dial plan refused it) instead of 200 before its dial plan runs.
 It binds SIP and WS on 127.0.0.1 only (5190, 5191: free on staging; not 5090/5091, which staging's guard table inet vox_guard drops
 because it counts 127.0.0.1 among the public addresses SIP ports 5060-5099 may not reach, found in L1 2026-12-12), and lists codecs literally with Opus first. The candidate
 ACL is the only difference between the targets: rfc1918.auto on staging (all private addresses), wan.auto in production (SPIKES §2a).
@@ -50,6 +51,11 @@ def overrides(target: str) -> list[tuple[str, str]]:
         ("auth-calls", "true"), ("accept-blind-reg", "false"), ("accept-blind-auth", "false"),
         ("inbound-reg-force-matching-username", "true"),
         ("multiple-registrations", "contact"), ("dtmf-type", "rfc2833"), ("rfc2833-pt", "101"),
+        # A blind transfer's REFER is answered with the transfer's real outcome (docs/A1-PLAN.md P6c, §12.8 item 19): FreeSWITCH reports 200
+        # once the target answers and 403 (or the target's failure) when the dial plan refuses it, where by default it says 200 as soon as it
+        # hands the call to the dial plan, so a transfer to a number the transferor's class refuses read as done (L2's proof 13). It also
+        # parks the transferor instead of hanging it up; vox-gateway hangs it up (a transfer's 200, a park's 202).
+        ("confirm-blind-transfer", "true"),
     ]
 
 
@@ -164,6 +170,7 @@ def _invariants(rows: list[tuple[str, str]], target: str) -> None:
     assert got.get("inbound-codec-prefs") == [CODECS] and got.get("outbound-codec-prefs") == [CODECS]
     assert got.get("apply-candidate-acl") == [TARGETS[target]]
     assert got.get("auth-calls") == ["true"] and got.get("accept-blind-reg") == ["false"] and got.get("accept-blind-auth") == ["false"]
+    assert got.get("confirm-blind-transfer") == ["true"], "a blind transfer would be reported done before its dial plan runs"
 
 
 def _q(v: str) -> str:
@@ -286,6 +293,8 @@ def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
     ok(on.get("apply-candidate-acl") == [TARGETS.get(target)], f"candidate ACL is {TARGETS.get(target)} (found {on.get('apply-candidate-acl')})")
     ok(on.get("auth-calls") == ["true"] and on.get("accept-blind-reg") == ["false"] and on.get("accept-blind-auth") == ["false"]
        and on.get("inbound-reg-force-matching-username") == ["true"], "digest on every call and registration, no blind registration")
+    ok(on.get("confirm-blind-transfer") == ["true"],
+       f"confirm-blind-transfer is true: a blind transfer's real outcome is reported (found {on.get('confirm-blind-transfer')})")
     ok(state.get("apps_domains") == [["all", "false", "false"]], f"one domain row, all (found {state.get('apps_domains')})")
     g = state.get("guard") or []
     ok(g == [[GUARD_LIST, "deny", "allow", GUARD_CIDR]], f"event guard: {GUARD_LIST} holds exactly one allow node {GUARD_CIDR} (found {g})")
