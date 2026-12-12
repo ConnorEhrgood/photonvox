@@ -88,6 +88,7 @@ def test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_lite
     assert got["auth-calls"] == ["true"] and got["accept-blind-reg"] == got["accept-blind-auth"] == ["false"]
     assert got["inbound-reg-force-matching-username"] == ["true"] and got["multiple-registrations"] == ["contact"]
     assert got["dtmf-type"] == ["rfc2833"] and got["rfc2833-pt"] == ["101"]
+    assert got["confirm-blind-transfer"] == ["true"]                           # P6c: a blind transfer's real outcome, both targets
     assert got["vad"] == ["both", "in"]                                         # a name internal holds twice is cloned twice
     assert "photonvox-local" in sql and "'127.0.0.1/32'" in sql                # the event guard's allow rides along
     assert ap.render(st, target, TEMPLATE) == sql                               # name-based ids: the same render every time
@@ -131,11 +132,36 @@ def test_the_render_never_copies_a_setting_that_opens_or_changes_a_listener():
         assert any(not ok and name in what for ok, what in ap.verify_db(st, "staging")), name
 
 
+@pytest.mark.parametrize("target", ["staging", "production"])
+def test_the_render_confirms_blind_transfers_whatever_internal_says(target):
+    """P6c (docs/A1-PLAN.md §12.8 item 19): with FreeSWITCH's default a blind transfer is reported done before the dial plan runs, so a
+    transfer the transferor's class refuses read as done (L2's proof 13). The apps profile always sets confirm-blind-transfer to true: an
+    internal that sets it otherwise is overridden, never copied, and verify-db fails on rows that leave it out or turn it off."""
+    base = internal_state(target)
+    for internal in (base["internal"], base["internal"] + [["confirm-blind-transfer", "false"]]):
+        st = {**base, "internal": sorted(internal, key=lambda r: (r[0].encode(), r[1].encode()))}
+        rows = inserted_settings(ap.render(st, target, TEMPLATE))
+        assert [v for n, v in rows if n == "confirm-blind-transfer"] == ["true"]
+    out = ap.diff({**base, "internal": base["internal"] + [["confirm-blind-transfer", "false"]]}, target)
+    assert "changed  confirm-blind-transfer: false  ->  true" in out
+    good = [[n, v, True] for n, v in ap.plan(base, target)]
+    db = {**base, "apps_profiles": [{"enabled": True, "hostname": base["hostname"]}], "apps_domains": [["all", "false", "false"]],
+          "guard": [[ap.GUARD_LIST, "deny", "allow", ap.GUARD_CIDR]]}
+    assert all(ok for ok, _ in ap.verify_db({**db, "apps": good}, target))
+    for rows in ([r for r in good if r[0] != "confirm-blind-transfer"],
+                 [[n, "false" if n == "confirm-blind-transfer" else v, e] for n, v, e in good],
+                 [[n, v, n != "confirm-blind-transfer"] for n, v, _ in good]):
+        failed = [what for ok, what in ap.verify_db({**db, "apps": rows}, target) if not ok]
+        assert len(failed) == 1 and "confirm-blind-transfer" in failed[0], failed
+        assert not ap.same({**db, "apps": rows}, target)
+
+
 def test_the_diff_shows_every_change_against_internal():
     out = ap.diff(internal_state(), "staging")
     for line in ("changed  sip-ip: $${local_ip_v4}  ->  127.0.0.1", "changed  inbound-codec-prefs: $${global_codec_prefs}  ->  OPUS,G722",
                  "removed  wss-binding (:7443)", "removed  apply-inbound-acl (providers)", "removed  apply-nat-acl (nat.auto)",
                  "removed  tls-sip-port (5061)", "added    ws-binding = 127.0.0.1:5191", "added    multiple-registrations = contact",
+                 "added    confirm-blind-transfer = true",
                  "adds access control photonvox-local"):
         assert line in out, line
     assert "(hidden)" not in out.split("kept", 1)[1]
@@ -618,6 +644,66 @@ def test_coturn_install_stops_when_the_relay_range_meets_freeswitchs_rtp_range(e
     r = engine.run("engine/coturn/install.sh", "root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60", "--test-cert")
     assert r.returncode != 0 and "overlaps FreeSWITCH's RTP range 40000-60000" in r.stderr
     assert not engine.state().get("coturn_installed") and not (engine.root / "etc/vox-gateway").exists()
+
+
+TURN_LOCAL = ["-A OUTPUT -d 198.51.100.60/32 -p udp -m udp --sport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT "
+              "--to-destination 10.10.0.60",
+              "-A OUTPUT -d 198.51.100.60/32 -p udp -m udp --sport 16384:32768 --dport 49152:49407 -m comment --comment photonvox-a1-turn-local "
+              "-j DNAT --to-destination 10.10.0.60"]
+
+
+def test_coturn_config_behind_nat_reports_the_public_relay_and_allows_freeswitchs_public_address():
+    """CT 600 is behind NAT (FreeSWITCH's autonat; its candidate ACL is wan.auto): with --external-ip the relayed address is reported as
+    the public one, and FreeSWITCH's public address (what its SDP names) is the one peer beside the media address (P12, 2026-12-12)."""
+    run = lambda *a: subprocess.run(["bash", str(REPO / "engine/coturn/install.sh"), *a], capture_output=True, text=True)   # noqa: E731
+    r = run("--print-config", "10.10.0.21", "10.10.0.21", "--external-ip", "198.51.100.21")
+    assert r.returncode == 0, r.stderr
+    conf = _conf(r.stdout)
+    assert [v for k, v in conf if k == "external-ip"] == ["198.51.100.21/10.10.0.21"]
+    assert [v for k, v in conf if k == "allowed-peer-ip"] == ["10.10.0.21", "198.51.100.21"]
+    assert [v for k, v in conf if k == "denied-peer-ip"] == ["0.0.0.0-255.255.255.255", "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]
+    assert dict(conf)["relay-ip"] == dict(conf)["listening-ip"] == "10.10.0.21" and "{{" not in r.stdout
+    # Without the option the render is staging's, unchanged.
+    plain = _conf(run("--print-config", "10.10.0.21", "10.10.0.21").stdout)
+    assert "external-ip" not in dict(plain) and [v for k, v in plain if k == "allowed-peer-ip"] == ["10.10.0.21"]
+    for bad in ("10.1.2.3", "172.20.0.1", "192.168.1.1", "127.0.0.1", "0.0.0.0", "100.64.0.1", "169.254.1.1", "300.1.1.1", "x"):
+        assert run("--print-config", "10.10.0.21", "10.10.0.21", "--external-ip", bad).returncode == 2, bad
+    assert run("root@10.10.0.21", "key", "10.10.0.21", "10.10.0.21", "--test-cert", "--external-ip", "198.51.100.21").returncode == 2
+
+
+def test_coturn_install_behind_nat_needs_the_local_delivery_line(engine):
+    """Behind NAT, a packet from coturn to the engine's own public address would leave the host and come back through the colo router's
+    hairpin, past the relay drop line (which matches only over lo), to any port the router forwards. The installer refuses --external-ip
+    unless a nat OUTPUT line, live and saved, delivers UDP for the public address on the host itself."""
+    key = str(engine.tmp / "key")
+    (engine.root / "etc/coturn/tls").mkdir(parents=True)
+    for f in ("turn.crt", "turn.key"):                                      # a real certificate, put there by hand (no --test-cert)
+        (engine.root / "etc/coturn/tls" / f).write_text("-----BEGIN TEST-----\n")
+    assert engine.run("engine/staging/a1-firewall.sh", "apply").returncode == 0
+    args = ["root@10.10.0.60", key, "10.10.0.60", "10.10.0.60", "--external-ip", "198.51.100.60"]
+    r = engine.run("engine/coturn/install.sh", *args)
+    assert r.returncode != 0 and "photonvox-a1-turn-local" in r.stderr and "Nothing changed" in r.stderr, r.stdout + r.stderr
+    assert not engine.state().get("coturn_installed") and not (engine.root / "etc/turnserver.conf").exists()
+    s = engine.state()
+    s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})["OUTPUT"].append(TURN_LOCAL[0])
+    engine.write_state(s)
+    rules = engine.root / "etc/iptables/rules.v4"
+    plain = rules.read_text()
+    rules.write_text(plain + "*nat\n:OUTPUT ACCEPT [0:0]\n" + TURN_LOCAL[0] + "\nCOMMIT\n")
+    r = engine.run("engine/coturn/install.sh", *args)                            # one of the two: FreeSWITCH's media to the relay would leave
+    assert r.returncode != 0 and "--dport 49152:49407" in r.stderr, r.stdout + r.stderr
+    s = engine.state()
+    s["iptables_nat"]["OUTPUT"].append(TURN_LOCAL[1])
+    engine.write_state(s)
+    rules.write_text(plain)
+    assert engine.run("engine/coturn/install.sh", *args).returncode != 0          # live but not saved: a reboot would lose them
+    rules.write_text(plain + "*nat\n:OUTPUT ACCEPT [0:0]\n" + "\n".join(TURN_LOCAL) + "\nCOMMIT\n")
+    r = engine.run("engine/coturn/install.sh", *args)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = _conf((engine.root / "etc/turnserver.conf").read_text())
+    assert ("external-ip", "198.51.100.60/10.10.0.60") in lines and [v for k, v in lines if k == "allowed-peer-ip"] == ["10.10.0.60", "198.51.100.60"]
+    secret = (engine.home / ".config/photonvox/turn-10.10.0.60.secret").read_text().strip()
+    assert secret not in r.stdout + r.stderr + engine.log_file.read_text()
 
 
 # ---------------------------------------------------------------------------------------------------------------- a1-firewall.sh

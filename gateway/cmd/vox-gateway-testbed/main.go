@@ -11,14 +11,15 @@
 //	VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "9196", "refuse": "9005550100",
 //	             "extension": "201", "colleagues": ["202"]}
 //
-// It announces presence (P11): fakefs's vox-agent reports the device's registration and calls as FreeSWITCH would, and each -colleague as
-// a desk phone on the same domain, idle, or with a call ringing it or that it is on.
+// It announces presence (P11) and presence_stale (P6c): fakefs's vox-agent reports the device's registration and calls as FreeSWITCH
+// would, and each -colleague as a desk phone on the same domain, idle, or with a call ringing it or that it is on.
 //
 // fakefs answers every number dialed (the answer number among them) with canned SDP. Its blind transfers act as FreeSWITCH's do with the
-// profile setting confirm-blind-transfer, which the `apps` profile does not set yet (docs/A1-PLAN.md §12.8 item 19): it reports 200 for a
-// transfer to any number but the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its dial plan refuses)
-// with the call kept, and after a 200 it keeps the transferor's call for the gateway to hang up. FreeSWITCH's default would report 200
-// for the refuse number too (the gateway's transfer_test.go holds that case). SIGTERM or SIGINT stops it and removes its files. The
+// profile setting confirm-blind-transfer, which the `apps` profile sets since P6c (docs/A1-PLAN.md §12.8 item 19; fakefs's default): it
+// reports 200 for a transfer to any number but the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its
+// dial plan refuses) with the call kept, and after a 200 it keeps the transferor's call for the gateway to hang up; a park keeps it too,
+// and the gateway hangs it up once the park is taken. FreeSWITCH's default would report 200 for the refuse number too (the gateway's
+// transfer_test.go holds that case). SIGTERM or SIGINT stops it and removes its files. The
 // gateway's own log lines go to stderr.
 package main
 
@@ -56,7 +57,6 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
-	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -179,7 +179,6 @@ func start(keys map[string]string, refuse string, phones []fakefs.Phone, log *sl
 		return nil, err
 	}
 	tb.fs.AddUser(domain, extension, credential)
-	tb.fs.SetConfirmBlindTransfer(true) // so a refused transfer reaches the device; see the package's doc
 	tb.fs.SetReferResultFor(refuse, 403)
 	tb.fs.SetPhones(domain, phones)
 	agentLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -239,7 +238,7 @@ func start(keys map[string]string, refuse string, phones []fakefs.Phone, log *sl
 	}
 	// Presence as vox-gateway runs it, but polled every 250 ms so a test sees a change at once.
 	tb.pres = presence.New(presence.Config{Poll: 250 * time.Millisecond}, presence.Deps{Agent: agent, Log: log})
-	tb.hub = session.NewHub(session.Config{Names: []string{name}, MaxSessions: 100, Features: append(calls.Features(), protocol.FeaturePresence)},
+	tb.hub = session.NewHub(session.Config{Names: []string{name}, MaxSessions: 100, Features: append(calls.Features(), presence.Features()...)},
 		session.Deps{Store: store, Engine: presence.Engine{Engine: tb.engine, Presence: tb.pres}, ICE: minter.ICE, Log: log, Counters: &status.Counters{},
 			Now: time.Now, Random: rand.Reader})
 	tb.engine.SetHub(tb.hub)

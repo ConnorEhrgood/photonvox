@@ -1,0 +1,16 @@
+{
+  "id": "g-0020",
+  "type": "presence",
+  "ts": "2026-12-15T14:05:01.402Z",
+  "body": {
+    "changes": [
+      {
+        "extension": "202",
+        "state": "available",
+        "since": "2026-12-15T14:05:01.402Z"
+      }
+    ],
+    "parked": [],
+    "stale": false
+  }
+}

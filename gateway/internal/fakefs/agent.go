@@ -128,6 +128,18 @@ func (fs *FS) Agent(secret string) http.Handler {
 			answer(400, map[string]string{"error": "the body must name a domain"})
 			return
 		}
+		fs.mu.Lock()
+		wait, down := fs.agentDelay, fs.agentDown
+		fs.mu.Unlock()
+		if down {
+			answer(503, map[string]string{"error": "vox-agent is not answering"})
+			return
+		}
+		select {
+		case <-time.After(wait):
+		case <-r.Context().Done():
+			return
+		}
 		answer(200, fs.live(req.Domain))
 	})
 }

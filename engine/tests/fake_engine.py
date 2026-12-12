@@ -283,14 +283,19 @@ def systemctl(args: list[str]) -> int:
 def iptables(args: list[str]) -> int:
     log("iptables", args)
     s = load()
-    chains = s["iptables"]
+    nat = args[:2] == ["-t", "nat"]
+    if nat:                                     # the nat table (P12: CT 600's photonvox-a1-turn-local line); its chains' policy is ACCEPT
+        args = args[2:]
+        chains = s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})
+    else:
+        chains = s["iptables"]
     op, chain, rest = (args + [None, None])[0], (args + [None, None])[1], args[2:]
     if op == "-S":
         for c in ([chain] if chain else list(chains)):
             if c not in chains:
                 print(f"iptables: No chain/target/match by that name.", file=sys.stderr)
                 return 1
-            print(f"-P {c} DROP" if c == "INPUT" else f"-N {c}")
+            print(f"-P {c} ACCEPT" if nat else f"-P {c} DROP" if c == "INPUT" else f"-N {c}")
             for r in chains[c]:
                 print(r)
         return 0
@@ -299,6 +304,8 @@ def iptables(args: list[str]) -> int:
     if op == "-I":
         pos, rule = int(rest[0]), f"-A {chain} " + " ".join(rest[1:])
         chains[chain].insert(pos - 1, rule)
+    elif op == "-A":
+        chains[chain].append(f"-A {chain} " + " ".join(rest))
     elif op == "-D":
         rule = f"-A {chain} " + " ".join(rest)
         if rule not in chains[chain]:

@@ -95,12 +95,14 @@ var known = []string{"VOX_GATEWAY_INSTANCE_ID", "VOX_GATEWAY_PUBLIC_LISTEN", "VO
 
 var (
 	reUUID     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	reSTUN     = regexp.MustCompile(`^stuns?:[!-~]{1,250}$`)
-	reTURN     = regexp.MustCompile(`^turns?:[!-~]{1,250}$`)
+	reICE      = regexp.MustCompile(`^(stuns?|turns?):([!-~]{1,250}?)(\?transport=(udp|tcp))?$`)
 	reParkCode = regexp.MustCompile(`^[*#]?[0-9]{2,8}$`)
 	rePickup   = regexp.MustCompile(`^[*#0-9]{0,8}\{slot\}[*#0-9]{0,8}$`)
 	reNumber   = regexp.MustCompile(`^\+?[0-9]{2,15}$`)
 	reSecret   = regexp.MustCompile(`^[^\x00-\x1f\x7f]+$`)
+	reDNSName  = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// reNumericLabel is a last label that makes the WHATWG URL parser read a host as an IPv4 address ("ends in a number").
+	reNumericLabel = regexp.MustCompile(`^([0-9]+|0x[0-9a-f]*)$`)
 )
 
 // Load reads the configuration from environ (os.Environ()) and the credential files.
@@ -122,8 +124,8 @@ func Load(environ []string) (*Config, error) {
 		Origins:      l.list("VOX_GATEWAY_ORIGINS", false, 16, origin),
 		AdminListen:  l.str("VOX_GATEWAY_ADMIN_LISTEN", "", "must be a private or loopback ip:port, never a wildcard or a public address", insideIPPort),
 		FSWS:         l.str("VOX_GATEWAY_FS_WS", "ws://127.0.0.1:5191", "must be ws:// or wss:// on a loopback address", loopbackWS),
-		STUNURLs:     l.list("VOX_GATEWAY_STUN_URLS", false, 4, matcher(reSTUN)),
-		TURNURLs:     l.list("VOX_GATEWAY_TURN_URLS", false, 4, matcher(reTURN)),
+		STUNURLs:     l.list("VOX_GATEWAY_STUN_URLS", false, 4, iceURL("stun")),
+		TURNURLs:     l.list("VOX_GATEWAY_TURN_URLS", false, 4, iceURL("turn")),
 		TURNTTL:      l.duration("VOX_GATEWAY_TURN_TTL", "4h", time.Minute, 24*time.Hour),
 		AgentURL:     l.str("VOX_GATEWAY_AGENT_URL", "", "must be http:// on a private or loopback address", insideHTTP),
 		ParkCode:     l.str("VOX_GATEWAY_PARK_CODE", "*5900", "is not a feature code", reParkCode.MatchString),
@@ -271,14 +273,55 @@ func hostPort(s string) bool {
 
 // publicName is a name devices dial, as host[:port], made into the connect string's host (lower case, no :443).
 func publicName(s string) (string, error) {
+	bad := errors.New("a name must be host or host:port")
 	if strings.ContainsAny(s, "/@?#") || s == "" {
-		return "", errors.New("a name must be host or host:port")
+		return "", bad
 	}
 	h, err := devauth.Host("wss://" + s + "/v1/device")
 	if err != nil {
-		return "", errors.New("a name must be host or host:port")
+		return "", bad
+	}
+	// The host must be one a device's URL can hold as it is: a DNS name or an IP address, with a port of 1-65535 (P12 review: url.Parse
+	// takes a host such as <gw.example> or gw_1.example, for which no device could ever sign).
+	host, port := h, ""
+	if i := strings.LastIndex(h, ":"); i > strings.LastIndex(h, "]") {
+		host, port = h[:i], h[i+1:]
+	}
+	// A port as a browser and the client write it (P12 review: :08443 passed here and stayed so in the connect string, while a device's
+	// connectHost and a browser read 8443, so every connect failed 4401).
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", bad
+		}
+	}
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return h, nil // devauth.Host brackets an IPv6 address, and only that
+	}
+	// A name whose last label is a number (1.2.3, 010.010.000.060) is not a DNS name to a browser: the WHATWG URL parser reads it as an
+	// IPv4 address (1.2.0.3, octal 8.8.0.48), so the device would dial another host than the one named here.
+	last := host[strings.LastIndex(host, ".")+1:]
+	if len(host) > 253 || !reDNSName.MatchString(host) || reNumericLabel.MatchString(last) {
+		return "", bad
 	}
 	return h, nil
+}
+
+// iceURL is a STUN (kind "stun") or TURN ("turn") server's URL as a browser takes it (RFC 7064, 7065): stun[s]:host[:port], or
+// turn[s]:host[:port][?transport=udp|tcp]. Its host[:port] is held to a public name's rules (P12 review: `stun:<gw.example>:3478`, a
+// placeholder left in, passed, and devices were handed servers no browser could reach).
+func iceURL(kind string) func(string) (string, error) {
+	form := map[string]string{"stun": "stun[s]:host[:port]", "turn": "turn[s]:host[:port][?transport=udp|tcp]"}[kind]
+	return func(s string) (string, error) {
+		bad := fmt.Errorf("an item is not a %s URL (%s, the host a DNS name or an IP address)", strings.ToUpper(kind), form)
+		m := reICE.FindStringSubmatch(s)
+		if m == nil || strings.TrimSuffix(m[1], "s") != kind || (m[3] != "" && kind != "turn") {
+			return "", bad
+		}
+		if _, err := publicName(m[2]); err != nil {
+			return "", bad
+		}
+		return s, nil
+	}
 }
 
 // origin is a browser origin, scheme://host[:port], in lower case; * and "null" are refused.

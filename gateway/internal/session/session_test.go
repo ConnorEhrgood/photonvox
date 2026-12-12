@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -334,14 +333,9 @@ func TestQueuedIsTheWaitBehindEarlierRequests(t *testing.T) {
 	c, _ := b.connect(ada)
 	call := "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24"
 	stuck, release := make(chan *Session, 1), make(chan struct{})
-	var mu sync.Mutex
-	var queued []time.Duration
+	var once atomic.Bool
 	b.engine.setHandle(func(s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
-		mu.Lock()
-		queued = append(queued, s.Queued())
-		first := len(queued) == 1
-		mu.Unlock()
-		if first {
+		if once.CompareAndSwap(false, true) {
 			stuck <- s
 			<-release
 		}
@@ -358,10 +352,11 @@ func TestQueuedIsTheWaitBehindEarlierRequests(t *testing.T) {
 			t.Fatal(a)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(queued) != 2 || queued[0] != 0 || queued[1] != 7*time.Second {
+	if queued := b.engine.snapshot().queued; len(queued) != 2 || queued[0] != 0 || queued[1] != 7*time.Second {
 		t.Fatalf("queued %v, want [0s 7s]", queued)
+	}
+	if Queued(context.Background()) != 0 {
+		t.Fatal("a context no request was given has waited")
 	}
 }
 

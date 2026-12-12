@@ -115,6 +115,9 @@ func TestNamesAndOriginsAreMadeCanonical(t *testing.T) {
 	env["VOX_GATEWAY_EMERGENCY"] = "999,+44112"
 	env["VOX_GATEWAY_LOG_LEVEL"] = "debug"
 	env["VOX_GATEWAY_ADMIN_LISTEN"] = "[fd00::60]:8782"
+	// STUN and TURN servers by name or address, each kept as written (a browser takes them so).
+	turn := "turn:GW1.Vox.Example:3478?transport=udp,turns:gw1.vox.example:5349?transport=tcp,turn:[fd00::60]:3478,turns:gw1.vox.example"
+	env["VOX_GATEWAY_TURN_URLS"], env["VOX_GATEWAY_STUN_URLS"] = turn, "stuns:gw1.vox.example:5349,stun:10.10.0.60"
 	c, err := Load(environ(env))
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +125,9 @@ func TestNamesAndOriginsAreMadeCanonical(t *testing.T) {
 	if strings.Join(c.PublicNames, " ") != "gw1.vox.example gw1.vox.example:8443 [fd00::60]:8443" ||
 		strings.Join(c.Origins, " ") != "https://vox.photonind.com http://localhost:5183" || len(c.Emergency) != 2 || c.LogLevel != slog.LevelDebug {
 		t.Fatalf("%q %q", c.PublicNames, c.Origins)
+	}
+	if strings.Join(c.TURNURLs, ",") != turn || strings.Join(c.STUNURLs, ",") != "stuns:gw1.vox.example:5349,stun:10.10.0.60" {
+		t.Fatalf("%q %q", c.TURNURLs, c.STUNURLs)
 	}
 }
 
@@ -139,6 +145,21 @@ func TestEachRefusal(t *testing.T) {
 		{"VOX_GATEWAY_PUBLIC_NAMES", "", "VOX_GATEWAY_PUBLIC_NAMES is required"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", "wss://10.10.0.60:8443/v1/device", "a name must be host or host:port"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", "10.10.0.60:84%43", "a name must be host or host:port"},
+		// A host that is not a DNS name or an IP address (P12 review: a placeholder such as <gw.example> passed, and no device could
+		// ever sign for it, since its URL holds the same characters only percent-encoded or not at all).
+		{"VOX_GATEWAY_PUBLIC_NAMES", "<gw.example>:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw_1.example:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "-gw.example", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw..example", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:0", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:65536", "a name must be host or host:port"},
+		// P12 review: a port a browser reads otherwise, and a host a browser reads as an IPv4 address (WHATWG "ends in a number").
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:08443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:00443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "010.010.000.060:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "1.2.3:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.0x1f:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "4294967295", "a name must be host or host:port"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", strings.Repeat("a,", 16) + "a", "holds more than 16 items"},
 		{"VOX_GATEWAY_ORIGINS", "*", "never * or null"},
 		{"VOX_GATEWAY_ORIGINS", "https://*.photonind.com", "never * or null"},
@@ -157,8 +178,19 @@ func TestEachRefusal(t *testing.T) {
 		{"VOX_GATEWAY_FS_WS", "http://127.0.0.1:5191", "on a loopback address"},
 		{"VOX_GATEWAY_FS_WS", "ws://u:p@127.0.0.1:5191", "on a loopback address"},
 		{"VOX_GATEWAY_FS_WS", "%zz", "on a loopback address"},
-		{"VOX_GATEWAY_STUN_URLS", "turn:10.10.0.60:3478", "not in the form"},
-		{"VOX_GATEWAY_TURN_URLS", "stun:10.10.0.60:3478", "not in the form"},
+		{"VOX_GATEWAY_STUN_URLS", "turn:10.10.0.60:3478", "an item is not a STUN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "stun:10.10.0.60:3478", "an item is not a TURN URL"},
+		// P12 review: the host and port held to a public name's rules (a placeholder left in passed), the transport only udp or tcp.
+		{"VOX_GATEWAY_STUN_URLS", "stun:<live-a.gw.photoninfra.xyz>:3478", "an item is not a STUN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turn:<live-a.gw.photoninfra.xyz>:3478?transport=udp", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turns:gw.example:5349?transport=tcp,turn:<gw.example>:3478", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_STUN_URLS", "stun:gw.example:3478?transport=udp", "an item is not a STUN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turn:gw.example:3478?transport=sctp", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turn:gw.example:03478", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turn:gw.example:0", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_TURN_URLS", "turn:user@gw.example:3478", "an item is not a TURN URL"},
+		{"VOX_GATEWAY_STUN_URLS", "stun:", "an item is not a STUN URL"},
+		{"VOX_GATEWAY_STUN_URLS", "stun:" + strings.Repeat("a", 251), "an item is not a STUN URL"},
 		{"VOX_GATEWAY_TURN_URLS", "turn:a,turn:b,turn:c,turn:d,turn:e", "holds more than 4 items"},
 		{"VOX_GATEWAY_TURN_TTL", "30s", "VOX_GATEWAY_TURN_TTL must be a whole number of seconds"},
 		{"VOX_GATEWAY_TURN_TTL", "4h0m0.5s", "VOX_GATEWAY_TURN_TTL must be a whole number of seconds"},

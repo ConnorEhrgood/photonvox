@@ -48,6 +48,9 @@ Where a step says "run block X", the exact commands are in that block further do
 | 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
 
+GATE A1a (the PhotonVox app's calling on live-a) is not in this runbook: it waits for Connor's decisions and has its own section, "Proposed
+for GATE A1a", below.
+
 **0. (read) Nothing left on CT 600 or `py` from the 2026-12-12 drill** [tonight]. The drill's backup of live-a was streamed (`pg_dump -Fc`
 and the file tar to standard output through `pct exec`; the scripts write nothing on the engine), restored on LXC 800 and then deleted
 there and on the runner. This confirms it on the engine side, which no agent was allowed to read:
@@ -618,6 +621,181 @@ per command). Order matters.
 
 **Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
 change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
+
+## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
+
+GATE A1a puts the app's calling on the live engine (CT 600, 10.10.0.21): the `apps` profile, coturn, vox-gateway and the agent's gateway
+secret (A1-PLAN §16). It changes nothing for HUEPC: HUEPC was taken over in place, so its lines are never app lines (D11); the first app line
+is a PhotonVox-built one (Step 4's demo organization, or the next customer). Staging (CT 610) has run all of it since L1 (ENGINE.md, "A1 on
+staging"), with one thing it cannot show: **CT 600 is behind the colo's NAT** (FreeSWITCH's autonat) and staging is not, so TURN behind NAT
+is designed here but **unproven**; step A9's relay-only calls prove it before anyone but the proof's own devices enrolls.
+
+The proposal files (each runs on CT 600 from `/root/photon-changes`, or from the runner over ssh as on staging; engine/tests/test_a1_live.py
+runs them against a fake engine made to look like CT 600):
+
+| File | What |
+|---|---|
+| `engine/live/a1-check.sh` | Read only, before and after each step: versions, the ports A1 takes free, profiles and media addresses, the domain dial string equal to staging's (app only's dial string was made from it), Opus, the firewall's anchor and `-i lo`, 127.0.0.1 in no event-guard chain or fail2ban ban, the RTP range clear of coturn's relay ports, registrations from the public address (0 expected), coturn's nat lines once it is set up behind NAT, snmpd, memory and load |
+| `engine/live/a1-firewall.sh` | `check`, `apply [<public ip>]`, `undo`: 8782 from 10.2.1.5 on wg-mgmt; 8443, 3478, 5349 and UDP 3478 from anywhere; the relay drop line; with the public address, the two nat lines `photonvox-a1-turn-local` (coturn's relay traffic for the public address kept on the host, nothing else); live and in rules.v4, after vox-agent's 8781 accept, before `-i lo -j ACCEPT`. Once coturn is set up behind NAT, `apply` refuses any address but coturn's `external-ip`; `undo` gives back rules.v4 as it was |
+| `engine/live/apps-profile.sh` | `check`, `apply`, `verify`, `undo`: staging's script run on the engine itself with the production render (candidate ACL `wan.auto`); never a FreeSWITCH restart (it stops and prints the window's commands) |
+| `engine/live/coturn-live.conf` | For review: exactly what `engine/coturn/install.sh … --external-ip <public ip>` writes (the installer runs, not this file) |
+| `engine/live/vox-gateway-live.env` | The gateway's settings; its own `-check` refuses it until every `<…>` is filled in: live-a's instance id, and the public name in the names and in the STUN and TURN URLs |
+| `engine/live/vox-gateway-live.conf` | A drop-in: the gateway yields CPU and I/O to FreeSWITCH |
+
+**First, Connor's** (A1-PLAN §17):
+- **The public name** (§17 #3): proposed `live-a.gw.photoninfra.xyz`, an A record to CT 600's public address, its certificate by ACME through
+  DNS (one for the gateway, which coturn's TLS may share). Fill it into a copy of `engine/live/vox-gateway-live.env` with live-a's
+  instance id.
+- **The colo router** (§17 #5): forward TCP 8443, UDP and TCP 3478, and TCP 5349 to 10.10.0.21. No relay-port forward is needed: coturn's
+  only peer is FreeSWITCH on the same host, and the nat lines keep both on it.
+- **TURN over TLS on 443** (§17 #4): until decided, TURN over TLS stays on 5349.
+- **mgmtnet** (§17 #6): a grant for vox-api to tcp/8782 on live-a (a new group for vox-api's pushes, or `console`'s widened); the iptables
+  half is `a1-firewall.sh`'s.
+- **ssh for the installers:** `engine/coturn/install.sh`, `gateway/install.sh` and `agent/install.sh` reach an engine as `root@<engine>`
+  with a key. For CT 600 that means a key Connor authorizes for root@10.10.0.21, reached from the runner through py (`Host 10.10.0.21`
+  with `ProxyJump py` in `~/.ssh/config`). Without one, each installer's remote part would have to be run through `pct exec` by hand.
+- The decisions in §17 that gate customers (not this install): #9 browser 911 before A4, #10 the spend breaker, #11-14, #19-21.
+
+Every command below runs from the runner in `~/projects/photonvox` on the commit to install, in the order of A1-PLAN §16. `CT600` is the
+shell function `CT600() { ssh py "pct exec 600 -- bash -c '$1'"; }`; a **[window]** step changes what HUEPC's engine serves (a weekday
+evening after Hickory's office closes), a **[read]** step changes nothing. **HUEPC's test calls** end every window step that touches the
+engine (A1, A2, A3, A5, A6), before the next one starts, so a break shows at the step that caused it: inbound to each of HUEPC's numbers
+and one outbound call (Connor, from a desk phone), and `manage drift <Hickory Church>` all `[]`. A step whose calls fail is undone before
+anything else; 933 is called once, at the end (A9), where the carrier supports it.
+
+**A0. [read] The files onto CT 600, then the checks.**
+
+```bash
+scp engine/live/a1-check.sh engine/live/a1-firewall.sh engine/live/apps-profile.sh engine/apps_profile.py engine/apps-profile.sql.tmpl py:/tmp/
+ssh py 'set -e; for f in a1-check.sh a1-firewall.sh apps-profile.sh apps_profile.py apps-profile.sql.tmpl; do
+  pct push 600 /tmp/$f /root/photon-changes/$f --perms 0700; rm /tmp/$f; done; pct exec 600 -- sha256sum /root/photon-changes/a1-*.sh /root/photon-changes/apps*'
+sha256sum engine/live/a1-check.sh engine/live/a1-firewall.sh engine/live/apps-profile.sh engine/apps_profile.py engine/apps-profile.sql.tmpl
+CT600 'bash /root/photon-changes/a1-check.sh'
+CT600 'bash /root/photon-changes/a1-firewall.sh check'
+CT600 'cd /root/photon-changes && bash apps-profile.sh check'
+```
+Expected: the same sums; `a1-check.sh`: FreeSWITCH 1.11.1 and FusionPBX 5.5.12, "all free" for A1's ports, internal/external/htc and their
+IPv6 twins running, internal's EXT-RTP-IP the public address, "ok the domain dial string is FusionPBX 5.5.12's default", the agent's 8781
+accept before `-i lo`, 127.0.0.1 in no chain and banned in no jail, "clear of the relay ports", the snmpd lines, memory; `apps-profile.sh
+check`: the render's diff against internal (every `apply-*` ACL removed, `apply-candidate-acl = wan.auto` added, `ext-sip-ip` changed to
+127.0.0.1, `confirm-blind-transfer` added) and "ports 5190 and 5191: free". **Stop** on anything else (a dial string that differs, a port in
+use, 127.0.0.1 held by the guard, an `internal` holding settings whose names look secret: the render refuses to copy them blind). Undo: none.
+
+**A1. [window] snmpd on 127.0.0.1** (A1-PLAN §16; FusionPBX's installer leaves community `public` on every address, and only iptables
+keeps it in). Read first: `a1-check.sh`'s snmpd lines, and whether anything polls CT 600 by SNMP (PhotonConsole's SNMP monitors reach it
+over mgmtnet only if an iptables line lets them; `CT600 'iptables -S INPUT | grep -c -- "--dport 161"'` → 0 means nothing can). Then:
+`CT600 'cp -p /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.bak-a1-20261212 && sed -i -E "s/^[[:space:]]*agent[Aa]ddress.*/agentaddress udp:127.0.0.1:161/" /etc/snmp/snmpd.conf && { grep -qE "^agentaddress udp:127.0.0.1:161$" /etc/snmp/snmpd.conf || echo "agentaddress udp:127.0.0.1:161" >> /etc/snmp/snmpd.conf; } && systemctl restart snmpd && ss -H -lnup | grep ":161 "'`
+Expected: snmpd on 127.0.0.1:161 only. Then HUEPC's test calls. Undo: `CT600 'cp -p /etc/snmp/snmpd.conf.bak-a1-20261212 /etc/snmp/snmpd.conf && systemctl restart snmpd'`.
+(CT 610 has the same snmpd; binding it is the lead's staging step, GATE-A1.md §4.)
+
+**A2. The firewall lines, with the relay drop line and the nat lines** [window; no restart; HUEPC's traffic is not matched by any of them:
+the INPUT lines accept only ports A1 takes, the drop line only coturn's relay ports over `lo`, and the nat lines only UDP from coturn's
+relay ports, or from FreeSWITCH's RTP range to them; `a1-check.sh` counts registrations from the public address first, 0 expected]:
+`CT600 'bash /root/photon-changes/a1-firewall.sh apply <public ip>'`
+Expected: "rules.v4: rewritten (backup …)", "live: 7 line(s) inserted", then `check`: five lines "live, saved" right after the 8781 accept,
+two "nat, live" and two "nat, saved" lines, "relay drop line: live, before '-A INPUT -i lo -j ACCEPT'", "coturn: no external-ip" (not
+installed yet). Then `a1-check.sh` again, and HUEPC's test calls. Always give the public address from here on: once coturn is installed
+with it (A3), `apply` without it, or with another, is refused (it would take away the nat lines coturn needs). Undo:
+`CT600 'bash /root/photon-changes/a1-firewall.sh undo'` (refused while coturn runs: A3's undo first); rules.v4 is then the file before A2
+(the `*nat` table A2 made goes with its last line).
+
+**A3. coturn** [window; a package install with its start held back, then one new service]. The certificate for the public name first, by
+hand: `/etc/coturn/tls/turn.crt` and `turn.key` on CT 600 (root, the key 0640 root:turnserver once the package made the group; the installer
+sets it). Then:
+`engine/coturn/install.sh root@10.10.0.21 <key> 10.10.0.21 10.10.0.21 --external-ip <public ip>`
+(it makes `~/.config/photonvox/turn-10.10.0.21.secret` once and never prints it). Expected: "coturn installed (not started …)", the
+configuration written (peers 10.10.0.21 and the public address; `external-ip=<public ip>/10.10.0.21`), "ok coturn is active", "ok coturn
+listens on 10.10.0.21 only", "ok use-auth-secret". It stops before installing anything if A2's lines (the drop line and both nat lines
+for this address) are not live and saved. Compare `/etc/turnserver.conf` with `engine/live/coturn-live.conf` (secret line aside); then
+`a1-firewall.sh check` says "coturn behind NAT (external-ip=<public ip> …): 2 of its 2 nat lines live and saved". Then HUEPC's test calls.
+Undo: `CT600 'systemctl disable --now coturn'`, then
+`CT600 'apt-mark unhold coturn && apt-get purge -y coturn && rm -rf /etc/coturn /etc/vox-gateway/credentials/turn-secret'` (only before A4).
+
+**A4. vox-gateway with an empty registry** (A1-PLAN §16 step 2; a build from P6c or later: it hangs up a park's transferor that the profile's
+`confirm-blind-transfer` keeps) [window; a new service, nothing calls it yet]. Its certificate first: `/etc/vox-gateway/credentials/tls.crt`
+and `tls.key` (root, 0600, the folder 0700). Then:
+
+```bash
+gateway/scripts/build.sh                                  # prints the SHA-256; the same commit gives the same bytes
+cp engine/live/vox-gateway-live.env ~/.config/photonvox/vox-gateway-live-a.env       # fill in every <…>: the instance id, the public name (5 places); no secret
+gateway/install.sh root@10.10.0.21 <key> --env ~/.config/photonvox/vox-gateway-live-a.env --now
+scp engine/live/vox-gateway-live.conf py:/tmp/ && ssh py 'pct exec 600 -- mkdir -p /etc/systemd/system/vox-gateway.service.d &&
+  pct push 600 /tmp/vox-gateway-live.conf /etc/systemd/system/vox-gateway.service.d/live.conf --perms 0644 && rm /tmp/vox-gateway-live.conf &&
+  pct exec 600 -- systemctl daemon-reload && pct exec 600 -- systemctl restart vox-gateway && pct exec 600 -- systemctl is-active vox-gateway'
+CT600 'curl -s http://10.10.0.21:8782/healthz; echo; curl -s http://10.10.0.21:8782/readyz; echo; ss -H -lntp | grep vox-gateway'
+```
+The installer refuses the file until every placeholder is filled, the public name in the STUN and TURN URLs too (the gateway's own
+`-check`, run on the runner first). The TURN servers are in the settings from here on; devices get them from A8 on, and A9 proves them
+before anyone but the proof's devices enrolls. It makes the gateway secret
+(`gateway-10.10.0.21.secret`) and the agent's gateway secret (`agent-gateway-10.10.0.21.secret`) on the runner if they are not there,
+keeps coturn's `turn-secret`, and never prints one. Expected: `active`; `{"status":"up","version":"<the commit>"}`, `ready`; listening on
+10.10.0.21:8443 and 10.10.0.21:8782 only. Its log has `fs_unreachable` until A6 (no `apps` profile yet): expected. Undo:
+`CT600 'systemctl disable --now vox-gateway; rm -rf /opt/vox-gateway /etc/systemd/system/vox-gateway.service /etc/systemd/system/vox-gateway.service.d /etc/vox-gateway.env; systemctl daemon-reload'`
+(the credentials folder stays for coturn's `turn-secret`).
+
+**A5. Opus, live and persisted** [window; loading a module drops nothing]. When `a1-check.sh` says mod_opus is not loaded or `show codec`
+lacks OPUS, what `engine/staging/webrtc.sh apply` did on staging, by hand: the `v_modules` row for mod_opus enabled
+(`update v_modules set module_enabled = 'true' where module_name = 'mod_opus'`), `<load module="mod_opus"/>` in
+`/etc/freeswitch/autoload_configs/modules.conf.xml` (a `.bak-a1-<ts>` copy first), then `fs_cli -x 'load mod_opus'`. Expected:
+`module_exists mod_opus` true, `show codec` lists OPUS. `global_codec_prefs` is not changed: desk phones' codecs stay as they are (the
+`apps` profile lists its own). Then HUEPC's test calls. Undo: the copy back and the row's old value; `unload mod_opus` only with no call
+on Opus.
+
+**A6. The `apps` profile** [window; `sofia profile apps start`, no FreeSWITCH restart]:
+`CT600 'cd /root/photon-changes && bash apps-profile.sh apply'`
+Expected: "written: the apps profile (… settings as internal, the rest PhotonVox A1's) and the event guard's allow for 127.0.0.1/32", "the
+apps profile started without a FreeSWITCH restart", every `ok` (SIP 127.0.0.1:5190, WS 127.0.0.1:5191, no WSS or TLS, Opus first, the
+candidate ACL `wan.auto`, `confirm-blind-transfer`, the guard's list applied by nothing), "registrations not fewer than before". Then
+`a1-check.sh` and `CT600 'fs_cli -x "show registrations count"'` (HUEPC's phones as before), the gateway's log `fs_connected`, and HUEPC's
+test calls.
+If the profile does not start, the script stops and says so: the fix is a FreeSWITCH restart in a window Connor names (every call on the
+engine drops), never `sofia profile … restart`. Undo: `CT600 'cd /root/photon-changes && bash apps-profile.sh undo'` (stops the profile:
+app registrations and calls end; internal untouched).
+
+**A7. vox-agent 0.5.0 with the gateway's secret** [an agent restart; calls are not dropped]. `agent/install.sh` always copies the
+repository's `vox_agent.py` and `vox-agent.service` and restarts, so this step also **upgrades the agent to 0.5.0** (P11's
+`presence_in_domain`), from 0.4.0 if the runbook's step 9 ran, else from what is there. A copy of the three files first:
+`CT600 'd=/root/vox-agent-backup-a1; mkdir -m 700 -p $d && cp -p /opt/vox-agent/vox_agent.py /etc/systemd/system/vox-agent.service /etc/vox-agent.env $d/ && ls $d'`
+Then `agent/install.sh root@10.10.0.21 <key> --gateway`.
+It writes `VOX_AGENT_GATEWAY_SECRET` (the same runner file the gateway got in A4) and `VOX_AGENT_GATEWAY_OPERATIONS=live`, keeping every
+other line (`VOX_AGENT_BIND=10.10.0.21:8781`, the operations, `VOX_AGENT_DOMAINS`). Each phone system with app lines must be in
+`VOX_AGENT_DOMAINS` (an add-domain does it for a new one): the agent refuses `live` for any other domain, so its park slots and presence
+would fail. Expected: `active`; then the runbook's status read (block P6's `HttpAgent(…).status()`) gives `'agent': '0.5.0'` with the
+operations and `domains_limited` as before; the gateway's presence then polls (`presence_poll_ok` once someone watches). Undo (the agent
+and its unit as they were, the secret's lines gone): `CT600 'd=/root/vox-agent-backup-a1; cp -p $d/vox_agent.py /opt/vox-agent/ && cp -p
+$d/vox-agent.service /etc/systemd/system/ && cp -p $d/vox-agent.env /etc/ && systemctl daemon-reload && systemctl restart vox-agent &&
+systemctl is-active vox-agent'` (`--gateway-off` alone removes the secret's lines but keeps 0.5.0).
+
+**A8. The cloud: migration 0011 (the runbook's step 3 if it has run), the web image, `set-gateway`** [tonight-safe: dormant until the
+last command]:
+- `VITE_GATEWAY_ORIGINS=wss://<public name>:8443` in production's `.env`, then `scripts/deploy.sh` (the web image's CSP and the softphone's
+  list come from it). Expected: `smoke`-like checks pass; the softphone still shows nowhere (no instance has a gateway yet).
+- The mgmtnet grant for 8782 (Connor's), then from the host: `ssh prod "$VOX exec -T api python -c 'import httpx; print(httpx.get(\"http://10.10.0.21:8782/healthz\", timeout=3).text)'"` → up.
+- `cat ~/.config/photonvox/gateway-10.10.0.21.secret | ssh prod "$VOX exec -T api python -m app.manage set-gateway live-a http://10.10.0.21:8782 wss://<public name>:8443/v1/device"`
+  (the secret on standard input, never a command line). Expected: the gateway's status, proved by its signature and naming live-a's
+  instance id; `instance.gateway_set` audited; every phone system on live-a due (HUEPC is adopted: never pushed). Then
+  `… manage gateway-status live-a`: `registry.domains` 0 until a PhotonVox-built phone system there has an app line.
+Undo: `… manage set-gateway live-a off` (signs out every app device there and empties the gateway; refused while someone rings app or desk
+only: `off reset-ring`).
+
+**A9. Proof calls on a PhotonVox-built line** [Connor or the lead; never 911, 933 from an app, 988 or an N11 code]: a browser enrolled
+for a user of that phone system (My phone → Turn on calls) calls the user's desk phone and back, an outside number, and another browser;
+a desk phone and the browser ring together; blind and attended transfer, park and pickup; a sign-out reaches the gateway within seconds.
+**TURN behind the NAT, first, before anyone but these devices enrolls** (the TURN servers are in the gateway's settings since A4, and the
+relay-only proof uses them): with `--relay=tcp` and `--relay=tls` (the harness, or a browser on a network that blocks UDP) a call connects
+through coturn and audio flows both ways; a relayed packet to the engine on a port outside the RTP range is dropped (the relay drop line's
+counter rises: `CT600 'iptables -L INPUT -v -n | grep turn-relay'`). **If a relay-only call fails,** take the TURN servers out of the
+engine's settings by hand, then let the installer check and restart the gateway when no call is up (an update keeps the engine's file and
+runs `-check` over it; it refuses `--env`):
+`CT600 'cp -p /etc/vox-gateway.env /etc/vox-gateway.env.bak-a1-turn && sed -i "s/^VOX_GATEWAY_TURN_URLS=.*/VOX_GATEWAY_TURN_URLS=/" /etc/vox-gateway.env'`
+then `gateway/install.sh root@10.10.0.21 <key> --when-idle`. Devices then get STUN only (they reconnect after the restart), and a network
+that blocks UDP fails clearly; the NAT case goes back to the lead. Undo: the `.bak-a1-turn` copy back and the same install command.
+Then HUEPC's test calls, with 933 where the carrier supports it (Connor, from a desk phone, as for every engine change).
+
+**What a restart drops on CT 600, and the kill switches:** A1-PLAN §16's two tables, and OPERATIONS.md §9-10. In short: vox-gateway,
+coturn and the `apps` profile drop only app calls; FreeSWITCH drops every call (a window Connor names). Narrowest first: sign the device
+out; `manage set-gateway live-a off`; `systemctl disable --now vox-gateway`; `apps-profile.sh undo`; `systemctl disable --now coturn` and
+`a1-firewall.sh undo`; the web image without `VITE_GATEWAY_ORIGINS`.
 
 ## Deployed (2026-11-13, commit ba15639)
 

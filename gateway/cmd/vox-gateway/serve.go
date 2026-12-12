@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"time"
 
@@ -17,7 +18,6 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/config"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
-	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
@@ -91,9 +91,30 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 		Protocols: http1Only(), // WebSockets upgrade over HTTP/1.1; offering nothing else keeps the HTTP/2 server off the public port
 	}
+	// The public port before the upgrade (P12 security review, 2026-12-12). The hub's caps per address and in all apply only once a socket
+	// is upgraded, so:
+	//   - no keep-alive: the port's only use is one upgrade per connection, which is hijacked (net/http keeps a 101's Connection:
+	//     Upgrade); any other answer (a 404, a 400 for a missing subprotocol) closes its connection instead of leaving it idle;
+	//   - a connection's TLS handshake and request header are bounded by ReadHeaderTimeout (10 s);
+	//   - and at most session.PendingPerIP connections from one address (an IPv6 /64), session.PendingTotal in all, are held until they
+	//     upgrade or close: more are closed at accept, before their handshake (limits.Listener). Without that cap one address could open
+	//     thousands of silent connections in a second (about 12 KB each) and hold each for those 10 s, past MemoryMax or LimitNOFILE.
+	publicSrv.SetKeepAlivesEnabled(false)
+	refusedLog := limits.NewBuckets(limits.Every(1, time.Minute)) // one log line a minute per address refused at accept
+	pending := limits.NewListener(publicLn, session.PendingPerIP, session.PendingTotal, func(ip netip.Addr) {
+		if refusedLog.Allow(limits.IPKey(ip), time.Now()) {
+			log.Warn("connection refused before the upgrade", "event", "connection_refused", "ip", ip.String(),
+				"why", "too many connections not yet upgraded")
+		}
+	})
+	publicSrv.ConnState = func(c net.Conn, s http.ConnState) {
+		if s == http.StateHijacked {
+			pending.Upgraded(c)
+		}
+	}
 	errs := make(chan error, 2)
 	go func() { errs <- adminSrv.Serve(adminLn) }()
-	go func() { errs <- publicSrv.ServeTLS(publicLn, "", "") }()
+	go func() { errs <- publicSrv.ServeTLS(pending, "", "") }()
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 	go cert.Watch(background, certEvery, func(changed bool, err error) {
@@ -117,6 +138,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 			case <-t.C:
 				hub.Prune()
 				callLimits.Prune(time.Now())
+				refusedLog.Prune(time.Now())
 			}
 		}
 	}()
@@ -148,8 +170,9 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	return nil
 }
 
-// Features are what the gateway announces in hello: the call engine's (hold, dtmf, transfer, park) and presence (P11).
-func Features() []string { return append(calls.Features(), protocol.FeaturePresence) }
+// Features are what the gateway announces in hello: the call engine's (hold, dtmf, transfer, park) and presence's (P11: presence; P6c:
+// presence_stale).
+func Features() []string { return append(calls.Features(), presence.Features()...) }
 
 // http1Only is HTTP/1.1 alone, for both listeners.
 func http1Only() *http.Protocols {

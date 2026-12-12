@@ -87,6 +87,7 @@ presence.unwatch()    // when it no longer shows
 | `off` | not watching (`states` empty) |
 | `waiting` | watching, but no session yet or it dropped (the last `states` kept), or the watch is on its way |
 | `live` | the gateway sends each change as it comes |
+| `stale` | the gateway cannot read the states now (vox-agent's `live` has failed for 30 s): `states` are the last known, shown as such; changes still apply, and `live` returns when the gateway says the states are current (P6c; only from a gateway that announces `presence_stale`, which the watch then asks for) |
 | `unavailable` | the gateway could not say (its engine); asked again after its `retry_after_ms`, else 2 s doubling to 60 s |
 | `not_supported` | the gateway does not announce `presence`; a new session that does is asked |
 
@@ -120,7 +121,7 @@ fails with `VersionError` until the page reloads: offer a reload.
 | `test/machine.test.ts` | the full state × event table, and the machine's properties on every pair |
 | `test/client.test.ts` | the handshake (the contract vector's signature), acks, keepalive, reconnect, every close code |
 | `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |
-| `test/presence.test.ts` | presence: the snapshot and changes, changes before the ack, a new session, refusals and their retries, unwatch |
+| `test/presence.test.ts` | presence: the snapshot and changes, changes before the ack, a new session, refusals and their retries, unwatch, stale states (`presence_stale`) |
 | `test/sign.test.ts`, `test/web/webcrypto.test.ts` | the contract's vectors byte for byte; real WebCrypto signatures that verify |
 | `test/web/idbKeyStore.test.ts`, `wsTransport.test.ts`, `browserMedia.test.ts` | the browser adapters, on fake-indexeddb and fakes of WebSocket and RTCPeerConnection |
 | `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing. Presence (P11) runs with a `-colleague 202` desk phone |

@@ -1,0 +1,14 @@
+{
+  "why": "stale is true or false, never a word",
+  "direction": "to_device",
+  "field": "/body/stale",
+  "message": {
+    "id": "g-0019",
+    "type": "presence",
+    "ts": "2026-12-15T14:04:11.402Z",
+    "body": {
+      "changes": [],
+      "stale": "yes"
+    }
+  }
+}

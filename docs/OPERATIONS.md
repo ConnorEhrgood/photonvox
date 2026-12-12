@@ -1,0 +1,199 @@
+# PhotonVox operations guide
+
+For whoever runs PhotonVox's servers. It follows the suite's shape (photon-suite OPERATIONS.md §2.11): where it runs, deploy and roll back,
+configuration (names only), backups and restore, what is watched, troubleshooting, secrets and rotation, capacity. Then the two A1 pieces
+that run on an engine: **vox-gateway** (§9) and **coturn** (§10). Written 2026-12-12 (A1-PLAN P12); the exact production steps stay in
+[DEPLOY.md](DEPLOY.md), the engines in [ENGINE.md](ENGINE.md), the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
+[A1-PLAN.md](A1-PLAN.md).
+
+**State on 2026-12-12:** PhotonVox's cloud runs in production; the PhotonVox app's calling (A1) runs on **staging only** (CT 610). No engine
+in production has a vox-gateway or coturn: §9 and §10 describe staging today and production after GATE A1a (DEPLOY.md, "Proposed for GATE
+A1a").
+
+---
+
+## 1. Where it runs
+
+| Piece | Where | Notes |
+|---|---|---|
+| vox-api, worker, monitor, web, database | The Vultr host `photon-infra-a` (`ssh prod`), `/opt/photon/vox`, Compose project `photonvox` (`docker-compose.yml` + `docker-compose.prod.yml`) | Behind the shared Caddy (`vox.photonind.com`, `api.vox.photonind.com`); DEPLOY.md "Where it runs" |
+| FusionPBX + FreeSWITCH (the engines) | The colo: **live-a** = CT 600 (10.10.0.21, production, HUEPC's phones and 911); **staging** = CT 610 (10.10.0.60) | Reached from the host over mgmtnet (overlay 10.2.1.5); ENGINE.md |
+| vox-agent | On each engine: CT 600 10.10.0.21:8781, CT 610 10.10.0.60:8780 | Signed operations only; CT 600's are `status, cache/delete, check, live` |
+| **vox-gateway** (A1) | **CT 610 only**: devices on 10.10.0.60:8443 (TLS), admin API on 10.10.0.60:8782 (LXC 800's dev vox-api only) | §9. Production: GATE A1a |
+| **coturn** (A1) | **CT 610 only**: 10.10.0.60:3478 (UDP, TCP), 5349 (TLS); relay ports 49152-49407 | §10. Production: GATE A1a |
+| The `apps` sofia profile (A1) | **CT 610 only**: 127.0.0.1:5190 (SIP), 127.0.0.1:5191 (WS) | Never off the host; A1-PLAN §12.1 |
+| The demo | Organization `demo` on CT 610 (production publishes to it as instance `demo-sim`), its simulator on LXC 800 | **A FreeSWITCH restart on CT 610 takes the production demo down** (DEMO.md) |
+
+## 2. Deploy and roll back
+
+- **The cloud (vox-api, worker, monitor, web):** `scripts/deploy.sh` from a clean checkout beside `photon-ui` (DEPLOY.md, runbook step 3).
+  It backs up first, builds, runs migrations in the one-shot `migrate` service, starts the rest and waits for health. **Rolling back is not
+  a plain redeploy** once a newer migration ran: the old commit's `migrate` fails on a database it does not know; fix forward, or start the
+  old images without `migrate` (DEPLOY.md step 3). Never `alembic downgrade` to undo a step: the chain is 0010 → 0011 (A1) → 0017 (Step 4)
+  → 0015 (Step 5) and on, so a downgrade also drops later steps' tables.
+- **A1 lands dormant:** with no gateway set on an instance (`manage set-gateway`), no line is callable, the softphone does not show, and
+  `ring` stays at everywhere (A1-PLAN §1). The web image offers the softphone only for the gateway origins it was built with
+  (`VITE_GATEWAY_ORIGINS`, empty by default).
+- **vox-gateway on an engine:** `gateway/scripts/build.sh` (reproducible: the same commit gives the same SHA-256), then `gateway/install.sh
+  <user@host> <key> … --when-idle` (waits until no call is up, then swaps and restarts; the restart drains). **Roll back:** `gateway/install.sh
+  <user@host> <key> --rollback --when-idle` (puts `vox-gateway.prev` back after its own `-check`). §9.
+- **coturn:** `engine/coturn/install.sh` (§10). Undo: `systemctl disable --now coturn`, then the firewall's undo.
+- **The `apps` profile:** `engine/staging/apps-profile.sh check | apply | verify | undo` on staging; `engine/live/apps-profile.sh` (on the
+  engine) for CT 600. `apply` never restarts FreeSWITCH by itself; `undo` stops the profile and removes its rows.
+- **vox-agent:** `agent/install.sh` (keeps `/etc/vox-agent.env`); `--gateway` adds the gateway's `live`-only secret, `--gateway-off`
+  removes it.
+- **The order on a new engine** (A1-PLAN §16): the relay drop line, then coturn; the gateway with an empty registry; Opus; the `apps`
+  profile; the agent's gateway secret; the cloud deploy; `set-gateway`; proof calls. The gateway goes before the profile: the profile's
+  `confirm-blind-transfer` keeps a park's transferor, and only a gateway from P6c on hangs it up.
+
+## 3. Configuration (names only)
+
+- **The cloud's `.env`** (on the host only, mode 600; `.env.example` lists them): `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`,
+  `SYSTEM_DB_PASSWORD`, `SECRETS_KEY` (seals engine logins, agent and gateway secrets, SIP passwords), `OIDC_ISSUER`, `OIDC_AUDIENCE`,
+  `OIDC_WEB_CLIENT_ID`, `CORS_ORIGINS` (its first entry is also the web origin pairing links name), `DIRECTORY_URL`, `DIRECTORY_CLIENT_ID`,
+  `DIRECTORY_CLIENT_SECRET`, `DIRECTORY_NOTICE_SECRET`, `OPS_ALERT_EMAIL`, `FORWARDED_ALLOW_IPS`; the web build's `VITE_API_URL`,
+  `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID`, `VITE_OIDC_AUDIENCE_PROJECT`, `VITE_DIRECTORY_APP_URL`, `VITE_DIRECTORY_API_URL`,
+  `VITE_DIRECTORY_AUDIENCE_PROJECT` and **`VITE_GATEWAY_ORIGINS`** (`wss://host[:port]`, space or comma separated: the browser softphone's
+  gateways; the CSP's `connect-src` is written from it; a value that is not `wss://host[:port]` in lower case fails the image build).
+- **An instance's gateway** is set in the database, not `.env`: `manage set-gateway <instance> <admin url> <device url> < secret` (proved
+  with a signed status before it is kept; the secret sealed). `manage set-gateway <instance> off [reset-ring]` is the instance's kill switch.
+- **vox-gateway:** `/etc/vox-gateway.env` (settings only; A1-PLAN §10.2): `VOX_GATEWAY_INSTANCE_ID`, `_PUBLIC_LISTEN`, `_PUBLIC_NAMES`,
+  `_ORIGINS`, `_ADMIN_LISTEN`, `_FS_WS`, `_STUN_URLS`, `_TURN_URLS`, `_TURN_TTL`, `_AGENT_URL`, `_PARK_CODE`, `_PICKUP_TEMPLATE`, `_EMERGENCY`,
+  `_REGISTRY_MAX_SILENCE`, `_DRAIN_MAX`, `_MAX_SESSIONS`, `_LOG_LEVEL`. Any other `VOX_GATEWAY_` name refuses to start (so a credential in the
+  environment, or a misspelling, is never ignored). Staging's file: `engine/staging/vox-gateway.env`; CT 600's proposal:
+  `engine/live/vox-gateway-live.env`. `vox-gateway -check` checks a file without serving.
+- **vox-gateway's credentials:** `/etc/vox-gateway/credentials/` (root, 0700; each 0600), handed over by systemd `LoadCredential=`:
+  `secret`, `previous-secret` (only during a rotation), `turn-secret`, `agent-secret`, `tls.crt`, `tls.key`.
+- **coturn:** `/etc/turnserver.conf` (root:turnserver 0640), written whole by `engine/coturn/install.sh` from
+  `engine/coturn/turnserver.conf.tmpl`; its `static-auth-secret` line is the only secret in it.
+- **vox-agent:** `/etc/vox-agent.env` (root:www-data 0640): `VOX_AGENT_SECRET`, `VOX_AGENT_BIND`, `VOX_AGENT_OPERATIONS`, `VOX_AGENT_DOMAINS`,
+  and with A1 `VOX_AGENT_GATEWAY_SECRET`, `VOX_AGENT_GATEWAY_OPERATIONS=live`.
+
+## 4. Backups and restore
+
+- **The cloud's database** is in the host's nightly encrypted backup (`backup-host.sh`, `vox-db.dump.enc`), and `deploy.sh` takes one before
+  every deploy. Restoring it brings back every app device, link, pairing code and `gateway_push` row. After a restore the next push carries
+  `revision = max(previous + 1, unix ms)`, so the gateway takes it even though the restored rows hold an older revision (A1-PLAN D3).
+- **The engines:** `engine/live/backup_engine.sh` (sealed to the suite's certificate) and the proposed nightly cron (DEPLOY.md step 18). The
+  `apps` profile's rows are in FusionPBX's database, so an engine backup carries them; `apps-profile.sh` keeps its own JSON backup of what it
+  read before each `apply` and `undo`.
+- **vox-gateway keeps no backup of its own, and needs none.** Its state (`/var/lib/vox-gateway`: each domain's registry envelope exactly as
+  received, sealed, and `last-contact`) is rebuilt by the next push: `manage gateway-push <org>`, or the sweep within five minutes. A gateway
+  that lost its disk serves nothing until then (every connect is 4401: never a wipe).
+- **coturn** keeps no state; its configuration is the installer's render, its secret is on the runner (`~/.config/photonvox/turn-<host>.secret`).
+
+## 5. What is watched
+
+- **The cloud:** the containers' health checks (`api` `/healthz`, `worker` and `monitor` heartbeats, `web`), the host watcher, and Step 5's
+  monitor service, which emails `OPS_ALERT_EMAIL` when monitoring stops.
+- **vox-gateway** (A1-PLAN §10.8): `GET /v1/status` (signed; `manage gateway-status <instance>` prints it with no secret and stores it in
+  `pbx_instance.gateway_status`): version, registry (domains, devices, lines, `stale`, last admin contact), FreeSWITCH link (connected, since,
+  registrations ok/failed/pending), sessions, calls (active, setup, totals), `security_5m` (auth failures, rate limited, blocked addresses),
+  TURN credentials issued, the certificate's `not_after`, presence (watchers, last good poll). The sweep reads it every 5 minutes. The same
+  counters are in `/run/vox-gateway/status.json` every 5 s. Unsigned `GET /healthz` and `/readyz` (503 while a domain's file did not open).
+  **Not yet alerting:** nothing pages anyone when a gateway is down or stale; the Platform → Instances page is a stub (A1-PLAN §18). Until
+  Step 1's page, look at `gateway-status`.
+- **Logs:** `journalctl -u vox-gateway` (JSON lines, `service=vox-gateway`; never SDP, SIP text, credentials, nonces, signatures or pairing
+  data; outside numbers as their last four digits). Events worth a search: `connect_refused`, `address_blocked`, `signed_out`,
+  `fs_unreachable` and `fs_connected`, `registry_put`/`registry_delete` with a status other than 200, `presence_poll_failed`,
+  `presence_stale`, `drain_start`, `listener_failed`, `connection_refused` (an address over the cap on connections before the upgrade; at
+  most one line a minute per address). coturn logs to syslog.
+- **On staging:** `scripts/staging-check.sh` before and after every change (A1's checks are listed in its header).
+
+## 6. Troubleshooting
+
+| What you see | Likely cause | Look at, then do |
+|---|---|---|
+| The Calls page says "Calling isn't available in this build" | The line's gateway origin is not in the web image's `VITE_GATEWAY_ORIGINS` | Rebuild the web image with it (the CSP is written from the same value) |
+| Calls page: *Setup needed*, "The phone system's address for calls changed" | `set-gateway` gave the instance a new device URL | The person clicks "Set up again" (a new device; the old one is signed out) |
+| Every device: "This browser isn't recognized" (4401 for a minute) | The gateway holds no registry for the domain (a lost disk, a domain file that did not open), or the device's stored host is not in `VOX_GATEWAY_PUBLIC_NAMES` | `manage gateway-push <org>`; `gateway-status` (`registry.domains`); compare the device URL's host with the names. 4401 never wipes a key |
+| A line reads *Offline: registry stale* | No signed admin request reached the gateway for `VOX_GATEWAY_REGISTRY_MAX_SILENCE` (7 days) | vox-api's reach to the admin port (mgmtnet grant, iptables), the sweep's errors (`gateway_push.error`). Calls already up continue |
+| *Offline: credential refused* | FreeSWITCH refused the extension's password (403, or challenged again) | The extension's password changed on the engine without a publish; republish. Retried every 5 minutes |
+| *Offline: engine unavailable* | The gateway cannot reach the `apps` profile | `journalctl -u vox-gateway` (`fs_unreachable` names the reason); `fs_cli -x 'sofia status profile apps'`; on staging, the guard table drops 5060-5099 to 127.0.0.1, which is why the profile is on 5190/5191 |
+| The device connects, but calls fail `488` | FreeSWITCH found no ICE candidate it accepts (its candidate ACL: `wan.auto` in production, `rfc1918.auto` on staging) | The device must gather a STUN or TURN candidate; coturn up; `VOX_GATEWAY_STUN_URLS` and `_TURN_URLS` |
+| Relay-only networks fail, others work | coturn down, its ports not forwarded, or (behind NAT) the relayed address or the peer not reachable | §10; `staging-check.sh`'s coturn checks; on CT 600 the two `photonvox-a1-turn-local` nat lines (`a1-firewall.sh check` says whether coturn's are live and saved) |
+| New devices cannot connect for a while; `connection_refused` in the log | One address (or /64) holds 20 connections that have not upgraded, or all addresses together 1,000 (a scan or an attack; a connection is held at most 10 s) | Connected devices and calls are not affected. The addresses are in the log lines; block one at the firewall if it persists |
+| Desk phones do not ring an app user, but the app rings | `ring` is `app` (app only) | Where calls ring, on the Users page |
+| A transfer from the app reads "timeout" though it went through later | `confirm-blind-transfer`: FreeSWITCH reports when the target answers, after the gateway's 9 s | Expected (A1-PLAN P6b caveats); the device then hears `bye {transferred}` |
+| `set-gateway … off` is refused | A published user rings `app` or `desk`, or a version is queued or publishing | `off reset-ring` publishes everyone ringing everywhere first; or wait for the publish. To stop app calling at once: `systemctl disable --now vox-gateway` |
+| localhost blocked on the engine (every gateway request dropped) | FusionPBX's event guard blocked 127.0.0.1 after a wrong password | The `photonvox-local` allow (127.0.0.1/32, applied by no profile) must be there: `apps-profile.sh verify`; unblock 127.0.0.1 in the guard's chains |
+| The gateway restarts in a loop | A setting or credential it refuses (it names the setting, never a value), or a sandbox option the container refuses | `journalctl -u vox-gateway`; `/opt/vox-gateway/vox-gateway -check` with the unit's environment; `install.sh --rollback` |
+
+## 7. Secrets and rotation
+
+| Secret | Held by | Rotation |
+|---|---|---|
+| The gateway secret (admin API HMAC, registry seal) | The engine (`credentials/secret`), vox-api (sealed in `pbx_instance.gateway_secret_sealed`), the runner (`~/.config/photonvox/gateway-<host>.secret`, 0600) | Put the new one in `credentials/secret` and the old one in `credentials/previous-secret` (the drop-in loads it while it exists), restart `--when-idle`, `manage set-gateway` with the new one, then remove `previous-secret` and restart. Both open a seal and verify a signature meanwhile |
+| The TURN secret | coturn's `static-auth-secret`, the gateway's `credentials/turn-secret`, the runner's `turn-<host>.secret` | Rerun `engine/coturn/install.sh` with a new runner file (it writes both), then restart the gateway. TURN credentials already handed out stop working at coturn: relayed calls up drop |
+| The agent's gateway secret (`live` only) | vox-agent's env (`VOX_AGENT_GATEWAY_SECRET`), the gateway's `credentials/agent-secret`, the runner's `agent-gateway-<host>.secret` | `agent/install.sh … --gateway` with a new runner file, then `gateway/install.sh` (keeps the other credentials). Never equal to the agent's main secret (both refuse) |
+| The TLS certificate (devices) | `credentials/tls.crt`, `tls.key` | A restart reads a renewed pair (systemd copies credentials at start): `gateway/install.sh … --when-idle`. `gateway-status` shows `tls.not_after` |
+| coturn's certificate | `/etc/coturn/tls/turn.crt`, `turn.key` | `systemctl restart coturn` (drops relayed calls) |
+| SIP passwords of app lines | FusionPBX and vox-api (`engine_secret`, sealed); the gateway holds them only for lines with an active device, inside the sealed registry | With GDMS (Step 4, decision 13). A changed password reaches the gateway in the next push |
+| Device keys | The device alone (non-extractable). vox-api and the gateway hold public keys only | A device signed out is told to wipe (4410); it enrolls anew |
+| `SECRETS_KEY` | The cloud's `.env` and its backup | Comma-separated rotation list (the first seals, every one opens); pairing codes' HMACs are checked under every key |
+
+Never print one: the installers take secrets on standard input and compare by hash (A1-PLAN §4).
+
+## 8. Capacity
+
+- **vox-gateway:** about 7.6 MB resident with a handful of devices (L1 on CT 610); in tests about 115 KiB of heap per connected device
+  (scenario 20, with fakefs and the fake devices in the same process), so 5,000 sessions fit its `MemoryMax=256M` (`GOMEMLIMIT=200MiB`).
+  Limits: 20 connections per address and 1,000 in all before their upgrade (each held at most 10 s), 5,000 sessions, 20 sockets and 30
+  upgrades a minute per address, 20 messages a second per session; per device 3 calls (16 with
+  emergency calls), 10 attempts a minute; 20 per extension and 200 per organization a minute. Registrations are paced at 50 a second.
+  L2's 200-device swarm with 8 browser calls (memory and CPU on CT 610) is still to run.
+- **FreeSWITCH:** about 2.5% of one core per app call with Opus ↔ G.711 transcoding (SPIKES §2a: 8 calls, 21% of a core on staging's
+  Ryzen 3 PRO 5350GE), so about 40 app calls per core. CT 600 has 4 cores and 4 GB shared with desk phones and the trunk: measured before
+  GATE A1a (`engine/live/a1-check.sh` prints memory and load).
+- **coturn:** quotas 12 allocations per credential and 1,200 in all; 256 relay ports (49152-49407), one per relayed call leg.
+- **vox-agent:** presence polls `live` every 2 s per watched domain, at most 4 at once per engine (the agent serves 16).
+
+---
+
+## 9. vox-gateway
+
+The PhotonVox app's calling gateway (A1-PLAN §10): one Go binary beside FreeSWITCH. Devices connect to it over TLS with a device key and
+never hold a SIP password; it registers each device to FreeSWITCH's `apps` profile on 127.0.0.1 with the extension's credential, carries
+SDP through, and serves from a sealed registry that vox-api pushes.
+
+- **Binary and unit:** `/opt/vox-gateway/vox-gateway` (and `.prev`), `gateway/vox-gateway.service`: `DynamicUser`, credentials only through
+  `LoadCredential=`, `StateDirectory`/`RuntimeDirectory` 0700, no capabilities, `ProtectSystem=strict`, a system-call filter, `MemoryMax=256M`,
+  `TimeoutStopSec=360`, `KillMode=mixed`, five failed starts in 300 s stop the retries. On CT 600 the drop-in
+  `engine/live/vox-gateway-live.conf` makes it yield CPU and I/O to FreeSWITCH.
+- **Listeners:** the public one (devices; `wss://<name>[:port]/v1/device` only; TLS 1.2+; HTTP/1.1 only; no keep-alive: every answer that
+  is not an upgrade closes its connection; at most 20 connections per address (an IPv6 /64) and 1,000 in all that have not upgraded yet,
+  more closed at accept), and the admin one (vox-api; never a wildcard or a public address; every route signed but `/healthz` and
+  `/readyz`).
+- **What a restart does:** SIGTERM drains (A1-PLAN §10.9): new sockets 503, idle sessions told `going_away` (they reconnect in 2-5 s),
+  INVITEs to devices 480 (the desk phone or voicemail carries on), new calls refused except emergency calls; then it waits up to
+  `VOX_GATEWAY_DRAIN_MAX` (300 s) for calls to end, ends the rest but emergency calls, and unregisters every device (paced). Desk phones,
+  trunks and 911 from desk phones are never touched. **A crash** loses in-call control (hold, transfer, hang-up from the app) but media keeps
+  flowing between the device and FreeSWITCH until either side hangs up; the device reconnects and resumes the calls the new gateway holds
+  (none after a crash: the app keeps an emergency call up anyway).
+- **Kill switches, narrowest first:** sign the device out (the person, or an admin); `manage set-gateway <instance> off` (every app device
+  there signed out, the registry emptied); `systemctl disable --now vox-gateway`; the `apps` profile stopped (`apps-profile.sh undo`); the
+  web image built with `VITE_GATEWAY_ORIGINS` empty.
+- **Updating:** `gateway/scripts/build.sh`, then `gateway/install.sh <user@host> <key> --when-idle` (an update keeps the settings and
+  credentials; the same build again keeps `.prev`). Check `gateway-status`'s `version` afterwards.
+
+## 10. coturn
+
+TURN for devices on networks that block UDP (decision 21): coturn on each engine, with credentials the gateway mints per session (TURN REST,
+4 h). coturn only checks them.
+
+- **Installed by** `engine/coturn/install.sh <user@host> <key> <listen ip> <media ip> [--test-cert] [--external-ip <public ip>]`: the package
+  with its own start held back (its stock configuration relays for anyone), held at its version, the configuration written whole, the secret
+  on ssh's input. It refuses to install unless the **relay drop line** is live and saved: coturn checks a peer's address and never its port,
+  so without the line anyone holding TURN credentials could reach every UDP port on the media address (snmpd, SIP) over `lo`. Behind NAT
+  (`--external-ip`, CT 600) it also requires the two `photonvox-a1-turn-local` nat lines that keep coturn's relay traffic for the public
+  address on the host (from the relay ports; from FreeSWITCH's RTP range to the relay ports; nothing else). While `/etc/turnserver.conf`
+  names an `external-ip`, `engine/live/a1-firewall.sh apply` refuses any address but that one (a bare `apply` would take the lines away).
+- **Peers:** every address is denied but FreeSWITCH's media address (and, behind NAT, its public address); UDP relay only
+  (`no-tcp-relay`), no loopback or multicast peers; quotas 12 per credential, 1,200 in all; TLS 1.2+ on 5349.
+- **What a restart drops:** relayed app calls only. Direct (non-relayed) app calls, desk phones and everything else carry on.
+- **Kill switch:** `systemctl disable --now coturn`, then the firewall's undo (it refuses while coturn runs, because the drop line must stay
+  as long as coturn does). With coturn gone, give the gateway no TURN URLs (`VOX_GATEWAY_TURN_URLS=`), or devices are handed servers that do
+  not answer.
+- **Checks:** `scripts/staging-check.sh` (staging): coturn denies every IPv4 and IPv6 peer, allows the media address alone, listens on the
+  engine's address only, takes the shared secret's credentials alone, relays UDP only, and the drop line is live ahead of the lo accept and
+  saved.

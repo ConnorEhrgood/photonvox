@@ -397,3 +397,67 @@ describe('when the gateway cannot say', () => {
     expect(t.p.view().states).toEqual({})
   })
 })
+
+describe('stale states (presence_stale, P6c)', () => {
+  const STALE = [...ALL, 'presence_stale']
+
+  it('asks to be told when the gateway announces presence_stale: stale shows the last known states, false makes them current again', async () => {
+    const t = setup(undefined, { features: STALE })
+    t.client.start()
+    t.p.watch()
+    await settle()
+    expect(t.gw.last('presence_watch')).toEqual({ stale: true })
+    expect(t.p.view().status).toBe('live')
+    t.gw.send('presence', { changes: [], stale: true })
+    await settle()
+    expect(t.p.view()).toEqual({ status: 'stale', states: { 201: SNAPSHOT.states[0], 202: SNAPSHOT.states[1] }, parked: SNAPSHOT.parked })
+    // A change while stale is applied, and the states stay the last known until the gateway says otherwise.
+    t.gw.send('presence', { changes: [{ extension: '203', state: 'available', since: T1 }] })
+    await settle()
+    expect(t.p.view().status).toBe('stale')
+    expect(states(t.p.view())).toBe('201=available 202=on_call 203=available')
+    t.gw.send('presence', { changes: [{ extension: '202', state: 'available', since: T1 }], parked: [], stale: false })
+    await settle()
+    expect(t.p.view()).toMatchObject({ status: 'live', parked: [] })
+    expect(states(t.p.view())).toBe('201=available 202=available 203=available')
+    expect(t.views.map((v) => v.status)).toEqual(['waiting', 'live', 'stale', 'stale', 'live'])
+    // A new session forgets it: its snapshot is current.
+    t.gw.send('presence', { changes: [], stale: true })
+    await settle()
+    t.gw.socket?.drop(1006)
+    await settle()
+    expect(t.p.view().status).toBe('waiting')
+    await t.clock.advance(1000)
+    expect(t.gw.of('presence_watch')).toHaveLength(2)
+    expect(t.p.view().status).toBe('live')
+    expect(t.gw.refused).toEqual([])
+  })
+
+  it('a gateway without presence_stale is asked as before, with an empty body', async () => {
+    const t = setup()
+    t.client.start()
+    t.p.watch()
+    await settle()
+    expect(t.gw.last('presence_watch')).toEqual({})
+    expect(t.p.view().status).toBe('live')
+  })
+
+  it('a stale that comes before the snapshot is applied after it', async () => {
+    let held: (() => void) | undefined
+    const t = setup((m) => {
+      held = () => t.gw.send('ack', { ack: m.id, ok: true, result: SNAPSHOT })
+      return 'none'
+    }, { features: STALE })
+    t.client.start()
+    await settle()
+    t.p.watch()
+    await settle()
+    t.gw.send('presence', { changes: [{ extension: '202', state: 'available', since: T1 }], stale: true })
+    await settle()
+    held?.()
+    await settle()
+    expect(t.p.view().status).toBe('stale')
+    expect(states(t.p.view())).toBe('201=available 202=available')
+    expect(t.views.map((v) => v.status)).toEqual(['waiting', 'stale'])
+  })
+})

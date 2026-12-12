@@ -1,0 +1,9 @@
+{
+  "id": "g-0019",
+  "type": "presence",
+  "ts": "2026-12-15T14:04:11.402Z",
+  "body": {
+    "changes": [],
+    "stale": true
+  }
+}

@@ -112,6 +112,8 @@ export class FakeGateway implements Transport {
   presenceDown = false
   /** A device watches presence now (presence_watch acked, no presence_unwatch since). */
   watching = false
+  /** That watch asked to be told when the states go stale (presence_watch {stale: true}, feature presence_stale, P6c). */
+  watchingStale = false
   /** Runs after each ready, as a screenshot's scenario needs. */
   onReady: (() => void) | undefined
   /** Every frame the device sent, decoded; and any it sent that the contract refuses (a test asserts there are none). */
@@ -123,7 +125,7 @@ export class FakeGateway implements Transport {
   private calls = 0
 
   constructor(o: FakeGatewayOptions = {}) {
-    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park', 'presence']
+    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale']
     this.line = { user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'ready', ...o.line } as LineState
     this.answers = o.answers ?? true
     this.presence = o.presence ?? { states: [], parked: [] }
@@ -189,6 +191,7 @@ export class FakeGateway implements Transport {
       case 'presence_watch':
         if (this.presenceDown) return this.to('ack', { ack: m.id, ok: false, error: { code: 'engine_unavailable', detail: 'Colleagues\' status is not available right now.', retry_after_ms: 2000 } }, s)
         this.watching = true
+        this.watchingStale = m.body.stale === true
         return ack(this.presence)
       case 'presence_unwatch':
         this.watching = false
@@ -225,6 +228,18 @@ export class FakeGateway implements Transport {
     for (const c of changes) states.set(c.extension, c)
     this.presence = { states: [...states.values()], parked: parked ?? this.presence.parked }
     if (this.watching) this.to('presence', parked === undefined ? { changes } : { changes, parked })
+  }
+
+  /**
+   * The gateway can no longer read the states (stale: true; vox-agent's live has failed for 30 s), or can again (false, with the changes
+   * since): told only to a watch that asked, as the gateway does (P6c).
+   */
+  presenceStale(stale: boolean, changes: PresenceState[] = []): void {
+    const states = new Map(this.presence.states.map((x) => [x.extension, x]))
+    for (const c of changes) states.set(c.extension, c)
+    this.presence = { states: [...states.values()], parked: this.presence.parked }
+    if (this.watching && this.watchingStale) this.to('presence', { changes, stale })
+    else if (this.watching && changes.length > 0) this.to('presence', { changes })
   }
 
   sendLine(line: LineState): void {
@@ -529,8 +544,9 @@ export interface Scenario {
   /** A call rings in once the session is up; `missed`: the caller gives up again. */
   ring?: { number: string; name?: string; missed?: boolean }
   soundLocked?: boolean
-  /** What presence_watch answers (P11): [extension, state, minutes since] and [slot, minutes since]. */
-  presence?: { states: [string, PresenceState['state'], number][]; parked?: [string, number][] }
+  /** What presence_watch answers (P11): [extension, state, minutes since] and [slot, minutes since]; `stale`: once watched, the gateway
+   * says the states are the last known (P6c). */
+  presence?: { states: [string, PresenceState['state'], number][]; parked?: [string, number][]; stale?: boolean }
 }
 
 /** VITE_FAKE_CALLING in development: the fake, set up as the scenario says, against the build's own gateway list. */
@@ -545,6 +561,11 @@ export function devFake(raw: string | null = globalThis.sessionStorage?.getItem(
       states: sc.presence.states.map(([extension, state, min]) => ({ extension, state, since: ago(min) })),
       parked: (sc.presence.parked ?? []).map(([slot, min]) => ({ slot, since: ago(min) })),
     }
+  }
+  if (sc.presence?.stale) { // once a page watches: told the states went stale
+    const gw = f.gateway
+    const check = (): void => { if (gw.watching) gw.presenceStale(true); else globalThis.setTimeout(check, 200) }
+    check()
   }
   if (sc.microphone) f.microphone.permission = sc.microphone
   f.ringer.isLocked = sc.soundLocked === true

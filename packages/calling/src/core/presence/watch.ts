@@ -14,6 +14,9 @@
 //   from 2 s doubling to 60 s; a gateway that does not offer presence is not asked again until a new session says it does.
 // - The states stay while the session is down (status `waiting`), so a page can show them as last known; a new session's snapshot replaces
 //   them. An extension the gateway never named is offline: nothing is registered for it.
+// - A gateway that announces `presence_stale` (P6c) is asked to say when it cannot read the states (presence_watch {stale: true}): its
+//   `presence {stale: true}` makes the status `stale` (the states are the last known, and a page shows them so), and `stale: false`, with
+//   the changes since, makes it `live` again. Changes that come meanwhile are applied as they come.
 
 import type { Clock } from '../media/adapter'
 import { RequestError } from '../protocol/envelope'
@@ -27,6 +30,7 @@ export type PresenceStatus =
   | 'off' // not watching
   | 'waiting' // watching: no session yet (or it dropped), or the watch is on its way
   | 'live' // the gateway sends each change as it comes
+  | 'stale' // the gateway cannot read the states now (presence_stale): they are the last known, until it says they are current again
   | 'unavailable' // the gateway could not say now; asked again later
   | 'not_supported' // the gateway does not offer presence
 
@@ -135,7 +139,8 @@ export class PresenceWatcher {
       return
     }
     this.early = []
-    this.o.client.request({ type: 'presence_watch', body: {} }).then(
+    const body = this.o.client.has('presence_stale') ? { stale: true } : {}
+    this.o.client.request({ type: 'presence_watch', body }).then(
       (r) => {
         if (gen !== this.gen) return
         // An ack of another shape is the gateway's fault: asked again later, as a refusal is.
@@ -152,8 +157,9 @@ export class PresenceWatcher {
     this.attempts = 0
     this.states = Object.fromEntries(s.states.map((x) => [x.extension, x]))
     this.parked = s.parked
-    for (const c of early) this.apply(c)
-    this.set('live', true)
+    this.status = 'live'
+    for (const c of early) this.apply(c) // one may say the states went stale
+    this.emit()
   }
 
   /** The watch failed. A session that dropped meanwhile never gets here (lost() bumped gen first); its successor's ready asks again. */
@@ -188,14 +194,16 @@ export class PresenceWatcher {
       this.early.push(p)
       return
     }
-    if (this.status !== 'live') return
+    if (this.status !== 'live' && this.status !== 'stale') return
     this.apply(p)
     this.emit()
   }
 
+  /** One presence message: its changes, its parked calls, and whether the states are current (stale, when the gateway says). */
   private apply(p: Changes): void {
     for (const c of p.changes) this.states[c.extension] = c
     if (p.parked !== undefined) this.parked = p.parked
+    if (p.stale !== undefined) this.status = p.stale ? 'stale' : 'live'
   }
 
   private set(s: PresenceStatus, always = false): void {

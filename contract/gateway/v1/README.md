@@ -128,7 +128,8 @@ configured with the sample's `instance_id`; each names the field it is refused f
 first signed admin request); the FreeSWITCH link and its registrations; sessions; calls; the last 5 minutes' security counters; TURN
 credentials issued; the certificate's `not_after`; presence watchers and `last_poll_ok` (the last good poll of any phone system, all
 together; `null` until a poll succeeds; one phone system whose polls fail beside others that succeed shows only in the gateway's
-`presence_poll_failed` log line, which names it). Counters only: never a secret, a number, an address or a key.
+`presence_poll_failed` log line, and once its states are 30 s old in its `presence_stale` line, which name it; the devices that watch it
+are told so, A1-PLAN P6c). Counters only: never a secret, a number, an address or a key.
 `/run/vox-gateway/status.json` holds the same.
 
 ## Vectors

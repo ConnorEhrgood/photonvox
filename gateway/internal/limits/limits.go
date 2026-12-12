@@ -1,5 +1,6 @@
 // Package limits holds vox-gateway's limits, all in memory in one process (docs/A1-PLAN.md §10.4, §10.7): token buckets per key, caps
-// on things held open, failed-connect blocks, and the emergency classification that lets a 911 call past every call limit.
+// on things held open (with a listener that caps connections before their upgrade, listener.go), failed-connect blocks, and the emergency
+// classification that lets a 911 call past every call limit.
 //
 // The package is gated at 100% of statements (gateway/scripts/cover-gate.sh): each rule is a table row in limits_test.go.
 package limits
@@ -126,10 +127,13 @@ type Counter struct {
 func NewCounter(max int) *Counter { return &Counter{max: max, m: map[string]int{}} }
 
 // Acquire takes one for key unless key already holds max.
-func (c *Counter) Acquire(key string) bool {
+func (c *Counter) Acquire(key string) bool { return c.AcquireWithin(key, -1) }
+
+// AcquireWithin takes one for key unless key already holds max or, when total is not negative, every key together holds total.
+func (c *Counter) AcquireWithin(key string, total int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m[key] >= c.max {
+	if c.m[key] >= c.max || (total >= 0 && c.sum >= total) {
 		return false
 	}
 	c.m[key]++

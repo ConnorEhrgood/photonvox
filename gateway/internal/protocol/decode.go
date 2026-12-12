@@ -128,7 +128,7 @@ var decoders = map[Direction]map[string]func(*object) Body{
 	ToGateway: {
 		"connect": connectBody, "ice": empty(ICERequest{}), "call": callBody, "answer": answerBody, "decline": declineBody,
 		"cancel": cancelRequestBody, "bye": byeBody, "reoffer": reofferBody, "dtmf": dtmfBody, "transfer": transferBody, "park": parkBody,
-		"pickup": pickupBody, "presence_watch": empty(PresenceWatch{}), "presence_unwatch": empty(PresenceUnwatch{}), "ack": ackBody,
+		"pickup": pickupBody, "presence_watch": presenceWatchBody, "presence_unwatch": empty(PresenceUnwatch{}), "ack": ackBody,
 	},
 	ToDevice: {
 		"hello": helloBody, "ping": empty(Ping{}), "progress": progressBody, "answered": answeredBody, "ring": ringBody,
@@ -281,9 +281,16 @@ func lineState(o *object) Line {
 	return l
 }
 
+func presenceWatchBody(o *object) Body {
+	b := PresenceWatch{Stale: o.optBoolean("stale")}
+	o.done()
+	return b
+}
+
 func presenceBody(o *object) Body {
 	b := Presence{Changes: presenceStatesOf(o, "changes", true)}
 	b.Parked = parkedCalls(o, "parked", false)
+	b.Stale = o.optBoolean("stale")
 	o.done()
 	return b
 }
@@ -521,6 +528,15 @@ func (o *object) boolean(key string, required bool) bool {
 		o.w.fail(o.at(key), "must be true or false")
 	}
 	return b
+}
+
+// optBoolean reads an optional true or false: nil when it is left out, so Encode gives back what came.
+func (o *object) optBoolean(key string) *bool {
+	if !o.has(key) {
+		return nil
+	}
+	b := o.boolean(key, false)
+	return &b
 }
 
 // integer reads a whole number in [min, max]. As in JSON Schema, 40.0 is the integer 40.

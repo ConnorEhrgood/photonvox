@@ -6,8 +6,9 @@ package calls_test
 // reach the gateway before the final NOTIFY (sipgo hands each request its own goroutine): the result is still read, and the device's bye
 // says transferred only for a transfer that took the call.
 //
-// fakefs's blind transfer is FreeSWITCH's default unless a test turns on SetConfirmBlindTransfer: 200 at once whatever comes of the
-// transfer, then the transferor hung up. Only confirm-blind-transfer reports a failure, a late result or none at all (§12.8 item 19).
+// fakefs's blind transfer acts as the `apps` profile's confirm-blind-transfer makes FreeSWITCH's act (P6c, engine/apps_profile.py): what
+// came of the transfer, a failure, a late result or none at all, the transferor kept. SetConfirmBlindTransfer(false) gives FreeSWITCH's
+// default: 200 at once whatever comes of the transfer, then the transferor hung up (§12.8 item 19).
 
 import (
 	"fmt"
@@ -82,7 +83,7 @@ func transferBed(t *testing.T, opts ...func(*bedOptions)) (*bed, *line, *fakedev
 
 // The ack waits for the result: with confirm-blind-transfer, a target that rings 400 ms before it answers is acked ok only then, after
 // the progress and after the bye (the gateway hangs up the transferor FreeSWITCH parked), told as transferred. With FreeSWITCH's default,
-// the 200 comes at once and FreeSWITCH hangs up the transferor itself. Every dialog is gone after.
+// the 200 comes at once and FreeSWITCH hangs up the transferor too (its BYE and the gateway's may cross). Every dialog is gone after.
 func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 	b, ada, d := transferBed(t, func(o *bedOptions) { o.timings.TransferHangup = 100 * time.Millisecond })
 	b.fs.SetReferFinalDelay(400 * time.Millisecond)
@@ -107,8 +108,8 @@ func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 				t.Fatalf("confirm %v: told %s", confirm, got)
 			}
 			<-leg.Ended()
-			if leg.ByGateway() != confirm {
-				t.Fatalf("confirm %v: hung up by the gateway %v", confirm, leg.ByGateway())
+			if confirm && !leg.ByGateway() {
+				t.Fatal("confirm: not the gateway's BYE")
 			}
 			b.idle(ada)
 		}
@@ -116,11 +117,13 @@ func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 	b.eventually("no dialog left", func() bool { return b.engine.UA().Dialogs() == 0 })
 }
 
-// Proof 13 as staging runs it (FreeSWITCH's default blind transfer, no confirm-blind-transfer): FreeSWITCH reports 200 before its dial
-// plan refuses the number, so a transfer to a number the engine refuses is acked ok and the call ends as transferred. The gateway cannot
-// know better; docs/A1-PLAN.md §12.8 item 19 holds the choice.
+// Proof 13 as staging ran it before P6c (FreeSWITCH's default blind transfer, no confirm-blind-transfer): FreeSWITCH reports 200 before
+// its dial plan refuses the number, so a transfer to a number the engine refuses is acked ok and the call ends as transferred. The gateway
+// cannot know better; the `apps` profile sets confirm-blind-transfer since P6c (docs/A1-PLAN.md §12.8 item 19), and then the transfer is
+// refused and the call stays.
 func TestTransferToARefusedNumberUnderFreeSWITCHsDefault(t *testing.T) {
 	b, ada, d := transferBed(t)
+	b.fs.SetConfirmBlindTransfer(false)
 	b.fs.SetReferResultFor("9005550100", 403)
 	id, leg := b.answered(d, "9196")
 	if a := request(d, protocol.Transfer{CallID: id, To: "9005550100"}); !a.OK {
@@ -131,9 +134,6 @@ func TestTransferToARefusedNumberUnderFreeSWITCHsDefault(t *testing.T) {
 		t.Fatalf("told %s", got)
 	}
 	<-leg.Ended()
-	if leg.ByGateway() {
-		t.Fatal("the gateway hung up the call; FreeSWITCH does")
-	}
 	b.idle(ada)
 
 	// The same transfer under confirm-blind-transfer is refused, and the call stays.
@@ -295,18 +295,20 @@ func TestTransferIsAnsweredWithinItsBudget(t *testing.T) {
 	}
 }
 
-// A FreeSWITCH that reports 200 and keeps the transferor's call (confirm-blind-transfer parks it until the transferor hangs up, RFC 5589
-// §6.1) gets the gateway's BYE after TransferHangup, and the device bye{transferred} before the ack; one that hangs up at once (its own
-// blind transfer) is never sent a BYE by the gateway.
+// A blind transfer's 200 ends the transferor's call at once: under confirm-blind-transfer FreeSWITCH parks the transferor and never sends
+// a BYE (it waits for the transferor to hang up, RFC 5589 §6.1), so the gateway sends one, and the device hears bye{transferred} before
+// the ack (P6c review, 2026-12-12: the gateway waited TransferHangup, 1 s, for a BYE that never came, before every blind transfer's ack).
+// Under FreeSWITCH's default its own BYE follows the 200 and may cross the gateway's: the device hears one bye. An attended transfer's
+// transferor is hung up by FreeSWITCH once it has replaced the call, so the gateway waits for that BYE and sends none.
 func TestTransferDoneEndsTheTransferorsCall(t *testing.T) {
-	const hangup = 300 * time.Millisecond
+	const hangup = 2 * time.Second
 	b, ada, d := transferBed(t, func(o *bedOptions) { o.timings.TransferHangup = hangup })
 	b.fs.SetConfirmBlindTransfer(true)
 	id, leg := b.answered(d, "9196")
 	sent := time.Now()
 	a := request(d, protocol.Transfer{CallID: id, To: "202"})
 	took := time.Since(sent)
-	if !a.OK || took < hangup {
+	if !a.OK || took > hangup/2 {
 		t.Fatalf("acked %+v after %v", a.Error, took)
 	}
 	if got := fmt.Sprint(told(t, d, id)); got != "[progress trying progress done bye transferred ack ok]" {
@@ -324,16 +326,31 @@ func TestTransferDoneEndsTheTransferorsCall(t *testing.T) {
 
 	b.fs.SetConfirmBlindTransfer(false)
 	id, leg = b.answered(d, "9196")
-	if a := request(d, protocol.Transfer{CallID: id, To: "202"}); !a.OK {
-		t.Fatalf("ack %+v", a.Error)
+	sent = time.Now()
+	if a := request(d, protocol.Transfer{CallID: id, To: "202"}); !a.OK || time.Since(sent) > hangup/2 {
+		t.Fatalf("acked %+v after %v", a.Error, time.Since(sent))
 	}
 	<-leg.Ended()
-	if leg.ByGateway() {
-		t.Fatal("the gateway hung up a call FreeSWITCH was hanging up")
+	if got := fmt.Sprint(told(t, d, id)); got != "[progress trying progress done bye transferred ack ok]" {
+		t.Fatalf("told %s", got)
 	}
-	if got := byes(t, d, id); len(got) != 1 || got[0] != "transferred" {
-		t.Fatalf("byes %v", got)
+	b.idle(ada)
+
+	idA, legA := b.answered(d, "9196")
+	idB, legB := b.answered(d, "7100")
+	if a := request(d, protocol.Transfer{CallID: idA, Replaces: idB}); !a.OK {
+		t.Fatalf("attended: ack %+v", a.Error)
 	}
+	for _, leg := range []*fakefs.Leg{legA, legB} {
+		<-leg.Ended()
+		if leg.ByGateway() {
+			t.Fatal("attended: the gateway hung up a call FreeSWITCH was hanging up")
+		}
+	}
+	if got := byes(t, d, idA); len(got) != 1 || got[0] != "transferred" {
+		t.Fatalf("attended: byes %v", got)
+	}
+	b.idle(ada)
 }
 
 // A result that comes after the ack (confirm-blind-transfer: a target that rings past the budget, then answers). The device was told

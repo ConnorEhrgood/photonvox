@@ -12,8 +12,10 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
 )
 
-// Handle answers one of a device's call messages (session.Engine). It runs on the session's worker, one request at a time; it may wait on
-// FreeSWITCH (a re-INVITE's answer, a transfer's result, park's slot), never on the device.
+// Handle answers one of a device's call messages (session.Engine). It runs on one of the session's two lanes, each of which takes its
+// requests one at a time, in order (docs/A1-PLAN.md P6c): an emergency call's requests on the urgent lane (Urgent), every other on the
+// worker's. So it may run beside another request of the same device (dial counts the device's calls again under the lock for that). It may
+// wait on FreeSWITCH (a re-INVITE's answer, a transfer's result, park's slot), never on the device.
 func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
 	switch b := m.Body.(type) {
 	case protocol.Call:
@@ -44,6 +46,30 @@ func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Mess
 	return nil, perr(protocol.ErrNotSupported, "This gateway does not offer that yet.")
 }
 
+// Urgent: m is an emergency call's request (session.Engine; docs/A1-PLAN.md P6c), handled on the session's urgent lane, never behind the
+// device's other requests (a transfer's wait for its result, a park's look at the lot, a re-INVITE, a read of vox-agent): a call to a
+// number FreeSWITCH's emergency route takes (limits.Emergency.Kept, as for D15), or a request naming a call the device holds that was made
+// so (one a newer session resumed: the session that made it knew already). A pickup is never one.
+//
+// The narrow match, never the limits' broad one (P6c review, 2026-12-12): 112, 1911 to 7911 and 1933 to 7933 may be colleagues'
+// extensions, and a call to one can be held, transferred and parked. On the urgent lane those waits would hold up a real 911 call sent
+// meanwhile. A Kept call is never transferred or parked, so the only wait on the lane is an emergency call's own re-INVITE.
+func (e *Engine) Urgent(s *session.Session, m protocol.Message) bool {
+	switch b := m.Body.(type) {
+	case protocol.Call:
+		return e.d.Limits.Emergency().Kept(b.To)
+	case protocol.Pickup:
+		return false
+	}
+	c := e.own(s, protocol.CallOf(m.Body))
+	if c == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return c.emergency
+}
+
 // dial places a device's outgoing call (docs/A1-PLAN.md §10.6 "Outgoing call"): the ack is {} once the INVITE is on its way; progress,
 // answered or bye follow. A call_id the device already holds is acked again without a second INVITE (a resent call).
 func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protocol.AckResult, *protocol.Error) {
@@ -64,10 +90,16 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 		return nil, nil
 	}
 	held := len(dev.calls)
+	landing := e.landing
+	e.landing = nil
 	e.mu.Unlock()
+	if landing != nil {
+		landing(s)
+	}
 	v, st := e.d.Store.Lookup(s.Device(), now)
 	// The broad match (§10.7) only lets a call through: past the limits, the drain and a stale registry. Whether the gateway may ever end
-	// the call (D15) is the narrow one, Kept: an internal extension such as 1911 or 112 is no reason to outlive a revocation.
+	// the call (D15), and whether its requests take the session's urgent lane (Urgent), is the narrow one, Kept: an internal extension
+	// such as 1911 or 112 is no reason to outlive a revocation, nor to put its transfer's wait in a 911 call's way.
 	emergency := e.d.Limits.Emergency().Is(to)
 	switch {
 	case st != registry.Active:
@@ -94,6 +126,13 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 	if dev.calls[callID] != nil {
 		e.mu.Unlock()
 		return nil, nil
+	}
+	// The count again, under the lock: an emergency call is placed on the session's urgent lane, beside the device's other requests
+	// (P6c), so another call may have been made since held was read. The bound of 16 holds for every call, the cap for the others (the
+	// limits' broad match, as Admit has it).
+	if n := len(dev.calls); n >= protocol.MaxListedCalls || !emergency && n >= protocol.MaxCalls {
+		e.mu.Unlock()
+		return nil, perr(protocol.ErrTooMany, "Too many calls; try again shortly.")
 	}
 	dev.calls[callID] = c
 	e.mu.Unlock()

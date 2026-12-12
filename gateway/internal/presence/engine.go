@@ -21,7 +21,8 @@ type Engine struct {
 func (e Engine) Handle(ctx context.Context, s *session.Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
 	switch m.Body.(type) {
 	case protocol.PresenceWatch:
-		snap, perr := e.Presence.Watch(ctx, s)
+		b := m.Body.(protocol.PresenceWatch)
+		snap, perr := e.Presence.Watch(ctx, s, b.Stale != nil && *b.Stale)
 		if perr != nil {
 			return nil, perr
 		}

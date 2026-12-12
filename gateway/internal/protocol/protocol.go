@@ -63,6 +63,9 @@ const (
 	FeatureTransfer = "transfer"
 	FeaturePark     = "park"
 	FeaturePresence = "presence"
+	// FeaturePresenceStale (P6c, 2026-12-12): a watch may ask to be told when its states go out of date (PresenceWatch.Stale), and is then
+	// sent Presence.Stale. Announced with presence only.
+	FeaturePresenceStale = "presence_stale"
 )
 
 // Direction is which side receives a message: the contract's to_gateway and to_device.
@@ -222,17 +225,23 @@ type Line struct {
 	Reason    string `json:"reason,omitempty"` // only when unavailable: registry_stale, credential_refused, no_credential, engine_unavailable
 }
 
-// PresenceWatch watches the device's own domain; acked with PresenceSnapshot.
-type PresenceWatch struct{}
+// PresenceWatch watches the device's own domain; acked with PresenceSnapshot. Stale true (feature presence_stale, P6c) asks to be told
+// when the states go out of date and when they are current again (Presence.Stale); nil leaves the field out, and false asks nothing.
+type PresenceWatch struct {
+	Stale *bool `json:"stale,omitzero"`
+}
 
 // PresenceUnwatch stops watching.
 type PresenceUnwatch struct{}
 
 // Presence is what changed, sent only to a device that is watching. Parked nil leaves the parked list out; an empty, non-nil Parked
-// sends [] (no call is parked now), which is not the same thing.
+// sends [] (no call is parked now), which is not the same thing. Stale (feature presence_stale, P6c; only to a watch that asked for it):
+// true, the gateway cannot read the states now and those the device holds are the last known; false, they are current again (the changes
+// since come with it); nil leaves it out (no change).
 type Presence struct {
 	Changes []PresenceState `json:"changes"`
 	Parked  []ParkedCall    `json:"parked,omitzero"`
+	Stale   *bool           `json:"stale,omitzero"`
 }
 
 // PresenceState is one extension's state.
@@ -327,6 +336,33 @@ type ParkResult struct {
 type PresenceSnapshot struct {
 	States []PresenceState `json:"states"`
 	Parked []ParkedCall    `json:"parked"`
+}
+
+// CallOf is the call a device's request names (its call_id), or "" for a request that names none (ice, presence_watch...).
+func CallOf(b Body) string {
+	switch b := b.(type) {
+	case Call:
+		return b.CallID
+	case Answer:
+		return b.CallID
+	case Decline:
+		return b.CallID
+	case CancelRequest:
+		return b.CallID
+	case Bye:
+		return b.CallID
+	case Reoffer:
+		return b.CallID
+	case DTMF:
+		return b.CallID
+	case Transfer:
+		return b.CallID
+	case Park:
+		return b.CallID
+	case Pickup:
+		return b.CallID
+	}
+	return ""
 }
 
 // Empty is the result of most acks: {}.

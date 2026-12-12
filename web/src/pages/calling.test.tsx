@@ -6,6 +6,7 @@ import * as API from '../api/fixtures'
 import type { Line, Links, MyDevice, PairingCode, TeamDevice } from '../api/types'
 import { FAKE_URL, FakeGateway, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
 import { lockName } from '../calling/lock'
+import { PRESENCE_STALE } from '../calling/copy'
 import { FakeSource, meWith, OWNER, renderApp, USER } from '../test/helpers'
 
 // The browser softphone through the whole app (docs/A1-PLAN.md §13.5): the real SignalingClient and CallingEngine of @photonvox/calling
@@ -1026,6 +1027,49 @@ describe('People and presence (P11)', () => {
     await available()
     await userEvent.click(within(list).getByRole('button', { name: 'Call Ada Front' }))
     await call('Ada Front')
+  })
+
+  it('when the gateway says its states are stale, the list shows them as last known, without parked calls, until they are current', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('On a call')).toBeInTheDocument())
+    expect(f.gateway.received.find((m) => m.type === 'presence_watch')?.body).toEqual({ stale: true })
+    expect(within(row(list, 'Ada Front')).getByText('On a call').closest('.ph-badge')).toHaveClass('ph-badge-warning')
+    f.gateway.presenceStale(true)
+    expect(await within(list).findByText(PRESENCE_STALE)).toBeInTheDocument()
+    const badge = within(row(list, 'Ada Front')).getByText('On a call').closest('.ph-badge') as HTMLElement
+    expect(badge).toHaveClass('pv-presence-stale')
+    expect(badge).not.toHaveClass('ph-badge-warning')
+    expect(badge).toHaveTextContent('On a call, last known')
+    expect(screen.queryByRole('region', { name: 'Parked calls' })).toBeNull() // a stale slot is not offered for pickup
+    // The transfer picker shows them as last known too.
+    await available()
+    await userEvent.click(within(list).getByRole('button', { name: 'Call Cy Annex' }))
+    const card = await call('Cy Annex')
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent(/^0:0\d/))
+    await userEvent.click(within(list).getByRole('button', { name: 'Transfer to Ada Front' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Transfer Cy Annex' })
+    expect(within(within(dialog).getByRole('button', { name: /Ada Front/ })).getByText('On a call').closest('.ph-badge')).toHaveClass('pv-presence-stale')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    // Current again, with what changed meanwhile.
+    f.gateway.presenceStale(false, [{ extension: '100', state: 'available', since: T }])
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('Available').closest('.ph-badge')).toHaveClass('ph-badge-ok'))
+    expect(within(list).queryByText(PRESENCE_STALE)).toBeNull()
+    expect(screen.getByRole('region', { name: 'Parked calls' })).toBeInTheDocument()
+  })
+
+  it('a gateway without presence_stale is watched as before: no stale asked, the states shown as current', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE, features: ['hold', 'dtmf', 'transfer', 'park', 'presence'] } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('On a call')).toBeInTheDocument())
+    expect(f.gateway.received.find((m) => m.type === 'presence_watch')?.body).toEqual({})
+    f.gateway.presenceStale(true, [{ extension: '100', state: 'available', since: T }])
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('Available')).toBeInTheDocument())
+    expect(within(list).queryByText(PRESENCE_STALE)).toBeNull()
   })
 
   it('a gateway without presence: the list without states, and nothing asked', async () => {
