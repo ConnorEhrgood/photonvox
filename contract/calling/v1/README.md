@@ -90,9 +90,11 @@ it keeps until the far end hangs up or the device sends `bye` for it (D15).
 
 **The order of a device's requests:** the gateway answers them one at a time, in the order sent, and some wait on the engine for seconds (a
 transfer's result, a park's slot, a re-INVITE, a first presence read). **An emergency call never waits behind them** (2026-12-12, A1-PLAN
-P6c): a `call` to an emergency number (911 or 933, with an outside-line digit or a `*NN` code before it, 112, and the gateway's own extra
-numbers) and every later request naming that call are answered beside the others at once, in their own order, and so is `ice` (it waits
-on nothing and changes nothing, and a device may ask for fresh servers just before it dials). So a device may get a 911 call's ack, or an
+P6c): a `call` to a number the engine's emergency route takes (911 or 933, alone, after an outside-line 8 or 9, or after a `*NN` code,
+and the gateway's own extra numbers as listed) and every later request naming that call are answered beside the others at once, in their
+own order, and so is `ice` (it waits on nothing and changes nothing, and a device may ask for fresh servers just before it dials). A call
+to 112, 1911 or another number that may be a colleague's extension is not one: it can be held, transferred and parked, and those waits
+must never hold up a 911 call. So a device may get a 911 call's ack, or an
 `ice` ack, before the ack of a transfer it sent first; every other ack keeps the order its request was sent in, and one call's acks
 always do.
 
