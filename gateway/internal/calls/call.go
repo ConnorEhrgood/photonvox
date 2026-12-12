@@ -42,8 +42,13 @@ type call struct {
 
 	controlled   bool        // the device's current session holds it (made in it, or listed in its resume)
 	orphan       *time.Timer // the grace while no session holds it
-	transferring bool        // a REFER was accepted: FreeSWITCH's BYE is the transfer's
+	transferring bool        // a REFER was accepted (or is out): FreeSWITCH's BYE is the transfer's
 	canceled     bool        // the device gave up its outgoing call
+	// referring: a REFER of the device's (a transfer or a park) is out, unanswered. FreeSWITCH's BYE meanwhile still ends the call at once,
+	// but whether it was the transfer's or the far end's is known only from the REFER's answer, so the device's bye waits for it (byeHeld;
+	// referred tells it). The REFER is answered within its request time, so the bye is never held longer.
+	referring bool
+	byeHeld   bool
 
 	decide chan decision // an incoming call while it rings: the device's answer or decline, or the gateway's stop
 	done   chan struct{} // closed when the call ends
@@ -188,16 +193,21 @@ func (e *Engine) inDialog(c *call) func(*sipua.Request) {
 			c.order.Lock()
 			defer c.order.Unlock()
 			e.mu.Lock()
-			reason, ended := "remote_hung_up", c.ended
-			if c.transferring {
-				reason = "transferred"
+			ended, held := c.ended, c.referring
+			// A REFER still out: the call ends now, as FreeSWITCH says, but its bye is told once the REFER is answered (referred), which
+			// says whether this BYE was the transfer's or the far end's.
+			if !ended && held {
+				c.byeHeld = true
 			}
+			bye := protocol.Bye{CallID: c.id, Reason: byeReason(c)}
 			e.mu.Unlock()
 			if ended {
 				return
 			}
-			e.logCall("the far end hung up", "call_ended", c, "reason", reason)
-			e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
+			if !held {
+				e.logCall("the far end hung up", "call_ended", c, "reason", bye.Reason)
+				e.tell(c, bye)
+			}
 			e.end(c)
 		case "INVITE":
 			e.remoteReoffer(c, r)
@@ -208,6 +218,36 @@ func (e *Engine) inDialog(c *call) func(*sipua.Request) {
 			r.Respond(200, "OK")
 		default:
 			r.Respond(501, "Not Implemented")
+		}
+	}
+}
+
+// byeReason is why FreeSWITCH's BYE ended c, as the device's bye says it: transferred while a transfer or park of the device's is accepted
+// (or still out), else remote_hung_up. e.mu is held.
+func byeReason(c *call) string {
+	if c.transferring {
+		return "transferred"
+	}
+	return "remote_hung_up"
+}
+
+// referred: the device's REFER on cs (a transfer or a park; an attended transfer names both its calls) was answered, accepted or not. A BYE
+// that came while it was out is told now, with the reason the answer settles: transferred when the REFER was accepted, else
+// remote_hung_up (the far end hung up as the transfer or park began, and the REFER failed with it, 481).
+func (e *Engine) referred(accepted bool, cs ...*call) {
+	for _, c := range cs {
+		e.mu.Lock()
+		c.referring = false
+		if !accepted {
+			c.transferring = false
+		}
+		held := c.byeHeld
+		c.byeHeld = false
+		bye := protocol.Bye{CallID: c.id, Reason: byeReason(c)}
+		e.mu.Unlock()
+		if held {
+			e.logCall("the far end hung up", "call_ended", c, "reason", bye.Reason)
+			e.tell(c, bye)
 		}
 	}
 }

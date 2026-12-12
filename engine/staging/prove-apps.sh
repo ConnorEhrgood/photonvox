@@ -23,8 +23,9 @@
 # Not automated (each named where it falls; the lead does them by hand): L2 #7's self or admin route when its token is not given; L2 #11's
 # allocation toward 10.10.0.80 (turnutils_uclient); #14 (limit_max, an ICE restart after a network drop); #15 (the web softphone, P10);
 # and in #16 the SIGTERM drain, --rollback (it proves something only while vox-gateway.prev is another build; #16 prints what it is),
-# set-gateway off and the swarm (seed-domain left vox-agent in 0.4.0; FusionPBX's upgrade.php --defaults is a by-hand check, A1-PLAN §12.8 #8). L2 #6's "slot reported" stays red while a park's slot never reaches the device (open for
-# P6/P7, docs/A1-PLAN.md §12.7 as built); the pickup still runs from valet_info's slot.
+# set-gateway off and the swarm (seed-domain left vox-agent in 0.4.0; FusionPBX's upgrade.php --defaults is a by-hand check, A1-PLAN §12.8 #8).
+# L2 #6's "slot reported" is the gateway's slot reaching the device (docs/A1-PLAN.md §12.7 as built); were it missing, the pickup would
+# still run from valet_info's slot.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -51,7 +52,7 @@ PROOFS_M2=(
   "3  browser to browser (202 rings the app only): audio both ways"
   "4  ring together: the desk phone answers first, then the browser first; the other stops (answered_elsewhere, CANCEL cause=200)"
   "5  blind and attended transfer from the browser; nothing left in show channels"
-  "6  park from one browser, pickup from another: the slot reported by the gateway (red until P6/P7 settle the late ack), audio after"
+  "6  park from one browser, pickup from another: the slot reported by the gateway, audio after"
   "   pickup (from valet_info's slot when the gateway gave none)"
   "7  sign-out (self with \$A1_SELF_TOKEN, admin with \$A1_ADMIN_TOKEN, in turn; else the system's path), a device on a call to 201:"
   "   from the API call to signed_out/4410, to its registration gone from apps, to 201's BYE; \$A1_SIGNOUT_TRIES tries (20), each p95"
@@ -320,9 +321,10 @@ if want 6; then
     note "the gateway gave no slot; valet_info says ${slot:-none} (used for the pickup only)"
   fi
   check "Ada parks an outside call: parked, and one slot found (the gateway's or valet_info's)" "$(field "$p" reason)/$([ -n "$slot" ] && echo slot)" parked/slot
-  # L2 #6's "slot reported" is the gateway's slot reaching the device. It stays red while the gateway's ack (with the slot) comes after the
-  # call ended as parked and is dropped (open for P6/P7, docs/A1-PLAN.md §12.7 as built); the pickup below still runs, from valet_info.
-  check "  the gateway reported the slot to the device (L2 #6; open for P6/P7 while it fails)" "$([ -n "$gslot" ] && echo reported)" reported
+  # L2 #6's "slot reported" is the gateway's slot reaching the device: it tells FreeSWITCH's bye of the parked leg at once and the slot in
+  # the park's ack after it, and the device's call waits for the ack (docs/A1-PLAN.md §12.7 as built). Were it red, the pickup below would
+  # still run, from valet_info.
+  check "  the gateway reported the slot to the device (L2 #6)" "$([ -n "$gslot" ] && echo reported)" reported
   if [ -n "$slot" ]; then
     r=$(ask cy pickup "$slot"); m=$(ask cy measure 4); ask cy hangup > /dev/null
     check "cy picks up slot $slot: audio (the caller's tone)" "$(field "$r" state)/$(audible "$m")" active/yes

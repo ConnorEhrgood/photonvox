@@ -479,7 +479,8 @@ func TestScenario06Transfer(t *testing.T) {
 	ackErr(t, a, protocol.ErrUnknownCall)
 }
 
-// Scenario 7: park learns its slot from vox-agent's live (null when two appear); pickup dials the slot back.
+// Scenario 7: park learns its slot from vox-agent's live (null when two appear); pickup dials the slot back. park_test.go holds the rest:
+// the order of the bye and the ack, parks at once, the budget, emergency calls, and a BYE while the REFER is out.
 func TestScenario07ParkAndPickup(t *testing.T) {
 	b := newBed(t)
 	ada := b.add("u-ada", domainA)
