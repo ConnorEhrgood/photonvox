@@ -41,6 +41,9 @@ def overrides(target: str) -> list[tuple[str, str]]:
     """What the apps profile sets whatever internal holds (A1-PLAN §12.1's table)."""
     return [
         ("sip-ip", LOOPBACK), ("sip-port", str(SIP_PORT)), ("ws-binding", f"{LOOPBACK}:{WS_PORT}"),
+        # internal's ext-sip-ip ($${external_sip_ip}) would make FreeSWITCH advertise its LAN address in the profile's URL, Contact and
+        # Via towards the gateway on 127.0.0.1 (seen in L1 on CT 610: sip:mod_sofia@10.10.0.60:5090). Media keeps ext-rtp-ip.
+        ("ext-sip-ip", LOOPBACK),
         ("inbound-codec-prefs", CODECS), ("outbound-codec-prefs", CODECS),
         ("apply-candidate-acl", TARGETS[target]),
         ("auth-calls", "true"), ("accept-blind-reg", "false"), ("accept-blind-auth", "false"),
