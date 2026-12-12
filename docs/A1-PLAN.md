@@ -329,7 +329,7 @@ or says what they left open:
 - **Throttles** live in `routes/devices.THROTTLES` (`pair_ip`, `pair_all`, `pairing_make`, `enroll`); `conftest.clean()` clears them all.
 - **`manage demo remove`** also deletes the demo phone system's `phone_user_link`, `app_device`, `pairing_code` and `gateway_push` rows: a
   demo seeded again has the same phone system id, and they would come back with it.
-- **Left for P3:** the immediate push after an enrollment or a revocation (§8.4, a `BackgroundTasks` push in these routes), the revocation
+- **Left for P3** (built there, see P3 "Built"): the immediate push after an enrollment or a revocation (§8.4, a `BackgroundTasks` push in these routes), the revocation
   hooks of §8.5 (until then a person removed by the directory keeps their links and devices), refreshing `app_device.site_id` at
   publish, and on `demo remove` a `DELETE` of the demo's domain on its instance's gateway (when it has one), beside the rows deleted now.
   **For P10:** `GET /tenants/{tid}/devices` is the device list that narrows the "app only" note to people with no active device (§9.6).
@@ -355,6 +355,89 @@ or says what they left open:
 - `tests/unit/test_dashboard.py`: `apps` registrations are not counted as desk phones.
 
 **Done when:** `COVERAGE=1 scripts/remote-test.sh` passes, with `app/gateway/registry.py` added to CRITICAL at 100%.
+
+**Built (2026-12-12, branch `a1/p3`).** `app/gateway/registry.py` (CRITICAL), `client.py`, `sync.py` and `hooks.py` (the revocation hooks,
+split out of `sync.py`), `app/netaddr.py` (the inside-address rule, moved from `routes/platform.py` and shared), the hooks in the projection,
+`engine/service.py`, the device routes and the worker, the `manage` commands, the dashboard filter, `tests/api/fake_gateway.py`, and the
+tests the plan lists plus `tests/unit/test_gateway_client.py`. No migration: 0011's columns were enough. Where the build differs from §8.4–8.6,
+or settles what they left open:
+- **`registry.build(head, users, devices, links, secret_for, key, now) -> (body, content_hash)`**, then `stamp(body, revision, issued_at)`,
+  `plaintext()` (compact JSON, `ensure_ascii=False`, as `make_vectors.py`) and `seal()`. `head` carries the instance, phone system,
+  organization, domain and status: `active`, or `suspended` for any organization that is not active (a removed one has only tombstones);
+  `key` is the gateway secret, for the hash. A device is carried as active while it is not revoked, its user is published, and, when it was
+  enrolled with PhotonID, its person is still linked to its line (a paired device needs no link). So a hook that never ran still leaves
+  nothing callable that should not be. A credential outside the contract's form (8–128 printable ASCII) is sent as `null`. Lines are sorted
+  by user; devices are the active ones, then the tombstones, each sorted by id. A tombstone lasts until revocation plus 30 days (P5 treats one
+  past `until` as unknown), and over the 20,000 cap the newest are kept. The build reproduces `samples/registry.1.json` and `registry.2.json`,
+  and the seal reproduces `vectors.json` `seal` and `samples/envelope.1.json`, byte for byte. Every mix of devices, links and states passes
+  `registry.schema.json` and the contract's reference judge.
+- **Due** means `gateway_push.revision > pushed_revision`. `bump` is one upsert (`revision = greatest(revision, pushed_revision) + 1`) and
+  takes the row's lock. Instead of a separate advisory lock, `push` locks that row (`FOR UPDATE`) and only then reads, afresh (sessions keep
+  rows across commits). So a change committed while a push is in flight leaves the phone system due for the next push (tested). Only a phone
+  system on an instance with a gateway that was not taken over in place (D11) is ever due. A domain outside the contract's form is never
+  pushed: the error is recorded.
+- **Timeouts (P1's note):** 2 s to connect and 3 s to answer, except a PUT, which gets 3 s plus 1 s per MiB of its body (19 s at 16 MiB). A
+  12 MiB PUT over a WireGuard path doing 8 Mbit/s takes about 13 s; nothing waits on a push but a background task or the worker's tick.
+- **Admin URL:** `http(s)://<inside address>:<port>` and nothing else, whatever the scheme: the admin API is never public (§10.2), and a
+  name could resolve anywhere.
+- **Immediate push:** enrolling, pairing, signing out, an admin's revocation and a link's change (PUT or DELETE) mark the phone system due,
+  then push it in a `BackgroundTasks` task. A route that writes through a system session marks it due in that transaction; the others
+  (vox_app has no grant on `gateway_push`) mark it due in a system session right after their commit. A failure there is logged, and the
+  sweep catches the phone system within five minutes. A push that fails stays due for the worker.
+- **Worker:** `push_due` comes first every tick, and runs again after a tick that published, so a user a publish removed loses their devices
+  then, not a tick later. The sweep runs every 300 s. One phone system or instance that fails never holds the others up.
+- **Sweep:** as §8.4, and:
+  - A gateway whose status names another instance is trusted for nothing: no last-seen times, no idle sign-outs, no pushes.
+  - Idle sign-outs happen only after that instance's `seen` was read, so a gateway vox-api cannot reach never makes devices look idle.
+  - `last_seen_at` is never set later than now.
+  - Device ids and domains vox-api does not hold there are logged as counts.
+  - `gateway_status` is `{read_at, status, error?}`, and the last good status is kept beside an error.
+- **Hooks** (`hooks.py`; the table in its docstring):
+  - **Extra causes:** a role this build does not know (no access) is an access removal, an archived organization (`removed`) is an
+    organization removal, and a change between active and suspended marks the phone system due.
+  - **Ending a link ends the line:** every active device on it is signed out, paired ones too, as P2's unlink does. A person's own
+    devices on lines linked to someone else are signed out as well, without touching that line.
+  - **Locking:** the line's advisory lock comes first (`hooks.line_lock`, which the routes now call too, so they cannot drift apart), then
+    the rows.
+  - **Order of arrival:** when the directory removes an organization's access rows before the organization, its lines end as
+    `access_removed`.
+  - **`after_publish`** cancels the codes of users gone first (a pairing holds its code's row while it pairs). It then ends those users'
+    lines as `user_removed` (actor `publish`), refreshes `site_id`, and marks the phone system due.
+  - **Where it runs:** in `_publish`, and in `_fail` (only marking it due, when the engine was written: extensions written again get new
+    SIP passwords). Both run in a savepoint, and a failure is logged and noted on the version; it never undoes a publish the engine holds.
+- **Commands:**
+  - **`set-gateway`:** the secret is 32 or more printable characters, proved by a signed status whose `instance_id` must be this
+    instance's. The device URL is `wss://<host>[:port]/v1/device`, and in production an address that is not global, `localhost` or
+    `*.localhost` is refused. Every phone system on the instance is then due.
+  - **`gateway-status`:** also stores the status, and lists what each phone system was last sent.
+  - **`pairing-code`:** refused when its output is a terminal. It follows the route's rules through the shared
+    `routes.devices.issue_code` and is audited as the operator.
+  - **`demo remove`:** deletes the demo's domain from its instance's gateway first, when the instance has one.
+- **P4's open point, decided: `set-gateway <x> off` is refused while a published user on the instance rings `app` or `desk`**, and the
+  refusal names them (§9.6).
+  - **Why no silent reset:** that would change customers' documents. To stop app calling at once, stop the gateway itself
+    (`systemctl disable --now vox-gateway`).
+  - **`set-gateway <x> off reset-ring`:** first publishes each such phone system from its published document, with only those users'
+    `ring` removed and the draft patched the same way, while the gateway is still on, so no call reaches nothing in between. It stops at
+    the first one that does not publish.
+  - **Every app device is signed out:** `off` signs out every active app device on the instance (`revoked`, by the operator) in the
+    transaction that clears the gateway's fields, because the DELETE tells each device to wipe its key (P5: `signed_out`, close 4410).
+    Turned on again, devices enroll again. **Connor: confirm** (§17 #21).
+  - **Deleting the domains:** then every domain is deleted, PhotonVox's and any other the gateway lists, with a 409 tried once more above
+    the gateway's revision. A domain that could not be reached is listed, with exit code 1 and the advice to stop the gateway.
+- **Dashboard:** `phones.apps` counts registrations on the `apps` profile, which never make a desk phone online; `web/src/api/types.ts`
+  gains the optional field.
+- **Left open:**
+  - **A direct grant that becomes a partner grant** leaves the person's links in place. P2's `_my_links` already gives such a link
+    nothing, and enrolling refuses it, but devices already enrolled keep calling until an admin unlinks them.
+  - **`set-gateway` takes a simulated instance too.** The gateway's own instance id is what binds it to one instance.
+
+*Done when, as run (2026-12-12):*
+- `make test-unit`: 1,249 passed, 3 skipped.
+- `COVERAGE=1 scripts/remote-test.sh` on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-p3`): 1,617 passed, 7 skipped (the staging-only tests and
+  two existing skips). `check_critical` is at 100% for every CRITICAL module, `app/gateway/registry.py` included, and so are `app/gateway/`
+  `sync.py`, `hooks.py` and `client.py`, and `app/routes/devices.py`.
+- `make test-web`: `tsc` passes, and 277 tests pass.
 
 ### P4: where calls ring (spec §9)
 
@@ -854,7 +937,7 @@ It never publishes an admin's unfinished draft. A test asserts the two versions 
   - for pages, whether an app-only member's desk phone should take pages is for Connor (§17 #20).
 - **The note under "app only" follows where unanswered calls go.** The note reads "Calls will go to voicemail until this person sets up the app." only when the site sends unreachable calls to voicemail and the user's voicemail is on. Otherwise it reads "Calls will go unanswered until this person sets up the app." (the site hangs up, or there is no box to take the call). The warnings themselves wait for P2: "app only with no device" and "desk only with no desk phone" need the device list (§8.3). Until then the API returns no warning, and the note shows under every app-only choice. P2 or P10 narrows it to people with no active device.
 - **Desk only stays the gateway's.** The plan carries `"ring": "desk"` and the builder writes nothing for it. P3's registry build must leave a desk-only user's devices unregistered (D10).
-- **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result.
+- **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result. *P3 (2026-12-12): both. `off` is refused while a published user rings `app` or `desk`, naming them; `off reset-ring` first publishes those phone systems with them ringing everywhere (P3 "Built").*
 
 ---
 
@@ -1679,6 +1762,7 @@ P12 writes these files as proposals. Nothing runs without Connor's go, per comma
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
 | 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
 | 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
+| 21 | `set-gateway <instance> off` (the instance's kill switch) signs every app device there out, because the gateway's DELETE tells each one to wipe its key; it is refused while a user rings "app only" or "desk only", unless `reset-ring` republishes them ringing everywhere first (P3) | Confirm |
 
 ## 18. Not in A1
 
