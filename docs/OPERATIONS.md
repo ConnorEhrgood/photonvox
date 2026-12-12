@@ -96,7 +96,8 @@ A1a").
 - **Logs:** `journalctl -u vox-gateway` (JSON lines, `service=vox-gateway`; never SDP, SIP text, credentials, nonces, signatures or pairing
   data; outside numbers as their last four digits). Events worth a search: `connect_refused`, `address_blocked`, `signed_out`,
   `fs_unreachable` and `fs_connected`, `registry_put`/`registry_delete` with a status other than 200, `presence_poll_failed`,
-  `presence_stale`, `drain_start`, `listener_failed`. coturn logs to syslog.
+  `presence_stale`, `drain_start`, `listener_failed`, `connection_refused` (an address over the cap on connections before the upgrade; at
+  most one line a minute per address). coturn logs to syslog.
 - **On staging:** `scripts/staging-check.sh` before and after every change (A1's checks are listed in its header).
 
 ## 6. Troubleshooting
@@ -110,7 +111,8 @@ A1a").
 | *Offline: credential refused* | FreeSWITCH refused the extension's password (403, or challenged again) | The extension's password changed on the engine without a publish; republish. Retried every 5 minutes |
 | *Offline: engine unavailable* | The gateway cannot reach the `apps` profile | `journalctl -u vox-gateway` (`fs_unreachable` names the reason); `fs_cli -x 'sofia status profile apps'`; on staging, the guard table drops 5060-5099 to 127.0.0.1, which is why the profile is on 5190/5191 |
 | The device connects, but calls fail `488` | FreeSWITCH found no ICE candidate it accepts (its candidate ACL: `wan.auto` in production, `rfc1918.auto` on staging) | The device must gather a STUN or TURN candidate; coturn up; `VOX_GATEWAY_STUN_URLS` and `_TURN_URLS` |
-| Relay-only networks fail, others work | coturn down, its ports not forwarded, or (behind NAT) the relayed address or the peer not reachable | §10; `staging-check.sh`'s coturn checks; on CT 600 the `photonvox-a1-turn-local` nat line |
+| Relay-only networks fail, others work | coturn down, its ports not forwarded, or (behind NAT) the relayed address or the peer not reachable | §10; `staging-check.sh`'s coturn checks; on CT 600 the two `photonvox-a1-turn-local` nat lines (`a1-firewall.sh check` says whether coturn's are live and saved) |
+| New devices cannot connect for a while; `connection_refused` in the log | One address (or /64) holds 20 connections that have not upgraded, or all addresses together 1,000 (a scan or an attack; a connection is held at most 10 s) | Connected devices and calls are not affected. The addresses are in the log lines; block one at the firewall if it persists |
 | Desk phones do not ring an app user, but the app rings | `ring` is `app` (app only) | Where calls ring, on the Users page |
 | A transfer from the app reads "timeout" though it went through later | `confirm-blind-transfer`: FreeSWITCH reports when the target answers, after the gateway's 9 s | Expected (A1-PLAN P6b caveats); the device then hears `bye {transferred}` |
 | `set-gateway … off` is refused | A published user rings `app` or `desk`, or a version is queued or publishing | `off reset-ring` publishes everyone ringing everywhere first; or wait for the publish. To stop app calling at once: `systemctl disable --now vox-gateway` |
@@ -136,7 +138,8 @@ Never print one: the installers take secrets on standard input and compare by ha
 
 - **vox-gateway:** about 7.6 MB resident with a handful of devices (L1 on CT 610); in tests about 115 KiB of heap per connected device
   (scenario 20, with fakefs and the fake devices in the same process), so 5,000 sessions fit its `MemoryMax=256M` (`GOMEMLIMIT=200MiB`).
-  Limits: 5,000 sessions, 20 sockets and 30 upgrades a minute per address, 20 messages a second per session; per device 3 calls (16 with
+  Limits: 20 connections per address and 1,000 in all before their upgrade (each held at most 10 s), 5,000 sessions, 20 sockets and 30
+  upgrades a minute per address, 20 messages a second per session; per device 3 calls (16 with
   emergency calls), 10 attempts a minute; 20 per extension and 200 per organization a minute. Registrations are paced at 50 a second.
   L2's 200-device swarm with 8 browser calls (memory and CPU on CT 610) is still to run.
 - **FreeSWITCH:** about 2.5% of one core per app call with Opus ↔ G.711 transcoding (SPIKES §2a: 8 calls, 21% of a core on staging's
@@ -158,8 +161,9 @@ SDP through, and serves from a sealed registry that vox-api pushes.
   `TimeoutStopSec=360`, `KillMode=mixed`, five failed starts in 300 s stop the retries. On CT 600 the drop-in
   `engine/live/vox-gateway-live.conf` makes it yield CPU and I/O to FreeSWITCH.
 - **Listeners:** the public one (devices; `wss://<name>[:port]/v1/device` only; TLS 1.2+; HTTP/1.1 only; no keep-alive: every answer that
-  is not an upgrade closes its connection), and the admin one (vox-api; never a wildcard or a public address; every route signed but
-  `/healthz` and `/readyz`).
+  is not an upgrade closes its connection; at most 20 connections per address (an IPv6 /64) and 1,000 in all that have not upgraded yet,
+  more closed at accept), and the admin one (vox-api; never a wildcard or a public address; every route signed but `/healthz` and
+  `/readyz`).
 - **What a restart does:** SIGTERM drains (A1-PLAN §10.9): new sockets 503, idle sessions told `going_away` (they reconnect in 2-5 s),
   INVITEs to devices 480 (the desk phone or voicemail carries on), new calls refused except emergency calls; then it waits up to
   `VOX_GATEWAY_DRAIN_MAX` (300 s) for calls to end, ends the rest but emergency calls, and unregisters every device (paced). Desk phones,
@@ -181,8 +185,9 @@ TURN for devices on networks that block UDP (decision 21): coturn on each engine
   with its own start held back (its stock configuration relays for anyone), held at its version, the configuration written whole, the secret
   on ssh's input. It refuses to install unless the **relay drop line** is live and saved: coturn checks a peer's address and never its port,
   so without the line anyone holding TURN credentials could reach every UDP port on the media address (snmpd, SIP) over `lo`. Behind NAT
-  (`--external-ip`, CT 600) it also requires the `photonvox-a1-turn-local` nat line that keeps coturn's traffic for the public address on the
-  host.
+  (`--external-ip`, CT 600) it also requires the two `photonvox-a1-turn-local` nat lines that keep coturn's relay traffic for the public
+  address on the host (from the relay ports; from FreeSWITCH's RTP range to the relay ports; nothing else). While `/etc/turnserver.conf`
+  names an `external-ip`, `engine/live/a1-firewall.sh apply` refuses any address but that one (a bare `apply` would take the lines away).
 - **Peers:** every address is denied but FreeSWITCH's media address (and, behind NAT, its public address); UDP relay only
   (`no-tcp-relay`), no loopback or multicast peers; quotas 12 per credential, 1,200 in all; TLS 1.2+ on 5349.
 - **What a restart drops:** relayed app calls only. Direct (non-relayed) app calls, desk phones and everything else carry on.

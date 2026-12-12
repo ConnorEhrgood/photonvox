@@ -10,9 +10,10 @@ reached** (9 of 9) and **M2's proofs 1-13 pass but one check**: proof 13's trans
 default blind transfer answers 200 before its dial plan runs. P6c fixed it in code (the `apps` profile's `confirm-blind-transfer`, and an
 emergency call that never waits behind a transfer); **the lead still has to install P6c's gateway and the profile on CT 610 and rerun proofs
 5, 6 and 13**. Proofs 14-16 (by hand and operational) and L3 (presence on staging) are still to run. The security review found two gateway
-issues (fixed, with tests) and one production design gap (TURN behind CT 600's NAT: an installer option and a firewall line, tested on a
-fake engine, unproven on a real NAT). **GATE A1 is ready for Connor's review once the lead's P6c step and proofs 14-16 are done.** Nothing
-in production changed.
+issues (fixed, with tests) and one production design gap (TURN behind CT 600's NAT: an installer option and firewall lines, tested on a
+fake engine, unproven on a real NAT); its own review found three more gateway and firewall issues and gaps in the GATE A1a steps, all
+fixed (Appendix C, items 4-9). **GATE A1 is ready for Connor's review once the lead's P6c step and proofs 14-16 are done.** Nothing in
+production changed.
 
 ---
 
@@ -42,7 +43,8 @@ stack on LXC 800 holds the A1 test organization (`a1.vox.test`).
 
 ## 2. Tests: where they ran
 
-On P12's branch (`a1/p12`), 2026-12-12; no API code changed in P12, so the API suite is the branch's own.
+On P12's branch (`a1/p12`), 2026-12-12, run again after the fixes to the review of P12 (Appendix C, items 4-9); no API code changed in P12,
+so the API suite is the branch's own.
 
 | Suite | Where | Result |
 |---|---|---|
@@ -53,18 +55,18 @@ On P12's branch (`a1/p12`), 2026-12-12; no API code changed in P12, so the API s
 | `pytest engine/tests` | the runner (a real PostgreSQL 15, the fake engine) | see §2a |
 | `pytest agent/tests` | the runner | see §2a |
 | `govulncheck ./...` (v1.10.0, Go 1.27.5) | the runner | No vulnerabilities found |
-| `gateway/scripts/build.sh` twice | the runner | the same SHA-256 both times (`7354f70f…` at P12's head) |
+| `gateway/scripts/build.sh` twice | the runner | the same SHA-256 both times (`4089b821…` at `135ed59`, P12's last code commit; the version names the commit, so each commit builds its own) |
 
 ### 2a. The runner's suites at P12's head
 
-All passed, run once each in sequence on the runner (2026-12-12, at P12's last code commit):
+All passed, run once each in sequence on the runner (2026-12-12, at P12's last code commit, `135ed59`):
 
 | Suite | Result |
 |---|---|
-| `make test-gateway` | vet clean; every package passes under `-race`; the gate's self-test (10 cases) and every target at 100%: `internal/devauth` (42 statements), `internal/registry` (349), `internal/limits` (129), `internal/session/revoke.go` (35), `internal/presence/derive.go` (23), `presence.go` (284). `internal/config` at 100% (not gated), `cmd/vox-gateway` 90.5% |
+| `make test-gateway` | vet clean; every package passes under `-race`; the gate's self-test (10 cases) and every target at 100%: `internal/devauth` (42 statements), `internal/registry` (349), `internal/limits` (154, with the listener), `internal/session/revoke.go` (35), `internal/presence/derive.go` (23), `presence.go` (284). `internal/config` at 100% (not gated), `cmd/vox-gateway` 91.1% |
 | `make test-calling` | both type checks, `check-typed`, 19 files, **1,083 tests** (the testbed's e2e among them, not skipped); statements 100%, branches 99.53%, functions 100%, lines 100% |
 | `make test-web` | tsc clean, **553 tests**; with `--coverage`: statements 98.90%, branches 93.12%, functions 98.41%, lines 99.45% (P6c's, unchanged: P12 changed no web code) |
-| `pytest engine/tests` | **154 passed** (a real PostgreSQL 15; the harness in headless Chromium and against the testbed; P12's `test_a1_live.py` and the coturn and gateway-settings tests among them) |
+| `pytest engine/tests` | **156 passed** (a real PostgreSQL 15; the harness in headless Chromium and against the testbed; P12's `test_a1_live.py` and the coturn and gateway-settings tests among them) |
 | `pytest agent/tests` | **129 passed** |
 
 ## 3. Verified where
@@ -83,7 +85,9 @@ BUILD-GUIDE A1's done-when, item by item:
 | vox-api stopped, calls still work | **Yes.** L2 #8 (calls in and out; the gateway restarted while the API was down served from disk) | scenario 16 |
 | Security review of the gateway and the device enrollment | **Done** (Appendix C; §15.1 signed in Appendix A) | |
 
-The rest of L2: **#9** (where calls ring: app only, desk only, voicemail, the unreachable hang-up; a ring-group and a page) pass; **#10** (a
+The rest of L2: **#9** (where calls ring: app only, desk only, voicemail, the unreachable hang-up) pass; its ring-group and page cases are
+only *recorded* by `prove-apps.sh` (A1-PLAN §9.6's open item), and what they showed is not in the docs yet (open: the lead copies it into
+A1-PLAN §9.6, which §17 #20 needs); **#10** (a
 page never rings an app; the gateway's 480 logged) pass; **#11** (relay through coturn over UDP, TCP and TLS) pass; **#12** (a replayed
 connect, another key, a wrong host: 4401 each) pass; **#13** (a blocked class and an international number refused as on a desk phone) pass
 but its transfer check (above). **Not run yet:** #14 (`limit_max` with three browsers, ICE restart after a forced drop), #15 (the web
@@ -101,7 +105,9 @@ engine made to look like CT 600).
 ## 4. What is needed from Connor
 
 - **To finish GATE A1 (the lead, on staging; Connor's OK only if a FreeSWITCH restart is needed):** P6c's gateway and the `apps` profile
-  again on CT 610, proofs 5, 6, 13; proofs 14-16; L3; then `webrtc.sh restore-spike` and the spike containers removed (A1-PLAN §14).
+  again on CT 610, proofs 5, 6, 13; proofs 14-16; L3; L2 #9's recorded ring-group and page results copied into A1-PLAN §9.6 (for §17 #20);
+  CT 610's snmpd bound to 127.0.0.1 (A1-PLAN §16 names CT 610 too; ENGINE.md, "Waiting for the lead"); then `webrtc.sh restore-spike` and
+  the spike containers removed (A1-PLAN §14).
 - **Decisions to confirm** (A1-PLAN §17): #1 D1 (SIP over WS to an `apps` profile on 127.0.0.1); #2 D10 (desk only by not registering, app
   only by a dial string); #11 D7 (partner staff never linked); #12 D15 and D16; #13 suspended organizations keep calling; #14 the 30-day and
   7-day numbers; #15 the dependencies; #19 the 911 call-back rule; #20 pages for app-only people; #21 `set-gateway off`'s behavior. And
@@ -123,10 +129,10 @@ and ran green at P12's head (§2).
 |---|---|
 | Connect: fresh single-use 32-byte nonce, 30 s; host bound from the device's own URL; P-256 only; 64-byte P1363 only (DER refused); uniform 4401; `signed_out`/4410 only after a valid signature by a tombstoned key | `internal/devauth` (100% gate): `TestANonceIsRandomSingleUseAndExpires`, `TestTheHostComesFromTheDevicesOwnURL`, `TestKeysThatAreRefused`, `TestSignaturesThatAreRefused`, `TestEverySignatureVector`, fuzz `FuzzParseSPKI`, `FuzzVerifyConnect`; `internal/session`: `TestEveryAuthenticationFailureIs4401`, `TestAKeyNotOnTheCurveIsRefused`, `TestATombstoneWithAValidSignatureIsToldToWipe`; staging L2 #12 (a replayed connect, another key, a wrong host: 4401 each) |
 | Revocation checked on every request of an open session. Revocation pushed within seconds (L2 #7). An emergency call in progress survives (D15) | `revoke_test.go` (100% gate): `TestEveryRequestChecksTheRegistry`, `TestASignOutReachesAnOpenSessionAtOnce`, `TestASignOutThatLandsWhileConnectingIsCaught`, `TestThePingerSignsOutADeviceTheRegistryNoLongerHolds`, `TestAnEmergencyCallSurvivesRevocation`; scenarios 9, 10; `test_gateway_push.py::test_a_sign_out_and_an_admin_revocation_reach_the_gateway_within_the_request`; staging L2 #7 (20 tries) |
-| Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate | `TestBeforeTheUpgrade`, `TestARequestThatIsNotAnUpgrade`, `TestOriginPatternsAreEscaped`, `TestSocketLimitsPerAddressAndOverall`, `TestTooManyFailedConnectsBlockTheAddress`, `TestNoConnectInTimeIs4408`, `TestFramesThatCloseTheSession`, `TestMessageLimits`; **P12:** `TestThePublicPortKeepsNoIdleConnection` (Appendix C, finding 1) |
+| Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate | `TestBeforeTheUpgrade`, `TestARequestThatIsNotAnUpgrade`, `TestOriginPatternsAreEscaped`, `TestSocketLimitsPerAddressAndOverall`, `TestTooManyFailedConnectsBlockTheAddress`, `TestNoConnectInTimeIs4408`, `TestFramesThatCloseTheSession`, `TestMessageLimits`; **P12:** `TestThePublicPortKeepsNoIdleConnection` (Appendix C, finding 1); the caps before the upgrade (20 connections per address, 1,000 in all): `TestTheListenerCapsConnectionsPerAddressAndInAll`, `TestTheListenerOverTCP`, `TestThePublicPortCapsConnectionsBeforeTheUpgrade` (finding 4) |
 | Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic | config `TestEachRefusal` (admin listen); `internal/admin`: `TestUnsignedWronglySignedStaleFutureAndReplayedRequestsAreRefused`, `TestABodyIsReadOnlyWithACurrentSignatureForARouteAndSmall`, `TestEachRouteHasItsOwnBodyCap`, `TestAdminRequestsAreBoundedInNumberAndPutsAreReadOneAtATime`, `FuzzSignatureHeader`; `internal/registry`: `TestTheRevisionRule`, `TestEverySemanticCase`; scenario 19; vox-api `admin_url_problem` (inside addresses only) in `test_gateway_client.py` |
 | Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential | `TestTheSealVectors`, `TestTheStateFileHoldsNoPlaintext` (envelope as received, 0600 in 0700), `FuzzOpenRegistry`; `test_gateway_push.py::test_only_lines_with_a_device_carry_a_credential_and_the_wire_carries_only_the_seal`; `test_gateway_registry.py`; config `TestEachCredentialRefusal` and "any VOX_GATEWAY_ variable it does not know refuses to start"; `gateway/vox-gateway.service` (`LoadCredential=` only; `test_a1_gateway.py` holds the unit) |
-| FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live` | config `TestEachRefusal` (`FS_WS` loopback); `apps_profile.py` invariants and `test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_literally`, `test_verify_db_fails_on_every_unsafe_setting`; staging: `apps-profile.sh verify` and `staging-check.sh` (127.0.0.1:5190/5191 only), and every app call in L1 and L2 ran as its extension (proof 13: the extension's call class applied); no ESL import in `gateway/`; vox-agent `test_vox_agent.py::test_the_gateways_secret_reads_live_and_nothing_else`. §12.8 item 6's probe (an unauthenticated REGISTER and INVITE answered 401/407) is not recorded in the docs |
+| FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live` | config `TestEachRefusal` (`FS_WS` loopback); `apps_profile.py` invariants and `test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_literally`, `test_verify_db_fails_on_every_unsafe_setting`; staging: `apps-profile.sh verify` and `staging-check.sh` (127.0.0.1:5190/5191 only), and every app call in L1 and L2 ran as its extension (proof 13: the extension's call class applied); no ESL import in `gateway/`; vox-agent `test_vox_agent.py::test_the_gateways_secret_reads_live_and_nothing_else`. **Open:** §12.8 item 6's probe (an unauthenticated REGISTER and INVITE answered 401/407) is not recorded in the docs |
 | Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership | scenario 4 (a `to` with `@` refused, no INVITE), scenario 8 (ownership across two devices), scenario 18 (two domains), `domain_test.go`, `TestHashIsEscapedInSIPURIs`; `sipua` builds every request from fixed fields (one choke point, A1-PLAN P6) |
 | Limits with the emergency exemption (generated test); auto-answer refused | `TestTheEmergencyExemptionAcrossNumberForms`, `TestKeptIsWhatTheEmergencyRouteTakes`, `TestCallAdmission`; scenario 11 (rate limit, then 911 still reaches the fake), scenario 12 (auto-answer 480); `route.generated.test.ts` (the client); staging L2 #10 (a page: the gateway's 480 logged) |
 | Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets | scenario 21 (the canary sweep at the end of every scenario's bed), `TestRedactionCanaries`, `TestTheLineFormAndNumbers`, `TestSipgoLogsGoThroughTheRedactingLogger`; `TestServeEndToEnd` (the log holds no password, secret or key); no trace switch exists (`config.known`); `status.schema.json` and `internal/status` (counters only) |
@@ -174,7 +180,7 @@ and ran green at P12's head (§2).
 | A compromised gateway host | review (Appendix C): it holds credentials only for app lines on its instance; no ESL; no database; agent access `live` only; `apps` cannot be reconfigured from vox-api (D2) |
 | A compromised vox-api pushes a device with an attacker's key | inherent (A1-PLAN §15.2); every registry change follows an audited row change; the sweep logs devices vox-api does not hold |
 | coturn as a relay into the colo LAN | `staging-check.sh` and the installer's refusals; L2 #11's relay calls. The allocation toward 10.10.0.80 was not automated (named in `prove-apps.sh`) |
-| DoS on the gateway or FreeSWITCH | scenarios 11, 20; the session limits' tests; **P12:** no idle connection on the public port (Appendix C, finding 1); REGISTER pacing (scenario 14) |
+| DoS on the gateway or FreeSWITCH | scenarios 11, 20; the session limits' tests; **P12:** no idle connection on the public port, and at most 20 connections per address and 1,000 in all before their upgrade (Appendix C, findings 1 and 4); REGISTER pacing (scenario 14) |
 | Anything blocking 911 | `route.generated.test.ts`; scenarios 10, 11, 15; P6c's urgent lane (`urgent_test.go`, scenario 23); 911 never dialed on an engine |
 | XSS using the browser's key | CSP `script-src 'self'` (unchanged), the key non-extractable; review |
 
@@ -194,8 +200,8 @@ had two independent reviews when it was built; this pass looked for what falls b
    `Connection: Upgrade`; net/http handles a protocol switch apart). `TestThePublicPortKeepsNoIdleConnection`.
 2. **A public name that no device could sign for passed `-check`** (`internal/config`). `url.Parse` takes hosts such as `<gw.example>` or
    `gw_1.example` and ports 0 or 65536, so a mistyped (or placeholder) `VOX_GATEWAY_PUBLIC_NAMES` started a gateway that answered every
-   connect 4401. A name is now a DNS name or an IP address with a port of 1-65535. Six refusal rows in `TestEachRefusal`. (It also makes
-   `engine/live/vox-gateway-live.env`'s placeholders refuse, so it cannot be installed half-filled.)
+   connect 4401. A name is now a DNS name or an IP address with a port of 1-65535. Six refusal rows in `TestEachRefusal`. (With item 7
+   below, `engine/live/vox-gateway-live.env` is refused until every placeholder is filled.)
 3. **TURN behind CT 600's NAT (a production design gap; staging has no NAT).** In production the `apps` profile's candidate ACL is
    `wan.auto` and FreeSWITCH's SDP names its public address. coturn as installed reports its relayed address as 10.10.0.21, which
    `wan.auto` refuses, so a relay-only device would fail; and the peer a device asks for is the public address, which coturn refused. Simply
@@ -205,13 +211,44 @@ had two independent reviews when it was built; this pass looked for what falls b
    address on the host itself, where the drop line sees it; `engine/live/a1-firewall.sh apply <public ip>` writes it. Tests:
    `test_coturn_config_behind_nat_…`, `test_coturn_install_behind_nat_needs_the_local_delivery_line`,
    `test_the_proposal_files_fit_together_coturn_installs_behind_nat_after_the_live_firewall`. **Unproven on a real NAT:** DEPLOY.md's step
-   A9 proves it with relay-only calls before devices get the TURN servers.
+   A9 proves it with relay-only calls before anyone but the proof's devices enrolls. (Items 5 and 6 below changed the line into two.)
+
+**Fixed after a review of P12 itself (2026-12-12)**, each with a test that fails on the code before it:
+4. **The public port still had no cap before the upgrade** (`cmd/vox-gateway/serve.go`). Without keep-alive a connection closes after one
+   answer, but each TLS connection could still wait up to `ReadHeaderTimeout` (10 s) for its handshake and request, with no limit on how
+   many: the review's probe held 5,000 silent connections from one address (about 11.7 KB each), so one host could pass `MemoryMax=256M` or
+   `LimitNOFILE`, and five OOM kills in 300 s leave the unit stopped. `limits.Listener` now closes a connection at accept, before its
+   handshake, when its address (an IPv6 /64) holds 20 that have not upgraded or all addresses together 1,000; a connection gives its place
+   back when it closes or upgrades. `TestThePublicPortCapsConnectionsBeforeTheUpgrade` (fails without the listener, and without the
+   upgrade's release), `TestTheListenerCapsConnectionsPerAddressAndInAll`, `TestTheListenerOverTCP`.
+5. **`a1-firewall.sh apply` without the public address removed coturn's nat line** (live and saved, exit 0) while coturn ran with
+   `--external-ip`, reopening finding 3's hairpin. `apply` now refuses any address but the one `/etc/turnserver.conf`'s `external-ip`
+   names, and `check` and `a1-check.sh` say whether coturn's nat lines are live. `test_the_proposal_files_fit_together_…` (a bare apply
+   and another address, refused, the lines kept).
+6. **The nat line matched every UDP packet the host sent to its public address**, FreeSWITCH's SIP and media to anything there included;
+   and `undo` left the `*nat` table it had made in rules.v4, which boot's `iptables-restore` would then flush. Now two lines, from coturn's
+   relay ports and from FreeSWITCH's RTP range to the relay ports (`install.sh --external-ip` checks both); a table `apply` makes carries a
+   marker and goes with its last line. `test_the_live_firewalls_nat_lines_touch_only_what_coturn_and_freeswitch_exchange`,
+   `…_go_into_a_nat_table_already_there_and_undo_leaves_it`, and rules.v4 after `undo` equal to the file before.
+7. **STUN and TURN URLs took any printable text** (`internal/config`), so the live settings with only the instance id and the public name's
+   own line filled passed `-check` and handed devices `<…>` servers; and a public name with a port like `08443`, or a host whose last label
+   is a number (`1.2.3`, `010.010.000.060`), passed though a browser reads it otherwise. URLs are now `stun[s]:host[:port]` and
+   `turn[s]:host[:port][?transport=udp|tcp]` with a public name's rules for the host; such names are refused. New rows in `TestEachRefusal`;
+   `test_the_live_settings_are_refused_until_their_placeholders_are_filled_then_pass` (half filled, refused).
+8. **DEPLOY.md's GATE A1a steps:** the TURN sequence contradicted itself (A9 asked for empty TURN URLs during a proof that needs them,
+   through an installer that cannot change them): the servers are now set from A4, proved first in A9, and taken out by hand (with the
+   command) if the proof fails; HUEPC's test calls now end each window step that touches the engine (A1-A3, A5, A6), with 933 once at the
+   end; A7 says it upgrades the agent to 0.5.0, with a backup, the expected version and an undo that restores it.
+9. **Evidence stated too strongly here and in A1-PLAN §15.1:** the digest line's open part (§12.8 item 6's probe) is marked; L2 #9's
+   ring-group and page cases are called recorded, not passed; the build SHA names its commit; CT 610's snmpd is listed for the lead.
 
 **Accepted or open (not changed by P12; for the lead or Connor where marked):**
 1. **Unauthenticated sockets before `connect`** count against `VOX_GATEWAY_MAX_SESSIONS` for up to 10 s each, and a socket that sends
    nothing is closed 4408 without counting as a failed connect. With 30 upgrades a minute per address (an IPv6 /64), one address holds
    about 5 at a time; filling 5,000 takes about 1,000 addresses or /64s. A distributed attack on the app only (desk phones never depend on
-   the gateway). Open for a shared edge (R2); counting 4408 as a failure would be a small step if wanted.
+   the gateway). Open for a shared edge (R2); counting 4408 as a failure would be a small step if wanted. (Before the upgrade, item 4's
+   caps hold: 50 addresses, 20 connections each, can keep new devices out while they keep reopening them (each is held at most 10 s), but
+   nothing already connected is touched and the gateway stays within its memory.)
 2. **Presence across sites (P11's open item; for Connor).** Every device in a domain is sent every extension's state (the extension number
    and available/ringing/on a call/offline; never a name or a caller), while names come only from `GET /me/directory`, which a site-limited
    person sees for their sites only. Accepted for A1: it is the organization's own phone system, and a desk phone's BLF keys see the same

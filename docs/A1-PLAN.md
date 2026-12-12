@@ -1228,16 +1228,27 @@ threat model, Appendix C the security review of the whole A1 diff. Where the bui
   (a DNS name or an IP address with a port of 1-65535 now, `TestEachRefusal`); TURN behind CT 600's NAT (below). Accepted or open items are
   in GATE-A1.md's Appendix C (unauthenticated sockets before `connect`, presence across sites for Connor, staging's SIPp passwords on a
   command line, pairing timing, proxy variables).
+- **Fixed by the review of P12** (2026-12-12; GATE-A1.md Appendix C, items 4-9), each with a test that fails on the code before it: the
+  public port still had no cap on connections before their upgrade, each held up to `ReadHeaderTimeout` (now at most 20 per address and
+  1,000 in all, more closed at accept: `limits.Listener`, `TestThePublicPortCapsConnectionsBeforeTheUpgrade`); `a1-firewall.sh apply`
+  without the public address removed coturn's nat line while coturn relied on it (now refused while `/etc/turnserver.conf` names an
+  `external-ip`); the nat line matched every UDP packet for the public address (now two lines, coturn's relay traffic only); `undo` left
+  the `*nat` table it made in rules.v4 (now the file before A1 again); STUN and TURN URLs took any text, so the live settings half filled
+  passed `-check`, and a public name could carry a port or a numeric host a browser reads otherwise (`TestEachRefusal`'s new rows); and
+  DEPLOY.md's GATE A1a steps (the TURN sequence, HUEPC's test calls after each engine step, A7's agent upgrade to 0.5.0).
 - **TURN behind NAT (a deviation from §16's "coturn with a real certificate").** CT 600 is behind the colo's NAT (FreeSWITCH's autonat) and
   staging is not: with the production candidate ACL `wan.auto`, coturn's relayed address 10.10.0.21 would be refused, and the peer a device
   asks for is FreeSWITCH's public address. `engine/coturn/install.sh` gained `--external-ip <public ip>` (`external-ip=<public>/<listen>`,
-  the public address allowed as a peer), and refuses it unless a nat OUTPUT line commented `photonvox-a1-turn-local` (live and in
-  rules.v4) delivers UDP for the public address on the host itself, so the relay drop line still sees every relayed packet over `lo`.
-  Unproven on a real NAT: DEPLOY.md's step A9 proves it with relay-only calls before devices are given the TURN servers.
+  the public address allowed as a peer), and refuses it unless two nat OUTPUT lines commented `photonvox-a1-turn-local` (live and in
+  rules.v4) deliver on the host itself the UDP for the public address from coturn's relay ports (any destination port) and from
+  FreeSWITCH's RTP range to the relay ports, so the relay drop line still sees every relayed packet over `lo` and nothing else the host
+  sends to its public address is touched. Unproven on a real NAT: DEPLOY.md's step A9 proves it with relay-only calls before anyone but
+  the proof's devices enrolls (the TURN servers are in the gateway's settings from A4; A9 says how to take them out if the proof fails).
 - **The proposal files** (§16), in `engine/live/`, never run: `a1-check.sh` (read-only checks), `a1-firewall.sh` (the lines for CT 600:
-  8782 from 10.2.1.5 on wg-mgmt, devices and TURN from anywhere, the relay drop line, the nat line), `apps-profile.sh` (staging's script run
-  on the engine itself with the production render; never a FreeSWITCH restart), `vox-gateway-live.env` (refused by the gateway's own
-  `-check` until live-a's instance id and the public name are filled in), `vox-gateway-live.conf` (a drop-in: the gateway yields CPU and
+  8782 from 10.2.1.5 on wg-mgmt, devices and TURN from anywhere, the relay drop line, the two nat lines; once coturn is set up behind NAT,
+  `apply` refuses any address but coturn's), `apps-profile.sh` (staging's script run on the engine itself with the production render; never
+  a FreeSWITCH restart), `vox-gateway-live.env` (refused by the gateway's own `-check` until every placeholder is filled: live-a's instance
+  id, and the public name in the names and the STUN and TURN URLs), `vox-gateway-live.conf` (a drop-in: the gateway yields CPU and
   I/O to FreeSWITCH), `coturn-live.conf` (the installer's render behind NAT, for review). snmpd's bind and Opus are commands in DEPLOY.md.
   `engine/tests/test_a1_live.py` runs them against the fake engine made to look like CT 600 (the fake's iptables gained the nat table).
 - **Docs:** a new [OPERATIONS.md](OPERATIONS.md) (the suite's eight sections, then vox-gateway and coturn); ENGINE.md's "A1 on staging"
@@ -1246,7 +1257,8 @@ threat model, Appendix C the security review of the whole A1 diff. Where the bui
   the lead's (L0, L1, L2) and are unchanged.
 - **Done when, as run (2026-12-12):** see GATE-A1.md §2 for the numbers: `make test-gateway` (vet, `-race`, the 100% gate), `make
   test-calling` (with the testbed's e2e), `make test-web`, `pytest engine/tests`, `pytest agent/tests`, and `COVERAGE=1 scripts/remote-test.sh`
-  on LXC 800 (`photonvox-test-p12`) all pass; `govulncheck` clean; `gateway/scripts/build.sh` gave the same SHA-256 twice.
+  on LXC 800 (`photonvox-test-p12`) all pass; `govulncheck` clean; `gateway/scripts/build.sh` gave the same SHA-256 twice. Run again after the
+  fixes to the review of P12 (GATE-A1.md §2).
 
 ### P13: optional, non-gating
 
@@ -2974,15 +2986,15 @@ Colleagues' states change within 3 s for ringing, on a call and back, for desk p
 ### 15.1 Checklist
 
 Sign each line with its test or evidence. *(Signed by P12, 2026-12-12: [GATE-A1.md](GATE-A1.md), Appendix A, gives each line's tests and
-staging evidence. Every line has evidence; two hold an open part, marked here.)*
+staging evidence. Every line has evidence; three hold an open part, marked here.)*
 
 **Gateway:**
 - [x] Connect: fresh single-use 32-byte nonce, 30 s; host bound from the device's own URL; P-256 only; 64-byte P1363 only (DER refused); uniform 4401; `signed_out`/4410 only after a valid signature by a tombstoned key.
 - [x] Revocation checked on every request of an open session. Revocation pushed within seconds (L2 #7). An emergency call in progress survives (D15).
-- [x] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate.
+- [x] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate. *(The caps hold before the upgrade too since P12's review: 20 connections per address, 1,000 in all.)*
 - [x] Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic.
 - [x] Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential.
-- [x] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`.
+- [x] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`. *(Open part: §12.8 item 6's probe, an unauthenticated REGISTER and INVITE to `apps` answered 401/407, is not recorded in the docs; the render's tests and every L1/L2 call running as its extension are the evidence: GATE-A1.md Appendix A.)*
 - [x] Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership.
 - [x] Limits with the emergency exemption (generated test); auto-answer refused.
 - [x] Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets.
@@ -3031,13 +3043,14 @@ staging evidence. Every line has evidence; two hold an open part, marked here.)*
 
 P12 writes these files as proposals. Nothing runs without Connor's go, per command. *(Written 2026-12-12: `engine/live/a1-check.sh`,
 `a1-firewall.sh`, `apps-profile.sh`, `vox-gateway-live.env`, `vox-gateway-live.conf`, `coturn-live.conf`, and DEPLOY.md's "Proposed for GATE
-A1a"; behind CT 600's NAT coturn takes `--external-ip` and a nat line: P12 "Built".)*
+A1a"; behind CT 600's NAT coturn takes `--external-ip` and two nat lines: P12 "Built".)*
 - `engine/live/apps-profile.sh` (gate style, the same SQL template with `wan.auto` and CT 600's media addresses);
 - `engine/live/vox-gateway-live.{conf,env}`;
 - `engine/live/coturn-live.conf`, and CT 600's relay drop line (§12.6) in its rules.v4 and live before coturn is installed
   (`install.sh` refuses without it);
 - snmpd on CT 600 (and CT 610) answers community `public` on every address, as FusionPBX's installer leaves it; only iptables keeps it
-  in. Bind it to 127.0.0.1 (`agentAddress udp:127.0.0.1:161`) or drop the community, in the same window;
+  in. Bind it to 127.0.0.1 (`agentAddress udp:127.0.0.1:161`) or drop the community, in the same window *(CT 600: DEPLOY.md A1; CT 610:
+  the lead's staging step, GATE-A1.md §4)*;
 - a DEPLOY.md section "Proposed for GATE A1a" with the read-only checks first (free ports, `-i lo`, fail2ban `ignoreip`, the dial string identical to staging's, `mod_opus` present, `show calls count`), then one change at a time with its undo and test calls (inbound to each HUEPC number, outbound, 933 where supported).
 
 **Order on a new instance** (the gateway before the `apps` profile: the profile's confirm-blind-transfer keeps a park's transferor, and
@@ -3104,7 +3117,7 @@ only a gateway from P6c on hangs it up; P6c review, 2026-12-12):
 | 17 | The time of any FreeSWITCH restart on CT 610 (it takes the production demo down) | Avoided if `start` works; else a quiet hour he names |
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
 | 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
-| 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
+| 20 | Pages for *app only* people: in A1 apps never take pages (D16), and FusionPBX's page sends the page only where the dial string points (the app), so such a person gets no pages anywhere (§9.6) *(L2 #9 recorded what a ring group and a page did for an app-only person on staging, as `prove-apps.sh` notes; the results are not in the docs yet: open for the lead, GATE-A1.md §3)* | Pages ring their desk phones (L2 to find how), or confirm "no pages" and say so under the choice |
 | 21 | `set-gateway <instance> off` (the instance's kill switch) signs every app device there out, because the gateway's DELETE tells each one to wipe its key. It is refused while a user rings "app only" or "desk only", unless `reset-ring` republishes them ringing everywhere first, and while a version is being published there. It forgets the gateway before the DELETEs, so a DELETE that fails is not retried by running `off` again; the gateway is then stopped by hand (P3) | Confirm |
 
 ## 18. Not in A1

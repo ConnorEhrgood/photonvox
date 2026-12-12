@@ -15,7 +15,7 @@
 #   -A OUTPUT -d <public>/32 -p udp -m udp --sport <rtp range> --dport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination <media ip>
 # (engine/live/a1-firewall.sh apply <public ip> writes them on CT 600, and refuses to take them away while this configuration names the
 # address). The relay drop line then sees those packets over lo; nothing else the host sends to its public address is touched.
-# UNPROVEN on staging (no NAT there): GATE A1a proves it with relay-only calls on CT 600 before devices are given the TURN servers.
+# UNPROVEN on staging (no NAT there): GATE A1a proves it with relay-only calls on CT 600 before anyone but the proof's devices enrolls.
 # What it does on the engine:
 #   - checks first (nothing changed if one fails): 3478 and 5349 free or already coturn's; the relay range clear of FreeSWITCH's RTP range
 #     (switch.conf.xml, 16384-32768 when unset); and the relay drop line live and in /etc/iptables/rules.v4, ahead of `-i lo -j ACCEPT`:
@@ -41,7 +41,7 @@ render() {   # render <host> <listen ip> <media ip> <rtp range> [<external ip>]:
   local ext=() peer=()
   if [ -n "${5:-}" ]; then
     ext=(-e "s#^relay-ip=.*#&\\n\\n\\# Behind NAT: the relayed address is reported as the public one (FreeSWITCH's candidate ACL is wan.auto)\\nexternal-ip=$5/$2#")
-    peer=(-e "s#^allowed-peer-ip=.*#&\\n\\# FreeSWITCH's public address, as its SDP names it (delivered on this host by the photonvox-a1-turn-local nat line)\\nallowed-peer-ip=$5#")
+    peer=(-e "s#^allowed-peer-ip=.*#&\\n\\# FreeSWITCH's public address, as its SDP names it (delivered on this host by the photonvox-a1-turn-local nat lines)\\nallowed-peer-ip=$5#")
   fi
   sed -e "s/{{HOST}}/$1/g" -e "s/{{LISTEN_IP}}/$2/g" -e "s/{{MEDIA_IP}}/$3/g" -e "s/{{RTP_RANGE}}/$4/g" \
       -e "s/{{MIN_PORT}}/$MIN_PORT/g" -e "s/{{MAX_PORT}}/$MAX_PORT/g" -e "s/{{REALM}}/photonvox/g" "${ext[@]}" "${peer[@]}" turnserver.conf.tmpl

@@ -191,6 +191,10 @@ rfc1918.auto`, extensions 9001-9010 in `spike.vox.test` (`webrtc.sh restore-spik
 **Waiting for the lead** (A1-PLAN P6c, §12.8 item 19): the P6c gateway first (`gateway/install.sh … --when-idle`, then `gateway-status`'s
 `version`), then the `apps` profile again with `confirm-blind-transfer` (`apps-profile.sh check`, `undo`, `apply`, `verify`: the profile
 alone stops and starts; app registrations come back, an app call up then ends; internal and the demo are untouched), then proofs 5, 6 and 13.
+Also snmpd (A1-PLAN §16): CT 610's answers community `public` on every address, as FusionPBX's installer leaves it, and only iptables
+keeps it in. Bind it to 127.0.0.1 as DEPLOY.md's step A1 does on CT 600: first check that nothing polls it, then a `.bak-a1-<date>` copy
+of `/etc/snmp/snmpd.conf`, `agentaddress udp:127.0.0.1:161`, `systemctl restart snmpd`, and `ss -lnup` shows 161 on 127.0.0.1 only; with
+`scripts/staging-check.sh` before and after.
 
 **What a restart on CT 610 drops:**
 
