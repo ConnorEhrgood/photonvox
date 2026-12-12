@@ -28,7 +28,7 @@ export const UpstreamsPage = () => (
 )
 
 export const GdmsPage = () => (
-  <NotYet as="h2" title="GDMS" arrives="Step 4: GDMS and barcode enrollment">
+  <NotYet as="h2" title="GDMS" badge="Not connected yet" arrives="Step 4: GDMS and barcode enrollment">
     <p>The connection to Grandstream’s device management: the API’s health, the site tree, the model templates in use.</p>
   </NotYet>
 )
