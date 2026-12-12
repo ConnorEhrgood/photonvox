@@ -24,6 +24,10 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     proved to change no other domain, undone if anything fails.
                                                                                     Again: "already added". Exit 0 added, 1 refused or undone,
                                                                                     3 stuck (a person must look). A first publish does the same
+    remove-domain <organization id>                                                 the undo of add-domain, once nothing of the phone system is on
+                                                                                    the engine any more (its rows taken off first): the domain and
+                                                                                    its standard rows deleted, its agent told. Never a domain taken
+                                                                                    over in place or one add-domain did not add
     publish <organization id> <note>                                                queue the draft and publish it now (the worker's own code)
     republish <organization id> <version number> <note>                             an earlier version again (the undo), as the draft too
     drift <organization id>                                                         compare the engine with what is published
@@ -532,20 +536,20 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_type="phone_system", target_id=res["phone_system_id"], instance=str(i.id), objects=res["objects"], extras=res["extras"])
             s.commit()
             json.dump(res, out, indent=1)
-        elif cmd == "add-domain" and len(args) == 1:
+        elif cmd in ("add-domain", "remove-domain") and len(args) == 1:
             ps = _ps(s, args[0])
             if ps.adoption is not None:
-                raise SystemExit("this phone system was taken over in place: its domain is the engine's own, never added")
+                raise SystemExit("this phone system was taken over in place: its domain is the engine's own, never added or removed")
             _not_busy(s, ps)
             i = s.get(PbxInstance, ps.instance_id)
             eng, agent_ = connect(i)
             try:
-                res = domains.add(eng, agent_, str(ps.domain_uuid), ps.domain_name).as_dict()
+                res = (domains.add if cmd == "add-domain" else domains.remove)(eng, agent_, str(ps.domain_uuid), ps.domain_name).as_dict()
             except domains.AddError as e:
                 res, rc = e.report.as_dict(), 3 if isinstance(e, domains.Stuck) else 1
             finally:
                 eng.dispose()
-            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.domain_add", tenant_id=ps.tenant_id,
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action=f"phone_system.{cmd.replace('-', '_')}", tenant_id=ps.tenant_id,
                          target_type="phone_system", target_id=ps.id, instance=i.name, domain=ps.domain_name, outcome=res["outcome"],
                          reason=res["reason"][:300], backup=(res["backup"] or {}).get("file"), changed_elsewhere=len(res["changed_elsewhere"]))
             s.commit()

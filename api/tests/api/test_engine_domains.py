@@ -363,7 +363,7 @@ def test_the_operator_adds_a_phone_systems_domain_and_it_is_audited(client, worl
     rc, out = run_("add-domain", world.a, agent=stuck)
     assert rc == 3 and out["outcome"] == "stuck" and out["backup"]["file"]
     with SystemSession() as s:
-        events = s.execute(select(AuditLog).where(AuditLog.action == "phone_system.domain_add").order_by(AuditLog.id)).scalars().all()
+        events = s.execute(select(AuditLog).where(AuditLog.action == "phone_system.add_domain").order_by(AuditLog.id)).scalars().all()
         assert [e.detail["outcome"] for e in events] == ["created", "already added", "refused", "stuck"]
         assert events[0].detail["backup"].endswith(".dump") and events[0].actor_label == manage.OPERATOR
         row = s.get(PhoneSystem, ps.id)
@@ -400,3 +400,47 @@ def test_a_drift_compare_without_the_domains_name_does_not_look_at_the_domain_ro
         b = fusionpbx.build(plan(), Target(PS, OTHER, GW))
         assert service.compare(c, b, OTHER)["changed"] == []                                     # the staging harness's call
         assert service.compare(c, b, OTHER, domain_name=OTHER_NAME)["changed"] == [{"table": "v_domains", "uuid": OTHER, "columns": ["domain_enabled"]}]
+
+
+# ---- the undo of add-domain (manage remove-domain) ----
+
+def test_a_domain_added_is_removed_again_once_nothing_of_a_phone_system_is_on_it(eng):
+    a, before = Agent(), fp(eng)
+    domains.add(eng, a, NEW, NAME)
+    with eng.begin() as c:            # a phone system's row in it: refused, nothing removed
+        c.execute(text("insert into v_extensions (extension_uuid, domain_uuid, extension) values (gen_random_uuid(), :d, '100')"), {"d": NEW})
+    with pytest.raises(domains.Refused, match="still holds 1 row.s. of a phone system: take it off first"):
+        domains.remove(eng, a, NEW, NAME)
+    with eng.begin() as c:
+        c.execute(text("delete from v_extensions where domain_uuid = :d"), {"d": NEW})
+    r = domains.remove(eng, a, NEW, NAME)
+    assert r.outcome == "removed" and r.steps[-1] == {"step": "removed", "domain_row_kept": False, "still_changed": 0} and ("remove", NAME) in a.calls
+    assert count(eng, "v_domains") == 0 and count(eng, "v_dialplans") == 0 and fp(eng) == before
+    assert domains.remove(eng, a, NEW, NAME).outcome == "not there"
+
+
+def test_only_a_domain_add_domain_added_is_ever_removed(eng):
+    with pytest.raises(domains.Refused, match="was not added by PhotonVox's add-domain"):
+        domains.remove(eng, Agent(), OTHER, OTHER_NAME)
+    with pytest.raises(domains.Refused, match="is another domain's"):
+        domains.remove(eng, Agent(), NEW, OTHER_NAME)
+    with pytest.raises(domains.Refused, match="does not allow adding domains"):
+        domains.remove(eng, Agent(ops=OPS[:4]), NEW, NAME)
+    assert count(eng, "v_domains", OTHER) == 1
+
+
+def test_the_operator_removes_a_domain_it_added(client, world, built, eng):
+    import io
+
+    from app import manage
+    from tests.api.test_phone_system import ps_row
+    ps, a = ps_row(world), Agent()
+
+    def run_(*args):
+        o = io.StringIO()
+        rc = manage.main(list(args), io.StringIO(), o, lambda i: (eng, a))
+        return rc, json.loads(o.getvalue())
+    assert run_("add-domain", world.a)[1]["outcome"] == "created"
+    rc, out = run_("remove-domain", world.a)
+    assert rc == 0 and out["outcome"] == "removed" and count(eng, "v_domains", str(ps.domain_uuid)) == 0
+    assert run_("remove-domain", world.a)[1]["outcome"] == "not there"

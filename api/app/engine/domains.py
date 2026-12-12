@@ -75,7 +75,7 @@ class Stuck(AddError):
 class Report:
     domain_uuid: str
     domain_name: str
-    outcome: str = ""                   # created | already added | refused | undone | stuck
+    outcome: str = ""                   # created | already added | removed | not there | refused | undone | stuck
     reason: str = ""
     steps: List[Dict[str, Any]] = field(default_factory=list)
     backup: Optional[Dict[str, Any]] = None
@@ -232,7 +232,8 @@ def _write(eng: Engine, rows: defaults.Rows, contract: Mapping[str, Any], report
     return before
 
 
-def undo(eng: Engine, agent: Any, rows: defaults.Rows, before: Fingerprints, report: Report, keep_domain: bool = False) -> None:
+def undo(eng: Engine, agent: Any, rows: defaults.Rows, before: Fingerprints, report: Report, keep_domain: bool = False,
+         label: str = "undone") -> None:
     """Take the domain off again: its contract rows (by their ids, in its domain) and its row, in one transaction; then its agent forgets
     it. Refuses (Stuck) if the domain has any other row by now, which a person must look at first. A domain row that was there before
     (`keep_domain`: an empty one this command filled) stays; so does the row where the login may not delete domains (staging's adapter
@@ -264,14 +265,12 @@ def undo(eng: Engine, agent: Any, rows: defaults.Rows, before: Fingerprints, rep
         report.step("undo failed", error=f"{type(e).__name__}: {e}"[:300])
         raise Stuck(report, "the domain was written and could not be undone: restore from the backup or remove it by hand "
                             "(docs/DEPLOY.md, \"Adding a domain\")") from None
-    report.step("undone", domain_row_kept=kept, still_changed=len(differences(before, after)))
+    report.step(label, domain_row_kept=kept, still_changed=len(differences(before, after)))
 
 
-def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
-        contract_for: Callable[[Optional[str]], Dict[str, Any]] = defaults.contract_for) -> Report:
-    """Add the domain, guarded, as the module says. Returns the report (outcome "created" or "already added"); raises Refused, Undone or
-    Stuck, each carrying the report."""
-    report = Report(domain_uuid, domain_name)
+def _allowed(agent: Any, report: Report, contract_for: Callable[[Optional[str]], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """The engine's agent status and the contract for its FusionPBX, or Refused: an agent that does not answer, does not allow adding
+    domains (its operations), or reports a version without a reviewed contract."""
     try:
         status = agent.status()
     except Exception as e:  # noqa: BLE001
@@ -280,9 +279,46 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     if missing:
         raise Refused(report, f"this engine's vox-agent does not allow adding domains (its VOX_AGENT_OPERATIONS lacks {', '.join(missing)})")
     try:
-        contract = contract_for(status.get("fusionpbx"))
+        return status, contract_for(status.get("fusionpbx"))
     except defaults.ContractError as e:
         raise Refused(report, str(e)) from None
+
+
+def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
+           contract_for: Callable[[Optional[str]], Dict[str, Any]] = defaults.contract_for) -> Report:
+    """A domain `add` added, taken off its engine again (a demo's rollback: docs/DEPLOY.md), only while it holds nothing but the contract's
+    rows: a phone system published there is taken off first. Outcome "removed" or "not there"; Refused, or Stuck when it fails half-way."""
+    report = Report(domain_uuid, domain_name)
+    _status, contract = _allowed(agent, report, contract_for)
+    rows = defaults.build(contract, domain_uuid, domain_name)
+    with eng.connect() as conn:
+        try:
+            now = state(conn, domain_uuid, domain_name)
+        except ValueError as e:
+            raise Refused(report, str(e)) from None
+        if now == "missing":
+            report.outcome = "not there"
+            return report
+        if added_before(conn, rows) != len(rows.dialplans):
+            raise Refused(report, "this domain was not added by PhotonVox's add-domain: it is never removed this way")
+        held = sum(conn.execute(text(f"select count(*) from {t} where domain_uuid = :d"), {"d": domain_uuid}).scalar()
+                   for t in WRITABLE if t not in WRITTEN)
+        held += conn.execute(text("select count(*) from v_dialplans where domain_uuid = :d and not (dialplan_uuid = any(cast(:ids as uuid[])))"),
+                             {"d": domain_uuid, "ids": [d["dialplan_uuid"] for d in rows.dialplans]}).scalar()
+        if held:
+            raise Refused(report, f"the domain still holds {held} row(s) of a phone system: take it off first (nothing removed)")
+        before, _ = fingerprint(conn, domain_uuid)
+    undo(eng, agent, rows, before, report, label="removed")
+    report.outcome = "removed"
+    return report
+
+
+def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
+        contract_for: Callable[[Optional[str]], Dict[str, Any]] = defaults.contract_for) -> Report:
+    """Add the domain, guarded, as the module says. Returns the report (outcome "created" or "already added"); raises Refused, Undone or
+    Stuck, each carrying the report."""
+    report = Report(domain_uuid, domain_name)
+    status, contract = _allowed(agent, report, contract_for)
     rows = defaults.build(contract, domain_uuid, domain_name)
     report.step("allowed", fusionpbx=contract["fusionpbx"], agent=status.get("agent"))
     with eng.connect() as conn:
