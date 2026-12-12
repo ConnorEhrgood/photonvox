@@ -39,6 +39,22 @@ The route that serves it (WP10) is `api/app/routes/console.py`, built by the pur
 makes each sample here, exactly, from the stored readings it describes, and `tests/api/test_console_feed_api.py` (on LXC 800) validates
 every answer the route makes, driven by the real monitor, against `schema.json` and `check.py` and maps it with `points.py`.
 
+**Checking one answer by hand** (one fetched with `curl` into `answer.json`; neither `check.py` nor `points.py` has a command of its own):
+
+```
+cd contract/console-feed && ~/.venvs/photonvox/bin/python -c '
+import json, sys, jsonschema, check, points
+body = json.load(open(sys.argv[1]))
+jsonschema.Draft202012Validator(json.load(open("schema.json")), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER).validate(body)
+print(check.invariants(body) or "valid, and check.py finds nothing wrong")
+for r in points.readings_for(body, {"trunk_keys": points.trunk_keys_for(body), "ext_mode": "legacy"}):
+    print(r["key"], r["value"])
+' /path/to/answer.json
+```
+
+`validate` raises on the first schema error; `check.invariants` lists the rules broken, as sentences; the readings are what PhotonConsole
+would write (`"ext_mode": "new"` and `"proposed_points": True` show the others).
+
 ## The document
 
 ```
