@@ -10,8 +10,8 @@ M1 passes 9 of 9 and M2's proofs 1-13 and 16 pass 49 of 49 in one run** (2026-12
 with the site's caller ID, browser to browser, ring together in both orders, blind and attended transfer, park and pickup with the slot from
 the gateway, sign-out within seconds (20 tries), calls with vox-api stopped, where calls ring, pages never ring an app, relay through coturn
 over UDP/TCP/TLS, the gateway's refusals, call classes (including a transfer to a premium number now reported as refused), and the
-operational install-when-idle; `--rollback` was also checked by hand. **Still by hand:** proof 14 (limit_max with three browsers; an ICE
-restart after a network drop), proof 15 (the web softphone against the real gateway, which needs dev PhotonID sign-ins), a SIGTERM drain,
+operational install-when-idle; `--rollback` and the SIGTERM drain were also checked by hand (2026-12-12: a stop with one call up logged `drain_start`, the call and its audio carried on, 0 packets lost, and the gateway stopped about 1 s after the call ended). **Still by hand:** proof 14 (limit_max with three browsers; an ICE
+restart after a network drop), proof 15 (the web softphone against the real gateway, which needs dev PhotonID sign-ins),
 `set-gateway off`, the 200-device swarm, and L3's presence for desk-phone and carrier legs (the app leg reports `presence_in_domain` true on
 staging). The security review found two gateway issues (fixed, with tests) and one production design gap (TURN behind CT 600's NAT: an
 installer option and firewall lines, tested on a fake engine, unproven on a real NAT); its own review found three more gateway and firewall
