@@ -57,6 +57,17 @@ export function describeError(status: number, body: unknown): string {
   return `Request failed (HTTP ${status}).`
 }
 
+/** The error a refused request throws: one sentence (describeError), and a `{code, detail, …}` detail as data. */
+export function errorOf(status: number, body: unknown): ApiError {
+  const d = (body as { detail?: unknown } | null)?.detail
+  return new ApiError(status, describeError(status, body), d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : null)
+}
+
+/** For a request whose 404 means it is done already (a sign-out of a device that is gone): rethrows anything else. */
+export function ignoreNotFound(e: unknown): void {
+  if (!(e instanceof ApiError && e.status === 404)) throw e
+}
+
 export function createApi(opts: ApiOptions): Api {
   const doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a))
 
@@ -84,8 +95,7 @@ export function createApi(opts: ApiOptions): Api {
     if (!res.ok) {
       let parsed: unknown = null
       try { parsed = await res.json() } catch { /* not JSON */ }
-      const d = (parsed as { detail?: unknown } | null)?.detail
-      throw new ApiError(res.status, describeError(res.status, parsed), d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : null)
+      throw errorOf(res.status, parsed)
     }
     return res
   }

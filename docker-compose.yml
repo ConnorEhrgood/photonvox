@@ -128,6 +128,7 @@ services:
         VITE_DIRECTORY_APP_URL: ${VITE_DIRECTORY_APP_URL:-}
         VITE_DIRECTORY_API_URL: ${VITE_DIRECTORY_API_URL:-https://api.account.photonind.com}
         VITE_DIRECTORY_AUDIENCE_PROJECT: ${VITE_DIRECTORY_AUDIENCE_PROJECT:-}
+        VITE_GATEWAY_ORIGINS: ${VITE_GATEWAY_ORIGINS:-}            # the browser softphone's gateways (docs/A1-PLAN.md §13.4); empty: off
         BUILD_SHA: ${BUILD_SHA:-unknown}
     image: photonvox-web:${IMAGE_TAG:-dev}
     restart: unless-stopped

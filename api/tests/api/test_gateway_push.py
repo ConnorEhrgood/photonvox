@@ -501,13 +501,26 @@ def test_set_gateway_keeps_nothing_it_could_not_prove(client, world, ready, gate
 
 def test_in_production_a_private_device_url_is_refused(client, world, ready, gateways, connect, monkeypatch):
     monkeypatch.setattr(settings, "environment", "production")
-    for url in ("wss://10.10.0.60:8443/v1/device", "wss://localhost:8443/v1/device", "wss://gw.localhost/v1/device", "wss://[fd00::1]/v1/device"):
+    for url in ("wss://10.10.0.60:8443/v1/device", "wss://localhost:8443/v1/device", "wss://gw.localhost/v1/device"):
         assert "public name or address" in manage.device_url_problem(url, True)
     assert manage.device_url_problem("wss://a1.gw.photoninfra.xyz:8443/v1/device", True) is None
     assert manage.device_url_problem("wss://1.1.1.1/v1/device", True) is None
     assert "public name or address" in manage.device_url_problem("wss://198.51.100.7/v1/device", True)          # documentation only
     with pytest.raises(SystemExit, match="public name or address"):
         manage_run(gateways, connect, "set-gateway", "colo-a", "http://10.10.0.61:8782", "wss://10.10.0.61:8443/v1/device", stdin="s" * 40)
+
+
+def test_an_ipv6_device_url_is_refused_everywhere(client, world, ready, gateways, connect):
+    """The browser softphone reaches only gateways its CSP lists, and a CSP source cannot hold an IPv6 address (web/src/config.ts and
+    web/Dockerfile refuse one): a device URL the web could never use is not kept, public or private, in production or not."""
+    set_instance(ready, gateway={}, gateway_secret_sealed="")
+    for url in ("wss://[2606:4700:4700::1111]:8443/v1/device", "wss://[fd00::1]/v1/device", "wss://[::ffff:1.1.1.1]/v1/device"):
+        for production in (True, False):
+            assert "name or an IPv4 address" in manage.device_url_problem(url, production), url
+    gateways.add("http://10.10.0.61:8782", str(ready.instance_id), "s" * 40)
+    with pytest.raises(SystemExit, match="name or an IPv4 address"):
+        manage_run(gateways, connect, "set-gateway", "colo-a", "http://10.10.0.61:8782", "wss://[2606:4700:4700::1111]:8443/v1/device", stdin="s" * 40)
+    assert instance(ready).gateway == {} and audit_rows("instance.gateway_set") == []
 
 
 def test_gateway_off_signs_every_device_out_forgets_the_gateway_and_empties_it(client, world, ready, gateways, connect):

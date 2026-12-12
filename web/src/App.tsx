@@ -4,6 +4,11 @@ import { useAuth } from './auth/AuthContext'
 import { DevTokenPage } from './auth/DevTokenPage'
 import { OrgRoute, orgPath, rememberedTenant, TenantProvider, ToCurrentOrg, useTenant } from './auth/TenantContext'
 import { isIntegrator, Layout } from './components/Layout'
+import { CallingProvider, useCalling } from './calling/CallingProvider'
+import type { CallingDeps } from './calling/deps'
+import { SignInAfterCall } from './components/CallBanner'
+import { CallsPage } from './pages/Calls'
+import { MyPhonePage } from './pages/MyPhone'
 import { CustomersPage } from './pages/Customers'
 import { DashboardPage } from './pages/Dashboard'
 import { NotForYou, PlatformHub, SettingsHub, SettingsIndex } from './pages/Hubs'
@@ -15,7 +20,7 @@ import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
 import { SitesPage } from './pages/Sites'
 import {
-  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, MyPhonePage, PhonesPage,
+  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, PhonesPage,
   TemplatesPage, UpstreamsPage,
 } from './pages/Soon'
 import { TeamPage } from './pages/Team'
@@ -24,10 +29,25 @@ import { AccessPending, CallbackRoute, NoAccess, RequireSignIn, SignedOutRoute, 
 import { EntryPage } from './pages/Entry'
 
 /** Everything but the auth routes needs a session. Signed out: straight to PhotonID with the deep link kept (the suite's sign-in contract, ph-auth).
- *  A 401 just after signing in, and any 403, are pages here: never another redirect. */
-function Protected() {
+ *  A 401 just after signing in, and any 403, are pages here: never another redirect. The browser softphone sits above every organization's
+ *  pages, so a call survives navigation and organization switches (docs/A1-PLAN.md §13.2), and above the sign-in's own states, so a call
+ *  also survives the sign-in ending (a refused token renewal, a deactivated person): `calling` replaces the browser in tests. */
+function Protected({ calling }: { calling?: CallingDeps }) {
+  return (
+    <CallingProvider deps={calling}>
+      <SignedIn />
+    </CallingProvider>
+  )
+}
+
+function SignedIn() {
   const { status, error, source, signIn, signOut } = useAuth()
+  const calling = useCalling()
   const out = () => void signOut()
+  // A call in progress holds every page but the app itself: leaving for PhotonID would cut it (a 911 call above all, D15). Ringing alone
+  // holds nothing (the desk phone rings on).
+  const onCall = calling?.sessions.some((s) => s.calls.some((c) => c.state !== 'ringing_in')) ?? false
+  if (status !== 'ready' && onCall && calling) return <SignInAfterCall calling={calling} logo={logo} />
   if (status === 'loading') return <SigningIn logo={logo} title="Loading" hint="Opening PhotonVox." />
   if (status === 'signedOut') {
     if (source.supportsPaste) return <Navigate to="/login" replace /> // development builds: the paste-a-token page
@@ -96,21 +116,22 @@ function PlatformOnly() {
   return me?.is_staff ? <Outlet /> : <Navigate to="/" replace />
 }
 
-const LEGACY = ['overview', 'phone-system', 'users', 'phones', 'numbers', 'call-flows', 'sites', 'monitor', 'my-phone', 'settings']
+const LEGACY = ['overview', 'phone-system', 'users', 'phones', 'numbers', 'call-flows', 'sites', 'monitor', 'my-phone', 'calls', 'settings']
 
-export function App() {
+export function App({ calling }: { calling?: CallingDeps } = {}) {
   return (
     <Routes>
       {/* `/login` is the development paste-a-token page; in production an old address for home. There is no sign-in page. */}
       <Route path="/login" element={<DevTokenPage />} />
       <Route path="/auth/callback" element={<Callback />} />
       <Route path="/auth/signed-out" element={<SignedOut />} />
-      <Route element={<Protected />}>
+      <Route element={<Protected calling={calling} />}>
         {/* An organization's pages live at /org/<slug>/… (the suite's addresses: switching product keeps the organization and site). */}
         <Route path="org/:orgSlug" element={<OrgRoute />}>
           <Route element={<Layout />}>
             <Route index element={<OrgHome />} />
             <Route path="my-phone" element={<MyPhonePage />} />
+            <Route path="calls" element={<CallsPage />} />
             <Route element={<Needs cap="vox.phone_system.view" />}>
               <Route path="phone-system" element={<OverviewPage />} />
               <Route path="overview" element={<Navigate to="../phone-system" replace />} />

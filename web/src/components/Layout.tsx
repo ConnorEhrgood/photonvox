@@ -1,10 +1,14 @@
-import { Outlet, useMatch, useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { config } from '../config'
 import { useAuth } from '../auth/AuthContext'
 import { orgPath, useOrgPath, useTenant } from '../auth/TenantContext'
 import { AppShell, type NavGroup, type NavItem } from '../shell/AppShell'
 import { loadApps } from '../shell/AppSwitcher'
 import { settingsTabs } from '../pages/Hubs'
+import { useCalling } from '../calling/CallingProvider'
+import { SIGN_OUT_AFTER_911 } from '../calling/copy'
+import { CallBanner, useCallBanner } from './CallBanner'
 
 /** "Manage organization": people, sites and products are managed in the PhotonID directory app, not here. */
 export const DIRECTORY_URL = config.directoryAppUrl
@@ -18,6 +22,25 @@ export function Layout() {
   const at = useOrgPath()
   const nav = useNavigate()
   const siteMatch = useMatch('/org/:orgSlug/site/:siteSlug/*')
+  const calling = useCalling()
+  const callBanner = useCallBanner()
+  // The person's lines are read again on every page they open here, so Calls appears (or goes) once a link, a publish or a gateway change
+  // made it so, without a reload. (Before the provider has attached, the hub reads them itself.)
+  const { pathname } = useLocation()
+  const hub = calling?.hub
+  const tid = current?.id
+  useEffect(() => { if (tid) hub?.refresh(tid) }, [hub, tid, pathname])
+  // Signing out leaves the page for PhotonID, which would cut a 911 call (D15): it waits until the call ends. Ordinary calls are hung up
+  // cleanly first, so the other party is not left on a silent line.
+  const [signOutAsked, setSignOutAsked] = useState(false)
+  const emergency = calling?.sessions.some((s) => s.calls.some((c) => c.emergency)) ?? false
+  const signOutHeld = signOutAsked && emergency
+  useEffect(() => { if (!emergency) setSignOutAsked(false) }, [emergency])
+  const leave = () => {
+    if (emergency) return setSignOutAsked(true)
+    calling?.hub.endCalls()
+    void signOut()
+  }
   // Photon staff may belong to no organization at all: they still get the shell, with Platform.
   if (!current && !me?.is_staff) return <NoOrganization />
 
@@ -38,6 +61,14 @@ export function Layout() {
   const visible = items.filter((i) => !i.cap || can(i.cap))
   // An admin has both; the self-service page is for people who have nothing else.
   const trimmed = visible.some((i) => i.to === at('')) ? visible.filter((i) => i.to !== at('/my-phone')) : visible
+  // It stays in the account menu for an admin whose own lines are here (a direct member: partner staff hold none, D7): their devices and
+  // Sign out are there.
+  const myPhone = !!current && current.source === 'direct' && can('vox.self.manage') && !trimmed.some((i) => i.to === at('/my-phone'))
+  // Calls (the browser softphone, docs/A1-PLAN.md §13.2) only where this organization has a line a device can use now. It is kept out of
+  // the trimming above: admins make calls too. It goes after the Dashboard, or first.
+  if (current && can('vox.self.manage') && calling?.callable(current.id)) {
+    trimmed.splice(trimmed[0]?.to === at('') ? 1 : 0, 0, { to: at('/calls'), label: 'Calls', icon: 'calls' })
+  }
   const groups: NavGroup[] = [{ items: trimmed.map(({ cap: _cap, ...i }) => i) }]
   const footer: NavItem[] = []
   if (current && settingsTabs(can).length > 0) footer.push({ to: at('/settings'), label: 'Settings', icon: 'settings' })
@@ -63,19 +94,24 @@ export function Layout() {
           {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       ) : <span className="ph-hint">{current.name}</span>}
-      banner={current?.status === 'suspended' ? (
-        <div className="ph-banner ph-banner-warning" role="alert">
-          This organization’s PhotonVox plan needs attention: new numbers and outside calling beyond the usual are paused. Phones, incoming calls and 911 keep working.
-        </div>
-      ) : ends ? (
-        <div className="ph-banner ph-banner-info" role="status">Your access to {current?.name} ends {ends.toLocaleString()}.</div>
-      ) : undefined}
+      banner={callBanner || signOutHeld || current?.status === 'suspended' || ends ? <>
+        {callBanner && calling && <CallBanner calling={calling} />}
+        {signOutHeld && <div className="ph-banner ph-banner-warning" role="alert">{SIGN_OUT_AFTER_911}</div>}
+        {current?.status === 'suspended' ? (
+          <div className="ph-banner ph-banner-warning" role="alert">
+            This organization’s PhotonVox plan needs attention: new numbers and outside calling beyond the usual are paused. Phones, incoming calls and 911 keep working.
+          </div>
+        ) : ends && (
+          <div className="ph-banner ph-banner-info" role="status">Your access to {current?.name} ends {ends.toLocaleString()}.</div>
+        )}
+      </> : undefined}
       account={{
         name: who,
         detail: me?.email && me.email !== who ? me.email : undefined,
         actions: [
+          ...(myPhone ? [{ label: 'My phone', to: at('/my-phone') }] : []),
           { label: 'Manage organization', onClick: () => window.open(DIRECTORY_URL, '_blank', 'noopener') },
-          { label: 'Sign out', onClick: () => void signOut() },
+          { label: 'Sign out', onClick: leave },
         ],
       }}
     >

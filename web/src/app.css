@@ -7,6 +7,7 @@
 
 /* Tables become stacked cards on a phone: each cell carries its heading (data-label) in a fixed column to the left and its content flows to the right of it,
    so nothing scrolls sideways, nothing is clipped, and a cell may hold several lines and badges. The cell marked pv-who is the card's title. */
+/* A table with more columns than a tablet in portrait holds (pv-table-wide: Users with the app column) stacks below 1000px instead. */
 @media (max-width: 720px) {
   .pv-table, .pv-table tbody, .pv-table tr, .pv-table td { display: block; width: 100%; }
   .pv-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -19,6 +20,16 @@
   .pv-table td.pv-who::before, .pv-table td[data-label=""]::before { content: none; }
   .pv-table td[data-label=""] { padding-left: 0; }
   .pv-table td:empty { display: none; }
+}
+@media (max-width: 1000px) {
+  .pv-table-wide, .pv-table-wide tbody, .pv-table-wide tr, .pv-table-wide td { display: block; width: 100%; }
+  .pv-table-wide thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .pv-table-wide tr { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; background: var(--surface); }
+  .pv-table-wide td { display: flow-root; border: 0; padding: 0.3rem 0 0.3rem 6.5rem; text-align: left; min-height: 1.6rem; overflow-wrap: anywhere; }
+  .pv-table-wide td::before { content: attr(data-label); float: left; margin-left: -6.5rem; width: 6rem; color: var(--text-dim); }
+  .pv-table-wide td.pv-who { padding-left: 0; padding-bottom: 0.5rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
+  .pv-table-wide td.pv-who::before, .pv-table-wide td[data-label=""]::before { content: none; }
+  .pv-table-wide td:empty { display: none; }
 }
 
 
@@ -103,3 +114,71 @@
   .pv-heat-hour { font-size: 0.6rem; }
   .pv-chart-svg { height: 9rem; }
 }
+
+/* The browser softphone (pages/Calls.tsx, pages/MyPhone.tsx, components/CallBanner.tsx; docs/A1-PLAN.md §13). The calls and the dialer
+   on the left, this session's recent calls on the right; one column on a tablet in portrait and on a phone. */
+.pv-h { font-size: var(--fs-lg); margin: 0 0 0.5rem; }
+.pv-h3 { font-size: var(--fs-md); margin: 0 0 0.5rem; }
+.pv-calls { display: grid; gap: 1rem; grid-template-columns: minmax(0, 26rem) minmax(0, 1fr); align-items: start; }
+.pv-calls-main { display: grid; gap: 1rem; min-width: 0; }
+@media (max-width: 760px) { .pv-calls { grid-template-columns: minmax(0, 1fr); } }
+.pv-lines { display: grid; gap: 1rem; margin-bottom: 1.5rem; }
+.pv-line p { margin: 0.5rem 0 0; }
+.pv-line-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.pv-line-status > :first-child { margin-top: 0.75rem; }
+.pv-line-status .ph-btn { margin-top: 0.75rem; }
+.pv-mic { margin-top: 0.75rem; padding: 0.75rem 1rem; border-left: 3px solid var(--sev-warning); background: var(--surface-raised); border-radius: var(--radius-sm); }
+.pv-mic p { margin: 0 0 0.5rem; }
+.pv-emergency { margin-bottom: 1rem; }
+
+/* The dialer: the number, a phone keypad, Call. */
+.pv-dialer { display: grid; gap: 0.75rem; }
+.pv-number { font-size: 1.35rem; text-align: center; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; }
+.pv-keypad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.pv-keypad .ph-btn { justify-content: center; font-size: 1.15rem; padding: 0.6rem 0; font-variant-numeric: tabular-nums; }
+.pv-dial-actions { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; }
+.pv-dial-actions .ph-btn { justify-content: center; }
+
+/* A call: who, its state or time, then its controls. An emergency call carries the error edge. */
+.pv-call { display: grid; gap: 0.6rem; }
+.pv-call-emergency { border-color: var(--sev-error); border-left: 3px solid var(--sev-error); }
+.pv-call-flag { margin: 0; }
+.pv-call-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.pv-call-who { display: grid; gap: 0.1rem; min-width: 0; overflow-wrap: anywhere; }
+.pv-call-who strong { font-size: var(--fs-lg); }
+.pv-call-state { color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-call p { margin: 0; }
+.pv-call-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+/* The transfer picker's people. */
+.pv-pick { list-style: none; padding: 0; margin: 0.75rem 0 0; max-height: 16rem; overflow-y: auto; display: grid; gap: 0.25rem; }
+.pv-pick-item { display: flex; justify-content: space-between; gap: 0.75rem; width: 100%; text-align: left; padding: 0.5rem 0.75rem; background: none;
+  color: inherit; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
+.pv-pick-item:hover, .pv-pick-item.pv-picked { border-color: var(--accent); background: var(--accent-soft); }
+
+/* This session's recent calls. */
+.pv-recent p { margin: 0 0 0.75rem; }
+.pv-recent-list { list-style: none; padding: 0; margin: 0; }
+.pv-recent-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.55rem 0; border-top: 1px solid var(--border); }
+.pv-recent-who { display: grid; gap: 0.1rem; min-width: 0; overflow-wrap: anywhere; }
+
+/* The call banner, above every page. */
+.pv-callbars { display: grid; gap: 0.5rem; }
+.pv-callbar { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.pv-callbar-text { min-width: 0; overflow-wrap: anywhere; }
+.pv-callbar-note { display: block; margin-top: 0.25rem; }
+
+/* My phone's devices; the app on the Users page (admins): the cell, the modal's parts, a pairing code. */
+.pv-devices { margin-top: 1.5rem; }
+.pv-devices > p { margin: 0 0 0.75rem; }
+.pv-later { margin-top: 2rem; }
+.pv-app-cell { display: flex; align-items: center; gap: 0.25rem 0.5rem; flex-wrap: wrap; }
+.pv-app-part { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1rem; }
+.pv-app-part p { margin: 0 0 0.6rem; }
+.pv-app-actions { margin: 0.75rem 0 0.5rem; }
+.pv-app-device { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.pv-pair { margin-top: 1rem; }
+.pv-pair p { margin: 0 0 0.75rem; }
+.pv-code { font-family: var(--font-mono, monospace); font-size: 2rem; letter-spacing: 0.12em; text-align: center; padding: 0.75rem;
+  background: var(--surface-raised); border-radius: var(--radius); }
+.pv-payload code { overflow-wrap: anywhere; user-select: all; }

@@ -639,6 +639,21 @@ the unit, the seed and the harness) follows P5–P7.
 - The screenshot rows of §13.6 exist at the three sizes, with no HORIZONTAL SCROLL, and have been looked at.
 - `scripts/smoke-stack.sh` shows the built web image sending `microphone=(self)` and the gateway origin in `connect-src`, and the production bundle contains no fake-engine code (a grep in the smoke step).
 
+*(Built 2026-12-12, branch `a1/p10`.)* §13.7 lists what the build settled or changed, the shapes of P2's routes it was written against (P2 was
+not merged), and what is left open. The done-when results: tsc clean; vitest 375 tests, statements 98.73% (was 98.04%), branches 91.41%
+(was 90.74%), functions 98.27%, lines 99.44%, no threshold or exclude touched; every §13.6 row (and `calls-banner`) shot at the three sizes
+with no horizontal scroll, and looked at; `smoke-stack.sh` (project `photonvox-test-p10`, at the final head) passed with `microphone=(self)`, the gateway in
+`connect-src`, the calling code in the bundle and no file holding the fake's mark; the vendored shell check passes. **After the review
+fixes** (same day, §13.7 "A call is never left without its controls" and the paragraphs it sits among): tsc clean; vitest 397 tests,
+statements 98.72%, branches 91.48%, functions 98.31%, lines 99.46%, no threshold or exclude touched; the twelve softphone rows shot again
+at the three sizes with no horizontal scroll (eighteen of the 36 images looked at, every row at least once); `smoke-stack.sh` (project
+`photonvox-test-p10`, at the fixes' head) passed with the same four softphone checks; the vendored shell check passes. **Reconciled with
+P2** (same day: main, with P2 and P3, merged into `a1/p10`; the web made to match P2's routes as built, §13.7 "P2's routes as the web calls
+them"; no API change): tsc clean; vitest 448 tests, statements 98.75%, branches 91.68%, functions 98.33%, lines 99.47%, no threshold or
+exclude touched; `make test-calling` 1008 passed and 1 skipped (the testbed's e2e, not built on this branch); the API unit tests 1335
+passed, 3 skipped; `COVERAGE=1 scripts/remote-test.sh` (project `photonvox-test-p10r`) 1719 passed, 8 skipped, 99% in all, the critical
+modules at 100%. The screenshot rows were not shot again: what the fixtures changed shows nowhere on them.
+
 ### P11: presence (spec §10.1 `internal/presence`, §11.5, §13.3)
 
 **Done when:** gateway, agent and calling tests pass with race and coverage gates, the web ratchet holds, and screenshots exist for the People list.
@@ -984,7 +999,7 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 
 | Command | What it does |
 |---|---|
-| `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
+| `set-gateway <instance> <admin_url> <device_url> < secret` | Proves the secret with a signed `GET /v1/status`, whose `instance_id` must match, then seals it and audits `instance.gateway_set`. `admin_url` must pass `_inside`. `device_url` must be `wss://`, its host a name or an IPv4 address (an IPv6 one is refused everywhere: the web's CSP cannot list it, §13.4), and in production a private-address `device_url` is refused (Chrome Local Network Access, SPIKES §2a). |
 | `set-gateway <instance> off` | `DELETE` every domain, then clear the fields; audit `instance.gateway_off`. This is the instance kill switch. *(As built, the fields are cleared first, and `off` is refused while a version is queued or publishing there: P3 "Built".)* |
 | `gateway-push <organization id>` | Push now. The dev stack has no worker. |
 | `gateway-sweep` | Run the sweep once. |
@@ -1048,7 +1063,7 @@ It never publishes an admin's unfinished draft. A test asserts the two versions 
 - **App only does not hold for ring groups and pages yet (open; L2 settles it).** FusionPBX 5.5's `app/ring_groups/index.lua` dials a member that is an extension with `sofia_contact */<ext>@<domain>` and never reads the extension's dial string, so **a ring group still rings an app-only member's desk phones**. `page.lua` originates `user/<ext>@<domain>`, which does use the dial string, so **a page reaches only the app**, and the gateway refuses pages (D16). An app-only person then gets no pages anywhere. The builder writes such members as bare extensions, like any other member (`test_engine_build.py` pins this). L2 proves both on staging (proof 9) and settles the fix before GATE A1a:
   - for groups, a likely fix is to write an app-only member as the non-extension destination `user/<ext>@<domain>`. `ring_groups/index.lua` passes that through as a dial string, so the dial string applies. But that member then skips the script's do-not-disturb, forwarding and not-registered handling, and the whole group gets `ignore_early_media`;
   - for pages, whether an app-only member's desk phone should take pages is for Connor (§17 #20).
-- **The note under "app only" follows where unanswered calls go.** The note reads "Calls will go to voicemail until this person sets up the app." only when the site sends unreachable calls to voicemail and the user's voicemail is on. Otherwise it reads "Calls will go unanswered until this person sets up the app." (the site hangs up, or there is no box to take the call). The warnings themselves wait for P2: "app only with no device" and "desk only with no desk phone" need the device list (§8.3). Until then the API returns no warning, and the note shows under every app-only choice. P2 or P10 narrows it to people with no active device.
+- **The note under "app only" follows where unanswered calls go.** The note reads "Calls will go to voicemail until this person sets up the app." only when the site sends unreachable calls to voicemail and the user's voicemail is on. Otherwise it reads "Calls will go unanswered until this person sets up the app." (the site hangs up, or there is no box to take the call). The warnings themselves wait for P2: "app only with no device" and "desk only with no desk phone" need the device list (§8.3). Until then the API returns no warning, and the note shows under every app-only choice. P2 or P10 narrows it to people with no active device. *(P10, 2026-12-12: narrowed in the web, for whoever may read `GET /tenants/{tid}/devices`, §13.7.)*
 - **Desk only stays the gateway's.** The plan carries `"ring": "desk"` and the builder writes nothing for it. P3's registry build must leave a desk-only user's devices unregistered (D10).
 - **The kill switch and app-only users (for P3).** After `set-gateway <instance> off`, an app-only user's extension keeps the `apps`-only dial string, which now reaches nothing, so their calls go to voicemail or unanswered. Their phone system cannot be published again until each such user is set back to everywhere, because `ring_not_available` applies again. P3 decides how to handle this: refuse `off` while any phone system on the instance has a non-default `ring`, or publish those phone systems with everyone ringing everywhere. L2 proof 16 checks the result. *P3 (2026-12-12): both. `off` is refused while a published user rings `app` or `desk`, naming them; `off reset-ring` first publishes those phone systems with them ringing everywhere (P3 "Built"). After the review, `off` is also refused while any phone system on the instance has a version queued or publishing, and a version that rings anyone elsewhere fails, the previous one put back, if the gateway went away while it was publishing.*
 
@@ -1852,6 +1867,11 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 - `web/nginx.conf`: `Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=()`. `connect-src` gains `__GATEWAY_ORIGINS__`.
 - A new build argument `VITE_GATEWAY_ORIGINS`, default empty, wired through the Dockerfile ARG/ENV and sed step, `docker-compose.yml`'s web build args, `src/config.ts` and `vite-env.d.ts`.
 - The gateway URL itself always comes from vox-api.
+- **A gateway's host is a name or an IPv4 address, never an IPv6 one** (decided 2026-12-12, after P3): a CSP source cannot hold an IPv6
+  address (its grammar has no brackets), so the web's `GATEWAY_ORIGIN` (`src/config.ts`) and the Dockerfile's check refuse one, and
+  vox-api's `set-gateway` refuses a `device_url` with one in every environment (`manage.device_url_problem`), so it can never write an
+  address every browser would show as "Calling isn't available in this build". The calling contract's IPv6 connect host (`[fd00::60]:8443`)
+  stays for the signing string; a native app could dial one, but `device_url` is one per instance for every device.
 - Dev: `getUserMedia` needs a secure context, so use `http://localhost:5183` through a tunnel. Accept the staging certificate once by opening `https://10.10.0.60:8443/healthz`.
 
 ### 13.5 Tests
@@ -1889,6 +1909,190 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 | `users-ring` | `/org/cedar-works/users` | admin |
 
 Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
+
+### 13.7 Built (P10, 2026-12-12): where it differs from 13.1–13.6
+
+**Structure.** The softphone's state lives outside React in `web/src/calling/hub.ts` (`Hub`): one session per line a device can use, each
+the **real** `SignalingClient` and `CallingEngine` of `@photonvox/calling`. `CallingProvider.tsx` makes one Hub per signed-in page (never in
+an effect) and holds it while mounted; StrictMode's unmount and mount connect once (the last release lets go a tick later). `useCalling()`
+reads it through snapshots. It is mounted at the top of `App.tsx`'s `Protected`, **above** the sign-in's own states (§13.2 put it inside the
+ready branch, so any change of auth status, such as a 401 from a refused renewal, unmounted it and cut every call, 911 included). What the
+browser gives is one injected object, `CallingDeps` (`deps.ts`: key maker and store, transport, media, clock, Web Locks, ringer, microphone
+permission, support check, browser name, the build's gateway origins); `browserDeps()` fills it with `@photonvox/calling/web`. Beside the
+plan's files: `copy.ts` (every sentence), `components/LineStatus.tsx` (a line's badge, words and its one action) and `pages/UsersApp.tsx`
+(the admin side of Users).
+
+**The fake runs the real engine.** `fakeEngine.ts` is a scripted gateway (a `Transport` that speaks `contract/calling/v1`: hello, ready,
+acks, the follow-ups of a call, transfer and park, and `ring`, `cancel`, `bye`, `signOut`, `replace`, `drop` on a test's word) with fake
+peers, keys, key store, locks, ringer and microphone. The pages' tests and the screenshots therefore run the package's own client, machine
+and engine; only the network, WebRTC, WebCrypto, IndexedDB, Web Locks and WebAudio are fake. Every frame it sends passes the package's guard
+(`fakeEngine.test.ts`), and it records any frame the device sends that the guard refuses: every hub and page test asserts, after it runs,
+that its fake gateways refused nothing. **Tests inject `CallingDeps`** in place of §13.5's `vi.stubGlobal` of the browser's globals:
+`CallingProvider` takes them, so a page test never reaches the browser. The production wiring, `browserDeps()`, is driven once
+(`adapters.test.ts`): a Hub on stubbed IndexedDB, WebSocket and Web Locks with Node's real WebCrypto loads a stored device, signs its
+connect and holds its lock. It is loaded only in development with `VITE_FAKE_CALLING` (a dynamic import behind `import.meta.env.DEV`, which
+Vite folds to false in a production build); the smoke run greps the built image for its mark (`FAKE_MARK`, used as the fake session's id),
+and a development build with the fake was checked to carry it, so the grep can find it.
+
+**Who sees it, and where calls ring.**
+- Lines are read for every organization where the person is a **direct** member with `vox.self.manage` (P2: a partner grant holds no
+  link), not only the organization on screen, so a call rings whichever organization is open. Calls on another organization's line
+  transfer by number only (the Calls page holds its own organization's directory). Where no lines are read (a partner's grant), Calls
+  and My phone say "You have access to this organization through a partner, so no PhotonVox phone here is yours." rather than loading.
+- The call banner shows on every page but Calls (which has the controls): Answer and Decline, or the time, Mute, Hang up and a link to
+  Calls; the number beside a caller's name. Layout leaves the banner slot empty when there is nothing to show.
+- **Calls** in the sidebar goes after the Dashboard, or first; the brand's home link follows the first item, so it is Calls for a user with
+  a callable line.
+- A line's gateway must be in the build's `VITE_GATEWAY_ORIGINS`, and so must the URL a device stored at enrollment (it is what the device
+  dials and signs, D9). A device whose stored URL is not the line's `device_url` now (P3's `set-gateway` moved the gateway) is never
+  dialed: the line shows *Setup needed* with "Set up again" (below, *After P3*).
+
+**Setting up.** "Turn on calls" asks for the **microphone first**, then makes the key, proves it and enrolls (§13.2 lists the key and the
+enrollment before the microphone): a refused or missing microphone leaves no device on the line's ten. The click also unlocks audio. A
+device enrolled but not kept (the key store failed after the POST) is signed out again. "Set up again" after *not recognized* (4401 for 60
+s, or a stored key that cannot sign) signs the old device out once the new one is enrolled. Signing this browser out from My phone deletes
+its key at once (the gateway's 4410 would too), and is refused while **any** call is up on it (the button is disabled and says why). The
+sentence under "Turn on calls" follows the line's `ring`: everywhere (here and the desk phone), app only (here, not a desk phone) or desk
+only (calls can be made here; incoming calls ring only on the desk phone, D10). **One setup per line per browser:** setting up holds the Web
+Lock `photonvox-enroll:<slot>` (a second tab's click meanwhile is told "Calls are being turned on for this line in another tab"), and reads
+the key store again first, so a device another tab set up is taken up rather than a second one enrolled (never one this tab let go). The tab
+lock stays per device (§13.2).
+
+**States.** As §13.3, plus: *Not set up*, *In another tab*, *Microphone blocked*, *Signed out*, *Not recognized*, *Reload needed* (another
+tab, a newer build, upgraded the key store: `IdbKeyStore` fails with `VersionError` until a reload, P7), and the gateway's own line state
+while connected (*Offline* with its reason: registry stale, credential refused, no credential, engine unavailable). *Offline* before the
+first session; *Reconnecting* after one. A blocked microphone keeps the client from starting (calls stay off, the desk phone rings alone)
+and says how to allow it in this browser (Chrome and Edge, Firefox, Safari, others), with "Try again"; the session starts when the
+permission changes. Blocked **after** the client started (or once a 911 call started it), the client keeps running, so 911 still goes
+through, but the line shows *Microphone blocked*, ordinary calls cannot be dialed, and each call that rings is declined `busy` on this
+device at once: it never rings out loud and offers no Answer (the desk phone rings on), and recent calls say "Missed: the microphone is
+blocked in this browser."
+
+**911.** In every state that has a device in this browser, 911 is placed at once, never delayed or confirmed: with the microphone blocked
+(the engine starts the waiting client, and the call goes on without the microphone, P7), from a tab that does not own the device (the lock
+is taken back at once), while reconnecting (P7's waiting notices) or not recognized. The dialer's button reads "Call 911" for any
+emergency number and is never disabled for one; ordinary calls need *Available*. `route()` is given `COMMON_EMERGENCY` (911 only, P7) and
+both outside-line prefixes, 8 and 9: the browser does not know its site's prefix, and 8911 and 9911 are reserved, never extensions. P7's
+notices show: `no_microphone` and `control_lost` stay on the call (`CallView.noMicrophone`, `controlLost`), `emergency_waiting` and
+`emergency_no_line` while the call waits, others for 8 s. An emergency call is never offered Hold, Transfer or Park, and the page carries an
+"Emergency call" banner.
+
+**Calls.** The dialer takes the keypad and paste (`route()` reads `tel:`, dashes, brackets and spaces). A call shows its other party by
+caller ID name, else the number. Only a call the person **made**, on one of the organization's own lines, to one of its extensions takes the
+name from the company directory (`GET /me/directory`, read once by the page): an incoming number is the caller's claim, and the gateway does
+not say which calls are internal, so an outside caller sending `100` is never shown as a colleague. Transfer: the directory (yourself left
+out) or a number; "Transfer now" is blind, "Talk first" dials the target (call waiting holds the caller) and the consultation call offers
+"Complete transfer" (`attend(caller, consultation)`) and "Cancel transfer" (hang up, resume). The hub keeps which call is whose
+consultation, so it survives navigation. Recent calls are this session's (the engine's last 50, D20) with the times the hub keeps (start,
+answer, end) and "Call back", which dials from the line the call was on while it is available, and is never offered for an emergency call
+(911 is placed from the dialer only). One sound for the page across lines (a ring anywhere, the call-waiting beep while any call is up);
+"Click to turn on sound for incoming calls" shows in the banner and on Calls while the browser keeps audio off.
+
+**Web Locks.** One owning tab per device as §13.2; without Web Locks every tab may run the session, and the gateway's 4409 settles it. A
+tab whose lock was taken keeps its session until the gateway replaces it (4409), so a call there is not cut by the lock alone.
+
+**A call is never left without its controls.** A session is shut only after its ordinary calls end cleanly (bye, cancel, or `busy` for one
+ringing here; each peer closed), and never while it holds an emergency call. A session whose line or organization goes away, or whose page
+lets the hub go, while a call is up stays ("retiring") until that call ends, refusing new calls `busy`. While a call (not one only ringing)
+is up, a sign-in that ends or fails (a 401, a refused renewal, PhotonID unreachable) shows "You're on a call" or "Emergency call in
+progress" with the call's controls instead of going to PhotonID; the redirect follows once no call is left (D15 for 911). Sign out in the
+account menu waits for a 911 call ("You can sign out after the 911 call ends.") and hangs up ordinary calls before leaving the page.
+
+**Users (admins).** A *PhotonVox app* column (shown with `vox.phone.enroll` and once the links are read; a failed read, such as no phone
+system, hides it) with the linked person or the email suggestion and the active device count, and "Manage": the link (one-click
+suggestions, a person list, Link, Unlink, with the warning that a change signs the line's devices out), the devices with Sign out, waiting
+codes with Cancel, and "Pair a phone" (the code, its link as text, and a countdown that ends in *Expired*). "Link all suggested (n)" sends
+one PUT per user with exactly one suggestion (P2 has no bulk route). With the column the table stacks into cards below 1000 px
+(`pv-table-wide`), so a tablet in portrait shows every column. P4's "app only" note now shows only for a user with no active device
+wherever the device list can be read (§9.6).
+
+**Headers and configuration.** As §13.4. `config.gatewayOrigins` comes from the build only, never from an injected `PV_CONFIG`, because the
+CSP is written from the same build argument. The image build fails on an origin that is not `wss://host[:port]` in lower case (it would
+otherwise land in the policy as written); globbing is off in that step.
+
+**Screenshots.** `scripts/screenshots.mjs` takes a scenario per row (sessionStorage `pv-fake-calling`) and click sequences, and adds a
+`calls-banner` row (the banner on My phone) to §13.6's. `ALL` there gained `vox.entry.manage`.
+
+**Merged with P2 and P3** (main at `c80499f` merged into `a1/p10`, 2026-12-12), then reconciled route by route against
+`api/app/routes/devices.py` as built (§8.3 and P2 "Built"). The shapes P10 had assumed from P2's branch at `105a4d5` held in substance; what
+the reconciliation changed is listed after the table. No API change was needed.
+
+**P2's routes as the web calls them (as built).** `src/api/types.ts` describes each answer as its handler writes it and each request body
+as its Pydantic model reads it. `src/api/fixtures.ts` (test data, never imported by the app) holds one answer of each route, copied from
+`api/tests/api/test_devices.py`, and every refusal the web handles with its status and vox-api's sentence; tsc holds the types to its key
+lists (`keysOf`) and its code and value lists (`every`). `src/api/devices.test.ts` reads vox-api's own source (`routes/devices.py`,
+`devices.py`, `models.py`, migration 0011, `deps.py`, `routes/phone_system.py`) and fails, naming the route, when a handler writes a key the
+types lack or lacks one they have, when EnrollIn, Proof or LinkIn differ from what the web sends, when a refusal's status, code or sentence
+differs, or when the line states, revoke reasons, platforms or ring values change; it also checks that the browser's labels, `VERSION` and
+keys (WebCrypto's and the fake's: the 91-byte uncompressed P-256 SPKI) pass vox-api's patterns. The hub's and pages' fakes and the
+screenshot fixtures answer as these do (a DELETE answers 200 with JSON, not 204).
+
+| Route | vox-api answers | The web |
+|---|---|---|
+| `GET /tenants/{tid}/me/lines` | `{lines: [Line]}` by user key, only at sites the grant reaches (a line elsewhere is left out, not a state). A user no longer published: `extension`, `name`, `site_id` null, `ring` `everywhere`, state `not_published`. `device_url` only while `ready`. | Read for direct members with `vox.self.manage`. A line that is not `ready` says why in its state's words on My phone and Calls (`copy.LINE_STATE`): its own sentence for `not_published` and `no_credential` ("until your admin publishes the phone system again"); "isn't available for this line yet" for `adopted` and `no_gateway`. |
+| `POST /tenants/{tid}/me/devices` | Body EnrollIn (`EnrollBody`, exactly). 201 `{device_id, gateway_url, line: {user, extension, name}}`. 403 `organization_suspended` (tenant_ctx's sentence for people, the REFUSALS one for Photon staff), `not_linked`, `site_not_reached`; 409 the line's four states, `too_many_devices`, `key_in_use`; 422 `bad_proof`, `stale_proof`; 422 with FastAPI's list and no code for a body it cannot read (a key that is not the uncompressed P-256 SPKI, a published test key); 429 after 20 an hour. | Each coded refusal is shown in vox-api's sentence. The six that say the line changed since it was read (`not_linked`, `site_not_reached` and the four line states) read the lines again, so the page then shows what is true (the line gone, or its state). 429: "Calls were turned on too many times in the last hour. Try again later." 422 without a code: "PhotonVox couldn't use this browser's key, so calls weren't turned on…". |
+| `GET /me/devices` | `{devices: [MyDevice]}`: the device plus `tenant_id` and `organization` (null once the person no longer sees it), newest first, signed-out ones too. Only devices enrolled with PhotonID: a paired device has no person. | My phone lists the active ones. |
+| `DELETE /me/devices/{id}` | 200 `{revoked_at}`, the same again for one already signed out; 404 for a device that is not the person's (or not there). | A 404 means nothing of theirs is left to sign out: "Sign out" on this browser deletes its key anyway; on another device the list is read again, with no error. Any other failure is said and keeps the key. |
+| `GET /tenants/{tid}/me/directory` | `{people: [{user, name, extension, site_name}]}` by name, at the sites the grant reaches; empty without a line here. | As before. |
+| `GET /tenants/{tid}/devices` | `{devices: [TeamDevice]}`: the device plus `person_name` (null for a paired device), active first, then newest. | The app column's device counts and the modal's list. |
+| `DELETE /tenants/{tid}/devices/{id}` | 200 the device alone (no `person_name`), also one already signed out; 404 outside the admin's sites. Works while suspended. | The lists are read again after it. |
+| `GET …/phone-system/links` | `{users: [LinkRow], people: [LinkPerson]}`, users by extension at the admin's sites; `email` always present (null without one); a link's `name` and `email` null when its person is gone; `people`' `email` is '' for someone invited without one; 404 `no_phone_system`. | A failed read hides the column (as before). |
+| `PUT …/users/{user}/link` | Body LinkIn `{person_id}`. 200 `{user, person_id, linked_by, linked_at}` (the same person again changes nothing). 422 `not_published` (a 422 here, not the line's 409) or `not_a_member`; 404 outside the admin's sites or `no_phone_system`; 403 `organization_suspended` for anyone but Photon staff. | Sentence; the lists are read again after every answer. |
+| `DELETE …/users/{user}/link` | 200 `{user, devices_signed_out}`; 404 when there is no link (another admin ended it). | As PUT. |
+| `POST …/users/{user}/pairing-codes` | 201 `{id, code, payload, expires_at}`. 403 `organization_suspended` (also for staff); 409 the line's state (a code only for a line a device could use) or `too_many_codes`; 404; 429 after 30 an hour in the organization; 503 `try_again`. | "Pair a phone" is offered only where the engine serves the app and the phone system was built by PhotonVox (`apps` and not `adopted`, the facts behind `no_gateway` and `adopted`); elsewhere the modal says "The PhotonVox app isn't available on this phone system yet, so no phone can be paired." 429: "Too many pairing codes were made in this organization in the last hour. Try again later." Others: vox-api's sentence. Lists read again. |
+| `GET …/phone-system/pairing-codes` | `{codes: [PairingCode]}` waiting, oldest first; `hint` 2 characters. | As before. |
+| `DELETE …/phone-system/pairing-codes/{id}` | 200 the code as it is then (also one used, canceled or expired); 404. Works while suspended. | Lists read again. |
+
+What the reconciliation changed in the web: `Line.device_url` may be null; `LinkRow.email` is always present; `AppDevice` (the handler's
+`_device`) split from `MyDevice` and `TeamDevice` (no device carries both extras); `revoked_reason` is the migration's union; new types for
+the request bodies (`EnrollBody`, `LinkBody`), the answers the web did not type (`Linked`, `Unlinked`, `SignedOut`) and each route's
+refusal codes (`EnrollRefusal`, `LinkRefusal`, `CodeRefusal`); `client.errorOf` (the one place a refused answer becomes an `ApiError`) and
+`client.ignoreNotFound`; the
+handling in the table's right column (re-reading after a stale-line refusal or any admin answer, the two throttles' and the unreadable
+body's sentences, a 404 sign-out, the line states' words, no "Pair a phone" where every code is refused); and the screenshot fixtures (the
+my-phone row's iPhone was a paired device, which `/me/devices` never lists).
+
+**After P3 (review against main, 2026-12-12).** Six findings against P2 and P3 as built, each fixed with a test:
+- *The gateway moves.* `set-gateway` can write a new `device_url` (keeping every device, or after `off`, which signs them out). A session
+  compares the device's stored `gateway_url` with the line's `device_url` (as URLs: `wss://GW:443/…` is `wss://gw/…`) when it begins, and
+  again at each read of the lines: a different one is the phase `moved` (*Setup needed*: "The phone system's address for calls changed
+  since this browser was set up. Set it up again to use calls here.") with "Set up again", which enrolls a new device and signs the old one
+  out (the not-recognized path). Before, the browser kept dialing the old address, or, with only the new origin in the build, ended at
+  *not in this build* with nothing to click. A running device is let go only once its stored URL differs, never while a call is up (the
+  next read after the call does it) or while it is being set up. The device is not pointed at the new address in place: it signs the URL it
+  stored at enrollment (D9, the contract's connect host). An enrollment answered with another `gateway_url` than the line named reads the
+  lines again. In `moved` there is no engine (as in *not in this build*), so the Calls page offers no dialer there.
+- *IPv6 gateways:* §13.4.
+- *Users, site-limited admins.* The draft lists every user, the links only the published users at the admin's sites: a user with no link
+  row whose draft site is outside the admin's `scope` shows "Not at your sites" in the app column, not "Publish first".
+- *My phone's ring.* "Where calls ring" reads "As set on the engine" for an `adopted` line (D11) and is left out for `not_published` (vox-api
+  fills in `everywhere` there).
+- *A full line.* `too_many_devices` counts paired phones, which `/me/devices` never lists, so the web says "This line already has 10
+  devices. Sign out one you no longer use under Your devices on My phone, or ask your admin to sign one out." (`copy.ENROLL_LINE_FULL`;
+  `devices.test.ts` holds its 10 to `devices.MAX_DEVICES_PER_LINE`). vox-api's sentence stays for pairing (an admin sees every device).
+- *Admins' own lines.* Layout reads the person's lines again on every page opened in the organization, and the Users page after every
+  admin answer (link, unlink, "Link all suggested"), so Calls appears once a link, a publish or a gateway change makes a line callable,
+  without a reload. "My phone" stays out of an admin's sidebar but is in the account menu for a direct member with `vox.self.manage`
+  (not partner staff, who hold no line), so their devices and Sign out stay reachable.
+
+**Open.**
+- The pairing link (`<web origin>/pair#CODE`, P2) is for A3's app to scan; the web app has no `/pair` page, so a browser that opens it lands
+  on the sign-in and then the home page, and the code is not used.
+- vox-api's throttles answer `Retry-After: 60` also for the hour-long ones (enrolling, making codes); the web does not read it and says
+  "in the last hour".
+- A tab that placed 911 with the microphone blocked stays connected after the call (stopping the client again would make the next 911
+  `offline`: the engine starts only an idle, replaced or not-recognized client). Since the review fixes, its calls are declined `busy`
+  at once there (*Microphone blocked*, above) rather than ringing and failing; the gateway still offers them to this device first.
+- A key whose line is no longer listed stays in IndexedDB: `KeyStore` has no list. It is refused (4410) if the line comes back with it
+  signed out.
+- The two race guards in `hub.ts` (a client replaced while its lock was being taken; a lock lost after it was replaced), the pruning of a
+  refused call's mark once it leaves the last 50, the Reload button's `location.reload()`, and the Calls page's wait for the development
+  fake (with the provider above the sign-in, the fake is in before the page opens) are the untested statements of P10's calling code.
+- The page that holds a sign-in during a call has no screenshot row (§13.6 does not list it; the screenshot harness has no way to end a
+  sign-in).
+- A sign-out started from PhotonID itself, or the tab being closed, still ends the page and its calls: only what PhotonVox's own page does
+  is held.
+- `packages/calling` needed no change. A `CallView` carrying its start and answer times would let the hub drop its own.
 
 ---
 

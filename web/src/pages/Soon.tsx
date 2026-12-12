@@ -15,12 +15,6 @@ export const MonitorPage = () => (
   </NotYet>
 )
 
-export const MyPhonePage = () => (
-  <NotYet title="My phone" arrives="Step 3: the builder">
-    <p>Your voicemail, greetings and call forwarding, and whether your phones are online.</p>
-  </NotYet>
-)
-
 export const TemplatesPage = () => (
   <NotYet as="h2" title="Templates" arrives="Step 3: the builder">
     <p>Starting points for a new customer’s phone system (small office, medical office, church, retail), Photon’s and your own, and copies of a customer’s setup.</p>

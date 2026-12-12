@@ -99,6 +99,13 @@ expect "remote-test.sh: a run.done without an id (the old form) is a failure" [ 
 drive smoke-stack.sh FAKE_SMOKE_OUT="smoke: every check passed" VOX_TEST_PROJECT=photonvox-test-p2
 expect "smoke-stack.sh: photonvox-test-p2 works in /root/vox-test/p2" grep -q 'rm -rf /root/vox-test/p2 ' "$TMP/up/smoke.sh"
 expect "smoke-stack.sh: passes on its last line" [ "$code" = 0 ]
+# The browser softphone's checks (docs/A1-PLAN.md P10): the image is built with a gateway origin, and the run fails without microphone=(self),
+# that origin in connect-src, the calling code, or with the fake engine in the bundle.
+expect "smoke-stack.sh: builds the web image with a gateway origin" grep -q 'echo "VITE_GATEWAY_ORIGINS=wss://gateway.smoke.test:8443"' "$TMP/up/smoke.sh"
+expect "smoke-stack.sh: checks microphone=(self)" grep -qF "grep -c 'microphone=(self)'" "$TMP/up/smoke.sh"
+expect "smoke-stack.sh: checks the gateway in connect-src" grep -qF 'grep -c "connect-src [^;]*wss://gateway.smoke.test:8443"' "$TMP/up/smoke.sh"
+expect "smoke-stack.sh: greps the bundle for the fake engine's mark" grep -qF "grep -rlF 'photonvox-fake-calling' /usr/share/nginx/html" "$TMP/up/smoke.sh"
+expect "smoke-stack.sh: fails on any of them" grep -qF '[ "$web_fake" = 0 ]' "$TMP/up/smoke.sh"
 drive smoke-stack.sh FAKE_SMOKE_OUT="smoke: every check passed"
 expect "smoke-stack.sh: the default project works in /root/vox-test/smoke" grep -q 'rm -rf /root/vox-test/smoke ' "$TMP/up/smoke.sh"
 # ssh says 0 but the run printed nothing, or stopped before its last line: that is how the first smoke run passed falsely.
