@@ -439,7 +439,12 @@ As built, P8 also covers `agent/install.sh --gateway` and `--gateway-off`, and `
 not merged), and what is left open. The done-when results: tsc clean; vitest 375 tests, statements 98.73% (was 98.04%), branches 91.41%
 (was 90.74%), functions 98.27%, lines 99.44%, no threshold or exclude touched; every §13.6 row (and `calls-banner`) shot at the three sizes
 with no horizontal scroll, and looked at; `smoke-stack.sh` (project `photonvox-test-p10`, at the final head) passed with `microphone=(self)`, the gateway in
-`connect-src`, the calling code in the bundle and no file holding the fake's mark; the vendored shell check passes.
+`connect-src`, the calling code in the bundle and no file holding the fake's mark; the vendored shell check passes. **After the review
+fixes** (same day, §13.7 "A call is never left without its controls" and the paragraphs it sits among): tsc clean; vitest 397 tests,
+statements 98.72%, branches 91.48%, functions 98.31%, lines 99.46%, no threshold or exclude touched; the twelve softphone rows shot again
+at the three sizes with no horizontal scroll (eighteen of the 36 images looked at, every row at least once); `smoke-stack.sh` (project
+`photonvox-test-p10`, at the fixes' head) passed with the same four softphone checks; the vendored shell check passes. **P10 merges after
+P2, or with it** (§13.7).
 
 ### P11: presence (spec §10.1 `internal/presence`, §11.5, §13.3)
 
@@ -1572,27 +1577,33 @@ Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
 
 ### 13.7 Built (P10, 2026-12-12): where it differs from 13.1–13.6
 
-**Structure.** The softphone's state lives outside React in `web/src/calling/hub.ts` (`Hub`): one session per line a device can use, each the
-**real** `SignalingClient` and `CallingEngine` of `@photonvox/calling`. `CallingProvider.tsx` makes one Hub per signed-in page (never in an
-effect) and holds it while mounted; StrictMode's unmount and mount connect once (the last release lets go a tick later). `useCalling()` reads
-it through snapshots. What the browser gives is one injected object, `CallingDeps` (`deps.ts`: key maker and store, transport, media, clock,
-Web Locks, ringer, microphone permission, support check, browser name, the build's gateway origins); `browserDeps()` fills it with
-`@photonvox/calling/web`. Beside the plan's files: `copy.ts` (every sentence), `components/LineStatus.tsx` (a line's badge, words and its
-one action) and `pages/UsersApp.tsx` (the admin side of Users).
+**Structure.** The softphone's state lives outside React in `web/src/calling/hub.ts` (`Hub`): one session per line a device can use, each
+the **real** `SignalingClient` and `CallingEngine` of `@photonvox/calling`. `CallingProvider.tsx` makes one Hub per signed-in page (never in
+an effect) and holds it while mounted; StrictMode's unmount and mount connect once (the last release lets go a tick later). `useCalling()`
+reads it through snapshots. It is mounted at the top of `App.tsx`'s `Protected`, **above** the sign-in's own states (§13.2 put it inside the
+ready branch, so any change of auth status, such as a 401 from a refused renewal, unmounted it and cut every call, 911 included). What the
+browser gives is one injected object, `CallingDeps` (`deps.ts`: key maker and store, transport, media, clock, Web Locks, ringer, microphone
+permission, support check, browser name, the build's gateway origins); `browserDeps()` fills it with `@photonvox/calling/web`. Beside the
+plan's files: `copy.ts` (every sentence), `components/LineStatus.tsx` (a line's badge, words and its one action) and `pages/UsersApp.tsx`
+(the admin side of Users).
 
 **The fake runs the real engine.** `fakeEngine.ts` is a scripted gateway (a `Transport` that speaks `contract/calling/v1`: hello, ready,
 acks, the follow-ups of a call, transfer and park, and `ring`, `cancel`, `bye`, `signOut`, `replace`, `drop` on a test's word) with fake
 peers, keys, key store, locks, ringer and microphone. The pages' tests and the screenshots therefore run the package's own client, machine
-and engine; only the network, WebRTC, WebCrypto, IndexedDB, Web Locks and WebAudio are fake. Every frame it sends passes the package's
-guard (`fakeEngine.test.ts`), and it records any frame the device sends that the guard refuses (the tests assert none). It is loaded only
-in development with `VITE_FAKE_CALLING` (a dynamic import behind `import.meta.env.DEV`, which Vite folds to false in a production build);
-the smoke run greps the built image for its mark (`FAKE_MARK`, used as the fake session's id), and a development build with the fake was
-checked to carry it, so the grep can find it.
+and engine; only the network, WebRTC, WebCrypto, IndexedDB, Web Locks and WebAudio are fake. Every frame it sends passes the package's guard
+(`fakeEngine.test.ts`), and it records any frame the device sends that the guard refuses: every hub and page test asserts, after it runs,
+that its fake gateways refused nothing. **Tests inject `CallingDeps`** in place of §13.5's `vi.stubGlobal` of the browser's globals:
+`CallingProvider` takes them, so a page test never reaches the browser. The production wiring, `browserDeps()`, is driven once
+(`adapters.test.ts`): a Hub on stubbed IndexedDB, WebSocket and Web Locks with Node's real WebCrypto loads a stored device, signs its
+connect and holds its lock. It is loaded only in development with `VITE_FAKE_CALLING` (a dynamic import behind `import.meta.env.DEV`, which
+Vite folds to false in a production build); the smoke run greps the built image for its mark (`FAKE_MARK`, used as the fake session's id),
+and a development build with the fake was checked to carry it, so the grep can find it.
 
 **Who sees it, and where calls ring.**
 - Lines are read for every organization where the person is a **direct** member with `vox.self.manage` (P2: a partner grant holds no
   link), not only the organization on screen, so a call rings whichever organization is open. Calls on another organization's line
-  transfer by number only (the Calls page holds its own organization's directory).
+  transfer by number only (the Calls page holds its own organization's directory). Where no lines are read (a partner's grant), Calls
+  and My phone say "You have access to this organization through a partner, so no PhotonVox phone here is yours." rather than loading.
 - The call banner shows on every page but Calls (which has the controls): Answer and Decline, or the time, Mute, Hang up and a link to
   Calls; the number beside a caller's name. Layout leaves the banner slot empty when there is nothing to show.
 - **Calls** in the sidebar goes after the Dashboard, or first; the brand's home link follows the first item, so it is Calls for a user with
@@ -1602,16 +1613,24 @@ checked to carry it, so the grep can find it.
 
 **Setting up.** "Turn on calls" asks for the **microphone first**, then makes the key, proves it and enrolls (§13.2 lists the key and the
 enrollment before the microphone): a refused or missing microphone leaves no device on the line's ten. The click also unlocks audio. A
-device enrolled but not kept (the key store failed after the POST) is signed out again. "Set up again" after *not recognized* (4401 for
-60 s, or a stored key that cannot sign) signs the old device out once the new one is enrolled. Signing this browser out from My phone
-deletes its key at once (the gateway's 4410 would too), and is refused during a 911 call.
+device enrolled but not kept (the key store failed after the POST) is signed out again. "Set up again" after *not recognized* (4401 for 60
+s, or a stored key that cannot sign) signs the old device out once the new one is enrolled. Signing this browser out from My phone deletes
+its key at once (the gateway's 4410 would too), and is refused while **any** call is up on it (the button is disabled and says why). The
+sentence under "Turn on calls" follows the line's `ring`: everywhere (here and the desk phone), app only (here, not a desk phone) or desk
+only (calls can be made here; incoming calls ring only on the desk phone, D10). **One setup per line per browser:** setting up holds the Web
+Lock `photonvox-enroll:<slot>` (a second tab's click meanwhile is told "Calls are being turned on for this line in another tab"), and reads
+the key store again first, so a device another tab set up is taken up rather than a second one enrolled (never one this tab let go). The tab
+lock stays per device (§13.2).
 
 **States.** As §13.3, plus: *Not set up*, *In another tab*, *Microphone blocked*, *Signed out*, *Not recognized*, *Reload needed* (another
 tab, a newer build, upgraded the key store: `IdbKeyStore` fails with `VersionError` until a reload, P7), and the gateway's own line state
 while connected (*Offline* with its reason: registry stale, credential refused, no credential, engine unavailable). *Offline* before the
 first session; *Reconnecting* after one. A blocked microphone keeps the client from starting (calls stay off, the desk phone rings alone)
 and says how to allow it in this browser (Chrome and Edge, Firefox, Safari, others), with "Try again"; the session starts when the
-permission changes.
+permission changes. Blocked **after** the client started (or once a 911 call started it), the client keeps running, so 911 still goes
+through, but the line shows *Microphone blocked*, ordinary calls cannot be dialed, and each call that rings is declined `busy` on this
+device at once: it never rings out loud and offers no Answer (the desk phone rings on), and recent calls say "Missed: the microphone is
+blocked in this browser."
 
 **911.** In every state that has a device in this browser, 911 is placed at once, never delayed or confirmed: with the microphone blocked
 (the engine starts the waiting client, and the call goes on without the microphone, P7), from a tab that does not own the device (the lock
@@ -1623,15 +1642,25 @@ notices show: `no_microphone` and `control_lost` stay on the call (`CallView.noM
 "Emergency call" banner.
 
 **Calls.** The dialer takes the keypad and paste (`route()` reads `tel:`, dashes, brackets and spaces). A call shows its other party by
-caller ID name, else the company directory's name for an extension (`GET /me/directory`, read once by the page), else the number.
-Transfer: the directory (yourself left out) or a number; "Transfer now" is blind, "Talk first" dials the target (call waiting holds the
-caller) and the consultation call offers "Complete transfer" (`attend(caller, consultation)`) and "Cancel transfer" (hang up, resume). The
-hub keeps which call is whose consultation, so it survives navigation. Recent calls are this session's (the engine's last 50, D20) with
-the times the hub keeps (start, answer, end) and "Call back". One sound for the page across lines (a ring anywhere, the call-waiting beep
-while any call is up); "Click to turn on sound for incoming calls" shows in the banner and on Calls while the browser keeps audio off.
+caller ID name, else the number. Only a call the person **made**, on one of the organization's own lines, to one of its extensions takes the
+name from the company directory (`GET /me/directory`, read once by the page): an incoming number is the caller's claim, and the gateway does
+not say which calls are internal, so an outside caller sending `100` is never shown as a colleague. Transfer: the directory (yourself left
+out) or a number; "Transfer now" is blind, "Talk first" dials the target (call waiting holds the caller) and the consultation call offers
+"Complete transfer" (`attend(caller, consultation)`) and "Cancel transfer" (hang up, resume). The hub keeps which call is whose
+consultation, so it survives navigation. Recent calls are this session's (the engine's last 50, D20) with the times the hub keeps (start,
+answer, end) and "Call back", which dials from the line the call was on while it is available, and is never offered for an emergency call
+(911 is placed from the dialer only). One sound for the page across lines (a ring anywhere, the call-waiting beep while any call is up);
+"Click to turn on sound for incoming calls" shows in the banner and on Calls while the browser keeps audio off.
 
 **Web Locks.** One owning tab per device as §13.2; without Web Locks every tab may run the session, and the gateway's 4409 settles it. A
 tab whose lock was taken keeps its session until the gateway replaces it (4409), so a call there is not cut by the lock alone.
+
+**A call is never left without its controls.** A session is shut only after its ordinary calls end cleanly (bye, cancel, or `busy` for one
+ringing here; each peer closed), and never while it holds an emergency call. A session whose line or organization goes away, or whose page
+lets the hub go, while a call is up stays ("retiring") until that call ends, refusing new calls `busy`. While a call (not one only ringing)
+is up, a sign-in that ends or fails (a 401, a refused renewal, PhotonID unreachable) shows "You're on a call" or "Emergency call in
+progress" with the call's controls instead of going to PhotonID; the redirect follows once no call is left (D15 for 911). Sign out in the
+account menu waits for a 911 call ("You can sign out after the 911 call ends.") and hangs up ordinary calls before leaving the page.
 
 **Users (admins).** A *PhotonVox app* column (shown with `vox.phone.enroll` and once the links are read; a failed read, such as no phone
 system, hides it) with the linked person or the email suggestion and the active device count, and "Manage": the link (one-click
@@ -1647,6 +1676,9 @@ otherwise land in the policy as written); globbing is off in that step.
 
 **Screenshots.** `scripts/screenshots.mjs` takes a scenario per row (sessionStorage `pv-fake-calling`) and click sequences, and adds a
 `calls-banner` row (the banner on My phone) to §13.6's. `ALL` there gained `vox.entry.manage`.
+
+**Merge order: P10 lands after P2, or with it.** Until P2's routes are on main, `GET /tenants/{tid}/me/lines` answers 404, so My phone (a
+`NotYet` stub before P10) shows that error to every user and the Users page leaves out its app column.
 
 **P2's shapes the web assumes** (written against §8.3 and P2's branch `a1/p2` at `105a4d5`, not merged; for the lead to reconcile):
 - `GET /tenants/{tid}/me/lines` → `{lines: [{phone_system_id, user, extension, name, site_id, ring, state, device_url?}]}`; `extension`,
@@ -1668,13 +1700,18 @@ otherwise land in the policy as written); globbing is off in that step.
   …/phone-system/pairing-codes/{id}`. The hint is shown as it comes (P2 made it 2 characters).
 
 **Open.**
-- A tab that placed 911 with the microphone blocked stays connected after the call, so later calls ring there and fail on the microphone
-  (each declined `busy` on this device; the desk phone keeps ringing). Stopping the client again would make the next 911 `offline` (the
-  engine starts only an idle, replaced or not-recognized client), so the web leaves it running.
+- A tab that placed 911 with the microphone blocked stays connected after the call (stopping the client again would make the next 911
+  `offline`: the engine starts only an idle, replaced or not-recognized client). Since the review fixes, its calls are declined `busy`
+  at once there (*Microphone blocked*, above) rather than ringing and failing; the gateway still offers them to this device first.
 - A key whose line is no longer listed stays in IndexedDB: `KeyStore` has no list. It is refused (4410) if the line comes back with it
   signed out.
-- The two race guards in `hub.ts` (a client replaced while its lock was being taken; a lock lost after it was replaced) and the Reload
-  button's `location.reload()` are the only untested statements of P10.
+- The two race guards in `hub.ts` (a client replaced while its lock was being taken; a lock lost after it was replaced), the pruning of a
+  refused call's mark once it leaves the last 50, the Reload button's `location.reload()`, and the Calls page's wait for the development
+  fake (with the provider above the sign-in, the fake is in before the page opens) are the untested statements of P10's calling code.
+- The page that holds a sign-in during a call has no screenshot row (§13.6 does not list it; the screenshot harness has no way to end a
+  sign-in).
+- A sign-out started from PhotonID itself, or the tab being closed, still ends the page and its calls: only what PhotonVox's own page does
+  is held.
 - `packages/calling` needed no change. A `CallView` carrying its start and answer times would let the hub drop its own.
 
 ---
