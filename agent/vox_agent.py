@@ -20,7 +20,7 @@ Operations (JSON over HTTP, on the management network only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
                              until it must register again, whether it answers FreeSWITCH's pings; never its address), its calls' channels
-                             (each with its SIP profile), every gateway's health (PhotonVox's dashboard and monitor), and its parked
+                             (each with its SIP profile, and whether its presence is the domain's), every gateway's health (PhotonVox's dashboard and monitor), and its parked
                              calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's valet lot (vox-gateway's park and
                              presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
@@ -70,7 +70,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.4.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
+VERSION = "0.5.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -510,10 +510,11 @@ def live(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     profile, and whether it answers FreeSWITCH's pings: `ping` reachable, unreachable or other (FreeSWITCH's ping-status; 0.3.0), and
     `reachable`, true for "Reachable" only (kept for older clients). Never its network address. Channels whose call is in the domain (its
     context, first or now, its account code or its presence): each leg's direction, whether it is on a gateway, its SIP profile (0.3.0,
-    `_channel_profile`), its numbers, state and start. Every gateway's state, status and call counts since FreeSWITCH started (no names,
-    logins or addresses besides the gateway's id). The domain's parked calls: slot, lot key and since (`_parked`). Every command goes over
-    one event socket connection: vox-gateway reads this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at
-    most, as `status` does."""
+    `_channel_profile`), its numbers, state and start, and its presence: the user part of its presence_id (`presence`) and whether that
+    id's host is the domain (`presence_in_domain`, 0.5.0; never the host itself, which on a carrier's leg is the carrier's address).
+    Every gateway's state, status and call counts since FreeSWITCH started (no names, logins or addresses besides the gateway's id). The
+    domain's parked calls: slot, lot key and since (`_parked`). Every command goes over one event socket connection: vox-gateway reads
+    this every few seconds while presence is watched. The whole read takes READ_WITHIN_S at most, as `status` does."""
     domain = _domain(cfg, body)
     with esl_session(cfg, within=READ_WITHIN_S) as api:
         return _live(api, domain)
@@ -545,11 +546,13 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
         if not (domain in (c.get("context"), c.get("initial_context"), c.get("accountcode")) or (c.get("presence_id") or "").endswith("@" + domain)):
             continue
         name = c.get("name") or ""
+        user, _, host = (c.get("presence_id") or "").partition("@")
         channels.append({"uuid": c.get("uuid"), "call": c.get("call_uuid") or c.get("uuid"), "direction": c.get("direction"),
                          "gateway": name.startswith(("sofia/gateway/", "sofia/external/")), "profile": _channel_profile(name),
                          "cid_num": c.get("cid_num") or "",
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
-                         "presence": (c.get("presence_id") or "").partition("@")[0], "created": _num(int, c.get("created_epoch"))})
+                         "presence": user, "presence_in_domain": host.lower() == domain.lower(),
+                         "created": _num(int, c.get("created_epoch"))})
     parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
     gateways = []
     try:

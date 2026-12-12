@@ -1,6 +1,17 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
+0.5.0 (2026-12-12, branch a1/p11; not installed anywhere yet)
+Presence's carrier legs (docs/A1-PLAN.md P11). Every field 0.4.0 sent is still sent, with the same meaning; nothing is written to the engine,
+and no operation, setting or environment line is added.
+- `live`: each channel gains `presence_in_domain`, whether its presence_id's host is the domain asked for (compared without case). With
+  manage-presence on, FreeSWITCH gives an inbound leg that has no presence_id one of `<From user>@<From host>`, so a carrier's leg on a
+  profile of its own (CT 600's `htc`, `gateway: false`) whose caller ID is short reads as `presence: "4410"` and named the domain's
+  extension 4410 to vox-gateway's presence. The host is never sent (on a carrier's leg it is the carrier's address), only whether it is
+  the domain. `presence` is unchanged.
+- Its number: the next after 0.4.0 in merge order (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4). If another change reaches main first with
+  0.5.0, this one takes the next number when it merges.
+
 0.4.0 (2026-12-12, branch engine/domain-add; not installed anywhere yet)
 Adding a domain without FusionPBX's global command (docs/DEPLOY.md, "Adding a domain"; docs/ENGINE.md, "What --defaults does").
 - `seed-domain` is gone. It ran FusionPBX's `upgrade.php --defaults`, which runs every application's defaults for every domain on the

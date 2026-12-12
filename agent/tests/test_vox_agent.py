@@ -502,8 +502,8 @@ def test_status_says_which_operations_are_allowed_and_whether_domains_are_limite
 
 
 def test_every_field_an_older_client_reads_is_still_sent(agent):
-    """Backward compatible (STEP5-PLAN §3.10): 0.3.0 and 0.4.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's dashboard,
-    the operator's `set-agent` and vox-gateway read."""
+    """Backward compatible (STEP5-PLAN §3.10): 0.3.0, 0.4.0 and 0.5.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's
+    dashboard, the operator's `set-agent` and vox-gateway read."""
     s = call(agent, "GET", "/v1/status")[1]
     assert {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} <= set(s)
     assert set(s) - {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} == {"operations", "domains_limited", "calls",
@@ -512,7 +512,7 @@ def test_every_field_an_older_client_reads_is_still_sent(agent):
     assert set(r) == {"registrations", "channels", "gateways", "parked"}
     assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping"}
     assert {frozenset(c) for c in r["channels"]} == {frozenset({"uuid", "call", "direction", "gateway", "cid_num", "dest", "callee_num",
-                                                                "callstate", "presence", "created", "profile"})}
+                                                                "callstate", "presence", "created", "profile", "presence_in_domain"})}
 
 
 ADDRESSES = ("192.0.2.7", "192.0.2.8", "198.51.100.9", "203.0.113.5", "10.10.0.60", "10.0.0.1", "2001:db8::7", "2001:db8:0:1::5", "fe80::1")
@@ -691,9 +691,28 @@ def test_live_holds_what_vox_gateways_presence_reads(agent):
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
     assert code == 200 and r["registrations"] and r["channels"] and r["parked"]
     assert all({"extension", "profile"} <= set(x) and isinstance(x["extension"], str) for x in r["registrations"])
-    assert all({"direction", "callstate", "presence", "gateway", "created"} <= set(c) and isinstance(c["gateway"], bool)
-               for c in r["channels"])
+    assert all({"direction", "callstate", "presence", "presence_in_domain", "gateway", "created"} <= set(c) and isinstance(c["gateway"], bool)
+               and isinstance(c["presence_in_domain"], bool) for c in r["channels"])
     assert all({"slot", "lot_key", "since"} <= set(p) for p in r["parked"])
+
+
+def test_a_carriers_leg_never_names_an_extension(agent, monkeypatch):
+    """0.5.0 (A1-PLAN P11): with manage-presence on, FreeSWITCH gives an inbound leg with no presence_id one of `<From user>@<From host>`.
+    A carrier's leg on a profile of its own (CT 600's `htc`: `gateway: false`), sent into the domain's context, with a short caller ID
+    therefore reads as presence "4410". `presence_in_domain` says its host is not the domain, so vox-gateway does not take it for the
+    domain's extension 4410; the host itself (the carrier's address) is never sent. Hosts are compared without case."""
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": 3, "rows": [
+        {"uuid": "h1", "call_uuid": "h1", "direction": "inbound", "name": "sofia/htc/4410@203.0.113.9", "context": "x.test",
+         "initial_context": "public", "cid_num": "4410", "dest": "2125550400", "callstate": "RINGING", "presence_id": "4410@203.0.113.9",
+         "created_epoch": "1794674270"},
+        {"uuid": "h2", "call_uuid": "h1", "direction": "outbound", "name": "sofia/internal/100@192.0.2.7:5101", "context": "x.test",
+         "cid_num": "4410", "dest": "100", "callstate": "RINGING", "presence_id": "100@X.Test", "created_epoch": "1794674271"},
+        {"uuid": "h3", "call_uuid": "h3", "direction": "inbound", "name": "loopback/100-a", "context": "x.test", "callstate": "ACTIVE",
+         "created_epoch": "1794674272"}]}))
+    r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)[1]
+    assert [(c["profile"], c["gateway"], c["presence"], c["presence_in_domain"]) for c in r["channels"]] == [
+        ("htc", False, "4410", False), ("internal", False, "100", True), (None, False, "", False)]
+    assert "203.0.113.9" not in json.dumps(r)
 
 
 def test_a_wrong_secret_is_refused_and_the_gateways_only_where_it_is_configured(agent):
