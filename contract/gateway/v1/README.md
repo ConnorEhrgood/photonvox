@@ -41,10 +41,17 @@ exceptions.
 | `DELETE /v1/registry/{domain}` | `{instance_id, revision}` (`$defs/delete_body`) | 200 `{revision}`: the domain is dropped and its devices get `signed_out`. The revision must be greater than the domain's current one (409 `{current}` otherwise); 403 for a foreign `instance_id`. The gateway **keeps the revision** after the drop, on disk like a snapshot, so a later PUT at that revision or lower gets 409 and cannot bring the domain back. A DELETE of a domain the gateway does not hold is 200 and keeps the revision too |
 | `GET /v1/registry` | — | `{domains: {"<domain>": revision}}` |
 | `GET /v1/status` | — | `status.schema.json` |
-| `GET /v1/devices/seen` | — | `{"<device_id>": "<last connect>"}` |
+| `GET /v1/devices/seen` | — | `{"<device_id>": "<last connected>"}`: the time now for a device connected when asked, else when its last session ended, for the devices the registry still holds. A browser that stays connected is therefore never unseen, whatever its connect time |
 | `GET /healthz`, `GET /readyz` | — (unsigned) | `{status: up\|ready\|not_ready, version}`; `/readyz` answers 503 with `not_ready` |
 
 Every refusal is `{error: "<one plain sentence>"}` (`$defs/error_answer`), never echoing the body or a secret.
+
+**Bodies and load (the gateway, P5).** Only a PUT may carry 16 MiB. A DELETE body is at most 4 KiB, and a GET carries none: send no
+body at all, not `{}`. Anything over the cap gets 413 before it is read. The gateway serves at most 16 admin requests at once and
+answers 503 beyond that, reading nothing. It reads and applies PUTs one at a time, so a PUT may wait for the one before it. vox-api treats a 503 like
+any failure and pushes again on its next tick. A domain longer than **246** characters (the schema allows 253) gets 400 at `/domain`: the
+gateway keeps each domain in a file named `<domain>.json`, written as `<domain>.json.tmp` first, and a file name holds at most 255 bytes.
+vox-api's domain names are at most 200 characters.
 
 ## Sealing
 

@@ -335,6 +335,17 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - **`signed_out` reasons.** The registry does not say who signed a device out, so a tombstone gets `signed_out` and a device gone from the
   registry (its domain deleted, its line removed) gets `removed`; `revoked` is never sent. A tombstone past its `until` counts as unknown
   (4401). A push's reconcile (`Hub.Changed`) runs beside the admin API's answer, so a slow device never holds a push up.
+- **Where revocation is checked** (review, 2026-12-12). `connect` looks the device up before the session is registered, so a push that
+  lands in between lists the domain's sessions without it. The session is therefore checked again just after it is registered (a device
+  signed out meanwhile gets `signed_out` and 4410 in place of `ready`), on every request, and on every ping, so a revocation whose
+  `Changed` missed a session is applied within one ping (25 s) even to an idle browser. A `line` frame never goes out before `ready`: a
+  change found while connecting is in `ready` itself.
+- **What the engine is told, in order.** `Attach`, `Detach` and `Revoke` for one device never run at once and arrive in the order the hub's
+  sessions changed (a lock per device, striped). A session replaced or closed before it reaches `Attach` is never attached, and `Detach`
+  follows only an `Attach`. When a session is attached while revoked (an emergency call kept, D15), P6 takes over its calls and registers
+  nothing (`internal/session/engine.go`).
+- **`GET /v1/devices/seen`** answers *now* for a device connected at the time, else when its last session ended, so P3's 30-day idle sweep
+  never signs out a browser that has stayed connected (§6.4).
 - **Registry store.** `GET /v1/registry` lists the snapshots held, not a DELETE's kept revision or a file that did not open. A file that does
   not open at start keeps its revision when the envelope or DELETE body can still be read, so no older push is taken. The status's
   `registry.devices` counts active devices. The max-silence clock survives a restart: the last admin contact is kept in
@@ -342,6 +353,14 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - **Admin API.** The header, a nonce already used and the route are judged before the body is read, and those refusals close the
   connection, so net/http never waits for a body. The previous secret verifies a signature too, as it opens a seal. A header with a key
   twice is refused (vox_agent takes the last). A domain in the URL that is not in the contract's form is 400 at `/domain`.
+  - *Memory (review, 2026-12-12).* Only a PUT may carry 16 MiB; a DELETE body is at most 4 KiB and a GET carries none (413 before
+    anything is read). At most 16 requests are served at once (503 beyond, as vox_agent's `MAX_CONNECTIONS`), and PUT bodies are read and
+    applied one at a time, so a client that can only make a plausible header can no longer fill memory (the reviewer's 24 parallel
+    16 MiB PUTs peaked at 587 MiB of heap before the change and 82 MiB after, the test's own 16 MiB buffer included).
+  - *Domain length.* The contract allows 253 characters, but a domain's file `<domain>.json` is written as `<domain>.json.tmp` first and a
+    file name holds 255 bytes, so the gateway keeps domains up to 246 characters and refuses a longer one with 400 at `/domain`
+    (`registry.MaxStoredDomain`). vox-api's domain names are at most 200, so no real push is refused; the contract's `maxLength` is the
+    lead's to lower or keep.
 - **Configuration.** Any `VOX_GATEWAY_` variable the gateway does not know refuses to start, so a credential in the environment (or a
   misspelling) is never ignored. A credential file is one line (a final newline is dropped) of 32 or more characters with no control
   characters; `turn-secret` and `agent-secret` are required, as the table says. Defaults where the plan's value holds everywhere:
@@ -353,15 +372,20 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - **Open for P9: certificate renewal.** systemd copies `LoadCredential=` files once, at start, so the 60 s mtime reload sees a renewal only
   if the unit reads `tls.crt` and `tls.key` from a path systemd does not snapshot (for example `BindReadOnlyPaths=`); otherwise a renewal
   needs a restart in a quiet window.
-- **Open: govulncheck.** v1.10.0, pinned at `~/.local/bin/govulncheck`, reports two standard-library advisories reachable in go1.27.4 and
-  fixed in go1.27.5: GO-2026-7052 (`net/http/internal/http2`, kept off the public port above) and GO-2026-7038 (`encoding/json` memory on
+- **Not met: govulncheck.** v1.10.0, pinned at `~/.local/bin/govulncheck`, reports two standard-library advisories reachable in go1.27.4
+  and fixed in go1.27.5: GO-2026-7052 (`net/http/internal/http2`, kept off both ports above) and GO-2026-7038 (`encoding/json` memory on
   error-heavy input; device frames are at most 64 KiB, admin bodies are read only for a plausible signature and decoded only after its MAC).
-  Clearing them needs the suite's pin raised to 1.27.5 (§17 #16).
+  The tool installs pinned, so the done-when's "recorded as open" route does not apply: **this done-when line is unmet** until Connor
+  decides §17 #16 (raise the suite pin to go1.27.5 in every repo, then run the scan again until it is clean, or accept the two advisories
+  in writing with these mitigations). The review recommends that L1 install nothing on staging until one of the two happens (the
+  lead's call).
 
-*Done when, as run (2026-12-11):* `make test-gateway` passes under `-race`, with `cover-gate.sh` at 100.0% of statements for
-`internal/devauth` (42), `internal/registry` (345), `internal/limits` (119) and `internal/session/revoke.go` (31); every other gateway package
-is at 100% but `internal/session` (99.5%) and `cmd/vox-gateway` (92%). `FuzzDecode`, `FuzzParseSPKI`, `FuzzVerifyConnect`,
-`FuzzSignatureHeader` and `FuzzOpenRegistry` each ran 30 s with no finding. `govulncheck` is installed pinned and not clean (above).
+*Done when, as run (2026-12-12, after the review fixes):* `make test-gateway` passes under `-race`, with `cover-gate.sh` at 100.0% of
+statements for `internal/devauth` (42), `internal/registry` (349), `internal/limits` (119) and `internal/session/revoke.go` (35); every other
+gateway package is at 100% but `internal/session` (99.6–99.8%: two lines reached only by timing, the 4408 timer racing a connect and a
+read that fails mid-frame) and `cmd/vox-gateway` (92%). `FuzzDecode`, `FuzzParseSPKI`,
+`FuzzVerifyConnect`, `FuzzSignatureHeader` and `FuzzOpenRegistry` each ran 30 s with no finding. `govulncheck` is installed pinned and not
+clean: **unmet** (above).
 
 ### P6: vox-gateway SIP, calls and harness (spec §10.5–10.6, 10.10)
 
@@ -555,7 +579,7 @@ Replay of an enroll or pair proof is harmless: public keys are unique, and a cod
 | `DELETE /v1/registry/{domain}` | `{"instance_id", "revision"}`. Drops the domain (its devices get `signed_out`). Used by `set-gateway off` and later moves. The revision must be newer than the current one, and the gateway keeps it after the drop, so an older PUT cannot bring the domain back (P1, 2026-12-11; gateway README). |
 | `GET /v1/registry` | `{"domains": {"<domain>": revision}}` |
 | `GET /v1/status` | §10.8 |
-| `GET /v1/devices/seen` | `{"<device_id>": "<last connect, ISO>"}` |
+| `GET /v1/devices/seen` | `{"<device_id>": "<last connected, ISO>"}`: now for a device connected at the time, else when its last session ended (P5, 2026-12-12: so the 30-day idle sweep never signs out a connected browser) |
 | `GET /healthz`, `GET /readyz` | Unsigned; no detail beyond up/ready and the version |
 
 **Sealing:**
@@ -1659,7 +1683,7 @@ P12 writes these files as proposals. Nothing runs without Connor's go, per comma
 | 13 | Suspended organizations: enrolled devices keep calling; enrollment refused | Confirm |
 | 14 | Browser devices revoked after 30 days unseen; app calling stops accepting new connects after 7 days without vox-api contact | Confirm both numbers |
 | 15 | New dependencies: Go `santhosh-tekuri/jsonschema/v6` (tests only); `ajv` and `fake-indexeddb` (dev only). No runtime dependency. The QR image library is chosen in A3. | Approve |
-| 16 | Go toolchain: build with the suite pin 1.27.4, not the spike's 1.27.5 | Confirm, or bump the shared pin across repos |
+| 16 | Go toolchain: build with the suite pin 1.27.4, not the spike's 1.27.5. **P5's govulncheck done-when is unmet until this is decided** (2026-12-12): go1.27.4 has two reachable standard-library advisories fixed in 1.27.5 (P5 as built) | Bump the shared pin to 1.27.5 across repos (Makefile `GO_VERSION`, `scripts/test-all.sh`, D18) before L1, or accept the two advisories in writing with P5's mitigations |
 | 17 | The time of any FreeSWITCH restart on CT 610 (it takes the production demo down) | Avoided if `start` works; else a quiet hour he names |
 | 18 | Production deploys of 0011, the web image changes and P4 (each dormant until a gateway is set) | With the next deploy he approves |
 | 19 | D10: *app only* is refused for a user whom a 911 call-back number rings directly (§9.6). The mirror case is not refused: a *desk only* user who called 911 from the app gets the call-back on the desk phone only. | Confirm the rule. Leave desk only as it is until A4 (app 911) |
