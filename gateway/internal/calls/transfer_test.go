@@ -77,8 +77,8 @@ func transferBed(t *testing.T, opts ...func(*bedOptions)) (*bed, *line, *fakedev
 	return b, ada, d
 }
 
-// The ack waits for the result: a target that rings 400 ms before FreeSWITCH reports 200 is acked ok only then, after the progress,
-// and FreeSWITCH's BYE is told as transferred. Every dialog is gone after.
+// The ack waits for the result: a target that rings 400 ms before FreeSWITCH reports 200 is acked ok only then, after the progress
+// and after FreeSWITCH's BYE, told as transferred. Every dialog is gone after.
 func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 	b, ada, d := transferBed(t)
 	b.fs.SetReferFinalDelay(400 * time.Millisecond)
@@ -95,9 +95,8 @@ func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 			t.Fatalf("acked %+v after %v", a.Error, took)
 		}
 		b.eventually("the bye", func() bool { return len(byes(t, d, id)) == 1 })
-		got := fmt.Sprint(told(t, d, id))
-		if got != "[progress trying progress ringing progress done bye transferred ack ok]" &&
-			got != "[progress trying progress ringing progress done ack ok bye transferred]" {
+		// The ack waits for the call's end too (transferred), so the bye always comes before it.
+		if got := fmt.Sprint(told(t, d, id)); got != "[progress trying progress ringing progress done bye transferred ack ok]" {
 			t.Fatalf("told %s", got)
 		}
 		b.idle(ada)
@@ -154,12 +153,13 @@ func TestTransferThatFailsIsAnErrorAndTheCallStays(t *testing.T) {
 func TestTransferResultAfterFreeSWITCHsBye(t *testing.T) {
 	b, ada, d := transferBed(t)
 	b.fs.SetReferByeFirst(true)
+	// The bye is held until the result is known, so it comes after the result's progress and before the ack.
 	for _, c := range []struct {
 		status int
 		want   string
 	}{
-		{200, "[progress trying progress ringing bye transferred progress done ack ok]"},
-		{403, "[progress trying bye remote_hung_up 403 progress failed ack call_gone 403]"},
+		{200, "[progress trying progress ringing progress done bye transferred ack ok]"},
+		{403, "[progress trying progress failed bye remote_hung_up 403 ack call_gone 403]"},
 	} {
 		b.fs.SetReferResult(c.status)
 		id, leg := b.incoming(d, ada)
@@ -167,11 +167,7 @@ func TestTransferResultAfterFreeSWITCHsBye(t *testing.T) {
 		if up(leg) {
 			t.Fatal("fakefs did not hang up the transferor")
 		}
-		got := fmt.Sprint(told(t, d, id))
-		// The bye is held until the result is known, so it may be told after the result's progress, never after the ack.
-		alt := map[int]string{200: "[progress trying progress ringing progress done bye transferred ack ok]",
-			403: "[progress trying progress failed bye remote_hung_up 403 ack call_gone 403]"}[c.status]
-		if got != c.want && got != alt {
+		if got := fmt.Sprint(told(t, d, id)); got != c.want {
 			t.Fatalf("%d: told %s", c.status, got)
 		}
 		b.idle(ada)
