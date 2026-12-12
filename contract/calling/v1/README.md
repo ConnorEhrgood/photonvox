@@ -90,6 +90,16 @@ it keeps until the far end hangs up or the device sends `bye` for it (D15).
 
 **`presence_state`:** `{extension, state: available|ringing|on_call|offline, since}`.
 
+**What vox-gateway's presence says** (P11, [A1-PLAN P11 "Built"](../../../docs/A1-PLAN.md#p11-presence-spec-101-internalpresence-115-133);
+nothing here changes a field). The states are read from vox-agent's `live` on the engine, every 2 s while a device watches: `available`, a
+phone registered for the extension on any profile (a desk phone, an app device) with no call; `ringing`, a call rings one of its phones;
+`on_call`, it is placing, on or holding a call (call waiting reads as on a call); `offline`, nothing registered. An extension the gateway
+never named is offline. `since` is when the gateway saw the state begin (an extension first seen ringing or on a call: its call's start).
+The snapshot holds at most 500 states; a larger phone system's other states follow the ack as `presence` messages, which may also come before
+the ack (a device applies them after the snapshot, in order). A watch the gateway cannot answer yet (no `live` within 1.5 s, or none newer
+than 30 s) is refused `engine_unavailable` with `retry_after_ms`. A signed-out device's session (kept for an emergency call, D15) may not
+watch: `not_allowed`. A failed `live` changes nothing the device is sent: there is no v1 word for "not known now".
+
 **Acks:** `{ack: <id>, ok: true, result}` or `{ack: <id>, ok: false, error: {code, detail, sip_status?: 300–699, retry_after_ms?: 1–3600000}}`;
 never both `result` and `error`. A result's shape is told by its first field, in this order: `session` (ready), `servers` (ice_config),
 `sdp`, `slot` (park), `states` (presence_watch), otherwise `{}`. `detail` is one plain sentence of at most 300 characters with no control

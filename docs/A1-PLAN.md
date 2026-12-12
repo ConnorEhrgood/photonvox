@@ -932,6 +932,79 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
 
 **Done when:** gateway, agent and calling tests pass with race and coverage gates, the web ratchet holds, and screenshots exist for the People list.
 
+*(Built 2026-12-12, branch `a1/p11`, on `a1/p6b`.)* Where the build settled or departs from §10.1, §11.5 and §13.3, and what L3 must
+check:
+
+- **The gateway (`internal/presence`).** Colleagues' states and parked calls come from vox-agent's `live` on the engine (D19), with the
+  gateway's own agent secret, which reaches `live` alone (vox-agent 0.2.0 on; no agent change in P11).
+  - **States from one `live`** (`derive.go`): a registration on any profile makes its extension `available`; a leg whose presence_id
+    names an extension (the contract's `^[1-8][0-9]{1,4}$`) makes it `ringing` or `on_call`, whatever is registered. FreeSWITCH names a
+    leg's direction from its own side: an inbound leg is a call the phone placed (`on_call` from its first moment, ringing out or
+    talking); an outbound leg rings the phone until it is ACTIVE, HELD or UNHELD (`on_call`). HANGUP legs say nothing. On a call outranks
+    ringing, so call waiting reads as on a call. Trunk legs (`gateway: true`) are left out. An extension in neither list is `offline`; one
+    the gateway never named is offline too (the client reads it so).
+  - **`since`:** when the gateway saw the state begin (the poll that saw it); an extension first seen ringing or on a call takes its legs'
+    earliest start (never one ahead of the gateway's clock). Parked calls: one per slot (two lot keys for one slot are one call to pick
+    up, the earlier kept), in slot order, at most 100, `since` from the agent or the gateway's first sight of the slot (§12.4 "What the
+    gateway must convert").
+  - **Polling:** a domain is polled only while a device watches it, and 15 s after the last one leaves (a person who leaves Calls and
+    comes back finds it warm): one poller per domain however many watch, 2 s between the end of one poll and the next, at most 4 polls
+    at once on the engine (vox-agent serves 16 requests at once; vox-api's monitor keeps its share). `agentclient` now reads `live`'s
+    registrations and channels, each field cut to 64 characters, and its answer cap rose from 256 KiB to 1 MiB (a 2,000-extension
+    domain's `live` is well over 256 KiB).
+  - **presence_watch** is acked with the snapshot once a poll newer than 30 s has succeeded. With none, the watch waits up to 1.5 s for one
+    (the device's session worker waits with it, as park and transfer hold it: §12.8 item 19's third caveat), else it is refused
+    `engine_unavailable` with `retry_after_ms` 2000, and the domain keeps being polled for the retry. A second watch on one session
+    replaces the first. A signed-out session kept for an emergency call (D15) is refused `not_allowed`.
+  - **Fan-out:** each poll's changes go to every watcher of the domain as `presence` messages from one goroutine per watcher; a device slow
+    to take them gets each extension's newest state merged, never an unbounded queue. The snapshot holds at most 500 states and a message
+    at most 500 changes (inside the 64 KiB frame); a larger domain's other states follow the ack. A change may reach the device before
+    its watch's ack (the ack goes out after `Engine.Handle` returns); the client applies such changes after the snapshot.
+  - **A watch ends** with `presence_unwatch`, its session (closed, replaced, dropped), a detach, a sign-out (`Revoke`, even while D15
+    keeps the session) and a send that fails. `presence.Engine` wraps the call engine as the hub's `session.Engine`: it answers the two
+    messages and drops a device's watch on `Detach` and `Revoke`. vox-gateway announces `presence` (`main.Features()`); the testbed too
+    (polled every 250 ms), with `-colleague <ext>[=ringing|on_call]` desk phones and `extension` and `colleagues` in `VOX_TESTBED`.
+  - **Failures** change nothing the devices see (the contract has no v1 word for "not known now"): they keep the last states. A domain's
+    failing polls are logged at once (`presence_poll_failed`), then at most once a minute with the count, and the recovery
+    (`presence_poll_ok`). The status's `presence` gives the watchers and the last good poll. No log line names an extension.
+  - **fakefs's vox-agent** reports what presence reads: the gateway's registrations (profile apps), a leg per call as FreeSWITCH names it
+    (the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until answered) and desk phones a test sets
+    (`SetPhones`). Scenario 22 (§10.10) runs presence through the whole gateway. `derive.go` and `presence.go` are in the 100% gate;
+    `engine.go` (the wrapper) is run by scenario 22 in `internal/calls`, which a per-package profile does not count.
+- **vox-agent:** no code change (it stays 0.4.0). `test_live_holds_what_vox_gateways_presence_reads` pins the keys presence reads, with the
+  gateway's secret.
+- **The client (`PresenceWatcher`, §11.5 as built).** `watch()` asks once a session is up and the gateway announces `presence`, and again on
+  every new session; the snapshot, then each change (those that came before the ack applied after it, in order). A refusal is asked again
+  after its `retry_after_ms`, else after 2 s doubling to 60 s; `not_supported` (not announced) waits for a session that announces it.
+  The states stay, as last known, while the session is down (`waiting`). `unwatch()` sends `presence_unwatch`. Held to 100%
+  (`test/presence.test.ts`); the e2e against the testbed watches a colleague's desk phone, the line on a call and a parked call.
+- **The web (§13.3's Presence row as built).** Calls shows a **People** list beside Recent calls: the company directory's people (your own
+  lines left out) with each one's state as a word and an icon in a badge (Available, phone; Ringing, bell; On a call, phone in talk;
+  Offline, phone, plain), only while the gateway says it (`live`); "Checking who's available…" before the first answer, and "Who's
+  available can't be shown right now. You can still call and transfer." while it cannot say or the connection is down. A row's button is
+  Call, or, while a call here may be transferred, Transfer, which opens the transfer picker with that person picked; the picker shows the
+  states too. **Parked calls** (only while there are some) list each slot, how long ago, and Pick up. A search field shows above 12
+  people. The Hub watches per organization while a page asks (`watchPresence`, counting pages; the last to let go unwatches), so the
+  gateway polls only while Calls is open. Icons are the vendored set's (`phone`, `events`, `calls`). The fake gateway answers
+  `presence_watch` and sends changes (`presenceChange`); screenshot rows `calls-people` and `calls-people-transfer` (§13.6), and every
+  enrolled row now has colleagues' states.
+- **Departures:** §11.5's callback is on a `PresenceWatcher` beside the engine, not on `CallingEngine`. The People list is on Calls only,
+  watched while that page is open (not for the whole session). §13.3 "click to call or transfer" is a button per row, not the row itself.
+- **Open (for the lead and P12):**
+  - *Not known now.* A gateway whose polls fail keeps its watchers on the last states, and the client shows them as live. A v1 addition
+    behind a feature (say `presence {stale: true}`) would let the page say so; until then `status.presence.last_poll_ok` shows it.
+  - *Presence is per phone system, the directory per site.* Every device in a domain is sent every extension's state (extension and
+    state only), while `GET /me/directory` lists only the sites the person's grant reaches; the web shows only directory people. For P12's
+    review: whether a site-limited person may see other sites' states.
+  - *The agent's log:* vox-agent logs one line per request, so one every 2 s for each watched domain (`client=gateway`).
+- **For L3 (CT 610; the rules above assume FreeSWITCH's channel facts):** (1) desk-phone and app legs carry the extension's presence_id
+  (FusionPBX's directory and dial string set it), on calls placed and calls received; (2) an inbound DID call's trunk leg is not taken for
+  the called extension (a trunk on its own profile, CT 600's `htc`, is `gateway: false`, so its presence_id must not name the extension),
+  or the callee reads on a call while it rings; (3) the callstates a ringing desk phone and app show (RINGING, EARLY; DOWN before the 180);
+  (4) a change within 3 s (2 s polls plus `live`'s time); (5) `live`'s time per poll with a busy lot; (6) what a parked call's own leg
+  reads: when its presence_id names an extension (a colleague parked by another), that colleague reads on a call while the call waits in
+  the lot, which is right only if FreeSWITCH keeps the leg's presence_id through the park.
+
 ### P12: security review, docs, reports (spec §15, §16)
 
 - Run the §15 checklist, each line signed with its test or evidence, and a `/security-review` pass over the A1 diff.
@@ -1364,7 +1437,7 @@ gateway/
   internal/turn/                 coturn REST credentials
   internal/limits/               token buckets; emergency classification and exemption                     [100%]
   internal/agentclient/          signed client for vox-agent `live` (park slots; presence in P11)
-  internal/presence/             (P11) polls `live` while someone watches; diff; per-domain fan-out
+  internal/presence/             (P11) polls `live` while someone watches; diff; per-domain fan-out          [100%: derive.go, presence.go]
   internal/status/               counters, /run/vox-gateway/status.json heartbeat, status JSON
   internal/logx/                 JSON handler with redaction and number masking
   internal/push/                 Pusher interface + NoPush (A3)
@@ -1601,6 +1674,9 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 19. a push with a foreign instance or an old revision is refused;
 20. 200 fake devices connected (memory per device recorded);
 21. **the canary sweep:** the password, `a=fingerprint`, `a=candidate`, `Authorization` and the TURN credential never appear in any device frame or log line.
+22. (P11) presence through the whole gateway: desk phones and devices, ring, answer, park and pickup, two domains apart, unwatch, a replaced,
+    dropped or signed-out session (during 911, D15), not offered without the feature, and a change within 3 s on presence's own clocks
+    (`internal/calls/presence_test.go`).
 
 **Coverage gate:** Go measures statements, not branches. The `[100%]` packages are kept small, each branch is a table row, and BUILD-LOG records the gap honestly.
 
@@ -1718,6 +1794,9 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 ### 11.5 Presence (P11)
 
 `presence_watch` and `presence_unwatch`, an `onPresence` callback, and the parked list for the pickup picker.
+
+*Built (P11, 2026-12-12):* `PresenceWatcher` (`src/core/presence/watch.ts`), beside the engine on the same client; the callback is
+`on({presence})`. P11 "Built" says how it behaves.
 
 ### 11.6 Built (P7, 2026-12-11; review fixes 2026-12-12): where it differs from 11.1–11.4
 
@@ -2376,6 +2455,8 @@ Admins see device management (links, devices, codes) whether or not a gateway ex
 | `users-apps` | `/org/cedar-works/users` | admin |
 | `pairing-code` | `/org/cedar-works/users` | admin |
 | `users-ring` | `/org/cedar-works/users` | admin |
+| `calls-people` (P11) | `/org/cedar-works/calls` | user |
+| `calls-people-transfer` (P11) | `/org/cedar-works/calls` | user |
 
 Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
 
