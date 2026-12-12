@@ -14,7 +14,8 @@ off a site outage; nor, for the site rule, does an `unknown` device seen registe
 
 What is kept of a registration (`Device`) never holds a network address: vox-agent never returns the phone's address, and anything shaped
 like one in the User-Agent is blanked (`scrub`). vox-agent passes the User-Agent through as the phone sent it, so this is the only guard. An
-IP-shaped firmware is kept only for the vendors whose firmware has that shape (Yealink's "108.86.0.20" is a firmware, not an address).
+IP-shaped firmware is kept only for the vendors whose firmware has that shape (Yealink's "108.86.0.20" is a firmware, not an address), and a
+MAC-shaped one never.
 """
 from __future__ import annotations
 
@@ -128,8 +129,11 @@ def scrub(ua: Optional[str], keep: Optional[str] = None) -> str:
 
 
 def firmware(vendor: Optional[str], found: Optional[str]) -> Optional[str]:
-    """The firmware the pattern read, unless it is shaped like an IPv4 address from a vendor whose firmware never is (then it may be one)."""
-    return None if found and IPV4.fullmatch(found) and vendor not in DOTTED_FIRMWARE else found
+    """The firmware the pattern read, unless it is shaped like an IPv4 address from a vendor whose firmware never is (then it may be one),
+    or like a MAC from any vendor (a Fanvil that sends its MAC without a firmware: STEP5-PLAN WP5's no-address test found it kept)."""
+    if found and (MAC.fullmatch(found) or (IPV4.fullmatch(found) and vendor not in DOTTED_FIRMWARE)):
+        return None
+    return found
 
 
 def classify_registration(reg: Mapping[str, Any], settings: MonitorSettings, doors: Collection[str]) -> str:

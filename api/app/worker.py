@@ -3,7 +3,8 @@
 Now: keep the directory copy current (a periodic pull, so a lost notice delays a change and never loses it) and publish our role catalog to the
 directory; keep each engine's vox-gateway current (pushes first, every tick; the sweep every five minutes: docs/A1-PLAN.md §8.4); publish
 queued phone-system versions (with the post-publish check); look for hand edits on the engines; email open 911 address requests to carriers;
-add and remove phones in GDMS and keep their status (Step 4). Later steps add the monitor and the fraud breaker.
+add and remove phones in GDMS and keep their status (Step 4); and watch the monitor (its own service, `python -m app.monitor`, which collects
+the engines' status): staff are emailed when it stops (app/monitor/watchdog.py, every minute). Later steps add the fraud breaker.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from app.deps import get_directory
 from app.engine import service
 from app.gateway import sync as gateway
 from app.models import utcnow
+from app.monitor import watchdog
 
 log = logging.getLogger("photonvox.worker")
 
@@ -70,6 +72,9 @@ def tick(state: dict, clock: Callable[[], float] = time.monotonic, connect: serv
          make: gateway.Make = gateway.HttpGateway) -> None:
     """One pass: whatever is due. `state` remembers when each job last ran."""
     now = clock()
+    if now - state.get("watchdog", float("-inf")) >= watchdog.CHECK_EVERY_S:      # first: a long publish must not hold it off
+        state["watchdog"] = now
+        run_job("monitor watchdog", lambda db: watchdog.check(db, state, utcnow()))
     engine_jobs(state, now, connect, make)
     directory = get_directory()
     if directory is None:

@@ -57,6 +57,44 @@ def create():
     return e
 
 
+# FusionPBX's call records as the monitor reads them (docs/STEP5-PLAN.md WP5): the dashboard's columns (tests/api/test_dashboard_api.py makes
+# the same first sixteen, in this order, when it finds none) and those PhotonConsole's usage queries read (start_stamp, end_stamp, last_app,
+# last_arg); network_addr is there as on an engine, but withheld from PhotonVox's logins (GATE 1c) and never read.
+CALL_RECORDS = ("create table v_xml_cdr (xml_cdr_uuid uuid primary key, domain_uuid uuid, direction text, leg text, caller_id_number text, "
+                "caller_destination text, destination_number text, start_epoch numeric, answer_epoch numeric, end_epoch numeric, billsec numeric, "
+                "status text, missed_call boolean, voicemail_message boolean, extension_uuid uuid, hangup_cause text, start_stamp timestamptz, "
+                "end_stamp timestamptz, last_app text, last_arg text, network_addr text)")
+
+
+def create_call_records(e):
+    """The schema extended with v_xml_cdr, for the monitor's tests (tests/api/test_monitor_collector.py, test_monitor_usage_sql.py)."""
+    with e.begin() as c:
+        c.execute(text("drop table if exists v_xml_cdr"))
+        c.execute(text(CALL_RECORDS))
+
+
+WITHHELD = {"v_xml_cdr": "network_addr", "v_extensions": "password"}     # as engine/live/gate-1c.sql withholds them from photonvox_ro
+
+
+def reader(e, name: str, password: str = "readerpassword0123456789") -> str:
+    """A login that reads the schema as the monitor's login on an engine does (photonvox_ro, GATE 1c): every table, but not the withheld
+    columns, with this schema as its search path (the monitor's connection options cannot set one). Made again on each call, since the
+    schema's grants go with it. Returns its URL (on the test database's own host)."""
+    from sqlalchemy.engine import make_url
+    with e.begin() as c:
+        if not c.execute(text("select 1 from pg_roles where rolname = :n"), {"n": name}).scalar():
+            c.execute(text(f"create role {name} login password '{password}'"))
+        c.execute(text(f"alter role {name} set search_path = {SCHEMA}"))
+        c.execute(text(f"grant usage on schema {SCHEMA} to {name}"))
+        c.execute(text(f"grant select on all tables in schema {SCHEMA} to {name}"))
+        for table, column in WITHHELD.items():
+            cols = [r[0] for r in c.execute(text("select column_name from information_schema.columns where table_schema = :s and table_name = :t "
+                                                 "and column_name <> :c"), {"s": SCHEMA, "t": table, "c": column})]
+            c.execute(text(f"revoke select on {table} from {name}"))
+            c.execute(text(f"grant select ({', '.join(cols)}) on {table} to {name}"))
+    return make_url(os.environ["MIGRATE_DATABASE_URL"]).set(username=name, password=password).render_as_string(hide_password=False)
+
+
 def drop(e):
     with e.begin() as c:
         c.execute(text(f"drop schema {SCHEMA} cascade"))

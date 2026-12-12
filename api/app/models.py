@@ -19,6 +19,9 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, In
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.monitor.rules import (AUDIENCES, ENDPOINT_STATES, EXPECT, INSTANCE_STATES, KINDS, REASONS, SEVERITIES, SUBJECT_TYPES,
+                               WHOSE)
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -167,6 +170,12 @@ class PbxInstance(Base):
     gateway: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     gateway_secret_sealed: Mapped[str] = mapped_column(Text, default="")
     gateway_status: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # How the monitor reads the engine (docs/STEP5-PLAN.md §3.9; app/monitor/classify.py MonitorSettings), set by `manage set-monitor`:
+    # {pinging_profiles, trunk_profiles, app_profiles, required_profiles, live_every_s}; empty: the defaults. Its own login on the engine
+    # (photonvox_ro, `manage set-monitor-db`), sealed; empty: the normal login. Staff's maintenance window: partner email held until then.
+    monitor: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    monitor_database_url_sealed: Mapped[str] = mapped_column(Text, default="")
+    maintenance_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (CheckConstraint("role in ('active', 'standby', 'draining')", name="ck_pbx_instance_role"),)
 
@@ -535,3 +544,189 @@ class Enrollment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     __table_args__ = (CheckConstraint("kind in ('add', 'remove')", name="ck_enrollment_kind"),
                       CheckConstraint("state in ('queued', 'done', 'failed')", name="ck_enrollment_state"))
+
+
+# ---- monitoring (docs/STEP5-PLAN.md §3.9; migration 0015) ----
+# The monitor (app/monitor, WP5) writes these as the system; app/monitor/store.py turns the rules' dataclasses into their rows and back. The
+# vocabularies are the rules' own, imported from rules.py (tests/api/test_monitor_models.py holds the migration's check constraints equal to
+# them; tests/unit/test_monitor_timelines.py holds every cycle of every timeline to them).
+
+
+def _one_of(column: str, values: Any, nullable: bool = False) -> str:
+    listed = f"{column} in ({', '.join(repr(v) for v in values)})"
+    return f"{column} is null or {listed}" if nullable else listed
+
+
+class InstanceHealth(Base):
+    """What the monitor last read of an engine (STEP5-PLAN §3.2): its state and what its vox-agent's `status` said. Photon staff's, as
+    pbx_instance is. `rules_state` is what the rules carry to the next read beyond these columns (the whole InstanceState, every carrier
+    gateway's GatewayState, each site's last state), so a restart of the monitor loses nothing."""
+    __tablename__ = "instance_health"
+    instance_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    state: Mapped[str] = mapped_column(String(20), default="unknown")       # ok | engine_down | blind | unknown
+    state_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    agent_ok: Mapped[bool] = mapped_column(Boolean, default=False)           # its agent answered the latest `status` read
+    error: Mapped[Optional[str]] = mapped_column(String(80))                 # the latest read's failure: a type name
+    # As the latest well read said them (kept through a read that failed)
+    agent_version: Mapped[Optional[str]] = mapped_column(String(20))
+    operations: Mapped[Optional[List[str]]] = mapped_column(JSONB(none_as_null=True))   # the operations it allows; null from vox-agent 0.1.0
+    freeswitch: Mapped[Optional[str]] = mapped_column(String(80))
+    uptime_s: Mapped[Optional[int]] = mapped_column(BigInteger)
+    calls: Mapped[Optional[int]] = mapped_column(Integer)
+    registrations: Mapped[Optional[int]] = mapped_column(Integer)
+    profiles: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list)       # [{name, state}]
+    gateways: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list)       # [{profile, gateway, state, status, down, since}]
+    rules_state: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    __table_args__ = (CheckConstraint(_one_of("state", INSTANCE_STATES), name="ck_instance_health_state"),)
+
+
+class SystemStatus(Base):
+    """What the monitor last read of one phone system: its `live` read (counts only: calls in progress, trunk channels, its carrier
+    gateways' state; never a number or an address) and its usage figures. `rules_state`: its last good `live` read and the run of failed
+    ones, which the rules carry to the next cycle."""
+    __tablename__ = "system_status"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    live_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))     # the latest `live` read, good or not
+    live_ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    live_error: Mapped[Optional[str]] = mapped_column(String(80))
+    active_calls: Mapped[Optional[int]] = mapped_column(Integer)
+    trunk_channels: Mapped[Optional[Dict[str, int]]] = mapped_column(JSONB(none_as_null=True))   # {trunk key: channels}; null: not known
+    carrier: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB(none_as_null=True))          # {state, since}
+    usage_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    usage_error: Mapped[Optional[str]] = mapped_column(String(80))
+    # {timezone: {dayStart, monthStart, cdrCount7d, enabledExtensions, totalExtensions, concurrentCallsPeakMonth, extensions, trunks}}
+    usage: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    rules_state: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class EndpointStatus(Base):
+    """One endpoint (decision 5: each user's extension and each door station in the published document) as the monitor last judged it:
+    one column per field of app/monitor/rules.py `Endpoint`. Its id is rules.endpoint_id(phone system, kind, doc key), which never changes;
+    Step 4's phones reference it. `devices` never holds an address (classify.scrub)."""
+    __tablename__ = "endpoint_status"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(String(10))                            # user | door
+    doc_key: Mapped[str] = mapped_column(String(40))
+    extension: Mapped[str] = mapped_column(String(10))
+    name: Mapped[str] = mapped_column(String(100), default="")
+    state: Mapped[str] = mapped_column(String(20), default="never_seen")
+    reason: Mapped[Optional[str]] = mapped_column(String(20))
+    state_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    pending_state: Mapped[Optional[str]] = mapped_column(String(20))
+    pending_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    pending_reads: Mapped[int] = mapped_column(Integer, default=0)
+    remembered_state: Mapped[Optional[str]] = mapped_column(String(20))
+    remembered_since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    first_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    devices: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list)        # [{class, vendor, model, firmware, profile, ping, ...}]
+    app_devices: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list)
+    monitored: Mapped[bool] = mapped_column(Boolean, default=False)
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    pinged: Mapped[Optional[bool]] = mapped_column(Boolean)
+    expires_s: Mapped[Optional[int]] = mapped_column(Integer)
+    companions: Mapped[List[str]] = mapped_column(JSONB, default=list)
+    engine_drop: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (
+        UniqueConstraint("phone_system_id", "kind", "doc_key", name="uq_endpoint_status_doc"),
+        CheckConstraint(_one_of("kind", ("user", "door")), name="ck_endpoint_status_kind"),
+        CheckConstraint(_one_of("state", ENDPOINT_STATES), name="ck_endpoint_status_state"),
+        CheckConstraint(_one_of("reason", REASONS, nullable=True), name="ck_endpoint_status_reason"),
+        CheckConstraint(_one_of("pending_state", ("offline",), nullable=True), name="ck_endpoint_status_pending_state"),
+        CheckConstraint(_one_of("remembered_state", ENDPOINT_STATES, nullable=True), name="ck_endpoint_status_remembered_state"),
+    )
+
+
+class EndpointSetting(Base):
+    """An admin's expectation of one endpoint (decision 5): auto (monitored once a phone has been seen on it), yes (monitored from the start),
+    no (not monitored). Kept apart from endpoint_status so the API never writes a row the monitor owns. Keyed by the phone system too, so a
+    row made in one organization can never take another's endpoint id, and read only by both (app/monitor/store.py `expects_of`). The app
+    role reaches a row only for an endpoint the monitor has listed at one of the person's sites (vx_my_endpoint, migration 0015)."""
+    __tablename__ = "endpoint_setting"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    endpoint_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    expect: Mapped[str] = mapped_column(String(4), default="auto")
+    set_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (CheckConstraint(_one_of("expect", EXPECT), name="ck_endpoint_setting_expect"),)
+
+
+class StatusEvent(Base):
+    """A state change of an endpoint, a site, an instance or a gateway (never a repeat), kept EVENT_RETENTION_DAYS. Rows with no
+    organization (an engine's, a gateway's) are staff's only."""
+    __tablename__ = "status_event"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    tenant_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    subject_type: Mapped[str] = mapped_column(String(10))                    # endpoint | instance | gateway | site
+    subject_id: Mapped[str] = mapped_column(String(200))
+    from_state: Mapped[Optional[str]] = mapped_column(String(20))
+    to_state: Mapped[str] = mapped_column(String(20))
+    detail: Mapped[Optional[str]] = mapped_column(String(300))
+    __table_args__ = (
+        CheckConstraint(_one_of("subject_type", SUBJECT_TYPES), name="ck_status_event_subject_type"),
+        Index("ix_status_event_subject", "subject_type", "subject_id", text("at DESC")),
+        Index("ix_status_event_tenant_id", "tenant_id", "at"),
+        Index("ix_status_event_at", "at"),
+    )
+
+
+class MonitorProblem(Base):
+    """A problem the rules opened (§3.7), saying whose it is and who is told: one column per field of app/monitor/rules.py `Problem`
+    (`since` is the trouble's own start, which can be earlier than `opened_at`). One open problem per kind and subject. Customer rows are the
+    organization's admins' and owners' (by site where they have one); staff rows are Photon staff's only. Each column has one writer: the
+    monitor the rules' (app/monitor/store.py PROBLEM_RULES), alerts (WP7) the notices as the system, the API the acknowledgement, while the
+    problem is open, as the person (an acknowledgement always says who; withdrawn, all three are null)."""
+    __tablename__ = "problem"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), index=True)   # None: a platform row
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    instance_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    subject: Mapped[str] = mapped_column(String(200))                          # site:<id>, endpoint:<id>, engine:<instance>:<tenant>, ...
+    severity: Mapped[str] = mapped_column(String(10))                          # error | warning
+    whose: Mapped[str] = mapped_column(String(10))                             # phone | site | photon | carrier | config
+    audience: Mapped[str] = mapped_column(String(10))                          # customer | staff
+    words: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    since: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    cleared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    close_reason: Mapped[Optional[str]] = mapped_column(String(60))
+    notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    recovery_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    acknowledged_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    note: Mapped[Optional[str]] = mapped_column(String(500))
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", tuple(KINDS)), name="ck_problem_kind"),
+        CheckConstraint(_one_of("audience", AUDIENCES), name="ck_problem_audience"),
+        CheckConstraint(_one_of("whose", WHOSE), name="ck_problem_whose"),
+        CheckConstraint(_one_of("severity", SEVERITIES), name="ck_problem_severity"),
+        CheckConstraint("audience = 'staff' or tenant_id is not null", name="ck_problem_customer_tenant"),
+        CheckConstraint("closed_at is null or cleared_at is not null", name="ck_problem_closed"),
+        CheckConstraint("(acknowledged_at is null) = (acknowledged_by is null) and (note is null or acknowledged_at is not null)",
+                        name="ck_problem_acknowledged"),
+        Index("uq_problem_open", "kind", "subject", unique=True, postgresql_where=text("closed_at IS NULL")),
+    )
+
+
+class MonitorState(Base):
+    """One row: the monitor's heartbeat. The worker tells staff "monitoring stopped" when `last_cycle_at` is more than 5 minutes old
+    (decision 9). The system's only."""
+    __tablename__ = "monitor_state"
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    last_cycle_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_usage_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    host: Mapped[str] = mapped_column(String(120), default="")
+    __table_args__ = (CheckConstraint("id = 1", name="ck_monitor_state_single"),)

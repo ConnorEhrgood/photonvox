@@ -3,7 +3,7 @@
 #   scripts/deploy.sh
 # The host gets exactly a commit (git archive), never this folder's local files; its .env exists only there and is never overwritten or deleted.
 # The shared proxy is not touched: PhotonVox's containers are recreated on vox-edge, where the proxy already is. Migrations run in the stack's
-# one-shot `migrate` service before the API and worker start.
+# one-shot `migrate` service before the API, the worker and the monitor start.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${VOX_HOST:-prod}; DEST=/opt/photon/vox
@@ -28,9 +28,20 @@ for i in $(seq 1 60); do
   echo "waiting: $n version(s) queued or being published"; sleep 5
 done
 ssh "$HOST" "cd $DEST && BUILD_SHA=$SHA $C up -d --build --remove-orphans 2>&1 | tail -8 && $C ps --format '{{.Service}} {{.State}} {{.Health}}'"
+# The monitor (docs/STEP5-PLAN.md decision 1) needs no wait before it is recreated: what its next pass needs is in the database, and its
+# advisory lock passes to the new container when the old one stops. It is healthy once it has made passes (its first healthcheck runs 30 s
+# after it starts). One that is not healthy within two minutes fails the deploy (after the checks below, the stack being up): the worker's
+# watchdog tells staff only where OPS_ALERT_EMAIL is set, so the deploy says so too (whether it is set, never its value).
+MONITOR=unknown
+for i in $(seq 1 24); do MONITOR=$(ssh "$HOST" "cd $DEST && $C ps --format '{{.Health}}' monitor" || true); [ "$MONITOR" = healthy ] && break; sleep 5; done
+ssh "$HOST" "cd $DEST && $C ps --format '{{.Service}} {{.State}} {{.Health}}' monitor"
+[ "$MONITOR" = healthy ] || echo "WARNING: the monitor is not healthy after two minutes ($MONITOR): look at '$C logs --tail 100 monitor' on $HOST" >&2
+ssh "$HOST" "grep -Eq '^OPS_ALERT_EMAIL=.+' $DEST/.env" \
+  || echo "WARNING: OPS_ALERT_EMAIL is not set in $DEST/.env: nobody is emailed when monitoring stops (docs/STEP5-PLAN.md §9 #1)" >&2
 for i in $(seq 1 20); do curl -fsS -o /dev/null https://api.vox.photonind.com/healthz && break; sleep 3; done
 curl -s -o /dev/null -w "api %{http_code}\n" https://api.vox.photonind.com/healthz
 curl -s -o /dev/null -w "web %{http_code}\n" https://vox.photonind.com/
 # The proxy serves every Photon product: they must still answer.
 for u in https://board.photonind.com/ https://account.photonind.com/ https://console.photonind.com/; do curl -s -o /dev/null -w "$u %{http_code}\n" "$u"; done
+[ "$MONITOR" = healthy ] || { echo "deployed $SHA, but the monitor is not healthy" >&2; exit 1; }
 echo "deployed $SHA"

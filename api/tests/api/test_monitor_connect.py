@@ -1,8 +1,7 @@
 """The monitor's connections against Postgres (docs/STEP5-PLAN.md §3.2, WP3): `service.connect_monitor` gives read-only sessions under its own
 name, with its own statement timeout, its sealed login where one is set, at most one connection per instance at a time, each cut after its
 hold, none left open after the block. And the operator's
-`set-monitor` / `set-monitor-db` on the real schema: refused until migration 0015 (WP4) adds their columns, stored and audited once it has.
-The test database stands in for an engine's: what is checked is how the monitor connects, not what it reads."""
+`set-monitor` / `set-monitor-db` on the real schema (migration 0015's columns, WP4): stored and audited. The test database stands in for an engine's: what is checked is how the monitor connects, not what it reads."""
 from __future__ import annotations
 
 import io
@@ -20,15 +19,12 @@ from app.engine import service
 from app.engine.agent import MonitorAgent, NoAgentError
 from app.models import AuditLog, PbxInstance
 
-COLUMNS = {"monitor", "monitor_database_url_sealed"} <= set(PbxInstance.__table__.columns.keys())
-
-
 def instance(url=None, monitor_url=None, agent=None):
     i = PbxInstance(id=uuid.uuid4(), name=f"engine-{uuid.uuid4().hex[:6]}", hostname="fusionpbx",
                     database_url_sealed=crypto.seal(url or os.environ["SYSTEM_DATABASE_URL"]), agent=agent or {"kind": "none"},
                     agent_secret_sealed=crypto.seal("s" * 40) if agent else "")
     if monitor_url is not None:
-        i.monitor_database_url_sealed = crypto.seal(monitor_url) if monitor_url else ""     # migration 0015's column (WP4); getattr until then
+        i.monitor_database_url_sealed = crypto.seal(monitor_url) if monitor_url else ""     # migration 0015's column
     return i
 
 
@@ -138,19 +134,7 @@ def run(*argv, stdin="", probe=None):
     return rc, out.getvalue()
 
 
-@pytest.mark.skipif(COLUMNS, reason="migration 0015 is on this build: the commands store (the test below)")
-def test_the_operators_commands_refuse_until_migration_0015():
-    run("add-instance", "live-a", "fusionpbx", "htc=0b5e8c1a-0000-4000-8000-0000000000a1",
-        stdin="postgresql+psycopg://photonvox_rw:x@10.10.0.21/fusionpbx\n")
-    for argv in (["set-monitor", "live-a", "pinging=internal"], ["set-monitor-db", "live-a", "off"]):
-        with pytest.raises(SystemExit, match="migration 0015"):
-            run(*argv, stdin="postgresql+psycopg://photonvox_ro:x@10.10.0.21/fusionpbx\n")
-    with SystemSession() as s:
-        assert [a.action for a in s.execute(select(AuditLog)).scalars()] == ["instance.added"]
-
-
-@pytest.mark.skipif(not COLUMNS, reason="pbx_instance.monitor comes with migration 0015 (STEP5-PLAN WP4)")
-def test_the_operators_commands_store_and_audit():                         # pragma: no cover - runs from WP4 on
+def test_the_operators_commands_store_and_audit():
     run("add-instance", "live-a", "fusionpbx", "htc=0b5e8c1a-0000-4000-8000-0000000000a1",
         stdin="postgresql+psycopg://photonvox_rw:x@10.10.0.21/fusionpbx\n")
     rc, out = run("set-monitor", "live-a", "pinging=internal", "trunk=htc:htc", "live-every=15")

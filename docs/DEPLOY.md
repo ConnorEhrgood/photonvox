@@ -99,8 +99,9 @@ CT600
 Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and recordings sizes (the engine backup's size); `fusionpbx
 (superuser)`, `photon_ro`, `photonvox_ro`, `photonvox_rw`, `postgres (superuser)`. Undo: none.
 
-**P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011 and Step 4's 0017, new
-tables only; this is also Step 4's step 5 below). After it a new phone
+**P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011, Step 4's 0017 and, since
+Step 5's WP5 merged, 0015 after it (expand only: new tables, and new columns with defaults), and the monitor service starts beside the worker
+(STEP5-PLAN WP5); this is also Step 4's step 5 below). After it a new phone
 system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P8; HUEPC is not
 touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
 (the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the

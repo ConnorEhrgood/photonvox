@@ -158,6 +158,7 @@ def test_scrub_blanks_ipv4_ipv6_and_mac_but_keeps_versions(ua, keep, stored):
     ("Yealink", "108.86.0.20", "108.86.0.20"), ("Grandstream", "1.0.11.23", "1.0.11.23"), ("Snom", "10.1.54.13", "10.1.54.13"),
     ("Fanvil", "203.0.113.9", None),                                            # never shaped so: it may be an address
     (None, "203.0.113.9", None), ("Fanvil", "2.12.1", "2.12.1"), ("Poly", "6.4.3.5018", "6.4.3.5018"), ("Fanvil", None, None),
+    ("Fanvil", "001a2b3c4d5f", None), ("Grandstream", "00-1a-2b-3c-4d-5e", None),   # a MAC read where a firmware was looked for
 ])
 def test_an_ip_shaped_firmware_is_kept_only_for_vendors_whose_firmware_is(vendor, found, kept):
     assert firmware(vendor, found) == kept
@@ -166,6 +167,8 @@ def test_an_ip_shaped_firmware_is_kept_only_for_vendors_whose_firmware_is(vendor
 def test_describe_drops_an_ip_shaped_firmware_from_a_vendor_whose_firmware_never_is():
     d = describe(reg(agent="Fanvil X4 203.0.113.9"), SETTINGS, DOORS)
     assert (d.vendor, d.model, d.firmware, d.ua) == ("Fanvil", "X4", None, "Fanvil X4 …")
+    d = describe(reg(agent="Fanvil X4U 001a2b3c4d5f"), SETTINGS, DOORS)                # no firmware sent, only its MAC
+    assert (d.vendor, d.model, d.firmware, d.ua) == ("Fanvil", "X4U", None, "Fanvil X4U …")
 
 
 def test_settings_from_stored_json_with_defaults_and_bad_values():

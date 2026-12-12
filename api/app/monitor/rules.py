@@ -71,7 +71,10 @@ INSTANCE_STATES = ("unknown", "ok", "engine_down", "blind")
 SITE_STATES = ("none", "unknown", "outage", "phone_or_site", "some_offline", "ok")
 EXPECT = ("auto", "yes", "no")
 KNOWN_FIXED = frozenset({"desk", "door"})  # fixed devices the table (or the document) recognizes
+OFFLINE_REASONS = ("unreachable", "absent")   # an offline endpoint: its OPTIONS went unanswered, or nothing is registered
 HOLD_REASONS = ("engine", "held")          # an endpoint held unknown by an event: the engine's own word, or PhotonVox's inference or silence
+UNKNOWN_REASONS = HOLD_REASONS + ("stale", "blind")   # an unknown endpoint: held, no fresh read, or PhotonVox cannot see the engine
+REASONS = OFFLINE_REASONS + UNKNOWN_REASONS  # endpoint_status.reason (migration 0015 checks it)
 GATEWAY_DOWN_STATES = frozenset({"FAIL_WAIT", "FAILED", "UNREGED"})     # the tests dashboard._trunk already uses
 GATEWAY_MISSING = "MISSING"    # an expected gateway absent from `live.gateways` (its profile stopped, or it was removed): down too
 CUSTOMER_ENGINE_WORDS = "Photon's phone engine isn't working right. Photon is on it."
@@ -115,6 +118,7 @@ KINDS: Dict[str, Kind] = {
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")
+SEVERITIES = ("error", "warning")
 # The kinds `cycle` opens and closes. Any other open problem (911, a rejected address, the breaker) belongs to its own code path: `cycle`
 # carries it through untouched and never puts it in `tracked`.
 CYCLE_KINDS = frozenset({"site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_route_down", "upstream_down",
@@ -129,11 +133,14 @@ def _age(now: datetime, t: datetime) -> float:
     return (now - t).total_seconds()
 
 
+SUBJECT_TYPES = ("endpoint", "instance", "gateway", "site")   # status_event.subject_type (migration 0015 checks it)
+
+
 @dataclass(frozen=True)
 class Event:
     """One `status_event` row: a state change, never a repeat."""
     at: datetime
-    subject_type: str          # endpoint | instance | gateway | site
+    subject_type: str          # one of SUBJECT_TYPES
     subject_id: str
     from_state: Optional[str]
     to_state: str
@@ -219,7 +226,7 @@ class Endpoint:
     name: str
     site_id: str
     state: str = "never_seen"
-    reason: Optional[str] = None               # offline: unreachable | absent; unknown: engine | held | stale | blind
+    reason: Optional[str] = None               # offline: OFFLINE_REASONS; unknown: UNKNOWN_REASONS
     state_since: Optional[datetime] = None
     pending_state: Optional[str] = None        # offline, after one bad read
     pending_since: Optional[datetime] = None   # the first bad read: an offline state's since

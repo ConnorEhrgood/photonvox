@@ -1,6 +1,6 @@
 """The operator's monitoring settings (app/manage.py `set-monitor`, `set-monitor-db`; docs/STEP5-PLAN.md WP3), with no database: the
-arguments as they are read and refused, the commands' own steps against a stand-in session, and their refusal while migration 0015 (WP4)
-has not added the columns. tests/api/test_monitor_connect.py runs them against Postgres once it has."""
+arguments as they are read and refused, and the commands' own steps against a stand-in session. tests/api/test_monitor_connect.py runs them
+against Postgres, on the columns migration 0015 added (WP4)."""
 import io
 import json
 import types
@@ -66,29 +66,18 @@ def test_an_instance_without_trunks_takes_no_trunk_profile():
         settings_after(["trunk=htc:htc"], trunks=())
 
 
-@pytest.mark.parametrize("argv", [["set-monitor", "live-a", "pinging=internal"], ["set-monitor", "live-a"], ["set-monitor-db", "live-a"],
-                                  ["set-monitor-db", "live-a", "off"]])
-def test_the_commands_refuse_until_migration_0015_adds_the_columns(argv, monkeypatch):
-    """On this build pbx_instance has neither column (WP4 adds them): nothing is read or written, and the operator is told why."""
-    monkeypatch.setattr(manage, "SystemSession", FakeSession.refusing)            # any read of an instance would fail the test
-    for column in ("monitor", "monitor_database_url_sealed"):
-        if column in PbxInstance.__table__.columns:          # pragma: no cover - from WP4 on, tests/api/test_monitor_connect.py covers it
-            pytest.skip("migration 0015 is on this build")
-    with pytest.raises(SystemExit, match="migration 0015"):
-        manage.main(argv, io.StringIO("postgresql+psycopg://photonvox_ro:pw@10.10.0.21/fusionpbx\n"), io.StringIO())
+def test_the_monitors_columns_are_on_the_instance():
+    """Migration 0015 (WP4) added them; until it did, both commands refused."""
+    assert {"monitor", "monitor_database_url_sealed", "maintenance_until"} <= set(PbxInstance.__table__.columns.keys())
 
 
-# ---- the commands' own steps, against a stand-in session (the columns as WP4 will add them) ----
+# ---- the commands' own steps, against a stand-in session ----
 
 class FakeSession:
     """Just enough of a Session for set-monitor and set-monitor-db: one instance found by name, audit rows kept, commits counted."""
 
     def __init__(self, instance):
         self.instance, self.audit, self.commits = instance, [], 0
-
-    @staticmethod
-    def refusing():
-        return FakeSession(None)
 
     def __enter__(self):
         return self
@@ -111,7 +100,6 @@ class FakeSession:
 @pytest.fixture()
 def world(monkeypatch):
     monkeypatch.setattr(settings, "secrets_key", "dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA=")
-    monkeypatch.setattr(manage, "_monitor_column", lambda name: None)
     i = types.SimpleNamespace(id=uuid.uuid4(), name="live-a", upstreams=[], own_gateways={"htc": HTC}, monitor={},
                               monitor_database_url_sealed="")
     session = FakeSession(i)

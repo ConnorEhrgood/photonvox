@@ -9,7 +9,8 @@
 # must address them by these aliases, never the bare service names: Compose also adds `api` and `web` as aliases on every network a service joins,
 # and another product's `api` shares the proxy's other networks (found the hard way 2026-10-28).
 #
-# Memory: the host has about 2 GB available (2026-11-13) and PhotonVox's expected use is about 300 MB; the ceilings below add up to 0.9 GB.
+# Memory: the host has about 2 GB available (2026-11-13) and PhotonVox's expected use is about 360 MB (the monitor about 60 MB of it); the
+# ceilings below add up to 1.0 GB.
 services:
   db:
     mem_limit: 256m
@@ -28,6 +29,8 @@ services:
         aliases: [vox-api]
   worker:
     mem_limit: 160m
+  monitor:
+    mem_limit: 128m
   web:
     ports: !reset []
     mem_limit: 32m

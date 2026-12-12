@@ -1,4 +1,4 @@
-# PhotonVox's stack: the database, a one-shot migration, the API, the worker and the web app. Images are built from this repo; the release flow
+# PhotonVox's stack: the database, a one-shot migration, the API, the worker, the monitor and the web app. Images are built from this repo; the release flow
 # (images built once, pushed by digest, signed) comes later (suite OPERATIONS §2.2). In production the shared proxy fronts the API and the web app
 # (docker-compose.prod.yml, docs/DEPLOY.md).
 #
@@ -17,7 +17,7 @@ x-logging: &logging
 
 # The owner: migrations only. The API and worker never get its password.
 x-owner-db-url: &owner-db-url postgresql+psycopg://${POSTGRES_USER:-photonvox}:${POSTGRES_PASSWORD}@${DB_HOST:-photonvox-db-1}:5432/${POSTGRES_DB:-photonvox}
-# The API logs in as vox_app and the worker as vox_system: neither owns the tables, so row-level security applies.
+# The API logs in as vox_app, the worker and the monitor as vox_system: none owns the tables, so row-level security applies.
 x-app-db-url: &app-db-url postgresql+psycopg://vox_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}@${DB_HOST:-photonvox-db-1}:5432/${POSTGRES_DB:-photonvox}
 x-system-db-url: &system-db-url postgresql+psycopg://vox_system:${SYSTEM_DB_PASSWORD:?set SYSTEM_DB_PASSWORD in .env}@${DB_HOST:-photonvox-db-1}:5432/${POSTGRES_DB:-photonvox}
 
@@ -106,6 +106,39 @@ services:
     # The worker touches /tmp/worker.ok on every pass; a hung or crashed loop goes stale.
     healthcheck:
       test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker.ok') < 120 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]     # holds the engines' credentials (audit VOX-B-18)
+    logging: *logging
+
+  # The monitor (docs/STEP5-PLAN.md §3.2, decision 1): reads every engine's status through vox-agent and its call records, and stores what the
+  # pane, the alerts and the PhotonConsole feed show. Its own service, so a long publish in the worker never starves it and a hung engine
+  # never holds up a publish. One at a time (a Postgres advisory lock: a second one stands by); it touches /tmp/monitor.ok on every pass,
+  # and the worker emails staff when it stops (monitor_state). Holds the engines' credentials, as the worker does.
+  monitor:
+    image: photonvox-api:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    mem_limit: 128m
+    command: ["python", "-m", "app.monitor"]
+    env_file: .env
+    environment:
+      DATABASE_URL: *app-db-url
+      SYSTEM_DATABASE_URL: *system-db-url
+      POSTGRES_PASSWORD: ""
+      MIGRATE_DATABASE_URL: ""
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/monitor.ok') < 120 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3

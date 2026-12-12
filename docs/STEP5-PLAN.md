@@ -881,8 +881,8 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
     `AgentTimeout`, httpx's `ConnectError`/`ConnectTimeout`, 401, 404 (an operation the engine does not allow), a 200 that is not a JSON
     object, and `NoAgentError`.
 - **`service.connect_monitor(instance)` is a context manager:** `with connect_monitor(i) as (eng, agent): …`.
-  - It uses `monitor_database_url_sealed` when that is set and not empty, else the instance's login. It reads the column with `getattr`
-    until WP4 adds it.
+  - It uses `monitor_database_url_sealed` when that is set and not empty, else the instance's login. (It read the column with `getattr`
+    until WP4 added it.)
   - The connection (`MONITOR_DB_ARGS`): NullPool, 5 s to connect, `lock_timeout=5s`, `statement_timeout=10s` of its own whatever the
     role sets (`MONITOR_DB_STATEMENT_S`), `client_connection_check_interval=2s` (the engine ends a query whose client has gone),
     `default_transaction_read_only=on` (a write fails), `application_name=photonvox-monitor` (visible in the engine's `pg_stat_activity`),
@@ -913,11 +913,8 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
 - **`manage set-monitor-db <instance>`** reads the URL from standard input; typed at a terminal, it is not echoed. It proves the URL with
   `probe_monitor_login` and seals it. A failure is told by its kind only, so the URL is never shown. The audit row
   (`instance.monitor_login`) holds the login's user name, never the URL. `set-monitor-db <instance> off` goes back to the instance's login.
-- **Both commands refuse until migration 0015** ("comes with migration 0015 … nothing was changed"): they check
-  `PbxInstance.__table__.columns`, so WP4's mapped columns switch them on. **WP4 must** add `pbx_instance.monitor` (JSONB, default `{}`)
-  and `monitor_database_url_sealed` (text, default `''`) to the model. It must then see `tests/api/test_monitor_connect.py::
-  test_the_operators_commands_store_and_audit` run; it is skipped until the columns exist, and its twin that checks the refusal skips
-  itself from then on.
+- **Both commands refused until migration 0015** ("comes with migration 0015 … nothing was changed"). WP4 added the columns, removed the
+  guard and its two refusal tests, and `tests/api/test_monitor_connect.py::test_the_operators_commands_store_and_audit` runs.
 - **The simulator** answers SIP OPTIONS on both answering ports (5200 for the phones, 5071 for the carrier) with 200 OK. Each ping's
   dialog is kept 4 s, so a retransmitted ping is answered again. INVITEs go exactly as before. The image is `photonvox-demo-sim:2`. S2's
   way back is `sim/` as it was before WP3's merge and `demo-sim.sh up`, which always builds, so it makes `:1` again (in seconds: the images
@@ -940,6 +937,101 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
 
 **Done when:** `VOX_TEST_PROJECT=photonvox-test-s5 … scripts/remote-test.sh tests/api/test_rls.py tests/api/test_migrations.py
 tests/api/test_monitor_models.py` passes, and upgrade, downgrade to 0010 and upgrade again succeed.
+
+**As built (branch `s5/wp4`).** Where the build departs from §3.9 and the list above, the code is the spec for WP5–WP10:
+- **The chain.** `0015_monitor.py` follows `0011`, A1's head on `main` (A1 holds 0012–0014, Step 5 0015–0016, a Step 4 session 0017).
+  The numbers are reserved, not an order. **A migration merged later chains after the head it finds, even when its number is lower**
+  (A1's 0012 merged after 0015 follows 0015), and **a migration already merged or deployed is never chained again**: wherever it has run,
+  alembic would take the ones moved in front of it as applied and skip them. So "numbering contiguous" becomes: `test_migrations.py`
+  checks one head, each revision's `down_revision` the one before it, each file named after its revision, and every number up to the
+  highest either in the chain or in `HELD_ELSEWHERE` (0012–0014, 0016, 0017), in any order. A number taken twice is two heads. A test runs
+  the check on a copy of the scripts with a held number chained after the head, and `MERGED` pins what each revision on `main` follows
+  (0002–0011; a merge adds its own line). The downgrade test undoes 0015 and everything after it in the chain (to 0015's `down_revision`,
+  0011 here), and 0011 and everything after it (to 0010), in chain order, not by number. Each leaves exactly the older schema, and
+  `upgrade head` brings back the same tables, columns, constraints, indexes, functions, grants and policies.
+  **At the merge into `main` (with WP5):** Step 4's 0017 had merged first (after 0011), so 0015 follows 0017: the chain is
+  0011 → 0017 → 0015. `HELD_ELSEWHERE` is 0012–0014 and 0016, `MERGED` gains 0017 after 0011 and 0015 after 0017, Step 4's own one-head
+  test is folded into the chain check, and the downgrade test also undoes 0017 (and 0015 after it) to 0011.
+- **What the next cycle needs is stored** (WP1's "What WP4 must store"). The shape is `app/monitor/store.py`'s, a new pure module that
+  joins the critical modules:
+  - `instance_health.rules_state` = {`instance`: the whole InstanceState with its latest StatusRead, `gateways`: {name: GatewayState},
+    `sites`: {site id: state}};
+  - `system_status.rules_state` = {`live_at`: the last good `live` read, `live_failing`: [the first failed read of the run, the latest
+    error]}. The column `live_at` is the latest read, good or not;
+  - `endpoint_status` has one column per `Endpoint` field, so it gains `pinged`, `expires_s`, `companions` and `engine_drop`. `devices`
+    keeps §3.9's keys plus `reachable` (vox-agent 0.1.0's flag, which `observe` reads) and, for an app, `device`;
+  - `problem` gains `since` (the trouble's own start);
+  - `instance_health.gateways` gains `down` (the rules' verdict after two reads) beside §3.9's keys.
+
+  **Proof.** Every timeline in `test_monitor_timelines.py` runs twice: as written, and with the monitor restarted before every cycle (its
+  snapshot stored and loaded through JSON). Restarted, each cycle checks that the snapshot loaded equals the one the running monitor
+  holds (but for an endpoint already removed, which `load` leaves out), and that the cycle run from it gives the same result (snapshot,
+  events, problems, verdicts) as the cycle run from the one kept. A load that drops any one piece fails timelines; checked for each
+  site's state, a gateway's verdict, an endpoint's `pinged` and the instance's `last_answer_at`, which the timelines' own assertions
+  alone did not catch. `test_monitor_models.py` stores a snapshot with every field set through the models in Postgres, and it comes back
+  equal.
+- **For WP5** (`store`'s functions):
+  - `load(instance id, instance_health.rules_state or None, the instance's system_status rows, its endpoint_status rows, its open problem
+    rows)` gives the Snapshot. Rows may be model instances or mappings. An endpoint already `removed` is left out, as the running rules
+    drop it the cycle after. A `rules_state` that cannot be read (`{}`, another instance's, a time with no offset, a field missing, a
+    list too short) starts the instance again from nothing, which closes nothing;
+  - write `health_columns(snap, now)`, `system_state(snap, id)` for each of `systems_of(snap)`, `endpoint_columns(e)` and
+    `event_columns(ev)`. `health_columns` sets the engine's reported facts (versions, operations, calls, profiles) only from an answer
+    that carried them, so a failed read keeps the last ones. An event's detail is cut to 300 characters;
+  - **problems have more than one writer.** The rules own `store.PROBLEM_RULES` (words, data, site, since, last seen, cleared, closed,
+    close reason). The notices (`notified_at`, `recovery_notified_at`) are WP7's, written as the system, and the acknowledgement
+    (`acknowledged_at`, `acknowledged_by`, `note`) is the API's (0015's column-level grant). The rules carry those five unchanged, and a
+    snapshot's copy of them is only as fresh as its load. So the monitor writes only `Cycle.tracked`, and only what it owns: first
+    `c = store.with_problem_ids(c)`, which names each problem `track` has just opened (the same id in `tracked.opened` and in the next
+    snapshot, so a monitor that keeps its snapshot updates that row next cycle instead of inserting it again); then an INSERT of
+    `problem_columns(p)` for each of `tracked.opened`; then `session.execute(update(MonitorProblem), [problem_updates(p) for p in kept +
+    cleared + closed])` (SQLAlchemy's bulk UPDATE by primary key, the id and `PROBLEM_RULES` only). Never write a whole loaded problem
+    back: an admin's acknowledgement made meanwhile would vanish within a cycle (decision 13's "stops re-announcements" with it), and a
+    notice recorded meanwhile would go back to null, so WP7 would announce the problem again. Anything that decides on the notices or the
+    acknowledgement (WP7's `due()`, the pane) reads the rows, not a snapshot. Problems outside `CYCLE_KINDS` (911, a rejected address)
+    are not the cycle's to write. A closed problem is not loaded again;
+  - **expectations are read by phone system and endpoint id together**, never by endpoint id alone (WP5 and WP8 both):
+    `System.expects = store.expects_of(phone_system id, endpoint_setting rows)`, and WP8's routes read and write `where phone_system_id
+    = <the endpoint's phone system> and endpoint_id = ...`. Staff may write a row for any endpoint id under a phone system; read by the id
+    alone, one written under another phone system could set this one's endpoint to "no", which closes its problems as not monitored;
+  - `status_event` has no instance column. A gateway's event has the gateway's name as `subject_id` and no organization, as `rules.Event`
+    gives it.
+- **Row-level security** is as §3.9 says, with these additions, each tested in `test_rls.py`:
+  - `problem`: the app role's UPDATE is column-level (`acknowledged_at`, `acknowledged_by`, `note`). It reaches only open rows the person
+    can read (a closed problem is history, for staff too), and its WITH CHECK takes an acknowledgement only in the person's own name, or
+    none at all (all three null: withdrawn). So nobody acknowledges anonymously or in another's name, and no note stands without an
+    acknowledgement; the check constraint `ck_problem_acknowledged` holds the same for every writer. Anyone who may acknowledge a problem
+    may take the acknowledgement over or withdraw it, as themselves: a policy cannot see the old value, so WP7's acknowledge route audits
+    which.
+  - `endpoint_setting` is keyed by `(phone_system_id, endpoint_id)`, not `endpoint_id` alone. With the id alone, an admin of one
+    organization who knew another's phone system id could take that organization's endpoint id first, and its admins could then never
+    set it. An insert needs the phone system to be the organization's own (`EXISTS` on `phone_system`, read through its own policy) and
+    `set_by` to be the person. Updates are column-level (`expect`, `set_by`, `set_at`), as the person. There is no DELETE.
+  - **`endpoint_setting` has a site line** (2026-12-12 review): SELECT, INSERT and UPDATE reach only an endpoint the monitor has listed
+    under that phone system at one of the person's sites. The SECURITY DEFINER helper `vx_my_endpoint(phone_system_id, endpoint_id)`
+    reads `endpoint_status` on the policy's behalf, as `vx_my_sites()` reads `access`, and answers only yes or no. It reads the endpoint's
+    site as the monitor last wrote it, so nothing goes stale when a user moves. An endpoint the monitor has not listed yet (it lists every
+    endpoint of a published document within one cycle) is staff's only. Without the line, an admin limited to one site could set a phone
+    at another site to "no" and close its problems. WP8's routes still check the endpoint's site first.
+  - Platform rows of `status_event` (no organization) and staff rows of `problem` (audience staff, with or without an organization) are
+    privileged only. `monitor_state` has no grant at all (`SYSTEM_ONLY`); the Platform pane's collector lag (WP9) reads it as the system.
+  - A plain `user` sees none of it: the pane is the admins' and owners' (§3.12's NotForYou).
+- **Checks beyond §3.9.** Every state, reason, kind, audience, whose, severity, expectation and event subject is held to the rules' own
+  tuples, which `rules.py` defines (`REASONS` = `OFFLINE_REASONS` + `UNKNOWN_REASONS`, `SUBJECT_TYPES` and `SEVERITIES` were added for
+  this): the models import them, the migration lists them, `test_monitor_models.py` holds the two equal, and every cycle of every
+  timeline in `test_monitor_timelines.py` is checked to write only those values (and a stored problem to change only in
+  `PROBLEM_RULES`). A reason or subject the rules start writing without adding it there fails the timelines, not the database. The kinds
+  include `emergency_route_down` and the reserved `fraud_breaker`. A customer row must have an organization, a closed row must have been
+  cleared, an acknowledgement must say who, and `monitor_state` is one row.
+- **The model for `problem` is `MonitorProblem`.** `Problem` is taken by `rules.Problem` and `document.validate.Problem`.
+- **The endpoint id helper is WP1's `rules.endpoint_id`.** A test pins two of its values, so its namespace can never change.
+- **`manage set-monitor` and `set-monitor-db` store now.** The "comes with migration 0015" guard and its two refusal tests are gone, and
+  `connect_monitor` reads the column directly.
+- **Tests on LXC 800** ran as `VOX_TEST_PROJECT=photonvox-test-wp4`, `VOX_TEST_DIR=/root/vox-test/wp4`: the done-when files with
+  `test_monitor_connect.py` (64 passed), and the full suite with `COVERAGE=1` (1878 passed, 7 skipped; every critical module at 100%,
+  `store.py` included; 99% in all, the lines missed being outside this package). The API unit tests pass on the runner as well, and
+  `tests/unit/test_monitor_*.py` keeps `app/monitor` at 100% line and branch coverage. (After the 2026-12-12 review; before it, 57 and
+  1866.)
 
 ### WP5: the collector and the usage figures
 - `api/app/monitor/collector.py` and `__main__.py` (§3.2), `providers.py`, and `usage.py`, whose SQL follows the legacy semantics of §3.11
@@ -969,6 +1061,142 @@ clock and the `fpbx_test` schema extended with the `v_xml_cdr` columns needed, a
 
 Also, `scripts/smoke-stack.sh` with the project override shows `monitor` healthy beside the worker.
 
+**As built (branch `s5/wp5`, on `s5/wp4`).** Where the build departs from §3.2, §3.7 and the list above, the code is the spec for WP6–WP10:
+- **The service.** `python -m app.monitor` (`app/monitor/__main__.py`, `collector.main`) is the compose service `monitor`: the API's image,
+  the worker's environment, logins and hardening (read-only root, `/tmp` on tmpfs, no capabilities, no new privileges), 128 MB in both
+  compose files. It writes `/tmp/monitor.ok` (`MONITOR_HEARTBEAT_FILE`) on every turn of its loop; its healthcheck fails once that is 120 s
+  old. It refuses an unsafe production configuration, as the worker does. **`docker-compose.dev-lxc.yml` turns it off** (profile `off`, as
+  the worker): on the dev stack it would read the staging engine; S5 turns it on for its own organization.
+- **One monitor at a time** (`collector.Lock`): `pg_try_advisory_lock(LOCK_KEY)` on PhotonVox's own database, on a connection of its own
+  in autocommit, held for the life of the process. A monitor without it stands by, tries again every 10 s and says so once a minute
+  (`collector.step`). A lost connection is noticed on the next turn, and the lock taken again if it is still free.
+- **The round.** For each instance whose role is `active` or `standby` (not `draining`), one after another: `live` for every published
+  phone system every `MonitorSettings.live_every_s`, `status` every 30 s, both on the first round (a fresh process reads everything at
+  once), the call records every 60 s and the usage figures every 300 s, each due within 1 s of slack. A round loads what the rules carried
+  from the database every time (`store.load`: `instance_health.rules_state`, the instance's `system_status`, `endpoint_status` and open
+  `problem` rows), rather than keeping it in memory: the database is always what the next round starts from, and WP4's restart equivalence
+  makes that the same as keeping it. It reads the agent first and the engine's database after (never the agent inside a connection), runs
+  `rules.cycle` with every read stamped with the round's time, passes `pbx_instance.emergency_upstream` as the gateway id it names
+  (`upstreams.gateway_uuid` or `own_gateways`), and writes in **one transaction**: `instance_health` (`store.health_columns`), each phone
+  system's `system_status`, every endpoint of the snapshot (one upsert), the events, the problems as WP4 says (updates of the rules'
+  columns first, then the inserts, with `store.with_problem_ids`), the 911 problems, and `pbx_instance.versions` (`agent`, `freeswitch`,
+  merged into what is there) on a well `status` read that changed them. "Platform rows apart from tenant rows" is read as their scoping
+  (no organization, staff audience), not separate transactions.
+- **A failing engine's round stops early** (review of WP5). Instances wait their turn, and an engine that fails slowly (its host or the
+  mgmtnet overlay down, so every connect times out; or a hung FreeSWITCH, whose agent answers its own 500 after 7 s) used to cost a wait
+  for every phone system on it, every round: with 5 phone systems the other engines' `live` reads came 30 to 61 s apart, and from about 5
+  their phones read stale. Now the round's agent (`collector.RoundAgent`) stops once the agent cannot be reached (`httpx.ConnectError`,
+  `ConnectTimeout`, `NoAgentError`: one is enough) or once `AGENT_SLOW_MAX` (2) reads in a row failed slowly (each after `AGENT_SLOW_S`,
+  5 s, or more: no answer, or that 500); any answer, or a quicker failure, starts the count again, so an agent that answers `live` but not
+  `status` is still read. Its database (`collector.RoundEngine`) stops once a connection could not be opened (refused, timed out,
+  `EngineBusy`) or failed with `OperationalError` (lost, cut, past the statement limit); a failure that leaves the connection working (one
+  domain's data) ends only that read. The round's other reads are not made and are stored as that same failure (`live_error`,
+  `usage_error`), which is what they would have read. **Per-round worst case for one failing engine, whatever its phone systems:** a dark
+  one (nothing answers a connect) 10 s (one agent connect, one database connect); a hung one (connections taken, nothing answered) 35 s (two
+  agent reads of 10 s, one database connection cut at `MONITOR_DB_HOLD_S`); 14 s for a hung FreeSWITCH. Measured over 6.5 minutes with
+  five phone systems on the failing engine (`test_an_engine_that_fails_slowly_never_holds_the_others_up_whatever_its_phone_systems`, the
+  waits on the fake clock): its rounds took at most 10 s and 35 s, and the other engine's `live` reads came at most 20 s and 35.5 s
+  apart, inside `STALE_AFTER_S`, its phones never unknown. Before, the same test measured rounds of 60 s and 150 s. Two engines hung at
+  the same time would not stay inside it (35 s each, read in turn); a thread per instance is the remedy if that becomes likely.
+- **What a failed read stores** is the exception's type name, never its message (which can hold the agent's URL): `collector.error_name`.
+  It adds vox-agent's HTTP status when it answered (`AgentError 404`: an operation or a domain the engine does not allow), which WP3's "the
+  exception's type name" did not; `NoAgentError` stays as it is for Platform's "no agent". `status` is answered only by
+  `agent.engine_failure`, as WP3 says. A `live` answer keeps only its registrations, channels and gateways, each an object.
+- **`system_status`.** `live_at` is the latest read (good or not), with `live_ok`, `live_error`; `active_calls` is the domain's channels
+  grouped by call and `trunk_channels` the legs on each `trunk_profiles` profile, `{key: n}` with zeros, both null when the read failed.
+  `trunk_channels` is also null with no `trunk_profiles`, and from an agent that sends no channel `profile` (older than 0.3.0: told by its
+  channels, or, with no call in progress, by its last well `status` carrying `operations`). `carrier` is `{state: up | some_down | down,
+  since}` over the organization's carrier gateways as the rules judged them (two reads to go down), null while none has been read. The
+  organization's carrier gateways are those the instance's `routing` names, as the compiler uses them.
+- **Usage** (`app/monitor/usage.py`, SQL in PhotonConsole's shape): every 300 s from the monitor's start, not "offset 150 s from the
+  worker's drift check": the two are separate processes with their own clocks, and each holds at most one engine connection at a time
+  anyway. Each phone system's figures are read on a connection of their own (a few short reads: the 7-day count, the extensions, then for
+  each timezone its windows, the peak and each trunk's minutes and peak), one at a time per instance, rather than one connection for all of
+  an instance's phone systems, so a big instance stays inside `MONITOR_DB_HOLD_S`. A failure of the engine's database ends the round's usage
+  reads (the rest are stored as that failure, above), and the phone systems whose last read failed go last (the longest unread first among
+  the others), so one that always runs past the statement limit never keeps the others from theirs. `system_status.usage` is `{timezone:
+  {dayStart, monthStart, cdrCount7d, enabledExtensions, totalExtensions, concurrentCallsPeakMonth, extensions: [{extension, enabled}],
+  trunks: [{id, engineGatewayId, minutesToday, minutesMonth, minutesMonthInbound, minutesMonthOutbound, inboundAttribution,
+  channelsPeakMonth}]}}` for the organization's site timezones (the published document's sites first, each once, real ones only, at most 5).
+  The trunks are every carrier gateway of the instance (its upstreams and `own_gateways`) by key. The time is the monitor's, passed in
+  (PhotonConsole used the engine's `now()`), a gateway leg is matched with `starts_with` (the same as PhotonConsole's `LIKE` for a gateway
+  id), minutes are rounded in Python, `enabled` reads `'true'` as text and as boolean. A failure keeps the last figures and their
+  `usage_at`, and sets `usage_error`; `monitor_state.last_usage_at` follows a good read.
+- **911 and 933** (§3.7 `emergency_call`, a path of its own beside the cycle, which carries these problems through): a call in progress
+  whose leg dialed 911 or 933 (an outside line's 8 or 9 before it too) opens its problem from `live` at once, subject `call:<the call's
+  id>`, since its first leg's start, at the caller's site when the extension is known; it closes with the reason "call ended" on the first
+  answered read of its phone system that no longer shows it (held while that phone system's `live` fails). Every 60 s, the outbound a-legs
+  whose record arrived in the last 10 minutes (`end_epoch`, so a long call is not missed) that `dashboard.is_emergency` takes, and that no
+  `emergency_call` problem open, or closed in the last 30 minutes (`EMERGENCY_REMEMBER`), already tells (the same subject, or until §5's
+  check of a channel's id against its record's: the same phone system and extension with starts within 60 s), open and close in the same
+  round. Review of WP5: problems were matched by `opened_at` within 30 minutes, so the record of a call longer than about 20 minutes opened
+  a second problem (WP7 would have mailed a second 911 alert); a record is read at most 10 minutes after its call ended, and the call's live
+  problem closes when it ends, so matching by `closed_at` covers every call whatever its length. Words: "911 was called from Pat Pastor
+  (101) at Main office." and for 933 "… (933 is the 911 address check.)"; data `{dialed, extension, phone_system, source: live | record}`;
+  never a caller's number. 933 opens its problem too: WP7 mails only 911.
+- **Outside calls failing** (`System.outbound_failing`, `trunk_trouble`): from the same read, `dashboard._trunk`'s test (the last 3 outbound
+  calls of the last hour, 911 and 933 aside, all with carrier causes), kept from the last good read while the records cannot be read.
+- **The heartbeat.** `monitor_state.last_cycle_at` is written after a pass in which a round stored what the rules decided or the call
+  records (a round of the usage figures alone does not count), and every 15 s while nothing is due (or there is no instance) **and no
+  instance's latest round failed** (`Due.failing`, set by a round that raised, cleared by one that stored). Review of WP5: as first built,
+  only a pass whose every round failed wrote nothing, but a round marks its reads done before it makes them, so the passes between failed
+  rounds were idle ones and wrote it (in a 10-minute probe, 28 heartbeats among 69 failed rounds), and a usage round wrote it every 5
+  minutes: a monitor whose every round raised was never told. Now it is, 5 minutes after its last stored round (tested over 8 minutes of
+  passes as `collector.main` makes them). One engine whose rounds raise beside others that complete keeps the heartbeat fresh; the
+  watchdog's look at each engine tells staff of it (below). status_event older than 90 days is removed at start and once a day.
+- **The watchdog** (`app/monitor/watchdog.py`, from the worker's tick every 60 s, before the engine jobs so a long publish never holds it
+  off): stale is `last_cycle_at` 5 minutes old, or no row while the worker has watched for 5 minutes. "PhotonVox: monitoring stopped" to
+  `OPS_ALERT_EMAIL` once, then hourly; added: "PhotonVox: monitoring is running again" once it is back. **Each engine too** (review of
+  WP5, decision 9): a round that raises (a login that cannot be unsealed, a published document that no longer validates, a write the
+  database refuses) reaches no rule, so no `monitoring_blind` opens and `instance_health` simply stops. While the monitor's heartbeat is
+  fresh, an active or standby instance whose `instance_health.collected_at` is 5 minutes old (or, with no row, that the worker has seen in
+  that role for 5 minutes, so a role change is given its time) is named in "PhotonVox: engines not monitored": once, again hourly or when
+  another joins them, and "PhotonVox: every engine is monitored again" when none is left. Not judged while the monitor itself is stopped.
+  What it told is the worker's own memory (a restarted worker tells once more). `OPS_ALERT_EMAIL` (`settings.ops_alert_email`) arrives
+  here, empty by default: nothing is sent, the worker logs it. WP7 reuses it.
+- **Phone providers** (`app/monitor/providers.py`): `Phone`, the `PhoneProvider` protocol, `door` and `extension` from the stored endpoints
+  (ids the endpoints' own; `registered` true while working, false offline or never seen, null while unknown), `desk` and `app` giving
+  nothing until Step 4 and A1. `FEED_KINDS` (door, desk, app) is the feed's `phones[]`. The collector does not use them; WP8 and WP10 do.
+- **`classify.firmware` drops a MAC-shaped firmware** (WP1's critical module, with its test rows): the no-address test found a Fanvil that
+  sends its MAC where its firmware would be stored as its firmware.
+- **Done-when #3 is tested as the engine reporting itself broken** (a required profile down in two reads): staff `engine_down` at the
+  second read, the organization's `engine_down` once the trouble has lasted `ENGINE_GRACE_S`, no site or phone problem. A registration
+  collapse across two organizations has its own test, as WP1 built it (departure (2), still for the lead): staff `registrations_drop` at
+  once, the sites held, then each organization's own `site_offline` with `cause: wide`, never `engine_down`. **So done-when #3 as written
+  ("an engine collapse gives `engine_down` and no site problems") is met only for the engine's own report until the lead or Connor
+  decides departure (2), before WP7 mails anything:** if the plan's wording stands, the rules change and this test gains the collapse
+  case; otherwise done-when #3 is amended to the engine's own report.
+- **Not stored yet:** the feed's per-extension registration figures (`extensions[].registered`, `registrations` by class,
+  `totals.registeredExtensions`) for every extension of the domain, those outside the document included. §3.9 has no column for them
+  (`endpoint_status.devices` covers the document's endpoints only). Step 5 holds only 0015 and 0016 (0017 is Step 4's), so WP10 cannot
+  have a migration of its own: **WP7's 0016 adds `system_status.registrations`** (JSONB, null until filled), and the collector's
+  `_store_round` fills it in WP7 from each `live` read by PhotonConsole's rule (`figures.registration`), null when the read failed, so
+  WP10's feed has its source (review of WP5; the lead may move it, but not to a number Step 5 does not hold).
+- **Scripts.** `smoke-stack.sh` waits for the worker and the monitor to be healthy, checks the monitor's pass in `monitor_state` (as
+  `vox_system`), and prints the advisory lock and their memory. `deploy.sh` waits up to two minutes for the monitor to be healthy after `up`
+  and prints it (it needs no wait before: its next pass is in the database and its lock passes on); one that is not healthy by then is a
+  loud warning, and the deploy exits non-zero after its other checks (review of WP5: it used to carry on). It also warns when the host's
+  `.env` does not set `OPS_ALERT_EMAIL` (looked for with `grep -q`, never printed): without it the watchdog only logs. `rehearse-deploy.sh`
+  checks the monitor healthy and its pass written, and its stale "migrations at 0008" check became the image's own `alembic heads`; **not
+  run** (it builds images on LXC 800).
+- **Tests.** `tests/api/test_monitor_collector.py` (30 tests after the review) and `tests/api/test_monitor_usage_sql.py` (14) pass on LXC
+  800 as `VOX_TEST_PROJECT=photonvox-test-wp5`, `VOX_TEST_DIR=/root/vox-test/wp5`: a scripted agent behind the real `connect_monitor` (only
+  `MonitorAgent` replaced), a fake clock, and `fpbx_test` with `v_xml_cdr` (`fpbx.create_call_records`) read through a login that, like
+  `photonvox_ro`, cannot read `network_addr` or `password` (`fpbx.reader`). The usage SQL equals `figures.py` on all four samples (in their
+  own timezone and two more) and values worked out by hand from PhotonConsole's query text, ties included, and its windows are Postgres' own
+  where midnight is skipped or repeated (Havana, Santiago). `tests/unit/test_monitor_collector_parts.py` covers the parts that need no
+  database on the runner. The full suite with `COVERAGE=1` in the same project: 1938 passed, 7 skipped; every critical module at 100%
+  (`classify.py` included after its change); `collector.py` at 98% (what is missed: a failed clean-up, the lock's own failures, two
+  branches). `scripts/smoke-stack.sh` in the same project: every check passed, `monitor running healthy` beside `worker running healthy`,
+  its pass written to `monitor_state`, the advisory lock held, 59 MiB of its 128 (worker 66, api 78). **After the review** (same project):
+  the review's new tests on LXC 800 (a dark and a hung engine with five phone systems, every round failing for 7 minutes, the usage order, a
+  40-minute 911 call) each fail against the collector as first built and pass now; the test of an engine whose rounds fail beside a good
+  one (the watchdog's new look) passes too; the full suite with `COVERAGE=1`: 1950 passed, 7 skipped, every critical module at 100%,
+  `collector.py` at 98% (the same lines as before; `RoundAgent`, `RoundEngine` and the new paths fully covered), `watchdog.py` at 100%;
+  `smoke-stack.sh`: every check passed, the monitor healthy beside the worker, its pass written, the lock held, 59 MiB of its 128.
+  `deploy.sh` was run only against local fakes of `ssh`, `curl`, `rsync` and `node` (healthy: exit 0; not healthy: the warning and exit 1;
+  `OPS_ALERT_EMAIL` missing: its warning).
+
 ### WP6: the customer level (the first useful pane; **deploy checkpoint A**)
 - `routes/dashboard.py`:
   - the Phones card reads `endpoint_status`;
@@ -989,6 +1217,8 @@ Also, `scripts/smoke-stack.sh` with the project override shows `monitor` healthy
 - The screenshots `dashboard`, `dashboard-site-outage`, `dashboard-engine-down` and `dashboard-blind` are taken at three sizes and looked at.
 
 ### WP7: alerts (migration 0016)
+- 0016 also adds `system_status.registrations` (JSONB, null until filled), which the collector fills from each `live` read by
+  `figures.registration`: the feed's per-extension registration figures, which WP10 serves (WP5 as built, "Not stored yet").
 - `api/app/alerts.py`:
   - `due()` and `recipients()`, both pure and CRITICAL;
   - the sweep in the monitor process, after each cycle;
@@ -1139,8 +1369,9 @@ agent shows there. Announce it first.
 
 ## 7. Coordination with A1 (agree before either side merges)
 
-- **Migrations:** A1 has 0011–0014, and Step 5 has 0015–0016. Whoever merges second rebases `down_revision`, and `test_migrations.py` guards
-  it.
+- **Migrations:** A1 has 0011–0014, and Step 5 has 0015–0016. Whoever merges second rebases `down_revision` onto the head they find, even
+  when that head's number is higher, and a migration already merged is never chained again. `test_migrations.py` guards both (WP4's
+  as-built).
 - **App registrations:**
   - vox-gateway registers each device with the User-Agent `PhotonVox-Gateway/<version> device=<device uuid>`, and/or on the separate `apps`
     profile (SPIKES §2b).
@@ -1212,7 +1443,7 @@ copied into `contract/console-feed/README.md`.
 
 | # | Ask | Blocks |
 |---|---|---|
-| 1 | **Deploy checkpoints A, B and C** (DEPLOY.md, written at WP11): migrations 0015 and 0016, the new `monitor` service (about 128 MB on the shared host), `OPS_ALERT_EMAIL` (which address?), `MONITOR_ALERTS=staff` for a shadow week and then `on` | the pane and alerts in production |
+| 1 | **Deploy checkpoints A, B and C** (DEPLOY.md, written at WP11): migrations 0015 and 0016, the new `monitor` service (about 128 MB on the shared host), `OPS_ALERT_EMAIL` (which address? set in production's `.env` **before checkpoint A ships the monitor**: without it nobody is told when monitoring stops, and `deploy.sh` warns), `MONITOR_ALERTS=staff` for a shadow week and then `on` | the pane and alerts in production |
 | 2 | **Two read-only looks at CT 600:** (a) whether `internal` sends OPTIONS pings to registrations, and at what interval, and whether HTC's gateway pings; (b) an HTC leg's channel name during a call | "within a minute" for Hickory; correct trunk legs (today's dashboard too) |
 | 3 | If CT 600 does not ping: turn it on for `internal` in a quiet hour with test calls, or accept "offline when the registration expires" for HUEPC | GATE 5's minute on the live engine |
 | 4 | **vox-agent 0.2.0 on CT 600** (`agent/install.sh`, environment file kept), then `manage set-monitor live-a trunk=htc:htc pinging=…` in production | trunk legs, per-trunk channels, the three-way ping |
