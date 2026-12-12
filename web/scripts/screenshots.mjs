@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // The screenshot recipe (photon-suite/ARCHITECTURE.md §6): run the dev server, intercept the API with fixtures, screenshot every page at the three
 // sizes every page is reviewed at (1440x900, 820x1180, 390x844), then LOOK at them. Output goes to web/screenshots/ (git-ignored).
+// The browser softphone's rows (docs/A1-PLAN.md §13.6) run the dev server with VITE_FAKE_CALLING: the real calling engine against the scripted
+// gateway of src/calling/fakeEngine.ts, set up per row through sessionStorage `pv-fake-calling` (devFake's scenario).
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
@@ -20,8 +22,9 @@ const shellDir = readdirSync(cache).find((d) => d.startsWith('chromium_headless_
 const executablePath = join(cache, shellDir, 'chrome-headless-shell-linux64/chrome-headless-shell')
 if (!existsSync(executablePath)) throw new Error(`no Chromium at ${executablePath}`)
 
+// Level with api/app/roles.py (and src/test/helpers.tsx).
 const ALL = ['vox.phone_system.view', 'vox.phone_system.build', 'vox.phone.enroll', 'vox.phone.control', 'vox.site.emergency', 'vox.number.manage',
-  'vox.number.port', 'vox.number.release', 'vox.calling.policy', 'vox.forwarding.external', 'vox.console.manage', 'vox.members.view', 'vox.audit.view', 'vox.self.manage']
+  'vox.number.port', 'vox.number.release', 'vox.calling.policy', 'vox.forwarding.external', 'vox.console.manage', 'vox.entry.manage', 'vox.members.view', 'vox.audit.view', 'vox.self.manage']
 const ADMIN = ALL.filter((c) => !['vox.number.port', 'vox.number.release', 'vox.calling.policy', 'vox.audit.view'].includes(c))
 const tenant = (over = {}) => ({ id: 't1', name: 'Cedar Works', slug: 'cedar-works', former_slugs: [], status: 'active', partner_id: null, role: 'owner', scope: { all: true }, source: 'direct', expires_at: null, capabilities: ALL, ...over })
 const tech = (over = {}) => tenant({ role: 'admin', source: 'partner', partner_id: 'pa', capabilities: ADMIN, ...over })
@@ -71,7 +74,7 @@ const TEMPLATES = [{ key: 'ring-everyone', name: 'Small office', description: 'T
   { key: 'front-desk-menu', name: 'Front desk menu', description: 'A short menu in office hours: front desk or a message.' }]
 const answers = (who) => ({
   '/me': who === 'pending' ? [503, { detail: { code: 'access_pending', detail: 'x' } }] : who === 'noaccess' ? [403, { detail: { code: 'no_access', detail: 'x' } }]
-    : [200, who === 'user' ? me([tenant({ role: 'user', capabilities: ['vox.self.manage'] })], { name: 'Bo User' })
+    : [200, who === 'user' ? me([tenant({ role: 'user', capabilities: ['vox.self.manage'] })], { name: 'Ben Office', email: 'ben@example.com' })
       : who === 'staff' ? me([tenant()], { name: 'Sam Staff', is_platform_admin: true })
       : who === 'tech' ? me([tech(), tech({ id: 't2', name: 'Birch Co', status: 'suspended' }), tech({ id: 't3', name: 'Elm Street Dental' })], { name: 'Tom Tech' })
       : me([tenant()])],
@@ -84,7 +87,37 @@ const answers = (who) => ({
     sent_at: new Date(Date.now() - 3 * 3600e3).toISOString(), items: [{ number: '+17245550100', action: 'add', address: ADDR }, { number: '+17245550111', action: 'remove', address: null }],
     email: { subject: '911 address update 1a2b3c4d: Cedar Works (2 numbers)', body: 'Hello,\n\nPlease update the 911 address records for these numbers (Cedar Works):\n\n  Add     +17245550100  at  100 Main St, Asheville, NC 28801\n  Remove  +17245550111  (no longer in service with us)\n' } }]],
   '/platform/directory': [200, { cursor: 12, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: null }],
+  // the browser softphone (vox-api's routes as P2 shapes them)
+  '/tenants/t1/me/lines': [200, { lines: [who === 'user' ? BEN_LINE : ADA_LINE] }],
+  '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
+  '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [device({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
+  '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
+  '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
+
+// The softphone's fixtures.
+const GATEWAY = 'wss://gateway.fake.test:8443' // src/calling/fakeEngine.ts FAKE_ORIGIN; the dev server's VITE_GATEWAY_ORIGINS
+const line = (user, extension, name) => ({ phone_system_id: 'ps1', user, extension, name, site_id: 's1', ring: 'everywhere', state: 'ready', device_url: `${GATEWAY}/v1/device` })
+const BEN_LINE = line('u-ben', '101', 'Ben Office')
+const ADA_LINE = line('u-ada', '100', 'Ada Front')
+const THIS_BROWSER = '6a9e2f14-3b7c-4d18-a5e0-0000000000b0'
+const device = (o) => ({ id: THIS_BROWSER, user: 'u-ben', site_id: 's1', person_id: 'p1', enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
+  app_version: '0.1.0', label: 'Chrome on macOS', key_hint: '0a1b2c3d', created_at: '2026-12-10T15:20:00Z', last_seen_at: new Date().toISOString(), state: 'active',
+  revoked_at: null, revoked_reason: '', tenant_id: 't1', organization: 'Cedar Works', ...o })
+const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-ben', name: 'Ben Office', extension: '101', site_name: 'Main office' },
+  { user: 'u-pat', name: 'Pat Pastor', extension: '102', site_name: 'Main office' }, { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
+const person = (person_id, name, email) => ({ person_id, name, email })
+const LINKS = {
+  users: [
+    { user: 'u-ada', name: 'Ada Front', extension: '100', site_id: 's1', email: 'ada@example.com', link: null, suggested: [person('m1', 'Ada Owner', 'ada@example.com')] },
+    { user: 'u-ben', name: 'Ben Office', extension: '101', site_id: 's1', email: null, link: { ...person('m3', 'Ben Office', 'ben@example.com'), linked_by: 'Ada Owner', linked_at: '2026-12-10T15:00:00Z' }, suggested: [] },
+    { user: 'u-pat', name: 'Pat Pastor', extension: '102', site_id: 's1', email: null, link: null, suggested: [] },
+    { user: 'u-cy', name: 'Cy Annex', extension: '200', site_id: 's2', email: null, link: { ...person('m4', 'Bo User', 'bo@example.com'), linked_by: 'Ada Owner', linked_at: '2026-12-11T09:00:00Z' }, suggested: [] },
+  ],
+  people: [person('m1', 'Ada Owner', 'ada@example.com'), person('m2', 'Cy Admin', 'cy@example.com'), person('m3', 'Ben Office', 'ben@example.com'), person('m4', 'Bo User', 'bo@example.com')],
+}
+const ENROLLED = { enrolled: [['t1', 'u-ben', THIS_BROWSER]] }
+const DANA = { number: '+17245550199', name: 'Dana Whitfield' }
 
 // [file name, route, who]
 const PAGES = [
@@ -94,10 +127,26 @@ const PAGES = [
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
   ['switcher-open', '/org/cedar-works/site/cw-annex/', 'owner', 'Switch app'],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
+  // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
+  // ['fill', label, text], or ['wait', ms].
+  ['calls-setup', '/org/cedar-works/calls', 'user', [], {}],
+  ['calls-ready', '/org/cedar-works/calls', 'user', [['fill', 'Number to call', '102'], 'Call', ['wait', 600], 'Hang up', ['wait', 300]],
+    { ...ENROLLED, ring: { number: '+17245550142', name: 'Riverside Clinic', missed: true } }],
+  ['calls-incoming', '/org/cedar-works/calls', 'user', [], { ...ENROLLED, ring: DANA }],
+  ['calls-active', '/org/cedar-works/calls', 'user', ['Answer', ['wait', 1300]], { ...ENROLLED, ring: DANA }],
+  ['calls-transfer', '/org/cedar-works/calls', 'user', ['Answer', ['wait', 300], 'Transfer', ['wait', 300]], { ...ENROLLED, ring: DANA }],
+  ['calls-mic-blocked', '/org/cedar-works/calls', 'user', [], { ...ENROLLED, microphone: 'denied' }],
+  ['calls-banner', '/org/cedar-works/my-phone', 'user', [], { ...ENROLLED, ring: DANA }],
+  ['my-phone', '/org/cedar-works/my-phone', 'user', [], ENROLLED,
+    { '/me/devices': [200, { devices: [device({}), device({ id: 'd-ios', platform: 'ios', label: 'Ben’s iPhone', model: 'iPhone 15', enrolled_via: 'pairing', created_at: '2026-12-11T10:00:00Z', last_seen_at: '2026-12-11T18:00:00Z' })] }] }],
+  ['my-phone-not-linked', '/org/cedar-works/my-phone', 'user', [], {}, { '/tenants/t1/me/lines': [200, { lines: [] }] }],
+  ['users-apps', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office'], {}],
+  ['pairing-code', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office', ['wait', 300], 'Pair a phone'], {}],
+  ['users-ring', '/org/cedar-works/users', 'owner', [], {}],
 ].filter(([name]) => !only || name.includes(only))
 
 mkdirSync('screenshots', { recursive: true })
-const DIRECTORY = 'http://dir.test'
+const DIRECTORY_API = 'http://dir.test'
 const APPS = { home: 'https://account.photonind.com/', organization: { id: 't1', slug: 'cedar-works', name: 'Cedar Works' },
   site: { id: 's2', slug: 'cw-annex', name: 'Annex' },
   apps: [{ key: 'home', name: 'Home', state: 'open', url: 'https://account.photonind.com/' },
@@ -105,19 +154,22 @@ const APPS = { home: 'https://account.photonind.com/', organization: { id: 't1',
          { key: 'console', name: 'PhotonConsole', state: 'open', url: 'https://console.photonind.com/org/cedar-works/site/cw-annex/' },
          { key: 'guard', name: 'PhotonGuard', state: 'not_enabled' }, { key: 'board', name: 'PhotonBoard', state: 'no_access' },
          { key: 'entry', name: 'PhotonEntry', state: 'coming' }] }
-const env = { ...process.env, VITE_DIRECTORY_API_URL: DIRECTORY, VITE_API_URL: API, VITE_OIDC_ISSUER: 'http://idp.test', VITE_OIDC_CLIENT_ID: 'x', VITE_OIDC_AUDIENCE_PROJECT: '1', VITE_DEV_TOKEN_LOGIN: '1' }
+const env = { ...process.env, VITE_DIRECTORY_API_URL: DIRECTORY_API, VITE_API_URL: API, VITE_OIDC_ISSUER: 'http://idp.test', VITE_OIDC_CLIENT_ID: 'x', VITE_OIDC_AUDIENCE_PROJECT: '1', VITE_DEV_TOKEN_LOGIN: '1',
+  VITE_FAKE_CALLING: '1', VITE_GATEWAY_ORIGINS: GATEWAY }
 const vite = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], { env, stdio: 'ignore', detached: true })
 const stop = () => { try { process.kill(-vite.pid) } catch { /* already gone */ } }
 process.on('exit', stop)
 
 for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://localhost:${PORT}/`)).ok) break } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 200)) }
-const browser = await chromium.launch({ executablePath })
+// The fake microphone (the softphone's rows never reach real media: the fake engine's peers stand in), as A1-PLAN §13.6 says.
+const browser = await chromium.launch({ executablePath, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
 try {
-  for (const [name, route, who, click] of PAGES) {
+  for (const [name, route, who, click, scenario, fixtures] of PAGES) {
     for (const [size, viewport] of Object.entries(SIZES)) {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
       if (who !== 'signedout') await ctx.addInitScript(() => sessionStorage.setItem('pv-dev-token', 'screenshot'))
-      const table = answers(who)
+      await ctx.addInitScript((sc) => sessionStorage.setItem('pv-fake-calling', JSON.stringify(sc)), scenario ?? {})
+      const table = { ...answers(who), ...fixtures }
       await ctx.route(`${API}/**`, async (r) => {
         const path = new URL(r.request().url()).pathname
         const hit = table[path]
@@ -125,13 +177,17 @@ try {
         const [status, body] = hit ?? [404, { detail: 'no fixture' }]
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
       })
-      await ctx.route(`${DIRECTORY}/**`, async (r) => r.request().method() === 'OPTIONS'
+      await ctx.route(`${DIRECTORY_API}/**`, async (r) => r.request().method() === 'OPTIONS'
         ? r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
         : r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(APPS) }))
       const page = await ctx.newPage()
       await page.goto(`http://localhost:${PORT}${route}`)
       await page.waitForTimeout(700)
-      if (click) { await page.getByRole('button', { name: click }).click(); await page.waitForTimeout(400) }   // a dialog opened from the page
+      for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
+        if (Array.isArray(step) && step[0] === 'wait') await page.waitForTimeout(step[1])
+        else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
+        else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }
+      }
       await page.screenshot({ path: `screenshots/${name}-${size}.png`, fullPage: true })
       // A page must not scroll sideways at any size (the layout rule); report it rather than hide it.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
