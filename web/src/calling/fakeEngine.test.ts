@@ -150,6 +150,20 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     expect(plain).toBeDefined()
   })
 
+  it('a scenario’s stale presence (P6c): once a page watches, the gateway says the states are the last known', async () => {
+    const deps = devFake(JSON.stringify({ enrolled: [['t1', 'u-bo', '6a9e2f14-3b7c-4d18-a5e0-000000000001']],
+      presence: { states: [['100', 'on_call', 4]], stale: true } }))
+    const hub = new Hub({ ...deps, origins: [FAKE_ORIGIN] })
+    hub.setTenants(api, [OWNER])
+    const release = hub.retain()
+    await new Promise((r) => setTimeout(r, 250)) // nobody watches yet: the scenario waits for a watch
+    const watch = hub.watchPresence('t1')
+    try {
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('stale'), { timeout: 3000 })
+      expect(hub.getSnapshot().sessions[0].presence!.states['100']?.state).toBe('on_call')
+    } finally { watch(); release() }
+  })
+
   it('a presence change while nobody watches is kept for the next watch, not sent', async () => {
     const g = new FakeGateway()
     g.presenceChange([{ extension: '100', state: 'ringing', since: '2026-12-15T14:00:00.000Z' }])

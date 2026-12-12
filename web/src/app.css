@@ -186,6 +186,7 @@
 .pv-people-who { display: grid; gap: 0.1rem; min-width: 0; flex: 1 1 7rem; overflow-wrap: anywhere; }
 .pv-people-act { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; flex: none; }
 .pv-presence svg { flex: none; }
+.pv-presence-stale { border-style: dashed; background: transparent; } /* the last known state (P6c): plain, no status color */
 .pv-people .ph-hint, .pv-parked .ph-hint { margin: 0 0 0.5rem; }
 .pv-people-who .ph-hint { margin: 0; }
 

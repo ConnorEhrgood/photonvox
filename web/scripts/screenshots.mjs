@@ -155,6 +155,8 @@ const PAGES = [
   ['calls-people', '/org/cedar-works/calls', 'user', [['wait', 300]], { ...ENROLLED, presence: PRESENCE }],
   ['calls-people-transfer', '/org/cedar-works/calls', 'user', ['Answer', ['wait', 300], 'Transfer to Ada Front', ['wait', 300]],
     { ...ENROLLED, ring: DANA, presence: PRESENCE }],
+  // P6c: the gateway says its states are stale (vox-agent's live keeps failing): the list shows them as last known, and no parked call.
+  ['calls-people-stale', '/org/cedar-works/calls', 'user', [['wait', 800]], { ...ENROLLED, presence: { ...PRESENCE, stale: true } }],
   ['my-phone', '/org/cedar-works/my-phone', 'user', [], ENROLLED,
     { '/me/devices': [200, { devices: [device({}), device({ id: 'd-ios', platform: 'ios', label: 'Ben’s iPhone', model: 'iPhone 15', created_at: '2026-12-11T10:00:00Z', last_seen_at: '2026-12-11T18:00:00Z' })] }] }],
   ['my-phone-not-linked', '/org/cedar-works/my-phone', 'user', [], {}, { '/tenants/t1/me/lines': [200, { lines: [] }] }],

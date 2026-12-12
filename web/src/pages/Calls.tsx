@@ -10,7 +10,7 @@ import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
 import {
-  NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, PRESENCE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
+  NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, PRESENCE, PRESENCE_STALE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
   stateText, who,
 } from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
@@ -123,9 +123,21 @@ export function CallsPage() {
 }
 
 /** A colleague's state: its word beside its icon in a badge (never color alone). */
-function PresenceBadge({ state }: { state: PresenceState['state'] }) {
+/** A colleague's state: its word and icon in a badge. `lastKnown` (the gateway's states are stale, P6c): plain, with no tone, since a
+ * color would say it is current, and "last known" for a screen reader (the list's note says it for everyone). */
+function PresenceBadge({ state, lastKnown = false }: { state: PresenceState['state']; lastKnown?: boolean }) {
   const p = PRESENCE[state]
+  if (lastKnown) {
+    return <span className="ph-badge pv-presence pv-presence-stale"><Icon name={p.icon} size={14} />{p.text}<span className="ph-sr-only">, last known</span></span>
+  }
   return <span className={`ph-badge${p.tone ? ` ph-badge-${p.tone}` : ''} pv-presence`}><Icon name={p.icon} size={14} />{p.text}</span>
+}
+
+/** The states to show while the gateway says them (live) or says they are the last known (stale), and whether they are. */
+function shownStates(presence: PresenceView | undefined): { states?: PresenceView['states']; lastKnown: boolean } {
+  if (presence?.status === 'live') return { states: presence.states, lastKnown: false }
+  if (presence?.status === 'stale') return { states: presence.states, lastKnown: true }
+  return { lastKnown: false }
 }
 
 /** The answered call a click on a colleague transfers, on one of this organization's lines: one that may be transferred now. */
@@ -152,11 +164,12 @@ function People({ people, sessions, presence, calling, live, tid, onTransfer }: 
   const list = people.filter((p) => !own.has(p.extension)).filter((p) => !term || p.name.toLowerCase().includes(term) || p.extension.startsWith(term))
   const from = sessions.find((s) => s.phase === 'available')
   const call = transferable(live, sessions.filter((s) => s.tenantId === tid))
-  const states = presence?.status === 'live' ? presence.states : undefined
+  const { states, lastKnown } = shownStates(presence)
   return (
     <section className="ph-card pv-people" aria-label="People">
       <h2 className="pv-h">People</h2>
       {presence?.status === 'waiting' && Object.keys(presence.states).length === 0 && <p className="ph-hint">{PRESENCE_WAITING}</p>}
+      {lastKnown && <p className="ph-hint">{PRESENCE_STALE}</p>}
       {presence && (presence.status === 'unavailable' || (presence.status === 'waiting' && Object.keys(presence.states).length > 0)) && (
         <p className="ph-hint">{PRESENCE_UNAVAILABLE}</p>
       )}
@@ -172,7 +185,7 @@ function People({ people, sessions, presence, calling, live, tid, onTransfer }: 
               <span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
             </div>
             <div className="pv-people-act">
-              {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
+              {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} lastKnown={lastKnown} />}
               {call ? (
                 <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Transfer to ${p.name}`} onClick={() => onTransfer(call.id, p.extension)}>Transfer</button>
               ) : (
@@ -191,7 +204,10 @@ function People({ people, sessions, presence, calling, live, tid, onTransfer }: 
   )
 }
 
-/** The calls parked on the phone system (P11), each with Pick up while a line here can take it. Shown only while there are some. */
+/**
+ * The calls parked on the phone system (P11), each with Pick up while a line here can take it. Shown only while there are some, and only
+ * while the gateway says them (live): a slot that emptied meanwhile would park the caller who dials it, so stale ones are not offered.
+ */
 function Parked({ presence, sessions, calling, now }: { presence: PresenceView; sessions: SessionView[]; calling: Calling; now: number }) {
   const [error, setError] = useState<string | null>(null)
   const from = sessions.find((s) => s.phase === 'available' && s.features.park)
@@ -352,7 +368,7 @@ function TransferPicker({ c, s, calling, people, presence, initial, onClose }: {
 }) {
   const [q, setQ] = useState('')
   const [to, setTo] = useState(initial ?? '')
-  const states = presence?.status === 'live' ? presence.states : undefined
+  const { states, lastKnown } = shownStates(presence)
   const [error, setError] = useState<string | null>(null)
   const term = q.trim().toLowerCase()
   const list = (people.data?.people ?? []).filter((p) => p.extension !== s.line.extension)
@@ -376,7 +392,7 @@ function TransferPicker({ c, s, calling, people, presence, initial, onClose }: {
             <button type="button" className={`pv-pick-item${to === p.extension ? ' pv-picked' : ''}`} aria-pressed={to === p.extension} onClick={() => setTo(p.extension)}>
               <span>{p.name}</span>
               <span className="pv-pick-meta">
-                {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
+                {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} lastKnown={lastKnown} />}
                 <span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
               </span>
             </button>

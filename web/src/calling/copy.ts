@@ -232,6 +232,8 @@ export const PRESENCE: Record<PresenceState['state'], { text: string; icon: Icon
 export const PRESENCE_WAITING = 'Checking who’s available…'
 /** The People list while the gateway cannot say who is available (its engine), or the connection is down. */
 export const PRESENCE_UNAVAILABLE = 'Who’s available can’t be shown right now. You can still call and transfer.'
+/** The People list while the gateway says its states are out of date (P6c): the states shown are the last known. */
+export const PRESENCE_STALE = 'PhotonVox can’t check who’s available right now, so these are the last known states. You can still call and transfer.'
 
 /** How long ago `since` was, in words: "just now", "4 min ago", "2 hr ago". */
 export function ago(since: string, now: number): string {
