@@ -1479,6 +1479,24 @@ spec for WP8–WP11:
   (and `shared.test.tsx`'s row): the mode, the fixed set of alerts with when and to whom, who is told, each site's confirm time, per-phone
   alert and open hours only (disabled where the site has no hours), its snooze with End the snooze, the extra addresses, "Email me these
   alerts", Save, the last week's problems with what was emailed, and the recent emails.
+- **Tests.** `tests/unit/test_alerts.py` (42: every row of the done-when's unit tables, the words, open hours and holidays, the daily
+  summary, the mail stream and sink, the registration figures against the contract, the migration's vocabularies; `alerts.py` at 100% line
+  and branch from it alone) and `tests/unit/test_config.py` (the production and alert refusals). On LXC 800 (`VOX_TEST_PROJECT=photonvox-test-wp7`,
+  `VOX_TEST_DIR=/root/vox-test/wp7`): `tests/api/test_alerts_sweep.py` (20, the real monitor with a capturing sender: a site outage mailed
+  once after its confirm time and its recovery once closed; one email for two organizations on one broken engine; a restart sends once; a
+  failing sender's waits 60/120/240/480 s then failed; a hanging sender while the monitor reads on; 911 and the 911 route at once through a
+  snooze and a ceiling, 933 never; the demo on a simulated engine never; access ended before sending; maintenance, snooze and
+  acknowledgement holding partners only and an acknowledged problem coming back not re-announced; off, staff (with the recovery's shadow)
+  and a recovery after alerts were switched on; the ceilings from the outbox; a rejected address; the daily summary; the registration
+  figures; a failing sweep; open hours only) and `tests/api/test_alerts_api.py` (20: the routes, who may do what, and 0016's row-level
+  security). The full suite with `COVERAGE=1`: 2332 passed, 7 skipped; every critical module (29) at 100%, `alerts.py` included;
+  `outbox.py` 95%, `routes/alerts.py` 94%, 99% in all. API unit tests on the runner: 1674 passed, 3 skipped. `scripts/smoke-stack.sh` in
+  the same project: every check passed, the monitor healthy with its sender thread (alerts off), 60 MiB of its 128. Web: `make test-web`
+  (tsc, then 551 tests) and `npx vitest run --coverage` at 98.9 / 92.91 / 98.42 / 99.45 (statements, branches, functions, lines) against
+  98 / 88 / 85 / 98, nothing lowered. Screenshots (`SHOT_PORT=5197 node scripts/screenshots.mjs dashboard`, then `settings-alerts`):
+  `dashboard-acknowledge`, `dashboard-snooze`, `dashboard-acknowledged`, `settings-alerts` and the WP6 dashboards with their new buttons, at
+  1440×900, 820×1180 and 390×844, no horizontal scroll, looked at; the buttons' spacing and the snooze choices' label changed after
+  looking.
 - **Departure (2) of WP1 is still the lead's or Connor's**: a registration collapse reaches customers as site problems with `cause: wide`,
   which these rules mail on the site's confirm time like any site outage. With `MONITOR_ALERTS=off` (the default) nothing is mailed until
   that is decided.
