@@ -194,6 +194,25 @@ only if an organization ever has several phone systems, `phone_system_id`.
 - **The tenant check:** `check_linked(body, tenant_id)` refuses a document whose `consoleTenantId` is missing or names another tenant.
   `readings_for` refuses another contract version. Both raise `FeedError`, whose words are meant for the person who set the source up.
 
+## PhotonConsole's side (STEP5-PLAN §8; a proposal, GATE 5)
+
+STEP5-PLAN §8 asked for its PhotonConsole change to be copied here at WP11. WP10 refined it against what was built and against
+PhotonConsole's own code (read only), so the copy of record is **[PHOTONCONSOLE-PROPOSAL.md](PHOTONCONSOLE-PROPOSAL.md)**: where it and §8
+differ, it is the newer word. Nothing in `~/projects/photon` is changed by Step 5; the change waits for Connor's go-ahead (GATE 5). In short,
+on PhotonConsole's branch `photonconsole` (its next migration 0034):
+- **C1** `photonvox` in `IntegrationType` and `DeviceType`, and the migration adding both enum values (outside a transaction).
+- **C2** `PHOTONVOX_URL` (`https://api.vox.photonind.com`, through the shared Caddy; https only).
+- **C3** a `photonvox` source in the catalog and its creation: the token checked with one fetch and `check_linked`, kept encrypted, never
+  returned.
+- **C4** the poller: this feed with the device's site's timezone, `check_linked` on every poll, `trunk_keys_for` then `readings_for` (this
+  folder's `points.py`, copied verbatim; `ext_mode` legacy by default), no reading written for a null, polled at most every 60 s.
+- **C5** the web's source picker and labels.
+- **C6** a week side by side on HUEPC's tenant, every difference sorted as timing, intended (the list below) or unexplained; then the
+  existing `photon_pbx` device converted **in place**, so its points keep their ids, history and rules.
+- **C7** GATE 5: seven days with no unexplained difference.
+- **C8** afterwards, each CT 600 command approved on its own: `photon_ro`, its `pg_hba` line, the shim and its firewall rule and grant go;
+  PhotonConsole's FusionPBX poller goes.
+
 ## What differs from the old poller
 
 These are the comparison week's **intended** differences (STEP5-PLAN §8 C6); anything else is unexplained and must not happen:

@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # The demo's dashboard as the dev PhotonVox on LXC 800 computes it (docs/DEMO.md §3), written as the answers file web/scripts/dashboard-shots.mjs
 # reads: the whole organization and each site. Read only: the same reading and computation as GET /tenants/<id>/dashboard, run in the dev stack's
-# api container. Fictional data only (the demo), so the output may be shown to anyone.
-#   scripts/demo-dashboard.sh > answers.json && (cd web && node scripts/dashboard-shots.mjs answers.json <output dir>)
+# api container. Fictional data only, so the output may be shown to anyone: the demo, or with `s5` Step 5's test organization ("Step 5 test
+# (dev)", api/scripts/dev_s5_seed.py; docs/STEP5-STAGING.md S9: the dev stack has had no demo since the demo moved to production on
+# 2026-12-10). Any other organization is refused, here before any ssh and again in the container.
+#   scripts/demo-dashboard.sh [s5] > answers.json && (cd web && node scripts/dashboard-shots.mjs answers.json <output dir>)
 set -euo pipefail
-ssh lxc800 "cd /root/vox-dev && docker compose -f docker-compose.yml -f docker-compose.dev-lxc.yml exec -T api python -" <<'EOF'
-import json, uuid
+case "${1:-demo}" in
+  demo) ORG= ;;
+  s5) ORG=5e500000-0000-4000-8000-0000000000a1 ;;
+  *) echo "usage: scripts/demo-dashboard.sh [s5]   (the demo, or Step 5's test organization; nothing else)" >&2; exit 2 ;;
+esac
+ssh lxc800 "cd /root/vox-dev && docker compose -f docker-compose.yml -f docker-compose.dev-lxc.yml exec -T -e VOX_SHOT_ORG=$ORG api python -" <<'EOF'
+import json, os, uuid
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app import dashboard, demo
@@ -15,10 +22,11 @@ from app.engine import service, upstreams
 from app.models import EmergencyLocation, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, Tenant
 from app.routes.dashboard import _address, _monitored
 
-TENANT = uuid.UUID(demo.ORG)
+S5 = uuid.UUID("5e500000-0000-4000-8000-0000000000a1")    # api/scripts/dev_s5_seed.py ORG
+TENANT = uuid.UUID(os.environ.get("VOX_SHOT_ORG") or demo.ORG)
 with SystemSession() as s:
     t = s.get(Tenant, TENANT)
-    assert t is not None and t.demo, "only the demo"
+    assert t is not None and (t.demo or (t.id == S5 and t.name == "Step 5 test (dev)")), "only the demo or Step 5's test organization"
     ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == TENANT)).scalar_one()
     v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one()

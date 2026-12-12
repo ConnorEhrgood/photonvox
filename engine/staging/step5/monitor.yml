@@ -1,0 +1,14 @@
+# Step 5's staging verification (docs/STEP5-STAGING.md S5-S8): the dev stack's monitor switched on, every alert email written to a file.
+# A third compose file beside docker-compose.yml and docker-compose.dev-lxc.yml in /root/vox-dev on LXC 800 (the checklist copies it there).
+# Never production: production refuses MAIL_SINK (app/config.py production_safe). Without this file the dev stack has no monitor (profile off).
+services:
+  monitor:
+    profiles: !reset []
+    image: photonvox-api:devstack                   # the image scripts/dev-stack.sh up builds (docker-compose.dev-lxc.yml names it for api only)
+    environment:
+      ENVIRONMENT: development
+      MONITOR_ALERTS: "on"                          # the partners' email too; MAIL_SINK keeps all of it on LXC 800
+      MAIL_SINK: "file:/sink"
+      OPS_ALERT_EMAIL: "photon-staff@s5.example.test"
+    volumes:
+      - /root/vox-test/s5-mail:/sink                # owned by the image's user (10001), made by the checklist's S5 step

@@ -8,7 +8,7 @@ ordered steps. Work through them in order. Stop at every **GATE** and wait for C
 **Connor decided the "Decisions" at the top of ARCHITECTURE.md on 2026-11-13: all as recommended, except decision 23 (the app's 911
 location is automatic; ARCHITECTURE §18a).** This guide follows them. Steps still stop at their gates for the resources only Connor can give.
 
-## Start here (status as of 2026-11-27)
+## Start here (status as of 2026-12-12)
 
 The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/DEPLOY.md`; the engines `docs/ENGINE.md`; the demo `docs/DEMO.md`.
 
@@ -17,11 +17,12 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | Design | `docs/ARCHITECTURE.md` revision 2 with §18a (the app); decisions 1–28 decided 2026-11-13 |
 | Steps 0, 1, 3 | Done. The builder, compiler, publish, undo and drift; templates and import; the 911 queue; voicemail to email; text to speech; paging; the customer dashboard. Production at vox.photonind.com since 2026-11-13; last deploy 2026-11-27 (51b9510, the 2026-11-17 audit's fixes) |
 | Step 7 (first customer) | Hickory Church (HUEPC) adopted on the live engine; protections live since 2026-11-14 (version 3) |
-| The live engine | FusionPBX in LXC 600 (`10.10.0.21`), instance `live-a`. **Production with real customers' phones and 911 on it.** Its vox-agent is 0.1.0: no `live`, no `VOX_AGENT_DOMAINS`, check calls leave records (DEPLOY.md) |
+| The live engine | FusionPBX in LXC 600 (`10.10.0.21`), instance `live-a`. **Production with real customers' phones and 911 on it.** Its vox-agent is eccbea08 (it still reports 0.1.0) since 2026-12-10: operations `status, cache/delete, check, live`, `VOX_AGENT_DOMAINS` HUEPC's domain alone, check calls leave no record (DEPLOY.md, "The live engine"). 0.3.0 or later (the monitor's facts) is not installed there: DEPLOY.md P6 |
 | Staging | CT 610 `vox-staging` (ENGINE.md), never reaches a carrier. Also the demo's engine |
 | The demo | Organization `demo` on staging, driven by the simulator on LXC 800 and read by the dev PhotonVox there (`scripts/dev-stack.sh`, `scripts/demo-sim.sh`). Not in production: DEMO.md §5, P2–P5, on Connor's go |
 | Step 4 (Grandstream GDMS) | **A demo slice is built (branch `s4/enroll`, merged to `main` 2026-12-12, not deployed; BUILD-LOG):** GDMS client and signing, credentials, scanner, add for a user / a new user / nobody, live card, removal, push receiver. Verified on the real GDMS read only; every GDMS write only against the fake. GATE 4's items are still open (below) |
-| Step 2 (production items), 5 (Console), 6 (pilot) | Open; waiting for Connor (the asks are in the last BUILD-LOG entries) |
+| Step 5 (the monitoring pane) | **Built on `lead`** (2026-12-12, docs/STEP5-PLAN.md WP0-WP11; migrations 0015, 0016; the `monitor` service; alerts off by default; the PhotonConsole feed and its token), not deployed. Next: the lead's staging verification (STEP5-PLAN §6, commands in docs/STEP5-STAGING.md), then Connor's deploy checkpoints A-C (DEPLOY.md) and GATE 5 (PhotonConsole's change: `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md`) |
+| Step 2 (production items), 6 (pilot) | Open; waiting for Connor (the asks are in the last BUILD-LOG entries) |
 | Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a. **A1 built (docs/A1-PLAN.md), dormant in production; on staging M1 reached and M2's proofs 1-13 pass but one check; GATE A1's report and the signed security checklist: docs/GATE-A1.md** (2026-12-12; proofs 14-16, L3 and the P6c staging step are the lead's). GATE A1a's proposal: DEPLOY.md. Operations: docs/OPERATIONS.md |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
@@ -150,7 +151,10 @@ Every tenant-owned table has `tenant_id` (and `site_id` where it applies) and an
   `emergency_location`, `upstream` (platform), `number_stock`, `port_request`.
 - Step 4: `gdms_connection` (platform; per partner later), `gdms_site`, `gdms_sip_server`, `phone` (MAC, serial, model, site, user, GDMS state),
   `enrollment` (the steps done, for retries), `phone_model`.
-- Step 5: `phone_status` (current and history), `alert`, `console_token`.
+- Step 5 (as built, STEP5-PLAN §3.9, migrations 0015 and 0016): `endpoint_status` and `status_event` (this list's `phone_status`, current
+  and history; Step 4's `phone` references `endpoint_status.id`), `instance_health`, `system_status`, `endpoint_setting`, `monitor_state`;
+  `problem`, `alert_mail` and `alert_setting` (its `alert`). No `console_token`: PhotonConsole's token is an `integration_token` with scope
+  `vox:read`.
 
 ---
 
@@ -318,6 +322,11 @@ work; a security review of the GDMS module and the push receiver is done. **GATE
 **Done when:** pulling a phone's network cable, then a whole test site's uplink, shows the right single problem on the pane within a minute and
 sends the alert; PhotonConsole's points from the feed match the old poller's for a week. **GATE 5.**
 
+**Status (2026-12-12):** the PhotonVox side is built on `lead` (docs/STEP5-PLAN.md, WP0-WP11, each package's "As built"), tested on the
+runner and LXC 800 (`scripts/test-all.sh`), not deployed. Not yet shown: the minute on staging (STEP5-PLAN §6; docs/STEP5-STAGING.md) and on
+the live engine (whether CT 600 pings registrations: §9 #2), the alert emails in production (deploy checkpoint B), and PhotonConsole's week
+(GATE 5; the change is a proposal only).
+
 ### Step 6: pilot (the first release)
 
 Needs **GATE 6a**: Connor names the first real customer (or rebuilds his own domain as a managed one) and the instance it goes on, and approves
@@ -482,7 +491,9 @@ R3 adds texting and chat to the app (one conversation model with the web app).
   validation; the compiler (every outcome, every call class, 911); the adapter's tenant scoping (`domain_uuid` on every query and write); the
   fraud breaker; GDMS signing and the push receiver; enrollment's steps and their retry; caller-ID choice; vox-agent request signing;
   in phase A, device enrollment and sign-out, the gateway's device authentication, the app's emergency `route()` function and its 911
-  location rules.
+  location rules; in Step 5, the monitor's rules (what customers and staff are told), its classification of registrations and its stored
+  state, the pane, the phone level and the all-customers level, alerts (who is emailed what, when), integration tokens and the PhotonConsole
+  feed. The list in force is `api/tests/check_critical.py`'s.
 - Every API route has a tenant-isolation test and a site-scope test where scopes apply.
 - **Calls are tested with calls:** each outcome and each routing rule has a SIPp scenario on the staging instance; "911 still passes while
   blocked" and the fraud scenarios are permanent tests.

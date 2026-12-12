@@ -2,13 +2,14 @@
 
 For whoever runs PhotonVox's servers. It follows the suite's shape (photon-suite OPERATIONS.md §2.11): where it runs, deploy and roll back,
 configuration (names only), backups and restore, what is watched, troubleshooting, secrets and rotation, capacity. Then the two A1 pieces
-that run on an engine: **vox-gateway** (§9) and **coturn** (§10). Written 2026-12-12 (A1-PLAN P12); the exact production steps stay in
-[DEPLOY.md](DEPLOY.md), the engines in [ENGINE.md](ENGINE.md), the design in [ARCHITECTURE.md](ARCHITECTURE.md) and
-[A1-PLAN.md](A1-PLAN.md).
+that run on an engine: **vox-gateway** (§9) and **coturn** (§10), and Step 5's **monitor and alerts** (§11, STEP5-PLAN WP11). Written
+2026-12-12 (A1-PLAN P12); the exact production steps stay in [DEPLOY.md](DEPLOY.md), the engines in [ENGINE.md](ENGINE.md), the design in
+[ARCHITECTURE.md](ARCHITECTURE.md), [A1-PLAN.md](A1-PLAN.md) and [STEP5-PLAN.md](STEP5-PLAN.md).
 
 **State on 2026-12-12:** PhotonVox's cloud runs in production; the PhotonVox app's calling (A1) runs on **staging only** (CT 610). No engine
 in production has a vox-gateway or coturn: §9 and §10 describe staging today and production after GATE A1a (DEPLOY.md, "Proposed for GATE
-A1a").
+A1a"). Step 5's monitor and alerts (§11) are built on `lead` (2026-12-12) and not deployed: §11 describes them as they run after
+DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpoint B (alerts sent).
 
 ---
 
@@ -55,6 +56,14 @@ A1a").
   `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID`, `VITE_OIDC_AUDIENCE_PROJECT`, `VITE_DIRECTORY_APP_URL`, `VITE_DIRECTORY_API_URL`,
   `VITE_DIRECTORY_AUDIENCE_PROJECT` and **`VITE_GATEWAY_ORIGINS`** (`wss://host[:port]`, space or comma separated: the browser softphone's
   gateways; the CSP's `connect-src` is written from it; a value that is not `wss://host[:port]` in lower case fails the image build).
+- **Monitoring and alerts** (Step 5, §11): `OPS_ALERT_EMAIL` (Photon staff's address: "monitoring stopped", engine and carrier problems,
+  the daily summary; empty, they are recorded and not sent), `MONITOR_ALERTS` (`off`, the default: every alert recorded, none sent;
+  `staff`: every one to `OPS_ALERT_EMAIL` only, the shadow week; `on`), `POSTMARK_TOKEN` (`on` refuses to start without it),
+  `ALERT_MAIL_STREAM` (Postmark's stream for alerts, default `outbound`), `ALERT_PHONE_OR_SITE` (default false: a site's last working
+  phone dropping is mailed only by the per-phone alert), `WEB_URL` (the link in alert email, default `https://vox.photonind.com`).
+  `MAIL_SINK=file:<folder>` (every email to files) is for development; production refuses it. An instance's monitoring settings are in the
+  database: `manage set-monitor <instance> [pinging=…] [trunk=<profile>:<key>,…] [app=…] [required=…] [live-every=…]` and
+  `manage set-monitor-db <instance>` (the monitor's own read-only login, `photonvox_ro`, from standard input; `off` goes back).
 - **An instance's gateway** is set in the database, not `.env`: `manage set-gateway <instance> <admin url> <device url> < secret` (proved
   with a signed status before it is kept; the secret sealed). `manage set-gateway <instance> off [reset-ring]` is the instance's kill switch.
 - **vox-gateway:** `/etc/vox-gateway.env` (settings only; A1-PLAN §10.2): `VOX_GATEWAY_INSTANCE_ID`, `_PUBLIC_LISTEN`, `_PUBLIC_NAMES`,
@@ -84,15 +93,16 @@ A1a").
 
 ## 5. What is watched
 
-- **The cloud:** the containers' health checks (`api` `/healthz`, `worker` and `monitor` heartbeats, `web`), the host watcher, and Step 5's
-  monitor service, which emails `OPS_ALERT_EMAIL` when monitoring stops.
+- **The cloud:** the containers' health checks (`api` `/healthz`, `worker` and `monitor` heartbeats, `web`) and the host watcher. The
+  engines and the customers' phones are watched by Step 5's `monitor` (§11); the worker watches the monitor and emails `OPS_ALERT_EMAIL`
+  when it stops, or when an engine goes unread. Platform → Instances shows both.
 - **vox-gateway** (A1-PLAN §10.8): `GET /v1/status` (signed; `manage gateway-status <instance>` prints it with no secret and stores it in
   `pbx_instance.gateway_status`): version, registry (domains, devices, lines, `stale`, last admin contact), FreeSWITCH link (connected, since,
   registrations ok/failed/pending), sessions, calls (active, setup, totals), `security_5m` (auth failures, rate limited, blocked addresses),
   TURN credentials issued, the certificate's `not_after`, presence (watchers, last good poll). The sweep reads it every 5 minutes. The same
   counters are in `/run/vox-gateway/status.json` every 5 s. Unsigned `GET /healthz` and `/readyz` (503 while a domain's file did not open).
-  **Not yet alerting:** nothing pages anyone when a gateway is down or stale; the Platform → Instances page is a stub (A1-PLAN §18). Until
-  Step 1's page, look at `gateway-status`.
+  **Not yet alerting:** nothing pages anyone when a gateway is down or stale, and Platform → Instances (Step 5) shows each engine's
+  monitoring, not its gateway's status (A1-PLAN §18): look at `gateway-status`.
 - **Logs:** `journalctl -u vox-gateway` (JSON lines, `service=vox-gateway`; never SDP, SIP text, credentials, nonces, signatures or pairing
   data; outside numbers as their last four digits). Events worth a search: `connect_refused`, `address_blocked`, `signed_out`,
   `fs_unreachable` and `fs_connected`, `registry_put`/`registry_delete` with a status other than 200, `presence_poll_failed`,
@@ -197,3 +207,55 @@ TURN for devices on networks that block UDP (decision 21): coturn on each engine
 - **Checks:** `scripts/staging-check.sh` (staging): coturn denies every IPv4 and IPv6 peer, allows the media address alone, listens on the
   engine's address only, takes the shared secret's credentials alone, relays UDP only, and the drop line is live ahead of the lo accept and
   saved.
+
+---
+
+## 11. The monitor and alerts (Step 5)
+
+STEP5-PLAN.md is the design and the as-built record; ARCHITECTURE §14 says what customers and staff see and are told. This section is how
+it runs.
+
+- **What runs:** the compose service `monitor` (the API's image, `python -m app.monitor`; 128 MB, about 60 MB used; read-only root, no
+  capabilities). One collector at a time: it holds a Postgres advisory lock for its life, so a second one (a deploy's overlap) stands by and
+  says so once a minute. Each round, engine after engine (role `active` or `standby`): vox-agent's `status` every 30 s and `live` for each
+  published phone system every 15 s (`live_every_s`, 10-30), the engine's call records every 60 s (911) and the usage figures every 300 s.
+  It runs the pure rules and writes, in one transaction per engine, `instance_health`, `system_status`, `endpoint_status`, `status_event`
+  (on a change only; kept 90 days) and `problem`, then `monitor_state.last_cycle_at`. After each pass the alert sweep records what to email
+  (`alert_mail`), and a sender thread sends it.
+- **Its reads of an engine** are bounded: 10 s for an agent read (vox-agent 0.3.0 and later answers within 7 s, or with its own error),
+  one database connection at a time per instance, cut after 15 s, read only, 10 s per statement. An engine that fails slowly stops its own
+  round early (one dark engine costs about 10 s a round, a hung one about 35 s), so the others are still read in time. Its database login
+  is the instance's own unless `manage set-monitor-db` sealed `photonvox_ro` for it (a separate connection budget: STEP5-PLAN §9 #5).
+- **Its health:** the container's healthcheck (`/tmp/monitor.ok`, failing after 120 s); `GET /platform/monitor` and Platform → Instances
+  (its last pass, `running` while under 5 minutes old, the alert mode, whether `OPS_ALERT_EMAIL` is set, the alert emails that failed in the
+  last day); each engine's card says "Not read for N minutes" past 5. **Nothing watches itself alone:** the worker checks every minute and
+  emails staff "PhotonVox: monitoring stopped" (once, then hourly; "monitoring is running again" after) and "PhotonVox: engines not
+  monitored" for an engine whose round keeps failing while the monitor runs. `scripts/deploy.sh` waits up to two minutes for the monitor to
+  be healthy and fails the deploy otherwise; `scripts/smoke-stack.sh` checks it beside the worker.
+- **Logs:** `docker compose … logs monitor` (lines start `monitor:`; a failed read gives the exception's type, never its message, which can
+  hold an address). The engine sees it as `application_name=photonvox-monitor`.
+- **Alerts:** each email is recorded (with its words) before it is sent, sent one at a time, and committed as sent at once; a failure waits
+  60, 120, 240, 480 s, and the fifth makes it `failed` (Platform, and the next daily summary). Ceilings are counted from the outbox
+  (6 an hour and 20 a day per address, 200 an hour in all; 911 exempt). The staff daily summary goes after 08:00 New York time
+  (unconfirmed 911 numbers, unrecognized User-Agents, failed emails). The demo organization and simulated engines are never mailed. The
+  sender goes by `MONITOR_ALERTS` when it sends: switching to `off` stops what is queued, retries included.
+- **Operator controls** (all audited): acknowledge a problem with a note, or snooze a site's alerts (at most 7 days), on the Dashboard
+  (`vox.phone_system.build`); an engine's maintenance window on Platform → Instances (staff, at most 2 days ahead). They hold partners'
+  email, never staff's and never 911's.
+- **Kill switches, narrowest first:** a site's snooze; an engine's maintenance window; `MONITOR_ALERTS=off` in `.env`, then
+  `docker compose … up -d monitor worker api` (nothing more is sent; the pane keeps working; the API is recreated too because it reads
+  `.env` only when it starts and is what shows the mode on Platform and Settings → Alerts); stopping the `monitor` service (the pane, the
+  summary line and the PhotonConsole feed say the status isn't available, nothing opens or closes, and the worker emails "monitoring
+  stopped"). None of them touches calls: the monitor only reads the engines.
+- **Backups:** its tables are in the cloud database and its backup. A restore starts the rules from the stored state (WP4: a restart
+  loses nothing they decide from); a missing state starts again from nothing, which closes nothing.
+
+| What you see | Likely cause | Look at, then do |
+|---|---|---|
+| Staff email "PhotonVox: monitoring stopped"; Platform: monitor `stopped` | The `monitor` container is down, unhealthy, or every round raises | `docker compose … ps monitor`, its logs; `up -d monitor` |
+| Staff email "engines not monitored"; an engine "Not read for N minutes" | That engine's round raises before the rules (a login that cannot be unsealed, a published document that no longer validates, a write refused) | The monitor's log for the engine's name; `instance_health.error` |
+| A customer's phones "unknown", "We can't see this phone system right now"; staff problem `monitoring_blind` | The engine's vox-agent does not answer (the agent down, mgmtnet, its firewall line) | `systemctl status vox-agent` on the engine; the agent's port from the host. Customers are not emailed |
+| Every phone of an engine says "This engine doesn't ping phones…" | The instance has no `pinging_profiles` | Check that the engine pings (STEP5-PLAN §9 #2), then `manage set-monitor <instance> pinging=internal` |
+| Calls from the carrier counted as internal; per-trunk channels empty | vox-agent older than 0.3.0, or no `trunk_profiles` | DEPLOY.md P6, then `manage set-monitor live-a trunk=htc:htc` |
+| Recent alerts read "recorded, not sent" | `MONITOR_ALERTS=off` (the default), or no `OPS_ALERT_EMAIL` for staff's | Checkpoint B (DEPLOY.md) |
+| An alert email `failed` | Postmark refused it or could not be reached five times | Postmark's activity for the stream; the token |

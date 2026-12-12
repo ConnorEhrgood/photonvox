@@ -9,6 +9,9 @@
 #                                 printed. Needs gateway/install.sh done first (its ~/.config/photonvox/gateway-10.10.0.60.secret goes on standard
 #                                 input, with staging's adapter login and agent secret, as `seed` does; never a command line). Optional:
 #                                 ~/.config/photonvox/a1-subjects.json, {"u-ada": "<dev Zitadel subject>", "admin": "…"}, so those people sign in
+#   scripts/dev-stack.sh seed-s5  Step 5's staging test organization (api/scripts/dev_s5_seed.py; docs/STEP5-STAGING.md S5): "Step 5 test"
+#                                 (s5.vox.test) on the staging instance, two sites, an owner to mail, its alert settings, published. Staging's
+#                                 adapter login and agent secret go on standard input, as `seed` does
 #   scripts/dev-stack.sh status | down    (down removes only this project's containers, volume and image; nothing global is pruned)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,6 +31,10 @@ case "${1:-}" in
   seed)
     { sed -e '1s|^|postgresql+psycopg://photonvox_adapter:|' -e '1s|$|@10.10.0.60:5432/fusionpbx|' ~/.config/photonvox/staging-adapter.pass
       cat ~/.config/photonvox/agent-10.10.0.60.secret; cat api/scripts/dev_entry_seed.py; } \
+      | ssh $HOST "$C exec -T api python -c 'import sys; url = sys.stdin.readline().strip(); secret = sys.stdin.readline().strip(); exec(sys.stdin.read(), {\"__name__\": \"seed\", \"URL\": url, \"SECRET\": secret})'" ;;
+  seed-s5)
+    { sed -e '1s|^|postgresql+psycopg://photonvox_adapter:|' -e '1s|$|@10.10.0.60:5432/fusionpbx|' ~/.config/photonvox/staging-adapter.pass
+      cat ~/.config/photonvox/agent-10.10.0.60.secret; cat api/scripts/dev_s5_seed.py; } \
       | ssh $HOST "$C exec -T api python -c 'import sys; url = sys.stdin.readline().strip(); secret = sys.stdin.readline().strip(); exec(sys.stdin.read(), {\"__name__\": \"seed\", \"URL\": url, \"SECRET\": secret})'" ;;
   seed-a1)
     CONF=~/.config/photonvox GW=~/.config/photonvox/gateway-10.10.0.60.secret SUBJECTS=~/.config/photonvox/a1-subjects.json
@@ -53,5 +60,5 @@ exec(sys.stdin.read(), g)'"
     echo "desk phones 201, 202 and 204: their SIP passwords are in $CONF/a1-phones.json (0600), for engine/staging/prove-apps.sh" ;;
   status) ssh $HOST "$C ps --format '{{.Name}} {{.Status}}'; docker ps --filter label=com.photonvox.owner=photonvox-dev --format '{{.Names}} {{.Label \"com.photonvox.owner\"}}'" ;;
   down) ssh $HOST "$C down -v --remove-orphans && docker rmi photonvox-api:devstack >/dev/null 2>&1; rm -rf $DIR" ;;
-  *) echo "usage: scripts/dev-stack.sh up | seed | seed-a1 | status | down" >&2; exit 2 ;;
+  *) echo "usage: scripts/dev-stack.sh up | seed | seed-s5 | seed-a1 | status | down" >&2; exit 2 ;;
 esac

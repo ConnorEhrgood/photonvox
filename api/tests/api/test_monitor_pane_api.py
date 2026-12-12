@@ -19,7 +19,7 @@ from app.models import GdmsConnection, MonitorProblem
 from app.monitor import pane, reads, rules
 from app.routes import dashboard as route
 from app.routes import platform, summary
-from tests.api.conftest import auth
+from tests.api.conftest import auth, pull
 from tests.api.test_monitor_collector import (counted, engine_db, everyone_a, live, office, problems, reg, rig, status,  # noqa: F401 - fixtures
                                               eid, at)
 from tests.api.test_phone_system import built  # noqa: F401 - a fixture
@@ -306,6 +306,44 @@ def test_who_sees_what(pane_rig):
     everyone = board(o, "a-owner")
     assert sorted(t["site"] for t in everyone["problems"]) == sorted([o.world.a1, o.world.a2]) and badge(o, "a-owner")["open"] == 2
     assert line(o, "tech", org=False)["summary"] == "1 of 1 phone systems need attention · 3 of 5 phones online across 2 organizations"
+
+
+
+def test_the_line_across_organizations_follows_a_grant_revoked_narrowed_or_lowered_at_once(pane_rig, fake):
+    """/v1/summary's line across organizations is cached 30 s per person, but never past a change in what they may see (STEP5-PLAN WP11,
+    the cache keyed as WP9 keyed /monitor/customers'): a grant revoked, narrowed to some sites or lowered to a plain user's is the next
+    answer's. Before, it was keyed on the person alone, so for up to 30 s a revoked technician still heard of the organization and a
+    narrowed admin of sites no longer theirs. A person whose reach did not change is still answered from the cache."""
+    o = pane_rig
+    w = o.world
+
+    def across(who):
+        r = o.client.get("/v1/summary", headers=auth(who))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        jsonschema.validate(body, SCHEMA)
+        return body["summary"]
+    o.run(0, 45)
+    fresh()
+    assert across("tech") == "5 of 5 phones online across 2 organizations"     # Cedar Works (monitored) and Birch Co (no phone system)
+    assert across("a-admin") == "5 of 5 phones online across 1 organization"
+    assert across("a-admin-s1") == "3 of 3 phones online across 1 organization"
+    assert across("a-owner") == "5 of 5 phones online across 1 organization"
+    fake.revoke(w.people["tech"], w.a)
+    fake.grant(w.people["a-admin"], w.a, "admin", [w.a1])
+    fake.grant(w.people["a-admin-s1"], w.a, "user", [w.a1])
+    assert pull(fake).ok
+    # within CACHE_S of the answers above
+    assert across("tech") == "No phone systems yet across 1 organization"
+    assert across("a-admin") == "3 of 3 phones online across 1 organization"
+    assert across("a-admin-s1") == "1 phone system up to date across 1 organization"
+
+    def pulled(s):                                                            # a cable pull at 101, as in the test above
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(**{"101": None}), *([reg("101", ping="unreachable")] if s == 60 else []))
+    o.run(60, 75, pulled)
+    assert across("a-owner") == "5 of 5 phones online across 1 organization", "the owner's reach did not change: still the cached answer"
+    fresh()
+    assert across("a-owner") == "1 of 1 phone systems need attention · 4 of 5 phones online across 1 organization"
 
 
 def test_staff_rows_never_reach_the_customer(pane_rig):
