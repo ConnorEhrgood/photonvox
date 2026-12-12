@@ -121,6 +121,7 @@ func (e *Engine) end(c *call) {
 	c.stopOrphan()
 	if c.dev.calls[c.id] == c {
 		delete(c.dev.calls, c.id)
+		e.bury(c.dev, c.id)
 	}
 	close(c.done)
 	dlg, revoked, id := c.dlg, c.dev.revoked, c.dev.id

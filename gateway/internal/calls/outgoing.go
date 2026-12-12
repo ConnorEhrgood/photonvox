@@ -208,7 +208,7 @@ func (e *Engine) pickup(ctx context.Context, s *session.Session, b protocol.Pick
 func (e *Engine) cancel(s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
 	c := e.own(s, callID)
 	if c == nil {
-		return nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+		return nil, e.missing(s, callID)
 	}
 	e.mu.Lock()
 	incoming, state, out, dlg := c.incoming, c.state, c.out, c.dlg
@@ -233,7 +233,7 @@ func (e *Engine) cancel(s *session.Session, callID string) (protocol.AckResult, 
 func (e *Engine) bye(s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
 	c := e.own(s, callID)
 	if c == nil {
-		return nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+		return nil, e.missing(s, callID)
 	}
 	e.mu.Lock()
 	incoming, state, dlg := c.incoming, c.state, c.dlg
@@ -258,7 +258,7 @@ func (e *Engine) bye(s *session.Session, callID string) (protocol.AckResult, *pr
 func (e *Engine) active(s *session.Session, callID string) (*call, *sipua.Dialog, *protocol.Error) {
 	c := e.own(s, callID)
 	if c == nil {
-		return nil, nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+		return nil, nil, e.missing(s, callID)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

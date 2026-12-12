@@ -12,7 +12,8 @@
 //   - a call belongs to one device: any other's request for it is unknown_call;
 //   - an emergency call (911 or 933 as FreeSWITCH's emergency route takes them: limits.Emergency.Kept, narrower than the limits' match) is
 //     never ended by the gateway: not by revocation (D15), a lost session, a newer session that leaves it out of resume, nor a drain;
-//     only by its far end, or by the device's own bye.
+//     only by its far end, or by the device's own bye;
+//   - a request for a call the device held that ended lately gets call_gone; any other call id, unknown_call (tombstone.go).
 package calls
 
 import (
@@ -114,6 +115,7 @@ type device struct {
 	regTimer                    *time.Timer
 	revoked                     bool
 	calls                       map[string]*call
+	ended                       []tombstone // the calls that ended last, newest last: a request for one gets call_gone (tombstone.go)
 }
 
 // New makes the engine and its SIP user agent, which starts dialing FreeSWITCH. SetHub must follow before devices connect.

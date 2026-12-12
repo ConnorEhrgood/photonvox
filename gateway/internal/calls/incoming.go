@@ -191,7 +191,7 @@ func (d decision) settled(err *protocol.Error) {
 func (e *Engine) settle(s *session.Session, callID string, d decision) (protocol.AckResult, *protocol.Error) {
 	c := e.own(s, callID)
 	if c == nil {
-		return nil, perr(protocol.ErrUnknownCall, "There is no such call on this device.")
+		return nil, e.missing(s, callID)
 	}
 	e.mu.Lock()
 	state, incoming := c.state, c.incoming

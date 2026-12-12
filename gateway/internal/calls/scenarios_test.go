@@ -142,13 +142,19 @@ func TestScenario02Incoming(t *testing.T) {
 		}
 	}
 
-	// Canceled by the caller: cancel{caller_gone}; the device's answer then gets call_gone.
+	// Canceled by the caller: cancel{caller_gone}; the device's answer then gets call_gone (contract §6.2: "call_gone if a CANCEL won"),
+	// as does its decline.
 	o, ring = b.ring(d, ada, fakefs.OriginateOptions{})
 	o.Cancel(false)
 	if cn := b.next(d, "cancel").Body.(protocol.CancelNotice); cn.CallID != ring.CallID || cn.Reason != "caller_gone" {
 		t.Fatalf("cancel %+v", cn)
 	}
 	a, _ = d.Request(context.Background(), protocol.Answer{CallID: ring.CallID, SDP: fakedevice.SDP("")})
+	ackErr(t, a, protocol.ErrCallGone)
+	a, _ = d.Request(context.Background(), protocol.Decline{CallID: ring.CallID, Reason: "busy"})
+	ackErr(t, a, protocol.ErrCallGone)
+	// A call id the device never had is still unknown_call.
+	a, _ = d.Request(context.Background(), protocol.Answer{CallID: newID(), SDP: fakedevice.SDP("")})
 	ackErr(t, a, protocol.ErrUnknownCall)
 
 	// Answered elsewhere: the CANCEL's Reason says so.
@@ -541,6 +547,13 @@ func TestScenario08OwnershipAcrossTwoDevices(t *testing.T) {
 	ackErr(t, a, protocol.ErrUnknownCall)
 	leg.Bye()
 	b.next(d1, "bye")
+	// Once ended, the call is call_gone to its own device, and still unknown_call to the other: an id cannot be probed.
+	a, _ = d1.Request(context.Background(), protocol.Bye{CallID: r1.CallID})
+	ackErr(t, a, protocol.ErrCallGone)
+	a, _ = d2.Request(context.Background(), protocol.Bye{CallID: r1.CallID})
+	ackErr(t, a, protocol.ErrUnknownCall)
+	a, _ = d2.Request(context.Background(), protocol.Bye{CallID: r2.CallID})
+	ackErr(t, a, protocol.ErrCallGone)
 }
 
 // Scenario 9: revocation mid-ring (480 to FreeSWITCH) and mid-call (BYE); the device gets signed_out and 4410, and is unregistered.
