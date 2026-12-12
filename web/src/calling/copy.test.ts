@@ -35,6 +35,11 @@ describe('the softphone’s words', () => {
     expect(endText(call({ reason: 'failed', notice: { code: 'call_failed', error: 'busy' } }))).toBe('The line is busy.')
     expect(endText(call({ reason: 'failed', notice: { code: 'hold_failed' } }))).toBe('The call couldn’t be connected.')
     expect(endText(call({ reason: 'declined', direction: 'in', micBlocked: true }))).toBe('Missed: the microphone is blocked in this browser.')
+    // A transfer that failed with the call already gone ends the call at once, so Recent calls is the only place that can say so.
+    expect(endText(call({ reason: 'remote_hung_up', notice: { code: 'transfer_failed', error: 'call_gone', sip_status: 403 } })))
+      .toBe('The transfer didn’t go through. The call had already ended.')
+    // A transfer that failed earlier, the call kept and ended later, ends for its own reason.
+    expect(endText(call({ reason: 'remote_hung_up', notice: { code: 'transfer_failed', error: 'not_allowed', sip_status: 403 } }))).toBe('They hung up.')
   })
 
   it('setting up says where calls will ring, for each ring setting (D10)', () => {

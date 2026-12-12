@@ -98,6 +98,12 @@ export class FakeGateway implements Transport {
   refuse: number | undefined
   /** The slot a park answers with. */
   slot = '5901'
+  /**
+   * What a transfer comes to. The gateway acks a transfer with its result, after its progress and any bye (P6b): `done`, the call ends as
+   * transferred; `refused`, FreeSWITCH refused it (403) and the call stays; `gone`, it failed and FreeSWITCH had hung up the call (the bye
+   * comes first, then `call_gone`).
+   */
+  transferResult: 'done' | 'refused' | 'gone' = 'done'
   /** Runs after each ready, as a screenshot's scenario needs. */
   onReady: (() => void) | undefined
   /** Every frame the device sent, decoded; and any it sent that the contract refuses (a test asserts there are none). */
@@ -153,12 +159,20 @@ export class FakeGateway implements Transport {
         if (this.answers) this.to('answered', { call_id: m.body.call_id, sdp: FAKE_SDP }, s)
         return
       case 'reoffer': return ack({ sdp: FAKE_SDP })
-      case 'transfer':
-        ack({})
-        this.to('transfer_progress', { call_id: m.body.call_id, status: 'done' }, s)
-        this.to('bye', { call_id: m.body.call_id, reason: 'transferred' }, s)
+      case 'transfer': {
+        const id = m.body.call_id
+        if (this.transferResult !== 'done') {
+          const gone = this.transferResult === 'gone'
+          this.to('transfer_progress', { call_id: id, status: 'failed', sip_status: 403 }, s)
+          if (gone) this.to('bye', { call_id: id, reason: 'remote_hung_up', sip_status: 403 }, s)
+          const error = gone ? { code: 'call_gone', detail: 'The transfer failed, and the call has ended.' } : { code: 'not_allowed', detail: 'FreeSWITCH refused the transfer.' }
+          return this.to('ack', { ack: m.id, ok: false, error: { ...error, sip_status: 403 } }, s)
+        }
+        this.to('transfer_progress', { call_id: id, status: 'done' }, s)
+        this.to('bye', { call_id: id, reason: 'transferred' }, s)
         if ('replaces' in m.body) this.to('bye', { call_id: m.body.replaces, reason: 'transferred' }, s)
-        return
+        return ack({})
+      }
       case 'park':
         ack({ slot: this.slot })
         return this.to('bye', { call_id: m.body.call_id, reason: 'transferred' }, s)

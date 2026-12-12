@@ -258,6 +258,36 @@ describe('calls', () => {
     expect(f.gateway.received.find((m) => m.type === 'transfer')?.body).toMatchObject({ to: '100' })
   })
 
+  // P6b: the gateway acks a transfer with its result. A refusal keeps the call and says why on it; a failure whose call had already ended
+  // shows in Recent calls, where the call goes at once (the review found it read "They hung up.").
+  it('a transfer that fails says so: on the call when it stays, in Recent calls when it had already ended', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    const transfer = async (card: HTMLElement) => {
+      await userEvent.click(await within(card).findByRole('button', { name: 'Transfer' }))
+      const dialog = await screen.findByRole('dialog')
+      await userEvent.type(within(dialog).getByLabelText('Name, extension or number'), '9005550100')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Transfer now' }))
+    }
+    f.gateway.transferResult = 'refused'
+    f.gateway.ring()
+    let card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await transfer(card)
+    expect(await within(card).findByText('The transfer didn’t go through. That number can’t be called from your line.')).toBeInTheDocument()
+    await waitFor(() => expect(within(card).getByRole('button', { name: 'Hold' })).toBeInTheDocument())
+    await userEvent.click(within(card).getByRole('button', { name: 'Hang up' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    await within(recent).findByText(/You hung up\./)
+
+    f.gateway.transferResult = 'gone'
+    f.gateway.ring()
+    card = await call()
+    await userEvent.click(within(card).getByRole('button', { name: 'Answer' }))
+    await transfer(card)
+    expect(await within(recent).findByText(/The transfer didn’t go through\. The call had already ended\./)).toBeInTheDocument()
+  })
+
   it('attended transfer: talk first, then complete it; or cancel and get the caller back', async () => {
     const { f } = app('/org/t1/calls')
     await available()

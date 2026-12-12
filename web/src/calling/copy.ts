@@ -160,9 +160,13 @@ export function noticeText(n: Notice): string {
   }
 }
 
-/** Why a call ended, in a sentence. */
+/**
+ * Why a call ended, in a sentence. A transfer that failed because the call had already ended (`transfer_failed` with `call_gone`, which
+ * ends the call at once) says so: the call is only in Recent calls by then, where this is all that shows (P6b review, 2026-12-12).
+ */
 export function endText(c: Pick<LiveCall, 'reason' | 'direction' | 'notice' | 'micBlocked'>): string {
   if (c.micBlocked) return 'Missed: the microphone is blocked in this browser.'
+  if (c.notice?.code === 'transfer_failed' && c.notice.error === 'call_gone') return noticeText(c.notice)
   const r: EndReason | undefined = c.reason
   switch (r) {
     case 'hung_up': return 'You hung up.'
