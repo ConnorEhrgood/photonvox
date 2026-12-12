@@ -167,4 +167,8 @@ else
   ok "coturn: not installed (nothing to check)"
 fi
 
+# /tmp keeps its sticky, world-writable mode: an archive of "." extracted into /tmp once left it 755 on CT 610 (2026-12-12), and apt
+# and every non-root writer then failed.
+m=$(on "stat -c %a /tmp")
+[ "$m" = 1777 ] && ok "/tmp is 1777" || bad "/tmp is $m, not 1777 (chmod 1777 /tmp)"
 exit $fail

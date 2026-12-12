@@ -32,8 +32,10 @@ case "${1:-}" in
          join v_domains d using (domain_uuid) where d.domain_name = '$DOMAIN' and e.extension <> '110' order by 1\"" \
       | ssh $HOST "umask 077; { echo SEQUENTIAL; cat; } > $DIR/config/phones.csv
           echo \"phones: \$(grep -c ';' $DIR/config/phones.csv), lines SIPp could not read: \$(grep -c -v -E '^(SEQUENTIAL|[0-9]+;\[authentication username=[0-9]+ password=[^] ;]+\])\$' $DIR/config/phones.csv)\""
-    tar -C engine/staging/demo -cf - . | S "tar -C /tmp -xf - --no-same-owner && install -m 755 /tmp/vox-demo-voicemail-tidy /usr/local/sbin/ \
-      && for u in $UNITS; do install -m 644 /tmp/\$u /etc/systemd/system/; done; cd /tmp && rm -f vox-demo-voicemail-tidy $UNITS \
+    # Into a folder of its own: extracting an archive made of "." straight into /tmp gives /tmp the folder's mode (755, found on CT 610
+    # on 2026-12-12: apt and every non-root writer then failed).
+    tar -C engine/staging/demo -cf - . | S "d=\$(mktemp -d) && tar -C \$d -xf - --no-same-owner && install -m 755 \$d/vox-demo-voicemail-tidy /usr/local/sbin/ \
+      && for u in $UNITS; do install -m 644 \$d/\$u /etc/systemd/system/; done; rm -rf \$d \
       && systemctl daemon-reload && systemctl enable -q --now vox-demo-sim-route.service vox-demo-voicemail-tidy.timer && ip route show $NET"
     ssh $HOST "$C up -d --build --remove-orphans" 2>&1 | grep -vE "^ *(#|=>)" | tail -6
     ssh $HOST "$C ps --format '{{.Name}} {{.Status}}'" ;;
