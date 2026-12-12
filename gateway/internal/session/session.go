@@ -56,11 +56,14 @@ type Session struct {
 	bucket   limits.Bucket
 	inbox    chan protocol.Message
 
+	attached bool // the engine was told of this session (Attach); read and written under the device's Hub.orderOf lock
+
 	mu      sync.Mutex
 	pending map[string]chan protocol.Ack
 	acks    map[string]*protocol.Ack // nil while the first copy is being handled
 	order   []string
 	line    protocol.Line
+	readied bool // ready went out: a changed line is sent from now on, and only recorded before
 	revoked string
 }
 
@@ -200,11 +203,24 @@ func (s *Session) ready(v registry.View, connectID string, resume []string) {
 		h.log.Error("no session", "event", "ready_failed", "device", logx.Device(s.device), "err", err)
 		return
 	}
-	line := h.lineOf(v, now)
 	s.mu.Lock()
-	s.line = line // set before the session is registered, so a recheck sends a line only when it differs from this one
+	s.line = h.lineOf(v, now) // the line as connect found it; until ready is out, a newer one is only recorded (updateLine)
 	s.mu.Unlock()
 	h.register(s)
+	// connect looked the device up before register, so a push that swapped the registry in between listed the domain's sessions without
+	// this one, and its Changed never reached it. Every later push finds the session: look once more now (revoke.go). A device signed out
+	// meanwhile gets signed_out and 4410 in place of ready; one whose emergency call is kept (D15) gets ready, revoked.
+	h.recheck(s)
+	if s.ctx.Err() == nil {
+		s.serve(ice, connectID, resume)
+	}
+	h.detach(s)
+}
+
+// serve sends ready, hands the session to the engine and reads the device's frames until the socket closes.
+func (s *Session) serve(ice protocol.ICEConfig, connectID string, resume []string) {
+	h := s.hub
+	line := s.Line()
 	calls := h.engine.Calls(s.device)
 	if calls == nil {
 		calls = []protocol.ResumedCall{}
@@ -212,16 +228,19 @@ func (s *Session) ready(v registry.View, connectID string, resume []string) {
 	ready := protocol.Ready{Session: s.id, Line: line, Features: h.Features(), ICE: ice, Calls: calls,
 		Limits: protocol.Limits{Calls: protocol.MaxCalls, MessageBytes: protocol.MaxFrameBytes}}
 	s.ack(connectID, ready, nil)
+	s.mu.Lock()
+	s.readied = true
+	latest := s.line
+	s.mu.Unlock()
+	if latest != line {
+		s.send(latest) // a change recorded while ready was being written
+	}
+	h.attach(s, resume)
 	go s.worker()
 	go s.pinger()
-	h.engine.Attach(s, resume)
 	h.log.Info("connected", "event", "connected", "device", logx.Device(s.device), "org_id", s.org, "request_id", s.id,
 		"platform", s.platform, "line_state", line.State, "resumed", len(resume))
 	s.readLoop()
-	if h.unregister(s) {
-		h.engine.Detach(s.device)
-		h.log.Info("disconnected", "event", "disconnected", "device", logx.Device(s.device), "request_id", s.id)
-	}
 }
 
 // read reads one frame: text, at most MaxFrameBytes (it stops reading one byte past that).
@@ -344,8 +363,8 @@ func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult,
 	return h.engine.Handle(s.ctx, s, m)
 }
 
-// pinger sends ping every Timings.Ping, drops a link silent for Timings.Idle, and sends the line again when its state changed (the
-// registry went stale, the engine lost the line).
+// pinger sends ping every Timings.Ping, drops a link silent for Timings.Idle, and checks the device against the registry again: it signs
+// out a device the registry no longer holds active, and sends the line when it changed (the registry went stale, the engine lost the line).
 func (s *Session) pinger() {
 	h := s.hub
 	t := time.NewTicker(h.t.Ping)
@@ -362,20 +381,18 @@ func (s *Session) pinger() {
 			return
 		}
 		s.send(protocol.Ping{})
-		now := h.now()
-		if v, st := h.store.Lookup(s.device, now); st == registry.Active && v.Domain == s.domain {
-			s.updateLine(h.lineOf(v, now))
-		}
+		h.recheck(s) // a revocation whose Changed missed this session is caught here, within one ping
 	}
 }
 
-// updateLine sends l if it differs from the line the device has.
+// updateLine sends l if it differs from the line the device has. Before ready is out it only records l: ready carries the newest line, and
+// a line frame never goes out ahead of it.
 func (s *Session) updateLine(l protocol.Line) {
 	s.mu.Lock()
-	same := l == s.line
+	send := l != s.line && s.readied
 	s.line = l
 	s.mu.Unlock()
-	if !same {
+	if send {
 		s.send(l)
 	}
 }

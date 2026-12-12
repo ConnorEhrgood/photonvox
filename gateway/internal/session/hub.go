@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"math/big"
@@ -115,6 +116,9 @@ type Hub struct {
 	sessions map[string]*Session   // connected sessions, by device
 	sockets  map[*Session]struct{} // every socket, connected or not
 	seen     map[string]time.Time  // each device's last connect
+
+	// order serializes what the engine is told of one device (Attach, Detach, Revoke), striped by device id: see orderOf.
+	order [64]sync.Mutex
 }
 
 // NewHub makes a hub.
@@ -246,6 +250,42 @@ func (h *Hub) authFailed(s *Session, now time.Time) {
 	}
 	h.log.Info("connect refused", "event", "connect_refused", "ip", s.ip.String())
 	s.close(protocol.CloseUnauthorized, "not authorized")
+}
+
+// orderOf is the lock that orders the engine's Attach, Detach and Revoke for a device, so the engine hears of its sessions in the order
+// the hub changed them: an Attach is made only for the device's current, open session, and a Detach only after its Attach. Lock order:
+// orderOf, then h.mu.
+func (h *Hub) orderOf(device string) *sync.Mutex {
+	f := fnv.New32a()
+	f.Write([]byte(device))
+	return &h.order[f.Sum32()%uint32(len(h.order))]
+}
+
+// attach hands s to the engine, unless a newer session replaced it or it closed after it was registered: the engine's last Attach for a
+// device is always its current session.
+func (h *Hub) attach(s *Session, resume []string) {
+	mu := h.orderOf(s.device)
+	mu.Lock()
+	defer mu.Unlock()
+	if s.ctx.Err() != nil || h.Session(s.device) != s {
+		return
+	}
+	s.attached = true
+	h.engine.Attach(s, resume)
+}
+
+// detach forgets s when it ends, if it is still its device's session, and tells the engine if the engine attached it.
+func (h *Hub) detach(s *Session) {
+	mu := h.orderOf(s.device)
+	mu.Lock()
+	defer mu.Unlock()
+	if !h.unregister(s) {
+		return
+	}
+	if s.attached {
+		h.engine.Detach(s.device)
+	}
+	h.log.Info("disconnected", "event", "disconnected", "device", logx.Device(s.device), "request_id", s.id)
 }
 
 // register makes s its device's session; a session it replaces is closed with 4409.

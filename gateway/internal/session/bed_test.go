@@ -109,6 +109,7 @@ type bed struct {
 	devices []*device
 	logs    *syncBuffer
 	iceErr  atomic.Bool
+	onICE   atomic.Pointer[func()] // runs inside the next ICE mint: between connect's lookup and the session's registration
 
 	mu      sync.Mutex
 	clients []*websocket.Conn
@@ -144,6 +145,9 @@ func makeBed(t *testing.T, engine Engine, random io.Reader, opts ...option) *bed
 	}
 	b.hub = NewHub(cfg, Deps{Store: store, Engine: engine, Log: logx.New(b.logs, slog.LevelDebug), Counters: &status.Counters{},
 		Now: b.clock.now, Random: random, ICE: func(now time.Time) (protocol.ICEConfig, error) {
+			if f := b.onICE.Swap(nil); f != nil {
+				(*f)()
+			}
 			if b.iceErr.Load() {
 				return protocol.ICEConfig{}, errors.New("no entropy")
 			}
@@ -380,6 +384,7 @@ type fakeEngine struct {
 	emergency  map[string]bool
 	reason     string
 	attached   []string
+	attachedS  []*Session
 	resumed    [][]string
 	detached   []string
 	revoked    []string
@@ -387,6 +392,7 @@ type fakeEngine struct {
 	handled    []string
 	sawRevoked []bool
 	handle     func(s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error)
+	onCalls    func(device string) // runs at the start of Calls, outside the lock (ready calls it between registering and attaching)
 }
 
 func newFakeEngine() *fakeEngine {
@@ -397,6 +403,7 @@ func (e *fakeEngine) Attach(s *Session, resume []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.attached = append(e.attached, s.Device())
+	e.attachedS = append(e.attachedS, s)
 	e.resumed = append(e.resumed, resume)
 }
 
@@ -407,6 +414,12 @@ func (e *fakeEngine) Detach(device string) {
 }
 
 func (e *fakeEngine) Calls(device string) []protocol.ResumedCall {
+	e.mu.Lock()
+	hook := e.onCalls
+	e.mu.Unlock()
+	if hook != nil {
+		hook(device)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]protocol.ResumedCall(nil), e.calls[device]...)
@@ -474,6 +487,7 @@ func (e *fakeEngine) endCalls(device string) {
 // engineView is what the fake engine was told, copied.
 type engineView struct {
 	attached, detached, revoked, changed, handled []string
+	attachedS                                     []*Session
 	resumed                                       [][]string
 	sawRevoked                                    []bool
 }
@@ -481,7 +495,7 @@ type engineView struct {
 func (e *fakeEngine) snapshot() engineView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return engineView{attached: append([]string(nil), e.attached...), detached: append([]string(nil), e.detached...),
+	return engineView{attached: append([]string(nil), e.attached...), attachedS: append([]*Session(nil), e.attachedS...), detached: append([]string(nil), e.detached...),
 		revoked: append([]string(nil), e.revoked...), changed: append([]string(nil), e.changed...), handled: append([]string(nil), e.handled...),
 		resumed: append([][]string(nil), e.resumed...), sawRevoked: append([]bool(nil), e.sawRevoked...)}
 }

@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
@@ -163,5 +164,98 @@ func TestAPushForAnotherDomainLeavesSessionsAlone(t *testing.T) {
 	}
 	if reasonFor(registry.Unknown) != "removed" || reasonFor(registry.SignedOut) != "signed_out" {
 		t.Fatal("reasons")
+	}
+}
+
+// connectFrame sends d's connect on c without waiting for anything.
+func connectFrame(c *client, d *device, resume ...string) string {
+	return c.send(protocol.Connect{DeviceID: d.id, Sig: d.sign(c.hello.Nonce, host), Platform: "browser", AppVersion: "0.1.0", Resume: resume})
+}
+
+// TestASignOutThatLandsWhileConnectingIsCaught: connect looks the device up before the session is registered. A push that swaps the
+// registry in between lists the domain's sessions without this one, so its Changed cannot reach it; ready checks the registry again once
+// the session is registered. The device gets signed_out and 4410 in place of ready, and the engine never attaches it.
+func TestASignOutThatLandsWhileConnectingIsCaught(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.add("u-cy")
+	b.push(domain)
+	pushed := make(chan struct{})
+	hook := func() { ada.state = "signed_out"; b.push(domain); close(pushed) }
+	b.onICE.Store(&hook)
+	c := b.open(nil)
+	connectFrame(c, ada)
+	if m := c.recv(); m.Type != "signed_out" || m.Body.(protocol.SignedOut).Reason != "signed_out" {
+		t.Fatalf("the answer to connect is %s, not signed_out", m.Type)
+	}
+	if code := c.closed(); code != protocol.CloseSignedOut {
+		t.Fatalf("%d", code)
+	}
+	<-pushed
+	eventually(t, "the session is gone", func() bool { return b.hub.Session(ada.id) == nil })
+	if e := b.engine.snapshot(); fmt.Sprint(e.revoked) != fmt.Sprint([]string{ada.id}) || len(e.attached) != 0 || len(e.detached) != 0 {
+		t.Fatalf("the engine was told: %+v", e)
+	}
+}
+
+// TestASignOutWhileConnectingKeepsAnEmergencyCall is the same race while the engine still holds the device's 911 call from a socket that
+// dropped (D15): the session stays, revoked, so the device gets ready and its call back; signed_out follows the call's end.
+func TestASignOutWhileConnectingKeepsAnEmergencyCall(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.add("u-cy")
+	b.push(domain)
+	b.engine.setCalls(ada.id, protocol.ResumedCall{CallID: callID, State: "active"})
+	b.engine.mu.Lock()
+	b.engine.emergency[ada.id] = true
+	b.engine.mu.Unlock()
+	pushed := make(chan struct{})
+	hook := func() { ada.state = "signed_out"; b.push(domain); close(pushed) }
+	b.onICE.Store(&hook)
+	c := b.open(nil)
+	ready, ok := c.ackFor(connectFrame(c, ada, callID)).Result.(protocol.Ready)
+	if !ok || len(ready.Calls) != 1 {
+		t.Fatalf("ready with the 911 call: %+v", ready)
+	}
+	<-pushed
+	eventually(t, "attached", func() bool { return len(b.engine.snapshot().attached) == 1 })
+	if s := b.hub.Session(ada.id); s == nil || s.RevokedReason() != "signed_out" || !b.engine.snapshot().attachedS[0].Revoked() {
+		t.Fatal("the session stays, revoked, and the engine sees it revoked when it attaches")
+	}
+	b.engine.endCalls(ada.id)
+	if m := c.next("signed_out"); m.Body.(protocol.SignedOut).Reason != "signed_out" {
+		t.Fatalf("%+v", m)
+	}
+	if code := c.closed(); code != protocol.CloseSignedOut {
+		t.Fatalf("%d", code)
+	}
+}
+
+// TestThePingerSignsOutADeviceTheRegistryNoLongerHolds: a revocation whose Changed never reached the session is caught within one ping,
+// though the device sends nothing but its ping acks.
+func TestThePingerSignsOutADeviceTheRegistryNoLongerHolds(t *testing.T) {
+	b := newBed(t, func(c *Config) { c.Timings.Ping = 100 * time.Millisecond }) // the acks stay under 20 messages a second
+	ada := b.add("u-ada")
+	b.add("u-cy")
+	b.push(domain)
+	c, _ := b.connect(ada)
+	ada.state = "signed_out"
+	b.put(domain) // no Changed
+	for {
+		m := c.recv()
+		if m.Type == "ping" {
+			c.send(protocol.Ack{Ack: m.ID, OK: true, Result: protocol.Empty{}})
+			continue
+		}
+		if m.Type != "signed_out" || m.Body.(protocol.SignedOut).Reason != "signed_out" {
+			t.Fatalf("%+v", m)
+		}
+		break
+	}
+	if code := c.closed(); code != protocol.CloseSignedOut {
+		t.Fatalf("%d", code)
+	}
+	if e := b.engine.snapshot(); len(e.handled) != 0 || fmt.Sprint(e.revoked) != fmt.Sprint([]string{ada.id}) {
+		t.Fatalf("%+v", e)
 	}
 }

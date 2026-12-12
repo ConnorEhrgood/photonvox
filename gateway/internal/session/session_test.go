@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -672,5 +673,99 @@ func TestOriginPatternsAreEscaped(t *testing.T) {
 	h := NewHub(Config{Origins: []string{"http://[fd00::1]:5183"}}, Deps{})
 	if h.patterns[0] != `http://\[fd00::1\]:5183` {
 		t.Fatal(h.patterns)
+	}
+}
+
+// TestALineChangeWhileConnectingIsInReady: a push that changes the line between connect's lookup and the session's registration is in
+// ready itself, and no line frame goes out before ready (a device takes ready's line as the newest).
+func TestALineChangeWhileConnectingIsInReady(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.push(domain)
+	pushed := make(chan struct{})
+	hook := func() { ada.name = "Ada Park-Lee"; b.push(domain); close(pushed) }
+	b.onICE.Store(&hook)
+	c := b.open(nil)
+	id := connectFrame(c, ada)
+	m := c.recv()
+	a, ok := m.Body.(protocol.Ack)
+	if !ok || a.Ack != id {
+		t.Fatalf("the first frame after connect is %s, not its ack", m.Type)
+	}
+	if l := a.Result.(protocol.Ready).Line; l.Name != "Ada Park-Lee" {
+		t.Fatalf("ready carries the line from before the push: %+v", l)
+	}
+	<-pushed
+	ice := c.send(protocol.ICERequest{})
+	if m := c.recv(); m.Type != "ack" || m.Body.(protocol.Ack).Ack != ice {
+		t.Fatalf("a %s after ready already carried the line", m.Type)
+	}
+}
+
+// TestALineChangeJustAfterReadyIsSentOnce: a change recorded while ready is being written is sent once ready is out.
+func TestALineChangeJustAfterReadyIsSentOnce(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.push(domain)
+	c := b.open(nil)
+	var once atomic.Bool
+	b.engine.mu.Lock()
+	b.engine.onCalls = func(device string) {
+		// ready has taken its line and asks for the device's calls: the push lands here, and its Changed finds the session.
+		if once.CompareAndSwap(false, true) {
+			ada.name = "Ada Park-Lee"
+			b.push(domain)
+		}
+	}
+	b.engine.mu.Unlock()
+	id := connectFrame(c, ada)
+	a := c.ackFor(id)
+	l := c.next("line").Body.(protocol.Line)
+	if a.Result.(protocol.Ready).Line.Name != "Ada Park" || l.Name != "Ada Park-Lee" {
+		t.Fatalf("ready %+v, then line %+v", a.Result.(protocol.Ready).Line, l)
+	}
+	ice := c.send(protocol.ICERequest{})
+	if m := c.recv(); m.Type != "ack" || m.Body.(protocol.Ack).Ack != ice {
+		t.Fatalf("a second %s for one change", m.Type)
+	}
+}
+
+// TestASessionReplacedBeforeItAttachesNeverAttaches: session A is registered, then replaced by B before A reaches Attach. A must not
+// attach after B, or the engine's last word for the device would be a closed session.
+func TestASessionReplacedBeforeItAttachesNeverAttaches(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.push(domain)
+	release := make(chan struct{})
+	var first atomic.Bool
+	b.engine.mu.Lock()
+	b.engine.onCalls = func(string) {
+		if first.CompareAndSwap(false, true) {
+			<-release // A waits between registering and attaching
+		}
+	}
+	b.engine.mu.Unlock()
+	older := b.open(nil)
+	connectFrame(older, ada)
+	eventually(t, "A registered", func() bool { return b.hub.Session(ada.id) != nil })
+	a := b.hub.Session(ada.id)
+	newer, _ := b.connect(ada)
+	eventually(t, "B attached", func() bool { return len(b.engine.snapshot().attached) == 1 })
+	close(release)
+	if code := older.closed(); code != protocol.CloseReplaced {
+		t.Fatalf("%d", code)
+	}
+	eventually(t, "A's socket ended", func() bool {
+		b.hub.mu.Lock()
+		defer b.hub.mu.Unlock()
+		_, open := b.hub.sockets[a]
+		return !open
+	})
+	e := b.engine.snapshot()
+	if len(e.attached) != 1 || e.attachedS[0] != b.hub.Session(ada.id) || e.attachedS[0] == a || len(e.detached) != 0 {
+		t.Fatalf("the engine's last attach is not the current session: %d attaches, %d detaches", len(e.attached), len(e.detached))
+	}
+	if !newer.ackFor(newer.send(protocol.ICERequest{})).OK {
+		t.Fatal("the newer session serves")
 	}
 }

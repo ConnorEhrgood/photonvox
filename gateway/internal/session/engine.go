@@ -9,12 +9,18 @@ import (
 // Engine is the SIP side of the devices' sessions: P6's internal/sipua (registrations towards FreeSWITCH's apps profile) and
 // internal/calls (each device's call table). The hub tells it what happens to sessions and hands it the call messages; it tells the hub
 // when a device's calls end (Hub.CallsEnded). Its methods are called from many goroutines.
+//
+// Attach, Detach and Revoke for one device never run at once, and arrive in the order the hub's sessions changed: Attach only for the
+// device's current, open session (a session replaced or closed before it got there is never attached), Detach only for a session that was
+// attached. They must not block on the network, and must not call Hub.Changed.
 type Engine interface {
-	// Attach: a device's session is ready (the ready ack went out). The engine registers the device if it is registrable and takes over
-	// the calls resume lists. It is also called for a newer session that replaced an older one (§10.4 step 4).
+	// Attach: a device's session is ready (the ready ack went out) and is still the device's session. The engine registers the device if
+	// it is registrable and takes over the calls resume lists. It is also called for a newer session that replaced an older one (§10.4
+	// step 4); the older one gets no Detach. When s.Revoked() (signed out while an emergency call is kept, D15), the engine takes over the
+	// calls but registers nothing.
 	Attach(s *Session, resume []string)
-	// Detach: a device's session ended with no newer one. Its calls get the 30 s grace for a resume (an emergency call stays up until the
-	// far end hangs up), and a browser stays registered for 60 s (D12).
+	// Detach: a device's attached session ended with no newer one. Its calls get the 30 s grace for a resume (an emergency call stays up
+	// until the far end hangs up), and a browser stays registered for 60 s (D12). It may follow a Revoke for the same device.
 	Detach(device string)
 	// Calls lists the calls the engine holds for a device, for ready.calls: never more than protocol.MaxListedCalls.
 	Calls(device string) []protocol.ResumedCall
