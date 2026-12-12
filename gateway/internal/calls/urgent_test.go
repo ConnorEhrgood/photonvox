@@ -39,13 +39,21 @@ func send(t *testing.T, d *fakedevice.Device, body protocol.Body) <-chan protoco
 	return ch
 }
 
-// emergencyNow places a 911 call from d while another of its requests waits, and holds that fakefs has its INVITE, and the device its ack,
-// within promptly; then it hangs the call up, which must be as prompt. It gives the call's id.
+// emergencyNow places a 911 call from d while another of its requests waits, asking for ICE servers first as a browser may, and holds
+// that the device has the ice ack, and fakefs the INVITE and the device the call's ack, each within promptly; then it hangs the call up,
+// which must be as prompt.
 func (b *bed) emergencyNow(d *fakedevice.Device, waiting <-chan protocol.Ack) {
 	t := b.t
 	t.Helper()
 	invites := len(b.fs.Invites())
-	id, sent := newID(), time.Now()
+	// The browser asks for fresh TURN servers before it makes its offer when its own are old (packages/calling's iceConfig): that waits on
+	// nothing either.
+	sent := time.Now()
+	if a := request(d, protocol.ICERequest{}); !a.OK || time.Since(sent) > promptly {
+		t.Fatalf("ice after %v: %+v", time.Since(sent), a.Error)
+	}
+	id := newID()
+	sent = time.Now()
 	a := request(d, protocol.Call{CallID: id, To: "911", SDP: fakedevice.SDP("")})
 	if took := time.Since(sent); !a.OK || took > promptly {
 		t.Fatalf("the 911 call's ack after %v: %+v", took, a.Error)

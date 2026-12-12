@@ -118,14 +118,14 @@ func TestAResumedEmergencyCallsRequestsTakeTheUrgentLane(t *testing.T) {
 	bl := newBlocker(b, parked)
 	park := c.send(protocol.Park{CallID: parked})
 	<-bl.stuck
-	ice := c.send(protocol.ICERequest{}) // names no call: the worker's, behind the park
+	ice := c.send(protocol.ICERequest{}) // waits on nothing: answered at once, beside the park (a device may ask before it dials 911)
 	reoffer := c.send(protocol.Reoffer{CallID: resumed, SDP: "v=0\r\n", Purpose: "ice_restart"})
 	bye := c.send(protocol.Bye{CallID: resumed})
-	if got := c.acks(reoffer, bye); fmt.Sprint(got) != fmt.Sprint([]string{reoffer, bye}) {
+	if got := c.acks(ice, reoffer, bye); fmt.Sprint(got) != fmt.Sprint([]string{ice, reoffer, bye}) {
 		t.Fatalf("acks %v", got)
 	}
 	close(bl.release)
-	if got := c.acks(park, ice); fmt.Sprint(got) != fmt.Sprint([]string{park, ice}) {
+	if got := c.acks(park); fmt.Sprint(got) != fmt.Sprint([]string{park}) {
 		t.Fatalf("the worker's acks %v", got)
 	}
 	// Asked once about the resumed call: its bye followed its reoffer onto the urgent lane without asking.
@@ -149,16 +149,13 @@ func TestOrdinaryRequestsKeepTheirOrder(t *testing.T) {
 		protocol.Bye{CallID: one},
 		protocol.Call{CallID: two, To: "203", SDP: "v=0\r\n"},
 		protocol.Park{CallID: two},
-		protocol.ICERequest{},
 		protocol.Call{CallID: newID(), To: "9911", SDP: "v=0\r\n"}, // not the fake engine's emergency number: ordinary here
 		protocol.Bye{CallID: two},
 	}
 	var ids, want []string
 	for _, body := range sent {
 		ids = append(ids, c.send(body))
-		if _, ice := body.(protocol.ICERequest); !ice { // the session answers ice itself, in its turn
-			want = append(want, body.MessageType()+" "+protocol.CallOf(body))
-		}
+		want = append(want, body.MessageType()+" "+protocol.CallOf(body))
 	}
 	<-bl.stuck
 	time.Sleep(50 * time.Millisecond) // the rest are read and queued
