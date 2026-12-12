@@ -187,7 +187,7 @@ async function start(o: StartOptions): Promise<Result> {
     },
     notice: (call, n) => {
       notices.push({ call, code: n.code, ...(n.slot !== undefined ? { slot: n.slot } : {}), at: performance.now() })
-      note(`notice ${n.code}${n.error ? ` (${n.error})` : ''}${n.sip_status ? ` ${n.sip_status}` : ''}`)
+      note(`notice ${n.code}${n.what ? ` [${n.what}]` : ''}${n.error ? ` (${n.error})` : ''}${n.sip_status ? ` ${n.sip_status}` : ''}`)
     },
     tone: (t) => note(`tone ${t}`),
     wipe: () => {
