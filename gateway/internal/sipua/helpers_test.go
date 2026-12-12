@@ -33,6 +33,16 @@ func TestEscapeHeaderValue(t *testing.T) {
 	}
 }
 
+// A number's '#' is %23 in a SIP URI's user part (RFC 3261 §25.1 user has no '#'; review 2026-12-12).
+func TestEscapeUser(t *testing.T) {
+	for in, want := range map[string]string{"*72#": "*72%23", "+15551234567": "+15551234567", "#": "%23", "*5900": "*5900",
+		"a b@c;d%": "a%20b%40c%3Bd%25"} {
+		if got := EscapeUser(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestUnquote(t *testing.T) {
 	for in, want := range map[string]string{`Ada Park`: `Ada Park`, `\"Ada\" <x>`: `"Ada" <x>`, `back\\slash`: `back\slash`, `end\`: `end\`} {
 		if got := unquote(in); got != want {

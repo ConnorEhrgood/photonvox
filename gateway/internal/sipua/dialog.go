@@ -429,7 +429,7 @@ type InviteParams struct {
 	Domain    string // the device's own domain
 	Extension string // the line's extension: From, and the digest's username
 	Password  string // the line's credential, for a 401 or 407
-	To        string // the digits dialed (already checked against the contract's pattern)
+	To        string // the digits dialed (already checked against the contract's pattern); escaped here (EscapeUser)
 	Contact   string // the device's contact user (ContactUser)
 	SDP       []byte // the device's offer
 }
@@ -464,7 +464,7 @@ func (u *UA) Invite(p InviteParams, onRequest func(*Request)) (*Outgoing, error)
 	}
 	callID := uuid.NewString()
 	local := sip.Uri{Scheme: "sip", User: p.Extension, Host: p.Domain}
-	remote := sip.Uri{Scheme: "sip", User: p.To, Host: p.Domain}
+	remote := sip.Uri{Scheme: "sip", User: EscapeUser(p.To), Host: p.Domain}
 	d := &Dialog{u: u, CallID: callID, local: local, localTag: newTag(), remote: remote, contact: contact(p.Contact), cseq: 1,
 		onRequest: onRequest}
 	req := u.newRequest(sip.INVITE, *remote.Clone())
@@ -621,15 +621,26 @@ func (o *Outgoing) sendCancel() {
 }
 
 // EscapeHeaderValue escapes a URI header's value (RFC 3261 hvalue), as a Replaces inside a Refer-To needs: ; = @ and the like become %XX.
-func EscapeHeaderValue(v string) string {
+func EscapeHeaderValue(v string) string { return escape(v, "-_.!~*'()[]/?:+$") }
+
+// EscapeUser escapes a SIP URI's user part (RFC 3261 §25.1 user), as the number dialed in a Request-URI, a To or a Refer-To needs: any
+// character but a letter, a digit or -_.!~*'()+ becomes %XX, so '#' (which the contract allows in a number) is %23. sipgo writes a user
+// part as it is given.
+func EscapeUser(v string) string { return escape(v, "-_.!~*'()+") }
+
+// escape writes v with every byte but a letter, a digit or one of keep as %XX.
+func escape(v, keep string) string {
+	const hex = "0123456789ABCDEF"
 	var b strings.Builder
 	for i := 0; i < len(v); i++ {
 		c := v[i]
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-_.!~*'()[]/?:+$", c) >= 0 {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(keep, c) >= 0 {
 			b.WriteByte(c)
 			continue
 		}
-		b.WriteString("%" + strings.ToUpper(string("0123456789abcdef"[c>>4])+string("0123456789abcdef"[c&15])))
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&15])
 	}
 	return b.String()
 }

@@ -53,8 +53,9 @@ func (e *Engine) dtmf(ctx context.Context, s *session.Session, b protocol.DTMF) 
 }
 
 // transfer is a REFER on the call: blind, Refer-To <sip:<to>@<domain>>; attended, Refer-To <sip:<user>@<domain>?Replaces=...> naming the
-// device's other call by the gateway's own dialog with FreeSWITCH. The ack waits for the 202; NOTIFYs give transfer_progress, and
-// FreeSWITCH's BYE gives bye{transferred}. The target is checked like a dialed number; FreeSWITCH applies the transferor's call class.
+// device's other call by the gateway's own dialog with FreeSWITCH (each user part escaped: # is %23). The ack waits for the 202; NOTIFYs
+// give transfer_progress, and FreeSWITCH's BYE gives bye{transferred}. The target is checked like a dialed number; FreeSWITCH applies the
+// transferor's call class.
 func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Transfer) (protocol.AckResult, *protocol.Error) {
 	c, dlg, perrr := e.active(s, b.CallID)
 	if perrr != nil {
@@ -68,7 +69,7 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 		if !reTo.MatchString(b.To) {
 			return nil, perr(protocol.ErrBadRequest, "The transfer target is not one the gateway dials.")
 		}
-		referTo = "<sip:" + b.To + "@" + domain + ">"
+		referTo = "<sip:" + sipua.EscapeUser(b.To) + "@" + domain + ">"
 	case b.Replaces == b.CallID:
 		return nil, perr(protocol.ErrBadRequest, "An attended transfer needs the device's other call.")
 	default:
@@ -77,7 +78,7 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 			return nil, operr
 		}
 		other = o
-		user := protocol.NormalizeCaller(odlg.RemoteUser(), "").Number
+		user := sipua.EscapeUser(protocol.NormalizeCaller(odlg.RemoteUser(), "").Number)
 		referTo = "<sip:" + user + "@" + domain + "?Replaces=" + sipua.EscapeHeaderValue(odlg.Replaces()) + ">"
 	}
 	e.mu.Lock()
@@ -117,7 +118,8 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	e.mu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
 	defer cancel()
-	res, err := dlg.Do(rctx, sip.REFER, nil, "", sip.NewHeader("Refer-To", "<sip:"+e.cfg.ParkCode+"@"+domain+">"), e.referredBy(s, domain))
+	referTo := sip.NewHeader("Refer-To", "<sip:"+sipua.EscapeUser(e.cfg.ParkCode)+"@"+domain+">")
+	res, err := dlg.Do(rctx, sip.REFER, nil, "", referTo, e.referredBy(s, domain))
 	if err != nil || !res.IsSuccess() {
 		e.mu.Lock()
 		c.transferring = false
