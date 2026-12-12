@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The gateway's coverage gate (docs/A1-PLAN.md §10.1, P5): 100.0% of statements in each package and file listed in TARGETS.
 #   scripts/cover-gate.sh cover.out      read a profile from `go test -coverprofile` (make test-gateway writes gateway/cover.out)
-#   scripts/cover-gate.sh                run the targets' own tests first (GO names the go binary; default ~/.local/go/bin/go)
+#   scripts/cover-gate.sh                run the targets' own tests first (GO names the go binary; default ~/.local/go1.27.5/bin/go)
 #   scripts/cover-gate.sh --self-test    check this script against made-up profiles
 # Go measures statements, not branches: the gated packages stay small and each branch is a table row (§10.10). A package target counts only
 # its own files (not its subpackages); a file target counts that file alone. A block that shows up more than once (one test binary per
@@ -94,7 +94,7 @@ self_test() {
 case "${1:-}" in
   --self-test) self_test; exit ;;
   "")
-    GO=${GO:-$HOME/.local/go/bin/go}
+    GO=${GO:-$HOME/.local/go1.27.5/bin/go}
     pkgs=()
     for t in "${TARGETS[@]}"; do
       d=$t; [[ $t == *.go ]] && d=$(dirname "$t")
