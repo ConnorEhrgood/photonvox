@@ -84,7 +84,8 @@ function Actions({ p, onChange }: { p: Trouble; onChange?: () => unknown }) {
           </div>
         </form>
       ) : open === 'snooze' ? (
-        <div className="ph-actions" role="group" aria-label="Snooze this site’s alerts">
+        <div className="ph-actions pv-snooze-group" role="group" aria-labelledby={`snooze-${p.id}`}>
+          <span className="ph-hint" id={`snooze-${p.id}`}>Snooze this site’s alerts</span>
           {SNOOZE_HOURS.map((h) => (
             <button key={h} className="ph-btn ph-btn-secondary ph-btn-sm" type="button" disabled={busy}
               onClick={() => void snooze(new Date(Date.now() + h * 3600_000).toISOString())}>For {plural(h, 'hour')}</button>

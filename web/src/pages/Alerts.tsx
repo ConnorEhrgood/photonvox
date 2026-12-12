@@ -112,7 +112,7 @@ export function AlertsPage() {
           <h3>Recent alert email</h3>
           <ul className="pv-plain pv-alerts-mails">
             {recent.data.mails.map((m) => (
-              <li key={m.id} className="pv-alerts-mail">
+              <li key={m.id} className="ph-card pv-alerts-mail">
                 <StatusBadge tone={STATUS[m.status].tone}>{STATUS[m.status].label}</StatusBadge>
                 <span className="pv-alerts-mail-subject">{m.subject || '(no email: nobody to tell)'}</span>
                 <span className="ph-hint">{m.to ?? 'nobody'} · {whenIn(m.sent_at ?? m.created_at, tz)}{m.reason ? ` · ${m.reason}` : ''}</span>

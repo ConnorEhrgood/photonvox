@@ -87,8 +87,8 @@
 .pv-problem-words { margin: 0.45rem 0 0.25rem; overflow-wrap: anywhere; }
 .pv-problem p.ph-hint { margin: 0.15rem 0 0; overflow-wrap: anywhere; }
 .pv-problem .ph-btn { margin-top: 0.6rem; }
-.pv-problem-actions .ph-actions { flex-wrap: wrap; gap: 0.5rem; }
-.pv-problem-actions .ph-actions .ph-btn { margin-top: 0.6rem; }
+.pv-problem-actions .ph-actions { flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+.pv-problem-actions .ph-actions .ph-btn { margin-top: 0; }
 .pv-ack-form { margin-top: 0.4rem; max-width: 32rem; }
 .pv-ack-form .ph-input { width: 100%; box-sizing: border-box; }
 
@@ -109,7 +109,10 @@
 .pv-alerts-snoozed { margin: 0.25rem 0 0.5rem; }
 .pv-alerts-recent li { padding: 0.7rem 0.9rem; min-width: 0; }
 .pv-alerts-recent-head { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin: 0; }
-.pv-alerts-mail { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
+.pv-alerts-mails { gap: 0.5rem; }
+.pv-alerts-mail { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; min-width: 0; overflow-wrap: anywhere; padding: 0.6rem 0.9rem; }
+.pv-alerts > .ph-actions { margin-top: 0.75rem; }
+.pv-snooze-group { align-items: baseline; }
 .pv-alerts-mail-subject { font-weight: 500; }
 .pv-dash-phones { overflow-wrap: anywhere; }
 .pv-dash-phones .pv-dash-offline { margin: 0.6rem 0 0; gap: 0.5rem; }
