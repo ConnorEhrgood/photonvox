@@ -316,6 +316,7 @@ async function main(argv) {
   const { name, o, steps } = parse(argv)
   const dir = folder(name)
   if (steps.length === 0) throw new Refused('no command (pair, info, call <to>, … or serve)')
+  if (steps.length > 1 && steps.some((s) => s.cmd === 'pair')) throw new Refused('pair runs alone (the next run connects, with the gateway\'s pin)')
   const meta = metaOf(dir)
   if (meta === undefined && steps[0].cmd !== 'pair' && steps.some((s) => !['info', 'forget'].includes(s.cmd))) {
     throw new Refused(`${name} is not paired: pipe a code into \`device.mjs ${name} pair\` first`)

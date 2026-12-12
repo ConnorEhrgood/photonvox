@@ -113,7 +113,8 @@ def test_bad_usage_is_refused(tmp_path):
     if NODE is None:
         pytest.skip("no node here")
     for args in (["Cy", "info"], ["cy"], ["cy", "nonsense"], ["cy", "call"], ["cy", "probe", "evil"], ["cy", "--media", "real", "info"],
-                 ["cy", "--relay=quic", "info"], ["cy", "--pin", "short", "info"], ["cy", "dtmf", "12;3"], ["cy", "answer-next", "-1"]):
+                 ["cy", "--relay=quic", "info"], ["cy", "--pin", "short", "info"], ["cy", "dtmf", "12;3"], ["cy", "answer-next", "-1"],
+                 ["cy", "pair", "then", "call", "201"]):
         rc, _, _ = device(tmp_path, *args)
         assert rc == 2, args
 
