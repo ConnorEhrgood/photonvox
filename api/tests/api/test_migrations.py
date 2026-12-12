@@ -1,18 +1,30 @@
-"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2): from head, `downgrade 0010` leaves the schema 0010 made (migration 0011
-expands only), and `upgrade head` brings back the same tables, columns, grants and policies. Production's way back from A1 is `alembic
-downgrade 0010` (§16, "Kill switches"), so this is proven on every run."""
+"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4): from head, `downgrade 0011` leaves the schema
+0011 made (migration 0015 expands only), `downgrade 0010` the schema 0010 made (0011 expands only), and `upgrade head` brings back the same
+tables, columns, grants and policies. Production's way back from A1 is `alembic downgrade 0010` (A1-PLAN §16, "Kill switches"), and from
+Step 5's monitoring `alembic downgrade 0011`, so both are proven on every run. And the chain itself: one head, each revision after the one
+before it, numbers rising with no gap but those another branch holds."""
 from __future__ import annotations
 
 import os
 
+import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 
 from app.db import engine, owner_engine, system_engine
 
-ADDED_TABLES = {"phone_user_link", "app_device", "pairing_code", "gateway_push"}
-ADDED_COLUMNS = {("pbx_instance", "gateway"), ("pbx_instance", "gateway_secret_sealed"), ("pbx_instance", "gateway_status")}
+# What each migration adds: its tables, and its columns on tables older than it.
+ADDED = {
+    "0011": ({"phone_user_link", "app_device", "pairing_code", "gateway_push"},
+             {("pbx_instance", "gateway"), ("pbx_instance", "gateway_secret_sealed"), ("pbx_instance", "gateway_status")}),
+    "0015": ({"instance_health", "system_status", "endpoint_status", "endpoint_setting", "status_event", "problem", "monitor_state"},
+             {("pbx_instance", "monitor"), ("pbx_instance", "monitor_database_url_sealed"), ("pbx_instance", "maintenance_until")}),
+}
+# Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014, Step 5's alerts 0016, a Step 4 session's 0017.
+# Whoever merges second sets down_revision to the head they find; a number taken twice is two heads.
+HELD_ELSEWHERE = {"0012", "0013", "0014", "0016", "0017"}
 
 
 def _cfg() -> Config:
@@ -45,21 +57,40 @@ def _version() -> str:
         return c.execute(text("select version_num from alembic_version")).scalar_one()
 
 
-def test_0011_downgrades_to_0010_and_upgrades_again_to_the_same_schema(monkeypatch):
+def test_one_head_and_each_revision_follows_the_one_before_it():
+    script = ScriptDirectory.from_config(_cfg())
+    assert len(script.get_heads()) == 1, f"more than one head: {script.get_heads()} (set down_revision to the head you merged onto)"
+    chain = [r for r in reversed(list(script.walk_revisions()))]               # base first
+    assert chain[0].revision == "0001" and chain[0].down_revision is None
+    for before, rev in zip(chain, chain[1:]):
+        assert rev.down_revision == before.revision, f"{rev.revision} follows {rev.down_revision}, not {before.revision}"
+        assert int(rev.revision) > int(before.revision), (before.revision, rev.revision)
+        skipped = {f"{n:04d}" for n in range(int(before.revision) + 1, int(rev.revision))}
+        assert skipped <= HELD_ELSEWHERE, f"{rev.revision} skips {sorted(skipped - HELD_ELSEWHERE)}, which no other branch holds"
+        assert os.path.basename(rev.path).startswith(f"{rev.revision}_"), rev.path    # the file is named after its revision
+    files = [f for f in os.listdir(script.versions) if f.endswith(".py") and not f.startswith("__")]
+    assert len(files) == len(chain), "a migration file outside the chain"
+
+
+@pytest.mark.parametrize("target", ["0011", "0010"])
+def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(target, monkeypatch):
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
     for e in (engine, system_engine, owner_engine):
         e.dispose()
     head, before = _version(), _schema()
-    assert ADDED_TABLES <= {r[0] for r in before["rls"]}
-    command.downgrade(_cfg(), "0010")
+    undone = [rev for rev in ADDED if rev > target]
+    tables = set().union(*(ADDED[r][0] for r in undone))
+    columns = set().union(*(ADDED[r][1] for r in undone))
+    assert tables <= {r[0] for r in before["rls"]} and columns <= {(r[0], r[1]) for r in before["columns"]}
+    command.downgrade(_cfg(), target)
     try:
-        assert _version() == "0010"
+        assert _version() == target
         down = _schema()
-        assert not ADDED_TABLES & {r[0] for r in down["rls"]}
-        assert not ADDED_COLUMNS & {(r[0], r[1]) for r in down["columns"]}
-        # Nothing else changed: what 0010 had is all still there, as it was.
+        assert not tables & {r[0] for r in down["rls"]}
+        assert not columns & {(r[0], r[1]) for r in down["columns"]}
+        # Nothing else changed: what the target had is all still there, as it was.
         for kind, rows in down.items():
-            kept = {r for r in before[kind] if r[0] not in ADDED_TABLES and (r[0], r[1]) not in ADDED_COLUMNS}
+            kept = {r for r in before[kind] if r[0] not in tables and (r[0], r[1]) not in columns}
             assert rows == kept, kind
     finally:
         command.upgrade(_cfg(), "head")
