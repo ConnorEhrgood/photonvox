@@ -50,13 +50,15 @@ def test_the_models_match_what_the_migration_made():
 def test_the_check_constraints_hold_the_rules_own_vocabularies():
     assert _checked("ck_problem_kind") == set(rules.KINDS)                         # emergency_route_down and the reserved fraud_breaker too
     assert _checked("ck_problem_audience") == set(rules.AUDIENCES) and _checked("ck_problem_whose") == set(rules.WHOSE)
-    assert _checked("ck_problem_severity") == set(models.SEVERITIES) >= {k.severity for k in rules.KINDS.values()}
+    assert _checked("ck_problem_severity") == set(rules.SEVERITIES) >= {k.severity for k in rules.KINDS.values()}
     assert {k.audience for k in rules.KINDS.values()} <= set(rules.AUDIENCES) and {k.whose for k in rules.KINDS.values()} <= set(rules.WHOSE)
     assert _checked("ck_instance_health_state") == set(rules.INSTANCE_STATES)
     assert _checked("ck_endpoint_status_state") == _checked("ck_endpoint_status_remembered_state") == set(rules.ENDPOINT_STATES)
-    assert _checked("ck_endpoint_status_reason") == set(models.ENDPOINT_REASONS) >= set(rules.HOLD_REASONS)
+    assert _checked("ck_endpoint_status_reason") == set(rules.REASONS) == set(rules.OFFLINE_REASONS) | set(rules.UNKNOWN_REASONS)
+    assert set(rules.UNKNOWN_REASONS) >= set(rules.HOLD_REASONS)
     assert _checked("ck_endpoint_setting_expect") == set(rules.EXPECT)
-    assert _checked("ck_status_event_subject_type") == set(models.EVENT_SUBJECTS)
+    assert _checked("ck_status_event_subject_type") == set(rules.SUBJECT_TYPES)
+    # (tests/unit/test_monitor_timelines.py holds every cycle of every timeline to these tuples)
 
 
 def test_the_endpoint_id_never_changes():

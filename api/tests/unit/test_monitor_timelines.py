@@ -6,12 +6,15 @@ absent, a silent agent, carrier gateways (one that vanishes too), a phone system
 911 problem passing through, and that no address read from an engine survives into a snapshot.
 
 Every timeline runs twice (the `monitor` fixture): as a monitor that keeps running, and as one restarted before every cycle, its snapshot
-stored and loaded again the way the database holds it (app/monitor/store.py, migration 0015; STEP5-PLAN WP4). The same results both ways
-prove that a restart, a deploy or the advisory lock's handover between any two reads changes nothing."""
+stored and loaded again the way the database holds it (app/monitor/store.py, migration 0015; STEP5-PLAN WP4). Restarted, each cycle's
+snapshot comes back from storage equal to the one the running monitor holds, and the cycle run from it gives the same result (snapshot,
+events, problems, verdicts) as the cycle run from the one kept: a restart, a deploy or the advisory lock's handover between any two reads
+changes nothing. Both ways, every cycle writes only what migration 0015's checks accept (the rules' own vocabularies), and changes a stored
+problem only in what store.problem_updates writes."""
 import json
 import re
 import sys
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,8 +24,9 @@ from app import demo
 from app.document.model import PhoneSystem
 from app.monitor import store
 from app.monitor.classify import MonitorSettings
-from app.monitor.rules import (BLIND_AFTER_S, CUSTOMER_ENGINE_WORDS, EMERGENCY_WORDS, ENGINE_FOLD_S, ENGINE_GRACE_S, FOLDED_ENGINE, HELD_WORDS,
-                               LOOP_WHY, RECOVER_AFTER, SITE_CONFIRM_MIN, STATUS_FAILED_HOLD_S, TOGETHER_WORDS, EndpointSpec, EngineEvent,
+from app.monitor.rules import (AUDIENCES, BLIND_AFTER_S, CUSTOMER_ENGINE_WORDS, EMERGENCY_WORDS, ENDPOINT_STATES, ENGINE_FOLD_S, ENGINE_GRACE_S,
+                               FOLDED_ENGINE, HELD_WORDS, INSTANCE_STATES, KINDS, LOOP_WHY, REASONS, RECOVER_AFTER, SEVERITIES,
+                               SITE_CONFIRM_MIN, STATUS_FAILED_HOLD_S, SUBJECT_TYPES, TOGETHER_WORDS, WHOSE, EndpointSpec, EngineEvent,
                                InstanceState, LiveRead, Snapshot, StatusRead, System, Want, cycle, endpoint_id, expected_endpoints,
                                phone_verdict, track)
 
@@ -52,14 +56,48 @@ def reloaded(snap):
     return store.load(snap.health.id, _as_stored(store.health_state(snap)), systems, endpoints, problems)
 
 
+def storable(prev, c):
+    """What migration 0015's checks would take of the cycle's writes (the rules' own vocabularies and the columns' lengths), and a stored
+    problem changed only in what store.problem_updates writes (PROBLEM_RULES): anything else would be lost, or refused, at the database."""
+    h = c.snapshot.health
+    assert h.state in INSTANCE_STATES, h
+    for e in c.snapshot.endpoints.values():
+        assert (e.kind in ("user", "door") and e.state in ENDPOINT_STATES and e.reason in (None,) + REASONS
+                and e.pending_state in (None, "offline") and e.remembered_state in (None,) + ENDPOINT_STATES), e
+    for ev in c.events:
+        assert ev.subject_type in SUBJECT_TYPES and len(ev.subject_id) <= 200 and ev.to_state is not None, ev
+    before = {(p.kind, p.subject): p for p in prev.problems}
+    for p in c.tracked.still_open + c.tracked.closed:
+        assert (p.kind in KINDS and p.audience in AUDIENCES and p.whose in WHOSE and p.severity in SEVERITIES and len(p.subject) <= 200
+                and len(p.close_reason or "") <= 60 and (p.audience == "staff" or p.tenant_id is not None)
+                and (p.closed_at is None or p.cleared_at is not None)), p
+    for p in c.tracked.kept + c.tracked.cleared + c.tracked.closed:
+        old = before[(p.kind, p.subject)]
+        assert [f.name for f in fields(p) if f.name not in store.PROBLEM_RULES and getattr(p, f.name) != getattr(old, f.name)] == [], p
+
+
 @pytest.fixture(autouse=True, params=["running", "restarted"])
 def monitor(request, monkeypatch):
-    """running: as written. restarted: every cycle starts from the snapshot stored and loaded again (these timelines' ids are not UUIDs,
-    so they are stored as they are; tests/api/test_monitor_models.py stores real ones in Postgres)."""
+    """running: as written. restarted: every cycle starts from the snapshot stored and loaded again, which must equal the one kept (but for
+    an endpoint already removed, which `load` leaves out as the running rules drop it), and must give the same cycle. These timelines' ids
+    are not UUIDs, so they are stored as they are; tests/api/test_monitor_models.py stores real ones in Postgres."""
+    real = cycle
+
+    def running(prev, *a, **kw):
+        c = real(prev, *a, **kw)
+        storable(prev, c)
+        return c
+
+    def restarted(prev, *a, **kw):
+        back = reloaded(prev)
+        assert back == replace(prev, endpoints={k: e for k, e in prev.endpoints.items() if e.state != "removed"})
+        c = real(back, *a, **kw)
+        assert c == real(prev, *a, **kw)
+        storable(back, c)
+        return c
     if request.param == "restarted":
-        real = cycle
         monkeypatch.setattr(store, "_uuid", lambda v: v)
-        monkeypatch.setattr(sys.modules[__name__], "cycle", lambda prev, *a, **kw: real(reloaded(prev), *a, **kw))
+    monkeypatch.setattr(sys.modules[__name__], "cycle", restarted if request.param == "restarted" else running)
     return request.param
 
 

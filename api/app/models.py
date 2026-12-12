@@ -19,7 +19,8 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, In
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.monitor.rules import AUDIENCES, ENDPOINT_STATES, EXPECT, INSTANCE_STATES, KINDS, WHOSE
+from app.monitor.rules import (AUDIENCES, ENDPOINT_STATES, EXPECT, INSTANCE_STATES, KINDS, REASONS, SEVERITIES, SUBJECT_TYPES,
+                               WHOSE)
 
 
 def utcnow() -> datetime:
@@ -430,11 +431,8 @@ class GatewayPush(Base):
 
 # ---- monitoring (docs/STEP5-PLAN.md §3.9; migration 0015) ----
 # The monitor (app/monitor, WP5) writes these as the system; app/monitor/store.py turns the rules' dataclasses into their rows and back. The
-# vocabularies are the rules' own (tests/api/test_monitor_models.py holds the migration's check constraints equal to them).
-
-ENDPOINT_REASONS = ("unreachable", "absent", "engine", "held", "stale", "blind")   # offline: the first two; unknown: the others
-EVENT_SUBJECTS = ("endpoint", "instance", "gateway", "site")
-SEVERITIES = ("error", "warning")
+# vocabularies are the rules' own, imported from rules.py (tests/api/test_monitor_models.py holds the migration's check constraints equal to
+# them; tests/unit/test_monitor_timelines.py holds every cycle of every timeline to them).
 
 
 def _one_of(column: str, values: Any, nullable: bool = False) -> str:
@@ -522,7 +520,7 @@ class EndpointStatus(Base):
         UniqueConstraint("phone_system_id", "kind", "doc_key", name="uq_endpoint_status_doc"),
         CheckConstraint(_one_of("kind", ("user", "door")), name="ck_endpoint_status_kind"),
         CheckConstraint(_one_of("state", ENDPOINT_STATES), name="ck_endpoint_status_state"),
-        CheckConstraint(_one_of("reason", ENDPOINT_REASONS, nullable=True), name="ck_endpoint_status_reason"),
+        CheckConstraint(_one_of("reason", REASONS, nullable=True), name="ck_endpoint_status_reason"),
         CheckConstraint(_one_of("pending_state", ("offline",), nullable=True), name="ck_endpoint_status_pending_state"),
         CheckConstraint(_one_of("remembered_state", ENDPOINT_STATES, nullable=True), name="ck_endpoint_status_remembered_state"),
     )
@@ -556,7 +554,7 @@ class StatusEvent(Base):
     to_state: Mapped[str] = mapped_column(String(20))
     detail: Mapped[Optional[str]] = mapped_column(String(300))
     __table_args__ = (
-        CheckConstraint(_one_of("subject_type", EVENT_SUBJECTS), name="ck_status_event_subject_type"),
+        CheckConstraint(_one_of("subject_type", SUBJECT_TYPES), name="ck_status_event_subject_type"),
         Index("ix_status_event_subject", "subject_type", "subject_id", text("at DESC")),
         Index("ix_status_event_tenant_id", "tenant_id", "at"),
         Index("ix_status_event_at", "at"),
