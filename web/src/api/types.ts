@@ -191,3 +191,89 @@ export interface Dashboard {
   voicemail?: { new: number; boxes: { box: string; extension: string | null; name: string; new: number; oldest_new: string | null }[] } | null
   numbers?: { number: string; site: string | null; rings: string; closed: string | null; calls_today: number; last_call: string | null }[]
 }
+
+// ---- the PhotonVox app: your lines, devices, links and pairing codes (docs/A1-PLAN.md §7, §8.3; api/app/routes/devices.py) ----
+// Written against the plan and P2's branch (a1/p2) before P2 merged: the lead reconciles them at merge (P10's report lists each assumption).
+
+/** Why a device cannot use a line, or `ready` (app/devices.py line_state). */
+export type LineState = 'ready' | 'not_published' | 'adopted' | 'no_credential' | 'no_gateway'
+
+/** One of your phone lines (GET /tenants/{tid}/me/lines → {lines}), from the published version. A user no longer published has no
+ *  extension, name or site. `device_url` is where a device connects, only while the line is `ready`. */
+export interface Line {
+  phone_system_id: string
+  user: string
+  extension: string | null
+  name: string | null
+  site_id: string | null
+  ring: Ring
+  state: LineState
+  device_url?: string
+}
+
+/** POST /tenants/{tid}/me/devices → 201: the device's id and where it connects. */
+export interface Enrolled {
+  device_id: string
+  gateway_url: string
+  line: { user: string; extension: string; name: string }
+}
+
+export type DevicePlatform = 'browser' | 'desktop' | 'ios' | 'android'
+
+/** A device, as the people who may see it see it: never its key, only the key's first 8 hex digits. GET /me/devices adds the
+ *  organization; GET /tenants/{tid}/devices adds the person's name. */
+export interface AppDevice {
+  id: string
+  user: string
+  site_id: string | null
+  person_id: string | null
+  enrolled_via: 'photonid' | 'pairing'
+  platform: DevicePlatform
+  model: string
+  app_version: string
+  label: string
+  key_hint: string
+  created_at: string
+  last_seen_at: string | null
+  state: 'active' | 'signed_out'
+  revoked_at: string | null
+  revoked_reason: string
+  tenant_id?: string
+  organization?: string | null
+  person_name?: string | null
+}
+
+/** A person who can be linked to a phone user: a direct member of the organization (D7). */
+export interface LinkPerson { person_id: string; name: string; email: string }
+
+/** A published user at your sites, its link (or the people whose email matches: suggestions, never links). */
+export interface LinkRow {
+  user: string
+  name: string
+  extension: string
+  site_id: string
+  email?: string | null
+  link: { person_id: string; name: string | null; email: string | null; linked_by: string; linked_at: string | null } | null
+  suggested: LinkPerson[]
+}
+
+/** GET /tenants/{tid}/phone-system/links. */
+export interface Links { users: LinkRow[]; people: LinkPerson[] }
+
+/** A pairing code waiting (GET …/phone-system/pairing-codes → {codes}): its hint and expiry, never the code. */
+export interface PairingCode {
+  id: string
+  user: string
+  hint: string
+  created_by: string
+  created_at: string
+  expires_at: string
+  used_at: string | null
+  canceled_at: string | null
+}
+
+/** POST …/phone-system/users/{user}/pairing-codes → 201: the code, shown once, and its link for a QR code (A3 scans it). */
+export interface NewPairingCode { id: string; code: string; payload: string; expires_at: string }
+
+/** The company's people on the published phone system, for transfers (GET /tenants/{tid}/me/directory → {people}). */
+export interface DirectoryEntry { user: string; name: string; extension: string; site_name: string }

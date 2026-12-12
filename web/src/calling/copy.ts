@@ -1,0 +1,175 @@
+// The browser softphone's words (docs/A1-PLAN.md §13.3; the notices @photonvox/calling's README lists): one plain sentence each, never a
+// code. Status is a badge with a word, never color alone.
+
+import type { EndReason, FailureCode, LineReason, Notice } from '@photonvox/calling'
+import type { BrowserInfo } from './deps'
+import type { LiveCall, Phase } from './hub'
+
+export const NOT_LINKED = 'Your PhotonVox phone isn’t set up yet. Ask your admin to link your account to your extension.'
+export const NOT_CALLABLE = 'Calling from the browser isn’t available for this line yet.'
+export const SETUP = 'Make and take calls in this browser.'
+export const SETUP_MORE = 'Calls to your extension ring here while this page is open, as well as on your desk phone. The browser will ask to use your microphone.'
+export const NOT_IN_BUILD = 'Calling isn’t available in this build.'
+export const OTHER_TAB = 'Calls are open in another tab.'
+export const SIGNED_OUT = 'This browser was signed out of calls.'
+export const NOT_RECOGNIZED = 'This browser isn’t recognized. Set it up again.'
+export const INSECURE = 'Calls need a secure (https) connection to this page.'
+export const UNSUPPORTED = 'This browser can’t make calls. Use a current version of Chrome, Edge, Firefox or Safari.'
+export const STORE_STALE = 'PhotonVox was updated in another tab. Reload this page to use calls here.'
+export const STORE_FAILED = 'This browser won’t keep the key that calls need (a private window, or site data blocked). Use a normal window, or allow this site to store data.'
+export const SOUND = 'Click to turn on sound for incoming calls'
+export const MIC_BLOCKED = 'The microphone is blocked for this site, so calls are off in this browser.'
+export const MIC_MISSING_911 = 'Without a microphone, a 911 operator can’t hear you. For an emergency, use another phone if you can.'
+
+/** A badge for each phase a set-up line can be in: [tone, word]. */
+export const BADGE: Record<Phase, ['ok' | 'info' | 'warning' | 'error', string]> = {
+  available: ['ok', 'Available'],
+  connecting: ['info', 'Connecting'],
+  reconnecting: ['warning', 'Reconnecting'],
+  offline: ['error', 'Offline'],
+  line_unavailable: ['error', 'Offline'],
+  other_tab: ['info', 'In another tab'],
+  mic_denied: ['warning', 'Microphone blocked'],
+  signed_out: ['warning', 'Signed out'],
+  not_recognized: ['error', 'Not recognized'],
+  not_enrolled: ['info', 'Not set up'],
+  enrolling: ['info', 'Setting up'],
+  loading: ['info', 'Loading'],
+  not_in_build: ['warning', 'Not available'],
+  insecure: ['warning', 'Not available'],
+  unsupported: ['warning', 'Not available'],
+  store_stale: ['warning', 'Reload needed'],
+  store_failed: ['warning', 'Not available'],
+}
+
+/** What a phase means, under the badge; empty where the badge says it all. */
+export const PHASE_TEXT: Partial<Record<Phase, string>> = {
+  connecting: 'Connecting to the phone system…',
+  reconnecting: 'The connection dropped. Reconnecting; calls in progress keep going if they can.',
+  offline: 'Can’t reach the phone system. Trying again.',
+  other_tab: OTHER_TAB,
+  mic_denied: MIC_BLOCKED,
+  signed_out: SIGNED_OUT,
+  not_recognized: NOT_RECOGNIZED,
+  not_in_build: NOT_IN_BUILD,
+  insecure: INSECURE,
+  unsupported: UNSUPPORTED,
+  store_stale: STORE_STALE,
+  store_failed: STORE_FAILED,
+}
+
+/** Why the gateway cannot use a line while connected (ready.line.reason). */
+export const LINE_REASON: Record<LineReason, string> = {
+  registry_stale: 'The phone system hasn’t heard from PhotonVox in a while, so calls from this browser are paused. They come back on their own.',
+  credential_refused: 'The phone system refused this line’s sign-in. Ask your admin to check the line.',
+  no_credential: 'This line isn’t ready for calls from the app yet. Ask your admin to publish the phone system.',
+  engine_unavailable: 'The phone system can’t be reached right now. Calls come back on their own.',
+}
+
+/** How to unblock the microphone, per browser (only for the words; nothing is decided from the user agent). */
+export function micHelp(b: BrowserInfo['browser']): string {
+  switch (b) {
+    case 'chrome':
+    case 'edge':
+      return 'Click the icon at the left of the address bar, set Microphone to Allow, then reload this page.'
+    case 'firefox':
+      return 'Click the crossed-out microphone in the address bar, clear the block for this site, then reload this page.'
+    case 'safari':
+      return 'Choose Safari > Settings for This Website, set Microphone to Allow, then reload this page.'
+    default:
+      return 'Allow this site to use the microphone in your browser’s site settings, then reload this page.'
+  }
+}
+
+export const ERROR_TEXT: Partial<Record<FailureCode, string>> = {
+  not_allowed: 'That number can’t be called from your line.',
+  busy: 'The line is busy.',
+  too_many: 'Too many calls at once. End one and try again.',
+  line_unavailable: 'Your line isn’t available right now.',
+  engine_unavailable: 'The phone system can’t be reached right now.',
+  timeout: 'The phone system didn’t answer in time.',
+  offline: 'This browser isn’t connected to the phone system.',
+  lost: 'The connection dropped.',
+  not_supported: 'The phone system doesn’t offer that yet.',
+  draining: 'The phone system is restarting. Try again in a moment.',
+  call_gone: 'The call had already ended.',
+}
+const errorText = (code?: FailureCode): string => (code && ERROR_TEXT[code]) || 'Something went wrong with the call.'
+
+const MEDIA_TEXT: Record<string, string> = {
+  microphone: 'The microphone couldn’t be used.',
+  ice: 'The call’s audio connection failed.',
+}
+
+/** Something to say on a live call, or about one that just changed. Empty for a notice the call's state already shows. */
+export function noticeText(n: Notice): string {
+  switch (n.code) {
+    case 'reconnecting_media': return 'Reconnecting the audio…'
+    case 'hold_failed': return 'The call couldn’t be put on hold.'
+    case 'resume_failed': return 'The call couldn’t be taken off hold.'
+    case 'transfer_failed': return `The transfer didn’t go through. ${errorText(n.error)}`
+    case 'park_failed': return `The call couldn’t be parked. ${errorText(n.error)}`
+    case 'parked': return n.slot ? `Parked in ${n.slot}. Pick it up from any phone.` : 'Parked.'
+    case 'no_microphone': return 'Your microphone isn’t working, so the 911 operator can’t hear you. They have your call-back number and address. Stay on the line.'
+    case 'emergency_waiting': return 'Connecting your 911 call…'
+    case 'emergency_no_line': return 'This browser can’t reach the phone system. Call 911 from another phone now.'
+    case 'control_lost': return 'The phone system restarted. You can still talk, but hold, transfer and park won’t work on this call.'
+    case 'media_failed': return MEDIA_TEXT[n.what ?? ''] ?? 'The call’s audio failed.'
+    case 'call_failed': return errorText(n.error)
+  }
+}
+
+/** Why a call ended, in a sentence. */
+export function endText(c: Pick<LiveCall, 'reason' | 'direction' | 'notice'>): string {
+  const r: EndReason | undefined = c.reason
+  switch (r) {
+    case 'hung_up': return 'You hung up.'
+    case 'remote_hung_up': return 'They hung up.'
+    case 'declined': return 'Declined.'
+    case 'answered_elsewhere': return 'Answered on another phone.'
+    case 'caller_gone': case 'timeout': return c.direction === 'in' ? 'Missed call.' : 'No answer.'
+    case 'transferred': return 'Transferred.'
+    case 'parked': return c.notice?.code === 'parked' && c.notice.slot ? `Parked in ${c.notice.slot}.` : 'Parked.'
+    case 'signed_out': return 'This browser was signed out.'
+    case 'shutdown': return 'The phone system restarted.'
+    case 'lost': return 'The connection was lost.'
+    default: return c.notice && (c.notice.code === 'call_failed' || c.notice.code === 'media_failed') ? noticeText(c.notice) : 'The call couldn’t be connected.'
+  }
+}
+
+/** A number as people read it: (724) 555-0199 for a North American number, anything else as it is. */
+export function showNumber(n: string): string {
+  const m = /^(?:\+?1)?([2-9][0-9]{2})([2-9][0-9]{2})([0-9]{4})$/.exec(n)
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : n
+}
+
+/** The other party: their name, else their number. */
+export const who = (c: Pick<LiveCall, 'remote'>): string => c.remote.name || showNumber(c.remote.number)
+
+/** A call's length, m:ss or h:mm:ss. */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(s / 3600)
+  const mm = Math.floor((s % 3600) / 60)
+  const ss = String(s % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`
+}
+
+/** What a live call is doing, in words. */
+export function stateText(c: LiveCall, now: number): string {
+  switch (c.state) {
+    case 'dialing': return 'Calling…'
+    case 'ringing_out': return 'Ringing…'
+    case 'early': return 'Connecting…'
+    case 'ringing_in': return 'Incoming call'
+    case 'answering': return 'Answering…'
+    case 'holding': return 'Putting on hold…'
+    case 'held': return 'On hold'
+    case 'resuming': return 'Taking off hold…'
+    case 'transferring': return 'Transferring…'
+    case 'parking': return 'Parking…'
+    case 'ending': return 'Hanging up…'
+    case 'ended': return endText(c)
+    default: return duration(now - (c.answeredAt ?? now))
+  }
+}
