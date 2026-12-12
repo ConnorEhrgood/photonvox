@@ -66,7 +66,7 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 	if c.emergency {
 		return nil, errEmergency("transferred")
 	}
-	domain := dlg.Domain()
+	domain := s.Domain() // the line's domain (the registry's), never the dialog's: on a call FreeSWITCH sent to the device, the local URI is its contact on 127.0.0.1 (L2 on CT 610)
 	var referTo string
 	var other *call
 	switch {
@@ -161,7 +161,7 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	deadline, _ := ctx.Deadline()
 	start, cancelStart := context.WithDeadline(ctx, deadline.Add(-e.t.ParkBudget/3))
 	defer cancelStart()
-	domain := dlg.Domain()
+	domain := s.Domain() // the line's domain (the registry's), never the dialog's: on a call FreeSWITCH sent to the device, the local URI is its contact on 127.0.0.1 (L2 on CT 610)
 	l := e.lotOf(domain)
 	late := perr(protocol.ErrTimeout, "The park could not start in time; try again.")
 	if start.Err() != nil {
