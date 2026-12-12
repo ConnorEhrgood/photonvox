@@ -1679,14 +1679,16 @@ WP10–WP11. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
   to some sites hears only of theirs (problems with no site, the engine's and the carrier's, reach everyone who views the phone system, as on
   the Dashboard), a plain user gets no line, another partner's customer is never there. **`?all=true`** is Photon staff's alone (anyone else
   403 `staff_only`): every organization not removed, each line covering the whole organization, with the staff-only fields; every organization
-  in it where the staff member holds no grant is recorded in that organization's audit log as `staff.viewed_monitor` on **every request**, the
-  cached answer's too (as /v1/summary records a staff read of one organization), so Platform's Organizations tab reads it once and never polls
-  it. Cached 30 s per person and question; the audit is written before the cache is looked at. **Read as the person** (`system_status`,
+  in it where the staff member's own grant would not show them the whole line (no grant; a plain user's, with no view of the phone system; one
+  limited to some sites: review) is recorded in that organization's audit log as `staff.viewed_monitor` on **every request**, the cached
+  answer's too (as /v1/summary records a staff read of one organization), so Platform's Organizations tab reads it once and never polls it.
+  Cached 30 s per person, question and reach (each organization, its sites and the person's grant there: a grant ended or narrowed is the next
+  answer's, never up to 30 s later: review); the audit is written before the cache is looked at. **Read as the person** (`system_status`,
   `endpoint_status`, the customer problems, `status_event`, `phone_system`), so row-level security is the second line behind the reach (tested
   with a reach forged to name another organization, and another site: nothing of either is read); the engine's state (`instance_health`, staff's),
-  the organizations' and sites' names and, for staff, the engines' names are read as the system, and only what a line needs of them leaves the
-  route (`reads.stored_many` gained `system=`: the rows as one session, `instance_health` as the other; /v1/summary still reads all as the
-  system). Never the engine (tested with `service.connect` and `connect_monitor` refusing).
+  the organizations' and sites' names and, for staff, the engines' names and when each was read are read as the system, and only what a line
+  needs of them leaves the route (`reads.stored_many` gained `system=`: the rows as one session, `instance_health` as the other; /v1/summary
+  still reads all as the system). Never the engine (tested with `service.connect` and `connect_monitor` refusing).
 - **A line** (`customers.line`): `state` and `summary` are `pane.org_line`'s (the suite's home line, so the two agree); `view` is
   `pane.view`'s (null before the phone system is published); `phones` the Phones card's counts (`online`, `offline`, `unknown`, `total`,
   `no_phone`; the first three null, never 0, while the snapshot can't be shown; the whole field null before publishing); **`calling`** (§3.12's
@@ -1696,14 +1698,16 @@ WP10–WP11. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
   cleared_at`, and `open` counts those not back to normal; `sites` the line's per-site words; **`last_change`** (§3.12's "the last change") is
   the latest `status_event` of a phone or a site at those sites, in words ("Main office: Lost its connection", "Pat Pastor (101): Offline: not
   answering pings", `phone_level.event_words` for a phone); a site's change made in the same read as its phones' is the one said (it sums them
-  up). An engine's or a gateway's change has no organization and never reaches a line. Also `access` (the person's own role, source and scope;
-  null for staff with no grant there), `demo`, `status`, `slug` and `phone_system {status, version}`.
+  up); every organization's in one statement, a LATERAL index read each (review; it was one query per organization). An engine's or a
+  gateway's change has no organization and never reaches a line. Also `access` (the person's own role, source and scope; null for staff with
+  no grant there), `demo`, `status`, `slug` and `phone_system {status, version}`.
 - **Order and totals** (`customers.answer`): down, attention, unknown (PhotonVox can't tell yet, or no phone system), ok; within a state the
   most open problems first, then by name; the demo organization last. `totals` leaves the demo out (`demo` counts how many were left out):
   `organizations`, `phone_systems`, `down`, `attention`, `problems` (open), `online`/`total` (over the lines whose phones can be seen; null when
   none can), and `state`/`summary` as `pane.across` says them across organizations (the suite's home line's own sentence).
-- **Staff-only fields** (`?all=true` only): `instance` (`{id, name, state}`: the engine the phone system runs on, and its state as the monitor
-  judged it) and `carrier` (`system_status.carrier`: the carrier gateways' own state, `up | some_down | down`, with since). Absent from every
+- **Staff-only fields** (`?all=true` only): `instance` (`{id, name, state, lag_s}`: the engine the phone system runs on, its state as the
+  monitor last judged it, and how long ago it read the engine, null never; a stopped monitor leaves that state as it was, so the age says so:
+  review) and `carrier` (`system_status.carrier`: the carrier gateways' own state, `up | some_down | down`, with since). Absent from every
   other answer (tested for an integrator, a whole-organization admin, a site-limited admin and an owner), and no staff problem (an engine's, an
   upstream's, PhotonVox unable to see) is ever in a line, staff's included: those are on the Instances tab.
 - **`/platform/instances` stays a list** (a wrapper object would change every caller). Each engine gains `health` (`instance_health` as the
@@ -1728,39 +1732,53 @@ WP10–WP11. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
   color, then its sentence; before publishing the sentence alone), Phones (online, then the offline ones in red and those being checked),
   Outside calls, Problems (the most urgent in its words, "and N more"), Last change and an "Open" button whose accessible name stays "Open
   <name>"; the lines' order, then any customer with no line ("Your role there doesn't include its status"); asked again every 30 s while
-  visible. `pages/Platform.tsx`: the same columns plus Engine (its name and state: Working, Broken, Can't see it, Not read yet), the plan,
+  visible. `pages/Platform.tsx`: the same columns plus Engine (its name and state: Working, Broken, Can't see it, Not read yet; then "Not
+  read for N minutes" once the monitor has not read it for 5, as the Instances card says, one `ENGINE_LATE_S` for both: review), the plan,
   region and other products under the name, one carrier gateway of two down said after "Working" in Outside calls. `pages/Instances.tsx`
   replaces `Soon.InstancesPage` (and `shared.test.tsx`'s row): the monitor's card (its state, last pass, host, usage figures, the alert mode,
   `OPS_ALERT_EMAIL` missing, the stock by carrier, the fraud breaker not built), the alert emails that failed in the last day, and a card per
   engine (its state, when read, late after 5 minutes, FreeSWITCH and its uptime, vox-agent and its operations, load, profiles, pinging, how the
   monitor reads it, phone systems, the carrier gateways with their stock, staff's open problems, and the maintenance window: start one for 1,
   4, 12 or 24 hours, or end it, through WP7's route). Asked again every 30 s while visible (staff's own data: no audit). `App.tsx` changes by
-  two lines. **Not changed:** the GDMS tab (still "Not built yet, planned for Step 4"; Step 4's `GET /platform/gdms` exists on `lead`, and
-  making the tab real is Step 4's) and the Upstreams tab (the upstreams' state per instance is on Instances; the tab's own job, their order
+  two lines. **The GDMS tab** says §3.12's "Not connected yet", planned for Step 4 (`NotYet` takes its badge's words: review); making it
+  real from Step 4's `GET /platform/gdms`, which exists on `lead`, is Step 4's (or WP11's, as the lead assigns it). **Not changed:** the
+  Upstreams tab (the upstreams' state per instance is on Instances; the tab's own job, their order
   per call class, is Step 3's).
 - **Screenshots** (`SHOT_PORT=5219`): `customers-monitor` (a partner's technician: a site down, outside calls failing, phones that can't be
   seen, all working, the demo), `platform-orgs` (now with every line) and `platform-instances` (the live engine with an upstream down and a
   maintenance window, the simulated one, one failed email), from `web/scripts/fixtures/customers.mjs`, at 1440×900, 820×1180 and 390×844, no
   horizontal scroll, looked at. Looking at them moved the person's access and the organization's plan under its name, put the phones' counts on
-  two lines and the Open button's name out of sight, and stopped the fraud breaker saying "not built" twice. **Fixed in passing:**
-  `screenshots.mjs`'s staff identity lacked `is_staff`, so every Platform shot (`platform-orgs`, `platform-gdms`, `platform-911`) had shown the
-  organization's home instead.
+  two lines and the Open button's name out of sight, and stopped the fraud breaker saying "not built" twice. The review found two lines the
+  server never says: Elm Street Dental, its outside calls failing, read "Needs a look" (`trunk_trouble` is in `pane.DOWN_KINDS`: down), and
+  `customers-tech`'s totals counted four organizations beside three customers. The totals are now worked out from the lines (`totalsOf`, as
+  `customers.answer` and `pane.across` make them) and the default technician has its own three lines (`CUST.tech`); re-shot
+  (`SHOT_PORT=5219`) and looked at. **Fixed in passing:** `screenshots.mjs`'s staff identity lacked `is_staff`, so every Platform shot
+  (`platform-orgs`, `platform-gdms`, `platform-911`) had shown the organization's home instead.
 - **Tests.** `tests/unit/test_monitor_customers.py` (10: every field of a line, a site outage, a person limited to one site, outside calls
   from the customer's problem only, before the monitor reads and before publishing, the engine down and blind, the last change's words for
-  every site state, the staff-only fields, the order and the totals with the demo out). `tests/api/test_monitor_customers_api.py` (13, the real
+  every site state, the staff-only fields, the order and the totals with the demo out). `tests/api/test_monitor_customers_api.py` (17, the real
   monitor with a scripted agent: who sees which organizations (a technician of a partner, an owner of each, another partner's customer, a
   stranger, plain users, staff without asking for all), an ended grant and a removed organization, a site-limited admin's line, the demo
   labeled and out of the totals, problems first with outside calls down, the staff-only fields absent for everyone else and every staff view
   audited, staff problems never in a line (a silent agent: `monitoring_blind` on Instances only), staff with a grant everywhere or no
   organization at all, row-level security under a forged reach, the cache and no engine read, `/platform/instances` and `/platform/monitor`
-  with failed emails, an engine not read yet and gateways that are not PhotonVox's, 403 for everyone but staff). Web:
-  `src/pages/customers.test.tsx` (23); `pages.test.tsx` follows the moved access text and the new routes.
+  with failed emails, an engine not read yet and gateways that are not PhotonVox's, 403 for everyone but staff; and the review's four, each failing on the route
+  before it: a grant revoked or narrowed within the cache, staff holding a plain user's or a site-limited grant audited, the engine's age once
+  the monitor stops, every last change in one statement). Web:
+  `src/pages/customers.test.tsx` (23; the Engine column's "Not read for" added in review); `pages.test.tsx` follows the moved access text and
+  the new routes; `shared.test.tsx` holds the GDMS tab to §3.12's words.
 - **Runs** (2026-12-12): on LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp9`, `VOX_TEST_DIR=/root/vox-test/wp9`, `COVERAGE=1
   scripts/remote-test.sh`: 2441 passed, 7 skipped; every CRITICAL module (33) at 100% line and branch, `app/monitor/customers.py` and
   `app/routes/monitor.py` among them; `app/routes/platform.py` and `app/monitor/reads.py` at 100%; 99% in all. (The first full run found the
   cache's clean-up untested: the test had cleared the cache before the request meant to clean it; fixed, then the run above.) The API unit
   tests on the runner: 1742 passed, 3 skipped. Web: `make test-web` (tsc, then 609 tests) and `npx vitest run --coverage` at 99 / 93.8 /
-  98.55 / 99.49 (statements, branches, functions, lines) against 98 / 88 / 85 / 98, nothing lowered.
+  98.55 / 99.49 (statements, branches, functions, lines) against 98 / 88 / 85 / 98, nothing lowered. **After the review** (2026-12-12): the
+  same `COVERAGE=1 scripts/remote-test.sh` run, 2445 passed, 7 skipped, every CRITICAL module (33) at 100% line and branch
+  (`app/routes/monitor.py` and `app/monitor/customers.py` among them), `app/routes/platform.py` and `app/monitor/reads.py` at 100%, 99% in all;
+  the review's four API tests run first against the route before it (all four failed) and after (17 passed); the API unit tests on the
+  runner 1742 passed, 3 skipped (`test_monitor_customers.py` alone: `customers.py` 100% line and branch); `make test-web` (tsc, then 609
+  tests) and `npx vitest run --coverage` at 99 / 93.8 / 98.55 / 99.49, nothing lowered; `customers-tech`, `customers-monitor`,
+  `platform-orgs`, `platform-gdms`, `platform-instances` and `platform-911` re-shot at three sizes, no horizontal scroll.
 
 ### WP10: the Console feed and its token (**deploy checkpoint C**)
 - Generalize `entry_tenant()` into `token_tenant(scope, label)` in a new `app/tokens.py`, which joins CRITICAL. `entry_tenant` is kept as an
