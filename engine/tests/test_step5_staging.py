@@ -103,7 +103,7 @@ def test_phones_sh_is_the_seeds_groups_and_refuses_bad_arguments_before_any_ssh(
 
 def test_the_dev_stacks_monitor_override_writes_every_email_to_a_file():
     text = (STEP5 / "monitor.yml").read_text()
-    assert re.search(r"^  monitor:\n    profiles: !reset \[\]$", text, re.M)
+    assert re.search(r"^  monitor:\n    profiles: !reset \[\]\n    image: photonvox-api:devstack ", text, re.M)
     env = dict(re.findall(r"^      ([A-Z_]+): \"?([^\"\n]+?)\"?(?:\s+#.*)?$", text, re.M))
     assert env == {"ENVIRONMENT": "development", "MONITOR_ALERTS": "on", "MAIL_SINK": "file:/sink",
                    "OPS_ALERT_EMAIL": "photon-staff@s5.example.test"}

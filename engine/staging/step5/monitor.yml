@@ -4,6 +4,7 @@
 services:
   monitor:
     profiles: !reset []
+    image: photonvox-api:devstack                   # the image scripts/dev-stack.sh up builds (docker-compose.dev-lxc.yml names it for api only)
     environment:
       ENVIRONMENT: development
       MONITOR_ALERTS: "on"                          # the partners' email too; MAIL_SINK keeps all of it on LXC 800
