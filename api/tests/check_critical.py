@@ -28,6 +28,7 @@ CRITICAL = [
     "app/monitor/useragent.py", # the User-Agent table classify reads
     "app/monitor/store.py",     # what the monitor keeps between reads: a restart must lose nothing the rules decide from
     "app/monitor/pane.py",      # what customers are told of their phones: the Phones card, their problems, the suite's home line (WP6)
+    "app/monitor/phone_level.py",   # each extension's verdict from two sources, its devices, and what an admin may do about it (WP8)
     "app/alerts.py",            # who is emailed what, when: the holds, the recipients, the ceilings, 911 exempt from all of them (WP7)
     "app/devices.py",           # the PhotonVox app's devices: their keys and proofs, pairing codes, who may enroll one on which line
     "app/gateway/registry.py",  # what each gateway is sent: which devices may call, credentials only for their lines, the seal
