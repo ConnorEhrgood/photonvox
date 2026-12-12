@@ -6,6 +6,10 @@
 //
 //   node engine/staging/a1/device.mjs <device> [options] pair                      the code on standard input: a bare code, or what
 //                                                                                   `manage pairing-code` prints (it is never shown)
+//   node engine/staging/a1/device.mjs <device> [options] enroll <tenant> <user>    PhotonID's way in (POST /tenants/{t}/me/devices): a
+//                                                                                   token for the user's linked person on standard input,
+//                                                                                   never shown; the device then belongs to that person,
+//                                                                                   so DELETE /me/devices/{id} signs it out (L2 #7)
 //   node engine/staging/a1/device.mjs <device> [options] <command> [args] [then <command> [args]]...     one session, in order
 //   node engine/staging/a1/device.mjs <device> [options] serve                     commands one a line on standard input, `quit` ends
 //   node engine/staging/a1/device.mjs build | selftest [seconds]                   the page's bundle; a call inside the page, measured
@@ -46,7 +50,7 @@ const DEVICES = process.env.A1_DEVICES || join(CONF, 'a1-devices')
 
 const SESSION = new Set(['status', 'call', 'answer-next', 'decline-next', 'no-ring', 'hold', 'resume', 'transfer', 'attend', 'park', 'pickup',
   'hangup', 'dtmf', 'measure', 'wait', 'wait-signed-out'])
-const ARGS = { info: [0, 0], forget: [0, 0], start: [0, 0], status: [0, 0], stop: [0, 0], events: [0, 0], mark: [0, 0], call: [1, 1], 'answer-next': [0, 1],
+const ARGS = { info: [0, 0], forget: [0, 0], start: [0, 0], status: [0, 0], stop: [0, 0], events: [0, 0], mark: [0, 0], enroll: [2, 2], call: [1, 1], 'answer-next': [0, 1],
   'decline-next': [0, 1], 'no-ring': [1, 1], hold: [0, 0], resume: [0, 0], transfer: [1, 1], attend: [1, 1], park: [0, 0], pickup: [1, 1],
   hangup: [0, 0], dtmf: [1, 1], measure: [0, 1], wait: [1, 1], 'wait-signed-out': [0, 1], probe: [1, 1] }
 const PROBES = ['good', 'replay', 'other-key', 'wrong-host']
@@ -95,6 +99,10 @@ function checkCommand(cmd, args) {
     case 'probe':
       if (!PROBES.includes(args[0])) throw new Refused(`probe: one of ${PROBES.join(', ')}`)
       return { kind: args[0] }
+    case 'enroll':
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(args[0])) throw new Refused('enroll: the organization id first')
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(args[1])) throw new Refused('enroll: then a user key, e.g. u-cy')
+      return { tenant: args[0], user: args[1] }
     default: return {}
   }
 }
@@ -270,32 +278,50 @@ function codeFrom(text) {
   return typeof code === 'string' && /^[A-Za-z0-9 -]{8,12}$/u.test(code) ? code : undefined
 }
 
-async function pair(o, dir, { run, version }, name) {
+/** A PhotonID token from what came on standard input (one line); never printed. */
+function tokenFrom(text) {
+  const t = text.trim()
+  return /^[A-Za-z0-9._~+/=-]{16,8192}$/u.test(t) ? t : undefined
+}
+
+/** `pair` (a code from `manage pairing-code`, no person) or `enroll` (PhotonID: a token for the line's linked person, who then owns the
+ *  device): the key made non-extractable in the page, its proof signed there, posted from here (a page at the harness's origin would need
+ *  CORS on vox-api). Neither the code nor the token is ever printed. */
+async function pair(o, dir, { run, version }, name, enroll) {
   if (metaOf(dir) && !o.again) throw new Refused(`${name} is paired already (info shows its device); give --again to pair it anew`)
-  const code = codeFrom(await readStdin())
-  if (code === undefined) throw new Refused('no pairing code on standard input (pipe `manage pairing-code <organization> <user key>` into it)')
+  const input = await readStdin()
+  const code = enroll ? undefined : codeFrom(input)
+  const token = enroll ? tokenFrom(input) : undefined
+  if (!enroll && code === undefined) throw new Refused('no pairing code on standard input (pipe `manage pairing-code <organization> <user key>` into it)')
+  if (enroll && token === undefined) throw new Refused('no PhotonID token on standard input (one line: a dev Zitadel token for the user\'s linked person)')
   const k = await run('keygen', {})
   if (!k.ok || k.extractable !== false) return { ok: false, error: 'the key was not made non-extractable' }
   const t = Math.floor(Date.now() / 1000)
-  const p = await run('proof', { code, t })
-  if (!p.ok) return { ok: false, error: 'that is not a pairing code' }
+  const p = enroll ? await run('enroll-proof', { tenant: enroll.tenant, user: enroll.user, t }) : await run('proof', { code, t })
+  if (!p.ok) return { ok: false, error: enroll ? 'the enroll proof was not made' : 'that is not a pairing code' }
+  const device = { public_key: k.public_key, key_alg: 'ES256', platform: 'browser', model: 'headless Chromium (A1 harness)', app_version: version,
+                   label: `A1 harness ${name}`, proof: { t: p.t, sig: p.sig } }
+  const api = o.api.replace(/\/$/u, '')
   let r
   try {
-    r = await fetch(`${o.api.replace(/\/$/u, '')}/devices/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, public_key: k.public_key, key_alg: 'ES256', platform: 'browser', model: 'headless Chromium (A1 harness)',
-                             app_version: version, label: `A1 harness ${name}`, proof: { t: p.t, sig: p.sig } }),
-      signal: AbortSignal.timeout(o.timeout * 1000) })
+    r = enroll
+      ? await fetch(`${api}/tenants/${enroll.tenant}/me/devices`, { method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ user_key: enroll.user, ...device }), signal: AbortSignal.timeout(o.timeout * 1000) })
+      : await fetch(`${api}/devices/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code, ...device }), signal: AbortSignal.timeout(o.timeout * 1000) })
   } catch (e) {
     return { ok: false, error: `vox-api did not answer at ${o.api} (${e.name})` }
   }
   const body = await r.json().catch(() => ({}))
   if (r.status !== 201) return { ok: false, status: r.status, refused: body?.detail?.code ?? null, detail: body?.detail?.detail ?? body?.detail ?? null }
   if (metaOf(dir)) await run('forget', { slot: metaOf(dir).slot })
-  const slot = `${body.tenant_id}:${body.line.user}`
+  const tenantId = body.tenant_id ?? enroll?.tenant          // the enroll answer names no organization: the one enrolled in
+  const slot = `${tenantId}:${body.line.user}`
   const kept = await run('keep', { slot, device_id: body.device_id, gateway_url: body.gateway_url })
   if (!kept.ok) return kept
-  const meta = { device_id: body.device_id, tenant_id: body.tenant_id, line: body.line, gateway_url: body.gateway_url, api: o.api, slot,
-                 paired_at: new Date().toISOString() }
+  const meta = { device_id: body.device_id, tenant_id: tenantId, line: body.line, gateway_url: body.gateway_url, api: o.api, slot,
+                 paired_at: new Date().toISOString(), via: enroll ? 'photonid' : 'pairing' }
   writeFileSync(join(dir, 'meta.json'), JSON.stringify(meta, null, 1) + '\n', { mode: 0o600 })
   return { ok: true, device_id: meta.device_id, line: meta.line, gateway_url: meta.gateway_url }
 }
@@ -319,9 +345,11 @@ async function main(argv) {
   const { name, o, steps } = parse(argv)
   const dir = folder(name)
   if (steps.length === 0) throw new Refused('no command (pair, info, call <to>, … or serve)')
-  if (steps.length > 1 && steps.some((s) => s.cmd === 'pair')) throw new Refused('pair runs alone (the next run connects, with the gateway\'s pin)')
+  if (steps.length > 1 && steps.some((s) => ['pair', 'enroll'].includes(s.cmd))) {
+    throw new Refused(`${steps.find((s) => ['pair', 'enroll'].includes(s.cmd)).cmd} runs alone (the next run connects, with the gateway's pin)`)
+  }
   const meta = metaOf(dir)
-  if (meta === undefined && steps[0].cmd !== 'pair' && steps.some((s) => !['info', 'forget'].includes(s.cmd))) {
+  if (meta === undefined && !['pair', 'enroll'].includes(steps[0].cmd) && steps.some((s) => !['info', 'forget'].includes(s.cmd))) {
     throw new Refused(`${name} is not paired: pipe a code into \`device.mjs ${name} pair\` first`)
   }
   const b = await browser(o, dir, pinFor(o, meta))
@@ -329,6 +357,7 @@ async function main(argv) {
   let started = false
   const exec = async (cmd, a) => {
     if (cmd === 'pair') return pair(o, dir, b, name)
+    if (cmd === 'enroll') return pair(o, dir, b, name, a)
     if (cmd === 'info') return { ...(meta ?? {}), ...(await b.run('held', { slot: meta?.slot ?? '' })) }
     if (cmd === 'forget') {
       if (meta) await b.run('forget', { slot: meta.slot })
@@ -354,7 +383,7 @@ async function main(argv) {
         if (cmd === 'quit') break
         let r
         try {
-          if (cmd === 'pair' || cmd === 'serve') throw new Refused(`${cmd} is not taken in serve`)
+          if (['pair', 'enroll', 'serve'].includes(cmd)) throw new Refused(`${cmd} is not taken in serve`)
           r = await exec(cmd, checkCommand(cmd, args))
         } catch (e) {
           if (!(e instanceof Refused)) throw e

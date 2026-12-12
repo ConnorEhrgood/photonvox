@@ -8,7 +8,7 @@
 
 import {
   BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SUBPROTOCOL, SignalingClient, VERSION, base64url, connectHost, connectString, isoMs,
-  pairProof, route, signConnect, signString,
+  enrollProof, pairProof, route, signConnect, signString,
 } from '@photonvox/calling'
 import type { CallView, ClientState, MediaAdapter, RouteConfig, Signer } from '@photonvox/calling'
 import { IdbKeyStore, browserMedia, randomUuid, systemClock, webCryptoKeys, webSigner, wsTransport } from '@photonvox/calling/web'
@@ -101,6 +101,13 @@ async function keygen(): Promise<Result> {
 async function proof(code: string, t: number): Promise<Result> {
   if (pending === undefined) return { ok: false, error: 'no key made' }
   const p = await pairProof(await keys.signer(pending), code, t)
+  return { ok: true, t: p.t, sig: p.sig }
+}
+
+/** PhotonID's way in (§7.3): the proof over the enroll string (organization, user, the key's SHA-256, the time), for device.mjs to post. */
+async function enrollWith(tenant: string, user: string, t: number): Promise<Result> {
+  if (pending === undefined) return { ok: false, error: 'no key made' }
+  const p = await enrollProof(await keys.signer(pending), tenant, user, t)
   return { ok: true, t: p.t, sig: p.sig }
 }
 
@@ -529,6 +536,7 @@ export async function run(cmd: string, a: Record<string, unknown>): Promise<Resu
     switch (cmd) {
       case 'keygen': return await keygen()
       case 'proof': return await proof(a['code'] as string, a['t'] as number)
+      case 'enroll-proof': return await enrollWith(a['tenant'] as string, a['user'] as string, a['t'] as number)
       case 'keep': return await keep(a['slot'] as string, a['device_id'] as string, a['gateway_url'] as string)
       case 'held': return await held(a['slot'] as string)
       case 'forget': return await forget(a['slot'] as string)

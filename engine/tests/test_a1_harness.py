@@ -122,7 +122,9 @@ def test_bad_usage_is_refused(tmp_path):
         pytest.skip("no node here")
     for args in (["Cy", "info"], ["cy"], ["cy", "nonsense"], ["cy", "call"], ["cy", "probe", "evil"], ["cy", "--media", "real", "info"],
                  ["cy", "--relay=quic", "info"], ["cy", "--pin", "short", "info"], ["cy", "dtmf", "12;3"], ["cy", "answer-next", "-1"],
-                 ["cy", "pair", "then", "call", "201"]):
+                 ["cy", "pair", "then", "call", "201"], ["cy", "enroll", "a1", "u-cy"], ["cy", "enroll", "a1000000-0000-4000-8000-0000000000a1"],
+                 ["cy", "enroll", "a1000000-0000-4000-8000-0000000000a1", "U CY"],
+                 ["cy", "enroll", "a1000000-0000-4000-8000-0000000000a1", "u-cy", "then", "call", "201"]):
         rc, _, _ = device(tmp_path, *args)
         assert rc == 2, args
 
@@ -389,6 +391,84 @@ def test_against_the_testbed(tmp_path, testbed):
     if park_slot is None:
         pytest.xfail("open for P6/P7 (docs/A1-PLAN.md §12.7 as built): a park's slot never reaches the device; the gateway acks the park "
                      "after FreeSWITCH's BYE ended the call as parked, and the device drops the late ack (everything else above passed)")
+
+
+class FakeEnroll:
+    """vox-api's POST /tenants/{t}/me/devices (PhotonID's way in) for one token: the enroll proof verified as app/devices.py does (P1363
+    over the enroll string), then 201 with where the device connects. Any other token: 401."""
+    TOKEN = "eyJhbGciOiJSUzI1NiJ9.test-only-a1-enroll-token.c2lnbmF0dXJl"
+
+    def __init__(self) -> None:
+        self.bodies, self.headers, self.device_id = [], [], None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.bodies.append(body)
+                outer.headers.append(self.headers.get("Authorization"))
+                m = re.fullmatch(r"/tenants/([0-9a-f-]{36})/me/devices", self.path)
+                if self.headers.get("Authorization") != f"Bearer {outer.TOKEN}":
+                    status, answer = 401, {"detail": "Not signed in"}
+                elif m is None:
+                    status, answer = 404, {"detail": "Not found"}
+                else:
+                    status, answer = outer.enroll(m.group(1), body)
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def enroll(self, tenant: str, body: dict) -> tuple[int, dict]:
+        spki = b64u_decode(body["public_key"])
+        sig = b64u_decode(body["proof"]["sig"])
+        message = f"photonvox-enroll.v1\n{tenant}\n{body['user_key']}\n{hashlib.sha256(spki).hexdigest()}\n{body['proof']['t']}".encode()
+        serialization.load_der_public_key(spki).verify(
+            utils.encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")), message, ec.ECDSA(hashes.SHA256()))
+        self.device_id = str(uuid.uuid4())
+        return 201, {"device_id": self.device_id, "gateway_url": "wss://127.0.0.1:9/v1/device",
+                     "line": {"user": body["user_key"], "extension": "203", "name": "Cy Lam"}}
+
+    def close(self) -> None:
+        self.http.shutdown()
+
+
+def test_enroll_makes_a_photonid_device_with_the_token_on_standard_input_only(tmp_path):
+    """L2 #7's self route signs out a device that belongs to a person, so its tries enroll with a token (a device paired by code belongs to
+    none): the proof verifies, the token travels only on standard input and in the request's header, and is never printed."""
+    needs_browser()
+    api, tenant = FakeEnroll(), "a1000000-0000-4000-8000-0000000000a1"
+    try:
+        rc, lines, text = device(tmp_path, "cy", "--api", api.url, "enroll", tenant, "u-cy", stdin="not-the-token-at-all-0000\n")
+        assert rc == 1 and lines[-1]["status"] == 401 and not (tmp_path / "devices/cy/meta.json").exists()
+        rc, lines, text = device(tmp_path, "cy", "--api", api.url, "enroll", tenant, "u-cy", stdin=api.TOKEN + "\n")
+        assert rc == 0, text
+        assert lines[-1]["ok"] and lines[-1]["device_id"] == api.device_id and lines[-1]["line"]["user"] == "u-cy"
+        assert api.TOKEN not in text and api.headers[-1] == f"Bearer {api.TOKEN}"
+        body = api.bodies[-1]
+        assert body["user_key"] == "u-cy" and body["platform"] == "browser" and body["key_alg"] == "ES256" and "code" not in body
+        meta = json.loads((tmp_path / "devices/cy/meta.json").read_text())
+        assert meta["tenant_id"] == tenant and meta["slot"] == f"{tenant}:u-cy" and meta["via"] == "photonid"
+        rc, lines, _ = device(tmp_path, "cy", "--api", api.url, "info")
+        assert rc == 0 and lines[-1]["held"] is True and lines[-1]["extractable"] is False and lines[-1]["device_id"] == api.device_id
+        # Enrolled already: refused without --again; no token at all: refused before a browser starts.
+        rc, _, text = device(tmp_path, "cy", "--api", api.url, "enroll", tenant, "u-cy", stdin=api.TOKEN + "\n")
+        assert rc == 2 and "--again" in text
+        rc, _, text = device(tmp_path, "dee", "--api", api.url, "enroll", tenant, "u-dee", stdin="\n")
+        assert rc == 2 and "no PhotonID token" in text
+    finally:
+        api.close()
+    text = PROVE.read_text()
+    seven = text[text.index("if want 7; then"):text.index("if want 8; then")]
+    assert """printf '%s\\n' "$A1_SELF_TOKEN" | D $n --again enroll "$ORG" u-cy""" in seven
 
 
 # ---------------------------------------------------------------------------------------------------------------- prove-apps.sh

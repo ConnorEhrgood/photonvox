@@ -16,9 +16,10 @@
 # its own. The emergency rules are proven against the gateway's in-process fakes only. scripts/staging-check.sh runs at the start (a
 # failure stops everything before a call) and again at the end, whatever happened: a failure then is a failed run (exit 1). The SIPp
 # containers are removed at the end; the devices' profiles stay (`device.mjs <name> forget` removes one).
-# Sign-out (#7) goes through the self route with $A1_SELF_TOKEN (a dev Zitadel token for Cy's person: a1-subjects.json's u-cy) and the
-# admin route with $A1_ADMIN_TOKEN (the A1 admin's), in turn; with neither, through the system's own path (sync.revoke, bump, push). Each
-# token goes into a 0600 file for curl, never on a command line.
+# Sign-out (#7) goes through the self route with $A1_SELF_TOKEN (a dev Zitadel token for Cy's person: a1-subjects.json's u-cy; those tries'
+# devices are enrolled with it, PhotonID's way in, since a device paired by code belongs to no person; vox-api takes 20 enrollments an hour
+# a person) and the admin route with $A1_ADMIN_TOKEN (the A1 admin's), in turn; with neither, through the system's own path (sync.revoke,
+# bump, push). A token goes to device.mjs on standard input and to curl in a 0600 file, never on a command line.
 # Not automated (each named where it falls; the lead does them by hand): L2 #7's self or admin route when its token is not given; L2 #11's
 # allocation toward 10.10.0.80 (turnutils_uclient); #14 (limit_max, an ICE restart after a network drop); #15 (the web softphone, P10);
 # and in #16 the SIGTERM drain, --rollback (it proves something only while vox-gateway.prev is another build; #16 prints what it is),
@@ -318,8 +319,9 @@ fi
 
 if want 7; then
   header "7  sign-out within seconds"
-  # Each try: a new device for Cy (203), connected with --keep-key (so a reconnect shows the gateway's 4410), its contact registered at the
-  # apps profile, on a call to the desk phone 201. Then `mark` at the device, right before the API call, and the sign-out through one route.
+  # Each try: a new device for Cy (203; paired by code, or enrolled with $A1_SELF_TOKEN for the self route), connected with --keep-key (so a
+  # reconnect shows the gateway's 4410), its contact registered at the apps profile, on a call to the desk phone 201. Then `mark` at the
+  # device, right before the API call, and the sign-out through one route.
   # Measured from the mark: signed_out/4410 at the device (the page's clock); the device's registration gone from the apps profile and the
   # desk phone's BYE (this machine's clock from the same moment, by polling over ssh: an upper bound). The system's path starts Python on
   # LXC 800 first and revokes on a go sent after the mark, so ssh, docker exec and Python's start are never in the time.
@@ -367,7 +369,11 @@ print(\"done\", flush=True)
   fresh_phones
   for i in $(seq 1 "$TRIES"); do
     n=so$i route=${ROUTES[$(( (i - 1) % ${#ROUTES[@]} ))]}
-    r=$(manage pairing-code "$ORG" u-cy | D $n --again pair | tail -n 1)
+    if [ "$route" = self ]; then     # PhotonID's way in, so the device is Cy's person's (a device paired by code belongs to no person)
+      r=$(printf '%s\n' "$A1_SELF_TOKEN" | D $n --again enroll "$ORG" u-cy | tail -n 1)
+    else
+      r=$(manage pairing-code "$ORG" u-cy | D $n --again pair | tail -n 1)
+    fi
     id=$(field "$r" device_id); hex=${id//-/}
     [ -n "$id" ] || { check "sign-out try $i: the device pairs" no yes; continue; }
     serve $n --keep-key
