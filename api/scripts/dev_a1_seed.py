@@ -14,8 +14,9 @@ sign in; {} for none) and MODE:
           straight there; engine/staging/prove-apps.sh reads it as engine/staging/lib.sh's pw does). Never printed by hand.
 
 It refuses, before it writes anything: production; the demo organization (or any organization marked demo) and the demo's domain; the HUEPC
-copy (any phone system taken over in place) and spike.vox.test (or any domain another organization holds); a simulated instance (it takes the
-demo only); an instance named staging that is not the dev stack's staging instance.
+copy (any phone system taken over in place) and spike.vox.test (or any domain another organization holds); one of its numbers held for
+another organization (as manage's demo seed refuses; Photon's stock, held for none, is taken); a simulated instance (it takes the demo only);
+an instance named staging that is not the dev stack's staging instance.
 """
 from __future__ import annotations
 
@@ -78,7 +79,7 @@ def refusals(s: Any, environment: str) -> List[str]:
     """Every reason not to seed, read from the database without writing (s: a system session)."""
     from sqlalchemy import select
     from app import demo
-    from app.models import PbxInstance, PhoneSystem, Tenant
+    from app.models import HeldNumber, PbxInstance, PhoneSystem, Tenant
     out = static_refusals(ORG, DOMAIN, environment, demo.ORG, demo.DOMAIN)
     t = s.get(Tenant, ORG)
     if t is not None and t.demo:
@@ -86,6 +87,10 @@ def refusals(s: Any, environment: str) -> List[str]:
     i = s.get(PbxInstance, INSTANCE)
     if i is not None and i.simulated:
         out.append("the staging instance is simulated (it takes the demo only): A1 needs the dev stack's non-simulated staging instance")
+    for number in DOC["numbers"]:
+        held = s.get(HeldNumber, number)
+        if held is not None and held.tenant_id is not None and held.tenant_id != ORG:
+            out.append(f"{number} is held for another organization: the A1 test never takes it (its next publish would be refused)")
     named = s.execute(select(PbxInstance).where(PbxInstance.name == INSTANCE_NAME)).scalar_one_or_none()
     if named is not None and named.id != INSTANCE:
         out.append(f"the instance named {INSTANCE_NAME} is not the dev stack's staging instance ({INSTANCE})")

@@ -2,8 +2,8 @@
 the fake engine (tests/api/fpbx.py) and the fake gateway (tests/api/fake_gateway.py): it sets and proves the staging instance's gateway,
 publishes the A1 test with app lines (only possible once the gateway is set), links each user to their person, and pushes the registry;
 run again, it publishes again and changes nothing else. It refuses, before writing anything, production, a demo organization, a simulated
-instance, a phone system taken over in place, a domain another organization holds, and a gateway that does not prove itself. The desk
-phones' passwords come out only in `phones` mode."""
+instance, a phone system taken over in place, a domain another organization holds, a number held for another organization, and a gateway
+that does not prove itself. The desk phones' passwords come out only in `phones` mode."""
 from __future__ import annotations
 
 import importlib.util
@@ -130,6 +130,8 @@ def _nothing_written():
     (lambda s: s.add(PbxInstance(id=SEED.INSTANCE, name="staging", hostname="vox-staging", simulated=True)), "development", "simulated"),
     (lambda s: s.add(PbxInstance(id=uuid.uuid4(), name="staging", hostname="vox-staging")), "development", "not the dev stack's staging"),
     (lambda s: s.add(Tenant(id=SEED.ORG, name="x", slug="x", status="active", demo=True)), "development", "marked demo"),
+    (lambda s: s.add(HeldNumber(number=SEED.ADA_NUMBER, tenant_id=uuid.uuid4(), carrier="htc")), "development",
+     r"\+12125550700 is held for another organization"),
 ])
 def test_it_refuses_before_writing_anything(gateways, gw, connect, setup, environment, why):
     with SystemSession() as s:
@@ -141,7 +143,27 @@ def test_it_refuses_before_writing_anything(gateways, gw, connect, setup, enviro
     assert "Nothing was written" in str(e.value)
     assert len(rows(Tenant)) == tenants and [(i.id, i.simulated) for i in rows(PbxInstance)] == instances
     assert all(not i.gateway for i in rows(PbxInstance)) and rows(PhoneSystem) == [] and rows(Person) == []
-    assert gw.held == {}
+    assert gw.held == {} and rows(HeldNumber, tenant_id=SEED.ORG) == []
+
+
+def test_a_number_from_photons_stock_is_taken_and_one_held_elsewhere_is_left_alone(gateways, gw, connect):
+    """Stock (held for no organization) is the A1 test's to take; a number another organization holds stays theirs, nothing written."""
+    other = uuid.uuid4()
+    with SystemSession() as s:
+        s.add(HeldNumber(number=SEED.ADA_NUMBER, tenant_id=None, carrier="htc"))
+        s.add(HeldNumber(number=SEED.GROUP_NUMBER, tenant_id=other, carrier="htc"))
+        s.commit()
+    with pytest.raises(SystemExit, match=r"\+12125550701 is held for another organization") as e:
+        seed(gateways, connect)
+    assert "Nothing was written" in str(e.value)
+    with SystemSession() as s:
+        assert s.get(HeldNumber, SEED.GROUP_NUMBER).tenant_id == other and s.get(HeldNumber, SEED.ADA_NUMBER).tenant_id is None
+    _nothing_written()
+    with SystemSession() as s:
+        s.get(HeldNumber, SEED.GROUP_NUMBER).tenant_id = None
+        s.commit()
+    assert seed(gateways, connect)["state"] == "ready"
+    assert {h.number for h in rows(HeldNumber, tenant_id=SEED.ORG)} == set(SEED.DOC["numbers"])
 
 
 def test_it_refuses_a_domain_held_elsewhere_and_a_phone_system_taken_over_in_place(gateways, gw, connect):
