@@ -1005,3 +1005,11 @@ loaded or switched on). CT 600, production's PhotonVox, staging (CT 610), Photon
 - **Decisions for Connor** are collected in `docs/GATE-A1.md` §4 and STEP5-PLAN §9 / WP7's open items (alerts mode, OPS_ALERT_EMAIL,
   Hickory's alert recipients, phone_or_site mail timing, extension 112, the suite-wide Go pin).
 - LXC 800's disk is at 90% (other products' images and build cache; this work cleans its own test images after each merge).
+
+## 2026-12-12 (night) — Step 5 staging verification started: S1-S4 done, S5 paused
+
+Details in docs/STEP5-STAGING.md ("Run notes"). Staging had **pinging off** (no `all-reg-options-ping`), so S3 inserted it with
+`ping-mean-interval=15` (rescan, no restart). S5's phones needed host networking on LXC 800 (Docker's routed network blocks inbound
+and staging pings the REGISTER source port for NAT'd-looking private addresses). Four of six test phones work and the monitor's Main
+office reads ok; the two Annex phones vanish from the profile's registration list ~30 s after registering (unexplained). S5-S10 not run.
+The Step 4 session was told what runs on CT 610; its guard and 0.5.0 operations line are untouched.

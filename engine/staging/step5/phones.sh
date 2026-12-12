@@ -23,6 +23,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 HOST=lxc800 ENGINE=10.10.0.60 DOMAIN=s5.vox.test NET=vox-demo-sim-phones IMAGE=photonvox-demo-sim:2
+# The phones sit on LXC 800's own address, as the demo's do (a routed Docker network has two traps found in S5, 2026-12-12: inbound traffic
+# is blocked unless the port is published, and staging then treats the private address as behind NAT and pings the REGISTER's source port).
+HOSTIP=10.10.0.80
 DIR=/root/vox-test/step5-phones LABEL=com.photonvox.owner=vox-step5-phones
 GROUPS_=(a301 a b)
 declare -A PHONES=([a301]="301" [a]="302 303 350" [b]="321 322")
@@ -57,16 +60,16 @@ case "${1:-}" in
            join v_domains d using (domain_uuid) where d.domain_name = '$DOMAIN' and e.extension in ($list) order by 1\"" \
         | ssh $HOST "umask 077; { echo SEQUENTIAL; cat; } > $DIR/$g.csv; chown 65534:65534 $DIR/$g.csv
             echo \"$g: \$(grep -c ';' $DIR/$g.csv) of $(echo ${PHONES[$g]} | wc -w) phones\""
-      ip=${IPS[$i]}; i=$((i + 1)); n=$(echo ${PHONES[$g]} | wc -w)
-      ssh $HOST "docker rm -f vox-step5-$g > /dev/null 2>&1; docker run -d --name vox-step5-$g --label $LABEL --network $NET --ip $ip \
+      ip=$HOSTIP; ans=$((5301 + i)); reg=$((5311 + i)); i=$((i + 1)); n=$(echo ${PHONES[$g]} | wc -w)
+      ssh $HOST "docker rm -f vox-step5-$g > /dev/null 2>&1; docker run -d --name vox-step5-$g --label $LABEL --network host \
         --read-only --tmpfs /run/s5:size=4m,mode=0700,uid=65534,gid=65534 --user 65534:65534 --cap-drop ALL \
         --security-opt no-new-privileges:true --memory 48m --cpus 0.1 -v $DIR/$g.csv:/config/phones.csv:ro \
         --entrypoint sh $IMAGE -c 'set -e; cd /run/s5
           python3 -c \"import sys; sys.path.insert(0, \\\"/sim\\\"); import scenarios; scenarios.write(\\\"scn\\\", \\\"/sim/tone-ulaw.wav\\\")\"
-          sipp -nostdin -sf scn/sim-answer.xml -i $ip -p 5200 > /dev/null 2>&1 &
-          while :; do sipp -nostdin -sf scn/sim-register.xml -inf /config/phones.csv -m $n -r 5 -i $ip -p 5061 -set domain $DOMAIN \
-            -set contact_port 5200 -timeout 60s $ENGINE:5060 > /dev/null 2>&1 || echo \"registration failed: again in 300 s\"; sleep 300; done'" > /dev/null
-      echo "vox-step5-$g on $ip: ${PHONES[$g]}"
+          sipp -nostdin -sf scn/sim-answer.xml -i $HOSTIP -p $ans > /dev/null 2>&1 &
+          while :; do sipp -nostdin -sf scn/sim-register.xml -inf /config/phones.csv -m $n -r 5 -i $HOSTIP -p $reg -set domain $DOMAIN \
+            -set contact_port $ans -timeout 60s $ENGINE:5060 > /dev/null 2>&1 || echo \"registration failed: again in 300 s\"; sleep 300; done'" > /dev/null
+      echo "vox-step5-$g on $ip:$ans: ${PHONES[$g]}"
     done
     for _ in $(seq 1 20); do
       got=$(registered | tr '\n' ' '); [ "$got" = "301 302 303 321 322 350 " ] && { echo "registered: $got"; exit 0; }; sleep 3

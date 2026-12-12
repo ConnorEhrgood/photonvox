@@ -373,3 +373,23 @@ Connor's go, never part of this checklist. Then the BUILD-LOG entry (§6 "done w
 `equal: N figures` (and that S8 proves the outbound, total and peak figures and the extension counts, not inbound
 minutes per trunk), S9's departure (the test organization's pane, not the demo's), S1's answers (pinging, the ping statuses, the User-Agents, the uuid match), and what this proves on staging and what
 stays unproven on CT 600 (its pinging, its HTC leg's channel name, agent 0.3.0 or later there: STEP5-PLAN §9 #2-#4).
+
+## Run notes, 2026-12-12 (S1-S5 setup; the run is paused at S5)
+
+- **S1 found pinging OFF on staging**, not on as this file expected: `internal` has no `all-reg-options-ping` row and `nat-options-ping` is
+  disabled, so the "Reachable" in `sofia xmlstatus` was FreeSWITCH's default. S3's "pinging off" branch also has to INSERT
+  `all-reg-options-ping` (there is no row to enable). Done with `ping-mean-interval=15`; `sofia profile internal rescan` applied both without
+  a restart (OPTIONS to the demo's phones about once a second, answered).
+- **S2** done (demo simulator on image `:2`, 22 registrations, all `Reachable`). **S4**: vox-agent 0.5.0, nothing to install.
+- **S5's phones on the routed network cannot work** (two traps): Docker's routed mode blocks inbound traffic to unpublished ports, and
+  staging treats a private address outside the local subnet as behind NAT, so FreeSWITCH pings the REGISTER's source port, not the Contact.
+  `phones.sh` now puts its containers on LXC 800's own address (10.10.0.80, the demo's way) with one answer and one register port per group
+  (5301-5303, 5311-5313). With that, 301, 302, 303 and 350 register, read `Reachable` and the monitor's Main office reads `ok`.
+- **Open:** the two Annex phones (321, 322) register (401, then 200; `show registrations` lists them) and are pinged (`count 3`,
+  `Reachable`), but then drop out of `sofia xmlstatus profile internal reg` within about 30 s, so the monitor reads the Annex offline. The
+  cause is not found (the engine's log says nothing at that moment; `SQLite is BUSY` warnings appear). Not yet tried: whether it is the
+  second user from one source port, or the 300 s re-register loop. **S5 onward (cable pull, uplink, blindness, feed, 911 record) has NOT
+  been run.**
+- **Left on CT 610 / LXC 800 as of this note:** `internal`'s two ping rows (back up: `~/backups/ct610/internal-profile-settings-*.csv`;
+  way back in S3), the simulator on `:2`, the dev stack at this commit with the monitor service and `set-monitor staging pinging=internal`,
+  Step 5's test organization `s5.vox.test` with six phones, baseline fingerprint `~/backups/ct610/step5-before.txt`. S10 removes them.
