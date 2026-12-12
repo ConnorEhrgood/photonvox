@@ -409,3 +409,45 @@ def test_each_live_read_stores_the_registration_figures_by_photonconsoles_rule(o
     assert figures["150"] == {"registered": True, "fixed": 1, "soft": 0, "app": 0} and set(figures) == {"101", "102", "103", "200", "150"}
     o.run(30, 30, script)
     assert system(o.a).registrations is None                               # that read failed: not known
+
+
+def test_a_failing_sweep_is_logged_and_never_stops_the_collection(alerting, monkeypatch, caplog):
+    o = alerting
+
+    def boom(now):
+        raise RuntimeError("the database refused it")
+    monkeypatch.setattr(o.outbox, "sweep", boom)
+    o.run(0, 30)
+    assert system(o.a).live_at == at(30) and "alerts: the sweep failed" in caplog.text
+    assert o.outbox.maybe_sweep(at(32)) == 0                               # within 5 s of the last: not again
+
+
+def test_the_per_phone_alert_in_open_hours_only_waits_for_the_site_to_open(rig, monkeypatch):
+    """Cedar Works' main office is open on Tuesdays only (10:00 Monday in New York here): a pulled cable is shown and not mailed until the
+    site would be open, or the switch is turned off."""
+    monkeypatch.setattr(settings, "monitor_alerts", "on")
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    w = rig.world
+    document = doc_a(w)
+    document["sites"][w.a1]["hours"] = "office"
+    document["hours"] = {"office": {"week": {"tue": ["08:00-17:00"]}, "holidays": "us-federal"}}
+    rig.i1 = rig.instance("engine-1")
+    rig.a = rig.publish(w.a, rig.i1, document, "cedar.vox.test")
+    box = Box()
+    rig.mon.outbox = outbox_mod.Outbox(clock=rig.clock, deliver=box)
+    rig.mon.outbox.digest_day = rig.clock.t.astimezone(alerts.DIGEST_TZ).date().isoformat()
+    with SystemSession() as s:
+        s.add(AlertSetting(tenant_id=uuid.UUID(w.a), sites={w.a1: {"phone_offline_min": 5, "open_hours_only": True}}))
+        s.commit()
+
+    def script(s):
+        rig.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(**({"101": None} if s >= 60 else {})), *([reg("101", ping="unreachable")] if s == 60 else []))
+    rig.run(0, 450, script)
+    assert problems(kind="phone_offline") and mails() == []               # closed now: shown, not mailed
+    with SystemSession() as s:
+        s.execute(update(AlertSetting).where(AlertSetting.tenant_id == uuid.UUID(w.a)).values(sites={w.a1: {"phone_offline_min": 5}}))
+        s.commit()
+    rig.run(465, 465, script)
+    [m] = mails()
+    assert (m.to_address, m.subject) == ("tech@example.com", "PhotonVox: Cedar Works: a phone is offline")
+    assert "What to do: Check the phone's network cable and power." in m.body
