@@ -107,6 +107,23 @@ def test_calls_in_progress_phones_and_lines_from_the_live_view():
     assert "4125550188" not in str(p["now"]) and "4125550190" not in str(p["now"])
 
 
+def test_the_photonvox_apps_registrations_are_not_desk_phones():
+    """docs/A1-PLAN.md §8.6: a registration on the `apps` profile is the app (through vox-gateway). It never makes an extension count as
+    online, and is counted on its own."""
+    live = {"registrations": [{"extension": "100", "profile": "internal", "agent": "Grandstream GRP2614"},
+                              {"extension": "101", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
+                              {"extension": "101", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
+                              {"extension": "200", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
+                              {"extension": "999", "profile": "apps", "agent": "someone else's"},
+                              {"extension": "102", "agent": "Yealink"}],          # an agent older than `profile`: a desk phone, as before
+            "channels": [], "gateways": []}
+    ph = page(raw([], live=live))["phones"]
+    assert (ph["online"], ph["total"], ph["devices"], ph["apps"]) == (2, 4, 2, 3)
+    assert [o["extension"] for o in ph["offline"]] == ["101", "200"]        # the app alone does not make a desk phone online
+    annex = page(raw([], live=live), site=S2)["phones"]
+    assert (annex["online"], annex["apps"]) == (0, 1)
+
+
 def test_the_outside_lines_in_plain_words():
     up = {"registrations": [], "channels": [], "gateways": [{"gateway": GW, "status": "UP"}]}
     down = {**up, "gateways": [{"gateway": GW, "status": "DOWN"}]}
