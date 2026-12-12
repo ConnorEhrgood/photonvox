@@ -53,6 +53,12 @@ type Timings struct {
 	ParkBudget   time.Duration // a park's ack goes out within this of the request's arrival (9 s, inside the device's 10 s wait)
 	Request      time.Duration // a SIP request made for a device's request (8 s, inside the device's 10 s ack)
 	Reoffer      time.Duration // how long FreeSWITCH's re-INVITE waits for the device's answer (8 s)
+	// TransferBudget: a transfer's ack (its REFER and the wait for its result) goes out within this of the request's arrival (9 s, inside
+	// the device's 10 s wait).
+	TransferBudget time.Duration
+	// TransferAfterBye: once FreeSWITCH has hung up the transferor, its transfer's result is waited for this much longer at most (2 s;
+	// FreeSWITCH sends the result first, so it is normally in already).
+	TransferAfterBye time.Duration
 }
 
 func (t Timings) withDefaults() Timings {
@@ -69,6 +75,8 @@ func (t Timings) withDefaults() Timings {
 	def(&t.ParkBudget, 9*time.Second)
 	def(&t.Request, 8*time.Second)
 	def(&t.Reoffer, 8*time.Second)
+	def(&t.TransferBudget, 9*time.Second)
+	def(&t.TransferAfterBye, 2*time.Second)
 	return t
 }
 

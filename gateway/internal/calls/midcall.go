@@ -54,10 +54,21 @@ func (e *Engine) dtmf(ctx context.Context, s *session.Session, b protocol.DTMF) 
 }
 
 // transfer is a REFER on the call: blind, Refer-To <sip:<to>@<domain>>; attended, Refer-To <sip:<user>@<domain>?Replaces=...> naming the
-// device's other call by the gateway's own dialog with FreeSWITCH (each user part escaped: # is %23). The ack waits for the 202; NOTIFYs
-// give transfer_progress, and FreeSWITCH's BYE gives bye{transferred} (told once the REFER is answered, when it comes before: referred).
-// The target is checked like a dialed number; FreeSWITCH applies the transferor's call class. An emergency call is never transferred,
-// either way: the gateway never lets one go (D15), and a transfer would hand the PSAP to another phone.
+// device's other call by the gateway's own dialog with FreeSWITCH (each user part escaped: # is %23). The domain is the line's, never the
+// dialog's. The target is checked like a dialed number; FreeSWITCH applies the transferor's call class. An emergency call is never
+// transferred, either way: the gateway never lets one go (D15), and a transfer would hand the PSAP to another phone.
+//
+// The ack is the transfer's result, not the REFER's 202 (P6b, 2026-12-12): {} only when the REFER's implicit subscription reports a 2xx
+// in its final NOTIFY's sipfrag; a failure is an error with that status (sipError: not_allowed, busy and so on), or call_gone when
+// FreeSWITCH had hung up the call meanwhile; no result within the budget is timeout. NOTIFYs give transfer_progress on the way. The REFER
+// and the wait together end within Timings.TransferBudget of the request's arrival (counting its time behind the device's other requests),
+// inside the device's 10 s wait. FreeSWITCH's BYE meanwhile ends the call at once, but its bye is held until the result is known
+// (referred), so it says transferred only for a transfer that took the call, and the dialog stays open for a NOTIFY that comes after the
+// BYE (sipgo may hand the two over in either order).
+//
+// What FreeSWITCH reports: its own blind transfer says 200 the moment it hands the transferee to the dial plan (sofia.c,
+// sofia_handle_sip_i_refer), so a target its dial plan then refuses still reads as done; it reports the dial plan's outcome only with the
+// profile's confirm-blind-transfer (docs/A1-PLAN.md P6b). An attended transfer's result is FreeSWITCH's own (200, or 403 when refused).
 func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Transfer) (protocol.AckResult, *protocol.Error) {
 	c, dlg, perrr := e.active(s, b.CallID)
 	if perrr != nil {
@@ -89,25 +100,96 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 		user := sipua.EscapeUser(protocol.NormalizeCaller(odlg.RemoteUser(), "").Number)
 		referTo = "<sip:" + user + "@" + domain + "?Replaces=" + sipua.EscapeHeaderValue(odlg.Replaces()) + ">"
 	}
+	ctx, cancel := context.WithTimeout(ctx, e.t.TransferBudget-s.Queued())
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, perr(protocol.ErrTimeout, "The transfer could not start in time; try again.")
+	}
 	legs := []*call{c}
 	if other != nil {
 		legs = append(legs, other)
 	}
+	w := &referWatch{final: make(chan referFinal, 8)}
 	e.mu.Lock()
 	for _, x := range legs {
 		x.transferring, x.referring = true, true
 	}
+	c.refer = w
 	e.mu.Unlock()
-	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
-	defer cancel()
+	defer e.unwatch(c, w)
+	rctx, rcancel := context.WithTimeout(ctx, e.t.Request)
+	defer rcancel()
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", sip.NewHeader("Refer-To", referTo), e.referredBy(s, domain))
-	accepted := err == nil && res.IsSuccess()
-	e.referred(accepted, legs...)
-	if !accepted {
+	if err != nil || !res.IsSuccess() {
+		e.referred(false, 0, legs...)
 		return nil, sipError(sipStatus(res), err, "transfer")
 	}
-	e.logCall("transferred", "call_transfer", c, "attended", other != nil)
-	return nil, nil
+	var seq uint32
+	if cs := res.CSeq(); cs != nil {
+		seq = cs.SeqNo
+	}
+	status, known := e.referResult(ctx, c, w, seq)
+	done := known && status < 300
+	// FreeSWITCH's BYE, held meanwhile: transferred when the transfer is done, or when nothing said it failed (FreeSWITCH accepted it and
+	// hung up the call); remote_hung_up with the result's status when it failed.
+	e.referred(done || !known, status, legs...)
+	e.mu.Lock()
+	gone := c.ended
+	e.mu.Unlock()
+	switch {
+	case done:
+		e.logCall("transferred", "call_transfer", c, "attended", other != nil)
+		return nil, nil
+	case known:
+		e.logCall("the transfer failed", "call_transfer_failed", c, "attended", other != nil, "sip_status", status, "call_ended", gone)
+		if gone {
+			return nil, &protocol.Error{Code: protocol.ErrCallGone, Detail: "The transfer failed, and the call has ended.", SIPStatus: status}
+		}
+		return nil, sipError(status, nil, "transfer")
+	}
+	e.logCall("the transfer's result did not come", "call_transfer_unknown", c, "attended", other != nil, "call_ended", gone)
+	if gone {
+		return nil, perr(protocol.ErrTimeout, "FreeSWITCH ended the call without saying whether the transfer went through.")
+	}
+	return nil, perr(protocol.ErrTimeout, "FreeSWITCH has not said in time whether the transfer went through; the call is still up.")
+}
+
+// referResult waits for the result of the REFER whose CSeq is seq (FreeSWITCH's NOTIFYs name it: Event: refer;id=<seq>): the final
+// sipfrag's status and true; or false when none comes while ctx lasts, when the subscription ends without one, or within
+// Timings.TransferAfterBye of the call's end (FreeSWITCH sends the result before its BYE of the transferor, so it is not waited for long
+// after).
+func (e *Engine) referResult(ctx context.Context, c *call, w *referWatch, seq uint32) (int, bool) {
+	var after <-chan time.Time
+	ended := c.done
+	for {
+		select {
+		case f := <-w.final:
+			if f.id != 0 && seq != 0 && f.id != seq {
+				continue // an earlier REFER's
+			}
+			return f.status, f.status >= 200
+		case <-ended:
+			ended, after = nil, time.After(e.t.TransferAfterBye)
+		case <-after:
+			return 0, false
+		case <-ctx.Done():
+			return 0, false
+		}
+	}
+}
+
+// unwatch: a transfer stopped waiting for its REFER's result. When the call ended meanwhile, its dialog (which end left open for the
+// result) is ended now.
+func (e *Engine) unwatch(c *call, w *referWatch) {
+	e.mu.Lock()
+	if c.refer == w {
+		c.refer = nil
+	}
+	ended, dlg := c.ended, c.dlg
+	e.mu.Unlock()
+	if ended && dlg != nil {
+		dlg.End()
+	}
 }
 
 // errEmergency refuses to park or transfer an emergency call (D15: only the far end or the device's own bye ends one).
@@ -182,7 +264,7 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	referTo := sip.NewHeader("Refer-To", "<sip:"+sipua.EscapeUser(e.cfg.ParkCode)+"@"+domain+">")
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", referTo, e.referredBy(s, domain))
 	accepted := err == nil && res.IsSuccess()
-	e.referred(accepted, c)
+	e.referred(accepted, 0, c)
 	if !accepted {
 		if res == nil {
 			e.strayIn(l) // no answer: FreeSWITCH may have taken the park all the same
