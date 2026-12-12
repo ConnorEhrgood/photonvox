@@ -18,8 +18,11 @@ test-gateway:
 	cd gateway && $(GO) vet ./... && $(GO) test -race -count=1 -cover -coverprofile=cover.out ./... \
 	  && scripts/cover-gate.sh --self-test && scripts/cover-gate.sh cover.out
 
-# @photonvox/calling: both type checks (core without the DOM, web with it), a check that every .ts file under src/ and test/ is in one of
-# them, then the tests with the coverage thresholds.
+# @photonvox/calling: vox-gateway-testbed first, once P6's source exists (test/web/e2e.gateway.test.ts runs against it, and is skipped
+# while it is not built), both type checks (core without the DOM, web with it), a check that every .ts file under src/ and test/ is in one
+# of them, then the tests with the coverage thresholds.
+test-calling: export GOTOOLCHAIN := local
 test-calling:
+	@if [ -d gateway/cmd/vox-gateway-testbed ]; then cd gateway && $(GO) build -o ../packages/calling/.testbed/vox-gateway-testbed ./cmd/vox-gateway-testbed; fi
 	cd packages/calling && { test -d node_modules || npm ci --no-audit --no-fund; } \
 	  && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && scripts/check-typed.sh && npx vitest run --coverage
