@@ -8,7 +8,8 @@
 //     refuse that key, the testbed must not), listens on 127.0.0.1 with TLS, and prints one line on stdout once it accepts connects:
 //   VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<path of a PEM the TLS certificate chains to>", "answer": "<a number fakefs answers>", "refuse": "<a number fakefs refuses a transfer to>"}
 //     `ca` may be left out if the certificate is already trusted; `answer` defaults to 9196. `refuse` (P6b) is the number a transfer to
-//     is reported refused (403); left out, the test of a refused transfer is skipped. SIGTERM stops it.
+//     is reported refused (403), as FreeSWITCH reports one only with confirm-blind-transfer (the testbed's fakefs acts so; the `apps`
+//     profile does not set it yet, docs/A1-PLAN.md §12.8 item 19); left out, the test of a refused transfer is skipped. SIGTERM stops it.
 // The binary is $VOX_GATEWAY_TESTBED, else .testbed/vox-gateway-testbed (make test-calling builds it there once
 // gateway/cmd/vox-gateway-testbed exists). When it is not there, the e2e test is skipped and says why.
 

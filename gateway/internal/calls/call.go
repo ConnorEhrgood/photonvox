@@ -44,6 +44,9 @@ type call struct {
 	orphan       *time.Timer // the grace while no session holds it
 	transferring bool        // a REFER was accepted (or is out): FreeSWITCH's BYE is the transfer's
 	canceled     bool        // the device gave up its outgoing call
+	// hungUp: FreeSWITCH's BYE came. It is recorded before the BYE is answered, so a transfer's result that FreeSWITCH sends once it has
+	// that 200 always finds it (P6b review, 2026-12-12).
+	hungUp bool
 	// referring: what came of a REFER of the device's is not known yet: a park's REFER is out, unanswered, or a transfer waits for its
 	// result (the final NOTIFY). FreeSWITCH's BYE meanwhile still ends the call at once, but whether it was the transfer's or the far end's
 	// is known only from that answer, so the device's bye waits for it (byeHeld; referred tells it). The wait is bounded by the request's
@@ -53,6 +56,9 @@ type call struct {
 	// refer: a transfer waiting for its REFER's result; transferNotify hands it the final NOTIFY. While it is set, the dialog outlives the
 	// call (end leaves it to the transfer's unwatch), so a result FreeSWITCH sends after its BYE of the transferor is still read.
 	refer *referWatch
+	// late: the REFERs (by CSeq, with the calls each names) whose transfer was acked timeout with this call still up. A NOTIFY of one is
+	// not the progress of a transfer the device makes after it; a 2xx result of one ends the call as transferred (lateDone).
+	late map[uint32][]*call
 
 	decide chan decision // an incoming call while it rings: the device's answer or decline, or the gateway's stop
 	done   chan struct{} // closed when the call ends
@@ -68,6 +74,18 @@ type referFinal struct {
 	id     uint32
 	status int
 }
+
+// referOutcome is what came of a REFER of the device's, as referred settles it for each call the REFER names.
+type referOutcome int
+
+const (
+	referFailed  referOutcome = iota // the REFER was refused or the transfer failed: the call is still the device's
+	referTook                        // a park's REFER accepted, or a transfer done: the call is gone to its target
+	referUnknown                     // no result: taken only when FreeSWITCH has hung the call up (its blind transfer does)
+)
+
+// maxLate bounds call.late: a REFER acked timeout beyond it is forgotten (its late result is then told as progress, as before P6b).
+const maxLate = 4
 
 // decision settles a ringing incoming call: answer with sdp, or refuse with code (486, 603, or 480 when the gateway stops it).
 type decision struct {
@@ -211,18 +229,29 @@ func (e *Engine) inDialog(c *call) func(*sipua.Request) {
 		}
 		switch r.Method {
 		case "BYE":
+			// Recorded before the 200 (P6b review, 2026-12-12): FreeSWITCH, or fakefs, may send a transfer's final NOTIFY once it has the
+			// 200, and sipgo hands that NOTIFY its own goroutine. Recorded only after the 200 (and the order lock), a failure read in that
+			// gap found the call up: the ack said not_allowed, and the bye came after it as an ordinary hang-up, without the status.
+			e.mu.Lock()
+			first := !c.ended && !c.hungUp
+			c.hungUp = true
+			// A REFER's outcome still unknown: the call ends now, as FreeSWITCH says, but its bye is told once the outcome is known
+			// (referred), which says whether this BYE was the transfer's or the far end's.
+			held := first && c.referring
+			if held {
+				c.byeHeld = true
+			}
+			bye := protocol.Bye{CallID: c.id, Reason: byeReason(c)}
+			e.mu.Unlock()
 			r.Respond(200, "OK")
+			if !first {
+				return
+			}
 			// After the answer is recorded and told (place, ring), or before it: then the answer finds the call ended and is never told.
 			c.order.Lock()
 			defer c.order.Unlock()
 			e.mu.Lock()
-			ended, held := c.ended, c.referring
-			// A REFER's outcome still unknown: the call ends now, as FreeSWITCH says, but its bye is told once the outcome is known
-			// (referred), which says whether this BYE was the transfer's or the far end's.
-			if !ended && held {
-				c.byeHeld = true
-			}
-			bye := protocol.Bye{CallID: c.id, Reason: byeReason(c)}
+			ended := c.ended
 			e.mu.Unlock()
 			if ended {
 				return
@@ -256,19 +285,19 @@ func byeReason(c *call) string {
 
 // referred: what came of the device's REFER on cs (a transfer or a park; an attended transfer names both its calls) is known. A BYE that
 // came meanwhile is told now, with the reason it settles: transferred when the REFER took the call (a park's REFER accepted, a transfer
-// done or never reported failed), else remote_hung_up (the far end hung up as the transfer or park began, and the REFER failed with it,
-// 481; or the transfer failed, status its result, and FreeSWITCH had hung up the call).
-func (e *Engine) referred(accepted bool, status int, cs ...*call) {
-	for _, c := range cs {
+// done, or one with no result whose call FreeSWITCH hung up), else remote_hung_up (the far end hung up as the transfer or park began, and
+// the REFER failed with it, 481; or the transfer failed, status its result, and FreeSWITCH had hung up the call). A call that stays up
+// counts as transferring only when the REFER took it, so a later BYE of FreeSWITCH's is the far end's (P6b review, 2026-12-12: a transfer
+// with no result left it set, and an ordinary hang-up much later was told transferred). It says whether it told the first call's bye.
+func (e *Engine) referred(o referOutcome, status int, cs ...*call) (toldFirst bool) {
+	for i, c := range cs {
 		e.mu.Lock()
 		c.referring = false
-		if !accepted {
-			c.transferring = false
-		}
+		c.transferring = o == referTook || (o == referUnknown && c.hungUp)
 		held := c.byeHeld
 		c.byeHeld = false
 		bye := protocol.Bye{CallID: c.id, Reason: byeReason(c)}
-		if !accepted && status >= 300 && status <= 699 {
+		if o == referFailed && status >= 300 && status <= 699 {
 			bye.SIPStatus = status
 		}
 		e.mu.Unlock()
@@ -276,7 +305,11 @@ func (e *Engine) referred(accepted bool, status int, cs ...*call) {
 			e.logCall("the far end hung up", "call_ended", c, "reason", bye.Reason)
 			e.tell(c, bye)
 		}
+		if i == 0 {
+			toldFirst = held
+		}
 	}
+	return toldFirst
 }
 
 // remoteReoffer: FreeSWITCH's re-INVITE. Its offer goes to the device as reoffer{remote}, and the device's answer back in the 200. A
@@ -313,21 +346,36 @@ func (e *Engine) remoteReoffer(c *call, r *sipua.Request) {
 }
 
 // transferNotify reports a REFER's NOTIFY sipfrag as transfer_progress, and hands a final one (or the end of the subscription without one)
-// to the transfer waiting for it.
+// to the transfer waiting for it. A NOTIFY of a REFER whose transfer was acked timeout (call.late) is neither: it is not the progress of a
+// transfer the device made since (P6b review, 2026-12-12: a late failure told the next transfer failed, and its BYE then said
+// remote_hung_up), and only its 2xx result counts, which ends the call as transferred (lateDone).
 func (e *Engine) transferNotify(c *call, r *sipua.Request) {
 	event, params, _ := strings.Cut(r.Header("Event"), ";")
 	if !strings.EqualFold(strings.TrimSpace(event), "refer") {
 		return
 	}
 	code := sipfrag(r.Body())
+	terminated := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header("Subscription-State"))), "terminated")
+	id := eventID(params)
+	e.mu.Lock()
+	legs, late := c.late[id]
+	if late && (code >= 200 || terminated) {
+		delete(c.late, id)
+	}
+	e.mu.Unlock()
+	if late {
+		if code >= 200 && code < 300 {
+			e.lateDone(c, legs)
+		}
+		return
+	}
 	if code != 0 {
 		e.progress(c, code)
 	}
-	terminated := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header("Subscription-State"))), "terminated")
 	if code < 200 && !terminated {
 		return
 	}
-	final := referFinal{id: eventID(params)}
+	final := referFinal{id: id}
 	if code >= 200 {
 		final.status = code
 	}

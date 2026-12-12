@@ -262,9 +262,9 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	fs.mu.Lock()
 	fs.refers = append(fs.refers, r)
-	status, finalDelay, byeFirst, keep := fs.referStatus, fs.referFinal, fs.referBye, fs.referKeep
+	outcome, finalDelay, byeFirst, confirm := fs.referStatus, fs.referFinal, fs.referBye, fs.confirm
 	if s, ok := fs.referFor[r.Target]; ok {
-		status = s
+		outcome = s
 	}
 	fs.mu.Unlock()
 	if r.Target == "" {
@@ -273,7 +273,21 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	reply(tx, req, 202, "Accepted")
 	id := req.CSeq().SeqNo // the implicit subscription's id: FreeSWITCH's NOTIFYs say Event: refer;id=<the REFER's CSeq>
+	// What FreeSWITCH reports, and whether it then hangs up the transferor (sofia.c sofia_handle_sip_i_refer; mod_sofia.c's
+	// BLIND_TRANSFER_RESPONSE): an attended transfer, its own result (200, or 403 refused), the transferor hung up after a 200; a blind
+	// transfer by default, 200 at once, before the dial plan runs, whatever the target then does, and the transferor hung up; with
+	// confirm-blind-transfer, the target's outcome (none for a dial plan that ends in hangup), and the transferor parked, never hung up.
+	report, hangup := outcome, outcome == 200
+	switch {
+	case r.Replaces != "":
+	case !confirm:
+		report, hangup = 200, true
+	default:
+		hangup = false
+	}
 	go func() {
+		// sofia-sip's own NOTIFY once the 202 is sent (not read on CT 610: docs/A1-PLAN.md §12.8 item 19 reads them). FreeSWITCH sends no
+		// 180 sipfrag for a target that rings.
 		leg.notify(id, 100, "Trying", false)
 		if r.Target == fs.ParkCode {
 			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
@@ -286,17 +300,14 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 			fs.park(leg.Domain, leg.CallID)
 			return
 		}
-		if status == 200 {
-			leg.notify(id, 180, "Ringing", false)
-		}
 		time.Sleep(finalDelay)
 		var final *sip.Request
-		if status != 0 {
+		if report != 0 {
 			reason := "OK"
-			if status != 200 {
+			if report != 200 {
 				reason = "Failed"
 			}
-			final = leg.notifyRequest(id, status, reason, true)
+			final = leg.notifyRequest(id, report, reason, true)
 		}
 		if byeFirst {
 			leg.Bye()
@@ -304,10 +315,10 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 		if final != nil {
 			leg.do(context.Background(), final)
 		}
-		if status != 200 {
+		if report != 200 {
 			return
 		}
-		if !byeFirst && !keep {
+		if !byeFirst && hangup {
 			leg.Bye()
 		}
 		if r.Replaces != "" {

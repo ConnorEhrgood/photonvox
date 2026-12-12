@@ -9,10 +9,11 @@
 //     domain;
 //   - answers the gateway's INVITEs with canned WebRTC SDP (holding canaries for a=fingerprint, a=candidate and a=ice-pwd), puts a UDP
 //     Contact in its responses and requests (the gateway must pin, spike 2b), and sends the 200 again until it is ACKed;
-//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag, then hangs up the transferor, acting on Refer-To's user only
-//     in the call's own domain, as FreeSWITCH does (never Refer-To's host); parks a call referred to the park
-//     code in a valet-like lot that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee
-//     reaches valet_park only then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
+//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag as FreeSWITCH does: a blind transfer 200 at once whatever comes
+//     of it, then the transferor hung up (its default), or what came of it with the transferor kept (SetConfirmBlindTransfer); it acts on
+//     Refer-To's user only, in the call's own domain (never Refer-To's host); parks a call referred to the park code in a valet-like lot
+//     that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee reaches valet_park only
+//     then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
 //   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too), hang up as soon as its 200 is
 //     ACKed, or report two parked calls at once; it records whose call each slot holds.
@@ -141,11 +142,11 @@ type FS struct {
 	parkDelay   time.Duration  // how long after the transferor's BYE a parked call reaches the lot
 	referDelay  time.Duration  // how long a REFER waits for its answer
 	referHeld   atomic.Int64   // REFERs that came while referDelay was set
-	referStatus int            // the final sipfrag a REFER reports (200, a failure, or 0 for none)
-	referFor    map[string]int // the final sipfrag of a REFER to one target, in place of referStatus
+	referStatus int            // what comes of a transfer: 200, a failure, or 0 for no outcome (what FreeSWITCH reports of it: onRefer)
+	referFor    map[string]int // what comes of a transfer to one target, in place of referStatus
 	referFinal  time.Duration  // how long after the REFER's 202 its final NOTIFY comes
 	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
-	referKeep   bool           // after a 200 result, leave the transferor up (confirm-blind-transfer parks it until it hangs up)
+	confirm     bool           // blind transfers act as with the profile's confirm-blind-transfer (SetConfirmBlindTransfer)
 	closed      bool
 }
 
@@ -281,20 +282,33 @@ func (fs *FS) SetReferDelay(d time.Duration) {
 // ReferHeld is how many REFERs came while a SetReferDelay was set (each is waiting, or was).
 func (fs *FS) ReferHeld() int { return int(fs.referHeld.Load()) }
 
-// SetReferResult sets the final status a REFER reports in its last NOTIFY (200 by default). With 0 no final NOTIFY is sent at all.
-//
-// FreeSWITCH's own blind transfer (sofia.c, sofia_handle_sip_i_refer) reports 200 the moment it hands the transferee to the dial plan,
-// before the dial plan runs, then hangs up the transferor; only with the `confirm-blind-transfer` profile setting (or the channel variable
-// confirm_blind_transfer) does it report what came of the transfer (200 once the target answers, else 403 or the target's failure), and
-// then it gives a failed transfer back to the transferor. A failure here models that, or FreeSWITCH's 403 for a transfer it refuses
-// outright (a call with one leg, deny_refer_requests).
+// SetReferResult sets what comes of a transfer (200 by default): 200 the target answers, a failure status (403 the dial plan refuses
+// it, 486 busy...), or 0 no outcome at all (a dial plan that ends in hangup, as the locked block route does). What fakefs reports of it is
+// FreeSWITCH's:
+//   - an attended transfer (Refer-To with Replaces): this status in the final NOTIFY (FreeSWITCH reports its own 200, or 403 when it
+//     refuses the replace), then, after a 200, both calls hung up; 0 sends no final NOTIFY;
+//   - a blind transfer, by default as FreeSWITCH's default (sofia.c, sofia_handle_sip_i_refer): 200 the moment the transferee is handed to
+//     the dial plan, before the dial plan runs, then the transferor hung up, whatever this says: a target the engine refuses still reads
+//     as done (L2's proof 13);
+//   - a blind transfer under SetConfirmBlindTransfer: this status, or no final NOTIFY for 0, and the transferor never hung up.
 func (fs *FS) SetReferResult(status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referStatus = status
 }
 
-// SetReferResultFor sets the final status a REFER to target reports (as SetReferResult, for that target only).
+// SetConfirmBlindTransfer makes blind transfers act as FreeSWITCH's do with the profile setting confirm-blind-transfer (or the channel
+// variable confirm_blind_transfer), which the `apps` profile does not set (docs/A1-PLAN.md §12.8 item 19): the final NOTIFY reports what
+// came of the transfer (SetReferResult; none when the dial plan ends in hangup), and the transferor is parked (park_timeout 600 s, which
+// fakefs does not model), never hung up, whatever the result: after a 200 RFC 5589 §6.1 has the transferor hang up, and after a failure
+// FreeSWITCH gives it the transferee back.
+func (fs *FS) SetConfirmBlindTransfer(on bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.confirm = on
+}
+
+// SetReferResultFor sets what comes of a transfer to target (as SetReferResult, for that target only).
 func (fs *FS) SetReferResultFor(target string, status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -309,14 +323,6 @@ func (fs *FS) SetReferFinalDelay(d time.Duration) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referFinal = d
-}
-
-// SetReferKeepsTransferor makes fakefs leave the transferor's call up after a 200 result, as FreeSWITCH with confirm-blind-transfer
-// does (it parks the transferor until the transferor hangs up, RFC 5589 §6.1).
-func (fs *FS) SetReferKeepsTransferor(on bool) {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	fs.referKeep = on
 }
 
 // SetReferByeFirst makes fakefs hang up the transferor before it sends a REFER's final NOTIFY, whatever that says. The NOTIFY is made

@@ -64,7 +64,12 @@ func (e *Engine) dtmf(ctx context.Context, s *session.Session, b protocol.DTMF) 
 // and the wait together end within Timings.TransferBudget of the request's arrival (counting its time behind the device's other requests),
 // inside the device's 10 s wait. FreeSWITCH's BYE meanwhile ends the call at once, but its bye is held until the result is known
 // (referred), so it says transferred only for a transfer that took the call, and the dialog stays open for a NOTIFY that comes after the
-// BYE (sipgo may hand the two over in either order).
+// BYE (sipgo may hand the two over in either order). After a timeout with the call still up, the call is the device's again; a 2xx
+// result that comes later still ends it as transferred (lateDone), and the REFER's other NOTIFYs are no later transfer's.
+//
+// The wait holds the device's session worker (its requests are handled one at a time), as a park's look does: with FreeSWITCH's
+// default blind transfer the result comes at once, but with confirm-blind-transfer a ringing target holds it up to the budget, a 911 call
+// included (docs/A1-PLAN.md §12.8 item 19).
 //
 // What FreeSWITCH reports: its own blind transfer says 200 the moment it hands the transferee to the dial plan (sofia.c,
 // sofia_handle_sip_i_refer), so a target its dial plan then refuses still reads as done; it reports the dial plan's outcome only with the
@@ -121,7 +126,7 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 	defer rcancel()
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", sip.NewHeader("Refer-To", referTo), e.referredBy(s, domain))
 	if err != nil || !res.IsSuccess() {
-		e.referred(false, 0, legs...)
+		e.referred(referFailed, 0, legs...)
 		return nil, sipError(sipStatus(res), err, "transfer")
 	}
 	var seq uint32
@@ -130,16 +135,33 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 	}
 	status, known := e.referResult(ctx, c, w, seq)
 	done := known && status < 300
-	// FreeSWITCH's BYE, held meanwhile: transferred when the transfer is done, or when nothing said it failed (FreeSWITCH accepted it and
-	// hung up the call); remote_hung_up with the result's status when it failed.
-	e.referred(done || !known, status, legs...)
+	// FreeSWITCH's BYE, held meanwhile: transferred when the transfer is done, or when nothing said it failed and FreeSWITCH hung up the
+	// call (its blind transfer does); remote_hung_up with the result's status when it failed. A call still up with no result is the
+	// device's again: its REFER is kept as late, so a 2xx that comes after the ack still ends it as transferred (lateDone).
+	outcome := referFailed
+	switch {
+	case done:
+		outcome = referTook
+	case !known:
+		outcome = referUnknown
+	}
+	toldBye := e.referred(outcome, status, legs...)
 	e.mu.Lock()
-	gone := c.ended
+	gone := c.ended || c.hungUp
+	if !known && !gone && seq != 0 && len(c.late) < maxLate {
+		if c.late == nil {
+			c.late = map[uint32][]*call{}
+		}
+		c.late[seq] = legs
+	}
 	e.mu.Unlock()
+	if gone && !toldBye {
+		e.byeBeforeAck(c)
+	}
 	switch {
 	case done:
 		e.logCall("transferred", "call_transfer", c, "attended", other != nil)
-		e.transferred(ctx, c)
+		e.transferred(ctx, c) // waits for the call's end (its bye told) when FreeSWITCH's BYE came, so the bye goes before the ack
 		return nil, nil
 	case known:
 		e.logCall("the transfer failed", "call_transfer_failed", c, "attended", other != nil, "sip_status", status, "call_ended", gone)
@@ -155,6 +177,18 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 	return nil, perr(protocol.ErrTimeout, "FreeSWITCH has not said in time whether the transfer went through; the call is still up.")
 }
 
+// byeBeforeAck: the call ended without its bye going out with the transfer's result (FreeSWITCH's BYE came just after the result was
+// read, or the gateway ended the call). The BYE's handler tells the bye as it ends the call, so the ack waits for the call's end, for
+// Timings.TransferHangup at most: the device hears the bye first, as the contract says.
+func (e *Engine) byeBeforeAck(c *call) {
+	t := time.NewTimer(e.t.TransferHangup)
+	defer t.Stop()
+	select {
+	case <-c.done:
+	case <-t.C:
+	}
+}
+
 // transferred: a transfer's 2xx result ends the transferor's call. FreeSWITCH's own BYE normally follows at once (its blind transfer
 // hangs up the transferor). One that keeps the call (with confirm-blind-transfer FreeSWITCH parks the transferor until it hangs up, as RFC
 // 5589 §6.1 has the transferor do) gets the gateway's BYE after Timings.TransferHangup, or once the budget is up, and the device
@@ -168,9 +202,15 @@ func (e *Engine) transferred(ctx context.Context, c *call) {
 	case <-t.C:
 	case <-ctx.Done():
 	}
+	e.mu.Lock()
+	gone := c.ended || c.hungUp // hungUp: FreeSWITCH's BYE came, and its handler ends the call (it may be waiting for the order lock)
+	e.mu.Unlock()
+	if gone {
+		return
+	}
 	c.order.Lock() // as FreeSWITCH's BYE handler: whichever ends the call first tells the device
 	e.mu.Lock()
-	ended, dlg := c.ended, c.dlg
+	ended, dlg := c.ended || c.hungUp, c.dlg
 	e.mu.Unlock()
 	if ended {
 		c.order.Unlock()
@@ -185,6 +225,21 @@ func (e *Engine) transferred(ctx context.Context, c *call) {
 		defer cancel()
 		dlg.Bye(bctx)
 	}()
+}
+
+// lateDone: a transfer the device was told had no result (its ack was timeout, the call still up) reports a 2xx after all. FreeSWITCH
+// with confirm-blind-transfer reports a target that rings once it answers, often after the gateway's budget, and keeps the transferor
+// parked until its park_timeout (600 s; sofia.c sofia_handle_sip_i_refer): the gateway hangs the transferor up as transferred() does in
+// time, and the device hears bye{transferred} (P6b review, 2026-12-12: the call was left up, silent, for up to 600 s). The REFER's calls
+// count as transferring again, so a BYE of FreeSWITCH's meanwhile is told transferred too.
+func (e *Engine) lateDone(c *call, legs []*call) {
+	e.mu.Lock()
+	for _, x := range legs {
+		x.transferring = true
+	}
+	e.mu.Unlock()
+	e.logCall("a transfer went through after its ack", "call_transfer_late", c)
+	go e.transferred(context.Background(), c)
 }
 
 // referResult waits for the result of the REFER whose CSeq is seq (FreeSWITCH's NOTIFYs name it: Event: refer;id=<seq>): the final
@@ -297,7 +352,11 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	referTo := sip.NewHeader("Refer-To", "<sip:"+sipua.EscapeUser(e.cfg.ParkCode)+"@"+domain+">")
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", referTo, e.referredBy(s, domain))
 	accepted := err == nil && res.IsSuccess()
-	e.referred(accepted, 0, c)
+	outcome := referFailed
+	if accepted {
+		outcome = referTook
+	}
+	e.referred(outcome, 0, c)
 	if !accepted {
 		if res == nil {
 			e.strayIn(l) // no answer: FreeSWITCH may have taken the park all the same

@@ -61,7 +61,8 @@ describe('against vox-gateway-testbed', () => {
   }, 30_000)
 
   // P6b (2026-12-12): the gateway acks a transfer with its result, so one the engine refuses keeps the call and says why (L2 on CT 610 found
-  // the device told ok on the REFER's 202). The testbed's fakefs reports 403 for a transfer to its refuse number, and 200 for any other.
+  // the device told ok on the REFER's 202). The testbed's fakefs reports 403 for a transfer to its refuse number, and 200 for any other, as
+  // FreeSWITCH does only with confirm-blind-transfer (§12.8 item 19); with its default, the refused number would read as transferred.
   it('transfers a call; a transfer the engine refuses keeps the call and says so', async (ctx) => {
     if ('skip' in tb) return ctx.skip(tb.skip)
     if (tb.refuse === undefined) return ctx.skip('this testbed names no number it refuses a transfer to')

@@ -9,9 +9,12 @@
 //
 //	VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "9196", "refuse": "9005550100"}
 //
-// fakefs answers every number dialed (the answer number among them) with canned SDP, and reports 200 for a transfer to any number but
-// the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its dial plan refuses with confirm-blind-transfer). SIGTERM or SIGINT stops it and removes its files.
-// The gateway's own log lines go to stderr.
+// fakefs answers every number dialed (the answer number among them) with canned SDP. Its blind transfers act as FreeSWITCH's do with the
+// profile setting confirm-blind-transfer, which the `apps` profile does not set yet (docs/A1-PLAN.md §12.8 item 19): it reports 200 for a
+// transfer to any number but the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its dial plan refuses)
+// with the call kept, and after a 200 it keeps the transferor's call for the gateway to hang up. FreeSWITCH's default would report 200
+// for the refuse number too (the gateway's transfer_test.go holds that case). SIGTERM or SIGINT stops it and removes its files. The
+// gateway's own log lines go to stderr.
 package main
 
 import (
@@ -150,6 +153,7 @@ func start(keys map[string]string, refuse string, log *slog.Logger) (*testbed, e
 		return nil, err
 	}
 	tb.fs.AddUser(domain, extension, credential)
+	tb.fs.SetConfirmBlindTransfer(true) // so a refused transfer reaches the device; see the package's doc
 	tb.fs.SetReferResultFor(refuse, 403)
 	agentLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
