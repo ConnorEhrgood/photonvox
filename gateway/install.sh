@@ -30,8 +30,11 @@
 #     swapped only if its own checks pass (the settings and the new binary are left aside otherwise, and the running gateway is untouched).
 #   - --when-idle (the default, waiting up to 10 minutes) waits for no call in /run/vox-gateway/status.json (calls.active and calls.setup 0,
 #     the heartbeat fresh); --now does not wait (the restart still drains, §10.9). Then vox-gateway becomes vox-gateway.prev and .new the
-#     binary, the unit (gateway/vox-gateway.service) is put in place, the gateway restarts, and the run ends with `systemctl is-active` and
-#     a check that it listens on its two addresses only (§10.2).
+#     binary (unless it is the same build: then .prev is kept, so a rollback target is never lost to a re-run), the unit
+#     (gateway/vox-gateway.service) is put in place, the unit's start limit is cleared (`systemctl reset-failed`: it counts manual starts
+#     too, so a gateway that kept failing to start would otherwise refuse this restart, a rollback's included), the gateway restarts, and
+#     the run ends with `systemctl is-active` and a check that it listens on its two addresses only (§10.2). A failure names the binary
+#     that is current and the one that is vox-gateway.prev.
 #   - --rollback swaps vox-gateway.prev back the same way (after its own -check), with the settings as they are.
 # A renewed certificate is read at the next start: systemd copies credentials when the unit starts, so run this again (--when-idle).
 # On the live engine (CT 600) this is GATE A1a: Connor's go first (engine/live/vox-gateway-live.env, a real certificate).
@@ -170,25 +173,45 @@ echo "the gateway is idle"
 REMOTE
 }
 
-# restart_and_check <admin> <public>: the unit in place, restarted, active, and listening on exactly its two addresses.
+# restart_and_check <admin> <public> <install|rollback>: the unit in place, restarted, active, and listening on exactly its two addresses.
+# The unit's start limit (five failed starts in 300 s) counts manual starts too, and only `systemctl reset-failed` lifts it before the
+# interval ends (systemd.unit(5)): without it, after a gateway that kept failing to start, this restart would be refused as well, the
+# rollback's included, with the binaries already swapped. So it is cleared first. On a failure it says which binary is current and which
+# is vox-gateway.prev, so nobody runs the --rollback toggle again by mistake.
 restart_and_check() {
-  on "bash -s -- $1 $2" <<'REMOTE'
+  on "bash -s -- $1 $2 $3" <<'REMOTE'
 set -euo pipefail
-ADMIN=$1 PUBLIC=$2
+ADMIN=$1 PUBLIC=$2 WHY=$3
+fail() {
+  echo "FAIL  $1" >&2
+  for b in vox-gateway vox-gateway.prev; do
+    if [ -x /opt/vox-gateway/$b ]; then
+      echo "      /opt/vox-gateway/$b is $(/opt/vox-gateway/$b -version 2>/dev/null || echo 'a binary that does not run'), sha256 $(sha256sum /opt/vox-gateway/$b | cut -d' ' -f1)" >&2
+    else
+      echo "      /opt/vox-gateway/$b: none" >&2
+    fi
+  done
+  if [ "$WHY" = rollback ]; then
+    echo "      the rollback's restart failed: do not run --rollback again (it would put back vox-gateway.prev, the binary just rolled back" \
+         "from); read journalctl -u vox-gateway, then install a build that starts (gateway/install.sh … --binary <file>)" >&2
+  else
+    echo "      journalctl -u vox-gateway says why; gateway/install.sh … --rollback puts vox-gateway.prev back" >&2
+  fi
+  exit 1
+}
 systemctl daemon-reload
 systemctl enable vox-gateway > /dev/null 2>&1
-systemctl restart vox-gateway
+systemctl reset-failed vox-gateway > /dev/null 2>&1 || true
+systemctl restart vox-gateway || echo "systemctl did not restart vox-gateway (above)" >&2
 for _ in 1 2 3 4 5; do [ "$(systemctl is-active vox-gateway || true)" = active ] && break; sleep 1; done
-[ "$(systemctl is-active vox-gateway || true)" = active ] \
-  || { echo "FAIL  vox-gateway is not active (journalctl -u vox-gateway; gateway/install.sh … --rollback puts the previous binary back)" >&2; exit 1; }
+[ "$(systemctl is-active vox-gateway || true)" = active ] || fail "vox-gateway is not active"
 echo "ok    vox-gateway is active ($(/opt/vox-gateway/vox-gateway -version))"
 for _ in 1 2 3 4 5; do
   socks=$(ss -H -lntup | awk '$1 == "tcp" && /"vox-gateway"/ { print $5 }' | sort -u | tr '\n' ' ')
   [ "$socks" = "$(printf '%s\n' "$ADMIN" "$PUBLIC" | sort -u | tr '\n' ' ')" ] && break
   sleep 1
 done
-[ "$socks" = "$(printf '%s\n' "$ADMIN" "$PUBLIC" | sort -u | tr '\n' ' ')" ] \
-  || { echo "FAIL  vox-gateway listens on '${socks% }', not exactly $ADMIN and $PUBLIC" >&2; exit 1; }
+[ "$socks" = "$(printf '%s\n' "$ADMIN" "$PUBLIC" | sort -u | tr '\n' ' ')" ] || fail "vox-gateway listens on '${socks% }', not exactly $ADMIN and $PUBLIC"
 echo "ok    vox-gateway listens on $ADMIN (admin API) and $PUBLIC (devices) only"
 REMOTE
 }
@@ -209,7 +232,7 @@ REMOTE
   wait_idle
   on 'set -e; cd /opt/vox-gateway; mv vox-gateway vox-gateway.swap; mv vox-gateway.prev vox-gateway; mv vox-gateway.swap vox-gateway.prev'
   echo "rolled back on $HOST: the previous binary is current, and the one it replaced is vox-gateway.prev"
-  restart_and_check "$(setting VOX_GATEWAY_ADMIN_LISTEN "$WORK/env")" "$(setting VOX_GATEWAY_PUBLIC_LISTEN "$WORK/env")"
+  restart_and_check "$(setting VOX_GATEWAY_ADMIN_LISTEN "$WORK/env")" "$(setting VOX_GATEWAY_PUBLIC_LISTEN "$WORK/env")" rollback
   exit 0
 fi
 
@@ -338,15 +361,25 @@ if ! env -i "${settings[@]}" CREDENTIALS_DIRECTORY=/etc/vox-gateway/credentials 
 fi
 REMOTE
 
-# 7. When idle (or --now): settings, binary and unit swapped, the gateway restarted and checked.
+# 7. When idle (or --now): settings, binary and unit swapped, the gateway restarted and checked. The same build as the one running (a
+#    renewed certificate, a listener moved) is not swapped: vox-gateway.prev stays the build before, so --rollback still has one.
 wait_idle
-on "set -e; cd /opt/vox-gateway
+SWAP=$(on "set -e; cd /opt/vox-gateway
   if [ -f /etc/vox-gateway.env ] && ! cmp -s /etc/vox-gateway.env vox-gateway.env.new; then cp -p /etc/vox-gateway.env /etc/vox-gateway.env.bak-a1-$TS; fi
   chmod 644 vox-gateway.env.new; mv vox-gateway.env.new /etc/vox-gateway.env
-  if [ -f vox-gateway ]; then mv vox-gateway vox-gateway.prev; fi
-  mv vox-gateway.new vox-gateway
-  chmod 644 vox-gateway.service.new; mv vox-gateway.service.new /etc/systemd/system/vox-gateway.service"
-echo "swapped on $HOST: $( [ "$(st current)" = yes ] && echo 'the binary before is vox-gateway.prev (--rollback)' || echo 'first binary installed')"
-restart_and_check "$ADMIN_LISTEN" "$PUBLIC_LISTEN"
+  if [ -f vox-gateway ] && cmp -s vox-gateway vox-gateway.new; then
+    rm vox-gateway.new; echo same
+  else
+    if [ -f vox-gateway ]; then mv vox-gateway vox-gateway.prev; fi
+    mv vox-gateway.new vox-gateway; echo swapped
+  fi
+  chmod 644 vox-gateway.service.new; mv vox-gateway.service.new /etc/systemd/system/vox-gateway.service")
+if [ "$SWAP" = same ]; then
+  echo "the same build as the one running (sha256 $WANT): not swapped, so vox-gateway.prev is kept as it was" \
+       "($( [ "$(st prev)" = yes ] && echo 'the build before, for --rollback' || echo 'none yet')); the settings and the unit are in place"
+else
+  echo "swapped on $HOST: $( [ "$(st current)" = yes ] && echo 'the binary before is vox-gateway.prev (--rollback)' || echo 'first binary installed')"
+fi
+restart_and_check "$ADMIN_LISTEN" "$PUBLIC_LISTEN" install
 [ "$MODE" = update ] || echo "next: the agent's side of agent-secret (agent/install.sh $DEST $KEY --gateway), then vox-api's: manage set-gateway" \
   "(scripts/dev-stack.sh seed-a1 on staging) with $GWLOCAL on its input"

@@ -7,7 +7,8 @@ What the plan asks, and where:
   - credentials under /etc/vox-gateway/credentials, 0600 in 0700, never echoed; coturn's
     turn-secret kept; the agent's gateway secret from P8's runner file                           test_a_first_install_*, test_no_secret_*
   - -check before the restart; the sha256 on both sides; .prev and --rollback; --when-idle         test_*_check_*, test_a_damaged_copy_*,
-                                                                                                  test_rollback_*, test_when_idle_*
+    (the unit's start limit cleared before each restart; the same build never replaces .prev)    test_rollback_*, test_a_rollback_*,
+                                                                                                  test_the_same_build_*, test_when_idle_*
   - binds per §10.2                                                                               test_*_listens_*, test_the_staging_settings_*
   - an update keeps the settings and credentials and changes only the lines named (VOX-B-7)      test_an_update_*
 """
@@ -436,6 +437,59 @@ def test_rollback_swaps_the_previous_binary_back_after_its_own_check(gw_engine, 
     # Again: back to the newer one.
     assert eng.run("gateway/install.sh", DEST, str(eng.tmp / "key"), "--rollback", "--now").returncode == 0
     assert sha(opt / "vox-gateway") == sha(binaries[1])
+
+
+def test_a_rollback_after_a_build_that_fails_at_start_is_not_refused_by_the_start_limit(gw_engine, binaries):
+    """A new build passes -check but fails when it starts (a listener address the host lacks, a sandbox option the container refuses).
+    systemd retries it until the unit's start limit, which counts manual starts too (systemd.unit(5)): without `reset-failed` the
+    rollback's restart would be refused as well, after the binaries were swapped, and a second --rollback would put the failing one back."""
+    eng = gw_engine
+    first(eng, binaries[0])
+    eng.change(gateway_fails_at_start=[sha(binaries[1])])
+    r = install(eng, binaries[1], "--now")
+    assert r.returncode == 1 and "FAIL  vox-gateway is not active" in r.stderr, r.stdout + r.stderr
+    assert f"/opt/vox-gateway/vox-gateway is vox-gateway p9b-test-2, sha256 {sha(binaries[1])}" in r.stderr
+    assert f"/opt/vox-gateway/vox-gateway.prev is vox-gateway p9b-test-1, sha256 {sha(binaries[0])}" in r.stderr
+    assert "--rollback puts vox-gateway.prev back" in r.stderr
+    s = eng.state()
+    assert s["gateway_start_limit_hit"] and s["services"]["vox-gateway"] == "failed" and len(s["gateway_starts"]) == 1 + 5
+    # The rollback, at once (well inside the 300 s): the limit cleared first, then the build before starts.
+    eng.clear_log()
+    r = eng.run("gateway/install.sh", DEST, str(eng.tmp / "key"), "--rollback", "--now")
+    assert r.returncode == 0, r.stdout + r.stderr
+    opt = eng.root / "opt/vox-gateway"
+    assert sha(opt / "vox-gateway") == sha(binaries[0]) and sha(opt / "vox-gateway.prev") == sha(binaries[1])
+    s = eng.state()
+    assert s["services"]["vox-gateway"] == "active" and s["gateway_starts"][-1] == {"sha256": sha(binaries[0]), "ok": True,
+                                                                                    "credentials": sorted(CREDS)}
+    sysd = eng.calls("systemctl")
+    assert sysd.index("systemctl reset-failed vox-gateway") < sysd.index("systemctl restart vox-gateway")
+    # A rollback whose own restart fails says what is where, and that running the toggle again would put back what it rolled back from.
+    r = eng.run("gateway/install.sh", DEST, str(eng.tmp / "key"), "--rollback", "--now")
+    assert r.returncode == 1 and "FAIL  vox-gateway is not active" in r.stderr
+    assert f"/opt/vox-gateway/vox-gateway is vox-gateway p9b-test-2, sha256 {sha(binaries[1])}" in r.stderr
+    assert "the rollback's restart failed: do not run --rollback again" in r.stderr
+
+
+def test_the_same_build_again_keeps_the_build_before_for_rollback(gw_engine, binaries):
+    """A re-run with the build that runs (a renewed certificate, a listener moved, or L2 #16 installing what L1 installed) restarts the
+    gateway but swaps nothing, so vox-gateway.prev is still the build before and --rollback still means something."""
+    eng = gw_engine
+    first(eng, binaries[0])
+    r = install(eng, binaries[0], "--now")
+    assert r.returncode == 0 and "not swapped, so vox-gateway.prev is kept as it was (none yet)" in r.stdout, r.stdout + r.stderr
+    opt = eng.root / "opt/vox-gateway"
+    assert not (opt / "vox-gateway.prev").exists()
+    assert install(eng, binaries[1], "--now").returncode == 0
+    starts = len(eng.state()["gateway_starts"])
+    r = install(eng, binaries[1], "--admin", "10.10.0.60:8790", "--now")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"the same build as the one running (sha256 {sha(binaries[1])}): not swapped" in r.stdout
+    assert "vox-gateway.prev is kept as it was (the build before, for --rollback)" in r.stdout
+    assert sha(opt / "vox-gateway") == sha(binaries[1]) and sha(opt / "vox-gateway.prev") == sha(binaries[0])
+    assert not list(opt.glob("*.new"))
+    assert [x["sha256"] for x in eng.state()["gateway_starts"][starts:]] == [sha(binaries[1])]       # restarted all the same
+    assert "ok    vox-gateway listens on 10.10.0.60:8790 (admin API) and 10.10.0.60:8443 (devices) only" in r.stdout
 
 
 def test_when_idle_waits_for_the_calls_to_end_and_gives_up_without_swapping(gw_engine, binaries):

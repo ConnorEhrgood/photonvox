@@ -208,9 +208,49 @@ def gateway_start(s: dict) -> str:
         shutil.copy(os.path.join(creds, c), os.path.join(run, c))
     env = {**gateway_env(), "CREDENTIALS_DIRECTORY": run, "STATE_DIRECTORY": "/var/lib/vox-gateway", "RUNTIME_DIRECTORY": "/run/vox-gateway"}
     r = subprocess.run([binary, "-check"], env=env, capture_output=True, text=True)
-    s.setdefault("gateway_starts", []).append({"sha256": hashlib.sha256(open(binary, "rb").read()).hexdigest(), "ok": r.returncode == 0,
-                                               "credentials": sorted(loaded)})
-    return "active" if r.returncode == 0 else "failed"
+    sha = hashlib.sha256(open(binary, "rb").read()).hexdigest()
+    # A test can make a build fail when it starts although its -check passes (a listener address the host does not have, a sandbox option
+    # the container refuses): `gateway_fails_at_start` lists such builds by SHA-256.
+    ok = r.returncode == 0 and sha not in s.get("gateway_fails_at_start", [])
+    s.setdefault("gateway_starts", []).append({"sha256": sha, "ok": ok, "credentials": sorted(loaded)})
+    return "active" if ok else "failed"
+
+
+def unit_setting(name: str, default: str) -> str:
+    unit = os.path.join(ROOT, "etc/systemd/system/vox-gateway.service")
+    found = [ln.strip().split("=", 1)[1] for ln in open(unit) if ln.startswith(name + "=")] if os.path.exists(unit) else []
+    return found[-1] if found else default
+
+
+def gateway_systemd_start(s: dict) -> int:
+    """systemd's start of vox-gateway, with the unit's start limit (systemd.unit(5)): every start counts, manual ones too, and once
+    StartLimitBurst starts fall within StartLimitIntervalSec the unit is refused (start-limit-hit) until `reset-failed`. A failed start
+    under Restart=on-failure is retried every RestartSec; no time passes here, so the retries run out at once, as they have by the time
+    anyone reads the failure (five starts in about 25 s). The interval never ends here either: only reset-failed lifts the limit."""
+    burst = int(unit_setting("StartLimitBurst", "5"))
+    if s.get("gateway_start_limit_hit"):
+        print("Job for vox-gateway.service failed because the start limit was hit (systemctl reset-failed vox-gateway lifts it).",
+              file=sys.stderr)
+        s["services"]["vox-gateway"] = "failed"
+        return 1
+    window = s.setdefault("gateway_start_window", [])
+    if len(window) >= burst:
+        s["gateway_start_limit_hit"] = True
+        s["services"]["vox-gateway"] = "failed"
+        print("Job for vox-gateway.service failed because the start limit was hit.", file=sys.stderr)
+        return 1
+    window.append(len(s.get("gateway_starts", [])))
+    state = gateway_start(s)
+    if state == "failed" and unit_setting("Restart", "no") == "on-failure":
+        while len(window) < burst:                    # the retries, RestartSec apart
+            window.append(len(s.get("gateway_starts", [])))
+            if gateway_start(s) == "active":
+                state = "active"
+                break
+        else:
+            s["gateway_start_limit_hit"] = True
+    s["services"]["vox-gateway"] = state
+    return 0 if state == "active" else 1
 
 
 def systemctl(args: list[str]) -> int:
@@ -220,9 +260,15 @@ def systemctl(args: list[str]) -> int:
     if args[:1] == ["is-active"]:
         print(s["services"].get(args[1], "inactive"))
         rc = 0 if s["services"].get(args[1]) == "active" else 3
+    elif args[:1] == ["reset-failed"]:
+        unit = args[1].removesuffix(".service")
+        if unit == "vox-gateway":
+            s.pop("gateway_start_limit_hit", None)
+            s["gateway_start_window"] = []
+        if s["services"].get(unit) == "failed":
+            s["services"][unit] = "inactive"
     elif args[:1] in (["restart"], ["start"]) and args[1].removesuffix(".service") == "vox-gateway":
-        s["services"]["vox-gateway"] = gateway_start(s)
-        rc = 0 if s["services"]["vox-gateway"] == "active" else 1
+        rc = gateway_systemd_start(s)
     elif args[:1] in (["restart"], ["start"]):
         unit = args[1].removesuffix(".service")
         s["services"][unit] = "active"
