@@ -11,7 +11,8 @@ engine/staging/apps-profile.sh. Pure and stdlib only: the shell script runs SQL 
 
 What the profile is: internal's enabled settings, minus every apply-* ACL, every setting that opens or changes a listener (the WS and WSS
 bindings, TLS, alias, bind-params), plus fixed overrides (overrides()).
-It binds SIP and WS on 127.0.0.1 only (5090, 5091: free on staging, SPIKES §2e), and lists codecs literally with Opus first. The candidate
+It binds SIP and WS on 127.0.0.1 only (5190, 5191: free on staging; not 5090/5091, which staging's guard table inet vox_guard drops
+because it counts 127.0.0.1 among the public addresses SIP ports 5060-5099 may not reach, found in L1 2026-12-12), and lists codecs literally with Opus first. The candidate
 ACL is the only difference between the targets: rfc1918.auto on staging (all private addresses), wan.auto in production (SPIKES §2a).
 
 The event guard's loopback allow (SPIKES §2e "FusionPBX's event guard") is in the same render: an access control `photonvox-local` with one
@@ -27,7 +28,7 @@ import re
 import sys
 import uuid
 
-SIP_PORT, WS_PORT = 5090, 5091
+SIP_PORT, WS_PORT = 5190, 5191
 LOOPBACK = "127.0.0.1"
 CODECS = "OPUS,G722,PCMU,PCMA"
 TARGETS = {"staging": "rfc1918.auto", "production": "wan.auto"}
@@ -42,7 +43,7 @@ def overrides(target: str) -> list[tuple[str, str]]:
     return [
         ("sip-ip", LOOPBACK), ("sip-port", str(SIP_PORT)), ("ws-binding", f"{LOOPBACK}:{WS_PORT}"),
         # internal's ext-sip-ip ($${external_sip_ip}) would make FreeSWITCH advertise its LAN address in the profile's URL, Contact and
-        # Via towards the gateway on 127.0.0.1 (seen in L1 on CT 610: sip:mod_sofia@10.10.0.60:5090). Media keeps ext-rtp-ip.
+        # Via towards the gateway on 127.0.0.1 (seen in L1 on CT 610: sip:mod_sofia@10.10.0.60:5090, before the ports moved). Media keeps ext-rtp-ip.
         ("ext-sip-ip", LOOPBACK),
         ("inbound-codec-prefs", CODECS), ("outbound-codec-prefs", CODECS),
         ("apply-candidate-acl", TARGETS[target]),

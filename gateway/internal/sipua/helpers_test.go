@@ -80,7 +80,7 @@ func TestSipgoLogsGoThroughTheRedactingLogger(t *testing.T) {
 }
 
 func TestNewRefusesAnAddressItCannotUse(t *testing.T) {
-	for _, u := range []string{"wss://127.0.0.1:5091", "ws://127.0.0.1", "ws://127.0.0.1:x", "http://127.0.0.1:5091", "::"} {
+	for _, u := range []string{"wss://127.0.0.1:5191", "ws://127.0.0.1", "ws://127.0.0.1:x", "http://127.0.0.1:5191", "::"} {
 		if _, err := New(Config{FSWS: u}, &handler{}); err == nil {
 			t.Errorf("%s was taken", u)
 		}

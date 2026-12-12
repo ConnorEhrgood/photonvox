@@ -42,7 +42,7 @@ state() { ap read-sql --hostname "$H" | on "$PSQL"; }
 field() { python3 -c "import json, sys; v = json.load(sys.stdin)[sys.argv[1]]; print(len(v) if isinstance(v, list) else v)" "$1"; }
 running() { on "fs_cli -x 'sofia status'" | grep -E "^[[:space:]]*$1[[:space:]]+profile[[:space:]].*RUNNING" > /dev/null; }   # grep reads it all: no SIGPIPE under pipefail
 count() { on "fs_cli -x 'show $1 count'" | grep -oE '[0-9]+ total' | head -n 1 | cut -d' ' -f1; }
-on_ports() { on "ss -H -lntup" | awk '$5 ~ /:(5090|5091)$/'; }
+on_ports() { on "ss -H -lntup" | awk '$5 ~ /:(5190|5191)$/'; }
 backup() { printf '%s\n' "$1" | on "umask 077; mkdir -p $B && cat > $B/apps-profile.bak-a1-$TS.json"; echo "backup: $B/apps-profile.bak-a1-$TS.json on the engine"; }
 wait_for() {   # wait_for <profile> up|down
   local i
@@ -79,7 +79,7 @@ case "$CMD" in
       running apps && echo "apps profile: running" || echo "apps profile: not running"
     fi
     ports=$(on_ports)
-    [ -z "$ports" ] && echo "ports 5090 and 5091: free" || { echo "ports 5090 and 5091 in use:"; sed 's/^/  /' <<<"$ports"; }
+    [ -z "$ports" ] && echo "ports 5190 and 5191: free" || { echo "ports 5190 and 5191 in use:"; sed 's/^/  /' <<<"$ports"; }
     echo "media: the apps profile advertises what internal does (rtp-ip and ext-rtp-ip are cloned; a client on 127.0.0.1 is outside" \
       "localnet.auto, so FreeSWITCH's SDP to the gateway carries EXT-RTP-IP):"
     on "fs_cli -x 'sofia status profile internal'" | grep -iE '^(RTP-IP|EXT-RTP-IP|SIP-IP|EXT-SIP-IP)[[:space:]]' | sed 's/^/  /' || true
@@ -93,7 +93,7 @@ case "$CMD" in
         || { printf '%s\n' "$d" >&2; echo "STOP: an apps profile is in the database and differs from the render (above): undo first; nothing changed or started" >&2; exit 1; }
       echo "the apps rows are already there, as rendered: not written again"
     else
-      [ -z "$(on_ports)" ] || { echo "STOP: something listens on 5090 or 5091 (check lists it); nothing changed" >&2; exit 1; }
+      [ -z "$(on_ports)" ] || { echo "STOP: something listens on 5190 or 5191 (check lists it); nothing changed" >&2; exit 1; }
       SQL=$(printf '%s\n' "$S" | ap render --target $TARGET)
       backup "$S"
       printf '%s\n' "$SQL" | on "$PSQL" > /dev/null

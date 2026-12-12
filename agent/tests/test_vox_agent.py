@@ -339,7 +339,7 @@ def test_each_registration_says_whether_it_answers_pings_three_ways(agent, monke
 
 def test_registrations_on_every_running_profile_carry_their_profile(agent, monkeypatch):
     """The app's profile (`apps`, SPIKES §2b) and a trunk's own profile are read like `internal`; a stopped profile is not read."""
-    monkeypatch.setitem(REPLIES, "sofia status", REPLIES["sofia status"] + "  apps  profile  sip:mod_sofia@127.0.0.1:5090  RUNNING (0)\n"
+    monkeypatch.setitem(REPLIES, "sofia status", REPLIES["sofia status"] + "  apps  profile  sip:mod_sofia@127.0.0.1:5190  RUNNING (0)\n"
                         "  htc  profile  sip:mod_sofia@10.10.0.60:5082  DOWN (0)\n")
     monkeypatch.setitem(REPLIES, "sofia xmlstatus profile apps reg", _registrations(
         "<registration><user>101@x.test</user><agent>PhotonVox-Gateway/0.1.0 device=4b1c</agent><status>Registered(TCP) expsecs(60)</status>"

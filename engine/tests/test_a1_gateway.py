@@ -158,7 +158,7 @@ def test_the_staging_settings_pass_the_gateways_own_check_and_bind_per_the_plan(
                                                                                          .read_text(), re.S).group(1)))
     assert set(env) <= known and not [k for k in env if re.search(r"(?i)secret|password|credential|key", k)]
     assert env["VOX_GATEWAY_ADMIN_LISTEN"] == ADMIN and env["VOX_GATEWAY_PUBLIC_LISTEN"] == PUBLIC and env["VOX_GATEWAY_PUBLIC_NAMES"] == PUBLIC
-    assert env["VOX_GATEWAY_FS_WS"] == "ws://127.0.0.1:5091" and env["VOX_GATEWAY_ORIGINS"] == "http://localhost:5183"
+    assert env["VOX_GATEWAY_FS_WS"] == "ws://127.0.0.1:5191" and env["VOX_GATEWAY_ORIGINS"] == "http://localhost:5183"
     assert env["VOX_GATEWAY_AGENT_URL"] == "http://10.10.0.60:8780" and env["VOX_GATEWAY_PARK_CODE"] == "*5900"
     # The dev stack's staging instance, the one its seeds publish to (so a push names the instance this gateway serves).
     for seed in ("dev_entry_seed.py", "dev_a1_seed.py"):

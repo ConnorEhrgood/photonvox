@@ -72,7 +72,7 @@ def test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_lite
     for n, v in rows:
         got.setdefault(n, []).append(v)
     assert len(rows) == int(re.search(r"did not get its (\d+) settings", sql).group(1)) == len(ap.plan(st, target))
-    assert got["sip-ip"] == ["127.0.0.1"] and got["sip-port"] == ["5090"] and got["ws-binding"] == ["127.0.0.1:5091"]
+    assert got["sip-ip"] == ["127.0.0.1"] and got["sip-port"] == ["5190"] and got["ws-binding"] == ["127.0.0.1:5191"]
     assert not FORBIDDEN_NAMES & set(got) and not [n for n in got if n == "tls" or n.startswith("tls-")]
     assert [n for n in got if n.startswith("apply-")] == ["apply-candidate-acl"]
     assert got["apply-candidate-acl"] == [{"staging": "rfc1918.auto", "production": "wan.auto"}[target]]
@@ -135,7 +135,7 @@ def test_the_diff_shows_every_change_against_internal():
     out = ap.diff(internal_state(), "staging")
     for line in ("changed  sip-ip: $${local_ip_v4}  ->  127.0.0.1", "changed  inbound-codec-prefs: $${global_codec_prefs}  ->  OPUS,G722",
                  "removed  wss-binding (:7443)", "removed  apply-inbound-acl (providers)", "removed  apply-nat-acl (nat.auto)",
-                 "removed  tls-sip-port (5061)", "added    ws-binding = 127.0.0.1:5091", "added    multiple-registrations = contact",
+                 "removed  tls-sip-port (5061)", "added    ws-binding = 127.0.0.1:5191", "added    multiple-registrations = contact",
                  "adds access control photonvox-local"):
         assert line in out, line
     assert "(hidden)" not in out.split("kept", 1)[1]
@@ -143,12 +143,12 @@ def test_the_diff_shows_every_change_against_internal():
 
 def test_verify_fs_reads_freeswitch_and_the_sockets():
     status = ("                     Name\t   Type\tData\tState\n" + "\n".join(
-        f"{n:>25}\tprofile\tsip:mod_sofia@{a}\tRUNNING (0)" for n, a in [("internal", "10.10.0.60:5060"), ("apps", "127.0.0.1:5090")]))
-    detail = ("Name             \tapps\nURL              \tsip:mod_sofia@127.0.0.1:5090\n"
-              "WS-BIND-URL      \tsip:mod_sofia@127.0.0.1:5091;transport=ws\nCODECS IN        \tOPUS,G722,PCMU,PCMA\n"
+        f"{n:>25}\tprofile\tsip:mod_sofia@{a}\tRUNNING (0)" for n, a in [("internal", "10.10.0.60:5060"), ("apps", "127.0.0.1:5190")]))
+    detail = ("Name             \tapps\nURL              \tsip:mod_sofia@127.0.0.1:5190\n"
+              "WS-BIND-URL      \tsip:mod_sofia@127.0.0.1:5191;transport=ws\nCODECS IN        \tOPUS,G722,PCMU,PCMA\n"
               "CODECS OUT       \tOPUS,G722,PCMU,PCMA\n")
-    ss = ('tcp LISTEN 0 4096 127.0.0.1:5091 0.0.0.0:* users:(("freeswitch",pid=1,fd=2))\n'
-          'udp UNCONN 0 0 127.0.0.1:5090 0.0.0.0:* users:(("freeswitch",pid=1,fd=3))\n'
+    ss = ('tcp LISTEN 0 4096 127.0.0.1:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=2))\n'
+          'udp UNCONN 0 0 127.0.0.1:5190 0.0.0.0:* users:(("freeswitch",pid=1,fd=3))\n'
           'tcp LISTEN 0 4096 10.10.0.60:5060 0.0.0.0:* users:(("freeswitch",pid=1,fd=4))\n')
     assert all(ok for ok, _ in ap.verify_fs(status, detail, ss))
     # mod_sofia prints no WSS-BIND-URL, TLS-URL or TLS-BIND-URL key when those are unset (the detail above has none), and an empty one
@@ -160,9 +160,9 @@ def test_verify_fs_reads_freeswitch_and_the_sockets():
         "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss),
         "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss),
         "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss),
-        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5091 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n'),
-        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5090 [::]:* users:(("freeswitch",pid=1,fd=6))\n'),
-        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5091", "10.10.0.60:5091"), ss),
+        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n'),
+        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5190 [::]:* users:(("freeswitch",pid=1,fd=6))\n'),
+        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5191", "10.10.0.60:5191"), ss),
     }
     for why, results in bad.items():
         assert not all(ok for ok, _ in results), why
@@ -235,15 +235,15 @@ def test_the_sql_stops_when_the_guards_list_is_not_what_it_writes_or_a_port_is_t
     db("delete from v_sip_profile_settings where sip_profile_uuid in (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'apps')")
     db("delete from v_sip_profile_domains where sip_profile_uuid in (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'apps')")
     db("delete from v_sip_profiles where sip_profile_name = 'apps'")
-    db("update v_sip_profile_settings set sip_profile_setting_value = '5090' where sip_profile_setting_name = 'sip-port' and sip_profile_uuid = "
+    db("update v_sip_profile_settings set sip_profile_setting_value = '5190' where sip_profile_setting_name = 'sip-port' and sip_profile_uuid = "
        "(select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
-    with pytest.raises(ap.Stop, match="another enabled profile uses port 5090"):
+    with pytest.raises(ap.Stop, match="another enabled profile uses port 5190"):
         ap.render(_read(db), "staging", TEMPLATE)                               # seen in the read, so nothing is written
     r = _psql(db, sql, check=False)                    # and again inside the transaction (a change since the SQL was rendered)
     assert r.returncode != 0 and "another profile uses port" in r.stderr
-    db("update v_sip_profile_settings set sip_profile_setting_value = '5080' where sip_profile_setting_value = '5090' and sip_profile_uuid = "
+    db("update v_sip_profile_settings set sip_profile_setting_value = '5080' where sip_profile_setting_value = '5190' and sip_profile_uuid = "
        "(select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
-    db("update v_sip_profile_settings set sip_profile_setting_value = '10.10.0.60:5091', sip_profile_setting_enabled = true "
+    db("update v_sip_profile_settings set sip_profile_setting_value = '10.10.0.60:5191', sip_profile_setting_enabled = true "
        "where sip_profile_setting_name = 'ws-binding' and sip_profile_uuid = (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'internal')")
     with pytest.raises(ap.Stop, match="another enabled profile uses port"):
         ap.render(_read(db), "staging", TEMPLATE)
@@ -256,7 +256,7 @@ def test_verify_db_fails_on_every_unsafe_setting(db):
         (f"insert into v_sip_profile_settings values (gen_random_uuid(), {apps}, 'apply-inbound-acl', 'providers', false)", "no wss-binding"),
         (f"insert into v_sip_profile_settings values (gen_random_uuid(), {apps}, 'wss-binding', ':7443', true)", "no wss-binding"),
         (f"update v_sip_profile_settings set sip_profile_setting_value = '0.0.0.0' where sip_profile_setting_name = 'sip-ip' and sip_profile_uuid = {apps}", "sip-ip"),
-        (f"update v_sip_profile_settings set sip_profile_setting_value = ':5091' where sip_profile_setting_name = 'ws-binding' and sip_profile_uuid = {apps}", "ws-binding"),
+        (f"update v_sip_profile_settings set sip_profile_setting_value = ':5191' where sip_profile_setting_name = 'ws-binding' and sip_profile_uuid = {apps}", "ws-binding"),
         (f"update v_sip_profile_settings set sip_profile_setting_value = '$${{global_codec_prefs}}' where sip_profile_setting_name = 'inbound-codec-prefs' and sip_profile_uuid = {apps}", "codec"),
         ("update v_sip_profile_settings set sip_profile_setting_value = 'photonvox-local' where sip_profile_setting_name = 'apply-inbound-acl' and "
          "sip_profile_uuid = (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')", "applies photonvox-local"),
@@ -290,7 +290,7 @@ def _reset(db) -> None:
 def test_apps_profile_check_reads_only_and_renders_for_review(engine):
     r = engine.run("engine/staging/apps-profile.sh", "check")
     assert r.returncode == 0, r.stderr
-    assert "removed  apply-inbound-acl (providers)" in r.stdout and "ports 5090 and 5091: free" in r.stdout
+    assert "removed  apply-inbound-acl (providers)" in r.stdout and "ports 5190 and 5191: free" in r.stdout
     assert "EXT-RTP-IP" in r.stdout and "registrations 22, calls 2" in r.stdout
     sql = (engine.tmp / "state-dir/apps-profile.sql").read_text()
     assert inserted_settings(sql) and "vox-staging" in sql
@@ -304,14 +304,14 @@ def test_apps_profile_apply_writes_clears_the_cache_starts_without_a_restart_and
     r = engine.run("engine/staging/apps-profile.sh", "apply")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "started without a FreeSWITCH restart" in r.stdout and "FAIL" not in r.stdout
-    assert "ok    every socket on 5090 and 5091 is on 127.0.0.1" in r.stdout and "ok    registrations not fewer than before (22 -> 22)" in r.stdout
+    assert "ok    every socket on 5190 and 5191 is on 127.0.0.1" in r.stdout and "ok    registrations not fewer than before (22 -> 22)" in r.stdout
     fs = [c.split(" ", 1)[1] for c in engine.calls("fs_cli")]
     assert fs.index("reloadxml") < fs.index("sofia profile apps start")
     assert not [c for c in fs if "restart" in c or "internal" in c and "status" not in c]           # never a restart, never internal
     assert not [c for c in engine.calls("systemctl") if "restart" in c]
     rm = [c for c in engine.calls("ssh") if c.startswith("ssh rm -f ") and "vox-staging.configuration.sofia.conf" in c]
     assert rm and not (engine.root / "var/cache/fusionpbx/vox-staging.configuration.sofia.conf").exists()
-    assert engine.state()["running"]["apps"]["sip"] == ["127.0.0.1", 5090]
+    assert engine.state()["running"]["apps"]["sip"] == ["127.0.0.1", 5190]
     backups = list((engine.root / "root/photonvox-a1").glob("apps-profile.bak-a1-*.json"))
     assert len(backups) == 1 and json.loads(backups[0].read_text())["internal"]
     assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
@@ -345,10 +345,10 @@ def test_apps_profile_stops_when_the_profile_does_not_start_and_restarts_only_wh
 
 def test_apps_profile_apply_stops_on_a_taken_port_or_a_different_profile(engine):
     s = engine.state()
-    s["extra_listeners"].append(["tcp", "LISTEN", "0.0.0.0:5091", "node"])
+    s["extra_listeners"].append(["tcp", "LISTEN", "0.0.0.0:5191", "node"])
     engine.write_state(s)
     r = engine.run("engine/staging/apps-profile.sh", "apply")
-    assert r.returncode == 1 and "listens on 5090 or 5091" in r.stderr
+    assert r.returncode == 1 and "listens on 5190 or 5191" in r.stderr
     assert engine.db("select count(*) from v_sip_profiles where sip_profile_name = 'apps'") == [(0,)]
     s["extra_listeners"].pop()
     engine.write_state(s)
@@ -764,7 +764,7 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
         assert r.returncode == 0, (script, r.stdout, r.stderr)
     rc, oks, fails = _check(engine)
     assert rc == 0 and not fails, fails
-    for want in ("apps: every socket on 5090 and 5091 is on 127.0.0.1", "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist",
+    for want in ("apps: every socket on 5190 and 5191 is on 127.0.0.1", "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist",
                  "coturn allows one peer: FreeSWITCH's media address 10.10.0.60", "iptables: TCP 8782 is accepted from 10.10.0.80 only",
                  "coturn takes only the shared secret's credentials", "coturn relays UDP only (no-tcp-relay)",
                  "coturn's relay reaches 10.10.0.60 on FreeSWITCH's RTP range 16384:32768 only (UDP from relay ports 49152-49407 to other "
@@ -779,7 +779,7 @@ def test_staging_check_passes_before_and_after_a1_is_installed(engine):
     ("blocked", "the event guard blocked 127.0.0.1"),
     ("applied", "photonvox-local is applied"),
     ("no guard", "one wrong gateway password would block localhost"),
-    ("wildcard apps", "apps: every socket on 5090 and 5091 is on 127.0.0.1"),
+    ("wildcard apps", "apps: every socket on 5190 and 5191 is on 127.0.0.1"),
     ("new profile", "a new SIP profile is running: lab"),
     ("new public port", "FreeSWITCH listens for SIP off loopback on a new port: 5070"),
     ("banned", "fail2ban banned 127.0.0.1 in: fusionpbx"),
@@ -811,7 +811,7 @@ def test_staging_check_fails_on_each_thing_a1_must_never_open(engine, breakage, 
     elif breakage == "no guard":
         engine.db("delete from v_access_control_nodes where node_cidr = '127.0.0.1/32'")
     elif breakage == "wildcard apps":
-        s["extra_listeners"].append(["tcp", "LISTEN", "0.0.0.0:5091", "freeswitch"])
+        s["extra_listeners"].append(["tcp", "LISTEN", "0.0.0.0:5191", "freeswitch"])
     elif breakage == "new profile":
         s["running"]["lab"] = {"sip": ["10.10.0.60", 5070], "ws": None, "wss": None}
     elif breakage == "new public port":
@@ -892,3 +892,9 @@ def test_no_script_prints_a_secret(engine):
         assert "canary" not in text, where
         assert secret not in text, where
     assert "static-auth-secret" not in printed
+
+
+def test_the_apps_ports_stay_out_of_the_staging_guards_sip_range():
+    # Staging's guard (table inet vox_guard, Connor's; never touched) drops TCP and UDP to ports 5060-5099 for any address outside
+    # 10/8, 172.16/12 and 192.168/16, and 127.0.0.1 is outside them: the gateway's connection to 127.0.0.1:5091 was dropped in L1.
+    assert not any(5060 <= p <= 5099 for p in (ap.SIP_PORT, ap.WS_PORT))

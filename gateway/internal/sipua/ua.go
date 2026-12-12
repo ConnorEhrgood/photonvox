@@ -37,7 +37,7 @@ var ErrNoLink = errors.New("sipua: no connection to FreeSWITCH")
 
 // Config is the user agent's settings.
 type Config struct {
-	FSWS      string // VOX_GATEWAY_FS_WS: ws://127.0.0.1:5091
+	FSWS      string // VOX_GATEWAY_FS_WS: ws://127.0.0.1:5191
 	UserAgent string // the User-Agent header: PhotonVox-gateway/<version>
 	Log       *slog.Logger
 	Timings   Timings

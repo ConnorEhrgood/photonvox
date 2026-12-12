@@ -121,7 +121,7 @@ func Load(environ []string) (*Config, error) {
 		PublicNames:  l.list("VOX_GATEWAY_PUBLIC_NAMES", true, 16, publicName),
 		Origins:      l.list("VOX_GATEWAY_ORIGINS", false, 16, origin),
 		AdminListen:  l.str("VOX_GATEWAY_ADMIN_LISTEN", "", "must be a private or loopback ip:port, never a wildcard or a public address", insideIPPort),
-		FSWS:         l.str("VOX_GATEWAY_FS_WS", "ws://127.0.0.1:5091", "must be ws:// or wss:// on a loopback address", loopbackWS),
+		FSWS:         l.str("VOX_GATEWAY_FS_WS", "ws://127.0.0.1:5191", "must be ws:// or wss:// on a loopback address", loopbackWS),
 		STUNURLs:     l.list("VOX_GATEWAY_STUN_URLS", false, 4, matcher(reSTUN)),
 		TURNURLs:     l.list("VOX_GATEWAY_TURN_URLS", false, 4, matcher(reTURN)),
 		TURNTTL:      l.duration("VOX_GATEWAY_TURN_TTL", "4h", time.Minute, 24*time.Hour),
