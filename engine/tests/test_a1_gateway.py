@@ -176,8 +176,9 @@ def test_the_staging_settings_pass_the_gateways_own_check_and_bind_per_the_plan(
 
 def test_the_live_settings_are_refused_until_their_placeholders_are_filled_then_pass(binaries, tmp_path):
     """engine/live/vox-gateway-live.env (GATE A1a's proposal, P12) holds placeholders for what only Connor or production knows (live-a's
-    instance id, the public name): the gateway's own -check, which gateway/install.sh runs on the runner first, refuses it as it is, so it
-    can never be installed half-filled. Filled in, it passes, and it names every setting staging's file does."""
+    instance id, the public name, which the STUN and TURN servers' URLs name too): the gateway's own -check, which gateway/install.sh runs
+    on the runner first, refuses it as it is and half filled, so it can never be installed so. Filled in, it passes, and it names every
+    setting staging's file does."""
     text = (REPO / "engine/live/vox-gateway-live.env").read_text()
     env = dict(ln.split("=", 1) for ln in text.splitlines() if ln and not ln.startswith("#"))
     staging = dict(ln.split("=", 1) for ln in STAGING_ENV.read_text().splitlines() if ln and not ln.startswith("#"))
@@ -195,6 +196,11 @@ def test_the_live_settings_are_refused_until_their_placeholders_are_filled_then_
                                    env={**e, "CREDENTIALS_DIRECTORY": str(creds), "STATE_DIRECTORY": "/var/lib/vox-gateway"})
     r = run(env)
     assert r.returncode != 0 and "VOX_GATEWAY_INSTANCE_ID" in r.stderr and "VOX_GATEWAY_PUBLIC_NAMES" in r.stderr, r.stdout + r.stderr
+    # Half filled (P12 review): the instance id and the public name's own line, but the name left in the STUN and TURN servers' URLs.
+    half = {**env, "VOX_GATEWAY_INSTANCE_ID": "7a6b0000-0000-4000-8000-0000000000a1", "VOX_GATEWAY_PUBLIC_NAMES": "live-a.gw.photoninfra.xyz:8443"}
+    r = run(half)
+    assert r.returncode != 0 and "VOX_GATEWAY_STUN_URLS" in r.stderr and "VOX_GATEWAY_TURN_URLS" in r.stderr, r.stdout + r.stderr
+    assert "VOX_GATEWAY_INSTANCE_ID" not in r.stderr and "VOX_GATEWAY_PUBLIC_NAMES" not in r.stderr, r.stderr
     filled = {k: v.replace("<live-a's pbx_instance id>", "7a6b0000-0000-4000-8000-0000000000a1").replace("<live-a.gw.photoninfra.xyz>",
                                                                                                          "live-a.gw.photoninfra.xyz")
               for k, v in env.items()}
