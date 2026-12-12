@@ -1,7 +1,8 @@
 """What the monitor keeps between cycles, as the database holds it (app/monitor/store.py; STEP5-PLAN WP4), with no database: every piece of
-a snapshot back equal to what was stored, the pane's columns, and a stored state that cannot be read starting the instance again from
-nothing. tests/unit/test_monitor_timelines.py runs every timeline again with the monitor restarted before every cycle; tests/api/
-test_monitor_models.py stores through the models in Postgres."""
+a snapshot back equal to what was stored, the pane's columns, a stored state that cannot be read starting the instance again from
+nothing, a problem's update holding only what the rules change, and the expectations read by phone system. tests/unit/
+test_monitor_timelines.py runs every timeline again with the monitor restarted before every cycle; tests/api/test_monitor_models.py stores
+through the models in Postgres."""
 import json
 import uuid
 from dataclasses import fields, replace
@@ -11,7 +12,8 @@ import pytest
 
 from app.monitor import store
 from app.monitor.classify import Device
-from app.monitor.rules import Endpoint, Event, GatewayState, InstanceState, Problem, Snapshot, StatusRead, endpoint_id
+from app.monitor.rules import (KINDS, RECOVER_AFTER, Cycle, Endpoint, Event, GatewayState, InstanceState, Problem, Snapshot, StatusRead,
+                               Tracked, Want, endpoint_id, track)
 
 T0 = datetime(2026, 12, 11, 15, 0, 0, 123456, tzinfo=timezone.utc)
 IID, PS, TENANT, SITE = (str(uuid.uuid4()) for _ in range(4))
@@ -132,7 +134,8 @@ def test_a_phone_systems_state_comes_back_or_starts_again():
     assert store.system_state(SNAP, "another") == {"live_at": None, "live_failing": None}
     assert store.system_from_state({"live_at": None, "live_failing": None}) == (None, None)
     for bad in (None, {}, {"live_at": "now", "live_failing": None}, {"live_at": None, "live_failing": [None, "x"]},
-                {"live_at": None, "live_failing": "x"}):
+                {"live_at": None, "live_failing": "x"},
+                {"live_at": None, "live_failing": []}, {"live_at": None, "live_failing": [at(0).isoformat()]}):   # too short
         assert store.system_from_state(bad) == (None, None), bad
 
 
@@ -158,3 +161,71 @@ def test_a_time_without_its_offset_is_refused():
     with pytest.raises(ValueError, match="without its offset"):
         store._dt("2026-12-11T15:00:00")
     assert store._dt(None) is None and store._dt(at(0).isoformat()) == at(0)
+
+
+# ---- a problem's writers ----
+
+FIXED = ("id", "kind", "subject", "audience", "whose", "severity", "opened_at", "tenant_id", "instance_id")     # set once, at the insert
+
+
+def test_every_problem_column_has_one_writer():
+    names = [f.name for f in fields(Problem)]
+    assert sorted(names) == sorted(FIXED + store.PROBLEM_RULES + store.PROBLEM_OTHERS)
+    assert len(set(FIXED + store.PROBLEM_RULES + store.PROBLEM_OTHERS)) == len(names)
+
+
+def test_track_changes_a_stored_problem_only_in_what_problem_updates_writes():
+    """Kept (with new words, data and site), cleared, closed after its hold, closed by force, held while frozen, and a kind with no hold:
+    every other column comes out as it went in, so leaving it out of the update loses nothing."""
+    open_ = replace(PROBLEM, cleared_at=None, closed_at=None, close_reason=None)
+    want = Want(PROBLEM.kind, PROBLEM.subject, "Main campus is still offline.", at(-900), tenant_id=TENANT, site_id=str(uuid.uuid4()),
+                data={"phones": 4})
+    call = replace(open_, kind="emergency_call", subject="call:x")
+    now = at(60)
+    outs = [track([open_], [want], now).kept, track([open_], [], now).cleared, track([replace(open_, cleared_at=now - RECOVER_AFTER)], [], now).closed,
+            track([open_], [], now, forced={open_.subject: "removed"}).closed, track([open_], [], now, frozen={open_.subject}).kept,
+            track([call], [], now).closed]
+    assert [len(o) for o in outs] == [1] * len(outs) and KINDS["emergency_call"].hold.total_seconds() == 0
+    for out, before in zip(outs, [open_] * 5 + [call]):
+        changed = [f.name for f in fields(Problem) if getattr(out[0], f.name) != getattr(before, f.name)]
+        assert set(changed) <= set(store.PROBLEM_RULES), changed
+    assert {f for o in outs for f in store.PROBLEM_RULES if getattr(o[0], f) != getattr(open_, f)} >= {"words", "data", "site_id",
+                                                                                                       "last_seen_at", "cleared_at"}
+
+
+def test_an_update_holds_the_id_and_what_the_rules_change_and_never_the_notices_nor_the_acknowledgement():
+    row = store.problem_updates(PROBLEM)
+    assert list(row) == ["id", *store.PROBLEM_RULES]
+    assert row["id"] == uuid.UUID(PROBLEM.id) and row["site_id"] == uuid.UUID(PROBLEM.site_id) and row["data"] == dict(PROBLEM.data)
+    assert not set(row) & set(store.PROBLEM_OTHERS)
+    assert set(store.problem_columns(PROBLEM)) >= set(store.PROBLEM_OTHERS)          # the insert has them all (null for a new problem)
+    with pytest.raises(ValueError, match="has no id"):
+        store.problem_updates(replace(PROBLEM, id=None))
+
+
+def test_problems_just_opened_get_ids_the_same_in_the_cycle_and_its_snapshot():
+    kept = replace(PROBLEM, closed_at=None, close_reason=None)
+    opened = replace(PROBLEM, kind="phone_offline", subject="endpoint:x", id=None, closed_at=None, close_reason=None, notified_at=None,
+                     acknowledged_at=None, acknowledged_by=None, note=None)
+    stray = replace(opened, kind="emergency_call", subject="call:y")              # one without an id that this cycle did not open: left
+    c = Cycle(Snapshot(InstanceState(IID), problems=(kept, opened, stray)), (), Tracked(opened=(opened,), kept=(kept,)), None, {})
+    named = store.with_problem_ids(c, new_id=lambda: "p-1")
+    assert named.tracked.opened == (replace(opened, id="p-1"),) and named.tracked.kept == (kept,)
+    assert named.snapshot.problems == (kept, replace(opened, id="p-1"), stray)
+    assert store.with_problem_ids(named, new_id=lambda: "p-2") == named               # named once
+    by_default = store.with_problem_ids(c)                                         # a fresh UUID, as text like every id in the rules
+    assert by_default.tracked.opened[0].id == str(uuid.UUID(by_default.tracked.opened[0].id)) == by_default.snapshot.problems[1].id
+
+
+def test_expectations_are_read_by_phone_system_and_endpoint_together():
+    """A row under another phone system with this one's endpoint id (staff may write one for any id) never sets this one's endpoint."""
+    other = str(uuid.uuid4())
+
+    class Row:
+        def __init__(self, **cols):
+            self.__dict__.update(cols)
+    rows = [{"phone_system_id": uuid.UUID(PS), "endpoint_id": uuid.UUID(ENDPOINT.id), "expect": "yes"},
+            Row(phone_system_id=uuid.UUID(other), endpoint_id=uuid.UUID(ENDPOINT.id), expect="no"),
+            Row(phone_system_id=uuid.UUID(PS), endpoint_id=uuid.UUID(endpoint_id(PS, "door", "gate")), expect="no")]
+    assert store.expects_of(PS, rows) == {ENDPOINT.id: "yes", endpoint_id(PS, "door", "gate"): "no"}
+    assert store.expects_of(other, rows) == {ENDPOINT.id: "no"} and store.expects_of(str(uuid.uuid4()), rows) == {}

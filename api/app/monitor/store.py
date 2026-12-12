@@ -1,7 +1,7 @@
 """What the monitor keeps of each engine between its cycles, as the database holds it (docs/STEP5-PLAN.md §3.9 and WP1's "What WP4 must
 store"; migration 0015). Pure: the rules' dataclasses (app/monitor/rules.py) become column values, and rows become the dataclasses again,
-equal to what was stored. The collector (WP5) loads an instance's Snapshot with `load`, runs rules.cycle(), and writes what the `*_columns`
-functions give; a restart of the monitor, a deploy or the advisory lock's handover then loses nothing the next cycle needs.
+equal to what was stored. The collector (WP5) loads an instance's Snapshot with `load`, runs rules.cycle(), and writes what the functions
+below give; a restart of the monitor, a deploy or the advisory lock's handover then loses nothing the next cycle needs.
 
 Where each piece lives:
 - `instance_health`: the pane's columns (`health_columns`: the instance's state and what the latest well `status` read said) and
@@ -11,8 +11,12 @@ Where each piece lives:
   progress, its latest error]} (`system_state`);
 - `endpoint_status`: one column per Endpoint field (`endpoint_columns`); devices as §3.9's JSON, which never holds an address
   (classify.scrub has already blanked the User-Agent);
-- `problem`: one column per Problem field, `since` (the trouble's own start) included (`problem_columns`);
-- `status_event`: one row per Event (`event_columns`).
+- `problem`: one column per Problem field, `since` (the trouble's own start) included. A problem `track` opened is inserted whole
+  (`problem_columns`, after `with_problem_ids` has named it); one it kept, cleared or closed is updated with only what the rules change
+  (`problem_updates`). The notices are alerts' (WP7) and the acknowledgement the API's: a snapshot's copy of them is only as fresh as its
+  load, so the monitor never writes them back;
+- `status_event`: one row per Event (`event_columns`);
+- `endpoint_setting`: read into a phone system's expectations by phone system and endpoint id together (`expects_of`).
 
 Times in JSON are ISO 8601 with their offset and microseconds, so a time comes back equal to the one stored. Ids are text in the rules and
 UUIDs in the database. A `rules_state` that cannot be read (one written by an older monitor, say) is read as nothing: the rules start that
@@ -22,18 +26,23 @@ closes nothing.
 from __future__ import annotations
 
 import uuid
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from app.monitor.classify import Device
-from app.monitor.rules import Endpoint, Event, GatewayState, InstanceState, Problem, Snapshot, StatusRead
+from app.monitor.rules import Cycle, Endpoint, Event, GatewayState, InstanceState, Problem, Snapshot, StatusRead
 
 DETAIL_MAX = 300           # status_event.detail
-UNREADABLE = (KeyError, TypeError, ValueError, AttributeError)
+UNREADABLE = (KeyError, TypeError, ValueError, AttributeError, IndexError)
 
 ENDPOINT_IDS = ("id", "tenant_id", "phone_system_id", "site_id")
 PROBLEM_IDS = ("id", "tenant_id", "site_id", "instance_id", "acknowledged_by")
+# A stored problem's columns by writer. The rules (rules.track) change only these after the insert; the kind, subject, audience, whose,
+# severity, organization, instance and opened_at never change. The notices are alerts' (WP7, as the system), the acknowledgement the API's
+# (migration 0015's column-level grant): the rules carry them unchanged, and the monitor never writes them.
+PROBLEM_RULES = ("words", "data", "site_id", "since", "last_seen_at", "cleared_at", "closed_at", "close_reason")
+PROBLEM_OTHERS = ("notified_at", "recovery_notified_at", "acknowledged_at", "acknowledged_by", "note")
 
 
 def _t(v: Optional[datetime]) -> Optional[str]:
@@ -204,7 +213,8 @@ def endpoint_from_row(row: Any) -> Endpoint:
 # ---- problems (problem) and events (status_event) ----
 
 def problem_columns(p: Problem) -> Dict[str, Any]:
-    """Every column; `id` only when the problem has one (a problem `track` opened has none until it is inserted)."""
+    """Every column, for the INSERT of a problem `track` has just opened (its notices and acknowledgement are still null); `id` only when
+    the problem has one, else the row's default gives it one (`with_problem_ids` names it first, for a monitor that keeps its snapshot)."""
     out: Dict[str, Any] = {}
     for f in fields(Problem):
         v = getattr(p, f.name)
@@ -212,6 +222,28 @@ def problem_columns(p: Problem) -> Dict[str, Any]:
             continue
         out[f.name] = _uuid(v) if f.name in PROBLEM_IDS else dict(v) if f.name == "data" else v
     return out
+
+
+def problem_updates(p: Problem) -> Dict[str, Any]:
+    """The UPDATE of a problem already stored (one `track` kept, cleared or closed): its id and what the rules change (PROBLEM_RULES), never
+    the notices nor the acknowledgement, which others may have written since this snapshot was loaded. The shape of SQLAlchemy's bulk
+    UPDATE by primary key: `session.execute(update(MonitorProblem), [problem_updates(p) for p in ...])`."""
+    if p.id is None:
+        raise ValueError(f"{p.kind} {p.subject} has no id: a problem track has just opened is inserted (problem_columns)")
+    cols = problem_columns(p)
+    return {k: cols[k] for k in ("id",) + PROBLEM_RULES}
+
+
+def with_problem_ids(c: Cycle, new_id: Callable[[], str] = lambda: str(uuid.uuid4())) -> Cycle:
+    """The cycle with an id for each problem `track` has just opened, the same in `tracked.opened` and in the next snapshot. Insert them with
+    these ids: a monitor that keeps its snapshot to the next cycle then updates the row it inserted, rather than inserting it again (which
+    the one-open-problem index refuses)."""
+    ids = {(p.kind, p.subject): new_id() for p in c.tracked.opened if p.id is None}
+
+    def named(p: Problem) -> Problem:
+        return replace(p, id=ids[(p.kind, p.subject)]) if p.id is None and (p.kind, p.subject) in ids else p
+    return replace(c, tracked=replace(c.tracked, opened=tuple(map(named, c.tracked.opened))),
+                   snapshot=replace(c.snapshot, problems=tuple(map(named, c.snapshot.problems))))
 
 
 def problem_from_row(row: Any) -> Problem:
@@ -252,3 +284,13 @@ def load(instance_id: str, health_rules_state: Optional[Mapping[str, Any]], syst
 def systems_of(snap: Snapshot) -> List[str]:
     """The phone systems whose system_status.rules_state the snapshot has something for."""
     return sorted(set(snap.live_at) | set(snap.live_failing))
+
+
+# ---- the admins' expectations (endpoint_setting) ----
+
+def expects_of(phone_system_id: str, rows: Iterable[Any]) -> Dict[str, str]:
+    """rules.System.expects for one phone system: endpoint id -> auto | yes | no, from endpoint_setting rows (model instances or mappings),
+    only those of this phone system. A row is keyed by phone system and endpoint id together; read by the endpoint id alone, a row written
+    under another phone system (staff may write one for any id) could set this phone system's endpoint to "no", which closes its problems
+    as not monitored."""
+    return {str(_get(r, "endpoint_id")): str(_get(r, "expect")) for r in rows if str(_get(r, "phone_system_id")) == phone_system_id}
