@@ -1,0 +1,19 @@
+{
+ "_source": "verified 2026-12-12 (line 1's fields as GDMS answered for an adopted HUEPC phone; MAC and values replaced)",
+ "data": {
+  "accountStatus": 1,
+  "sipAccountInfoList": [
+   {
+    "account": 1,
+    "sipUserId": "103",
+    "serverName": "HUEPC",
+    "sipServer": "huepc.pbx-pa.photoninfra.xyz",
+    "accountStatus": "Up",
+    "callStatus": "Idle",
+    "dnd": 0
+   }
+  ]
+ },
+ "msg": "",
+ "retCode": 0
+}

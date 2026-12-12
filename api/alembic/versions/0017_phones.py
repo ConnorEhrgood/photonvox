@@ -104,6 +104,7 @@ def upgrade() -> None:
         sa.Column("user_key", sa.String(40)),
         sa.Column("extension", sa.String(10)),
         sa.Column("state", sa.String(20), nullable=False, server_default="enrolling"),
+        sa.Column("adopted", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("gdms", pg.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb")),
         ts("gdms_checked_at"),
         ts("status_due_at"),

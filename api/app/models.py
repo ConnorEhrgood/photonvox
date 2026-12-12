@@ -398,6 +398,9 @@ class Phone(Base):
     extension: Mapped[Optional[str]] = mapped_column(String(10))
     # enrolling -> ready | failed ; ready -> removing -> removed (or back to ready when the removal fails)
     state: Mapped[str] = mapped_column(String(20), default="enrolling")
+    # Found in GDMS as it was (`gdms adopt`: HUEPC's phones, moved into Photon's GDMS organization by hand). PhotonVox only reads them: it
+    # never removes, re-provisions or changes one, and no enrollment step runs for it.
+    adopted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     gdms: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     gdms_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     status_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # a GDMS push notice asked for a fresh look

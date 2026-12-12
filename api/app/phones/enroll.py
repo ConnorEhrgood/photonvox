@@ -256,6 +256,10 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         return e.state if e else "missing"
     phone = db.get(Phone, e.phone_id)
     now = utcnow()
+    if phone.adopted:       # the routes never queue one: a second line, since nothing may be pushed to an adopted phone, and the phone is untouched
+        e.state, e.error_code, e.error = "failed", "adopted", "This phone was adopted as it was set up: PhotonVox changes nothing on it."
+        db.commit()
+        return e.state
     try:
         loaded = credentials.load(db)
         if loaded is None:

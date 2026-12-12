@@ -208,6 +208,8 @@ export interface PhoneCard {
   site_id: string
   user: { key: string; name: string; extension: string } | null
   state: PhoneState
+  /** Found in GDMS as it was set up (HUEPC's phones): shown, never changed or removed from here. */
+  adopted?: boolean
   steps: { added: boolean; online: boolean; registered: boolean }
   gdms: { status: string; account_status: string; firmware: string }
   error_code: string

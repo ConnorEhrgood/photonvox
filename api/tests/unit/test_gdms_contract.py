@@ -61,6 +61,7 @@ CALLS = {
     "device/delete": (lambda c: c.device_delete("000B82ED16CF"), "device-delete.request.json"),
     "device/account/configuration": (lambda c: c.assign_line("000B82ED16CF", 888, 1), "account-configuration.request.json"),
     "subscribe/save": (lambda c: c.subscribe(), "subscribe-save.request.json"),
+    "device/account/status": (lambda c: c.account_status("EC74D7000001"), "account-status.request.json"),
     "callback/set_url": (lambda c: c.set_callback("https://api.vox.photonind.com/integrations/gdms/v1/notify/(token)"), "callback-set.request.json"),
 }
 
@@ -120,3 +121,10 @@ def test_the_fake_answers_with_at_least_the_samples_fields():
                          "password": g.password_hash})
     assert set(sample("token.response.json")) == set(token)
     assert set(sample("push.notice.json")["messages"][0]) == set(g.notice("000B82ED16CF", 1)["messages"][0])
+
+
+def test_line_one_is_read_from_the_answer_gdms_gave_for_an_adopted_phone():
+    from app.phones.adopt import line_one
+    line = line_one(sample("account-status.response.json")["data"])
+    assert (line["sipUserId"], line["sipServer"], line["accountStatus"]) == ("103", "huepc.pbx-pa.photoninfra.xyz", "Up")
+    assert line_one({}) is None

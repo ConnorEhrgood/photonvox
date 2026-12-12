@@ -700,3 +700,37 @@ nothing in production was read or changed.
 - **In progress:** A1 P1 (contracts), P4 (where calls ring), P8 (vox-agent); Step 5 WP1 (pure rules) and WP2 (Console feed contract).
 - Worktrees live in `~/projects/photonvox-wt/` (sibling repos are symlinked there so `../photon-ui` resolves); branches `a1/*` and `s5/*` are
   merged by the lead and removed.
+
+## 2026-12-12 — Step 4's demo slice: GDMS, barcode enrollment, adopting HUEPC's phones (branch `s4/enroll`, not merged, not deployed)
+
+Connor asked for a demo next week: on vox.photonind.com, scan a boxed GRP2602G, pick a user, Add, and the phone provisions from GDMS, registers
+and calls, on a real Photon organization on the live engine. Built in the worktree `photonvox-wt/s4-enroll`; nothing in production was read
+or changed (no ssh to prod, CT 600 or CT 610).
+
+- **GDMS** (`api/app/gdms/`, docs/GDMS.md, contract/gdms/): the reference's apiDoc data parsed as JSON (64 entries); a client with the password
+  grant, signing, retries, and the calls enrollment needs; credentials sealed (the password never kept, only sha256(md5)); a fake GDMS that checks
+  the same signature and refuses as GDMS does. **Verified read only on the real API** with PhotonVox's own client: token (about 24 hours),
+  organizations, sites, devices, SIP servers, and line 1 of HUEPC's moved phones. Found: the API user has no default organization, so `orgId` goes
+  in the JSON body of every call, GET included (14007 otherwise); the account now sees "PhotonVox" (196883), "PhotonVox staging" (196886) and
+  HUEPC's former organization; GDMS names the GRP2602G `GRP2602`. **No organization can be created by the API** (decision 11 confirmed).
+- **Enrollment** (`api/app/phones/`, `routes/phones.py`, migration 0017, provisional): the 911 rule first (no phone at a site without a validated
+  address, said on the scan screen before any scan); a phone for a user, a new user (published first, then the phone) or nobody; each GDMS step
+  recorded and retried; GDMS's refusals in a sentence (30010, 30011, 30012); removal (deletes the device in GDMS). The push receiver takes a
+  notice only (a secret token in its address) and the status is read from `device/list`; "registered" is the engine's, through vox-agent's `live`.
+  Operator commands: `gdms set/check/push/adopt/off`, `set-sip-access`, `unpublish` (the rollback of a first publish).
+- **Adopting HUEPC's phones** (Connor, the same day): the operator moved them by hand into "PhotonVox"; `gdms adopt` records them read only
+  toward GDMS, matching line 1's SIP user to the extension; nothing is ever pushed to an adopted phone, and removing one is refused.
+- **Web**: Phones (the list) and Add phones (site, the 911 rule, Scan or Type/paste, who it is for, the live card). The scanner uses the
+  browser's BarcodeDetector where it exists and ZXing (`@zxing/library` 0.21.3, plain JavaScript, a lazy chunk; 0.22+ needs Node 24) elsewhere;
+  nginx now allows the camera for the app's own origin (`camera=(self)`; it was `camera=()`, which would have blocked the scanner).
+  `web/scripts/scanner-camera.mjs`: three synthetic labels (Code 128 bare, Code 128 with prefixes, a QR with several fields) as a fake camera in
+  headless Chromium (no BarcodeDetector there, so ZXing: the iOS path) read in 0.8–1.6 s each at all three sizes, then Add and the card to
+  Registered against fixtures. Screenshots looked at.
+- **Deferred:** the password rotation on removal (decision 13: the writer only generates passwords for new rows), moving a phone to another
+  user, templates and XML, tasks, the model table, the full periodic list.
+- **Tests:** API full suite on LXC 800 passed, critical modules at 100% (now also GDMS signing, GDMS credentials, the enrollment rules and the
+  phones routes); web 307 passed (98.2 / 91.6 / 97.5 / 99.0).
+- **Production steps for the demo** (organization, 911, HTC number, GDMS, deploy, seeding the new domain on live-a with HUEPC's fingerprints,
+  vox-agent's domains, publish, the enrollment test, each with its rollback): docs/DEPLOY.md, "Step 4's demo on the live engine".
+- **At merge:** 0017's `down_revision` becomes main's head (A1's 0011 is on main since c80499f; Step 5 brings 0015 and 0016); `manage.py` and
+  `models.py` will conflict with A1's and Step 5's additions.

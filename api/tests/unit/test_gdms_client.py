@@ -130,7 +130,7 @@ def test_the_calls_enrollment_makes(fake):
     c.sip_account_edit(acct, server, "101", "pw-2", "Ada Front")
     assert fake.accounts[acct]["sipAuthenticationPassword"] == "pw-2" and c.sip_account_list()[0]["sipUserId"] == "101"
     c.device_add(MAC, SN, site, "101 Ada Front")
-    assert fake.devices[MAC]["deviceType"] == "GRP2602G"
+    assert fake.devices[MAC]["deviceType"] == "GRP2602"
     c.assign_line(MAC, acct)
     assert c.account_status(MAC)["sipAccountInfoList"][0]["sipUserId"] == "101"
     assert [d["mac"] for d in c.device_list(MAC)] == ["00:0B:82:ED:16:CF"]

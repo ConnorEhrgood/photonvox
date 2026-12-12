@@ -101,15 +101,17 @@ export function PhonesPage() {
             <tbody>
               {phones.data.map((p) => (
                 <tr key={p.id}>
-                  <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong><br /><small className="ph-hint">{p.mac}</small></td>
+                  <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{p.adopted && <> <StatusBadge tone="info">Adopted</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
                   <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
                   <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
                   <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
                   {can(ENROLL) && (
                     <td data-label="">
+                      {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
                       {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
                       {(p.state === 'ready' || p.state === 'failed') && (
                         <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={actions.busy} onClick={() => actions.remove(p)}>Remove</button>)}
+                      </>}
                     </td>
                   )}
                 </tr>

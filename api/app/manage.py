@@ -52,6 +52,10 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     <origin>/integrations/gdms/v1/notify/<token> for device and line
                                                                                     status (a change in GDMS: Connor's go). The token is never printed
     gdms off                                                                        the connection removed (phones stay recorded)
+    gdms adopt <organization id> <GDMS site id> <directory site id>                 read only toward GDMS: the devices in that GDMS site (and under
+                                                                                    it) recorded as the organization's phones at that site, each on
+                                                                                    the user whose extension is on its line 1; nothing is pushed to
+                                                                                    them. Run again to update; prints what matched and what did not
 """
 from __future__ import annotations
 
@@ -253,6 +257,18 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None
                      target_id=row.id, origin=args[1])
         s.commit()
         json.dump({"push": f"{args[1].rstrip('/')}/integrations/gdms/v1/notify/…", "subscribed": ["deviceStatus", "accountStatus"]}, out)
+    elif len(args) == 4 and args[0] == "adopt" and args[2].isdigit():
+        from app.phones import adopt
+        ps = _ps(s, args[1])
+        site = s.execute(select(Site).where(Site.id == uuid.UUID(args[3]), Site.tenant_id == ps.tenant_id)).scalar_one_or_none()
+        if site is None:
+            raise SystemExit("that site is not the organization's")
+        try:
+            report = adopt.adopt(s, client_factory(creds), row, ps, int(args[2]), site.id, OPERATOR)
+        except adopt.AdoptError as e:
+            raise SystemExit(f"not adopted: {e}") from None
+        s.commit()
+        json.dump(report, out, indent=1)
     elif args == ["off"]:
         s.delete(row)
         audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="gdms.disconnected", target_type="gdms_connection",
@@ -260,7 +276,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None
         s.commit()
         json.dump({"connected": False}, out)
     else:
-        raise SystemExit("gdms set | check | push <https://origin> | off")
+        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | off")
 
 
 def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None,

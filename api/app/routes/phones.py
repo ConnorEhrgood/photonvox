@@ -103,7 +103,7 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
     g = p.gdms or {}
     out = {"id": str(p.id), "mac": colon(p.mac), "serial": p.serial, "model": p.model or g.get("model", ""), "site_id": str(p.site_id),
            "user": _user_view(doc, p.user_key) or ({"key": p.user_key, "name": "", "extension": p.extension or ""} if p.user_key else None),
-           "state": p.state,
+           "state": p.state, "adopted": bool(p.adopted),
            "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
            "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
            "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
@@ -192,6 +192,13 @@ def _phone(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone
             or not ctx.can(capability, p.site_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_phone", "detail": "There is no such phone."})
     return p
+
+
+def _not_adopted(p: Phone) -> None:
+    """An adopted phone (found in GDMS as it was) is only read: PhotonVox changes nothing on it, removal included."""
+    if p.adopted:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "adopted", "detail": "This phone was adopted as it was set up: PhotonVox "
+                            "shows it but changes nothing on it. Ask Photon to change or remove it."})
 
 
 @router.get("/phones/{phone_id}")
@@ -288,6 +295,7 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
 def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
           factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, ENROLL)
+    _not_adopted(p)
     if p.state != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed", "detail": "Only a phone that could not be added can be tried again."})
     last = _latest(db, p.id)
@@ -307,6 +315,7 @@ def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = De
     """Delete the phone in GDMS and record it removed. Its extension and the user stay. (Rotating the extension's password is deferred:
     docs/GDMS.md §8.)"""
     p = _phone(db, ctx, phone_id, ENROLL)
+    _not_adopted(p)
     if p.state not in ("ready", "failed"):
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": "This phone is still being added or removed."})
     p.state = "removing"

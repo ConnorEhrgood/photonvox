@@ -29,6 +29,7 @@ function fakeScan(texts: string[][], over: Partial<ScanDeps> = {}) {
 describe('the phones list', () => {
   it('shows each phone with its progress in words, and removes or retries', async () => {
     let phones = [card(), card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', user: null, state: 'failed', error: 'The serial number does not match this MAC.' }),
+      card({ id: 'p4', mac: '00:0B:82:00:00:04', adopted: true, user: { key: 'u-pat', name: 'Pat Pastor', extension: '102' } }),
       card({ id: 'p3', model: '', user: { key: 'u-cy', name: 'Cy New', extension: '102' }, state: 'enrolling', enrollment: { state: 'queued', steps: [], waiting_for_publish: true, retrying: false } })]
     const routes = {
       [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'UTC' }],
@@ -40,7 +41,10 @@ describe('the phones list', () => {
     expect(await screen.findByText('Ada Front (100)')).toBeInTheDocument()
     expect(screen.getByText('The serial number does not match this MAC.')).toBeInTheDocument()
     expect(screen.getByText('Adding the user first…')).toBeInTheDocument()
-    expect(screen.getAllByText('Main office')).toHaveLength(3)
+    expect(screen.getAllByText('Main office')).toHaveLength(4)
+    expect(screen.getByText('Adopted')).toBeInTheDocument()
+    expect(screen.getByText('Changed only by Photon')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2)          // not the adopted phone
     expect(screen.getByRole('link', { name: 'Add phones' })).toHaveAttribute('href', '/add')
     await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])        // cancelled
     expect(screen.getByText('Ada Front (100)')).toBeInTheDocument()

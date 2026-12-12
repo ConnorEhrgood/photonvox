@@ -155,7 +155,7 @@ def test_a_phone_for_a_user_is_added_online_and_registered(client, world, connec
     with SystemSession() as s:
         assert enroll.refresh_status(s, factory, connect) == 1
     got = client.get(f"{base}/phones/{pid}", headers=auth("tech")).json()
-    assert got["steps"] == {"added": True, "online": True, "registered": False} and got["model"] == "GRP2602G"
+    assert got["steps"] == {"added": True, "online": True, "registered": False} and got["model"] == "GRP2602"
     agent.regs = [{"extension": "101", "agent": "Grandstream GRP2602G"}, {"extension": "100", "agent": "Zoiper"}]
     due(factory, connect)
     assert client.get(f"{base}/phones/{pid}", headers=auth("tech")).json()["steps"]["registered"] is False   # a softphone is not the desk phone
@@ -514,3 +514,90 @@ def test_a_first_publish_can_be_taken_off_the_engine_by_the_operator(client, wor
     with eng.connect() as c:
         assert c.execute(text("select count(*) from v_extensions where domain_uuid = :d"), {"d": str(ps.domain_uuid)}).scalar() == 0
     assert ps_row(world).published_version is None and ps_row(world).status == "new"
+
+
+# ---- adopting phones already in GDMS (HUEPC's, moved by hand into Photon's organization) ----
+
+def _hand_moved(gdms, ps, factory):
+    """GDMS as the operator left it: a partner site, the customer's site under it, the domain's SIP server, accounts 100 and 101, and three
+    phones: Ada's (line 1 = 100), one whose line 1 is on another server, and one with nothing on line 1."""
+    c = factory(credentials.credentials_from_env(credentials.parse_env(key_file(gdms))))
+    partner = c.site_add("Photon", None)
+    customer = c.site_add("Cedar Works", partner)
+    other = c.site_add("Someone else", None)
+    server = c.sip_server_add("CW", ps.domain_name, None, 0)
+    elsewhere = c.sip_server_add("old", "old.example", None, 0)
+    a100 = c.sip_account_add(server, "100", "pw", "Ada")
+    old = c.sip_account_add(elsewhere, "101", "pw", "Ben")
+    c.device_add(MAC, SN, customer, "Ada")
+    c.assign_line(MAC, a100)
+    c.device_add(MAC2, SN2, customer, "Ben")
+    c.assign_line(MAC2, old)
+    c.device_add("C074AD010203", "20EYZK0JA0010203", customer, "Lobby")
+    c.device_add("C074AD040506", "20EYZK0JA0040506", other, "not ours")
+    calls = len(gdms.calls)
+    return partner, customer, calls
+
+
+def test_phones_already_in_gdms_are_adopted_read_only_and_matched_by_line_one(client, world, connected, gdms, factory, connect, agent):
+    ps = ps_row(world)
+    partner, customer, before = _hand_moved(gdms, ps, factory)
+    out = io.StringIO()
+    assert manage.main(["gdms", "adopt", world.a, str(partner), world.a1], out=out, gdms_client=factory) == 0
+    report = json.loads(out.getvalue())
+    assert report["devices"] == 3 and [m["extension"] for m in report["matched"]] == ["100"]
+    assert {u["reason"] for u in report["unmatched"]} == {"line 1 is on another SIP server", "line 1 has no account"}
+    writes = [op for _m, op in gdms.calls[before:] if not op.endswith(("list", "status", "token"))]
+    assert writes == []                                                   # read only toward GDMS
+    base = f"/tenants/{world.a}"
+    phones = {p["mac"]: p for p in client.get(f"{base}/phones", headers=auth("tech")).json()}
+    ada = phones[MAC]
+    assert ada["adopted"] is True and ada["user"]["extension"] == "100" and ada["state"] == "ready" and ada["model"] == "GRP2602"
+    assert phones["00:0B:82:A1:B2:C3"]["user"] is None
+    # Status is read like any phone's; nothing is pushed.
+    gdms.power_on(MAC)
+    agent.regs = [{"extension": "100", "agent": "Grandstream GRP2602G"}]
+    due(factory, connect)
+    assert client.get(f"{base}/phones/{ada['id']}", headers=auth("tech")).json()["steps"] == {"added": True, "online": True, "registered": True}
+    # Removing or retrying one is refused; the operator's run again updates and reports what left GDMS.
+    r = client.delete(f"{base}/phones/{ada['id']}", headers=auth("tech"))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "adopted" and "000B82ED16CF" in gdms.devices
+    assert client.post(f"{base}/phones/{ada['id']}/retry", headers=auth("tech")).json()["detail"]["code"] == "adopted"
+    del gdms.devices["C074AD010203"]
+    out = io.StringIO()
+    manage.main(["gdms", "adopt", world.a, str(customer), world.a1], out=out, gdms_client=factory)
+    assert json.loads(out.getvalue())["no_longer_in_gdms"] == ["C074AD010203"]
+    assert add(client, base, site=world.a1).json()["detail"]["code"] == "mac_taken"
+    # Even a queued step is never run for an adopted phone, and the phone is left as it was.
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada["id"]))
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove")
+        s.add(e)
+        s.commit()
+        assert enroll.run_one(s, e.id, factory) == "failed" and s.get(Phone, p.id).state == "ready"
+    assert "000B82ED16CF" in gdms.devices
+
+
+def test_adopting_is_refused_without_a_published_phone_system_or_a_known_site(client, world, built, gdms, factory):
+    with SystemSession() as s:
+        credentials.store(s, credentials.parse_env(key_file(gdms)))
+        s.commit()
+    for args, words in (([world.a, "1", world.a1], "no published version"), ([world.a, "1", world.b1], "not the organization's"),
+                        ([world.a, "x", world.a1], "gdms set | check")):
+        with pytest.raises(SystemExit) as e:
+            manage.main(["gdms", "adopt", *args], out=io.StringIO(), gdms_client=factory)
+        assert words in str(e.value)
+
+
+def test_adopting_a_site_gdms_does_not_have_is_refused(client, world, connected, gdms, factory):
+    with pytest.raises(SystemExit) as e:
+        manage.main(["gdms", "adopt", world.a, "999999", world.a1], out=io.StringIO(), gdms_client=factory)
+    assert "has no site 999999" in str(e.value)
+
+
+def test_a_phone_photonvox_added_is_not_taken_over_by_adopting(client, world, connected, gdms, factory):
+    add(client, f"/tenants/{world.a}", site=world.a1, kind="user", user="u-ada-front")
+    org = next(i for i, s in gdms.sites.items() if s["siteName"] == "Cedar Works")
+    out = io.StringIO()
+    manage.main(["gdms", "adopt", world.a, str(org), world.a1], out=out, gdms_client=factory)
+    assert json.loads(out.getvalue())["unmatched"][0]["reason"].startswith("already a phone PhotonVox added")

@@ -32,7 +32,7 @@ class FakeGdms:
         self.accounts: Dict[int, Dict[str, Any]] = {}
         self.devices: Dict[str, Dict[str, Any]] = {}  # bare MAC -> device
         self.foreign: set = set()                   # MACs held by another company's account (30011)
-        self.models: Dict[str, str] = {}            # bare MAC -> model; GRP2602G when not set
+        self.models: Dict[str, str] = {}            # bare MAC -> model; GRP2602 when not set (what GDMS reported for the GRP2602G, 2026-12-12)
         self.unsupported = {"GXP1000"}
         self.calls: List[Tuple[str, str]] = []      # (method, path) in order
         self.fail: List[Tuple[str, Any]] = []       # (path, retCode | "down" | 500): the next call to that path fails so
@@ -206,7 +206,7 @@ class FakeGdms:
         errors = []
         for x in d:
             mac = _bare(x.get("mac", ""))
-            model = self.models.get(mac, "GRP2602G")
+            model = self.models.get(mac, "GRP2602")
             code = None
             if len(mac) != 12:
                 code = 50007
@@ -262,8 +262,10 @@ class FakeGdms:
         if dev is None:
             raise _Refuse(30000)
         return {"accountStatus": dev["accountStatus"], "sipAccountInfoList": [
-            {"account": idx, "sipUserId": self.accounts[aid]["sipUserId"], "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled",
-             "callStatus": "Idle", "dnd": 0} for idx, aid in sorted(dev["lines"].items())]}
+            {"account": idx, "sipUserId": self.accounts[aid]["sipUserId"], "serverName": self.servers[self.accounts[aid]["sipServerId"]]["serverName"],
+             "sipServer": self.servers[self.accounts[aid]["sipServerId"]]["sipServer"],
+             "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled", "callStatus": "Idle", "dnd": 0}
+            for idx, aid in sorted(dev["lines"].items())]}
 
     def op_callback_set_url(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         self.callback = d.get("callbackUrl")

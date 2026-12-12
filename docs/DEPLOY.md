@@ -32,6 +32,78 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
 
+## Step 4's demo on the live engine: the production steps (prepared 2026-12-12, NOT run)
+
+The demo (Connor, 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
+vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
+**This is the first phone system PhotonVox builds itself on the live engine, beside HUEPC.** Nothing below has been run. Each step is
+**Connor** (only he can) or **agent** (an agent may run it after Connor's go for that step; commands on CT 600 go through `py` and need his go
+per command). Order matters.
+
+**What can touch HUEPC, and how each is contained:**
+
+| What | Touches HUEPC? | Containment |
+|---|---|---|
+| The publish's rows (extensions, voicemail, dial plans, destinations) | No: every row carries the new domain's uuid; a public (inbound) dial plan only for the new number, and the writer refuses a number another domain already answers | The drift check on HUEPC after (must stay 0) |
+| Cache clears | No: only the new domain's keys and the new number's `dialplan.public.*` entries | — |
+| Gateways, SIP profiles, access lists | No: live-a's upstreams are its own (`apply` is refused for it); the new routes use HTC's existing gateway by id; no rescan or restart | — |
+| **Seeding the new domain** (`upgrade.php --defaults`, FusionPBX's own) | **Yes, possibly:** it runs every application's defaults for every domain (on staging it deleted empty dial plan rows and normalized null columns) | Rehearse on a staging copy of HUEPC; a fresh dump and HUEPC's fingerprints before; compare after; R1 rollback below |
+| The new domain's 911 route | Shares HTC's trunk, as HUEPC's does | The new number's 911 address must be on file with HTC before any call (step 3) |
+| vox-agent's `VOX_AGENT_DOMAINS` gaining the new domain | No change to HUEPC's checks or readings | Backup of `/etc/vox-agent.env`; restart does not drop calls (2026-12-10) |
+| Enrolling a phone | No: a new GDMS site and the new domain's SIP server; HUEPC's adopted phones are only read | Adopted phones refuse every change |
+| `photonvox_rw` writes every domain (audit VOX-B-1) | Possible only through a PhotonVox bug | `engine/live/gate-rw-scope.sql` (not applied) would make Postgres refuse it; then add the new domain to `photonvox_managed_domain` |
+
+**The steps:**
+
+1. **Connor: the organization.** In the directory: Photon's own organization (or a demo one) with **vox** switched on, and a **site whose
+   address is where the demo phone will physically sit** (its 911 address). If the phone sits on Connor's home LAN (172.25.4.0/24, not a
+   business network), say so: the phone only calls out to public addresses (as HUEPC's phones do), but 911 then sends that home address.
+   Rollback: switch vox off.
+2. **Connor (or agent): the 911 address,** validated for that site (Platform → 911, or `manage set-911`). Rollback: none needed (a record).
+3. **Connor: a number from HTC,** routed by HTC to live-a's trunk like HUEPC's, and **its 911 address registered with HTC** at the site
+   (PhotonVox sends HTC the request after the first publish, decision 31; Connor confirms). Then staff assign it to the organization
+   (`PUT /platform/numbers/<number>`). Rollback: unassign; HTC releases the number.
+4. **Connor: GDMS.** The production organization is "PhotonVox" (196883); its API user's key is in `~/keys/gdms.env` (no `GDMS_ORG_ID` line, and
+   the account now sees three organizations, so add `GDMS_ORG_ID=196883` and `GDMS_ROOT_SITE_ID=836355` ("Photon"), or let the agent add them on
+   standard input). **The go for the first GDMS writes** (a site, a SIP server, an account, the device, line 1).
+5. **Agent: deploy** the merged branch by `scripts/deploy.sh` (backup first, as every deploy). It carries everything on `main` since
+   2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.3.0 in the repository; A1's
+   migration 0011 and Step 5's 0015/0016 if merged by then) and this branch's migration 0017 (new tables only), the Phones pages and nginx's
+   `camera=(self)`. Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused.
+6. **Agent: GDMS connected:** `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage gdms set'`
+   (the file goes through standard input, never a command line; the output lists names and lengths only), then `gdms check` (read only).
+   Rollback: `gdms off`.
+7. **Agent: HUEPC's phones adopted** (read only toward GDMS): `manage gdms adopt <Hickory Church org id> 836356 <its site id>`; the report
+   lists each phone and its extension; run again when the HT801 (701) has moved. Rollback: none needed (records only; nothing is sent to the
+   phones).
+8. **Connor gives / agent sets how phones reach live-a:** `manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public
+   name or address HUEPC's phones use>`. With an outbound proxy the new SIP domain (`<random>.sip.photoninfra.xyz`) need not resolve; or Connor
+   adds a `*.sip.photoninfra.xyz` record to live-a. Rollback: `set-sip-access live-a outbound_proxy=`.
+9. **Agent, on staging first: rehearse the seed** on a copy of HUEPC (`engine/staging/load_copy.py`): fingerprints, `upgrade.php --defaults`,
+   fingerprints again, drift. Only if HUEPC's copy is unchanged, step 10.
+10. **Connor's go per command, on CT 600 (via `py`), in a quiet hour:**
+    a. a fresh `pg_dump` of `fusionpbx` (to `/root/photon-changes/` and the NAS) and HUEPC's fingerprints (the takeover's scripts);
+    b. the new domain's row, by hand, with the phone system's own `domain_uuid` and name (`manage show` gives them):
+       `insert into v_domains (domain_uuid, domain_name, domain_enabled, domain_description, insert_date) values (…, …, true, 'PhotonVox', now())`
+       (PhotonVox's `photonvox_rw` may not insert domains, and should not need to);
+    c. `upgrade.php --defaults` once, as www-data (FusionPBX's own: the new domain's standard dial plans);
+    d. HUEPC's fingerprints again: identical, and `manage drift <Hickory Church>` 0. If not: R1, the domain's rows from the dump
+       (`engine/live/restore_domain.sh`);
+    e. `/etc/vox-agent.env`: `VOX_AGENT_DOMAINS=huepc.pbx-pa.photoninfra.xyz,<new domain>` (backup first), `systemctl restart vox-agent`.
+    Rollback: the backups of e; the new domain's row and its seeded dial plans deleted by domain uuid; R1 for HUEPC.
+11. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only
+    the new domain, its check calls stay inside the engine (911 and 933 are read, never dialed); then HUEPC's drift (0) and one internal test
+    call on HUEPC (101 → 100, as after the takeover). Rollback: `manage unpublish <org> <domain>` (every row PhotonVox wrote removed; the
+    domain's row and standard dial plans stay, empty), then 10's rollback for those.
+12. **Connor: the enrollment test** with the boxed GRP2602G and his phone: Add phones → scan → user → Add; plug the phone in on a network with
+    internet; watch the card go Added → Online → Registered; call the number; call out. Rollback: Remove on the card (deletes the device in
+    GDMS); the extension stays.
+13. **Optional, agent: GDMS's push** (`manage gdms push https://api.vox.photonind.com`; a GDMS change, Connor's go). Without it new phones are read
+    every 20 seconds anyway. Rollback: `gdms push` again (a new token) or remove the subscription in GDMS.
+
+**Not needed for the demo:** a write role change (`photonvox_rw` already writes the nine tables), an mgmtnet change (5432 and 8781 are
+granted), vox-agent 0.3.0 (eccbea08 has `live`), Google's text-to-speech (no menu in the demo).
+
 ## Deployed (2026-11-13, commit ba15639)
 
 Done as one phase: b1 applied the PhotonBoard change (photonboard fea8028, 2ee8ad3) and put the overlay and the new deploy, restore, backup
