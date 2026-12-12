@@ -1,0 +1,14 @@
+{
+  "why": "a watch asks only whether to be told of stale states, nothing else",
+  "direction": "to_gateway",
+  "field": "/body/since",
+  "message": {
+    "id": "m-0016",
+    "type": "presence_watch",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "stale": true,
+      "since": "2026-12-15T14:03:11.402Z"
+    }
+  }
+}

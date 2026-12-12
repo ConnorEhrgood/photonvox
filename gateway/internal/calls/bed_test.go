@@ -164,7 +164,7 @@ func (b *bed) start() {
 	if b.o.presence != nil {
 		b.pres = presence.New(*b.o.presence, presence.Deps{Agent: &agentclient.Client{URL: b.agent.URL, Secret: agentSecret}, Log: log})
 		engine = presence.Engine{Engine: b.engine, Presence: b.pres}
-		features = append(features, protocol.FeaturePresence)
+		features = append(features, presence.Features()...)
 	}
 	b.hub = session.NewHub(session.Config{Names: []string{host}, Origins: []string{"http://localhost:5183"}, MaxSessions: 5000,
 		Features: features, Timings: session.Timings{Ping: b.o.ping, Idle: time.Hour, DrainPoll: 20 * time.Millisecond}},

@@ -21,10 +21,13 @@
 //     again never takes an older change for a newer one. That wait is at most one message's write (the session's write timeout).
 //   - A domain holds at most MaxStates extensions: the first it sees (in one poll, the lowest-numbered first); the others are left out and
 //     the domain is logged once.
-//   - A failed poll changes nothing the devices see (the contract has no word for "not known now"): they keep the last states, and the
-//     failure is logged at once, then at most once a minute with a count, naming the domain (presence_poll_failed). The status's
-//     presence.last_poll_ok is the last good poll of any domain, all domains together: with several phone systems on one engine, one
-//     domain's failing polls show only in that log line.
+//   - A failed poll changes no state: the devices keep the last ones, and the failure is logged at once, then at most once a minute with a
+//     count, naming the domain (presence_poll_failed). Once a failed poll finds the domain's last good one older than Stale, a watch that
+//     asked (presence_watch's stale, feature presence_stale, P6c) is told its states are the last known (presence with stale true),
+//     once, and the domain is logged (presence_stale); the next good poll tells it the changes since, with stale false. A watch that did
+//     not ask is told nothing of it (the contract's v1 had no word for "not known now"). The status's presence.last_poll_ok is the last
+//     good poll of any domain, all domains together: with several phone systems on one engine, one domain's failing polls show only in
+//     those log lines.
 //
 // Nothing here is a secret: a state names an extension, never a number, a name, an address or a channel. The log names neither.
 package presence
@@ -134,6 +137,7 @@ type domain struct {
 	okAt      time.Time            // the last good poll
 	polls     int                  // polls finished, good or failed: none means cold (a watch may wait for the first)
 	polled    chan struct{}        // closed when the next poll finishes, good or failed, then replaced
+	stale     bool                 // its watchers were told the states are the last known (the last good poll is older than Stale)
 	watchers  map[*watcher]bool
 	waiting   int       // watches waiting for a good poll
 	wanted    time.Time // the last time anyone watched or waited (the linger counts from it)
@@ -188,9 +192,14 @@ func unavailable(retry time.Duration) *protocol.Error {
 		RetryAfterMS: int(retry / time.Millisecond)}
 }
 
+// Features are what presence announces in hello: presence, and presence_stale (P6c: a watch may ask to be told when its states go out of
+// date).
+func Features() []string { return []string{protocol.FeaturePresence, protocol.FeaturePresenceStale} }
+
 // Watch is presence_watch: w watches its own domain from now on, and gets the domain's states and parked calls. A second watch on the
-// same session replaces the first (a fresh snapshot; one watcher), once the first's sender has stopped.
-func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, *protocol.Error) {
+// same session replaces the first (a fresh snapshot; one watcher), once the first's sender has stopped. tellStale: the watch asked to be
+// told when the states go out of date and when they are current again (presence_watch's stale; feature presence_stale).
+func (h *Hub) Watch(ctx context.Context, w Watcher, tellStale bool) (protocol.PresenceSnapshot, *protocol.Error) {
 	h.mu.Lock()
 	for old := h.watchers[w]; old != nil; old = h.watchers[w] {
 		h.removeLocked(old)
@@ -205,7 +214,7 @@ func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, 
 		return protocol.PresenceSnapshot{}, perr
 	}
 	d := h.domainLocked(w.Domain())
-	if snap, ok := h.activateLocked(d, w); ok {
+	if snap, ok := h.activateLocked(d, w, tellStale); ok {
 		h.mu.Unlock()
 		return snap, nil
 	}
@@ -232,7 +241,7 @@ func (h *Hub) Watch(ctx context.Context, w Watcher) (protocol.PresenceSnapshot, 
 		return protocol.PresenceSnapshot{}, perr
 	}
 	if ctx.Err() == nil && w.Context().Err() == nil {
-		if snap, ok := h.activateLocked(d, w); ok {
+		if snap, ok := h.activateLocked(d, w, tellStale); ok {
 			return snap, nil
 		}
 	}
@@ -290,13 +299,13 @@ func (h *Hub) domainLocked(name string) *domain {
 	return d
 }
 
-// activateLocked makes w a watcher of d and gives its snapshot, if d's last good poll is fresh. h.mu is held.
-func (h *Hub) activateLocked(d *domain, w Watcher) (protocol.PresenceSnapshot, bool) {
+// activateLocked makes w a watcher of d and gives its snapshot, if d's last good poll is fresh (so d is not stale). h.mu is held.
+func (h *Hub) activateLocked(d *domain, w Watcher, tellStale bool) (protocol.PresenceSnapshot, bool) {
 	if d.okAt.IsZero() || h.now().Sub(d.okAt) > h.cfg.Stale {
 		return protocol.PresenceSnapshot{}, false
 	}
-	wt := &watcher{w: w, d: d, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1), done: make(chan struct{}),
-		stopped: make(chan struct{})}
+	wt := &watcher{w: w, d: d, tellStale: tellStale, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1),
+		done: make(chan struct{}), stopped: make(chan struct{})}
 	d.watchers[wt] = true
 	h.watchers[w] = wt
 	states := d.list()
@@ -379,6 +388,10 @@ func (h *Hub) poll(d *domain) {
 		if first || due {
 			d.unlogged, d.loggedAt = 0, now
 		}
+		// The last good poll is now older than a new watch may be served: the watchers' states are the last known (P6c).
+		stale := !d.stale && !d.okAt.IsZero() && now.Sub(d.okAt) > h.cfg.Stale && h.ctx.Err() == nil
+		d.stale = d.stale || stale
+		targets := d.targets()
 		h.mu.Unlock()
 		switch {
 		case h.ctx.Err() != nil: // stopping: not the agent's failure
@@ -388,17 +401,21 @@ func (h *Hub) poll(d *domain) {
 			h.log.Warn("presence: vox-agent's live is still failing", "event", "presence_poll_failed", "domain", d.name, "failures", n,
 				"err", err)
 		}
+		if stale {
+			h.log.Warn("presence: the states are out of date; watchers are told they are the last known", "event", "presence_stale",
+				"domain", d.name, "watchers", len(targets), "last_ok_s", int(now.Sub(d.okAt)/time.Second))
+			for _, wt := range targets {
+				wt.queueStale(true)
+			}
+		}
 		return
 	}
-	recovered := d.failures
-	d.failures, d.unlogged = 0, 0
+	recovered, wasStale := d.failures, d.stale
+	d.failures, d.unlogged, d.stale = 0, 0, false
 	changes, dropped := d.apply(derive(live), now)
 	parked, moved := d.park(live.Parked, now)
 	d.okAt, h.okAt = now, now
-	targets := make([]*watcher, 0, len(d.watchers))
-	for wt := range d.watchers {
-		targets = append(targets, wt)
-	}
+	targets := d.targets()
 	warn := dropped && !d.dropped
 	d.dropped = d.dropped || dropped
 	h.mu.Unlock()
@@ -409,12 +426,25 @@ func (h *Hub) poll(d *domain) {
 		h.log.Warn("presence: more extensions than presence holds; the rest are left out", "event", "presence_too_many", "domain", d.name,
 			"max", MaxStates)
 	}
-	if len(changes) == 0 && !moved {
+	if wasStale {
+		for _, wt := range targets {
+			wt.queueStale(false) // with this poll's changes, queued next: one message
+		}
+	} else if len(changes) == 0 && !moved {
 		return
 	}
 	for _, wt := range targets {
 		wt.queue(changes, parked, moved)
 	}
+}
+
+// targets is d's watchers now. h.mu is held.
+func (d *domain) targets() []*watcher {
+	out := make([]*watcher, 0, len(d.watchers))
+	for wt := range d.watchers {
+		out = append(out, wt)
+	}
+	return out
 }
 
 // apply takes one poll's observations: each extension whose state changed (a new one, one gone offline) is a change, since now; an
@@ -513,16 +543,20 @@ func byNumber(a, b string) int {
 
 // watcher is one session's watch: the changes it has not been sent yet, merged, and the goroutine that sends them.
 type watcher struct {
-	w       Watcher
-	d       *domain
-	wake    chan struct{} // a change is waiting (capacity 1)
-	done    chan struct{} // closed when the watch ends
-	stopped chan struct{} // closed when its sender has returned: nothing more of this watch is sent
+	w         Watcher
+	d         *domain
+	tellStale bool          // the watch asked to be told when its states go out of date (presence_stale)
+	wake      chan struct{} // a change is waiting (capacity 1)
+	done      chan struct{} // closed when the watch ends
+	stopped   chan struct{} // closed when its sender has returned: nothing more of this watch is sent
 
 	mu        sync.Mutex
 	changes   map[string]protocol.PresenceState // the newest state of each extension not sent yet
 	parked    []protocol.ParkedCall
 	parkedSet bool
+	stale     bool // the newest stale to tell (with staleSet); told is what the device was last told
+	staleSet  bool
+	told      bool
 }
 
 // queue merges changes (and the parked list, when withParked) into what wt has not sent yet, and wakes its sender.
@@ -541,7 +575,22 @@ func (wt *watcher) queue(changes []protocol.PresenceState, parked []protocol.Par
 	}
 }
 
-// take is what wt has not sent yet, as messages of at most ChunkMax changes, the parked list with the last; it empties the queue.
+// queueStale tells a watch that asked for it whether its states are the last known (stale) or current again, and wakes its sender.
+func (wt *watcher) queueStale(stale bool) {
+	if !wt.tellStale {
+		return
+	}
+	wt.mu.Lock()
+	wt.stale, wt.staleSet = stale, true
+	wt.mu.Unlock()
+	select {
+	case wt.wake <- struct{}{}:
+	default:
+	}
+}
+
+// take is what wt has not sent yet, as messages of at most ChunkMax changes, the parked list and stale with the last; it empties the
+// queue. A stale the device was told already is not told again (stale, then current again, before the sender woke: only the changes).
 func (wt *watcher) take() []protocol.Presence {
 	wt.mu.Lock()
 	changes := make([]protocol.PresenceState, 0, len(wt.changes))
@@ -549,7 +598,12 @@ func (wt *watcher) take() []protocol.Presence {
 		changes = append(changes, c)
 	}
 	parked, withParked := wt.parked, wt.parkedSet
-	wt.changes, wt.parked, wt.parkedSet = map[string]protocol.PresenceState{}, nil, false
+	var stale *bool
+	if wt.staleSet && wt.stale != wt.told {
+		stale = &wt.stale
+		wt.told = wt.stale
+	}
+	wt.changes, wt.parked, wt.parkedSet, wt.staleSet = map[string]protocol.PresenceState{}, nil, false, false
 	wt.mu.Unlock()
 	slices.SortFunc(changes, func(a, b protocol.PresenceState) int { return byNumber(a.Extension, b.Extension) })
 	var out []protocol.Presence
@@ -557,8 +611,8 @@ func (wt *watcher) take() []protocol.Presence {
 		out = append(out, protocol.Presence{Changes: changes[:ChunkMax]})
 		changes = changes[ChunkMax:]
 	}
-	if len(changes) > 0 || withParked {
-		last := protocol.Presence{Changes: changes}
+	if len(changes) > 0 || withParked || stale != nil {
+		last := protocol.Presence{Changes: changes, Stale: stale}
 		if withParked {
 			last.Parked = parked
 		}

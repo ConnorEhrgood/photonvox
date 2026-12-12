@@ -69,9 +69,9 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 | `park` | D→G | `{call_id}`: the next free slot; a device never names one | `{slot: "5901" \| null}` | `park` |
 | `pickup` | D→G | `{call_id, slot, sdp}` | like `call` | `park` |
 | `line` | G→D | the line (below), when the registry changes this device's line | `{}` | core |
-| `presence_watch` | D→G | `{}` (the device's own domain) | `{states: [presence_state] ≤ 2000, parked: [{slot, since}] ≤ 100}` | `presence` |
+| `presence_watch` | D→G | `{stale?: true}` (the device's own domain). `stale: true` asks to be told when the states go out of date and when they are current again; a device sends it only when `presence_stale` is announced | `{states: [presence_state] ≤ 2000, parked: [{slot, since}] ≤ 100}` | `presence` (`stale`: `presence_stale`) |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
-| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}]}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now | `{}` | `presence` |
+| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}], stale?: true\|false}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now. `stale` only to a watch that asked for it: `true`, the gateway cannot read the states now and the device's are the last known; `false`, they are current again, the changes since in the same message; left out, no change | `{}` | `presence` (`stale`: `presence_stale`) |
 | `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
 | `going_away` | G→D | `{retry_after_ms: 2000–5000}`, then close 1012 | not acked | core |
 
@@ -88,6 +88,13 @@ calls for one device (a 17th call of any kind is refused with `too_many`), so `r
 session takes over the calls its `resume` lists; the gateway ends a call left out after the 30 s grace, **except an emergency call**, which
 it keeps until the far end hangs up or the device sends `bye` for it (D15).
 
+**The order of a device's requests:** the gateway answers them one at a time, in the order sent, and some wait on the engine for seconds (a
+transfer's result, a park's slot, a re-INVITE, a first presence read). **An emergency call never waits behind them** (2026-12-12, A1-PLAN
+P6c): a `call` to an emergency number (911 or 933, with an outside-line digit or a `*NN` code before it, 112, and the gateway's own extra
+numbers) and every later request naming that call are answered beside the others at once, in their own order. So a device may get a 911
+call's ack before the ack of a transfer it sent first; every other ack keeps the order its request was sent in, and one call's acks always
+do.
+
 **`presence_state`:** `{extension, state: available|ringing|on_call|offline, since}`.
 
 **What vox-gateway's presence says** (P11, [A1-PLAN P11 "Built"](../../../docs/A1-PLAN.md#p11-presence-spec-101-internalpresence-115-133);
@@ -98,11 +105,16 @@ never named is offline. `since` is when the gateway saw the state begin (an exte
 The snapshot holds at most 500 states; a larger phone system's other states follow the ack as `presence` messages, which may also come before
 the ack (a device applies them after the snapshot, in order). A watch the gateway cannot answer now (its last `live` failed or is older
 than 30 s, or a phone system nobody watched gives none within 500 ms) is refused `engine_unavailable` with `retry_after_ms`, at once: a
-watch never holds the device's other requests for longer than that first read. Nothing of a watch is sent after the ack of the
+watch never holds the device's other requests for longer than that first read, and never an emergency call's (those skip the queue:
+A1-PLAN P6c). Nothing of a watch is sent after the ack of the
 `presence_unwatch` (or of the second `presence_watch`) that ends it, so a device that watches again on one session waits for that ack
 first, and never takes an older change for one that came before the new snapshot. A signed-out device's session (kept for an emergency
-call, D15) may not watch: `not_allowed`. A failed `live` changes nothing the device is sent: there is no v1 word for "not known now". A
-leg of an outside call whose caller ID looks like an extension is not that extension's (vox-agent 0.5.0 says whose host the leg names).
+call, D15) may not watch: `not_allowed`. A failed `live` changes no state. Once `live` has failed for longer than 30 s (the last good
+read is older than a new watch may be served), a watch that asked (`presence_watch {stale: true}`, feature `presence_stale`, 2026-12-12,
+A1-PLAN P6c) is told `presence {changes: [], stale: true}` once: the states it holds are the last known, and an app shows them so. The next
+good read tells it the changes since with `stale: false`. A watch that did not ask is told nothing of it, as before (an app built before
+`presence_stale` keeps the last states as if current). A leg of an outside call whose caller ID looks like an extension is not that
+extension's (vox-agent 0.5.0 says whose host the leg names).
 
 **Acks:** `{ack: <id>, ok: true, result}` or `{ack: <id>, ok: false, error: {code, detail, sip_status?: 300–699, retry_after_ms?: 1–3600000}}`;
 never both `result` and `error`. A result's shape is told by its first field, in this order: `session` (ready), `servers` (ice_config),
@@ -141,7 +153,7 @@ characters.
 | `app_version` | `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$` |
 | `from.number` | `^[0-9A-Za-z+*#._-]{1,64}$` (an extension, a number or `anonymous`); `from.name` 1–80 characters, no control characters. The gateway makes both from whatever caller ID FreeSWITCH sends (below) |
 | ICE `urls` | `stun:`, `stuns:`, `turn:` or `turns:`, at most 256 characters; `username` and `credential` 1–128 printable ASCII |
-| feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`. A device ignores names it does not know |
+| feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`, `presence_stale` (P6c). A device ignores names it does not know |
 
 Integers follow JSON Schema: `40.0` is the integer 40. Lengths count characters (code points).
 

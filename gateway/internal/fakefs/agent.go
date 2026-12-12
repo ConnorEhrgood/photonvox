@@ -129,8 +129,12 @@ func (fs *FS) Agent(secret string) http.Handler {
 			return
 		}
 		fs.mu.Lock()
-		wait := fs.agentDelay
+		wait, down := fs.agentDelay, fs.agentDown
 		fs.mu.Unlock()
+		if down {
+			answer(503, map[string]string{"error": "vox-agent is not answering"})
+			return
+		}
 		select {
 		case <-time.After(wait):
 		case <-r.Context().Done():

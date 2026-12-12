@@ -16,7 +16,8 @@
 //     reports in `live` (SetParkDelay makes it later), with the transferor kept and no result until the call is picked up (confirm), or
 //     after the transferor's BYE (by default), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
-//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too, and its vox-agent: SetAgentDelay),
+//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too, and its vox-agent: SetAgentDelay;
+//     or not at all: SetAgentDown),
 //     hang up as soon as its 200 is ACKed, or report two parked calls at once; it records whose call each slot holds;
 //   - has its fake vox-agent report in `live` what presence reads (P11): the gateway's registrations (profile apps), a leg for each of its
 //     calls (as FreeSWITCH names them: the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until
@@ -156,6 +157,7 @@ type FS struct {
 	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
 	confirm     bool           // blind transfers act as with the profile's confirm-blind-transfer (SetConfirmBlindTransfer; the default)
 	agentDelay  time.Duration  // how long its vox-agent takes to answer `live` (SetAgentDelay)
+	agentDown   bool           // its vox-agent answers 503 (SetAgentDown)
 	closed      bool
 }
 
@@ -328,6 +330,13 @@ func (fs *FS) SetAgentDelay(d time.Duration) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.agentDelay = d
+}
+
+// SetAgentDown makes its vox-agent answer every request 503 (a vox-agent restarting or broken) until it is set off again.
+func (fs *FS) SetAgentDown(down bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.agentDown = down
 }
 
 // SetReferResultFor sets what comes of a transfer to target (as SetReferResult, for that target only).

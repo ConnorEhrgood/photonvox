@@ -268,3 +268,58 @@ func TestScenario22ARefusedWatchHoldsNothing(t *testing.T) {
 		d.Request(context.Background(), protocol.Bye{CallID: id})
 	}
 }
+
+// Stale states through the whole gateway (P6c): vox-agent stops answering for longer than presence's Stale, so a watch that asked
+// (presence_watch {stale: true}, feature presence_stale) is told its states are the last known; a desk phone rings meanwhile, and when the
+// agent answers again the watch hears the change with stale false. A device that watches without asking hears only the change, as before.
+// Every frame passes the device's strict decoder (fakedevice), so the field is the contract's.
+func TestScenario22StaleStates(t *testing.T) {
+	cfg := fastPresence()
+	cfg.Stale = 300 * time.Millisecond
+	b := newBed(t, withPresence(cfg))
+	ada, ben := b.add("u-ada", domainA), b.add("u-ben", domainA)
+	b.push(domainA)
+	b.fs.SetPhones(domainA, []fakefs.Phone{{Extension: "204"}})
+	da, dbn := b.connect(ada), b.connect(ben)
+	if !strings.Contains(fmt.Sprint(da.Hello.Features), protocol.FeaturePresenceStale) {
+		t.Fatalf("presence_stale is not announced: %v", da.Hello.Features)
+	}
+	b.registered(ada, 1)
+	b.registered(ben, 1)
+	yes := true
+	a, err := da.Request(context.Background(), protocol.PresenceWatch{Stale: &yes})
+	if err != nil || !a.OK {
+		t.Fatalf("presence_watch {stale: true}: %v %+v", err, a.Error)
+	}
+	snapA := a.Result.(protocol.PresenceSnapshot)
+	snapB := b.watch(dbn)
+	b.fs.SetAgentDown(true)
+	m, err := da.Next(context.Background(), "presence")
+	if p := m.Body.(protocol.Presence); err != nil || p.Stale == nil || !*p.Stale || len(p.Changes) != 0 {
+		t.Fatalf("stale: %v %+v", err, m.Body)
+	}
+	b.fs.SetPhones(domainA, []fakefs.Phone{{Extension: "204", Call: "ringing"}})
+	time.Sleep(100 * time.Millisecond)
+	if s := seenBy(t, da, snapA); s.states["204"] != "available" {
+		t.Fatalf("a change while the agent was down: %s", s)
+	}
+	b.fs.SetAgentDown(false)
+	m, err = da.Next(context.Background(), "presence")
+	if p := m.Body.(protocol.Presence); err != nil || p.Stale == nil || *p.Stale || states(p.Changes) != "204=ringing" {
+		t.Fatalf("current again: %v %+v", err, m.Body)
+	}
+	b.eventually("204 ringing for the device that did not ask", func() bool { return seenBy(t, dbn, snapB).states["204"] == "ringing" })
+	for _, f := range dbn.Frames() {
+		if strings.Contains(f, `"stale"`) {
+			t.Fatalf("a device that did not ask was told: %s", f)
+		}
+	}
+}
+
+func states(ss []protocol.PresenceState) string {
+	var out []string
+	for _, s := range ss {
+		out = append(out, s.Extension+"="+s.State)
+	}
+	return strings.Join(out, " ")
+}

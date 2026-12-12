@@ -17,7 +17,6 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/config"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
-	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
@@ -148,8 +147,9 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	return nil
 }
 
-// Features are what the gateway announces in hello: the call engine's (hold, dtmf, transfer, park) and presence (P11).
-func Features() []string { return append(calls.Features(), protocol.FeaturePresence) }
+// Features are what the gateway announces in hello: the call engine's (hold, dtmf, transfer, park) and presence's (P11: presence; P6c:
+// presence_stale).
+func Features() []string { return append(calls.Features(), presence.Features()...) }
 
 // http1Only is HTTP/1.1 alone, for both listeners.
 func http1Only() *http.Protocols {

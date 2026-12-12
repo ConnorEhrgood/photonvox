@@ -1,0 +1,13 @@
+{
+  "why": "a watch asks for stale with true, never a number",
+  "direction": "to_gateway",
+  "field": "/body/stale",
+  "message": {
+    "id": "m-0016",
+    "type": "presence_watch",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "stale": 1
+    }
+  }
+}

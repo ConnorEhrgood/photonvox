@@ -57,7 +57,6 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
-	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -239,7 +238,7 @@ func start(keys map[string]string, refuse string, phones []fakefs.Phone, log *sl
 	}
 	// Presence as vox-gateway runs it, but polled every 250 ms so a test sees a change at once.
 	tb.pres = presence.New(presence.Config{Poll: 250 * time.Millisecond}, presence.Deps{Agent: agent, Log: log})
-	tb.hub = session.NewHub(session.Config{Names: []string{name}, MaxSessions: 100, Features: append(calls.Features(), protocol.FeaturePresence)},
+	tb.hub = session.NewHub(session.Config{Names: []string{name}, MaxSessions: 100, Features: append(calls.Features(), presence.Features()...)},
 		session.Deps{Store: store, Engine: presence.Engine{Engine: tb.engine, Presence: tb.pres}, ICE: minter.ICE, Log: log, Counters: &status.Counters{},
 			Now: time.Now, Random: rand.Reader})
 	tb.engine.SetHub(tb.hub)
