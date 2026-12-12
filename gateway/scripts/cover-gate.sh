@@ -9,7 +9,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TARGETS=(internal/devauth internal/registry internal/limits internal/session/revoke.go)
+# P11 added presence's state derivation and fan-out (internal/presence/engine.go, the hub's wrapper, is exercised by the call scenarios in
+# internal/calls, which a per-package profile does not count, so it is not a target).
+TARGETS=(internal/devauth internal/registry internal/limits internal/session/revoke.go internal/presence/derive.go internal/presence/presence.go)
 # P0 shipped this gate before the code, allowing a target to be missing while internal/ held only P0's and P1's packages. P5 built every
 # target, so none may be missing now (ALLOW_MISSING=0): code moved or built under another name (internal/limit, or
 # internal/session/revocation.go) fails the gate instead of being skipped.
