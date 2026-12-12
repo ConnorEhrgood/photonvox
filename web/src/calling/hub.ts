@@ -17,10 +17,10 @@ import {
   BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SignalingClient, VERSION, base64url, enrollProof, route, slotOf,
 } from '@photonvox/calling'
 import type { ActionResult, CallView, DeviceRecord, LineState as GatewayLine, Notice, Permission, RouteConfig, Tone } from '@photonvox/calling'
-import { ApiError, type Api } from '../api/client'
-import type { Enrolled, Line, TenantAccess } from '../api/types'
+import { ApiError, ignoreNotFound, type Api } from '../api/client'
+import type { EnrollBody, Enrolled, EnrollRefusal, Line, TenantAccess } from '../api/types'
 import { wsOrigin } from '../config'
-import { SETTING_UP_ELSEWHERE } from './copy'
+import { ENROLL_TOO_MANY, ENROLL_UNREADABLE, SETTING_UP_ELSEWHERE } from './copy'
 import type { BrowserInfo, CallingDeps } from './deps'
 import { enrollLockName, lockName, type Held } from './lock'
 
@@ -108,6 +108,17 @@ const ownsLines = (t: TenantAccess): boolean => t.source === 'direct' && t.capab
 export const lineTenants = (tenants: readonly TenantAccess[]): TenantAccess[] => tenants.filter(ownsLines)
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+/** Refusals of POST /me/devices that say this page's list of lines is out of date (the link moved, the line's state or site changed). */
+const STALE_LINE: ReadonlySet<EnrollRefusal> = new Set(['not_linked', 'site_not_reached', 'not_published', 'adopted', 'no_credential', 'no_gateway'])
+const refusal = (e: unknown): string | undefined => (e instanceof ApiError && typeof e.data?.code === 'string' ? e.data.code : undefined)
+/** Why setting up failed, in a sentence: vox-api's own for each refusal it names; ours for its throttle and for a body it could not read. */
+function enrollError(e: unknown): string {
+  if (e instanceof ApiError && refusal(e) === undefined) {
+    if (e.status === 429) return ENROLL_TOO_MANY
+    if (e.status === 422) return ENROLL_UNREADABLE
+  }
+  return message(e)
+}
 /** For a request whose failure changes nothing (a best-effort sign-out, a key store that is already gone). */
 const ignore = (): void => undefined
 /** A key store that fails with VersionError was upgraded by another tab: only a reload helps (IdbKeyStore). */
@@ -269,10 +280,11 @@ export class Hub {
       const signer = await this.deps.keys.signer(keys)
       const proof = await enrollProof(signer, s.tenantId, s.line.user, Math.floor(this.deps.clock.now() / 1000))
       const label = this.deps.browser.label
-      enrolled = await api.post<Enrolled>(`/tenants/${s.tenantId}/me/devices`, {
+      const body: EnrollBody = {
         user_key: s.line.user, public_key: base64url(signer.publicKeySpki()), key_alg: 'ES256', platform: 'browser', model: label,
         app_version: VERSION, label, proof,
-      })
+      }
+      enrolled = await api.post<Enrolled>(`/tenants/${s.tenantId}/me/devices`, body)
       const record: DeviceRecord<unknown> = { device_id: enrolled.device_id, gateway_url: enrolled.gateway_url, keys, created_at: new Date(this.deps.clock.now()).toISOString() }
       await this.deps.store.put(s.slot, record)
       if (old !== undefined) {
@@ -285,8 +297,10 @@ export class Hub {
       if (enrolled !== undefined) void api.del(`/me/devices/${enrolled.device_id}`).catch(ignore)
       const notKept = enrolled !== undefined && !(e instanceof ApiError)
       s.fixed = notKept ? storeFailure(e) : 'not_enrolled'
-      s.error = notKept ? undefined : message(e)
+      s.error = notKept ? undefined : enrollError(e)
       this.changed()
+      // The line changed since it was read (its link, its state, its site): read the lines again, so the page shows what is true now.
+      if (STALE_LINE.has(refusal(e) as EnrollRefusal)) this.refresh(s.tenantId)
     }
   }
 
@@ -301,12 +315,13 @@ export class Hub {
     this.changed()
   }
 
-  /** Signs this browser's device out (DELETE /me/devices/{id}) and deletes its key here. Not while a call is up on it (the page says so). */
+  /** Signs this browser's device out (DELETE /me/devices/{id}; a 404 means vox-api holds no such device of this person's, so there is
+   *  nothing left to sign out) and deletes its key here. Not while a call is up on it (the page says so). */
   async signOutHere(slot: string): Promise<void> {
     const s = this.sessions.get(slot)
     const id = s?.record?.device_id
     if (s === undefined || id === undefined || this.api === undefined || s.calls.length > 0) return
-    await this.api.del(`/me/devices/${id}`)
+    await this.api.del(`/me/devices/${id}`).catch(ignoreNotFound)
     s.dropped.add(id)
     // A 911 call placed meanwhile keeps the session: the gateway's sign-out (4410) deletes the key once the call ends (D15).
     if (s.calls.some((c) => c.emergency)) return

@@ -2,15 +2,18 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
-import type { AppDevice, Line, Links, PairingCode } from '../api/types'
+import * as API from '../api/fixtures'
+import type { Line, Links, MyDevice, PairingCode, TeamDevice } from '../api/types'
 import { FAKE_URL, FakeGateway, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
 import { lockName } from '../calling/lock'
 import { FakeSource, meWith, OWNER, renderApp, USER } from '../test/helpers'
 
 // The browser softphone through the whole app (docs/A1-PLAN.md §13.5): the real SignalingClient and CallingEngine of @photonvox/calling
-// against the scripted gateway of src/calling/fakeEngine.ts, and vox-api's routes as P2 shapes them (fakeFetch).
+// against the scripted gateway of src/calling/fakeEngine.ts, and vox-api's routes answering as they do (fakeFetch): every answer below is
+// one of src/api/fixtures.ts (copied from the API's own tests, held to its source by src/api/devices.test.ts) with this test's names.
 
-const LINE: Line = { phone_system_id: 'ps1', user: 'u-bo', extension: '201', name: 'Bo User', site_id: 's1', ring: 'everywhere', state: 'ready', device_url: FAKE_URL }
+const LINE: Line = { ...API.LINE, phone_system_id: 'ps1', user: 'u-bo', extension: '201', name: 'Bo User', site_id: 's1', device_url: FAKE_URL }
+const ENROLLED = (device_id: string) => ({ ...API.ENROLLED, device_id, gateway_url: FAKE_URL, line: { user: 'u-bo', extension: '201', name: 'Bo User' } })
 const DEVICE_ID = '6a9e2f14-3b7c-4d18-a5e0-0000000000b0'
 const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-bo', name: 'Bo User', extension: '201', site_name: 'Main office' },
   { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
@@ -57,6 +60,14 @@ describe('who sees calling', () => {
     expect(nav()).toEqual(['My phone'])
   })
 
+  it('Calls, with no line a device can use, says why in the lines’ own words', async () => {
+    const { unmount } = app('/org/t1/calls', { enrolled: false, lines: [{ ...LINE, state: 'no_credential', device_url: undefined }] })
+    expect(await screen.findByText('Calling from the browser isn’t available for this line until your admin publishes the phone system again.')).toBeInTheDocument()
+    unmount()
+    app('/org/t1/calls', { enrolled: false, lines: [API.LINE_NOT_PUBLISHED, { ...LINE, state: 'no_gateway', device_url: undefined }] })
+    expect(await screen.findByText('Calling from the browser isn’t available for this line yet.')).toBeInTheDocument()
+  })
+
   it('an admin keeps the Dashboard first and gets Calls right after it (no My phone)', async () => {
     app('/org/t1/calls', { me: meWith(OWNER) })
     await screen.findByRole('link', { name: /Calls/ })
@@ -85,14 +96,16 @@ describe('setting up a browser', () => {
   it('turns calls on: the microphone, a new key, POST /me/devices, then Available', async () => {
     const f = fakeCalling()
     const { calls } = app('/org/t1/calls', { f, routes: {
-      'POST /tenants/t1/me/devices': { device_id: DEVICE_ID, gateway_url: FAKE_URL, line: { user: 'u-bo', extension: '201', name: 'Bo User' } },
+      'POST /tenants/t1/me/devices': ENROLLED(DEVICE_ID),
     } })
     expect(await screen.findByText('Make and take calls in this browser.')).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Dial' })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Turn on calls' }))
     await available()
     expect(screen.getByRole('form', { name: 'Dial' })).toBeInTheDocument()
-    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ user_key: 'u-bo', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS' })
+    const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>
+    expect(body).toMatchObject({ user_key: 'u-bo', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS' })
+    expect(Object.keys(body).sort()).toEqual([...API.KEYS.enrollBody].sort()) // vox-api's EnrollIn, exactly
     expect(f.store.records.get('t1:u-bo')?.device_id).toBe(DEVICE_ID)
     expect(f.ringer.unlocks).toBeGreaterThan(0)
   })
@@ -100,10 +113,22 @@ describe('setting up a browser', () => {
   it('a refusal is said in vox-api’s own sentence', async () => {
     const f = fakeCalling()
     app('/org/t1/calls', { f, routes: {
-      'POST /tenants/t1/me/devices': new Response(JSON.stringify({ detail: { code: 'too_many_devices', detail: 'This line already has 10 devices. Sign one out first.' } }), { status: 409 }),
+      'POST /tenants/t1/me/devices': API.response(API.REFUSED.too_many_devices),
     } })
     await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('This line already has 10 devices. Sign one out first.')
+  })
+
+  it('a refusal that says the line changed (its link moved) reads the lines again, and the page shows what is true now', async () => {
+    let lines = [LINE]
+    const { calls } = app('/org/t1/calls', { enrolled: false, routes: {
+      'GET /tenants/t1/me/lines': () => ({ lines }),
+      'POST /tenants/t1/me/devices': () => { lines = []; return API.response(API.REFUSED.not_linked) },
+    } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
+    expect(await screen.findByText(/Your PhotonVox phone isn’t set up yet/)).toBeInTheDocument()
+    expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByRole('button', { name: 'Turn on calls' })).toBeNull()
   })
 
   it('a blocked microphone keeps calls off and says how to allow it; Try again turns them on', async () => {
@@ -351,19 +376,21 @@ describe('the session ends', () => {
   })
 })
 
-const dev = (o: Partial<AppDevice>): AppDevice => ({
-  id: DEVICE_ID, user: 'u-bo', site_id: 's1', person_id: 'p1', enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS', app_version: '0.1.0',
-  label: 'Chrome on macOS', key_hint: '0a1b2c3d', created_at: '2026-12-10T09:00:00Z', last_seen_at: null, state: 'active', revoked_at: null, revoked_reason: '',
-  tenant_id: 't1', organization: 'Cedar Works', ...o,
+/** One of your devices (GET /me/devices). */
+const dev = (o: Partial<MyDevice>): MyDevice => ({
+  ...API.MY_DEVICES.devices[0], id: DEVICE_ID, user: 'u-bo', site_id: 's1', person_id: 'p1', model: 'Chrome on macOS', app_version: '0.1.0',
+  label: 'Chrome on macOS', created_at: '2026-12-10T09:00:00Z', tenant_id: 't1', ...o,
 })
+/** A device of the organization (GET /tenants/{tid}/devices): no organization, the person's name. */
+const teamDev = (o: Partial<TeamDevice>): TeamDevice => ({ ...API.TEAM_DEVICES.devices[0], id: DEVICE_ID, user: 'u-bo', site_id: 's1', person_id: 'p2', person_name: 'Bo User', ...o })
 
 describe('My phone', () => {
   it('lists your lines and devices, marks this browser, and signs devices out', async () => {
     let devices = [dev({}), dev({ id: 'd2', label: '', model: '', platform: 'ios', last_seen_at: new Date().toISOString() }), dev({ id: 'd3', state: 'signed_out' })]
     const { f, calls } = app('/org/t1/my-phone', { routes: {
       'GET /me/devices': () => ({ devices }),
-      'DELETE /me/devices/d2': () => { devices = devices.filter((d) => d.id !== 'd2'); return null },
-      [`DELETE /me/devices/${DEVICE_ID}`]: () => { devices = devices.filter((d) => d.id !== DEVICE_ID); return null },
+      'DELETE /me/devices/d2': () => { devices = devices.filter((d) => d.id !== 'd2'); return API.SIGNED_OUT },
+      [`DELETE /me/devices/${DEVICE_ID}`]: () => { devices = devices.filter((d) => d.id !== DEVICE_ID); return API.SIGNED_OUT },
     } })
     await available()
     expect(screen.getByText('Where calls ring: Everywhere. Your admin sets this.')).toBeInTheDocument()
@@ -381,13 +408,28 @@ describe('My phone', () => {
     expect(await screen.findByText('None yet.')).toBeInTheDocument()
   })
 
-  it('a sign-out the API refuses says why', async () => {
-    app('/org/t1/my-phone', { routes: {
-      'GET /me/devices': { devices: [dev({ id: 'd2' })] },
-      'DELETE /me/devices/d2': new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 }),
+  it('a sign-out that fails says why; a 404 (no longer yours, or gone) just reads the list again', async () => {
+    let devices = [dev({ id: 'd2' })]
+    let answer: () => unknown = () => { throw new TypeError('network down') }
+    const { calls } = app('/org/t1/my-phone', { routes: {
+      'GET /me/devices': () => ({ devices }),
+      'DELETE /me/devices/d2': () => answer(),
     } })
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Not found')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Can’t reach the server.')
+    answer = () => { devices = []; return API.response(API.REFUSED.not_found) }
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByText('None yet.')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(calls.filter((c) => c.path === '/me/devices')).toHaveLength(2)
+  })
+
+  it('a line no longer published, or waiting for a publish, says so in its own words', async () => {
+    app('/org/t1/my-phone', { enrolled: false, lines: [{ ...API.LINE_NOT_PUBLISHED, user: 'u-old' }, { ...LINE, user: 'u-new', state: 'no_credential', device_url: undefined }],
+      routes: { 'GET /me/devices': { devices: [] } } })
+    expect(await screen.findByText('A line no longer on the phone system')).toBeInTheDocument()
+    expect(screen.getByText('This line isn’t on the published phone system any more. Ask your admin about it.')).toBeInTheDocument()
+    expect(screen.getByText('Calling from the browser isn’t available for this line until your admin publishes the phone system again.')).toBeInTheDocument()
   })
 })
 
@@ -399,19 +441,24 @@ const PS = {
     'u-new': { name: 'New Hire', site: 's1', extension: '202' } } },
   problems: [], drift: { checked_at: null, changed: 0, missing: 0, extra: [] },
 }
+const [ROW, LINKED_ROW] = [API.LINKS.users[0], API.LINKS_LINKED.users[0]]
 const LINKS: Links = {
   users: [
-    { user: 'u-ada', name: 'Ada Front', extension: '100', site_id: 's1', email: 'ada@example.com', link: null, suggested: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }] },
-    { user: 'u-bo', name: 'Bo User', extension: '201', site_id: 's1', email: null, link: { person_id: 'p2', name: 'Bo User', email: 'bo@example.com', linked_by: 'Ada Owner', linked_at: '2026-12-10T09:00:00Z' }, suggested: [] },
+    { ...ROW, user: 'u-ada', name: 'Ada Front', extension: '100', site_id: 's1', email: 'ada@example.com', suggested: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }] },
+    { ...LINKED_ROW, user: 'u-bo', name: 'Bo User', extension: '201', site_id: 's1', email: null,
+      link: { ...LINKED_ROW.link!, person_id: 'p2', name: 'Bo User', email: 'bo@example.com', linked_by: 'Ada Owner' } },
   ],
   people: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }, { person_id: 'p2', name: 'Bo User', email: 'bo@example.com' }],
 }
-const CODES: PairingCode[] = [{ id: 'c1', user: 'u-bo', hint: 'K7', created_by: 'Ada Owner', created_at: '2026-12-12T09:00:00Z', expires_at: '2026-12-12T09:15:00Z', used_at: null, canceled_at: null }]
+const CODES: PairingCode[] = [{ ...API.CODE, id: 'c1', user: 'u-bo', created_by: 'Ada Owner', created_at: '2026-12-12T09:00:00Z', expires_at: '2026-12-12T09:15:00Z' }]
+const NEW_CODE = (id: string, ms: number) => ({ ...API.NEW_CODE, id, code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + ms).toISOString() })
+const LINKED = (user: string, person_id: string) => ({ ...API.LINKED, user, person_id })
+const CANCELED = (id: string) => ({ ...CODES[0], id, canceled_at: new Date().toISOString() })
 
 function users(me = meWith(OWNER), extra: Record<string, unknown> = {}) {
   return app('/org/t1/users', { me, enrolled: false, lines: [], routes: {
     'GET /tenants/t1/phone-system': PS, 'GET /tenants/t1/sites': [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'America/New_York' }],
-    'GET /tenants/t1/phone-system/links': LINKS, 'GET /tenants/t1/devices': { devices: [dev({ person_name: 'Bo User' })] },
+    'GET /tenants/t1/phone-system/links': LINKS, 'GET /tenants/t1/devices': { devices: [teamDev({})] },
     'GET /tenants/t1/phone-system/pairing-codes': { codes: CODES }, ...extra,
   } })
 }
@@ -430,17 +477,17 @@ describe('the app on the Users page', () => {
   })
 
   it('links all suggested people, one request each', async () => {
-    const { calls } = users(meWith(OWNER), { 'PUT /tenants/t1/phone-system/users/u-ada/link': { user: 'u-ada', person_id: 'p1' } })
+    const { calls } = users(meWith(OWNER), { 'PUT /tenants/t1/phone-system/users/u-ada/link': LINKED('u-ada', 'p1') })
     await userEvent.click(await screen.findByRole('button', { name: 'Link all suggested (1)' }))
     await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])).toEqual([['/tenants/t1/phone-system/users/u-ada/link', { person_id: 'p1' }]]))
   })
 
   it('manages one user: link, unlink, sign a device out, and pair a phone with a one-time code', async () => {
     const { calls } = users(meWith(OWNER), {
-      'PUT /tenants/t1/phone-system/users/u-ada/link': { user: 'u-ada' }, 'DELETE /tenants/t1/phone-system/users/u-bo/link': { user: 'u-bo', devices_signed_out: 1 },
-      [`DELETE /tenants/t1/devices/${DEVICE_ID}`]: dev({ state: 'signed_out' }), 'DELETE /tenants/t1/phone-system/pairing-codes/c1': null,
-      'DELETE /tenants/t1/phone-system/pairing-codes/c2': null,
-      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': { id: 'c2', code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() },
+      'PUT /tenants/t1/phone-system/users/u-ada/link': LINKED('u-ada', 'p1'), 'DELETE /tenants/t1/phone-system/users/u-bo/link': { ...API.UNLINKED, user: 'u-bo' },
+      [`DELETE /tenants/t1/devices/${DEVICE_ID}`]: { ...API.REVOKED, id: DEVICE_ID, user: 'u-bo' }, 'DELETE /tenants/t1/phone-system/pairing-codes/c1': CANCELED('c1'),
+      'DELETE /tenants/t1/phone-system/pairing-codes/c2': CANCELED('c2'),
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': NEW_CODE('c2', 900_000),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Ada Front' }))
     let dialog = await screen.findByRole('dialog', { name: 'PhotonVox app: Ada Front (100)' })
@@ -471,12 +518,42 @@ describe('the app on the Users page', () => {
 
   it('a refused pairing code says why, and an expired code says so', async () => {
     users(meWith(OWNER), {
-      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': new Response(JSON.stringify({ detail: { code: 'organization_suspended', detail: 'This organization is suspended.' } }), { status: 403 }),
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': API.response(API.REFUSED.suspended),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This organization is suspended.')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(String((API.REFUSED.suspended.body.detail as { detail: string }).detail))
+  })
+
+  it('a code refused for too many in an hour says so; any refusal reads the lists again', async () => {
+    const { calls } = users(meWith(OWNER), {
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': () => API.response(API.REFUSED.too_many),
+      'DELETE /tenants/t1/phone-system/users/u-bo/link': () => API.response(API.REFUSED.not_found), // unlinked meanwhile by another admin
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
+    const dialog = await screen.findByRole('dialog')
+    const reads = () => calls.filter((c) => c.path === '/tenants/t1/phone-system/links').length
+    const before = reads()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Pair a phone' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Too many pairing codes were made in this organization in the last hour. Try again later.')
+    await waitFor(() => expect(reads()).toBe(before + 1))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Unlink' }))
+    await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('Not found'))
+    await waitFor(() => expect(reads()).toBe(before + 2))
+  })
+
+  it('where the engine does not serve the app, or the phone system was taken over in place, no phone can be paired (vox-api refuses every code)', async () => {
+    for (const ps of [{ ...PS, apps: false }, { ...PS, adopted: true }]) {
+      const { calls, unmount } = users(meWith(OWNER), { 'GET /tenants/t1/phone-system': ps })
+      await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).queryByRole('button', { name: 'Pair a phone' })).toBeNull()
+      expect(within(dialog).getByText('The PhotonVox app isn’t available on this phone system yet, so no phone can be paired.')).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Link' })).toBeInTheDocument() // links and devices are managed ahead of it
+      expect(calls.some((c) => c.method === 'POST')).toBe(false)
+      unmount()
+    }
   })
 
   it('needs vox.phone.enroll: a viewer sees no app column and nothing is asked for', async () => {
@@ -520,7 +597,7 @@ describe('more of the softphone', () => {
 
   it('after a sign-out, "Set up again" makes a new device', async () => {
     const { f } = app('/org/t1/calls', { routes: {
-      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-0000000000b1', gateway_url: FAKE_URL, line: { user: 'u-bo', extension: '201', name: 'Bo User' } },
+      'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-0000000000b1'),
     } })
     await available()
     f.gateway.signOut()
@@ -582,12 +659,12 @@ describe('more of the softphone', () => {
 
   it('an admin links a chosen person, closes the pairing code, and sees a failed "link all" said', async () => {
     const { calls } = users(meWith(OWNER), {
-      'PUT /tenants/t1/phone-system/users/u-ada/link': new Response(JSON.stringify({ detail: { code: 'not_a_member', detail: 'Only a member of this organization can be linked.' } }), { status: 422 }),
-      'PUT /tenants/t1/phone-system/users/u-bo/link': { user: 'u-bo' },
-      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': { id: 'c2', code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + 1500).toISOString() },
+      'PUT /tenants/t1/phone-system/users/u-ada/link': API.response(API.REFUSED.not_a_member),
+      'PUT /tenants/t1/phone-system/users/u-bo/link': LINKED('u-bo', 'p1'),
+      'POST /tenants/t1/phone-system/users/u-bo/pairing-codes': NEW_CODE('c2', 1500),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Link all suggested (1)' }))
-    expect(await screen.findByText('Only a member of this organization can be linked.')).toBeInTheDocument()
+    expect(await screen.findByText('Only a member of this organization can be linked to a phone user (not partner staff).')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Manage the PhotonVox app for Bo User' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.selectOptions(within(dialog).getByLabelText('Link to'), 'p1')

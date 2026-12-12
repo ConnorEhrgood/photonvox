@@ -2,7 +2,7 @@
 // code. Status is a badge with a word, never color alone.
 
 import type { EndReason, FailureCode, LineReason, Notice } from '@photonvox/calling'
-import type { Ring } from '../api/types'
+import type { LineState, Ring } from '../api/types'
 import type { BrowserInfo } from './deps'
 import type { LiveCall, Phase } from './hub'
 
@@ -21,6 +21,22 @@ export function setupMore(ring: Ring): string {
   return `${where} The browser will ask to use your microphone.`
 }
 export const SETTING_UP_ELSEWHERE = 'Calls are being turned on for this line in another tab. Finish there, then come back.'
+/** Why a listed line cannot be used from the browser (GET /me/lines `state`; a `ready` line has a session and says more). */
+export const LINE_STATE: Record<Exclude<LineState, 'ready'>, string> = {
+  not_published: 'This line isn’t on the published phone system any more. Ask your admin about it.',
+  adopted: NOT_CALLABLE,
+  no_gateway: NOT_CALLABLE,
+  no_credential: 'Calling from the browser isn’t available for this line until your admin publishes the phone system again.',
+}
+export const lineStateText = (s: LineState): string => (s === 'ready' ? NOT_CALLABLE : LINE_STATE[s])
+/** POST /me/devices answered 429: 20 enrollments an hour a person. */
+export const ENROLL_TOO_MANY = 'Calls were turned on too many times in the last hour. Try again later.'
+/** POST /me/devices answered 422 with no code: vox-api could not read what this browser sent (its key, most likely). */
+export const ENROLL_UNREADABLE = 'PhotonVox couldn’t use this browser’s key, so calls weren’t turned on. Try again; if it happens again, use a current version of Chrome, Edge, Firefox or Safari.'
+/** POST …/pairing-codes answered 429: 30 codes an hour an organization. */
+export const CODES_TOO_MANY = 'Too many pairing codes were made in this organization in the last hour. Try again later.'
+/** A line whose phone system does not serve the app (no gateway, or taken over in place): vox-api refuses every code (409). */
+export const NO_PAIRING = 'The PhotonVox app isn’t available on this phone system yet, so no phone can be paired.'
 export const NOT_IN_BUILD = 'Calling isn’t available in this build.'
 export const OTHER_TAB = 'Calls are open in another tab.'
 export const SIGNED_OUT = 'This browser was signed out of calls.'

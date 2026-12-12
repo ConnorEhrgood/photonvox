@@ -8,7 +8,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, endText, noticeText, showNumber, stateText, who } from '../calling/copy'
+import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, endText, lineStateText, noticeText, showNumber, stateText, who } from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge, SoundButton } from '../components/LineStatus'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
@@ -84,7 +84,7 @@ export function CallsPage() {
       {load?.status === 'error' && <ErrorText>{load.error}</ErrorText>}
       {load?.status === 'ok' && lines.length === 0 && <div className="ph-empty"><p>{NOT_LINKED}</p></div>}
       {load?.status === 'ok' && lines.length > 0 && sessions.length === 0 && live.length === 0 && (
-        <div className="ph-empty"><p>{NOT_CALLABLE}</p></div>
+        <div className="ph-empty"><p>{lines.every((l) => l.state === lines[0].state) ? lineStateText(lines[0].state) : NOT_CALLABLE}</p></div>
       )}
       {(sessions.length > 0 || live.length > 0) && (
         <div className="pv-calls">

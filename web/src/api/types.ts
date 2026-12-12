@@ -194,13 +194,16 @@ export interface Dashboard {
 }
 
 // ---- the PhotonVox app: your lines, devices, links and pairing codes (docs/A1-PLAN.md §7, §8.3; api/app/routes/devices.py) ----
-// Written against the plan and P2's branch (a1/p2) before P2 merged: the lead reconciles them at merge (P10's report lists each assumption).
+// As vox-api answers them (A1 P2, merged): every list is wrapped ({lines}, {people}, {devices}, {codes}; links are {users, people}), and a
+// refusal is `{detail: {code, detail}}`, `code` one of the unions below. src/api/fixtures.ts holds an answer of each route, copied from the
+// API's own tests, and src/api/devices.test.ts checks them and these types against api/app/routes/devices.py itself.
 
-/** Why a device cannot use a line, or `ready` (app/devices.py line_state). */
+/** Why a device cannot use a line, or `ready` (app/devices.py line_state, in that order). */
 export type LineState = 'ready' | 'not_published' | 'adopted' | 'no_credential' | 'no_gateway'
 
-/** One of your phone lines (GET /tenants/{tid}/me/lines → {lines}), from the published version. A user no longer published has no
- *  extension, name or site. `device_url` is where a device connects, only while the line is `ready`. */
+/** One of your phone lines (GET /tenants/{tid}/me/lines → {lines}, by user key), from the published version. Only lines at sites your access
+ *  reaches are listed. A user no longer published has no extension, name or site (and `ring` is then `everywhere`). `device_url` is where a
+ *  device connects, only while the line is `ready` (the instance's gateway; set-gateway always writes it). */
 export interface Line {
   phone_system_id: string
   user: string
@@ -209,20 +212,45 @@ export interface Line {
   site_id: string | null
   ring: Ring
   state: LineState
-  device_url?: string
+  device_url?: string | null
 }
 
-/** POST /tenants/{tid}/me/devices → 201: the device's id and where it connects. */
+/** POST /tenants/{tid}/me/devices: the body (routes/devices.py EnrollIn). `public_key` is the 91-byte uncompressed P-256 SPKI in base64url
+ *  (the only form vox-api accepts); `model` and `label` at most 80 characters with no control characters or "<", ">"; `app_version` a
+ *  version (APP_VERSION); `proof.t` whole Unix seconds within five minutes of vox-api's clock, `proof.sig` P1363 in base64url. */
+export interface EnrollBody {
+  user_key: string
+  public_key: string
+  key_alg: 'ES256'
+  platform: DevicePlatform
+  model: string
+  app_version: string
+  label: string
+  proof: { t: number; sig: string }
+}
+
+/** PUT …/phone-system/users/{user}/link: the body (LinkIn). */
+export interface LinkBody { person_id: string }
+
+/** POST /tenants/{tid}/me/devices (EnrollIn) → 201: the device's id and where it connects. */
 export interface Enrolled {
   device_id: string
   gateway_url: string
   line: { user: string; extension: string; name: string }
 }
 
+/** Why POST /tenants/{tid}/me/devices refused (routes/devices.py REFUSALS): 403 organization_suspended, not_linked, site_not_reached; 409
+ *  the line's states, too_many_devices, key_in_use; 422 bad_proof, stale_proof. A body vox-api cannot read (a key that is not the 91-byte
+ *  uncompressed P-256 SPKI, a published test key) is a 422 with FastAPI's list and no code; too many enrollments (20 an hour a person) a 429. */
+export type EnrollRefusal =
+  | 'organization_suspended' | 'not_linked' | 'site_not_reached'
+  | Exclude<LineState, 'ready'> | 'too_many_devices' | 'key_in_use'
+  | 'bad_proof' | 'stale_proof'
+
 export type DevicePlatform = 'browser' | 'desktop' | 'ios' | 'android'
 
-/** A device, as the people who may see it see it: never its key, only the key's first 8 hex digits. GET /me/devices adds the
- *  organization; GET /tenants/{tid}/devices adds the person's name. */
+/** A device, as the people who may see it see it (routes/devices.py `_device`): never its key, only the key's first 8 hex digits.
+ *  `revoked_reason` is '' while active. DELETE /tenants/{tid}/devices/{id} answers this (also for one already signed out, as it is). */
 export interface AppDevice {
   id: string
   user: string
@@ -238,30 +266,50 @@ export interface AppDevice {
   last_seen_at: string | null
   state: 'active' | 'signed_out'
   revoked_at: string | null
-  revoked_reason: string
-  tenant_id?: string
-  organization?: string | null
-  person_name?: string | null
+  revoked_reason: '' | 'signed_out' | 'revoked' | 'user_removed' | 'person_removed' | 'access_removed' | 'link_removed' | 'org_removed' | 'idle'
 }
 
-/** A person who can be linked to a phone user: a direct member of the organization (D7). */
+/** One of your devices, in every organization, newest first (GET /me/devices → {devices}, signed-out ones too). Only devices enrolled with
+ *  PhotonID are anyone's: a paired device has no person. `organization` is null once you no longer see the organization. */
+export interface MyDevice extends AppDevice { tenant_id: string; organization: string | null }
+
+/** A device of a user at the sites where you may enroll phones, active first, then newest (GET /tenants/{tid}/devices → {devices}).
+ *  `person_name` is null for a paired device. */
+export interface TeamDevice extends AppDevice { person_name: string | null }
+
+/** DELETE /me/devices/{id} → 200, also for a device already signed out (its time then); 404 for a device that is not yours. */
+export interface SignedOut { revoked_at: string }
+
+/** A person who can be linked to a phone user: a direct member of the organization (D7). `email` is '' for someone invited without one. */
 export interface LinkPerson { person_id: string; name: string; email: string }
 
-/** A published user at your sites, its link (or the people whose email matches: suggestions, never links). */
+/** A published user at your sites, ordered by extension, with its link (or the people whose email matches: suggestions, never links). */
 export interface LinkRow {
   user: string
   name: string
   extension: string
   site_id: string
-  email?: string | null
+  email: string | null
+  /** `name` and `email` are null when the linked person is gone from the directory's copy. */
   link: { person_id: string; name: string | null; email: string | null; linked_by: string; linked_at: string | null } | null
   suggested: LinkPerson[]
 }
 
-/** GET /tenants/{tid}/phone-system/links. */
+/** GET /tenants/{tid}/phone-system/links (404 `no_phone_system` without one). */
 export interface Links { users: LinkRow[]; people: LinkPerson[] }
 
-/** A pairing code waiting (GET …/phone-system/pairing-codes → {codes}): its hint and expiry, never the code. */
+/** PUT …/phone-system/users/{user}/link `{person_id}` → 200 (the same person again changes nothing). */
+export interface Linked { user: string; person_id: string; linked_by: string; linked_at: string | null }
+
+/** DELETE …/phone-system/users/{user}/link → 200 (404 when there is no link): the line's devices signed out with it. */
+export interface Unlinked { user: string; devices_signed_out: number }
+
+/** Why a link was refused: 422 not_published (the user is not on the published phone system) or not_a_member (not a direct member, not
+ *  active, or not someone the admin sees); 404 no_phone_system; 403 organization_suspended (only Photon staff change a suspended one). */
+export type LinkRefusal = 'not_published' | 'not_a_member' | 'no_phone_system' | 'organization_suspended'
+
+/** A pairing code waiting (GET …/phone-system/pairing-codes → {codes}, oldest first): its 2-character hint and expiry, never the code.
+ *  DELETE …/phone-system/pairing-codes/{id} answers the code as it is then (also one already used, canceled or expired). */
 export interface PairingCode {
   id: string
   user: string
@@ -276,5 +324,10 @@ export interface PairingCode {
 /** POST …/phone-system/users/{user}/pairing-codes → 201: the code, shown once, and its link for a QR code (A3 scans it). */
 export interface NewPairingCode { id: string; code: string; payload: string; expires_at: string }
 
-/** The company's people on the published phone system, for transfers (GET /tenants/{tid}/me/directory → {people}). */
+/** Why a code was refused: 403 organization_suspended (also for Photon staff); 409 the line's state (a code only for a line a device could
+ *  use) or too_many_codes (50 waiting); 503 try_again; 404 outside your sites or no_phone_system; 429 after 30 in an hour. */
+export type CodeRefusal = 'organization_suspended' | Exclude<LineState, 'ready'> | 'too_many_codes' | 'try_again' | 'no_phone_system'
+
+/** The company's people on the published phone system at your sites, for transfers, by name (GET /tenants/{tid}/me/directory → {people}).
+ *  Empty for someone with no line in the organization. */
 export interface DirectoryEntry { user: string; name: string; extension: string; site_name: string }

@@ -5,27 +5,29 @@
 
 import { useEffect, useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
-import type { AppDevice, LinkRow, Links, NewPairingCode, PairingCode } from '../api/types'
+import { ApiError } from '../api/client'
+import type { LinkBody, Linked, LinkRow, Links, NewPairingCode, PairingCode, TeamDevice } from '../api/types'
+import { CODES_TOO_MANY, NO_PAIRING } from '../calling/copy'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad, type Loaded } from '../lib/useLoad'
 
 export interface AppAdmin {
   links: Loaded<Links | null>
-  devices: Loaded<AppDevice[] | null>
+  devices: Loaded<TeamDevice[] | null>
   codes: Loaded<PairingCode[] | null>
   reload: () => Promise<void>
   /** The user's published row, or undefined (not published yet, or the links are not loaded). */
   row: (user: string) => LinkRow | undefined
   /** The user's active devices. */
-  active: (user: string) => AppDevice[]
+  active: (user: string) => TeamDevice[]
 }
 
 /** The app's admin data for the organization; nothing is read without vox.phone.enroll. */
 export function useAppAdmin(enabled: boolean, base: string): AppAdmin {
   const { api } = useAuth()
   const links = useLoad(async () => (enabled ? api.get<Links>(`${base}/phone-system/links`) : null), [api, base, enabled])
-  const devices = useLoad(async () => (enabled ? (await api.get<{ devices: AppDevice[] }>(`${base}/devices`)).devices : null), [api, base, enabled])
+  const devices = useLoad(async () => (enabled ? (await api.get<{ devices: TeamDevice[] }>(`${base}/devices`)).devices : null), [api, base, enabled])
   const codes = useLoad(async () => (enabled ? (await api.get<{ codes: PairingCode[] }>(`${base}/phone-system/pairing-codes`)).codes : null), [api, base, enabled])
   return {
     links, devices, codes,
@@ -57,8 +59,9 @@ const mmss = (ms: number): string => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-/** One user's app: the link, the devices and pairing. */
-export function AppModal({ admin, base, row, onClose }: { admin: AppAdmin; base: string; row: LinkRow; onClose: () => void }) {
+/** One user's app: the link, the devices and pairing. `pairable`: the phone system's engine serves the app and was built by PhotonVox (not
+ *  taken over in place), without which vox-api refuses every code (409 no_gateway or adopted). */
+export function AppModal({ admin, base, row, pairable, onClose }: { admin: AppAdmin; base: string; row: LinkRow; pairable: boolean; onClose: () => void }) {
   const { api } = useAuth()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -67,18 +70,27 @@ export function AppModal({ admin, base, row, onClose }: { admin: AppAdmin; base:
   const people = admin.links.data?.people ?? []
   const devices = admin.active(row.user)
   const waiting = (admin.codes.data ?? []).filter((c) => c.user === row.user)
+  // After a refusal too, the lists are read again: most say something changed meanwhile (the user was unpublished, the link moved, a
+  // device or code is gone or outside your sites now).
   const run = async (f: () => Promise<unknown>) => {
     setBusy(true)
     setError(null)
     try {
       await f()
-      await admin.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
-    } finally { setBusy(false) }
+    }
+    await admin.reload()
+    setBusy(false)
   }
-  const link = (id: string) => run(() => api.put(`${base}/phone-system/users/${row.user}/link`, { person_id: id }))
-  const pair = () => run(async () => setCode(await api.post<NewPairingCode>(`${base}/phone-system/users/${row.user}/pairing-codes`)))
+  const link = (id: string) => run(() => api.put<Linked>(`${base}/phone-system/users/${row.user}/link`, { person_id: id } satisfies LinkBody))
+  const pair = () => run(async () => {
+    try {
+      setCode(await api.post<NewPairingCode>(`${base}/phone-system/users/${row.user}/pairing-codes`))
+    } catch (e) {
+      throw e instanceof ApiError && e.status === 429 ? new Error(CODES_TOO_MANY) : e
+    }
+  })
   const cancel = (id: string) => run(async () => {
     await api.del(`${base}/phone-system/pairing-codes/${id}`)
     if (code?.id === id) setCode(null)
@@ -147,7 +159,7 @@ export function AppModal({ admin, base, row, onClose }: { admin: AppAdmin; base:
             <button className="ph-btn ph-btn-secondary ph-btn-sm" disabled={busy} onClick={() => void cancel(c.id)}>Cancel code</button>
           </p>
         ))}
-        <button className="ph-btn" disabled={busy} onClick={() => void pair()}>Pair a phone</button>
+        {pairable ? <button className="ph-btn" disabled={busy} onClick={() => void pair()}>Pair a phone</button> : <p className="ph-hint">{NO_PAIRING}</p>}
       </section>
       <ErrorText>{error}</ErrorText>
     </Modal>

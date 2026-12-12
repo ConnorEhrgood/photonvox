@@ -647,8 +647,12 @@ with no horizontal scroll, and looked at; `smoke-stack.sh` (project `photonvox-t
 fixes** (same day, §13.7 "A call is never left without its controls" and the paragraphs it sits among): tsc clean; vitest 397 tests,
 statements 98.72%, branches 91.48%, functions 98.31%, lines 99.46%, no threshold or exclude touched; the twelve softphone rows shot again
 at the three sizes with no horizontal scroll (eighteen of the 36 images looked at, every row at least once); `smoke-stack.sh` (project
-`photonvox-test-p10`, at the fixes' head) passed with the same four softphone checks; the vendored shell check passes. **P10 merges after
-P2, or with it** (§13.7).
+`photonvox-test-p10`, at the fixes' head) passed with the same four softphone checks; the vendored shell check passes. **Reconciled with
+P2** (same day: main, with P2 and P3, merged into `a1/p10`; the web made to match P2's routes as built, §13.7 "P2's routes as the web calls
+them"; no API change): tsc clean; vitest 448 tests, statements 98.75%, branches 91.68%, functions 98.33%, lines 99.47%, no threshold or
+exclude touched; `make test-calling` 1008 passed and 1 skipped (the testbed's e2e, not built on this branch); the API unit tests 1335
+passed, 3 skipped; `COVERAGE=1 scripts/remote-test.sh` (project `photonvox-test-p10r`) 1719 passed, 8 skipped, 99% in all, the critical
+modules at 100%. The screenshot rows were not shot again: what the fixtures changed shows nowhere on them.
 
 ### P11: presence (spec §10.1 `internal/presence`, §11.5, §13.3)
 
@@ -2003,29 +2007,50 @@ otherwise land in the policy as written); globbing is off in that step.
 **Screenshots.** `scripts/screenshots.mjs` takes a scenario per row (sessionStorage `pv-fake-calling`) and click sequences, and adds a
 `calls-banner` row (the banner on My phone) to §13.6's. `ALL` there gained `vox.entry.manage`.
 
-**Merge order: P10 lands after P2, or with it.** Until P2's routes are on main, `GET /tenants/{tid}/me/lines` answers 404, so My phone (a
-`NotYet` stub before P10) shows that error to every user and the Users page leaves out its app column.
+**Merged with P2 and P3** (main at `c80499f` merged into `a1/p10`, 2026-12-12), then reconciled route by route against
+`api/app/routes/devices.py` as built (§8.3 and P2 "Built"). The shapes P10 had assumed from P2's branch at `105a4d5` held in substance; what
+the reconciliation changed is listed after the table. No API change was needed.
 
-**P2's shapes the web assumes** (written against §8.3 and P2's branch `a1/p2` at `105a4d5`, not merged; for the lead to reconcile):
-- `GET /tenants/{tid}/me/lines` → `{lines: [{phone_system_id, user, extension, name, site_id, ring, state, device_url?}]}`; `extension`,
-  `name` and `site_id` are null for a user no longer published; `state` is `ready|not_published|adopted|no_credential|no_gateway`;
-  `device_url` only while `ready`. Not read for partner grants.
-- `POST /tenants/{tid}/me/devices` `{user_key, public_key (SPKI base64url), key_alg: "ES256", platform: "browser", model, app_version,
-  label, proof: {t, sig}}` → 201 `{device_id, gateway_url, line: {user, extension, name}}`. The browser sends its name ("Chrome on macOS")
-  as both `model` and `label`, and `VERSION` (0.1.0) as `app_version`. A refusal's `{detail: {code, detail}}` is shown as its sentence.
-- `GET /me/devices` → `{devices: [device + {tenant_id, organization}]}`; `DELETE /me/devices/{id}`. A device is `{id, user, site_id,
-  person_id, enrolled_via, platform, model, app_version, label, key_hint, created_at, last_seen_at, state: active|signed_out, revoked_at,
-  revoked_reason}`.
-- `GET /tenants/{tid}/me/directory` → `{people: [{user, name, extension, site_name}]}`.
-- `GET /tenants/{tid}/devices` → `{devices: [device + {person_name}]}`; `DELETE /tenants/{tid}/devices/{id}`.
-- `GET /tenants/{tid}/phone-system/links` → `{users: [{user, name, extension, site_id, email, link: {person_id, name, email, linked_by,
-  linked_at} | null, suggested: [{person_id, name, email}]}], people: [{person_id, name, email}]}`; `PUT` (`{person_id}`) and `DELETE
-  …/phone-system/users/{user}/link`.
-- `POST …/phone-system/users/{user}/pairing-codes` → 201 `{id, code: "XXXX-XXXX", payload, expires_at}`; `GET
-  …/phone-system/pairing-codes` → `{codes: [{id, user, hint, created_by, created_at, expires_at, used_at, canceled_at}]}`; `DELETE
-  …/phone-system/pairing-codes/{id}`. The hint is shown as it comes (P2 made it 2 characters).
+**P2's routes as the web calls them (as built).** `src/api/types.ts` describes each answer as its handler writes it and each request body
+as its Pydantic model reads it. `src/api/fixtures.ts` (test data, never imported by the app) holds one answer of each route, copied from
+`api/tests/api/test_devices.py`, and every refusal the web handles with its status and vox-api's sentence; tsc holds the types to its key
+lists (`keysOf`) and its code and value lists (`every`). `src/api/devices.test.ts` reads vox-api's own source (`routes/devices.py`,
+`devices.py`, `models.py`, migration 0011, `deps.py`, `routes/phone_system.py`) and fails, naming the route, when a handler writes a key the
+types lack or lacks one they have, when EnrollIn, Proof or LinkIn differ from what the web sends, when a refusal's status, code or sentence
+differs, or when the line states, revoke reasons, platforms or ring values change; it also checks that the browser's labels, `VERSION` and
+keys (WebCrypto's and the fake's: the 91-byte uncompressed P-256 SPKI) pass vox-api's patterns. The hub's and pages' fakes and the
+screenshot fixtures answer as these do (a DELETE answers 200 with JSON, not 204).
+
+| Route | vox-api answers | The web |
+|---|---|---|
+| `GET /tenants/{tid}/me/lines` | `{lines: [Line]}` by user key, only at sites the grant reaches (a line elsewhere is left out, not a state). A user no longer published: `extension`, `name`, `site_id` null, `ring` `everywhere`, state `not_published`. `device_url` only while `ready`. | Read for direct members with `vox.self.manage`. A line that is not `ready` says why in its state's words on My phone and Calls (`copy.LINE_STATE`): its own sentence for `not_published` and `no_credential` ("until your admin publishes the phone system again"); "isn't available for this line yet" for `adopted` and `no_gateway`. |
+| `POST /tenants/{tid}/me/devices` | Body EnrollIn (`EnrollBody`, exactly). 201 `{device_id, gateway_url, line: {user, extension, name}}`. 403 `organization_suspended` (tenant_ctx's sentence for people, the REFUSALS one for Photon staff), `not_linked`, `site_not_reached`; 409 the line's four states, `too_many_devices`, `key_in_use`; 422 `bad_proof`, `stale_proof`; 422 with FastAPI's list and no code for a body it cannot read (a key that is not the uncompressed P-256 SPKI, a published test key); 429 after 20 an hour. | Each coded refusal is shown in vox-api's sentence. The six that say the line changed since it was read (`not_linked`, `site_not_reached` and the four line states) read the lines again, so the page then shows what is true (the line gone, or its state). 429: "Calls were turned on too many times in the last hour. Try again later." 422 without a code: "PhotonVox couldn't use this browser's key, so calls weren't turned on…". |
+| `GET /me/devices` | `{devices: [MyDevice]}`: the device plus `tenant_id` and `organization` (null once the person no longer sees it), newest first, signed-out ones too. Only devices enrolled with PhotonID: a paired device has no person. | My phone lists the active ones. |
+| `DELETE /me/devices/{id}` | 200 `{revoked_at}`, the same again for one already signed out; 404 for a device that is not the person's (or not there). | A 404 means nothing of theirs is left to sign out: "Sign out" on this browser deletes its key anyway; on another device the list is read again, with no error. Any other failure is said and keeps the key. |
+| `GET /tenants/{tid}/me/directory` | `{people: [{user, name, extension, site_name}]}` by name, at the sites the grant reaches; empty without a line here. | As before. |
+| `GET /tenants/{tid}/devices` | `{devices: [TeamDevice]}`: the device plus `person_name` (null for a paired device), active first, then newest. | The app column's device counts and the modal's list. |
+| `DELETE /tenants/{tid}/devices/{id}` | 200 the device alone (no `person_name`), also one already signed out; 404 outside the admin's sites. Works while suspended. | The lists are read again after it. |
+| `GET …/phone-system/links` | `{users: [LinkRow], people: [LinkPerson]}`, users by extension at the admin's sites; `email` always present (null without one); a link's `name` and `email` null when its person is gone; `people`' `email` is '' for someone invited without one; 404 `no_phone_system`. | A failed read hides the column (as before). |
+| `PUT …/users/{user}/link` | Body LinkIn `{person_id}`. 200 `{user, person_id, linked_by, linked_at}` (the same person again changes nothing). 422 `not_published` (a 422 here, not the line's 409) or `not_a_member`; 404 outside the admin's sites or `no_phone_system`; 403 `organization_suspended` for anyone but Photon staff. | Sentence; the lists are read again after every answer. |
+| `DELETE …/users/{user}/link` | 200 `{user, devices_signed_out}`; 404 when there is no link (another admin ended it). | As PUT. |
+| `POST …/users/{user}/pairing-codes` | 201 `{id, code, payload, expires_at}`. 403 `organization_suspended` (also for staff); 409 the line's state (a code only for a line a device could use) or `too_many_codes`; 404; 429 after 30 an hour in the organization; 503 `try_again`. | "Pair a phone" is offered only where the engine serves the app and the phone system was built by PhotonVox (`apps` and not `adopted`, the facts behind `no_gateway` and `adopted`); elsewhere the modal says "The PhotonVox app isn't available on this phone system yet, so no phone can be paired." 429: "Too many pairing codes were made in this organization in the last hour. Try again later." Others: vox-api's sentence. Lists read again. |
+| `GET …/phone-system/pairing-codes` | `{codes: [PairingCode]}` waiting, oldest first; `hint` 2 characters. | As before. |
+| `DELETE …/phone-system/pairing-codes/{id}` | 200 the code as it is then (also one used, canceled or expired); 404. Works while suspended. | Lists read again. |
+
+What the reconciliation changed in the web: `Line.device_url` may be null; `LinkRow.email` is always present; `AppDevice` (the handler's
+`_device`) split from `MyDevice` and `TeamDevice` (no device carries both extras); `revoked_reason` is the migration's union; new types for
+the request bodies (`EnrollBody`, `LinkBody`), the answers the web did not type (`Linked`, `Unlinked`, `SignedOut`) and each route's
+refusal codes (`EnrollRefusal`, `LinkRefusal`, `CodeRefusal`); `client.errorOf` (the one place a refused answer becomes an `ApiError`) and
+`client.ignoreNotFound`; the
+handling in the table's right column (re-reading after a stale-line refusal or any admin answer, the two throttles' and the unreadable
+body's sentences, a 404 sign-out, the line states' words, no "Pair a phone" where every code is refused); and the screenshot fixtures (the
+my-phone row's iPhone was a paired device, which `/me/devices` never lists).
 
 **Open.**
+- The pairing link (`<web origin>/pair#CODE`, P2) is for A3's app to scan; the web app has no `/pair` page, so a browser that opens it lands
+  on the sign-in and then the home page, and the code is not used.
+- vox-api's throttles answer `Retry-After: 60` also for the hour-long ones (enrolling, making codes); the web does not read it and says
+  "in the last hour".
 - A tab that placed 911 with the microphone blocked stays connected after the call (stopping the client again would make the next 911
   `offline`: the engine starts only an idle, replaced or not-recognized client). Since the review fixes, its calls are declined `busy`
   at once there (*Microphone blocked*, above) rather than ringing and failing; the gateway still offers them to this device first.

@@ -87,10 +87,10 @@ const answers = (who) => ({
     sent_at: new Date(Date.now() - 3 * 3600e3).toISOString(), items: [{ number: '+17245550100', action: 'add', address: ADDR }, { number: '+17245550111', action: 'remove', address: null }],
     email: { subject: '911 address update 1a2b3c4d: Cedar Works (2 numbers)', body: 'Hello,\n\nPlease update the 911 address records for these numbers (Cedar Works):\n\n  Add     +17245550100  at  100 Main St, Asheville, NC 28801\n  Remove  +17245550111  (no longer in service with us)\n' } }]],
   '/platform/directory': [200, { cursor: 12, last_pull_at: null, last_ok_at: new Date().toISOString(), last_error: null }],
-  // the browser softphone (vox-api's routes as P2 shapes them)
+  // the browser softphone (vox-api's routes as they answer: src/api/fixtures.ts, held to api/app/routes/devices.py by src/api/devices.test.ts)
   '/tenants/t1/me/lines': [200, { lines: [who === 'user' ? BEN_LINE : ADA_LINE] }],
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
-  '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [device({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
+  '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
@@ -101,9 +101,12 @@ const line = (user, extension, name) => ({ phone_system_id: 'ps1', user, extensi
 const BEN_LINE = line('u-ben', '101', 'Ben Office')
 const ADA_LINE = line('u-ada', '100', 'Ada Front')
 const THIS_BROWSER = '6a9e2f14-3b7c-4d18-a5e0-0000000000b0'
-const device = (o) => ({ id: THIS_BROWSER, user: 'u-ben', site_id: 's1', person_id: 'p1', enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
+// A device as GET /me/devices shows it (only devices enrolled with PhotonID are someone's), and as GET /tenants/{tid}/devices does.
+const DEVICE = { id: THIS_BROWSER, user: 'u-ben', site_id: 's1', person_id: 'p1', enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
   app_version: '0.1.0', label: 'Chrome on macOS', key_hint: '0a1b2c3d', created_at: '2026-12-10T15:20:00Z', last_seen_at: new Date().toISOString(), state: 'active',
-  revoked_at: null, revoked_reason: '', tenant_id: 't1', organization: 'Cedar Works', ...o })
+  revoked_at: null, revoked_reason: '' }
+const device = (o) => ({ ...DEVICE, tenant_id: 't1', organization: 'Cedar Works', ...o })
+const teamDevice = (o) => ({ ...DEVICE, person_name: null, ...o })
 const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-ben', name: 'Ben Office', extension: '101', site_name: 'Main office' },
   { user: 'u-pat', name: 'Pat Pastor', extension: '102', site_name: 'Main office' }, { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
 const person = (person_id, name, email) => ({ person_id, name, email })
@@ -138,7 +141,7 @@ const PAGES = [
   ['calls-mic-blocked', '/org/cedar-works/calls', 'user', [], { ...ENROLLED, microphone: 'denied' }],
   ['calls-banner', '/org/cedar-works/my-phone', 'user', [], { ...ENROLLED, ring: DANA }],
   ['my-phone', '/org/cedar-works/my-phone', 'user', [], ENROLLED,
-    { '/me/devices': [200, { devices: [device({}), device({ id: 'd-ios', platform: 'ios', label: 'Ben’s iPhone', model: 'iPhone 15', enrolled_via: 'pairing', created_at: '2026-12-11T10:00:00Z', last_seen_at: '2026-12-11T18:00:00Z' })] }] }],
+    { '/me/devices': [200, { devices: [device({}), device({ id: 'd-ios', platform: 'ios', label: 'Ben’s iPhone', model: 'iPhone 15', created_at: '2026-12-11T10:00:00Z', last_seen_at: '2026-12-11T18:00:00Z' })] }] }],
   ['my-phone-not-linked', '/org/cedar-works/my-phone', 'user', [], {}, { '/tenants/t1/me/lines': [200, { lines: [] }] }],
   ['users-apps', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office'], {}],
   ['pairing-code', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office', ['wait', 300], 'Pair a phone'], {}],

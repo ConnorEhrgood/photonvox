@@ -5,9 +5,10 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
-import type { AppDevice, Line } from '../api/types'
+import { ignoreNotFound } from '../api/client'
+import type { AppDevice, Line, MyDevice } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE } from '../calling/copy'
+import { NOT_LINKED, NO_LINES_HERE, lineStateText } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge } from '../components/LineStatus'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
@@ -51,7 +52,7 @@ function MyLine({ line, s }: { line: Line; s?: SessionView }) {
         {s && <PhaseBadge s={s} />}
       </div>
       <p className="ph-hint">Where calls ring: {ringLabel(line.ring)}. Your admin sets this.</p>
-      {!s ? <p>{NOT_CALLABLE}</p> : (
+      {!s ? <p>{lineStateText(line.state)}</p> : (
         <>
           <LineStatus s={s} />
           {s.phase === 'available' && <p><Link to={at('/calls')}>Open Calls</Link> to make a call.</p>}
@@ -63,20 +64,21 @@ function MyLine({ line, s }: { line: Line; s?: SessionView }) {
 
 function MyDevices({ calling }: { calling: Calling | null }) {
   const { api } = useAuth()
-  const devices = useLoad(() => api.get<{ devices: AppDevice[] }>('/me/devices'), [api])
+  const devices = useLoad(() => api.get<{ devices: MyDevice[] }>('/me/devices'), [api])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const mine = calling?.hub.localDevices() ?? new Set<string>()
   const here = (id: string) => calling?.sessions.find((s) => s.deviceId === id)
   const active = (devices.data?.devices ?? []).filter((d) => d.state === 'active')
   const orgs = new Set(active.map((d) => d.tenant_id))
-  const signOut = async (d: AppDevice) => {
+  const signOut = async (d: MyDevice) => {
     setBusy(d.id)
     setError(null)
     try {
       const s = here(d.id)
       if (s && calling) await calling.hub.signOutHere(s.slot)
-      else await api.del(`/me/devices/${d.id}`)
+      // 404: not this person's device any more (or not there): the list, read again, shows what is left.
+      else await api.del(`/me/devices/${d.id}`).catch(ignoreNotFound)
       await devices.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))

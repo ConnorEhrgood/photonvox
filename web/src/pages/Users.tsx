@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
-import type { DraftSite, DraftUser, ImportRow, Ring, Site } from '../api/types'
+import type { DraftSite, DraftUser, ImportRow, LinkBody, Linked, Ring, Site } from '../api/types'
 import { useDraft } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
@@ -39,7 +39,7 @@ export function UsersPage() {
     setLinking(true)
     setLinkError(null)
     try {
-      for (const u of suggested) await api.put(`${base}/phone-system/users/${u.user}/link`, { person_id: u.suggested[0].person_id })
+      for (const u of suggested) await api.put<Linked>(`${base}/phone-system/users/${u.user}/link`, { person_id: u.suggested[0].person_id } satisfies LinkBody)
     } catch (e) {
       setLinkError(e instanceof Error ? e.message : String(e))
     }
@@ -108,7 +108,7 @@ export function UsersPage() {
             {ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
         </div>
       )}
-      {managed && <AppModal admin={admin} base={base} row={managed} onClose={() => setManaging(null)} />}
+      {managed && <AppModal admin={admin} base={base} row={managed} pairable={ringable} onClose={() => setManaging(null)} />}
       {importing && ps.data && (
         <ImportModal groups={Object.keys(ps.data.draft.groups ?? {})} sites={sites.data ?? []} onClose={() => setImporting(false)}
           onDone={async () => { setImporting(false); await ps.reload() }} />

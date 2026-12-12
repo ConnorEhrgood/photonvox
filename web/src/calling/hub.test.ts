@@ -1,14 +1,18 @@
 import { waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Api } from '../api/client'
-import type { Line, TenantAccess } from '../api/types'
+import * as API from '../api/fixtures'
+import type { EnrollRefusal, Line, TenantAccess } from '../api/types'
+import { ENROLL_TOO_MANY, ENROLL_UNREADABLE } from './copy'
 import { OWNER, TECH_A, USER } from '../test/helpers'
 import { FAKE_URL, fakeCalling, type FakeCalling } from './fakeEngine'
 import { Hub, lineTenants, ROUTE, type SessionView } from './hub'
 import { lockName } from './lock'
 
-const LINE: Line = { phone_system_id: 'ps1', user: 'u-ada', extension: '201', name: 'Ada Park', site_id: 's1', ring: 'everywhere', state: 'ready', device_url: FAKE_URL }
+// vox-api's answers are src/api/fixtures.ts's (as the API answers, src/api/devices.test.ts), with this test's names.
+const LINE: Line = { ...API.LINE, phone_system_id: 'ps1', user: 'u-ada', extension: '201', name: 'Ada Park', site_id: 's1', device_url: FAKE_URL }
 const SLOT = 't1:u-ada'
+const ENROLLED = (device_id: string) => ({ ...API.ENROLLED, device_id, gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } })
 
 /** An Api whose answers a test sets per "METHOD path"; anything else fails loudly. */
 function fakeApi(routes: Record<string, unknown | ((body?: unknown) => unknown)>) {
@@ -107,14 +111,19 @@ describe('the hub', () => {
 
   it('enrolls: the microphone, a key, the proof, the POST, the key store, then connects', async () => {
     const f = fakeCalling()
-    const posted = vi.fn(() => ({ device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000001', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } }))
+    const posted = vi.fn(() => ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000001'))
     const { hub, phase, calls } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
     await waitFor(() => expect(phase()).toBe('not_enrolled'))
     await hub.enroll(SLOT)
     await waitFor(() => expect(phase()).toBe('available'))
     const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>
     expect(body).toMatchObject({ user_key: 'u-ada', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS', model: 'Chrome on macOS', app_version: '0.1.0' })
+    // Exactly vox-api's EnrollIn and Proof (src/api/devices.test.ts reads them from routes/devices.py): t whole seconds, sig P1363.
+    expect(Object.keys(body).sort()).toEqual([...API.KEYS.enrollBody].sort())
+    expect(Object.keys(body.proof as object).sort()).toEqual([...API.KEYS.proof].sort())
+    expect(Number.isInteger((body.proof as { t: number }).t)).toBe(true)
     expect((body.proof as { sig: string }).sig).toMatch(/^[A-Za-z0-9_-]{86}$/)
+    expect(atob((body.public_key as string).replace(/-/g, '+').replace(/_/g, '/'))).toHaveLength(91) // the uncompressed P-256 SPKI
     expect(f.store.records.get(SLOT)?.device_id).toBe('6a9e2f14-3b7c-4d18-a5e0-000000000001')
     expect(f.ringer.unlocks).toBeGreaterThan(0)
   })
@@ -122,7 +131,7 @@ describe('the hub', () => {
   it('a refused microphone or a refused enrollment leaves the line to set up, saying why', async () => {
     const f = fakeCalling()
     const { hub, phase, session } = start(f, [LINE], [OWNER], {
-      'POST /tenants/t1/me/devices': new ApiError(409, 'This line already has 10 devices. Sign one out first.', { code: 'too_many_devices' }),
+      'POST /tenants/t1/me/devices': API.apiError(API.REFUSED.too_many_devices),
     })
     await waitFor(() => expect(phase()).toBe('not_enrolled'))
     f.microphone.answer = 'denied'
@@ -253,11 +262,37 @@ describe('the hub, less often', () => {
     await waitFor(() => expect(hub.getSnapshot().sessions).toEqual([]))
   })
 
+  it('each enrollment refusal is said in vox-api’s sentence; those that say the line changed read the lines again', async () => {
+    // routes/devices.py REFUSALS: the link moved, the line's state or site changed → the list of lines is out of date.
+    const stale: EnrollRefusal[] = ['not_linked', 'site_not_reached', 'not_published', 'adopted', 'no_credential', 'no_gateway']
+    for (const code of API.ENROLL_CODES) {
+      const f = fakeCalling()
+      const refused = code === 'organization_suspended' ? API.REFUSED.suspended : API.REFUSED[code]
+      const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': API.apiError(refused) })
+      await waitFor(() => expect(phase()).toBe('not_enrolled'))
+      await hub.enroll(SLOT)
+      expect(session()!.error, code).toBe((refused.body.detail as { detail: string }).detail)
+      await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines'), code).toHaveLength(stale.includes(code) ? 2 : 1))
+      expect(f.store.records.size).toBe(0)
+    }
+  })
+
+  it('too many enrollments (429) and a body vox-api cannot read (422, no code) are said in our words', async () => {
+    for (const [refused, said] of [[API.REFUSED.too_many, ENROLL_TOO_MANY], [API.REFUSED.unreadable, ENROLL_UNREADABLE]] as const) {
+      const f = fakeCalling()
+      const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': API.apiError(refused) })
+      await waitFor(() => expect(phase()).toBe('not_enrolled'))
+      await hub.enroll(SLOT)
+      expect(session()!.error).toBe(said)
+      expect(calls.filter((c) => c.path === '/tenants/t1/me/lines')).toHaveLength(1)
+    }
+  })
+
   it('a stored key that cannot sign is not recognized; setting up again signs the old device out', async () => {
     const f = fakeCalling()
     f.store.records.set(SLOT, { device_id: 'old-device', gateway_url: FAKE_URL, keys: 'not a fake key', created_at: '2026-12-01T00:00:00.000Z' })
     const { hub, phase, calls } = start(f, [LINE], [OWNER], {
-      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000002', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } },
+      'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000002'),
       'DELETE /me/devices/old-device': new Error('gone already'),
     })
     await waitFor(() => expect(phase()).toBe('not_recognized'))
@@ -271,9 +306,9 @@ describe('the hub, less often', () => {
     const { hub, phase, calls } = start(f, [LINE], [OWNER], {
       'POST /tenants/t1/me/devices': () => {
         f.store.fail = Object.assign(new Error('upgraded'), { name: 'VersionError' })
-        return { device_id: 'new-device', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } }
+        return ENROLLED('new-device')
       },
-      'DELETE /me/devices/new-device': null,
+      'DELETE /me/devices/new-device': API.SIGNED_OUT,
     })
     await waitFor(() => expect(phase()).toBe('not_enrolled'))
     const busy = hub.enroll(SLOT)
@@ -294,7 +329,7 @@ describe('the hub, less often', () => {
   it('signs this browser out: the API, then the key; never during a 911 call', async () => {
     const f = fakeCalling()
     const rec = f.enrolled('t1', 'u-ada')
-    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: null })
+    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: API.SIGNED_OUT })
     await waitFor(() => expect(phase()).toBe('available'))
     hub.dial(SLOT, '911')
     await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
@@ -504,7 +539,7 @@ describe('a sign-out during a 911 call', () => {
     const f = fakeCalling()
     f.enrolled('t1', 'u-ada')
     const { hub, phase, session, calls } = start(f, [LINE], [OWNER], {
-      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000003', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } },
+      'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000003'),
     })
     await waitFor(() => expect(phase()).toBe('available'))
     hub.dial(SLOT, '911')
@@ -528,7 +563,7 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
   it('this browser cannot be signed out while any call is up on it', async () => {
     const f = fakeCalling()
     const rec = f.enrolled('t1', 'u-ada')
-    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: null })
+    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: API.SIGNED_OUT })
     await waitFor(() => expect(phase()).toBe('available'))
     const id = f.gateway.ring()
     await waitFor(() => expect(session()!.calls[0]?.state).toBe('ringing_in'))
@@ -540,11 +575,25 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
     expect(f.store.records.size).toBe(1)
   })
 
+  it('signing this browser out: a 404 (no such device of this person’s) still deletes the key; any other failure keeps it', async () => {
+    const f = fakeCalling()
+    const rec = f.enrolled('t1', 'u-ada')
+    let answer: unknown = new ApiError(0, 'Can’t reach the server. Check your connection and try again.')
+    const { hub, phase } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: () => answer })
+    await waitFor(() => expect(phase()).toBe('available'))
+    await expect(hub.signOutHere(SLOT)).rejects.toThrow('Can’t reach the server')
+    expect(f.store.records.size).toBe(1)
+    answer = API.apiError(API.REFUSED.not_found)
+    await hub.signOutHere(SLOT)
+    expect(phase()).toBe('not_enrolled')
+    expect(f.store.records.size).toBe(0)
+  })
+
   it('a 911 call placed while the sign-out was on its way keeps the session; the gateway’s sign-out deletes the key after it (D15)', async () => {
     const f = fakeCalling()
     const rec = f.enrolled('t1', 'u-ada')
     let hub: Hub | undefined
-    const t = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: () => { hub!.dial(SLOT, '911'); return null } })
+    const t = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: () => { hub!.dial(SLOT, '911'); return API.SIGNED_OUT } })
     hub = t.hub
     await waitFor(() => expect(t.phase()).toBe('available'))
     await hub.signOutHere(SLOT)
@@ -675,7 +724,7 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
   it('two tabs of one browser never enroll one line twice', async () => {
     const f = fakeCalling() // one browser: the key store and the Web Locks are shared
     let n = 0
-    const posted = vi.fn(() => ({ device_id: `6a9e2f14-3b7c-4d18-a5e0-00000000000${++n}`, gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } }))
+    const posted = vi.fn(() => ENROLLED(`6a9e2f14-3b7c-4d18-a5e0-00000000000${++n}`))
     const a = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
     const b = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
     await waitFor(() => { expect(a.phase()).toBe('not_enrolled'); expect(b.phase()).toBe('not_enrolled') })
@@ -704,7 +753,7 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
     const f = fakeCalling()
     const rec = f.enrolled('t1', 'u-ada')
     const { hub, phase, calls } = start(f, [LINE], [OWNER], {
-      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000009', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } },
+      'POST /tenants/t1/me/devices': ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000009'),
     })
     await waitFor(() => expect(phase()).toBe('available'))
     const remove = f.store.remove.bind(f.store)
