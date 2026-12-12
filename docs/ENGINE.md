@@ -396,15 +396,16 @@ includes the engine's global dial plans; `fusionpbx.emergency_read` fails a publ
   (watched again; no publish touches it) and Connor's one-line command switching it back on (proved: drift 0 after).
 - **Leave it watched as it is** (no change): transfers to 911 keep using it with the outbound caller ID. Then the standard features' `*0`
   speed dial (H6) is one more way into it.
-- Options for 9911 (separate): the site's `outside_prefix: "9"` (the compiler then makes the emergency route take 9911 and 9933: Kari's
-  Law; it also prefixes the other routes, so a dry run first).
+- 9911 (separate; decided and built on branch `hickory/prefix-911`, "HUEPC: 911 with a 9" below): the site's `outside_prefix: "9"`. The
+  compiler writes it as an **optional** 9 on every outbound route (it does not require one anywhere), so the emergency route takes 9911 and
+  9933 and nothing dialed without the 9 routes differently.
 
 How the two routes differ (the generated one runs on a first hunt; the hand-built one on a transfer):
 
 | | Emergency-911 (hand-built, kept) | photonvox.emergency (PhotonVox, managed since the protections) |
 |---|---|---|
 | Order | 5: before FusionPBX's `user_exists` (10): skipped on a first hunt, takes 911/9911 on a transfer | 100: after the global dial plans that set the call's variables |
-| Numbers | `^9?911$` (911 and 9911) | `^(911|933)$` (no outside-line prefix: HUEPC's site has none in the document) |
+| Numbers | `^9?911$` (911 and 9911) | `^(911|933)$` (no outside-line prefix: HUEPC's site has none in the document; with `outside_prefix` 9: `^(?:9)?(911|933)$`) |
 | Number sent to HTC | always `911` | the number dialed (`911` or `933`) |
 | Caller ID | the extension's outbound caller ID | the extension's emergency caller ID (each extension's, set by the protections: the site's 911 number) |
 | Extra | a log line `ALERT emergency call ...` | `continue_on_fail` on carrier errors; a synthetic call (the post-publish check) is logged and hung up instead of bridged |
@@ -504,3 +505,234 @@ How the two routes differ (the generated one runs on a first hunt; the hand-buil
   The drift check lists every enabled global dial plan that matches `defaults.REACH_IN` (`engine_listen_in`, not a change of state), and
   `watch-outside` (its baseline taken after the command) reports them changed if a FusionPBX upgrade switches them back on. The install
   domain (`pbx-pa.photoninfra.xyz`, context `10.10.0.21`) has eavesdrop and both intercepts on, but no extension: nothing can dial them.
+
+## HUEPC: 911 with a 9, and Emergency-911 retired (2026-12-12; code and proofs, nothing run on live-a)
+
+Connor approved both on 2026-12-12 ("1. Please go ahead" for 9-911, "2. Please do" for retiring Emergency-911) and said about the 9, directly:
+"I don't want users to have to dial 9 before dialing out. If they dial a valid number, it should go out." Built on branch `hickory/prefix-911`
+from `main` at a921d18; proved on a scratch engine (`vox-scratch-p911`, LXC 800, a closed network, `engine/scratch/prefix911.py`), with
+FreeSWITCH's own dial plan log and SIPp phones registered inside it. CT 600, production's PhotonVox, staging (CT 610), DNS and GDMS were not read
+or changed. Production steps: docs/DEPLOY.md, step 13 and blocks E1-E3.
+
+### What the compiler does with an outside-line prefix (read, then proved)
+
+- **The 9 is optional on every outbound route, never required.** `compiler/compile._prefixed` writes `^(?:9)?…` in front of the emergency
+  route, every category of the block route and its exception gate, the service route (988, 711, 311), national, toll-free and each
+  international route. A number dialed without it matches the same pattern with the same capture, so the same route sends the same digits.
+  The earlier warning ("`outside_prefix: "9"` also prefixes the other routes") was right in that sense only: they accept a 9, none needs one.
+- **No number can be read two ways.** With the 9 optional, a string starting with 9 that already routed without it (a ten-digit number in area
+  code 901, 912, 919…) still routes as it did; a string that did not route and is 9 plus something that does, now goes where the something goes,
+  sending the something. Proved over 9,208 dialed strings, for 8 and for 9 (`tests/unit/test_prefix911.py`): not one string that does
+  not start with the prefix routes differently, and every string that starts with it and routed before routes the same.
+- **An extension can never start with 9** (the document's extension shape is `[1-8]` then 1 to 4 digits), so a 9 never hides one; for the prefix 8
+  the document is refused when an extension starts with it (`extension_prefix`), which `protect-apply` now checks before it changes the draft.
+- So **the design is the site's `outside_prefix: "9"`** (a field that has been in the document since the start), not a new emergency-only list:
+  there is nothing to make optional, and nothing else in the compiler changes. The only compiler-visible effect on HUEPC is six route patterns
+  (below). An emergency-only list (a new field) was considered and not built: it would fix 9911 and 9933 and leave 9 + number at 480, which
+  Connor's words ("people used to dialing 9 should still get through") say they want fixed too.
+
+### The change set: one dry run, one apply, one publish, one undo
+
+1. **The document** (`takeover.with_outside_prefix`): the site's `outside_prefix` set to 9. `manage protect` (dry run) and `manage protect-apply`
+   take `--outside-prefix <8|9|none>` (and `--site <key>` when the document has more than one site) beside the dial plans to retire:
+   `protect $HUEPC 101 --outside-prefix 9 Emergency-911`. `none` clears it.
+2. **Emergency-911 retired** with the machinery of November and of the earlier fix: `protect-apply … Emergency-911` retires it beside the five
+   already retired (additive); naming a dial plan already retired again changes nothing (before, the second `protect-apply` of a pair refused:
+   "not a hand-built dial plan"; the retired row is kept as it was when retired, switched on, so `protect-unretire` still gives it back).
+3. **The dry run names everything** (`protect`): `would_write`, one line per row the publish would write (table, new or changed, the dial plan by
+   name, the columns, and a pattern's value now and as built); `forms`, every form people dial (`compare.FORMS`, 55 of them) before and after, the
+   changed ones with both readings and the unchanged ones with where each goes; `emergency`, 911 and 933 read twice (below) on the state after.
+   Nothing is written, here or on the engine; run twice, the same.
+4. **The post-publish read grows** (`fusionpbx.emergency_read`, and a new one on the engine's own rows):
+   - `emergency, read` (the plan, as before): every form the site dials, now 911, 933, 9911, 9933 with the prefix 9; and the habit forms the
+     site does not declare (8 or 9 alone) must reach no route but the emergency route (`taken_by`: a result only when a route of the plan takes
+     one, e.g. a national pattern that matched 8911, or a block category).
+   - `emergency, live read` (new, `compare.emergency_live`, rows from `app/engine/live911.py`; for an adopted, protected domain): the engine's own
+     dial plans, the domain's and the global ones, evaluated for every enabled extension, on a call's first hunt and on a transfer within the
+     domain: each declared form must be taken by `photonvox.emergency` and nothing before it, and bridge to the emergency gateway sending exactly
+     911 or 933; an undeclared habit form must reach no other dial plan. This is what sees a hand-built dial plan ahead of the route
+     (Emergency-911, order 5), which the plan cannot show. **It is made twice** (review of 2026-12-12). **Before the write**, on the rows the
+     write would leave on the engine (the engine's rows now, the build's over them, the rows the previous publish wrote and this build drops
+     gone): a failure refuses the publish with nothing written, no cache cleared and PhotonVox's record of the engine unchanged; the version is
+     `failed` and its error ends "refused before anything was written to the engine". **After the write**, on the engine as it is: a failure
+     there (it should not happen once the first passed) fails the publish and the version before is put back, like any failed check. Both
+     reads err toward finding a dial plan that takes the call, as `fusionpbx.answers()` does, for a dial plan that is **about the number**
+     (one of its `destination_number` conditions holds for it and not for ordinary ten-digit numbers): a condition on a field the read cannot
+     value (a SIP header, a variable an earlier dial plan or the leg set, `${call_direction}` in a dial plan ordered after the one that sets
+     it) counts as holding, such a dial plan that continues is read like any other (it takes the call when it has a bridge, transfer, hangup
+     or respond), and the failure names the dial plan and the field it assumed. A dial plan about no number in particular is read as before:
+     found on the copy of live-a, reading FusionPBX's standard `call-forward-all` (no number named; it gates on `${forward_all_enabled}`,
+     which a number that is no user leaves empty) as holding refused every publish, 8911 included. A domain with no enabled extension fails every declared form: no caller was
+     read, which is not a pass. The dry run's own `outbound` reading is unchanged (it says what it can value).
+5. **Undo** (DEPLOY.md, E3): `protect-unretire Emergency-911`, then `republish` of the version before (its document has no prefix, so every
+   pattern goes back), then Connor's one command switching Emergency-911 on. Proved byte for byte below.
+
+What the change writes on HUEPC's engine, exactly (the dry run's `would_write`, equal to the rows that changed in a snapshot of all 119 tables):
+**10 rows, none new**: `v_dialplans` Emergency-911 (`dialplan_enabled` off) and the XML of `photonvox.block`, `.emergency`, `.national`,
+`.service`, `.toll_free`; and `v_dialplan_details` the destination pattern of those four (the block route has none). HUEPC's document allows no
+international country, so there is no international route to change; with one allowed, the dry run lists two rows more.
+
+### Where each form goes, before and after (FreeSWITCH's dial plan log, a SIPp phone as extension 101)
+
+Placed from SIPp on the closed network, gateways off and unloaded: the bridge fails inside FreeSWITCH (`INVALID_GATEWAY`, SIP 484; nothing is
+sent), a dial plan that refuses hangs up `CALL_REJECTED` (603), a call no dial plan takes is answered 480. "sends N" is the number FreeSWITCH ran
+the bridge with. Before: the copy as live-a is (protections version, Emergency-911 on). After: the change set published.
+
+| dialed | what | before | after |
+|---|---|---|---|
+| `911` | 911 | photonvox.emergency (sends 911), 484 | same |
+| `933` | 933 address read-back | photonvox.emergency (sends 933), 484 | same |
+| `9911` | 9 + 911 | no route, 480 | **photonvox.emergency (sends 911), 484** |
+| `9933` | 9 + 933 | no route, 480 | **photonvox.emergency (sends 933), 484** |
+| `8911` | 8 + 911 | no route, 480 | same |
+| `8933` | 8 + 933 | no route, 480 | same |
+| `99911` | 9 9 + 911 (not a form) | no route, 480 | same |
+| `91911` | 9 1 + 911 (not a form) | no route, 480 | same |
+| `2125550123` | ten digits | photonvox.national (sends 2125550123), 484 | same |
+| `12125550123` | 1 + ten digits | photonvox.national (sends 2125550123), 484 | same |
+| `+12125550123` | +1 + ten digits | photonvox.national (sends 2125550123), 484 | same |
+| `5550123` | seven digits | no route, 480 | same |
+| `92125550123` | 9 + ten digits | no route, 480 | **photonvox.national (sends 2125550123), 484** |
+| `912125550123` | 9 + 1 + ten digits | no route, 480 | **photonvox.national (sends 2125550123), 484** |
+| `95550123` | 9 + seven digits | no route, 480 | same |
+| `82125550123` | 8 + ten digits | no route, 480 | same |
+| `8005550100` | toll-free | photonvox.toll_free (sends 8005550100), 484 | same |
+| `18005550100` | 1 + toll-free | photonvox.toll_free (sends 8005550100), 484 | same |
+| `98005550100` | 9 + toll-free | no route, 480 | **photonvox.toll_free (sends 8005550100), 484** |
+| `9005550100` | premium 900 | photonvox.block (hangup CALL_REJECTED), 603 | same |
+| `99005550100` | 9 + premium 900 | no route, 480 | **photonvox.block (hangup CALL_REJECTED), 603** |
+| `7249765100` | premium NXX-976 | photonvox.block (hangup CALL_REJECTED), 603 | same |
+| `97249765100` | 9 + premium NXX-976 | no route, 480 | **photonvox.block (hangup CALL_REJECTED), 603** |
+| `8765550100` | Caribbean (Jamaica) | photonvox.block (hangup CALL_REJECTED), 603 | same |
+| `98765550100` | 9 + Caribbean | no route, 480 | **photonvox.block (hangup CALL_REJECTED), 603** |
+| `3405550100` | USVI (national) | photonvox.national (sends 3405550100), 484 | same |
+| `7875550100` | Puerto Rico (national) | photonvox.national (sends 7875550100), 484 | same |
+| `988` | 988 | photonvox.service (sends 988), 484 | same |
+| `9988` | 9 + 988 | no route, 480 | **photonvox.service (sends 988), 484** |
+| `711` | 711 | photonvox.service (sends 711), 484 | same |
+| `9711` | 9 + 711 | no route, 480 | **photonvox.service (sends 711), 484** |
+| `311` | 311 | photonvox.service (sends 311), 484 | same |
+| `9311` | 9 + 311 | no route, 480 | **photonvox.service (sends 311), 484** |
+| `411` | 411 | no route, 480 | same |
+| `9411` | 9 + 411 | no route, 480 | same |
+| `211` | 211 | no route, 480 | same |
+| `511` | 511 | no route, 480 | same |
+| `611` | 611 | no route, 480 | same |
+| `811` | 811 | no route, 480 | same |
+| `011442079460000` | international (UK) | photonvox.block (hangup CALL_REJECTED), 603 | same |
+| `9011442079460000` | 9 + international | no route, 480 | **photonvox.block (hangup CALL_REJECTED), 603** |
+| `+442079460000` | + international | photonvox.block (hangup CALL_REJECTED), 603 | same |
+| `100` | extension 100 | local_extension (bridges to the phone) | same |
+| `102` | extension 102 | local_extension (bridges to the phone) | same |
+| `701` | extension 701 (elevator) | local_extension (bridges to the phone), 480 | same |
+| `900` | the main menu | HUEPC Main Menu (ring_ready ) | same |
+| `9100` | 9 + extension 100 | no route, 480 | same |
+| `9900` | 9 + the main menu | no route, 480 | same |
+| `*97` | voicemail | vmain_user (answer ) | same |
+| `*732` | recordings | recordings (answer ) | same |
+| `*9195` | echo test | delay_echo (answer ) | same |
+| `*9411` | recent calls | emergency_recent_calls (lua pin_number.lua) | same |
+| `*67911` | hide caller ID, 911 | call_privacy (privacy full) → Emergency-911 (sends 911), 484 | **call_privacy (privacy full) → photonvox.emergency (sends 911), 484** |
+| `*679911` | hide caller ID, 9 + 911 | call_privacy (privacy full) → Emergency-911 (sends 911), 484 | **call_privacy (privacy full) → photonvox.emergency (sends 911), 484** |
+| `*870 after 2125550123` | redial after 2125550123 | redial (transfers to 2125550123) → photonvox.national (sends 2125550123), 484 | same |
+| `*870 after 911` | redial after 911 | redial (transfers to 911) → Emergency-911 (sends 911), 484 | **redial (transfers to 911) → photonvox.emergency (sends 911), 484** |
+| `*870 after 9911` | redial after 9911 | redial (transfers to 9911) → Emergency-911 (sends 911), 484 | **redial (transfers to 9911) → photonvox.emergency (sends 911), 484** |
+
+**Reading it:** every form dialed without a 9 is the same before and after (911, 933, 988, 711, 311, ten digits, 1 + ten digits, +1, toll-free,
+premium, Caribbean, international, extensions, the menu, the feature codes). What changed: the 9 + forms go where the rest of the number goes
+(9911 and 9933 to the emergency route among them); and 911 re-entered by a transfer (`*870`, `*67911`, `*679911`) now takes
+`photonvox.emergency` instead of Emergency-911. A 9 before something that never routed (411, an extension, the menu, seven digits, 99911,
+91911) is still not routed, and neither is an 8 before anything (the site does not use 8).
+
+### Proofs, on the copy
+
+All of it from one run of `engine/scratch/prefix911.py run` with the real operator commands (`app.manage`) in the order of the runbook, in the
+test `api/tests/api/test_scratch_prefix911.py`. **Run again on 2026-12-12 (night) after the review's fixes**, on the same dump; what it kept is in
+`~/vox-p911/results/` on the runner (mode 700, no secrets): `results.json` (with `facts`: the numbers below, read from the test's own dumps),
+the dumps themselves (`change-dry-run`, `change-publish`, `change-drift`, `refused-publish`, `failed-e3-publish`, `undo-drift` and the rest, `.json`),
+and `before-after-table.md`. The script's assessment printed 15 of 15 held; the test asserts, besides, what DEPLOY.md quotes (13 checks and their
+kinds, which checks failed in the refusal and the exact error, the drift's five lists on both sides of the undo), so a run that shows something
+else fails. (An earlier run, before the review, whose per-step files were not kept, gave the same table and 11 of 11 on an earlier set of checks.)
+
+- **The state before is live-a's.** Restored from the pg_dump of 2026-11-13 23:59 (see "What the copy is" below); the takeover, the ten-digit
+  numbers to HTC, the validated 911 address and the five retired dial plans replayed with today's code; the baseline above is that state.
+  A snapshot holds 119 tables.
+- **Dry run:** twice, the same output; a snapshot of every table (119) taken before and after is identical: nothing written. It named 10 rows,
+  0 of them new; its `forms`: 55, 13 changed and 42 unchanged; its 8 emergency results (911, 933, 9911, 9933, read twice) all ok.
+- **Apply twice, publish twice:** the second `protect-apply` is the same draft; the first publish `ready` with 13 checks, all ok (4 inbound and 1
+  route, `emergency, read` 911 933 9911 9933, `emergency, live read` the same four); the second publish wrote nothing (snapshot identical).
+  Drift: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed` all `[]`.
+- **The publish wrote what the dry run named:** the rows that differ between the snapshots, dates and users excepted, are the 10 rows of
+  `would_write`, with the same columns (checked by the script, `dry_run_vs_publish`).
+- **The forms:** 57 placed (the 55 and the three redials, less the one that needs a call before it); 16 differ between before and after, 41 are the
+  same. Of the 18 forms with a leading 9: 12 changed, and each goes where the number without the 9 goes after the change (the same dial plan,
+  the same action, the same answer; the script checks it, review finding); the six that did not change are exactly 9100, 9900, 9411, 95550123,
+  99911 and 91911 (the script checks that list, so one of them starting to route fails the run).
+- **Undo:** `protect-unretire`, `republish` of the version before, then the one command (it returned `Emergency-911`): every table identical to
+  the snapshot before the change, dates excepted, **0 rows differ**; drift all `[]`; all 57 forms as before, 9911 and 9933 at 480 again.
+- **The refusal:** the prefix without the retirement: the dry run's `emergency` shows 911 and 9911 failing ("extension 100, on a transfer:
+  Emergency-911 (order 5): bridge gateway/…/911") while the plan's own read passes; the publish is `failed` with the error "2 of 4 checks failed;
+  the first: emergency, live read 911; refused before anything was written to the engine" (the four are the live read's results, made on the rows the
+  write would leave: the failing ones are 911 and 9911); nothing differs from the snapshot before, every form as before. Before the review this
+  read ran after the write, the error read "2 of 13 checks failed", and the version before was written back.
+- **A failure after the write, with Emergency-911 retired** (what a failed E3 leaves; new): `protect-apply` as E2, the publish writes, vox-agent
+  cannot clear the cache once, the version is `failed` ("publish failed: the engine did not take the change (Photon has been told); version N
+  restored"; N is the version before), and the restore writes N from the adoption as it now is. Result: **one row differs from before the attempt,
+  Emergency-911's `dialplan_enabled` (off)**; the routes are N's (no 9). Forms: only the four that re-enter the dial plans differ from before: `*67911`
+  and `*870 after 911` now take `photonvox.emergency` (Emergency-911 is off); `*679911` and `*870 after 9911` reach no dial plan (480: Emergency-911
+  took 9911 on a transfer, and is off, and the routes without the 9 do not). A plain `publish` again then gives E3 whole. This is why DEPLOY.md no
+  longer says "nothing needs undoing".
+- **The change set again after the undo:** the same result; 0 rows differ from the first time, every form the same.
+- **Found by the run:** the first re-run refused the real copy's publish at "emergency, live read 8911": the read, made to err toward taking the
+  call, read FusionPBX's standard `call-forward-all` (order 515, which names no number) as carrying every call. Only a dial plan about the number is
+  now read that way (`compare._names`); the unit tests keep both cases.
+
+**To run it again** (from the runner, in a checkout; a pg_dump of the domain's engine, the HTC gateway's id, the five dial plans November retired
+by name; on the 2026-11-13 dump they are `call_direction-outbound.10-11-NANP`, `Block-premium-and-Caribbean`, `HTC-7248257313`,
+`HTC-400-to-7245876171`, `HTC.10-11-NANP`):
+`engine/scratch/prefix911.py up <dump> <gateway id> "<name>|<name>…"` (a minute: the closed network, the engine, the dump restored with every
+gateway off and every SIP password replaced, PhotonVox's two roles, the test database), `engine/scratch/prefix911.py run <results folder>`
+(about 12 minutes; prints which of 15 things it had to show held), `engine/scratch/prefix911.py down` (everything removed). The script refuses
+to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.
+
+### Findings (not changed)
+
+- **Seven-digit dialing is not routed**, before and after, with or without a 9. HUEPC's own hand-built routes never took it either (they took
+  ten digits, 1 + ten and +1). The compiler has no local area-code class. HUEPC's numbers are 724, which has an 878 overlay with ten-digit dialing required (from memory, not checked against
+  the carrier's rules: Connor to confirm), so the seven-digit form is probably not a valid number there; for a site where it is, it would be a feature.
+- **9 + a number was not routed at all before** (480), by the takeover's routes or the hand-built ones: only 9911 was ever matched, and only on
+  a transfer. After the change, 9 + any number the site allows goes out as the number, and the premium and Caribbean blocks apply to it too.
+- **211, 511 and 811 are not routed, and 411 and 611 neither**, before and after: decision 33 (Connor, 2026-11-14), the compiler's list. 711, 311
+  and 988 are, with or without a 9.
+- **Emergency-911's second life:** before the change, a transfer to 911 (`*870` after a 911 call, `*67911`, `*679911`) went through Emergency-911
+  and sent HUEPC's outbound caller ID; after, `photonvox.emergency` and the 911 one. 9911 typed on a phone reached no dial plan; after it reaches
+  `photonvox.emergency` on the first hunt too.
+- **Not proved:** a real call (nothing was dialed; the carrier, HTC, was never in reach); the desk phones' own settings (a phone's dial plan
+  could still stop a 9; none of PhotonVox's provisioning sets one); live-a's state today (the copy is a month old: below).
+
+### Behavior changes (for Connor)
+
+- 9 + any allowed number now goes out; 9911 and 9933 reach the emergency route, from every phone.
+- Emergency-911 no longer takes anything; every 911 is `photonvox.emergency`, with each extension's emergency caller ID.
+- **From the deploy (step 3) until step 13, a publish of HUEPC is refused** (the engine's own dial plans show Emergency-911 taking 911 on a
+  transfer), before anything is written: the version is `failed`, the engine, its cache and PhotonVox's record of it are as they were, nothing is
+  put back (this replaces "written, failed, the version before written back", which cleared the cache twice and left the unverified version
+  on the engine for the seconds between). The customer API's publish and restore routes refuse the same way for HUEPC's admins; after step 13
+  it passes. **After the undo the same holds again: the undo is not a full return to the state before step 3**, because Emergency-911 is on
+  again and the read refuses every publish while it is. So Change 2 (step 16) and any emergency fix to HUEPC wait for step 13, or for a
+  decision to change this check (open question for Connor).
+- A habit prefix is 8 or 9 for the read at every site; no other site's routes change (the read adds results only on a failure).
+- `manage protect` prints much more (`would_write`, `forms`, `emergency`); its old keys are unchanged.
+
+### What the copy is, and how it differs from live-a
+
+- **Used:** `~/backups/ct600/fusionpbx-pre-publish.dump`, a `pg_dump -Fc` of live-a's FusionPBX database taken 2026-11-13 23:59, before the
+  takeover's first publish. Its HUEPC rows match the fingerprints taken then (`checksum-before.txt`) table by table, but for the extensions'
+  SIP passwords, which were replaced. Read from the runner's backup folder only; production was not read.
+- **Replayed, with today's code:** adopt, the takeover publish, ten-digit numbers to HTC, the 911 address validated, the five dial plans retired,
+  the protections publish. That makes PhotonVox's own record and the protections' rows as today's code writes them: the phone system's id (so
+  the ids of PhotonVox's rows), the instance and the document are the scratch's, not production's. The dry run on production is the check.
+- **Different from live-a today:** a month of changes (hand edits, phones, numbers); the engine's files and
+  its other SIP profiles (the copy runs the stock `internal` and `external` only; `htc` does not run); gateways switched off and their logins
+  replaced; the dump holds live-a's other domains too, which the proof never reads. Live-a's global dial plans in the copy are November's (the listen-in codes still on, G1 not run).
+- **Removed after the proof:** the engine, its network, the dump copy, the sealed snapshots with SIP passwords, the test database and image.

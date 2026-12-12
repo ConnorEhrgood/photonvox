@@ -20,6 +20,8 @@ CRITICAL = [
     "app/document/policy.py",   # who may open up calling, change numbers, or reach outside their sites (review H1)
     "app/emergency.py",         # what the carrier is told about where each number is (911, decision 31)
     "app/engine/fusionpbx.py",  # the engine rows: every one in its own domain, call classes anchored, 911 and the block route as built
+    "app/engine/compare.py",    # 911 and 933 as the engine's own dial plans would take them (the read that refuses a publish that leaves 911 elsewhere)
+    "app/engine/live911.py",    # the rows that read evaluates: the engine's now, or as a build would leave them, before anything is written
     "app/engine/defaults.py",   # a new domain's standard rows: FusionPBX's own, for that domain only, as the reviewed contract pins them
     "app/engine/domains.py",    # adding a domain: the backup, the guard that no other domain changes, the undo
     "app/engine/features.py",   # a domain's standard features: never the excluded (listen-in), the conflicts, the guard, the undo

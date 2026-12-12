@@ -388,7 +388,7 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     assert calls["988"]["now"] == "no route (the call fails)" and calls["988"]["after"].startswith("photonvox.service")
     assert calls["911"]["after"].startswith("photonvox.emergency") and "911" not in "".join(dry["checks"])
     assert snapshot(eng) == before                                                             # a dry run writes nothing
-    with pytest.raises(Exception, match="not a hand-built dial plan"):
+    with pytest.raises(SystemExit, match="not a hand-built dial plan"):
         run_("protect", world.a, "101", "photonvox.national")
     loc = client.post(f"/tenants/{world.a}/sites/{world.a1}/emergency-locations", headers=auth("a-owner"),
                       json={"key": "main", "street": "1 Church St", "city": "Hickory", "state": "PA", "zip": "15340"}).json()
@@ -403,7 +403,7 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     assert applied == {"protections": True, "retire": ["Outbound NANP", "Block-premium"]} and snapshot(eng) == before
     rc, published = run_("publish", world.a, "the protections version")
     assert published["state"] == "ready", published
-    assert all(c["ok"] for c in published["checks"]) and {c["kind"] for c in published["checks"]} == {"inbound", "route", "emergency, read"}
+    assert all(c["ok"] for c in published["checks"]) and {c["kind"] for c in published["checks"]} == {"inbound", "route", "emergency, read", "emergency, live read"}
     with eng.connect() as c:
         names = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and dialplan_enabled"), {"d": F.D}).scalars())
         off = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and not dialplan_enabled"), {"d": F.D}).scalars())
@@ -428,7 +428,7 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     assert {"Outbound NANP", "Block-premium"} <= on and not any(n.startswith("photonvox.") for n in on) and toll is None
 
 
-def test_retiring_one_more_dial_plan_keeps_the_ones_retired_before_and_unretire_undoes_it(client, world, instance, eng):
+def test_retiring_one_more_dial_plan_keeps_the_ones_retired_before_and_unretire_undoes_it(client, world, instance, eng, monkeypatch):
     """HUEPC's Emergency-911 decision, option "retire" (the merge review, 2026-12-12): protect-apply on a domain already protected retires the
     new one beside the five retired in November (before, it replaced the list, and the next publish would have deleted those five), and
     protect-unretire is its undo (watched again; the row stays off on the engine until the operator's command switches it on)."""
@@ -455,7 +455,10 @@ def test_retiring_one_more_dial_plan_keeps_the_ones_retired_before_and_unretire_
     run_("set-format", "live-a", "htc=nanp10")
     run_("set-911", world.a, world.a1, "main", "210 Main St", "Hickory", "PA", "15340", "on file with the carrier (test)")
     run_("protect-apply", world.a, "Outbound NANP", "Block-premium")
+    read = service.emergency_live
+    monkeypatch.setattr(service, "emergency_live", lambda *a: [])        # as November's publish ran: the read of the engine's own dial plans is newer
     assert run_("publish", world.a, "protections")[1]["state"] == "ready" and enabled("Emergency-911") is True
+    monkeypatch.setattr(service, "emergency_live", read)
     rc, dry = run_("protect", world.a, "101", "Emergency-911")
     assert dry["retired"] == ["Emergency-911"] and "Emergency-911" not in dry["calls_out"]["911"]["after"]
     assert "on a transfer within the domain: Emergency-911" in dry["calls_out"]["911"]["now"]
@@ -483,6 +486,296 @@ def test_retiring_one_more_dial_plan_keeps_the_ones_retired_before_and_unretire_
         s.commit()
     with pytest.raises(SystemExit, match="only a phone system taken over in place retires"):
         run_("protect-unretire", world.a, "Emergency-911")
+
+
+def test_911_with_a_nine_dry_run_applied_refused_without_the_retirement_and_undone(client, world, instance, eng, monkeypatch):
+    """HUEPC's 911 with a 9 (docs/ENGINE.md): the dry run names every row and every form before and after and writes nothing; applied (twice)
+    and published, 9911 and 9933 reach the emergency route and nothing dialed without the 9 routes differently; without retiring Emergency-911
+    the post-publish read of the engine's own dial plans refuses the publish; the undo is protect-unretire, the earlier version published again
+    and the one command that switches Emergency-911 on."""
+    import io
+    from app import manage
+    from tests.unit.test_takeover import with_911
+    rows = with_911()["tables"]
+    with eng.begin() as c:
+        _insert_rows(c, "v_dialplans", [r for r in rows["v_dialplans"] if r["dialplan_uuid"] == F._u(39)])
+        _insert_rows(c, "v_dialplan_details", [r for r in rows["v_dialplan_details"] if r["dialplan_uuid"] == F._u(39)])
+    agent = EngineAgent(eng)
+
+    def run_(*a):
+        o = io.StringIO()
+        rc = manage.main(list(a), io.StringIO(), o, lambda i: (eng, agent))
+        return json.loads(o.getvalue())
+
+    def enabled(name):
+        with eng.connect() as c:
+            return c.execute(text("select dialplan_enabled from v_dialplans where domain_uuid = :d and dialplan_name = :n"), {"d": F.D, "n": name}).scalar()
+
+    def undated(e):
+        """Every row of every table, but for FusionPBX's dates (a publish writes `update_date`; an undo cannot give back the old one)."""
+        return {t: sorted(json.dumps({k: v for k, v in json.loads(r).items() if k not in ("insert_date", "update_date")}, sort_keys=True) for r in rs)
+                for t, rs in snapshot(e).items()}
+    assert adopt(client, world, instance).status_code == 201
+    run_("publish", world.a, "the takeover")
+    run_("set-format", "live-a", "htc=nanp10")
+    run_("set-911", world.a, world.a1, "main", "210 Main St", "Hickory", "PA", "15340", "on file with the carrier (test)")
+    run_("protect-apply", world.a, "Outbound NANP", "Block-premium")
+    read = service.emergency_live
+    monkeypatch.setattr(service, "emergency_live", lambda *a: [])         # November's publish, before the read of the engine's own dial plans
+    protected = run_("publish", world.a, "protections")
+    monkeypatch.setattr(service, "emergency_live", read)
+    assert protected["state"] == "ready" and enabled("Emergency-911") is True
+    before, kept = snapshot(eng), undated(eng)
+    # The dry run: every form, one by one; the rows it would write, one by one; 911 as the engine's own dial plans would take it. Written: nothing.
+    change = ("--outside-prefix", "9", "Emergency-911")
+    dry = run_("protect", world.a, "101", *change)
+    assert run_("protect", world.a, "101", *change) == dry and snapshot(eng) == before
+    assert dry["outside_prefix"] == {"site": world.a1, "now": None, "after": "9"} and dry["retired"] == ["Emergency-911"]
+    forms = dry["forms"]
+    assert forms["forms"] == len(forms["changed"]) + len(forms["unchanged"])
+    assert set(forms["changed"]) >= {"9911", "9933", "92125550123", "9988", "911"} and "2125550123" in forms["unchanged"]
+    assert forms["changed"]["9911"]["now"].startswith("no route") and forms["changed"]["9911"]["after"] == "photonvox.emergency (order 100): bridge gateway/…/911"
+    assert forms["changed"]["911"]["now"].endswith("on a transfer within the domain: Emergency-911 (order 5): bridge gateway/…/911")      # retired
+    assert {"933", "2125550123", "12125550123", "+12125550123", "8005550100", "988", "711", "311", "411", "5550123", "100"} <= set(forms["unchanged"])
+    assert all(forms["changed"][n]["what"].startswith("9 ") or n == "911" for n in forms["changed"]), sorted(forms["changed"])
+    wrote = {(x["table"], x["what"], x["kind"]) for x in dry["would_write"]}
+    assert ("v_dialplans", "Emergency-911", "changed") in wrote and ("v_dialplans", "photonvox.emergency", "changed") in wrote
+    assert {x["kind"] for x in dry["would_write"]} == {"changed"} and dry["changed_rows"] == len(dry["would_write"]) and dry["new_rows"] == 0
+    assert all(e["ok"] for e in dry["emergency"]) and {e["number"] for e in dry["emergency"] if e["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
+    emergency_detail = next(x for x in dry["would_write"] if x["what"] == "photonvox.emergency: condition destination_number")
+    assert emergency_detail["data"] == {"live": "^(911|933)$", "build": "^(?:9)?(911|933)$"}
+    # Applied twice (the second changes nothing), published twice (the second writes nothing).
+    applied = run_("protect-apply", world.a, *change)
+    assert applied == {"protections": True, "retire": ["Emergency-911"], "outside_prefix": {"site": world.a1, "was": None, "now": "9"}}
+    assert run_("protect-apply", world.a, *change)["outside_prefix"] == {"site": world.a1, "was": "9", "now": "9"} and snapshot(eng) == before
+    version = protected["version"]
+    first = run_("publish", world.a, "911 with a 9")
+    assert first["state"] == "ready" and all(c["ok"] for c in first["checks"])
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, read"} == {"911", "933", "9911", "9933"}
+    after = snapshot(eng)
+    assert run_("publish", world.a, "the same again")["state"] == "ready" and snapshot(eng) == after
+    assert run_("drift", world.a)["changed"] == [] and enabled("Emergency-911") is False
+    # The undo: unretire, the earlier version again, the one command.
+    assert run_("protect-unretire", world.a, "Emergency-911")["unretired"] == ["Emergency-911"]
+    assert run_("republish", world.a, str(version), "undo")["state"] == "ready"
+    with eng.begin() as c:
+        assert c.execute(text("update v_dialplans set dialplan_enabled = true where dialplan_name = 'Emergency-911' and not dialplan_enabled returning 1")).scalar()
+    assert run_("drift", world.a)["hand_built_changed"] == [] and undated(eng) == kept        # every row as before, but for the dates
+    # The prefix without the retirement: the dry run shows what is wrong, and the publish is refused (the earlier version put back).
+    dry = run_("protect", world.a, "101", "--outside-prefix", "9")
+    bad = {e["number"]: e["got"] for e in dry["emergency"] if not e["ok"]}
+    assert set(bad) == {"911", "9911"} and all("Emergency-911 (order 5)" in v for v in bad.values())
+    run_("protect-apply", world.a, "--outside-prefix", "9")
+    refused = run_("publish", world.a, "911 with a 9, Emergency-911 left on")
+    assert refused["state"] == "failed" and "checks failed" in refused["error"] and "emergency, live read 911" in refused["error"]
+    assert undated(eng) == kept and enabled("Emergency-911") is True
+
+
+# ---- the review's findings on 911 with a 9 (2026-12-12): a readoption, a refusal before the write, a failed E3, the retirement's order ----
+
+class FlakyAgent(EngineAgent):
+    """The engine's agent, whose cache clear fails the first `fail` times it is asked (a hiccup), or always (`fail=None`)."""
+
+    def __init__(self, eng):
+        super().__init__(eng)
+        self.fail = 0
+
+    def clear_cache(self, entries):
+        if self.fail is None or self.fail > 0:
+            self.fail = self.fail if self.fail is None else self.fail - 1
+            raise RuntimeError("vox-agent did not answer")
+        super().clear_cache(entries)
+
+
+def _protected_world(client, world, instance, eng, monkeypatch, make_agent=EngineAgent):
+    """HUEPC as it stands before E3: taken over, five-style retirements published (the protections version, Emergency-911 on), the 911 address
+    validated. Returns (the operator's command as a function, whether a dial plan is switched on, the agent)."""
+    import io
+    from app import manage
+    from tests.unit.test_takeover import with_911
+    rows = with_911()["tables"]
+    with eng.begin() as c:
+        _insert_rows(c, "v_dialplans", [r for r in rows["v_dialplans"] if r["dialplan_uuid"] == F._u(39)])
+        _insert_rows(c, "v_dialplan_details", [r for r in rows["v_dialplan_details"] if r["dialplan_uuid"] == F._u(39)])
+    agent = make_agent(eng)
+
+    def run_(*a):
+        o = io.StringIO()
+        manage.main(list(a), io.StringIO(), o, lambda i: (eng, agent))
+        return json.loads(o.getvalue())
+
+    def enabled(name):
+        with eng.connect() as c:
+            return c.execute(text("select dialplan_enabled from v_dialplans where domain_uuid = :d and dialplan_name = :n"), {"d": F.D, "n": name}).scalar()
+    assert adopt(client, world, instance).status_code == 201
+    run_("publish", world.a, "the takeover")
+    run_("set-format", "live-a", "htc=nanp10")
+    run_("set-911", world.a, world.a1, "main", "210 Main St", "Hickory", "PA", "15340", "on file with the carrier (test)")
+    run_("protect-apply", world.a, "Outbound NANP", "Block-premium")
+    read = service.emergency_live
+    monkeypatch.setattr(service, "emergency_live", lambda *a: [])         # November's publish, before the read of the engine's own dial plans
+    assert run_("publish", world.a, "protections")["state"] == "ready"
+    monkeypatch.setattr(service, "emergency_live", read)
+    assert enabled("Emergency-911") is True
+    return run_, enabled, agent
+
+
+def _draft_and_adoption():
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        return ps.draft, ps.adoption
+
+
+def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(client, world, instance, eng, monkeypatch):
+    """Review finding: readopt replaced the draft with the importer's fresh document, which has no protections flag and no prefix, so a publish
+    after it was an unprotected adopted publish: Emergency-911 and the earlier retirements back on, 9911 gone, no emergency read at all."""
+    run_, enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    change = ("--outside-prefix", "9", "Emergency-911")
+    run_("protect-apply", world.a, *change)
+    first = run_("publish", world.a, "911 with a 9")
+    assert first["state"] == "ready" and enabled("Emergency-911") is False
+    before_draft, before_adoption = _draft_and_adoption()
+    site = next(iter(before_draft["sites"]))
+    assert before_draft["protections"] is True and before_draft["sites"][site]["outside_prefix"] == "9"
+    run_("readopt", world.a)
+    draft, adoption = _draft_and_adoption()
+    assert draft["protections"] is True and draft["sites"][site]["outside_prefix"] == "9"
+    assert adoption["retire"] == before_adoption["retire"] and adoption["retired_rows"] == before_adoption["retired_rows"]
+    assert not any(k.split(":", 1)[1] in adoption["retire"] for k in adoption["extras"])      # retired is managed, not a watched hand-built extra
+    again = run_("publish", world.a, "after the readoption")
+    assert again["state"] == "ready" and {c["kind"] for c in again["checks"]} >= {"emergency, read", "emergency, live read"}
+    assert {c["number"] for c in again["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
+    assert enabled("Emergency-911") is False and enabled("Outbound NANP") is False
+    drift = run_("drift", world.a)
+    assert drift["changed"] == [] and drift["hand_built_changed"] == [] and drift["missing"] == []
+
+
+def test_a_readoption_refuses_a_prefix_an_extension_now_starts_with(client, world, instance, eng, monkeypatch):
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    with eng.begin() as c:
+        c.execute(text("update v_extensions set extension = '850' where extension = '100'"))
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        ps.draft = {**ps.draft, "sites": {k: {**v, "outside_prefix": "8"} for k, v in ps.draft["sites"].items()}}
+        s.commit()
+    with pytest.raises(SystemExit, match="starts an outside call, so no extension may start with it.*nothing changed"):
+        run_("readopt", world.a)
+    draft, _a = _draft_and_adoption()
+    assert next(iter(draft["sites"].values()))["outside_prefix"] == "8"                              # nothing changed
+
+
+def test_a_version_that_leaves_911_with_emergency_911_is_refused_before_anything_is_written(client, world, instance, eng, monkeypatch):
+    """Review finding: the read of the engine's own dial plans ran after the write, so every publish of HUEPC from the deploy until E3 wrote the
+    engine, cleared its cache, failed and wrote the version before back. Now it runs on the rows the write would leave, and a refusal leaves
+    the engine, its cache and its record exactly as they were."""
+    run_, enabled, agent = _protected_world(client, world, instance, eng, monkeypatch)
+    before, cleared = snapshot(eng), list(agent.cleared)
+    with SystemSession() as s:
+        manifest_before = sorted(map(str, service.manifest(s, s.execute(select(PhoneSystem)).scalar_one())))
+    refused = run_("publish", world.a, "a harmless change, Emergency-911 still on")
+    assert refused["state"] == "failed" and [c["number"] for c in refused["checks"] if not c["ok"]][:1] == ["911"]
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == refused["version"])).scalar_one()
+        assert v.state == "failed" and "refused before anything was written to the engine" in v.error and "emergency, live read" in v.error
+        assert "restored" not in v.error and "put" not in v.error
+        assert [r["number"] for r in v.check["results"] if not r["ok"]][:1] == ["911"]
+        assert sorted(map(str, service.manifest(s, ps))) == manifest_before
+    assert snapshot(eng) == before and agent.cleared == cleared and enabled("Emergency-911") is True       # no write, no cache clear
+
+
+def test_a_publish_whose_engine_cannot_be_read_first_fails_with_nothing_written(client, world, instance, eng, monkeypatch):
+    run_, _enabled, agent = _protected_world(client, world, instance, eng, monkeypatch)
+    before, cleared = snapshot(eng), list(agent.cleared)
+
+    def broken(*a):
+        raise RuntimeError("the engine's database did not answer (10.10.0.21, secret-detail)")
+    monkeypatch.setattr(service, "emergency_live", broken)
+    out = run_("publish", world.a, "the engine is down")
+    assert out["state"] == "failed" and out["error"] == "publish failed: the engine did not take the change (Photon has been told)"
+    assert "secret-detail" not in out["error"] and snapshot(eng) == before and agent.cleared == cleared
+
+
+def test_a_failed_e3_leaves_the_retirement_staged_and_the_version_before_put_back_with_emergency_911_off(client, world, instance, eng, monkeypatch):
+    """Review finding: DEPLOY said that after a failed E3 nothing needs undoing. protect-apply has already put Emergency-911 into the adoption's
+    retire list, and the failed publish's own restore writes the version before from that adoption: the old routes (no 9) and Emergency-911
+    switched off. This pins what is true, what a restore that cannot clear the cache leaves, and that a retry then publishes."""
+    run_, enabled, agent = _protected_world(client, world, instance, eng, monkeypatch, FlakyAgent)
+    published = run_("show", world.a)["published_version"]
+
+    def national():
+        with eng.connect() as c:
+            return c.execute(text("select d.dialplan_detail_data from v_dialplan_details d join v_dialplans p on p.dialplan_uuid = d.dialplan_uuid "
+                                  "where p.domain_uuid = :d and p.dialplan_name = 'photonvox.national' and d.dialplan_detail_type = 'destination_number'"),
+                             {"d": F.D}).scalar()
+    assert "(?:9)?" not in national()
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
+    agent.fail = 1                                                  # the cache clear after E3's write fails once; the restore's works
+    failed = run_("publish", world.a, "911 with a 9")
+    assert failed["state"] == "failed" and f"version {published} restored" in failed["error"]
+    shown = run_("show", world.a)
+    assert shown["published_version"] == published and shown["versions"][-1]["state"] == "failed"
+    assert "restored" in shown["versions"][-1]["error"] and "failed too" not in shown["versions"][-1]["error"]
+    draft, adoption = _draft_and_adoption()
+    assert any(r["dialplan_name"] == "Emergency-911" for r in adoption["retired_rows"].values()) and draft["sites"][next(iter(draft["sites"]))]["outside_prefix"] == "9"
+    assert enabled("Emergency-911") is False and "(?:9)?" not in national()          # the old routes, and Emergency-911 off: not "before E3"
+    retry = run_("publish", world.a, "911 with a 9, again")
+    assert retry["state"] == "ready" and "(?:9)?" in national() and enabled("Emergency-911") is False
+    # A restore whose cache clear fails too: the version says so; the engine's rows are the version before's, its cache is not cleared.
+    run_("protect-unretire", world.a, "Emergency-911")
+    assert run_("republish", world.a, str(published), "undo")["state"] == "ready"
+    with eng.begin() as c:
+        c.execute(text("update v_dialplans set dialplan_enabled = true where dialplan_name = 'Emergency-911'"))
+    assert enabled("Emergency-911") is True and "(?:9)?" not in national()
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
+    agent.fail, cleared = None, list(agent.cleared)
+    both = run_("publish", world.a, "911 with a 9, the agent is down")
+    assert both["state"] == "failed" and "putting the previous version back failed too" in both["error"]
+    assert agent.cleared == cleared and enabled("Emergency-911") is False and "(?:9)?" not in national()
+    agent.fail = 0
+    assert run_("publish", world.a, "911 with a 9, the agent is back")["state"] == "ready" and "(?:9)?" in national()
+
+
+def test_protect_apply_after_an_undo_waits_for_the_switch_on(client, world, instance, eng, monkeypatch):
+    """Review finding: protect-unretire, then protect-apply before the undo's psql command, kept the switched-off row as the copy a version
+    without protections switches back on, so it stayed off for good and the unretire hash was wrong."""
+    run_, enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
+    assert run_("publish", world.a, "911 with a 9")["state"] == "ready" and enabled("Emergency-911") is False
+    assert run_("protect-unretire", world.a, "Emergency-911")["unretired"] == ["Emergency-911"]
+    _d, adoption = _draft_and_adoption()
+    assert not any(r["dialplan_name"] == "Emergency-911" for r in adoption["retired_rows"].values())
+    # The row is still switched off (the undo's last command not yet run): neither the dry run nor the apply may take it as it is.
+    for cmd, args in (("protect-apply", ("Emergency-911",)), ("protect", ("101", "Emergency-911"))):
+        with pytest.raises(SystemExit, match="Emergency-911: switched off on the engine and not retired by PhotonVox: switch it on first"):
+            run_(cmd, world.a, *args)
+    _d2, adoption2 = _draft_and_adoption()
+    assert adoption2["retire"] == adoption["retire"] and adoption2["retired_rows"] == adoption["retired_rows"]       # nothing changed
+    with eng.begin() as c:
+        c.execute(text("update v_dialplans set dialplan_enabled = true where dialplan_name = 'Emergency-911'"))
+    run_("protect-apply", world.a, "Emergency-911")
+    _d3, adoption3 = _draft_and_adoption()
+    kept = next(r for r in adoption3["retired_rows"].values() if r["dialplan_name"] == "Emergency-911")
+    assert kept["dialplan_enabled"] is True                                                         # the copy of the row as it is switched on
+    # A version without protections switches it on exactly as it was; run again after, the retirement is the same.
+    assert run_("protect-unretire", world.a, "Emergency-911")["switch_on"] == [F._u(39)]
+
+
+def test_republish_takes_only_a_version_that_was_published(client, world, instance, eng, monkeypatch):
+    """Review finding: after a failed or retried E3 a guess of "the version before" can be a failed one; republish put its document in the
+    draft before it published it."""
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    published = run_("show", world.a)["published_version"]
+    refused = run_("publish", world.a, "refused: Emergency-911 still on")
+    assert refused["state"] == "failed"
+    draft_before, _a = _draft_and_adoption()
+    with pytest.raises(SystemExit, match=f"version {refused['version']} is failed, not one that was published: nothing changed"):
+        run_("republish", world.a, str(refused["version"]), "undo")
+    assert _draft_and_adoption()[0] == draft_before
+    assert run_("show", world.a)["published_version"] == published
+    again = run_("republish", world.a, "1", "the takeover's version again")           # superseded: it was published once
+    assert again["state"] == "ready" and again["as_version"] == 1
 
 
 # ---- what a drift check sees of a taken-over domain beyond its rows (2026-12-12; docs/ENGINE.md "HUEPC under PhotonVox") ----
