@@ -34,7 +34,7 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number]
 
 /** Features a gateway may announce in hello. A device uses a feature's messages only when it is announced, and ignores names it does not know. */
-export const FEATURES = ['hold', 'dtmf', 'transfer', 'park', 'presence'] as const
+export const FEATURES = ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale'] as const
 export type Feature = (typeof FEATURES)[number]
 
 export const PLATFORMS = ['browser', 'desktop', 'ios', 'android'] as const
@@ -99,7 +99,8 @@ export type Ring = Envelope<'ring', { call_id: string; from: { number: string; n
 export type CancelNotice = Envelope<'cancel', { call_id: string; reason: (typeof CANCEL_REASONS)[number] }>
 export type TransferProgress = Envelope<'transfer_progress', { call_id: string; status: (typeof TRANSFER_STATES)[number]; sip_status?: number }>
 export type Line = Envelope<'line', LineState>
-export type Presence = Envelope<'presence', { changes: PresenceState[]; parked?: ParkedCall[] }>
+/** `stale` (feature presence_stale, only to a watch that asked): true, the states are the last known; false, they are current again. */
+export type Presence = Envelope<'presence', { changes: PresenceState[]; parked?: ParkedCall[]; stale?: boolean }>
 export type SignedOut = Envelope<'signed_out', { reason: (typeof SIGNED_OUT_REASONS)[number] }>
 export type GoingAway = Envelope<'going_away', { retry_after_ms: number }>
 
@@ -114,7 +115,8 @@ export type Dtmf = Envelope<'dtmf', { call_id: string; digits: string; duration_
 export type Transfer = Envelope<'transfer', { call_id: string; to: string } | { call_id: string; replaces: string }>
 export type Park = Envelope<'park', { call_id: string }>
 export type Pickup = Envelope<'pickup', { call_id: string; slot: string; sdp: string }>
-export type PresenceWatch = Envelope<'presence_watch', Empty>
+/** `stale: true` (sent only when presence_stale is announced) asks to be told when the states go out of date (Presence's stale). */
+export type PresenceWatch = Envelope<'presence_watch', { stale?: boolean }>
 export type PresenceUnwatch = Envelope<'presence_unwatch', Empty>
 
 // ---- both ways ----

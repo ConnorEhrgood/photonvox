@@ -272,7 +272,7 @@ const TO_GATEWAY: ReadonlyMap<string, Check> = new Map<string, Check>([
   })],
   ['park', callIdAnd(() => {})],
   ['pickup', callIdAnd((o) => { o.req('slot', slot); o.req('sdp', sdp) })],
-  ['presence_watch', empty],
+  ['presence_watch', obj((o) => o.opt('stale', bool))],
   ['presence_unwatch', empty],
   ['ack', ack],
 ])
@@ -304,6 +304,7 @@ const TO_DEVICE: ReadonlyMap<string, Check> = new Map<string, Check>([
   ['presence', obj((o) => {
     o.req('changes', list(presenceState, 0, 2000, false))
     o.opt('parked', list(parkedCall, 0, 100, false))
+    o.opt('stale', bool)
   })],
   ['signed_out', obj((o) => o.req('reason', oneOf(SIGNED_OUT_REASONS)))],
   ['going_away', obj((o) => o.req('retry_after_ms', int(2000, 5000)))],
