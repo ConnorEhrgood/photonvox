@@ -104,12 +104,14 @@ type UA struct {
 	wg     sync.WaitGroup
 	kick   chan struct{}
 
-	mu      sync.Mutex
-	link    bool      // connected now: FreeSWITCH answered over the connection, which is not lost since
-	alive   bool      // the newest connection is open (dialed, not lost); up only once FreeSWITCH answers over it
-	gen     uint64    // the connection's number: each dial gets a new one
-	since   time.Time // when link last changed
-	dialogs map[string]*Dialog
+	mu         sync.Mutex
+	link       bool            // connected now: FreeSWITCH answered over the connection, which is not lost since
+	alive      bool            // the newest connection is open (dialed, not lost); up only once FreeSWITCH answers over it
+	gen        uint64          // the connection's number: each dial gets a new one
+	since      time.Time       // when link last changed
+	connCtx    context.Context // canceled when the connection that is up now is lost (linkCtx)
+	connCancel context.CancelFunc
+	dialogs    map[string]*Dialog
 
 	regMu   sync.Mutex
 	regs    map[string]*reg
@@ -211,10 +213,23 @@ func (u *UA) up() bool {
 		return up
 	}
 	u.link, u.since = true, time.Now()
+	u.connCtx, u.connCancel = context.WithCancel(u.ctx)
 	u.mu.Unlock()
 	u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", u.fsAddr)
 	go u.h.LinkChanged(true)
 	return true
+}
+
+// linkCtx is the context of the connection that is up: it is canceled when that connection is lost. A request sent on it then fails at
+// once rather than waiting out Timings.Request for an answer the drop swallowed (a REGISTER whose 200 was lost would hold its device's
+// registration back by 10 s after the connection came back). Before the first connection it is the user agent's own.
+func (u *UA) linkCtx() context.Context {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.connCtx == nil {
+		return u.ctx
+	}
+	return u.connCtx
 }
 
 // lost is the connection gen's end: a read failed, or it was closed.
@@ -226,6 +241,7 @@ func (u *UA) lost(gen uint64) {
 	changed := u.gen == gen && u.link
 	if changed {
 		u.link, u.since = false, time.Now()
+		u.connCancel()
 	}
 	u.mu.Unlock()
 	if !changed || u.ctx.Err() != nil { // closing: the gateway let it go

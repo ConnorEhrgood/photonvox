@@ -324,3 +324,28 @@ func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
 		t.Fatalf("LinkChanged %v", h.links)
 	}
 }
+
+// A REGISTER in flight when the connection drops (its answer lost with it) fails at once, and the device registers again as soon as the
+// connection is back, not after the request time (10 s): review 2026-12-12, which found the reconnect tests failing now and then when
+// the drop came between fakefs's binding and its 200 reaching the gateway.
+func TestARegisterCutByTheDropIsSentAgainAtOnce(t *testing.T) {
+	b := newBed(t, Timings{BackoffMin: 20 * time.Millisecond})
+	b.ua.Register(device, Binding{Domain: domain, Extension: "201", Credential: password})
+	b.registered("201@"+domain, 1)
+	b.ua.Unregister(device)
+	b.registered("201@"+domain, 0)
+	b.fs.SetDelay(500 * time.Millisecond)
+	n := len(b.fs.Registers())
+	b.ua.Register(device2, Binding{Domain: domain, Extension: "201", Credential: password})
+	time.Sleep(150 * time.Millisecond) // the REGISTER is at fakefs, waiting
+	b.fs.DropConnections()
+	b.fs.SetDelay(0)
+	start := time.Now()
+	b.registered("201@"+domain, 1)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("registered again after %v", took)
+	}
+	if len(b.fs.Registers()) <= n {
+		t.Fatal("no REGISTER")
+	}
+}

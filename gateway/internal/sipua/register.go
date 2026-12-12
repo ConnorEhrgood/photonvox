@@ -302,7 +302,7 @@ func (u *UA) serve(r *reg) {
 
 // register sends one REGISTER (Expires 0 removes the binding) and answers its outcome and when to send the next.
 func (u *UA) register(r *reg, b Binding, expires time.Duration) (RegState, time.Duration) {
-	ctx, cancel := context.WithTimeout(u.ctx, u.t.Request)
+	ctx, cancel := context.WithTimeout(u.linkCtx(), u.t.Request)
 	defer cancel()
 	aor := sip.Uri{Scheme: "sip", User: b.Extension, Host: b.Domain}
 	req := u.newRequest(sip.REGISTER, sip.Uri{Scheme: "sip", Host: b.Domain})
