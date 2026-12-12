@@ -126,12 +126,6 @@ def monitor_settings(args: List[str], current: Optional[Mapping[str, Any]], trun
     return MonitorSettings.from_json(out).to_json(), given
 
 
-def _monitor_column(name: str) -> None:
-    """The monitor's columns on pbx_instance come with migration 0015 (docs/STEP5-PLAN.md WP4): until then their commands refuse."""
-    if name not in PbxInstance.__table__.columns:
-        raise SystemExit(f"pbx_instance.{name} comes with migration 0015 (docs/STEP5-PLAN.md WP4), not on this build yet: nothing was changed")
-
-
 def _secret_line(stdin: Any, prompt: str) -> str:
     """A secret from standard input: its first line, or, typed at a terminal, read without echo (the prompt on the terminal)."""
     if stdin is sys.stdin and stdin.isatty():
@@ -480,7 +474,6 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump({"instance": name, "agent": url, "agent_version": st.get("agent"), "freeswitch": st.get("freeswitch"),
                        "registrations": st.get("registrations")}, out)
         elif cmd == "set-monitor" and args:
-            _monitor_column("monitor")
             i = s.execute(select(PbxInstance).where(PbxInstance.name == args[0])).scalar_one()
             keys = {u["key"] for u in i.upstreams or []} | set(i.own_gateways or {})
             monitor, given = monitor_settings(args[1:], i.monitor, keys)
@@ -491,7 +484,6 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 s.commit()
             json.dump({"instance": args[0], "monitor": monitor}, out)
         elif cmd == "set-monitor-db" and len(args) in (1, 2) and args[1:] in ([], ["off"]):
-            _monitor_column("monitor_database_url_sealed")
             i = s.execute(select(PbxInstance).where(PbxInstance.name == args[0])).scalar_one()
             if args[1:] == ["off"]:
                 i.monitor_database_url_sealed, login = "", None

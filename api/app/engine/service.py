@@ -238,11 +238,10 @@ def connect_monitor(instance: PbxInstance) -> Iterator[Tuple[Engine, ReadAgent]]
       opened, so a silent engine database holds the monitor that long at most (keep each `with eng.connect()` block to a few short reads,
       and never read the agent inside one); disposed when the block ends;
     - its vox-agent as a MonitorAgent (`status` and `live` only, 10 s for a whole read, 5 s of it to connect; never the publish's 310 s), or
-      NoAgent, whose reads raise NoAgentError.
-    The column `monitor_database_url_sealed` comes with migration 0015 (STEP5-PLAN WP4); until it exists the normal login is used."""
+      NoAgent, whose reads raise NoAgentError."""
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
-    sealed = getattr(instance, "monitor_database_url_sealed", "") or instance.database_url_sealed
+    sealed = instance.monitor_database_url_sealed or instance.database_url_sealed
     eng = one_connection(create_engine(crypto.unseal(sealed), poolclass=NullPool, connect_args=dict(MONITOR_DB_ARGS)),
                          str(instance.id), MONITOR_DB_CONNECT_S, MONITOR_DB_HOLD_S)
     a = instance.agent or {}

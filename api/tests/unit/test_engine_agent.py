@@ -307,7 +307,7 @@ def test_the_monitor_connects_with_its_own_login_short_waits_read_only_and_dispo
         assert isinstance(a, agent.MonitorAgent) and a.url == "http://10.2.1.21:8781" and a.timeout_s == 10
         assert a.http.client.timeout.connect == 5 and a.http.client.timeout.read == 10
     assert disposed == [eng]
-    i.monitor_database_url_sealed = seal("postgresql+psycopg://photonvox_ro:q@engine/fusionpbx")      # migration 0015's column (WP4)
+    i.monitor_database_url_sealed = seal("postgresql+psycopg://photonvox_ro:q@engine/fusionpbx")      # migration 0015's column
     i.agent = {"kind": "none"}
     with pytest.raises(ValueError, match="the block failed"):
         with service.connect_monitor(i) as (eng2, a2):
