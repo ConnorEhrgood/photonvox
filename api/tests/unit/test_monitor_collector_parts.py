@@ -1,0 +1,320 @@
+"""The monitor's parts that need no database (docs/STEP5-PLAN.md §3.2, WP5): how a read of vox-agent becomes the rules' input, what is
+stored of a `live` read (counts, never a number or an address), 911 and 933 calls found in `live` and in call records, the usage
+timezones, the schedule, the stand-by loop, the phone providers and the worker's watchdog. The collector against Postgres, a scripted
+agent and a fake engine database is tests/api/test_monitor_collector.py; the usage SQL is tests/api/test_monitor_usage_sql.py."""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+import httpx
+import pytest
+
+from app import dashboard
+from app.config import settings
+from app.document.model import PhoneSystem as Document
+from app.engine.agent import AgentError, AgentTimeout, NoAgentError
+from app.engine.upstreams import gateway_uuid
+from app.models import MonitorState, PbxInstance
+from app.monitor import collector, providers, rules, usage, watchdog
+from app.monitor.classify import MonitorSettings
+from app.monitor.rules import Endpoint, EndpointSpec, GatewayState, InstanceState, Snapshot, System
+
+NOW = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)
+A1, A2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+DOC = Document.model_validate({
+    "sites": {s: {"emergency_location": "main", "emergency_number": "+17245550100", "caller_id": "+17245550100"} for s in (A1, A2)},
+    "users": {"pastor": {"name": "Pat Pastor", "site": A1, "extension": "101"}, "office": {"name": "Olive Office", "site": A1, "extension": "102"}},
+    "doors": {"gate": {"name": "Side gate", "site": A2, "extension": "150", "open": {"user": "pastor"}}},
+})
+SHAPE = dashboard.shape(DOC)
+SYSTEM = System("ps1", "t1", rules.expected_endpoints("ps1", "t1", DOC), site_names={A1: "Main office", A2: "Annex"})
+
+
+def epoch(seconds_before: int) -> int:
+    return int((NOW - timedelta(seconds=seconds_before)).timestamp())
+
+
+class Agent:
+    def __init__(self, status: Any = None, live: Any = None):
+        self._status, self._live = status, live
+
+    def status(self):
+        if isinstance(self._status, BaseException):
+            raise self._status
+        return self._status
+
+    def live(self, domain):
+        if isinstance(self._live, BaseException):
+            raise self._live
+        return self._live
+
+
+# ---- reading an engine ----
+
+def test_a_failure_is_stored_as_its_kind_never_its_message():
+    assert collector.error_name(AgentTimeout("vox-agent /v1/live: no answer within 10 s")) == "AgentTimeout"
+    assert collector.error_name(AgentError("vox-agent /v1/live: HTTP 404 no such operation", 404, "no such operation")) == "AgentError 404"
+    assert collector.error_name(httpx.ConnectError("connection to 10.2.1.21:8780 refused")) == "ConnectError"
+    assert collector.error_name(NoAgentError("this instance has no vox-agent (status)")) == "NoAgentError"
+    assert "10.2.1.21" not in collector.error_name(RuntimeError("http://10.2.1.21:8780 failed"))
+
+
+def test_a_status_read_is_answered_only_when_the_agent_answered_or_said_the_engine_failed():
+    ok = collector.read_status(Agent({"agent": "0.3.0", "uptime_s": 9, "profiles": [{"name": "internal", "state": "RUNNING"}]}), NOW)
+    assert (ok.at, ok.answered, ok.error, ok.agent, ok.profiles) == (NOW, True, None, "0.3.0", (("internal", "RUNNING"),))
+    esl = collector.read_status(Agent(AgentError("vox-agent /v1/status: HTTP 500 TimeoutError", 500, "TimeoutError")), NOW)
+    assert (esl.answered, esl.error) == (True, "TimeoutError")                       # the engine's own word: its event socket failed
+    for e, name in ((AgentError("HTTP 500", 500, ""), "AgentError 500"),              # a proxy's page says nothing about the engine
+                    (AgentTimeout("no answer"), "AgentTimeout"), (AgentError("HTTP 401", 401, "bad signature"), "AgentError 401"),
+                    (NoAgentError("no agent"), "NoAgentError"), (httpx.ConnectTimeout("x"), "ConnectTimeout")):
+        r = collector.read_status(Agent(e), NOW)
+        assert (r.answered, r.error) == (False, name), name
+    assert (collector.read_status(Agent(["not", "an", "object"]), NOW).error) == "AgentError 200"
+
+
+def test_a_live_read_keeps_only_objects_and_its_three_lists():
+    r = collector.read_live(Agent(live={"registrations": [{"extension": "101"}, "junk", None], "channels": "nope", "parked": [{"slot": "1"}],
+                                        "gateways": [{"gateway": "g"}]}), "cedar.vox.test", NOW)
+    assert r.at == NOW and r.answer == {"registrations": [{"extension": "101"}], "channels": [], "gateways": [{"gateway": "g"}]}
+    failed = collector.read_live(Agent(live=AgentError("HTTP 404", 404, "domain not allowed")), "x", NOW)
+    assert (failed.answer, failed.error) == (None, "AgentError 404")
+    assert collector.read_live(Agent(live=[1]), "x", NOW).error == "AgentError 200"
+
+
+def test_the_instances_gateways_by_key_as_the_publisher_names_them():
+    i = PbxInstance(id=uuid.UUID("0b5e8c1a-0000-4000-8000-000000000001"), upstreams=[{"key": "htc"}, {"key": "b2"}, {"proxy": "x"}],
+                    own_gateways={"own": "0b5e8c1a-0000-4000-8000-0000000000aa"})
+    assert collector.gateway_ids(i) == {"htc": gateway_uuid(str(i.id), "htc"), "b2": gateway_uuid(str(i.id), "b2"),
+                                        "own": "0b5e8c1a-0000-4000-8000-0000000000aa"}
+    assert collector.gateway_ids(PbxInstance(id=i.id, upstreams=None, own_gateways=None)) == {}
+
+
+def test_calls_in_progress_and_trunk_channels_are_counts_only():
+    legs = [{"uuid": "a", "call": "c1", "profile": "internal"}, {"uuid": "b", "call": "c1", "profile": "htc"},
+            {"uuid": "c", "call": "c2", "profile": "internal"}, {"uuid": "d", "profile": None}, {"uuid": "e", "call": "c3", "profile": "external"}]
+    answer = {"channels": legs}
+    assert collector.active_calls(answer) == 4 and collector.active_calls({}) == 0
+    htc = MonitorSettings(trunk_profiles=(("external", "b2"), ("htc", "htc")))
+    assert collector.trunk_channels(answer, htc, True) == {"b2": 1, "htc": 1}
+    assert collector.trunk_channels({"channels": []}, htc, True) == {"b2": 0, "htc": 0}      # an agent that sends profiles: none in use
+    assert collector.trunk_channels({"channels": []}, htc, False) is None                    # an older agent: not known
+    assert collector.trunk_channels({"channels": [{"uuid": "a", "call": "c"}]}, htc, True) is None   # its channels carry no profile
+    assert collector.trunk_channels(answer, MonitorSettings(), True) is None                  # no trunk profile set
+
+
+def test_the_organizations_carrier_gateways_as_the_rules_judged_them():
+    def snap(**gws):
+        return Snapshot(InstanceState("i1"), gateways={k: GatewayState(k, down=d, since=NOW - timedelta(seconds=s)) for k, (d, s) in gws.items()})
+    s = replace_carriers(SYSTEM, "g1", "g2")
+    assert collector.carrier_state(snap(g1=(False, 600), g2=(False, 60)), s) == {"state": "up", "since": "2026-12-14T14:59:00Z"}
+    assert collector.carrier_state(snap(g1=(True, 90), g2=(False, 60)), s) == {"state": "some_down", "since": "2026-12-14T14:58:30Z"}
+    assert collector.carrier_state(snap(g1=(True, 90), g2=(True, 30)), s) == {"state": "down", "since": "2026-12-14T14:58:30Z"}
+    assert collector.carrier_state(snap(g3=(True, 30)), s) is None and collector.carrier_state(snap(), SYSTEM) is None
+    none = Snapshot(InstanceState("i1"), gateways={"g1": GatewayState("g1", down=True), "g2": GatewayState("g2")})
+    assert collector.carrier_state(none, s) == {"state": "some_down", "since": None}
+    assert collector.carrier_state(Snapshot(InstanceState("i1"), gateways={"g1": GatewayState("g1")}), s) == {"state": "up", "since": None}
+
+
+def replace_carriers(system, *gws):
+    return replace(system, carrier_gateways=frozenset(gws))
+
+
+def test_outside_calls_failing_is_the_dashboards_test():
+    def call(ago, cause="NORMAL_TEMPORARY_FAILURE", dest="4125550100"):
+        return {"direction": "outbound", "destination_number": dest, "start_epoch": epoch(ago), "hangup_cause": cause}
+    assert collector.outbound_failing([call(300), call(200), call(100)], NOW)
+    assert not collector.outbound_failing([call(300), call(200), call(100, "NORMAL_CLEARING")], NOW)
+    assert not collector.outbound_failing([call(200), call(100)], NOW)                         # fewer than 3
+    assert not collector.outbound_failing([call(4000), call(200), call(100)], NOW)             # one is older than an hour
+    assert not collector.outbound_failing([call(300), call(200), call(100, dest="911"), call(50, "NORMAL_CLEARING")], NOW)   # 911 aside
+    assert collector.outbound_failing([call(400, "NORMAL_CLEARING"), call(300), call(200), call(100)], NOW)                  # the last 3
+
+
+# ---- 911 and 933 ----
+
+def test_a_call_in_progress_to_911_or_933_is_found_in_live_once_per_call():
+    legs = [{"uuid": "c1", "call": "c1", "cid_num": "101", "presence": "101", "dest": "9911", "created": epoch(20)},
+            {"uuid": "c2", "call": "c1", "dest": "911", "created": epoch(19), "gateway": True},
+            {"uuid": "c3", "call": "c3", "cid_num": "102", "dest": "933", "created": 0},
+            {"uuid": "c4", "call": "c4", "cid_num": "150", "dest": "101"},
+            {"uuid": "c5", "call": "c5", "cid_num": "4125550100", "dest": "911"},
+            {"uuid": "c6", "call": "c6", "cid_num": "101", "dest": "+1 911"},
+            {"call": "", "dest": "911"}]
+    found = collector.live_emergency_calls({"channels": legs}, SHAPE)
+    assert [(c.subject, c.dialed, c.extension, c.started, c.source) for c in found] == [
+        ("call:c1", "911", "101", NOW - timedelta(seconds=20), "live"), ("call:c3", "933", "102", None, "live"),
+        ("call:c5", "911", None, None, "live")]
+    assert collector.live_emergency_calls({}, SHAPE) == []
+
+
+def test_a_911_record_counts_once_its_call_ended_in_the_last_ten_minutes():
+    def rec(i, dest="911", ended=30, **kw):
+        return {"id": f"r{i}", "direction": "outbound", "destination_number": dest, "start_epoch": epoch(ended + 5), "end_epoch": epoch(ended),
+                "extension": "102", **kw}
+    found = collector.recorded_emergency_calls([rec(1), rec(2, "933"), rec(3, "4125550100"), rec(4, ended=700),
+                                                rec(5, end_epoch=None, start_epoch=epoch(40)), rec(6, start_epoch=None, extension=None)], NOW)
+    assert [(c.subject, c.dialed, c.extension, c.source) for c in found] == [
+        ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r5", "911", "102", "record"),
+        ("call:r6", "911", None, "record")]
+    assert found[0].started == NOW - timedelta(seconds=35) and found[3].started is None
+
+
+def test_a_911_problem_says_who_and_where_in_plain_words():
+    call = collector.EmergencyCall("call:c1", "911", "101", NOW, "live")
+    w = collector.emergency_want(call, SYSTEM, SHAPE, "i1")
+    assert (w.kind, w.subject, w.since, w.tenant_id, w.site_id, w.instance_id) == ("emergency_call", "call:c1", NOW, "t1", A1, "i1")
+    assert w.words == "911 was called from Pat Pastor (101) at Main office."
+    assert w.data == {"dialed": "911", "extension": "101", "phone_system": "ps1", "source": "live"}
+    other = collector.emergency_want(collector.EmergencyCall("call:x", "933", "199", None, "record"), SYSTEM, SHAPE, "i1")
+    assert other.words == "933 was called from extension 199. (933 is the 911 address check.)" and other.site_id is None
+    assert collector.emergency_want(collector.EmergencyCall("call:y", "911", None, None, "record"), SYSTEM, SHAPE, "i1").words \
+        == "911 was called from a phone."
+
+
+@dataclass
+class P:
+    subject: str
+    data: Dict[str, Any]
+    since: Optional[datetime]
+
+
+def test_a_record_of_a_call_already_told_is_the_same_call():
+    call = collector.EmergencyCall("call:r1", "911", "101", NOW, "record")
+    told = {"phone_system": "ps1", "extension": "101"}
+    assert collector.same_call(P("call:r1", {}, None), call, "ps1")
+    assert collector.same_call(P("call:c1", told, NOW - timedelta(seconds=60)), call, "ps1")
+    assert not collector.same_call(P("call:c1", told, NOW - timedelta(seconds=61)), call, "ps1")
+    assert not collector.same_call(P("call:c1", told, NOW), call, "ps2")
+    assert not collector.same_call(P("call:c1", {**told, "extension": "102"}, NOW), call, "ps1")
+    assert not collector.same_call(P("call:c1", told, None), call, "ps1")
+    assert not collector.same_call(P("call:c1", told, NOW), collector.EmergencyCall("call:r2", "911", None, NOW, "record"), "ps1")
+
+
+# ---- usage timezones, the schedule, the loop ----
+
+@dataclass
+class S:
+    timezone: Optional[str]
+    status: str = "active"
+
+
+def test_the_usage_timezones_are_the_documents_sites_first_each_once_at_most_five():
+    sites = {A2: S("America/Chicago"), A1: S("America/New_York"), "z": S("America/Denver"), "y": S("Not/AZone"), "x": S(None),
+             "w": S("Europe/Paris", "removed"), "v": S("America/New_York"), "u": S("Asia/Tokyo"), "t": S("America/Havana")}
+    assert collector.site_timezones(DOC, sites) == ("America/New_York", "America/Chicago", "America/Havana", "Asia/Tokyo", "UTC")
+    assert collector.site_timezones(DOC, {}) == ()
+
+
+def test_a_read_is_due_on_its_interval_with_a_second_of_slack():
+    assert collector._is_due(None, 30, NOW) and collector._next(None, 30, NOW) == 0
+    assert not collector._is_due(NOW - timedelta(seconds=28), 30, NOW) and collector._next(NOW - timedelta(seconds=28), 30, NOW) == 1
+    assert collector._is_due(NOW - timedelta(seconds=29), 30, NOW) and collector._next(NOW - timedelta(seconds=40), 30, NOW) == 0
+    assert collector._is_due(NOW + timedelta(seconds=5), 30, NOW) and collector._next(NOW + timedelta(seconds=5), 30, NOW) == 0   # clock back
+
+
+class Lock:
+    def __init__(self, held): self.held_now = held
+    def held(self): return self.held_now
+
+
+class Spy:
+    def __init__(self): self.passes = 0
+    def run_once(self):
+        self.passes += 1
+        return 2.5
+
+
+def test_a_monitor_without_the_lock_stands_by_and_one_with_it_collects(caplog):
+    lock, spy, state, t = Lock(False), Spy(), {}, [0.0]
+    caplog.set_level("INFO", "photonvox.monitor")
+    assert collector.step(lock, spy, state, lambda: t[0]) == collector.LOCK_RETRY_S and spy.passes == 0
+    t[0] = 30
+    collector.step(lock, spy, state, lambda: t[0])
+    t[0] = 61
+    collector.step(lock, spy, state, lambda: t[0])
+    assert [r.message for r in caplog.records].count("monitor: another monitor holds the lock: standing by") == 2     # once a minute
+    lock.held_now = True
+    assert collector.step(lock, spy, state, lambda: t[0]) == 2.5 and spy.passes == 1
+    assert collector.step(lock, spy, state, lambda: t[0]) == 2.5 and spy.passes == 2
+    assert [r.message for r in caplog.records].count("monitor: the lock is ours: collecting") == 1
+
+
+def test_python_m_app_monitor_runs_the_collectors_loop():
+    import importlib
+    assert importlib.import_module("app.monitor.__main__").main is collector.main
+
+
+def test_the_monitor_refuses_an_unsafe_production_configuration(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "oidc_issuer", "")
+    with pytest.raises(RuntimeError, match="Unsafe production configuration"):
+        collector.check_config()
+    monkeypatch.setattr(settings, "environment", "development")
+    collector.check_config()
+
+
+# ---- the usage helpers ----
+
+def test_usage_rounds_as_photonconsole_and_cuts_numbers_as_the_dashboard():
+    assert usage.minutes(1215) == 20.2 and usage.minutes(1216) == 20.3 and usage.minutes(0) == 0.0
+    assert usage.digits10("+1 (724) 555-0100") == "7245550100" == dashboard._digits10("+1 (724) 555-0100") and usage.digits10(None) == ""
+    assert usage.digits10("101") == "101"
+    assert usage.iso(datetime(2026, 12, 1, 0, 0, tzinfo=timezone(timedelta(hours=-5)))) == "2026-12-01T05:00:00Z"
+
+
+# ---- phone providers ----
+
+def ep(kind, ext, state, site=A1, **kw):
+    spec = EndpointSpec(rules.endpoint_id("ps1", kind, ext), "ps1", "t1", kind, ext, ext, f"Phone {ext}", site)
+    return replace(Endpoint.new(spec), state=state, **kw)
+
+
+def test_door_stations_and_extensions_are_phones_and_desk_and_app_wait_for_their_steps():
+    eps = [ep("user", "101", "working", state_since=NOW), ep("user", "102", "offline"), ep("user", "103", "unknown"),
+           ep("door", "150", "working_unverified", site=A2), ep("user", "104", "removed"), ep("user", "105", "never_seen")]
+    got = providers.phones(eps)
+    assert [(p.kind, p.extension, p.registered) for p in got] == [
+        ("extension", "101", True), ("extension", "102", False), ("extension", "103", None), ("extension", "105", False),
+        ("door", "150", True)]
+    door = providers.phones(eps, kinds=providers.FEED_KINDS)
+    assert [(p.id, p.kind, p.endpoint_id, p.online) for p in door] == [(eps[3].id, "door", eps[3].id, None)]
+    assert providers.DeskProvider().phones(eps) == [] and providers.AppProvider().phones(eps) == []
+    assert got[0].since == NOW and providers.registered(ep("user", "1", "removed")) is None
+
+
+# ---- the worker's watchdog ----
+
+class DB:
+    def __init__(self, last=None): self.row = MonitorState(id=1, last_cycle_at=last) if last is not None else None
+    def get(self, _model, _id): return self.row
+
+
+def test_the_watchdog_tells_staff_once_then_hourly_and_when_it_is_back(monkeypatch):
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    sent: List[tuple] = []
+    send = lambda to, subject, body: sent.append((to, subject, body))   # noqa: E731
+    state: Dict[str, Any] = {}
+    db = DB()
+    assert watchdog.check(db, state, NOW, send) is None                                         # never ran, but the watch just began
+    assert watchdog.check(db, state, NOW + timedelta(minutes=5), send) == "stopped"
+    assert "not since the worker started" in sent[-1][2] and sent[-1][:2] == ("ops@photon.test", watchdog.STOPPED)
+    assert watchdog.check(db, state, NOW + timedelta(minutes=6), send) is None
+    db = DB(NOW + timedelta(minutes=7))
+    assert watchdog.check(db, state, NOW + timedelta(minutes=8), send) == "resumed" and sent[-1][1] == watchdog.RESUMED
+    assert watchdog.check(db, state, NOW + timedelta(minutes=11), send) is None
+    assert watchdog.check(db, state, NOW + timedelta(minutes=12), send) == "stopped"           # 5 minutes since its last pass
+    assert "(5 minutes ago)" in sent[-1][2] and "2026-12-14 15:07 UTC" in sent[-1][2]
+    assert watchdog.check(db, state, NOW + timedelta(minutes=71), send) is None
+    assert watchdog.check(db, state, NOW + timedelta(minutes=72), send) == "stopped"           # hourly while it lasts
+    assert len(sent) == 4
+
+
+def test_without_a_staff_address_the_watchdog_only_logs(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "ops_alert_email", "")
+    sent: List[tuple] = []
+    state = {"monitor_watch_since": NOW}
+    assert watchdog.check(DB(NOW - timedelta(hours=2)), state, NOW, lambda *a: sent.append(a)) == "stopped"
+    assert sent == [] and any("OPS_ALERT_EMAIL is not set" in r.message for r in caplog.records)
