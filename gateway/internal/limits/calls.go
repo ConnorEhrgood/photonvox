@@ -18,9 +18,9 @@ const (
 
 var emergencyDigits = regexp.MustCompile(`^[1-9]?(911|933)$`)
 
-// Emergency says which dialed numbers are emergency calls. Such a call bypasses every call limit, the drain refusal and the device's cap of
-// 3 calls (§10.7); only the bound of 16 calls a device may hold still applies. A broad match is harmless: it exempts a call from limits and
-// never changes its route, which FreeSWITCH's own rules choose.
+// Emergency says which dialed numbers are emergency calls. Such a call (Is) bypasses every call limit, the drain refusal and the device's
+// cap of 3 calls (§10.7); only the bound of 16 calls a device may hold still applies. That match is broad on purpose: it only lets a call
+// through, and never changes its route, which FreeSWITCH's own rules choose. Which calls the gateway never ends (D15) is the narrow Kept.
 type Emergency struct{ extra map[string]bool }
 
 // NewEmergency adds the numbers VOX_GATEWAY_EMERGENCY lists to the built-in ones (911, 933 and 112, with an optional leading digit before
@@ -49,6 +49,35 @@ func (e Emergency) Is(number string) bool {
 
 func (e Emergency) matches(d string) bool {
 	return emergencyDigits.MatchString(d) || d == "112" || e.extra[d]
+}
+
+// keptDigits is what FreeSWITCH's locked emergency route sends to the PSAP (api/app/compiler: 911 and 933, after a site's outside-line
+// digit 8 or 9 or none), after an optional feature code of * and two digits (*67911: 911 with the caller ID hidden).
+var keptDigits = regexp.MustCompile(`^(?:\*[0-9]{2})?[89]?(?:911|933)$`)
+
+// Kept says whether a call to number is one the gateway must never end (D15: not by revocation, a lost session's grace, a resume that
+// leaves it out, nor a drain). It is narrower than Is, on purpose: vox-api lets 112, 1911 to 7911 and 1933 to 7933 be extensions, so a
+// call to a colleague there is not an emergency call and a signed-out device does not keep it. 8911, 9911, 8933 and 9933 are reserved
+// (never extensions), so the outside-line digit is always accepted. A number VOX_GATEWAY_EMERGENCY lists is kept when it is dialed as
+// listed (digits, with an optional + and an optional feature code before them).
+func (e Emergency) Kept(number string) bool {
+	if keptDigits.MatchString(number) {
+		return true
+	}
+	if len(number) > 3 && number[0] == '*' && isDigit(number[1]) && isDigit(number[2]) {
+		number = number[3:]
+	}
+	number = strings.TrimPrefix(number, "+")
+	return isDigits(number) && e.extra[number]
+}
+
+func isDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 func digitsOf(s string) string {
