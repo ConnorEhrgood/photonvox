@@ -4,7 +4,7 @@
 # Makes <out dir>/engine-<hostname>-<UTC stamp>/ (mode 700):
 #   fusionpbx.dump[.enc]    pg_dump -Fc of the FusionPBX database: every domain, call history, SIP passwords and PINs
 #   files.tar.gz[.enc]      FusionPBX's and FreeSWITCH's configuration (/etc/fusionpbx, /etc/freeswitch, /etc/default/freeswitch), voicemail
-#                           and faxes (/var/lib/freeswitch/storage), greetings and recordings (/var/lib/freeswitch/recordings), the Lua scripts
+#                           and faxes (/var/lib/freeswitch/storage, and /voicemail where FusionPBX keeps it there, as on live-a), greetings and recordings (/var/lib/freeswitch/recordings), the Lua scripts
 #                           (/usr/share/freeswitch/scripts), and what runs beside FusionPBX when present: vox-agent (/opt/vox-agent,
 #                           /etc/vox-agent.env, its unit and drop-ins, /var/lib/vox-agent but its backups), the firewall (/etc/iptables),
 #                           fail2ban's local settings, WireGuard (/etc/wireguard), nginx's site and certificates, PhotonConsole's shim
@@ -26,7 +26,9 @@ seal() { if [ -n "$CERT" ]; then openssl cms -encrypt -binary -stream -aes-256-c
 t() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(t)" 'BEGIN { printf "%.2f", b - a }'; }
 FILES=(etc/fusionpbx etc/freeswitch var/lib/freeswitch/storage var/lib/freeswitch/recordings usr/share/freeswitch/scripts)
-for p in etc/default/freeswitch opt/vox-agent etc/vox-agent.env etc/systemd/system/vox-agent.service etc/systemd/system/vox-agent.service.d var/lib/vox-agent etc/iptables \
+# voicemail: FusionPBX's switch/voicemail setting is blank on live-a, so FreeSWITCH writes voicemail audio to /voicemail at the
+# container's root, not under var/lib/freeswitch/storage (found by the 2026-12-12 drill: 14 messages had rows but no audio).
+for p in voicemail etc/default/freeswitch opt/vox-agent etc/vox-agent.env etc/systemd/system/vox-agent.service etc/systemd/system/vox-agent.service.d var/lib/vox-agent etc/iptables \
          etc/fail2ban/jail.local etc/wireguard etc/nginx/sites-enabled etc/nginx/sites-available etc/dehydrated etc/systemd/system/photon-fpbx-shim.service \
          opt/photon-fpbx-shim; do
   [ -e "/$p" ] && FILES+=("$p")
