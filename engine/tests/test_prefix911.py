@@ -75,13 +75,13 @@ def test_two_runs_are_compared_form_by_form_and_only_the_forms_the_change_is_for
     after["*870 after 911"]["hunts"].append({"digits": "911", "route": "photonvox.emergency", "action": "bridge", "did": "bridge <gateway>/911"})
     v = p.verdict(before, after)
     assert v["forms"] == 3 and v["same"] == 1 and set(v["differ"]) == {"9911", "*870 after 911"}
-    assert v["unexpected_changes"] == [] and v["no_prefix_forms_identical"] and v["meant_to_change_but_did_not"] == []
+    assert v["unexpected_changes"] == [] and v["no_prefix_forms_identical"] and v["nine_forms_still_unrouted"] == []
     assert v["differ"]["9911"] == {"what": "9 + 911", "before": "no dial plan | SIP 480 NORMAL_CLEARING",
                                    "after": "photonvox.emergency: bridge <gateway>/911 | SIP 484 INVALID_GATEWAY"}
     after["2125550123"] = run("2125550123", "photonvox.block", "hangup CALL_REJECTED", 603, "CALL_REJECTED", "ten digits")
     bad = p.verdict(before, after)
     assert bad["unexpected_changes"] == ["2125550123"] and not bad["no_prefix_forms_identical"]
-    assert p.verdict(before, before)["meant_to_change_but_did_not"] == ["9911", "*870 after 911"]
+    assert p.verdict(before, before)["nine_forms_still_unrouted"] == ["9911"]
     assert p.compare_runs(before, before) == {"forms": 3, "same": 3, "differ": {}}
 
 

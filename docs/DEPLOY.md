@@ -598,7 +598,7 @@ ssh prod "$VOX exec -T api python -m app.manage republish $HUEPC <the version pu
 ssh py 'pct exec 600 -- bash -c "runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -qtAX -c \"update v_dialplans set dialplan_enabled = true, update_date = now() where dialplan_name = '\''Emergency-911'\'' and domain_uuid = (select domain_uuid from v_domains where domain_name = '\''huepc.pbx-pa.photoninfra.xyz'\'') and not dialplan_enabled returning dialplan_name\"; rm -f /var/cache/fusionpbx/dialplan.huepc.pbx-pa.photoninfra.xyz"'
 ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
 ```
-The version before E3 is the one `manage show $HUEPC` named as published before E3 (note it first). Expected: `unretired`/`switch_on` with
+The version before E3 is `published_version` in `manage show $HUEPC` (note it before E3: production's number, not the copy's). Expected: `unretired`/`switch_on` with
 Emergency-911's id; `"state": "ready"` (9 checks); `Emergency-911`; drift all `[]` with `hand_built_changed` `[]`. On the restored copy: every row
 of every table as before E2, but for FusionPBX's dates (0 rows differ), every form as before (9911 and 9933 at 480 again). Until HUEPC is
 retired again, a publish of it fails its read (E1).

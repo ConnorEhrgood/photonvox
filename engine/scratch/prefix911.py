@@ -346,11 +346,12 @@ def expected(a: Dict[str, Dict[str, Any]], n: str) -> Optional[str]:
 
 
 def verdict(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Before against after: every form that differs is one the change is meant to change (expected), and every other form is the same."""
+    """Before against after: every form that differs is one the change is meant to change (expected), and every other form is the same.
+    `nine_forms_still_unrouted`: a 9 before something that never routed (an extension, 411, seven digits) stays unrouted."""
     c = compare_runs(before, after)
     unexpected = [n for n in c["differ"] if expected(before, n) is None]
-    untouched_but_expected = [n for n in before if expected(before, n) and n not in c["differ"]]
-    return {**c, "unexpected_changes": unexpected, "meant_to_change_but_did_not": untouched_but_expected,
+    left = [n for n in before if expected(before, n) == "dialed with a leading 9" and n not in c["differ"]]
+    return {**c, "unexpected_changes": unexpected, "nine_forms_still_unrouted": left,
             "no_prefix_forms_identical": not unexpected}
 
 

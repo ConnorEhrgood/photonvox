@@ -652,6 +652,12 @@ test `api/tests/api/test_scratch_prefix911.py`:
   first: emergency, live read 911"), the version before is put back, nothing differs from the snapshot before, every form as before.
 - **The change set again after the undo:** the same result; 0 rows differ from the first time, every form the same.
 
+**To run it again** (from the runner, in a checkout; a pg_dump of the domain's engine, the HTC gateway's id, the five dial plans November retired):
+`engine/scratch/prefix911.py up <dump> <gateway id> "<name>|<name>…"` (a minute: the closed network, the engine, the dump restored with every
+gateway off and every SIP password replaced, PhotonVox's two roles, the test database), `engine/scratch/prefix911.py run <results folder>`
+(about 12 minutes; prints which of 11 things it had to show held), `engine/scratch/prefix911.py down` (everything removed). The script refuses
+to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.
+
 ### Findings (not changed)
 
 - **Seven-digit dialing is not routed**, before and after, with or without a 9. HUEPC's own hand-built routes never took it either (they took
