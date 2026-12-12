@@ -11,8 +11,8 @@
 //	VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "9196", "refuse": "9005550100",
 //	             "extension": "201", "colleagues": ["202"]}
 //
-// It announces presence (P11): fakefs's vox-agent reports the device's registration and calls as FreeSWITCH would, and each -colleague as
-// a desk phone on the same domain, idle, or with a call ringing it or that it is on.
+// It announces presence (P11) and presence_stale (P6c): fakefs's vox-agent reports the device's registration and calls as FreeSWITCH
+// would, and each -colleague as a desk phone on the same domain, idle, or with a call ringing it or that it is on.
 //
 // fakefs answers every number dialed (the answer number among them) with canned SDP. Its blind transfers act as FreeSWITCH's do with the
 // profile setting confirm-blind-transfer, which the `apps` profile sets since P6c (docs/A1-PLAN.md §12.8 item 19; fakefs's default): it
