@@ -3,12 +3,6 @@ import { NotYet } from '../components/ui'
 // Pages whose features come in later steps (docs/BUILD-GUIDE.md §6). Each says plainly that it is not built and what it will hold, so nobody
 // mistakes an empty page for a phone system that is failing.
 
-export const MonitorPage = () => (
-  <NotYet title="Monitor" arrives="Step 5: the monitoring pane">
-    <p>Every phone’s status from GDMS and from the phone system, trunks, and calls in progress, per site, with problems first and said in words: “the site’s internet is down”, not twenty offline phones.</p>
-  </NotYet>
-)
-
 export const TemplatesPage = () => (
   <NotYet as="h2" title="Templates" arrives="Step 3: the builder">
     <p>Starting points for a new customer’s phone system (small office, medical office, church, retail), Photon’s and your own, and copies of a customer’s setup.</p>

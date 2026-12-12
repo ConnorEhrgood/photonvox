@@ -197,3 +197,179 @@ export interface Troubles {
   problems: Trouble[]
   open: number
 }
+
+// ---- the extension and phone level (docs/STEP5-PLAN.md §3.12, WP8: api/app/routes/extensions.py, api/app/monitor/phone_level.py) ----
+
+/** A phone's verdict (rules.VERDICTS): the engine's and, where Photon's GDMS account is connected, Grandstream's together. */
+export type VerdictCode = 'working' | 'unknown' | 'no_phone' | 'app_only' | 'offline' | 'site_offline' | 'config_problem' | 'removed'
+
+/** The rules' verdict for one extension, with its words and since when. `action`: what would fix it (re-provision a setup problem). */
+export interface Verdict {
+  code: VerdictCode
+  tone: Tone
+  whose: Whose | null
+  words: string
+  since: string | null
+  action: string | null
+}
+
+/** A device's class (classify.CLASSES): a desk phone, a door station, a softphone, the PhotonVox app, or one no table recognizes. A class
+ *  this web does not know yet gets a generic row. */
+export type DeviceClass = 'desk' | 'door' | 'soft' | 'app' | 'unknown'
+
+/** A device as the Phones page lists it. */
+export interface DeviceBrief {
+  class: DeviceClass | string
+  name: string
+}
+
+/** A device on an extension's page: never an address; the User-Agent only for one no table recognizes. `ping`: whether it answers
+ *  FreeSWITCH's pings in words; `expires_s`: when it must register again, at the monitor's last read. */
+export interface DeviceDetail extends DeviceBrief {
+  vendor: string | null
+  model: string | null
+  firmware: string | null
+  profile: string | null
+  ping: string | null
+  expires_s: number | null
+  ua?: string
+}
+
+/** The phone system's view of an extension: registered (null: not known now), in words, with the devices it lists. */
+export interface EngineColumn {
+  registered: boolean | null
+  words: string | null
+  devices: DeviceBrief[]
+}
+
+/** Grandstream's view of an extension, from Step 4's phones on it: "Not connected yet" (neutral) until Photon's GDMS account is. */
+export type GdmsState = 'not_connected' | 'no_phone' | 'adding' | 'removing' | 'failed' | 'online' | 'abnormal' | 'offline' | 'missing' | 'unknown' | 'stale'
+export interface GdmsColumn {
+  state: GdmsState
+  tone: Tone
+  words: string
+  since: string | null
+  phones: number
+}
+
+/** One extension on the Phones page (a user's or a door station's), worst first. `listed` false: the monitor has not read it yet. */
+export interface ExtensionRow {
+  id: string
+  extension: string
+  name: string
+  kind: 'user' | 'door'
+  site: string
+  site_name: string | null
+  state: string | null
+  monitored: boolean
+  expect: Expect
+  listed: boolean
+  verdict: Verdict
+  engine: EngineColumn
+  gdms: GdmsColumn
+}
+
+/** The Phones page's line: the Dashboard's card's counts (null while the status can't be shown). */
+export interface ExtensionSummary {
+  state: MonitorView
+  words: string | null
+  since: string | null
+  as_of: string | null
+  online: number | null
+  offline: number | null
+  total: number
+  unknown: number | null
+  no_phone: number
+  app_only: number
+  not_monitored: number
+  apps: number
+  checking: Checking | null
+  unverified_words: string | null
+}
+
+/** GET /tenants/{id}/phones/ext?site= */
+export interface ExtensionList {
+  published: boolean
+  site: string | null
+  sites: { id: string; slug: string; name: string }[]
+  timezone?: string
+  summary?: ExtensionSummary
+  sources?: Sources
+  rows?: ExtensionRow[]
+}
+
+/** auto: monitored once a phone has connected; yes: expected (monitored before one does); no: not monitored. */
+export type Expect = 'auto' | 'yes' | 'no'
+
+/** One of Step 4's phones on the extension, with GDMS's status in words. */
+export interface ExtensionPhone {
+  id: string
+  mac: string
+  model: string
+  state: string
+  status: string
+  firmware: string | null
+  checked_at: string | null
+  adopted: boolean
+  error: string | null
+  words: string
+  tone: Tone
+}
+
+/** What may be done on an extension (rules.actions_for): only what the person's role allows; one that needs what is not built yet is
+ *  listed with `available` false and why. */
+export interface PhoneAction {
+  key: string
+  label: string
+  available: boolean
+  why: string | null
+}
+
+/** One state change, in words. */
+export interface StatusChange {
+  at: string
+  from: string | null
+  to: string
+  words: string
+}
+
+/** GET /tenants/{id}/phones/ext/{extension}: the row, with its site and expectation in full. */
+export interface ExtensionDetail extends Omit<ExtensionRow, 'site' | 'expect'> {
+  published: boolean
+  site: { id: string; slug: string; name: string; timezone: string }
+  expect: Expectation
+  reason: string | null
+  state_since: string | null
+  first_seen_at: string | null
+  last_seen_at: string | null
+  devices: DeviceDetail[]
+  app_devices: DeviceDetail[]
+  phones: ExtensionPhone[]
+  actions: PhoneAction[]
+  problems: Trouble[]
+  events: StatusChange[]
+  offline_calls: { setting: 'voicemail' | 'none'; voicemail: boolean; words: string } | null
+  sources: Sources
+  as_of: string | null
+}
+
+/** POST …/check: what the engine says of the extension now (nothing is stored; the page follows at the monitor's next read). */
+export interface CheckResult {
+  at: string
+  ok: boolean
+  registered: boolean | null
+  state: 'up' | 'up_unverified' | 'unreachable' | 'absent' | null
+  words: string
+  error: string | null
+  devices: DeviceDetail[]
+}
+
+/** The expectation of an extension, in words, with who set it. */
+export interface Expectation {
+  value: Expect
+  set_by: string | null
+  set_at: string | null
+  monitored: boolean
+  words: string
+  choices: Expect[]
+}
