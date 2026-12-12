@@ -3,7 +3,7 @@ Whatever the application code does, the database must still show each person onl
 import uuid
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from app import audit, rls
@@ -204,7 +204,7 @@ def test_setting_who_you_are_applies_to_the_transaction_already_open(world):
 
 class Watched:
     """What the monitor wrote for Cedar Works (A: sites a1, a2) and Birch Co (B: b1) on one engine, as the system: endpoints, phone systems,
-    events and problems of each, the engine's own rows (staff's), and an expectation each organization's admins set."""
+    events and problems of each, the engine's own rows (staff's), and expectations each organization's admins set (A's at both sites)."""
 
     def __init__(self, world):
         from app.models import (EndpointSetting, EndpointStatus, InstanceHealth, MonitorProblem, MonitorState, PhoneSystem, StatusEvent,
@@ -237,8 +237,21 @@ class Watched:
             s.add(InstanceHealth(instance_id=self.instance, state="ok", agent_ok=True))
             s.add(MonitorState(last_cycle_at=None, host="monitor-1"))
             s.add(EndpointSetting(phone_system_id=self.ps["a"], endpoint_id=self.ep["a1"], tenant_id=a, expect="yes", set_by=world.pid("a-admin")))
+            s.add(EndpointSetting(phone_system_id=self.ps["a"], endpoint_id=self.ep["a2"], tenant_id=a, expect="no", set_by=world.pid("a-owner")))
             s.add(EndpointSetting(phone_system_id=self.ps["b"], endpoint_id=self.ep["b1"], tenant_id=b, expect="no", set_by=world.pid("b-owner")))
             s.commit()
+        self.tenant = {"a": a, "b": b}
+
+    def endpoint(self, org, site):
+        """Another endpoint the monitor has listed, with no expectation yet."""
+        from app.db import SystemSession
+        from app.models import EndpointStatus
+        ep = uuid.uuid4()
+        with SystemSession() as s:
+            s.add(EndpointStatus(id=ep, tenant_id=self.tenant[org], phone_system_id=self.ps[org], site_id=uuid.UUID(site), kind="user",
+                                 doc_key=str(ep)[:8], extension="102", name="new"))
+            s.commit()
+        return ep
 
     def seen(self, s):
         q = lambda sql: {str(v) for (v,) in s.execute(text(sql))}  # noqa: E731
@@ -250,7 +263,7 @@ class Watched:
             "events": {ep.get(i, i) for i in q("select subject_id from status_event")},
             "problems": {k for k in q("select kind || ' ' || audience || ' ' || coalesce(site_id::text, '-') from problem")},
             "health": q("select instance_id from instance_health"),
-            "settings": {ps[i] for i in q("select phone_system_id from endpoint_setting")},
+            "settings": {ep.get(i, i) for i in q("select endpoint_id from endpoint_setting")},
         }
 
 
@@ -262,15 +275,17 @@ def watched(world):
 def test_monitoring_rows_are_seen_by_their_organizations_admins_and_by_site(world, watched):
     a1, a2, inst = world.a1, world.a2, str(watched.instance)
     a_problems = {f"site_offline customer {a1}", f"phone_offline customer {a2}", "engine_down customer -"}
-    a_seen = {"endpoints": {"a1", "a2"}, "systems": {"a"}, "events": {"a1", "a2", a1}, "problems": a_problems, "health": set(), "settings": {"a"}}
+    a_seen = {"endpoints": {"a1", "a2"}, "systems": {"a"}, "events": {"a1", "a2", a1}, "problems": a_problems, "health": set(),
+              "settings": {"a1", "a2"}}
     b_seen = {"endpoints": {"b1"}, "systems": {"b"}, "events": {"b1"}, "problems": {"trunk_trouble customer -"}, "health": set(),
-              "settings": {"b"}}
+              "settings": {"b1"}}
     nothing = {k: set() for k in a_seen}
     expected = {
         "a-owner": a_seen, "a-admin": a_seen,
         # A person limited to site a1: that site's rows and the organization's own (no site); not a2's. Their organization's phone system
-        # and expectations are theirs whole: the expectation has no site (its route checks the endpoint's).
-        "a-admin-s1": {**a_seen, "endpoints": {"a1"}, "events": {"a1", a1}, "problems": {f"site_offline customer {a1}", "engine_down customer -"}},
+        # is theirs whole; an expectation is its endpoint's site's (vx_my_endpoint reads the endpoint's site as the monitor last wrote it).
+        "a-admin-s1": {**a_seen, "endpoints": {"a1"}, "events": {"a1", a1}, "problems": {f"site_offline customer {a1}", "engine_down customer -"},
+                       "settings": {"a1"}},
         "a-user": nothing, "a-user-s2": nothing,                                  # the pane is the admins' and owners' (users: NotForYou)
         "b-owner": b_seen,
         "tech": {k: a_seen[k] | b_seen[k] for k in a_seen},                       # the integrator: both customers
@@ -284,7 +299,7 @@ def test_monitoring_rows_are_seen_by_their_organizations_admins_and_by_site(worl
         got = watched.seen(s)
     assert got["events"] == a_seen["events"] | b_seen["events"] | {inst, "htc"} and got["health"] == {inst}
     assert got["problems"] == a_problems | b_seen["problems"] | {"engine_down staff -", "monitoring_blind staff -"}
-    assert got["endpoints"] == {"a1", "a2", "b1"} and got["systems"] == got["settings"] == {"a", "b"}
+    assert got["endpoints"] == got["settings"] == {"a1", "a2", "b1"} and got["systems"] == {"a", "b"}
     with as_person(world.pid("staff"), platform_admin=False) as s:                # the flag is the session's: none, nothing
         assert watched.seen(s) == nothing
 
@@ -332,37 +347,78 @@ def test_an_acknowledgement_reaches_only_a_problem_the_person_sees_and_only_as_t
     assert rows[("phone_offline", "customer")].acknowledged_by is None and rows[("trunk_trouble", "customer")].acknowledged_at is None
 
 
-def test_an_expectation_is_set_only_on_the_organizations_own_phone_system_and_only_as_themselves(world, watched):
-    def add(who, tenant, ps, endpoint=None, by=None):
+def test_an_acknowledgement_always_says_who_and_a_closed_problem_is_history(world, watched):
+    def change(who, sql, kind="site_offline"):
         with as_person(world.pid(who)) as s:
+            n = s.execute(text(f"update problem set {sql} where kind = :k"), {"me": world.pid(who), "k": kind}).rowcount
+            s.commit()
+            return n
+
+    def row(kind="site_offline"):
+        from app.db import SystemSession
+        from app.models import MonitorProblem
+        with SystemSession() as s:
+            p = s.execute(select(MonitorProblem).where(MonitorProblem.kind == kind)).scalar_one()
+            return p.acknowledged_at is not None, p.acknowledged_by, p.note
+    assert change("a-owner", "acknowledged_at = now(), acknowledged_by = :me, note = 'ISP ticket 123'") == 1
+    for anonymous in ("acknowledged_at = now(), acknowledged_by = null, note = 'nothing to see'",      # an acknowledgement by nobody
+                      "acknowledged_by = null", "note = 'nothing to see', acknowledged_by = null",
+                      "acknowledged_at = null, acknowledged_by = null"):                              # a note left with no acknowledgement
+        with pytest.raises(DBAPIError):
+            change("a-admin", anonymous)
+    assert row() == (True, world.pid("a-owner"), "ISP ticket 123")
+    # Anyone who may acknowledge it may take it over or withdraw it, always as themselves (the route audits which)
+    assert change("a-admin", "acknowledged_at = now(), acknowledged_by = :me, note = 'ISP ticket 124'") == 1
+    assert row() == (True, world.pid("a-admin"), "ISP ticket 124")
+    assert change("a-owner", "acknowledged_at = null, acknowledged_by = null, note = null") == 1
+    assert row() == (False, None, None)
+    # A closed problem is history: nobody changes its acknowledgement or its note, staff included
+    from app.db import SystemSession
+    from app.models import MonitorProblem
+    with SystemSession() as s:
+        s.execute(update(MonitorProblem).where(MonitorProblem.kind == "phone_offline").values(
+            cleared_at=func.now(), closed_at=func.now(), close_reason="recovered", acknowledged_at=func.now(),
+            acknowledged_by=world.pid("a-owner"), note="ISP ticket 123"))
+        s.commit()
+    assert change("a-owner", "acknowledged_at = now(), acknowledged_by = :me, note = 'rewritten'", kind="phone_offline") == 0
+    assert change("a-owner", "acknowledged_at = null, acknowledged_by = null, note = null", kind="phone_offline") == 0
+    with as_person(world.pid("staff"), platform_admin=True) as s:
+        assert s.execute(text("update problem set note = 'rewritten', acknowledged_by = :me where kind = 'phone_offline'"),
+                         {"me": world.pid("staff")}).rowcount == 0
+    assert row("phone_offline") == (True, world.pid("a-owner"), "ISP ticket 123")
+
+
+def test_an_expectation_is_set_only_for_the_persons_own_endpoints_and_only_as_themselves(world, watched):
+    """An expectation is the organization's admins', on their own phone system, for an endpoint the monitor has listed there, at a site the
+    person may reach (a person limited to some sites sets only theirs: setting "no" closes a phone's problems), as themselves."""
+    def add(who, org, ps, endpoint, by=None, admin=False):
+        with as_person(world.pid(who), platform_admin=admin) as s:
             try:
                 s.execute(text("insert into endpoint_setting (phone_system_id, endpoint_id, tenant_id, expect, set_by) "
                                "values (:ps, :ep, :t, 'yes', :by)"),
-                          {"ps": ps, "ep": endpoint or uuid.uuid4(), "t": tenant, "by": by or world.pid(who)})
+                          {"ps": watched.ps[ps], "ep": endpoint, "t": watched.tenant[org], "by": by or world.pid(who)})
                 s.commit()
             except DBAPIError:
                 return False
         return True
-    a, b = world.a, world.b
-    assert add("a-admin", a, watched.ps["a"])
-    assert not add("a-admin", a, watched.ps["a"], by=world.pid("a-owner"))       # in someone else's name
-    assert not add("a-admin", b, watched.ps["b"])                                 # another organization
-    assert not add("a-admin", a, watched.ps["b"])                                 # its own organization, another's phone system
-    assert not add("a-user", a, watched.ps["a"])                                  # not an admin
-    # B's endpoint id under A's phone system is a row of A's own: it never takes B's (the key holds the phone system)
-    assert add("a-admin", a, watched.ps["a"], endpoint=watched.ep["b1"])
-    with as_person(world.pid("b-owner")) as s:
-        n = s.execute(text("update endpoint_setting set expect = 'auto', set_by = :me, set_at = now() where endpoint_id = :ep"),
-                      {"me": world.pid("b-owner"), "ep": watched.ep["b1"]}).rowcount
-        s.commit()
-    assert n == 1
-    for who, ps, want in (("a-admin-s1", "a", 1), ("a-admin", "b", 0)):
+    a1, a2, b1 = (watched.endpoint(org, site) for org, site in (("a", world.a1), ("a", world.a2), ("b", world.b1)))
+    assert not add("a-admin", "a", "a", a1, by=world.pid("a-owner"))              # in someone else's name
+    assert not add("a-admin", "b", "b", b1)                                       # another organization
+    assert not add("a-admin", "a", "b", b1)                                       # its own organization, another's phone system
+    assert not add("a-admin", "a", "a", watched.ep["b1"])                         # another organization's endpoint under its own phone system
+    assert not add("a-admin", "a", "a", uuid.uuid4())                             # an endpoint the monitor has not listed
+    assert not add("a-user", "a", "a", a1)                                        # not an admin
+    assert not add("a-admin-s1", "a", "a", a2)                                    # a site the person may not reach
+    assert add("a-admin-s1", "a", "a", a1) and add("a-admin", "a", "a", a2) and add("b-owner", "b", "b", b1)
+    assert add("staff", "a", "a", uuid.uuid4(), admin=True)                       # staff: any endpoint of the phone system, listed or not
+
+    def change(who, ps, endpoint, by=None):
         with as_person(world.pid(who)) as s:
-            n = s.execute(text("update endpoint_setting set expect = 'no', set_by = :me, set_at = now() where phone_system_id = :ps "
-                               "and endpoint_id = :ep"), {"me": world.pid(who), "ps": watched.ps[ps], "ep": watched.ep[f"{ps}1"]}).rowcount
+            n = s.execute(text("update endpoint_setting set expect = 'no', set_by = :by, set_at = now() where phone_system_id = :ps "
+                               "and endpoint_id = :ep"), {"by": by or world.pid(who), "ps": watched.ps[ps], "ep": endpoint}).rowcount
             s.commit()
-        assert n == want, who
-    with as_person(world.pid("a-owner")) as s:                                    # an update in someone else's name is refused too
-        with pytest.raises(DBAPIError):
-            s.execute(text("update endpoint_setting set expect = 'yes', set_by = :other where phone_system_id = :ps"),
-                      {"other": world.pid("a-admin"), "ps": watched.ps["a"]})
+            return n
+    assert change("a-admin-s1", "a", watched.ep["a1"]) == 1 and change("a-admin-s1", "a", watched.ep["a2"]) == 0      # a2: not theirs
+    assert change("a-admin", "b", watched.ep["b1"]) == 0 and change("b-owner", "b", watched.ep["b1"]) == 1
+    with pytest.raises(DBAPIError):                                               # an update in someone else's name is refused too
+        change("a-owner", "a", watched.ep["a1"], by=world.pid("a-admin"))

@@ -529,7 +529,8 @@ class EndpointStatus(Base):
 class EndpointSetting(Base):
     """An admin's expectation of one endpoint (decision 5): auto (monitored once a phone has been seen on it), yes (monitored from the start),
     no (not monitored). Kept apart from endpoint_status so the API never writes a row the monitor owns. Keyed by the phone system too, so a
-    row made in one organization can never take another's endpoint id."""
+    row made in one organization can never take another's endpoint id, and read only by both (app/monitor/store.py `expects_of`). The app
+    role reaches a row only for an endpoint the monitor has listed at one of the person's sites (vx_my_endpoint, migration 0015)."""
     __tablename__ = "endpoint_setting"
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     endpoint_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
@@ -564,8 +565,9 @@ class StatusEvent(Base):
 class MonitorProblem(Base):
     """A problem the rules opened (§3.7), saying whose it is and who is told: one column per field of app/monitor/rules.py `Problem`
     (`since` is the trouble's own start, which can be earlier than `opened_at`). One open problem per kind and subject. Customer rows are the
-    organization's admins' and owners' (by site where they have one); staff rows are Photon staff's only. The API changes only the
-    acknowledgement; alerts (WP7) set the notices as the system."""
+    organization's admins' and owners' (by site where they have one); staff rows are Photon staff's only. Each column has one writer: the
+    monitor the rules' (app/monitor/store.py PROBLEM_RULES), alerts (WP7) the notices as the system, the API the acknowledgement, while the
+    problem is open, as the person (an acknowledgement always says who; withdrawn, all three are null)."""
     __tablename__ = "problem"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), index=True)   # None: a platform row
@@ -596,6 +598,8 @@ class MonitorProblem(Base):
         CheckConstraint(_one_of("severity", SEVERITIES), name="ck_problem_severity"),
         CheckConstraint("audience = 'staff' or tenant_id is not null", name="ck_problem_customer_tenant"),
         CheckConstraint("closed_at is null or cleared_at is not null", name="ck_problem_closed"),
+        CheckConstraint("(acknowledged_at is null) = (acknowledged_by is null) and (note is null or acknowledged_at is not null)",
+                        name="ck_problem_acknowledged"),
         Index("uq_problem_open", "kind", "subject", unique=True, postgresql_where=text("closed_at IS NULL")),
     )
 

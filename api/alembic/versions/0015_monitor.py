@@ -7,8 +7,9 @@ only: new tables, and new columns with defaults.
 Revision ID: 0015
 Revises: 0011
 
-Step 5 holds 0015 and 0016 (A1 holds 0012-0014, a Step 4 session 0017): whoever merges second sets down_revision to the head it finds
-(tests/api/test_migrations.py fails on two heads).
+Step 5 holds 0015 and 0016 (A1 holds 0012-0014, a Step 4 session 0017): whoever merges second sets down_revision to the head it finds,
+even when that head's number is higher (tests/api/test_migrations.py fails on two heads). A migration already merged is never chained
+again: alembic would take the ones moved in front of it as applied wherever it has run.
 
 `rules_state` (instance_health, system_status) is what app/monitor/rules.py carries from one cycle to the next beyond the pane's columns
 (STEP5-PLAN WP1 "What WP4 must store"), in app/monitor/store.py's shape: a restart of the monitor, a deploy or the advisory lock's handover
@@ -20,10 +21,12 @@ Policies for `vox_app` (the API); the monitor writes everything as the system:
   the tables with a site a person limited to some sites sees only theirs (the second line behind the routes' own site checks). A row with no
   organization (an engine's or a gateway's event) is staff's only.
 - problem: customer rows as above; staff rows (audience staff, with or without an organization) staff's only. The app role may change only
-  the acknowledgement (column-level UPDATE), only on a row it can see, and only as itself.
-- endpoint_setting: the admins' to read, add and change (never delete), only on their own organization's phone system, only as themselves;
-  the app role may change only the expectation and who set it, when (column-level UPDATE). Its key holds the phone system, so a row made in
-  one organization never takes another's endpoint id.
+  the acknowledgement (column-level UPDATE), only on an open row it can see, and only as itself: an acknowledgement says who made it, and
+  withdrawn it is null all through (ck_problem_acknowledged holds the same for every writer). A closed problem is history.
+- endpoint_setting: the admins' to read, add and change (never delete), only on their own organization's phone system, only for an endpoint
+  the monitor has listed (endpoint_status) at one of their sites (vx_my_endpoint; an endpoint not listed yet is staff's), only as
+  themselves; the app role may change only the expectation and who set it, when (column-level UPDATE). Its key holds the phone system, so
+  a row made in one organization never takes another's endpoint id.
 - monitor_state is the system's only: no app policy, no grant (tests/api/test_rls.py SYSTEM_ONLY).
 """
 import sqlalchemy as sa
@@ -41,17 +44,30 @@ CUSTOMER = ("((audience = 'customer' AND tenant_id IN (SELECT vx_team_tenants())
             "OR vx_privileged())")
 OWN_SYSTEM = ("EXISTS (SELECT 1 FROM phone_system p WHERE p.id = endpoint_setting.phone_system_id "
               "AND p.tenant_id = endpoint_setting.tenant_id)")
+# An endpoint of this phone system that the monitor has listed, at one of the person's sites (a person limited to some sites sets only
+# theirs). The helper reads endpoint_status on the policy's behalf, as vx_my_sites() reads access, and says only yes or no.
+MY_ENDPOINT = "(vx_privileged() OR vx_my_endpoint(phone_system_id, endpoint_id))"
+FUNCTIONS = {
+    "vx_my_endpoint(uuid, uuid)":
+        "CREATE FUNCTION vx_my_endpoint(uuid, uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp "
+        "AS $$ SELECT EXISTS (SELECT 1 FROM endpoint_status e WHERE e.phone_system_id = $1 AND e.id = $2 "
+        "AND e.site_id IN (SELECT vx_my_sites())) $$",
+}
+OPEN = "closed_at IS NULL"
+# An acknowledgement in the person's own name, or none at all (withdrawn): never anonymous, never a note without one.
+AS_ME = ("((acknowledged_at IS NOT NULL AND acknowledged_by = vx_pid()) "
+         "OR (acknowledged_at IS NULL AND acknowledged_by IS NULL AND note IS NULL))")
 # table -> [(policy name, command, USING, WITH CHECK)], all for vox_app.
 APP_POLICIES = {
     "instance_health": [("read", "SELECT", "vx_privileged()", None)],
     "system_status": [("team", "SELECT", TEAM, None)],
     "endpoint_status": [("team", "SELECT", f"{TEAM} AND {SITE}", None)],
-    "endpoint_setting": [("team", "SELECT", TEAM, None),
-                         ("team_insert", "INSERT", None, f"{TEAM} AND {OWN_SYSTEM} AND set_by = vx_pid()"),
-                         ("team_update", "UPDATE", TEAM, f"{TEAM} AND set_by = vx_pid()")],
+    "endpoint_setting": [("team", "SELECT", f"{TEAM} AND {MY_ENDPOINT}", None),
+                         ("team_insert", "INSERT", None, f"{TEAM} AND {OWN_SYSTEM} AND {MY_ENDPOINT} AND set_by = vx_pid()"),
+                         ("team_update", "UPDATE", f"{TEAM} AND {MY_ENDPOINT}", f"{TEAM} AND set_by = vx_pid()")],
     "status_event": [("team", "SELECT", f"{TEAM} AND {SITE}", None)],
     "problem": [("team", "SELECT", CUSTOMER, None),
-                ("acknowledge", "UPDATE", CUSTOMER, f"{CUSTOMER} AND (acknowledged_by IS NULL OR acknowledged_by = vx_pid())")],
+                ("acknowledge", "UPDATE", f"{CUSTOMER} AND {OPEN}", f"{CUSTOMER} AND {AS_ME}")],
     "monitor_state": [],
 }
 APP_GRANTS = {"instance_health": "SELECT", "system_status": "SELECT", "endpoint_status": "SELECT",
@@ -220,6 +236,9 @@ def upgrade() -> None:
         # A customer row is an organization's (otherwise nobody would see it); a closed row was cleared first.
         sa.CheckConstraint("audience = 'staff' or tenant_id is not null", name="ck_problem_customer_tenant"),
         sa.CheckConstraint("closed_at is null or cleared_at is not null", name="ck_problem_closed"),
+        # An acknowledgement says who made it; a note goes with one
+        sa.CheckConstraint("(acknowledged_at is null) = (acknowledged_by is null) and (note is null or acknowledged_at is not null)",
+                           name="ck_problem_acknowledged"),
     )
     # One open problem per subject and kind (§3.7)
     op.create_index("uq_problem_open", "problem", ["kind", "subject"], unique=True, postgresql_where=sa.text("closed_at IS NULL"))
@@ -234,6 +253,8 @@ def upgrade() -> None:
         sa.CheckConstraint("id = 1", name="ck_monitor_state_single"),
     )
 
+    for create in FUNCTIONS.values():
+        op.execute(create)
     for table, grants in APP_GRANTS.items():
         op.execute(f'GRANT {grants} ON "{table}" TO vox_app')
     for table, grants in SYSTEM_GRANTS.items():
@@ -251,6 +272,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     for table in reversed(list(SYSTEM_GRANTS)):
         op.execute(f'DROP TABLE IF EXISTS "{table}"')
+    for name in FUNCTIONS:
+        op.execute(f"DROP FUNCTION IF EXISTS {name}")
     op.drop_column("pbx_instance", "maintenance_until")
     op.drop_column("pbx_instance", "monitor_database_url_sealed")
     op.drop_column("pbx_instance", "monitor")
