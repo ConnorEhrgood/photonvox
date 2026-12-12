@@ -292,3 +292,32 @@ def test_across_organizations():
     assert across([Line("attention", "a")], 1, 2) == ("attention", "1 of 1 phone systems need attention across 2 organizations · phones not monitored yet")
     assert across([Line("ok", "a", viewer=False)], 1, 1) == ("ok", "1 phone system up to date across 1 organization")
     assert across([Line("unknown", "a"), Line("unknown", "b")], 2, 2)[0] == "unknown"
+
+
+# ---- the summary contract (photonid's summary.schema.json, vendored in tests/directory_contract) ----
+
+def test_every_kind_of_line_fits_the_summary_contract():
+    """The routes wrap these in the contract's answer (tests/api/test_monitor_pane_api.py validates them through the API too): site ids
+    are UUIDs there, the summary at most 120 characters, the states the contract's four."""
+    import json
+    import pathlib
+    import uuid
+
+    import jsonschema
+    schema = json.loads((pathlib.Path(__file__).resolve().parents[1] / "directory_contract" / "summary.schema.json").read_text())
+    ids = {s: str(uuid.uuid5(uuid.NAMESPACE_URL, s)) for s in (A, B, C)}
+    names = [(ids[k], n) for k, n in SITES]
+    eps = [replace(e, site_id=ids[e.site_id]) for e in OFFICE] + [ep("104", ids[A], state="offline", since=-30)]
+    long = [problem("site_offline", f"site:{ids[A]}", site=ids[A]), problem("trunk_trouble", "trunk:t1"), problem("emergency_call", "call:c"),
+            problem("emergency_address_invalid", "location:l"), problem("emergency_route_down", "emergency:i:t")]
+    lines = [org_line(BASE, True, True, stored(*eps, problems=probs, sites=sites), names, T0) for probs, sites in (
+        ((), {ids[A]: "some_offline", ids[B]: "ok"}), (long, {ids[A]: "outage", ids[B]: "unknown"}))]
+    lines += [org_line(BASE, True, True, stored(*eps, **kw), names, T0)
+              for kw in ({"live_at": None}, {"live_at": at(-300)}, {"live_ok": False, "instance": "blind"}, {"instance": "engine_down"})]
+    lines += [org_line(BASE, True, False, stored(*eps), names, T0), org_line(("unknown", "Being set up"), False, True, stored(), names, T0)]
+    assert {ln.state for ln in lines} == {"ok", "attention", "down", "unknown"}
+    for ln in lines:
+        jsonschema.validate({"product": "vox", "organization_id": str(uuid.uuid4()), "as_of": T0.isoformat(), "state": ln.state,
+                             "summary": ln.summary, "sites": [{"site_id": i, "state": s, "summary": w} for i, s, w in ln.sites]}, schema)
+    st, words = across(lines, len(lines), 3)
+    jsonschema.validate({"product": "vox", "organization_id": None, "as_of": T0.isoformat(), "state": st, "summary": words, "sites": []}, schema)
