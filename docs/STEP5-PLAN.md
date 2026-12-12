@@ -1,4 +1,4 @@
-Plan for R1 Step 5 (PhotonVox side), 2026-12-11; nothing in it is built yet
+Plan for R1 Step 5 (PhotonVox side), 2026-12-11; WP0-WP11 built by 2026-12-12 (each package's "As built" notes are the spec where they differ); the staging verification (§6) not run yet
 
 # PhotonVox R1 Step 5: the monitoring pane and PhotonConsole (build plan)
 
@@ -45,7 +45,7 @@ DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
   - Then the staging verification (§6).
 - **What runs without Connor:** WP0–WP11 and the staging verification. They touch only the runner, LXC 800 and staging. Staging's agent also
   serves production's demo pane, so any work there is announced first.
-- **What needs Connor:** the deploys, a few read-only looks at CT 600, agent 0.2.0 on CT 600, the alert recipients and policy, and GATE 5
+- **What needs Connor:** the deploys, a few read-only looks at CT 600, vox-agent 0.3.0 or later on CT 600, the alert recipients and policy, and GATE 5
   (the Console change). The full list is §9.
 
 ---
@@ -138,7 +138,7 @@ DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
    - While the snapshot is stale, the pane and the feed say so. Nothing opens and nothing closes.
 10. **The dashboard's Phones card reads the monitor's stored state**, so the pane, the alerts and the feed always agree. Calls in progress stay a
     request-time `live` read, as today, so no calls or caller numbers are stored.
-11. **vox-agent 0.2.0 keeps the trunk mapping out of the engine's environment.**
+11. **vox-agent 0.3.0 (planned as 0.2.0: WP3 as built) keeps the trunk mapping out of the engine's environment.**
     - The agent only adds facts: each channel's `profile`, a three-way `ping` state on each registration, and on `status` the list of enabled
       operations, `domains_limited` and an engine-wide call count.
     - Which profiles are trunks (`htc` → the `htc` trunk) is PhotonVox's own setting, `pbx_instance.monitor.trunk_profiles`.
@@ -226,7 +226,7 @@ DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
 |---|---|---|---|
 | `never_seen` (expect auto) | `up` or `up_unverified` | `working` / `working_unverified` | One read is enough. Sets `first_seen_at`, after which the endpoint is monitored |
 | `never_seen` (expect yes) | the first good read of its phone system | `offline` (absent) | Expected, never registered |
-| `working`* | `unreachable` from agent 0.2.0's three-way `ping` | `offline` | **One read**: FreeSWITCH has already retried its OPTIONS |
+| `working`* | `unreachable` from the three-way `ping` (agent 0.3.0 and later) | `offline` | **One read**: FreeSWITCH has already retried its OPTIONS |
 | `working`* | `absent`, or `unreachable` from the old true/false field | `offline` | **2 consecutive reads, at least 10 s apart**. `state_since` is the first bad read |
 | `offline` | `up` or `up_unverified` | `working`* | One read. Closing the problem has its own hold (§3.7) |
 | any | no fresh read for `STALE_AFTER_S`, or an engine event | `unknown` | The previous state and its `since` are remembered |
@@ -424,9 +424,10 @@ its creating migration, following the 0009 template:
 - `alert` becomes `problem`, `alert_mail` and `alert_setting`.
 - `console_token` is dropped: Step 5 uses `integration_token` with scope `vox:read`.
 
-### 3.10 vox-agent 0.2.0 (backward compatible, read-only)
+### 3.10 vox-agent 0.3.0 (planned as 0.2.0; backward compatible, read-only)
 
-- **`VERSION`:** "0.2.0", raised with every agent change from now on. A test checks that `agent/CHANGES` names the current version.
+- **`VERSION`:** "0.3.0" (A1 P8 took 0.2.0: WP3 as built), raised with every agent change from now on (0.4.0 and 0.5.0 followed). A test
+  checks that `agent/CHANGES` names the current version.
 - **`/v1/status` gains:**
   - `operations`, the enabled operation names;
   - `domains_limited`, a bool (never the list);
@@ -485,7 +486,7 @@ its creating migration, following the 0009 template:
 - `registered` is null when the engine source is stale.
 - `online` is null until Step 4.
 - `activeCalls` is null when no `live` read is fresh.
-- `channelsInUse` is null until agent 0.2.0 and `trunk_profiles` are in place.
+- `channelsInUse` is null until agent 0.3.0 (or later) and `trunk_profiles` are in place.
 
 **Field notes:**
 - **`extensions[]`** lists every extension in `v_extensions` (the whole domain, as the legacy counts do). An extension outside the document gets
@@ -760,7 +761,7 @@ reviews of 2026-12-11 are folded in; "round 2" marks what the second one changed
   - read `pbx_instance.monitor.live_every_s` through `MonitorSettings`, which keeps it between 10 and 30 s. Slower would turn every phone
     unknown between reads, because `STALE_AFTER_S` is 60;
   - pass the instance's emergency gateway (`pbx_instance.emergency_upstream`) as `emergency`.
-- **WP3 must** (round 2) make vox-agent 0.2.0's event-socket wait (`esl_api`'s 30 s) shorter than the monitor's 10 s read, so a hung engine
+- **WP3 must** (round 2) make vox-agent 0.3.0's event-socket wait (`esl_api`'s 30 s) shorter than the monitor's 10 s read, so a hung engine
   answers with an event-socket error rather than silence. The rules no longer depend on it (silence after the engine's own word is the
   trouble going on), but an answer reaches customers sooner and with the right words when the hang starts with silence.
 - **What WP4 must store** (the next cycle needs it, so a collector restart, a deploy or the advisory-lock handover must not lose it). §3.9's
@@ -797,7 +798,7 @@ reviews of 2026-12-11 are folded in; "round 2" marks what the second one changed
   whose firmware has that shape. vox-agent passes the User-Agent through as the phone sent it, so this is the only guard.
 - **The replay fixture** is `api/tests/unit/fixtures/demo-outage-2026-12-11.json`. No monitor ran that day, so it is reconstructed, in two
   readings of the hang: the profile missing, and the agent silent. A second test replays the hang at every alignment of `status` and `live`
-  (6 status phases, 3 hang offsets), for agent 0.1.0 and for 0.2.0's three-way ping, and checks that the pane blames no phone at any cycle.
+  (6 status phases, 3 hang offsets), for agent 0.1.0 and for 0.3.0's three-way ping, and checks that the pane blames no phone at any cycle.
 - **Review round 2's timelines** (`test_monitor_timelines.py`, the end of the file) replay each finding: `status` alternating between
   broken and unanswered; broken then silent (inside the grace too); a flapping engine; a crash loop; every `live` failing while `status`
   answers, and the reverse; phones slower than the grace after a restart; rolling drops of six organizations; an inference beside an
@@ -820,7 +821,7 @@ reviews of 2026-12-11 are folded in; "round 2" marks what the second one changed
 cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, nulls left out, and both modes of `ext_*`.
 
 ### WP3: the agent, the monitoring client, the simulator
-- **vox-agent 0.2.0** (§3.10) with tests:
+- **vox-agent 0.3.0** (§3.10; planned as 0.2.0) with tests:
   - `ping-status` values;
   - channel names on `internal`, `htc`, `external` and `loopback`;
   - **no answer carries an IP-shaped string**;
@@ -843,9 +844,9 @@ cases include `cdr_count_7d` without a leg filter, inbound minutes by carrier, n
 
 **As built (branch `s5/wp3`).** Where the build departs from §3.10 and the list above, the code is the spec for WP4–WP8:
 - **The agent is 0.3.0, not 0.2.0.** A1 P8 reached main first and took 0.2.0 (A1-PLAN §12.4: "whichever merges second takes 0.3.0").
-  Wherever this plan (§3.10, §6 S4 and S10, §9 item 4, §10), `rules.py` or `classify.py` says agent 0.2.0 for these facts ("0.2.0's
-  three-way `ping`", channels' `profile`, installing it), read 0.3.0. The rules look for the fields, never at the version, so nothing else
-  changes. `contract/console-feed` (README and `schema.json`'s `channelsInUse`) says 0.3.0 (review round 1). `agent/CHANGES` records it;
+  WP11 changed this plan's references (§0, decision 11, §3.4, §3.10, §3.11, §6 S4 and S10, §9 item 4, §10, WP1's notes) and the
+  comments in `rules.py` and `classify.py` to say 0.3.0 or later: 0.4.0 (engine/domain-add) and 0.5.0 (A1 P11) followed, each carrying
+  0.3.0's facts, and staging runs 0.5.0 since GATE A1. The rules look for the fields, never at the version, so nothing else changes. `contract/console-feed` (README and `schema.json`'s `channelsInUse`) says 0.3.0 (review round 1). `agent/CHANGES` records it;
   installed nowhere.
 - **What 0.3.0 adds** (every older field is still sent, with its meaning; no operation, setting or environment line is added):
   - `status`: `operations` (the names the engine allows the API, sorted), `domains_limited` (a bool, never the list) and `calls`
@@ -1986,6 +1987,8 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
 
 ## 6. Staging verification (for the lead, after WP11; staging CT 610 and LXC 800 only, never CT 600)
 
+**The commands, step by step, with what to expect and each way back: [STEP5-STAGING.md](STEP5-STAGING.md)** (WP11; not run).
+
 **Before starting:** production's demo pane reads staging's agent (DEPLOY 2026-12-10), so anything that disturbs staging's `internal` profile or
 agent shows there. Announce it first.
 - **Profile changes:** prefer a rescan to a restart. The restart on 2026-12-11 hung.
@@ -1997,13 +2000,13 @@ agent shows there. Announce it first.
 | S1 | **Read only:** staging's `internal` profile ping settings; the `ping-status` values with pinging on and off; the demo phones' User-Agents; whether a channel `uuid` equals `xml_cdr_uuid` for the a-leg (from an ordinary demo call) | none needed |
 | S2 | The simulator from WP3 (answers OPTIONS): `scripts/demo-sim.sh` with the new image; 22 demo phones still registered | the previous image |
 | S3 | **Agree with A1 first** that vox-gateway answers OPTIONS. Then turn on OPTIONS pinging for registrations on staging's `internal` profile at about 15 s, by rescan. `manage set-monitor demo-sim pinging=internal` on the dev PhotonVox. All demo phones still read working | the backed-up profile settings and a rescan |
-| S4 | vox-agent 0.2.0 on CT 610 (`agent/install.sh`, environment file kept) | `vox_agent.py.bak-<date>` and a restart |
+| S4 | vox-agent 0.3.0 or later on CT 610 (`agent/install.sh`, environment file kept); it runs 0.5.0 since GATE A1, so S4 is a read | `vox_agent.py.bak-<date>` and a restart |
 | S5 | **A test organization** on the dev PhotonVox (LXC 800, `scripts/dev-stack.sh`, now with `monitor` and `MAIL_SINK=file:/root/vox-test/s5-mail`), not demo, on a second, **non-simulated** instance record pointing at staging, so its mail runs. Site A has 3 phones and a door; site B has 2 phones. Each phone is its own SIPp container on LXC 800 (registers, answers OPTIONS) in the compose project `vox-step5-phones`. **Cable pull:** `docker pause` one site-A phone. The pane shows it offline **within 60 s, measured from the pause**, with no site problem. With site A's per-phone alert at 5 min, exactly one email at 5 min; with it off, none. Unpause: it is back within 60 s, and one recovery email follows after 5 min stable | `docker unpause`; remove the project |
 | S6 | **Site uplink:** pause both site-B phones. **One** `site_offline` within 60 s (measured), no phone problems, site A unaffected, exactly one email after the confirm time (set to 1 min for the test). Unpause: one recovery email. A 45 s pause: shown, no email | unpause |
 | S7 | **Blindness:** stop the agent on CT 610 for 3 min, announced (production's demo loses `live` meanwhile). The pane reads "can't see" and phones read unknown. No partner email; one staff email in the sink | `systemctl start vox-agent` |
 | S8 | **The feed:** a `vox:read` token for the test organization. Fetch the feed and validate it. `points.py` gives the legacy keys. The usage figures equal a direct read-only query of the same domain (a script in `engine/staging/`). **A written call record** with destination 911 in the test domain (a row, **never a call**) opens `emergency_call` and puts one email in the sink | delete the row |
 | S9 | Screenshots of the dev PhotonVox's demo pane at three sizes (demo data only; never Hickory's) | — |
-| S10 | Clean up: remove the test organization, the domain, the containers and the sink. Keep pinging and agent 0.2.0 on staging and record them in ENGINE.md, or revert both | as listed |
+| S10 | Clean up: remove the test organization, the domain, the containers and the sink. Keep pinging and the agent (0.5.0) on staging and record them in ENGINE.md, or revert the pinging | as listed |
 
 **Done when:**
 - S5 and S6 meet the minute with measured times. If they do not, P is reported and the interval or debounce is tuned.
@@ -2091,7 +2094,7 @@ copied into `contract/console-feed/README.md`.
 | 1 | **Deploy checkpoints A, B and C** (DEPLOY.md, written at WP11): migrations 0015 and 0016, the new `monitor` service (about 128 MB on the shared host), `OPS_ALERT_EMAIL` (which address? set in production's `.env` **before checkpoint A ships the monitor**: without it nobody is told when monitoring stops, and `deploy.sh` warns), `MONITOR_ALERTS=staff` for a shadow week and then `on` | the pane and alerts in production |
 | 2 | **Two read-only looks at CT 600:** (a) whether `internal` sends OPTIONS pings to registrations, and at what interval, and whether HTC's gateway pings; (b) an HTC leg's channel name during a call | "within a minute" for Hickory; correct trunk legs (today's dashboard too) |
 | 3 | If CT 600 does not ping: turn it on for `internal` in a quiet hour with test calls, or accept "offline when the registration expires" for HUEPC | GATE 5's minute on the live engine |
-| 4 | **vox-agent 0.2.0 on CT 600** (`agent/install.sh`, environment file kept), then `manage set-monitor live-a trunk=htc:htc pinging=…` in production | trunk legs, per-trunk channels, the three-way ping |
+| 4 | **vox-agent 0.3.0 or later on CT 600** (DEPLOY.md P6 installs the repository's: 0.5.0 on `lead`; environment file kept), then `manage set-monitor live-a trunk=htc:htc pinging=…` in production | trunk legs, per-trunk channels, the three-way ping |
 | 5 | Optional: seal `photonvox_ro` as live-a's monitoring login (`manage set-monitor-db`) | the monitor's own connection budget |
 | 6 | **Who receives HUEPC's alerts**, confirming "the partner's contacts" = partner owners and admins, otherwise the organization's owners, plus extra addresses. Alert mail from production's Postmark (a shared allowance; sender `vox@photonind.com`). One real alert email to Connor from the dev stack, to see the wording | alerts in production |
 | 7 | **Decisions:** (a) the site email after a 5 min confirm time (the pane within a minute) versus GATE 5's "and sends the alert" read as within the minute; (b) no quiet hours for urgent alerts, and an "open hours only" switch for the per-phone alert; (c) `ext_<n>_registered`: legacy mode or new mode at the switch, and whether it counts app devices once A1 exists; (d) whether the Console source stays staff-managed after the switch; (e) the capability for alert settings, acknowledge and snooze (proposed `vox.phone_system.build`, or a new `vox.alerts.manage`); (f) whether the site home becomes the site's dashboard; (g) a `vox:platform:read` feed for Photon's own Console organization, now or later | WP6–WP10, §8 |
@@ -2109,7 +2112,7 @@ copied into `contract/console-feed/README.md`.
   pane too. S2 comes before S3.
 - **A1's registrations.** Without the agreed User-Agent or profile, app devices hide desk phones and the site rule never fires. A1 must not
   register devices on any engine before the agreement.
-- **Inbound HTC legs** on CT 600 are probably counted as internal until agent 0.2.0 and `trunk_profiles` are in place. This affects today's
+- **Inbound HTC legs** on CT 600 are probably counted as internal until agent 0.3.0 (or later) and `trunk_profiles` are in place. This affects today's
   Hickory dashboard and the feed's `channels_in_use`.
 - **Engine connections.** `photonvox_rw` allows 4, shared by everything. The monitor holds at most 1 per instance, every 60–300 s, or none of
   them once `photonvox_ro` is sealed (§9 #5). The dashboard's 35-day read stays per request (cached 10 s), as today.

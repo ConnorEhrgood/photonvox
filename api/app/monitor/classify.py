@@ -90,8 +90,8 @@ class Device:
     """One registration as stored on its endpoint (`endpoint_status.devices`): never an address."""
     cls: str                           # app | door | soft | desk | unknown
     profile: str = ""
-    ping: Optional[str] = None         # reachable | unreachable | other, from vox-agent 0.2.0; None from 0.1.0
-    reachable: Optional[bool] = None   # 0.1.0's true/false (kept by 0.2.0 for older clients)
+    ping: Optional[str] = None         # reachable | unreachable | other, from vox-agent 0.3.0 on; None from older agents
+    reachable: Optional[bool] = None   # 0.1.0's true/false (still sent from 0.3.0 on, for older clients)
     expires_s: Optional[int] = None    # seconds until it must register again
     vendor: Optional[str] = None
     model: Optional[str] = None
@@ -109,7 +109,7 @@ class Device:
 
 
 def ping_state(reg: Mapping[str, Any]) -> Optional[str]:
-    """vox-agent 0.2.0's three-way `ping` (reachable, unreachable or other), or None from an agent that does not send it."""
+    """vox-agent's three-way `ping` (reachable, unreachable or other; 0.3.0 and later), or None from an agent that does not send it."""
     v = reg.get("ping")
     if not isinstance(v, str):
         return None

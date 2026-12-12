@@ -182,7 +182,7 @@ def expected_endpoints(phone_system_id: str, tenant_id: str, doc: Any) -> Tuple[
 class Obs:
     """What one read says about one endpoint. "Fixed" devices are those classed desk, door or unknown."""
     kind: str                                  # up | up_unverified | unreachable | absent
-    strong: bool = False                       # unreachable by vox-agent 0.2.0's three-way ping: FreeSWITCH already retried
+    strong: bool = False                       # unreachable by vox-agent's three-way ping (0.3.0 on): FreeSWITCH already retried
     devices: Tuple[Device, ...] = ()           # fixed devices and softphones
     app_devices: Tuple[Device, ...] = ()
     pinged: Optional[bool] = None              # a fixed device is on a pinging profile (None: no fixed device)
@@ -194,7 +194,7 @@ class Obs:
 
 
 def observe(devices: Sequence[Device], pinging: Collection[str], agent_has_ping: bool) -> Obs:
-    """`pinging`: the instance's pinging profiles. `agent_has_ping`: the agent sends the three-way `ping` (0.2.0)."""
+    """`pinging`: the instance's pinging profiles. `agent_has_ping`: the agent sends the three-way `ping` (0.3.0 on)."""
     fixed = [d for d in devices if d.fixed]
     others = tuple(d for d in devices if d.cls != "app")
     apps = tuple(d for d in devices if d.cls == "app")
@@ -298,7 +298,7 @@ def _read(e: Endpoint, obs: Obs, ctx: StepCtx, now: datetime) -> Endpoint:
         return _settle(e, "offline", reason, since, e.engine_drop or held_by_engine)
     if base == "never_seen" and obs.kind == "absent" and ctx.expect != "yes":
         return _settle(e, "never_seen", None, since)          # no phone connected: not "offline"
-    # Going offline. At once for an expected extension never seen, and for 0.2.0's "unreachable" (FreeSWITCH has retried its OPTIONS);
+    # Going offline. At once for an expected extension never seen, and for 0.3.0's "unreachable" (FreeSWITCH has retried its OPTIONS);
     # otherwise on the second consecutive bad read at least CONFIRM_GAP_S after the first, which is the state's since.
     first = e.pending_since or now
     confirmed = (base == "never_seen" and obs.kind == "absent") or obs.strong or (
@@ -354,7 +354,7 @@ class StatusRead:
     registrations: Optional[int] = None
     agent: Optional[str] = None
     freeswitch: Optional[str] = None
-    operations: Optional[Tuple[str, ...]] = None   # vox-agent 0.2.0; None from 0.1.0
+    operations: Optional[Tuple[str, ...]] = None   # vox-agent 0.3.0 on; None from older agents
     calls: Optional[int] = None
     gateways: Optional[Tuple[Tuple[str, str, str], ...]] = None   # (gateway, profile, state) from `sofia status gateway`; None: not sent
 
