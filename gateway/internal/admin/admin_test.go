@@ -6,6 +6,7 @@ package admin
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,4 +497,135 @@ func FuzzSignatureHeader(f *testing.F) {
 			t.Fatalf("%q does not read back", header)
 		}
 	})
+}
+
+// TestEachRouteHasItsOwnBodyCap: a GET carries no body and a DELETE at most 4 KiB, refused before a byte is read; only a PUT may carry
+// 16 MiB.
+func TestEachRouteHasItsOwnBodyCap(t *testing.T) {
+	f := newFixture(t)
+	now := time.Now().Unix()
+	del := "/v1/registry/a1.vox.test"
+	for _, c := range []struct{ method, path, length string }{{"GET", "/v1/status", "1"}, {"GET", "/v1/devices/seen", "16777216"},
+		{"DELETE", del, fmt.Sprint(MaxDeleteBody + 1)}} {
+		if code := f.raw(t, c.method, c.path, c.length, Sign(secret, c.method, c.path, nil, now, nonce())); code != 413 {
+			t.Errorf("%s %s with %s bytes: %d", c.method, c.path, c.length, code)
+		}
+	}
+	// No length given (chunked): refused at the first byte past the cap.
+	for _, c := range []struct {
+		method, path string
+		body         []byte
+		want         string
+	}{{"GET", "/v1/registry", []byte("{}"), "this request carries no body"},
+		{"DELETE", del, bytes.Repeat([]byte(" "), MaxDeleteBody+1), "the body is larger than 4 KiB"}} {
+		req := httptest.NewRequest(c.method, c.path, io.MultiReader(bytes.NewReader(c.body)))
+		req.Header.Set(SignatureHeader, Sign(secret, c.method, c.path, c.body, now, nonce()))
+		w := httptest.NewRecorder()
+		f.srv.ServeHTTP(w, req)
+		if w.Code != 413 || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	if code, body := f.call(t, "DELETE", del, []byte(`{"instance_id":"`+instance+`","revision":5}`), ""); code != 200 {
+		t.Fatalf("a DELETE under the cap: %d %v", code, body)
+	}
+}
+
+// gated is a request body that blocks until release is closed, counting reads.
+type gated struct {
+	release <-chan struct{}
+	reads   atomic.Int32
+}
+
+func (g *gated) Read([]byte) (int, error) {
+	g.reads.Add(1)
+	<-g.release
+	return 0, io.ErrUnexpectedEOF
+}
+
+// TestAdminRequestsAreBoundedInNumberAndPutsAreReadOneAtATime: an unauthenticated client with plausible headers cannot make the gateway
+// hold many large bodies. A PUT's body is read only when no other PUT is being read; at most 16 requests are served at once, and the 17th
+// is refused before anything is read.
+func TestAdminRequestsAreBoundedInNumberAndPutsAreReadOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	path := "/v1/registry/a1.vox.test"
+	release := make(chan struct{})
+	putReq := func(ctx context.Context, body *gated) *http.Request {
+		req := httptest.NewRequestWithContext(ctx, "PUT", path, body)
+		req.ContentLength = 1 << 20
+		req.Header.Set(SignatureHeader, Sign(secret, "PUT", path, nil, time.Now().Unix(), nonce()))
+		return req
+	}
+	var wg sync.WaitGroup
+	codes := make(chan int, MaxConcurrent)
+	serve := func(req *http.Request) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w := httptest.NewRecorder()
+			f.srv.ServeHTTP(w, req)
+			codes <- w.Code
+		}()
+	}
+	first := &gated{release: release}
+	serve(putReq(context.Background(), first))
+	waitFor(t, "the first PUT is being read", func() bool { return first.reads.Load() > 0 })
+
+	// A PUT whose client gives up while it waits its turn is refused, unread.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	quitter := &gated{release: release}
+	w := httptest.NewRecorder()
+	f.srv.ServeHTTP(w, putReq(gone, quitter))
+	if w.Code != 503 || quitter.reads.Load() != 0 {
+		t.Fatalf("a PUT whose client left: %d, %d reads", w.Code, quitter.reads.Load())
+	}
+
+	waiting := make([]*gated, MaxConcurrent-1)
+	for i := range waiting {
+		waiting[i] = &gated{release: release}
+		serve(putReq(context.Background(), waiting[i]))
+	}
+	waitFor(t, "16 requests in flight", func() bool { return f.srv.busy.Load() == MaxConcurrent })
+	for i, g := range waiting {
+		if g.reads.Load() != 0 {
+			t.Fatalf("PUT %d was read while another PUT's body was", i+2)
+		}
+	}
+	req := httptest.NewRequest("GET", "/v1/status", nil)
+	req.Header.Set(SignatureHeader, Sign(secret, "GET", "/v1/status", nil, time.Now().Unix(), nonce()))
+	w = httptest.NewRecorder()
+	f.srv.ServeHTTP(w, req)
+	if w.Code != 503 || w.Header().Get("Connection") != "close" {
+		t.Fatalf("the 17th request: %d", w.Code)
+	}
+
+	close(release)
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != 400 { // each body ended early
+			t.Errorf("%d", code)
+		}
+	}
+	for i, g := range waiting {
+		if g.reads.Load() == 0 {
+			t.Errorf("PUT %d never had its turn", i+2)
+		}
+	}
+	if code, _ := f.call(t, "GET", "/v1/status", nil, ""); code != 200 || f.srv.busy.Load() != 0 {
+		t.Fatalf("served again: %d", code)
+	}
+}
+
+// waitFor waits up to 5 s for cond.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("never: %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
