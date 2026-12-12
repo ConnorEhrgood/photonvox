@@ -552,7 +552,8 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - **Both listeners speak HTTP/1.1 only** (WebSockets upgrade over it), which keeps the HTTP/2 server off the public port.
 - **Open for P9: certificate renewal.** systemd copies `LoadCredential=` files once, at start, so the 60 s mtime reload sees a renewal only
   if the unit reads `tls.crt` and `tls.key` from a path systemd does not snapshot (for example `BindReadOnlyPaths=`); otherwise a renewal
-  needs a restart in a quiet window.
+  needs a restart in a quiet window. *Settled by P9b (§12.5 as built): the unit loads the pair with `LoadCredential=`, so a renewal is a
+  restart, `gateway/install.sh … --when-idle` (the same build is fine).*
 - **govulncheck: met on 2026-12-12** after D18 moved PhotonVox to Go 1.27.5 (`No vulnerabilities found`). On go1.27.4 it reported GO-2026-7052 (net/http http2) and GO-2026-7038 (encoding/json), both reachable and fixed in 1.27.5.
 - every scenario in §10.10 passes under `-race`;
 - the canary sweep (no SIP password, `a=fingerprint`, `a=candidate`, `Authorization` or TURN credential in any device frame or log line) holds across all of them;
@@ -659,6 +660,34 @@ testbed lists no browser origin, P6).
     `VOX_TEST_PROJECT=photonvox-test-p9b`): 1,735 passed, 8 skipped (the staging-only tests and the existing skips), and
     `check_critical` at 100% for every CRITICAL module. A first run failed 6 tests of P9b's own: two unit tests read `scripts/dev-stack.sh`
     and `engine/staging/vox-gateway.env`, which `remote-test.sh` does not ship; they moved to `engine/tests/test_a1_seed_stack.py`.
+- **Review fixes (2026-12-12, same branch; each with a test that fails on the code before it):**
+  - `gateway/install.sh` runs `systemctl reset-failed` before every restart: the unit's start limit counts manual starts, so after a build
+    that kept failing to start, the rollback's restart was refused after the swap, and a second `--rollback` put the failing build back. A
+    failure names the current and previous binaries. The same build installed again keeps `vox-gateway.prev` (§12.5 as built).
+  - `lib.sh`'s answering phones give no `-set` again (an image built before P9b refuses it, and every older proof would have run with no
+    phones); `fresh()` and prove-apps.sh's phones check that each SIPp still runs. prove-apps.sh needs `scripts/sipp.sh build` first (L1
+    step 8, DEV.md).
+  - The guard refuses `*67411`-like strings and non-ASCII input in both copies, `dtmf` refuses 911, 933 and 988, and the page asks
+    `route()` before `dial()`. `no-ring` passes only for a device ready throughout. L2 #6's "slot reported" is its own check (red while the
+    open item stands; the harness test is an explicit xfail). L2 #7 measures from the API call, adds the self route (`device.mjs enroll`)
+    and times the unregister and the BYE. L2 #10 checks the gateway's 480 in its log. A failed staging-check at the end fails the run.
+    L2 #16 says what `.prev` now is (§12.7 as built).
+  - The seed refuses a number another organization holds. DEV.md's table rows are separate again; §10.2 and P5's renewal notes point to
+    §12.5; `analyze`, `canceled`.
+- **Done when, rerun after the review fixes (2026-12-12):**
+  - `~/.venvs/photonvox/bin/python -m pytest engine/tests -q`: 121 passed, 1 skipped (the testbed run; this branch has no
+    `gateway/cmd/vox-gateway-testbed`). With `VOX_GATEWAY_TESTBED` naming a testbed built from main (55c298d, P6 merged; `git archive`
+    into a scratch folder): 121 passed, 1 xfailed, the run against it passing everything up to the park slot (the open item above, still so
+    after P6's merge), including `no-ring` on a device that stays connected and its failure once the gateway is gone.
+  - `bash -n` on every script (`test_every_script_parses`, and by hand over 22: `engine/**/*.sh`, `gateway/*.sh`,
+    `gateway/scripts/*.sh`, `staging-check.sh`, `dev-stack.sh`, `sipp.sh`): clean.
+  - The installer never writes a secret to stdout or a command line (`test_no_secret_is_printed_or_put_on_a_command_line`); the
+    rendered SQL and coturn checks (P9a's) pass in the same run.
+  - `make test-unit`: 1,341 passed, 3 skipped. `COVERAGE=1 scripts/remote-test.sh` (`VOX_TEST_DIR=/root/vox-test/p9b`,
+    `VOX_TEST_PROJECT=photonvox-test-p9b`): 1,737 passed, 8 skipped, `check_critical` at 100% for every CRITICAL module.
+  - Not run (no host is reached by an agent): prove-apps.sh itself, the installer on a real systemd (the container has none as PID 1; the
+    start limit is systemd.unit(5)'s, played by the fake), and the formats proof 7 and 10 read on CT 610 and LXC 800 (`sofia status
+    profile apps reg`, `journalctl -u vox-gateway`, Python's `ready` through `docker compose exec -T`). L2 confirms them.
 
 ### L1, L2, L3: staging (spec §14)
 
@@ -1144,6 +1173,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | `tls.crt`, `tls.key` | missing (there is no plaintext mode) |
 
 `STATE_DIRECTORY` comes from systemd (0700). The TLS certificate is reloaded every 60 s when its mtime changes, so a renewal needs no restart.
+*As installed (P9b, §12.5 as built): the unit loads the pair with `LoadCredential=`, which systemd copies at start, so the reload never sees a
+renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 
 ### 10.3 Registry store
 
@@ -1764,8 +1795,17 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 - **Then, in order:** the binary to `/opt/vox-gateway/vox-gateway.new` with its SHA-256 compared (a damaged copy is left aside) and its
   `-version` run; the unit beside it; the missing credentials; the settings as `vox-gateway.env.new`; then **`vox-gateway.new -check`** over
   them and the real credentials. Only when that passes: the wait (below), then the settings, `vox-gateway` to `vox-gateway.prev`, `.new` to
-  `vox-gateway`, the unit to `/etc/systemd/system`, `daemon-reload`, `enable`, `restart`, `systemctl is-active`, and a check that the
-  gateway listens on exactly its admin and public addresses (§10.2). A refused check leaves the running gateway untouched.
+  `vox-gateway`, the unit to `/etc/systemd/system`, `daemon-reload`, `enable`, `reset-failed`, `restart`, `systemctl is-active`, and a check
+  that the gateway listens on exactly its admin and public addresses (§10.2). A refused check leaves the running gateway untouched.
+- **The same build again is not swapped** (review fix, 2026-12-12): when `.new` equals the running binary (a renewed certificate, a listener
+  moved, L2 #16's re-run of what L1 installed), `vox-gateway.prev` is kept, so a rollback target is never lost to a re-run; the settings
+  and the unit are still put in place and the gateway restarts.
+- **The start limit is cleared before every restart** (review fix, 2026-12-12). The unit's limit (five starts in 300 s) counts manual
+  starts too, and only `systemctl reset-failed` lifts it before the interval ends (systemd.unit(5)). Without it, after a build that passes
+  `-check` but fails when it starts (a listener address the host lacks, a sandbox option the container refuses), the rollback's restart was
+  refused too, after the swap, and a second `--rollback` put the failing build back. A failure now names the current binary and
+  `vox-gateway.prev` (version and SHA-256), and after a failed rollback says not to run the toggle again. The fake systemd in
+  `engine/tests/fake_engine.py` plays the limit, `reset-failed` and a build that fails at start.
 - **`--when-idle`:** idle is a stopped gateway, or a heartbeat at most 30 s old with `calls.active` and `calls.setup` both 0. No readable
   heartbeat, or a stale one, while the unit is active counts as busy. On the time limit it stops with nothing swapped.
 - **`--rollback`** runs `vox-gateway.prev -check` over the settings as they are, then swaps the two binaries (a second rollback returns),
@@ -1861,8 +1901,9 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
     (D7). `~/.config/photonvox/a1-subjects.json` (optional, `{"u-ada": "<dev Zitadel subject>", "admin": …}`) gives a person a PhotonID
     subject, so they can sign in to the dev web app (L2 #15); an existing person with that subject is used.
   - **Refused, before anything is written:** production; the demo organization (its id) or any organization marked demo; the demo's
-    domain, `spike.vox.test` or a domain another organization holds; a phone system taken over in place (the HUEPC copy); a simulated
-    instance; an instance named `staging` that is not the dev stack's.
+    domain, `spike.vox.test` or a domain another organization holds; one of its three numbers held for another organization (review fix,
+    2026-12-12, as `manage`'s demo seed refuses; Photon's stock, held for none, is taken); a phone system taken over in place (the HUEPC
+    copy); a simulated instance; an instance named `staging` that is not the dev stack's.
   - **The desk phones' passwords** (201, 202, 204): the seed's `phones` mode, which `seed-a1` writes straight into
     `~/.config/photonvox/a1-phones.json` (0600, written whole then moved; never on the terminal). `prove-apps.sh` reads it as `lib.sh`'s
     `pw` reads. Every input travels on standard input ahead of the code, never on a command line.
@@ -1876,32 +1917,63 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
   - `pair` signs the proof in the page and posts it from Node (a page at that origin would need CORS on vox-api). It takes a bare code or
     what `manage pairing-code` prints, and never prints it.
   - Commands: the plan's, where `attend <to>` makes the consultation call to `<to>` and then the attended transfer, plus `decline-next`,
-    `no-ring`, `hangup`, `dtmf`, `wait`, `wait-signed-out`, `start`, `stop`, `status`, `probe good|replay|other-key|wrong-host` (raw
-    connects, L2 #12), `info`, `forget`, `events`, `selftest` and `build`. Commands joined by `then` share one session; `serve` reads them one
+    `no-ring`, `hangup`, `dtmf`, `wait`, `mark`, `wait-signed-out`, `start`, `stop`, `status`, `probe good|replay|other-key|wrong-host` (raw
+    connects, L2 #12), `enroll <organization> <user>` (PhotonID's way in, `POST /tenants/{t}/me/devices`, a token for the line's linked
+    person on standard input, never printed; added in the review for L2 #7's self route), `info`, `forget`, `events`, `selftest` and
+    `build`. Commands joined by `then` share one session; `serve` reads them one
     a line, which `prove-apps.sh` uses to drive several devices at once. `--keep-key` keeps the key on a sign-out, so a reconnect shows the
     gateway's 4410 (L2 #7). `--relay=udp|tcp|tls` keeps only that TURN server and sets `iceTransportPolicy: relay` (L2 #11).
+  - `no-ring <s>` is ok only when nothing rang **and** the session and the line were ready from start to end (sampled every 100 ms): a
+    device that dropped is not rung either, and must not pass for one the gateway chose not to ring (review fix, 2026-12-12). `mark` sets the
+    time `wait-signed-out` measures from (sent right before the API call).
   - `measure` reports what spike 2b's `device.mjs` did (the peak, the share audible) plus the dominant tones, silent gaps and, from
     `getStats`, the codec, packets, loss, jitter, DTLS and SRTP, and the selected path's candidate types and relay protocol. Never an
     address, SDP or a credential.
-  - **The guard:** `call`, `transfer`, `attend` and `pickup` refuse 911, 933, 988, 112 and every N11, in any form (an outside-line prefix, a
-    leading 1, after a feature code, full-width or other scripts' digits), before a browser starts. `prove-apps.sh`'s `safe` is the same
-    rule (a test holds the two equal over about 6,000 numbers).
+  - **The guard** (made broader in the review, 2026-12-12: `*67411` and `9*67411` passed, and the bash copy let full-width digits through):
+    `call`, `transfer`, `attend` and `pickup` refuse anything but ASCII digits and `* # + - ( ) .` and space (full-width or other scripts'
+    digits, invisible characters, letters), then any 8 digits or fewer that end in an N11, 933, 988 or 112, so with an outside-line prefix,
+    a leading 1 or after a feature code (FusionPBX's `*67` transfers to what follows), before a browser starts. `dtmf` refuses digits that
+    hold 911, 933 or 988. `prove-apps.sh`'s `safe` is the same rule, with its character lists spelled out so no locale changes it (a test
+    holds the two equal over about 10,000 numbers, feature codes and non-ASCII ones included). The page also asks the package's `route()`
+    before `dial()` and `transfer()`, and refuses what it calls an emergency, 933 or test number (`dial()` places such a call at once).
 - **`prove-apps.sh`:** `m1` (L1 steps 8-10, printing what L1 records), `m2 [proof …]` (L2's table by number), `--list`. It runs
-  `staging-check.sh` first (a failure stops it before any call) and in its exit trap; it never leaves the dev API stopped (proof 8). L2 #7
-  signs out through the system's own path (`sync.revoke`, bump, push) unless `A1_ADMIN_TOKEN` holds a dev Zitadel token for the A1 admin,
-  then through the admin route (the token in a 0600 file, never a command line); `A1_SIGNOUT_TRIES` sets the tries (20). Not automated, and
-  named where they fall: the allocation toward 10.10.0.80 (#11), #14, #15, and in #16 the SIGTERM drain, `--rollback`, `set-gateway off`,
-  `seed-domain` and the swarm.
+  `staging-check.sh` first (a failure stops it before any call) and in its exit trap, where a failure fails the run: every FAIL line is
+  shown, counted, and the script exits 1 (review fix, 2026-12-12). It never leaves the dev API stopped (proof 8). Review fixes, 2026-12-12:
+  - **L2 #7** measures from the API call. Each try is a new device for Cy, registered at the apps profile and on a call to the desk phone
+    201; `mark` goes to the device right before the sign-out, and three times are taken from it: `signed_out`/4410 at the device, the
+    device's contact (`pv-<id hex>`) gone from `sofia status profile apps reg`, and 201's BYE (the last two on the runner's clock by polling
+    over ssh, so upper bounds). Each p95 must be under 5 s. Routes, in turn: self (`DELETE /me/devices/{id}`, with `A1_SELF_TOKEN`, a dev
+    Zitadel token for Cy's person: `a1-subjects.json`'s `u-cy`; those tries' devices are enrolled with it, since a device paired by code
+    belongs to no person and `/me/devices` cannot reach it; vox-api takes 20 enrollments an hour a person) and admin (`A1_ADMIN_TOKEN`, the
+    A1 admin's); a token goes to `device.mjs` on standard input and to curl in a 0600 file, never on a command line. With neither, the system's own path (`sync.revoke`, bump, push): Python starts on LXC 800 and opens its session
+    first, says `ready`, and revokes only on a `go` sent after the mark, so ssh, `docker exec` and Python's start are never in the time.
+    `A1_SIGNOUT_TRIES` sets the tries (20).
+  - **L2 #6:** "the gateway reported the slot to the device" is its own check, red while the open item below stands; the pickup still runs
+    from `valet_info`'s slot.
+  - **L2 #9 and #10:** "not rung" passes only with the device ready throughout (`no-ring`); after #8's restart every device must be back;
+    #10 checks the gateway's 480 for Ada's device in its log (`"event":"auto_answer_refused"`, P6's, since the page) and #9 records Bob's.
+  - **L2 #16** prints what `vox-gateway` and `vox-gateway.prev` now are: the re-run installs the build that runs, which keeps `.prev`
+    (§12.5 as built), so the by-hand `--rollback` proves something only once another build is there.
+  - **Not automated, and named where they fall:** a #7 route whose token is not given; the allocation toward 10.10.0.80 (#11); #14; #15;
+    and in #16 the SIGTERM drain, `--rollback`, `set-gateway off`, `seed-domain` and the swarm.
 - **`phone-answer.xml`:** `-set answer_delay <ms>` sends 180 and rings that long first; a CANCEL meanwhile gets 200 and the INVITE 487. It
-  waits in 250 ms steps listening for the CANCEL, because SIPp aborts a call that gets a message during a plain pause. `lib.sh`'s phones
-  pass `answer_delay 0`. Run with SIPp 3.6.1 (Debian 12's `sip-tester`, installed in the runner's container for this; LXC 800's image is
+  waits in 250 ms steps listening for the CANCEL, because SIPp aborts a call that gets a message during a plain pause. Without `-set` it
+  answers at once, as before. Run with SIPp 3.6.1 (Debian 12's `sip-tester`, installed in the runner's container for this; LXC 800's image is
   the same build) in all three cases.
+- **LXC 800's SIPp image must be rebuilt for prove-apps.sh** (`scripts/sipp.sh build`, L1 step 8): its desk phones give `answer_delay`,
+  which a scenario from before P9b lacks, and SIPp then refuses to start (`Can not set the global variable answer_delay`). **`lib.sh`'s
+  phones give no `-set`** (review fix, 2026-12-12: the first build passed `answer_delay 0` there, so with an older image every proof that
+  sources `lib.sh` would have run with no answering phones, and `scripts/sipp.sh start` discards SIPp's output), so prove-publish.sh,
+  build-test.sh, protect-calls.sh and takeover-calls.sh run with either image. `lib.sh`'s `fresh()` and prove-apps.sh's phones now check that
+  each SIPp still runs (`alive`, through the new `scripts/sipp.sh running`) and print a FAIL line naming the rebuild otherwise.
 - **Open for the lead (P6, P7): a park's slot never reaches the device.** Found by the harness against the testbed. The gateway acks
   `park` with the slot only after polling `live` (up to its park wait), while FreeSWITCH (fakefs too) BYEs the transferor as soon as the
   park is taken; the device's machine ends the call as `parked` on that `bye {transferred}` and drops the ack that comes after, slot and
   all. So `parked` never carries a slot to the user. One side should change: the gateway holds the transferor's `bye` until it has acked
   the park, or the machine takes a park's ack for a call that ended as parked. Until then the harness reports `slot: null` (and says why),
-  and `prove-apps.sh` reads the slot from `valet_info` on the engine.
+  `prove-apps.sh`'s "the gateway reported the slot to the device" fails (L2 #6 stays red), its pickup reads the slot from `valet_info` on
+  the engine, and the harness's test against the testbed ends as an explicit xfail naming this item. Still so against main's testbed after
+  P6's merge (2026-12-12).
 - **Open for P6: the testbed lists no browser origin.** Its hub has no `Origins`, so a browser, which always sends one, gets 403. The test
   runs Chromium through a relay that ends its TLS (pinned) and drops the upgrade's `Origin`; a `-origin` flag on the testbed would make
   the relay unneeded.
@@ -2053,7 +2125,9 @@ Each row is shot at 1440×900, 820×1180 and 390×844 and looked at.
    registry, so no separate `manage gateway-push`; it writes the desk phones' passwords to the runner, §12.7 as built). `/v1/status` shows
    the domain.
 8. `device.mjs pair` with 203's code, piped from `manage pairing-code`. `engine/staging/prove-apps.sh m1` runs steps 8-10 and prints what
-   is recorded below.
+   is recorded below. (P9b: run `scripts/sipp.sh build` once first, so LXC 800's SIPp image has `phone-answer.xml`'s `answer_delay`, which
+   prove-apps.sh's desk phones give; with an older image SIPp exits at once and a FAIL line says so. The proofs that source `lib.sh` run
+   with either image, §12.7 as built.)
 9. Call the echo (`*9196`): Opus, DTLS-SRTP, the tone back, 0 lost.
 10. A SIPp desk phone as 201: 203 calls 201, and 201 calls 203.
 
