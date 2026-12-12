@@ -36,6 +36,7 @@ CRITICAL = [
     "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone
     "app/routes/phones.py",     # phones: every route's organization and site scope, the push receiver
+    "app/routes/extensions.py", # the phone level: each extension at the person's sites only, Check now's throttle, who sets the expectation
 ]
 
 data = json.load(open(sys.argv[1]))["files"]
