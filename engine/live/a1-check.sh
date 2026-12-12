@@ -7,16 +7,20 @@
 #   - versions: FreeSWITCH and FusionPBX (5.5.12: the apps render and the dial-string template were read on that version, SPIKES §2e)
 #   - the ports A1 takes are free (5190, 5191: the apps profile; 8443, 8782: vox-gateway; 3478, 5349: coturn), or already ours
 #   - SIP profiles running (internal, external, htc and their IPv6 twins, ENGINE.md), internal's media addresses (EXT-RTP-IP is what devices
-#     must reach: behind NAT, the public address), and registrations and calls now
+#     must reach: behind NAT, the public address), registrations and calls now, and registrations whose address is that public one (0
+#     expected: a1-firewall.sh's nat lines deliver on the host what FreeSWITCH sends from its RTP range to the public address's ports
+#     49152-49407, coturn's relay ports)
 #   - the domain dial string (v_default_settings domain/dial_string) is the one PhotonVox's app-only dial string was made from (SPIKES §2e,
 #     A1-PLAN §9.6), and how many extensions set their own (PhotonVox's rows hold NULL)
 #   - Opus: mod_opus loaded and listed by `show codec` (engine/staging/webrtc.sh apply loads and persists it otherwise)
-#   - the firewall: INPUT's policy, vox-agent's 8781 accept (A1's anchor), `-i lo -j ACCEPT` after it, any photonvox-a1-* line already there
+#   - the firewall: INPUT's policy, vox-agent's 8781 accept (A1's anchor), `-i lo -j ACCEPT` after it, any photonvox-a1-* line already there,
+#     and, once coturn is set up behind NAT (external-ip in /etc/turnserver.conf), whether its two nat lines are live (STOP when not)
 #   - the event guard and fail2ban never hold 127.0.0.1 (the gateway's first wrong password would otherwise block localhost: SPIKES §2e)
 #   - FreeSWITCH's RTP range (coturn's relay ports 49152-49407 must be outside it)
 #   - snmpd: what it listens on and whether a community line is there (A1-PLAN §16: bind it to 127.0.0.1 in the same window)
 #   - memory, cores and load (A1-PLAN §16 "Capacity": measured before GATE A1a)
 set -uo pipefail
+TURN_CONF=${TURN_CONF:-/etc/turnserver.conf}     # given in the environment by engine/tests only
 section() { printf '\n== %s\n' "$1"; }
 psql_() { ( cd / && runuser -u postgres -- psql -d fusionpbx -qtAX -v ON_ERROR_STOP=1 -c "$1" ) 2>&1; }
 DEFAULT_DIAL='{sip_invite_domain=${domain_name},leg_timeout=${call_timeout},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(*/${dialed_user}@${dialed_domain})}'
@@ -32,6 +36,8 @@ section "SIP profiles and media"
 fs_cli -x 'sofia status' 2>&1 | grep -E '[[:space:]]profile[[:space:]]' | sed 's/^/  /'
 fs_cli -x 'sofia status profile internal' 2>&1 | grep -iE '^(RTP-IP|EXT-RTP-IP|SIP-IP|EXT-SIP-IP)[[:space:]]' | sed 's/^/  internal /'
 echo "  registrations $(fs_cli -x 'show registrations count' 2>&1 | grep -oE '[0-9]+ total' | head -n 1), calls $(fs_cli -x 'show calls count' 2>&1 | grep -oE '[0-9]+ total' | head -n 1)"
+pub=$(fs_cli -x 'sofia status profile internal' 2>&1 | awk -F'\t' 'tolower($1) ~ /^ext-rtp-ip[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }')
+[ -z "$pub" ] || echo "  registrations from the public address $pub (0 expected): $(fs_cli -x 'show registrations' 2>&1 | awk -F, -v ip="$pub" '$6 == ip' | wc -l)"
 
 section "dial strings"
 d=$(psql_ "select default_setting_value from v_default_settings where default_setting_category = 'domain' and default_setting_subcategory = 'dial_string' and default_setting_enabled = 'true'")
@@ -50,6 +56,13 @@ agent=$(iptables -S INPUT 2> /dev/null | grep -nE '^-A INPUT .*10\.2\.1\.5(/32)?
 lo=$(iptables -S INPUT 2> /dev/null | grep -nxF -- '-A INPUT -i lo -j ACCEPT' | head -n 1 | cut -d: -f1)
 echo "  vox-agent's 8781 accept: ${agent:-NOT FOUND} (line); -i lo accept: ${lo:-NOT FOUND} (line)$([ -n "$agent" ] && [ -n "$lo" ] && [ "$agent" -lt "$lo" ] && echo ', in that order: good')"
 echo "  photonvox-a1-* lines live: $(iptables -S INPUT 2> /dev/null | grep -c -- '--comment photonvox-a1-'), in nat OUTPUT: $(iptables -t nat -S OUTPUT 2> /dev/null | grep -c -- '--comment photonvox-a1-'), in rules.v4: $(grep -c -- '--comment photonvox-a1-' /etc/iptables/rules.v4 2> /dev/null)"
+ext=$(sed -n 's/^[[:space:]]*external-ip=\([^/[:space:]]*\).*/\1/p' "$TURN_CONF" 2> /dev/null | tail -n 1)
+if [ -n "$ext" ]; then
+  n=$(iptables -t nat -S OUTPUT 2> /dev/null | grep -- '--comment photonvox-a1-turn-local' | grep -cF -- "-d $ext/32 ")
+  echo "  coturn behind NAT (external-ip=$ext): its nat lines live: $n of 2$([ "$n" = 2 ] || echo "; STOP: a1-firewall.sh apply $ext")"
+else
+  echo "  coturn: no external-ip (no nat line needed)"
+fi
 
 section "127.0.0.1 and the event guard, fail2ban"
 for c in sip-auth-fail sip-auth-ip; do

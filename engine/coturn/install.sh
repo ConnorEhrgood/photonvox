@@ -9,9 +9,12 @@
 # as the public one (external-ip=<public>/<listen>), or FreeSWITCH refuses the relay candidate, and (2) the peer a device asks coturn to
 # reach is the public address, which is allowed beside <media ip>. A packet from coturn to the engine's own public address must never
 # leave the host (the colo router would hairpin it back past the relay drop line, to any port it forwards), so the installer then also
-# requires a nat OUTPUT line, live and in rules.v4, commented photonvox-a1-turn-local, that delivers UDP for the public address to
-# <media ip> on the host itself: `-A OUTPUT -d <public>/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT
-# --to-destination <media ip>` (engine/live/a1-firewall.sh writes it on CT 600). The relay drop line then sees those packets over lo.
+# requires two nat OUTPUT lines, live and in rules.v4, commented photonvox-a1-turn-local, that deliver to <media ip> on the host itself
+# the UDP for the public address from coturn's relay ports (any destination port) and from FreeSWITCH's RTP range to the relay ports:
+#   -A OUTPUT -d <public>/32 -p udp -m udp --sport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination <media ip>
+#   -A OUTPUT -d <public>/32 -p udp -m udp --sport <rtp range> --dport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination <media ip>
+# (engine/live/a1-firewall.sh apply <public ip> writes them on CT 600, and refuses to take them away while this configuration names the
+# address). The relay drop line then sees those packets over lo; nothing else the host sends to its public address is touched.
 # UNPROVEN on staging (no NAT there): GATE A1a proves it with relay-only calls on CT 600 before devices are given the TURN servers.
 # What it does on the engine:
 #   - checks first (nothing changed if one fails): 3478 and 5349 free or already coturn's; the relay range clear of FreeSWITCH's RTP range
@@ -106,11 +109,14 @@ lo=$(iptables -S INPUT | grep -nxF -- '-A INPUT -i lo -j ACCEPT' | head -n 1 | c
     "$MIN-$MAX to $MEDIA outside FreeSWITCH's RTP range $start-$end. Without it a TURN client reaches every UDP port on $MEDIA." \
     "On staging: engine/staging/a1-firewall.sh apply. Nothing changed" >&2; exit 1; }
 if [ "$EXT" != none ]; then
-  local_line="-A OUTPUT -d $EXT/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination $MEDIA"
-  { iptables -t nat -S OUTPUT | grep -qxF -- "$local_line" && grep -qxF -- "$local_line" /etc/iptables/rules.v4 2> /dev/null; } || {
-    echo "STOP: no nat OUTPUT line, live and in /etc/iptables/rules.v4, delivers UDP for the public address $EXT to $MEDIA on this host" \
-      "(comment photonvox-a1-turn-local). Without it coturn's packets to $EXT leave the host and come back past the relay drop line." \
-      "On CT 600: engine/live/a1-firewall.sh apply. Nothing changed" >&2; exit 1; }
+  for local_line in "-A OUTPUT -d $EXT/32 -p udp -m udp --sport $MIN:$MAX -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination $MEDIA" \
+      "-A OUTPUT -d $EXT/32 -p udp -m udp --sport $start:$end --dport $MIN:$MAX -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination $MEDIA"; do
+    { iptables -t nat -S OUTPUT | grep -qxF -- "$local_line" && grep -qxF -- "$local_line" /etc/iptables/rules.v4 2> /dev/null; } || {
+      echo "STOP: the nat OUTPUT lines (comment photonvox-a1-turn-local) that deliver coturn's and FreeSWITCH's UDP for the public address" \
+        "$EXT to $MEDIA on this host are not both live and in /etc/iptables/rules.v4 (missing: ${local_line#-A OUTPUT }). Without them" \
+        "coturn's packets to $EXT leave the host and come back past the relay drop line. On CT 600: engine/live/a1-firewall.sh apply $EXT." \
+        "Nothing changed" >&2; exit 1; }
+  done
 fi
 others=$(ss -H -lntup | awk '$5 ~ /:(3478|5349)$/ && $0 !~ /"turnserver"/' || true)
 [ -z "$others" ] || { echo "STOP: something else listens on 3478 or 5349; nothing changed:" >&2; echo "$others" >&2; exit 1; }

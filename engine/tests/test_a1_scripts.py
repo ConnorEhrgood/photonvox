@@ -646,7 +646,10 @@ def test_coturn_install_stops_when_the_relay_range_meets_freeswitchs_rtp_range(e
     assert not engine.state().get("coturn_installed") and not (engine.root / "etc/vox-gateway").exists()
 
 
-TURN_LOCAL = "-A OUTPUT -d 198.51.100.60/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination 10.10.0.60"
+TURN_LOCAL = ["-A OUTPUT -d 198.51.100.60/32 -p udp -m udp --sport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT "
+              "--to-destination 10.10.0.60",
+              "-A OUTPUT -d 198.51.100.60/32 -p udp -m udp --sport 16384:32768 --dport 49152:49407 -m comment --comment photonvox-a1-turn-local "
+              "-j DNAT --to-destination 10.10.0.60"]
 
 
 def test_coturn_config_behind_nat_reports_the_public_relay_and_allows_freeswitchs_public_address():
@@ -682,11 +685,19 @@ def test_coturn_install_behind_nat_needs_the_local_delivery_line(engine):
     assert r.returncode != 0 and "photonvox-a1-turn-local" in r.stderr and "Nothing changed" in r.stderr, r.stdout + r.stderr
     assert not engine.state().get("coturn_installed") and not (engine.root / "etc/turnserver.conf").exists()
     s = engine.state()
-    s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})["OUTPUT"].append(TURN_LOCAL)
+    s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})["OUTPUT"].append(TURN_LOCAL[0])
     engine.write_state(s)
-    assert engine.run("engine/coturn/install.sh", *args).returncode != 0          # live but not saved: a reboot would lose it
     rules = engine.root / "etc/iptables/rules.v4"
-    rules.write_text(rules.read_text() + "*nat\n:OUTPUT ACCEPT [0:0]\n" + TURN_LOCAL + "\nCOMMIT\n")
+    plain = rules.read_text()
+    rules.write_text(plain + "*nat\n:OUTPUT ACCEPT [0:0]\n" + TURN_LOCAL[0] + "\nCOMMIT\n")
+    r = engine.run("engine/coturn/install.sh", *args)                            # one of the two: FreeSWITCH's media to the relay would leave
+    assert r.returncode != 0 and "--dport 49152:49407" in r.stderr, r.stdout + r.stderr
+    s = engine.state()
+    s["iptables_nat"]["OUTPUT"].append(TURN_LOCAL[1])
+    engine.write_state(s)
+    rules.write_text(plain)
+    assert engine.run("engine/coturn/install.sh", *args).returncode != 0          # live but not saved: a reboot would lose them
+    rules.write_text(plain + "*nat\n:OUTPUT ACCEPT [0:0]\n" + "\n".join(TURN_LOCAL) + "\nCOMMIT\n")
     r = engine.run("engine/coturn/install.sh", *args)
     assert r.returncode == 0, r.stdout + r.stderr
     lines = _conf((engine.root / "etc/turnserver.conf").read_text())

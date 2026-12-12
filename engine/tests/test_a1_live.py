@@ -29,7 +29,11 @@ LIVE_LINES = [
     "-A INPUT -p udp -m udp --dport 3478 -m comment --comment photonvox-a1-turn -j ACCEPT",
     f"-A INPUT -d {MEDIA}/32 -i lo -p udp -m udp --sport 49152:49407 ! --dport 16384:32768 -m comment --comment photonvox-a1-turn-relay -j DROP",
 ]
-NAT_LINE = f"-A OUTPUT -d {PUBLIC}/32 -p udp -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination {MEDIA}"
+NAT_LINES = [   # coturn's relay ports to anything at the public address; FreeSWITCH's RTP range to coturn's relayed (public) address
+    f"-A OUTPUT -d {PUBLIC}/32 -p udp -m udp --sport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT --to-destination {MEDIA}",
+    f"-A OUTPUT -d {PUBLIC}/32 -p udp -m udp --sport 16384:32768 --dport 49152:49407 -m comment --comment photonvox-a1-turn-local -j DNAT "
+    f"--to-destination {MEDIA}",
+]
 
 
 def live_like(engine) -> dict:
@@ -45,7 +49,8 @@ def live_like(engine) -> dict:
     s["rtp_ip"] = MEDIA
     engine.write_state(s)
     return {**engine.env, "PATH": f"{engine.rbin}:{engine.env['PATH']}", "RULES_V4": str(rules), "MEDIA_IP": MEDIA,
-            "SWITCH_CONF": str(engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml")}
+            "SWITCH_CONF": str(engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml"),
+            "TURN_CONF": str(engine.root / "etc/turnserver.conf")}
 
 
 def run(env: dict, script: str, *args: str) -> subprocess.CompletedProcess:
@@ -65,11 +70,11 @@ def test_live_firewall_puts_its_lines_after_vox_agents_accept_and_the_nat_line_i
     live = engine.state()["iptables"]["INPUT"]
     at = live.index(AGENT_LINE)
     assert live[at + 1:at + 6] == LIVE_LINES and live.index(LIVE_LINES[-1]) < live.index("-A INPUT -i lo -j ACCEPT")
-    assert engine.state()["iptables_nat"]["OUTPUT"] == [NAT_LINE]
+    assert engine.state()["iptables_nat"]["OUTPUT"] == NAT_LINES and "live: 7 line(s) inserted" in r.stdout
     saved = (engine.root / "etc/iptables/rules.v4").read_text().splitlines()
     assert saved[saved.index(AGENT_LINE) + 1:saved.index(AGENT_LINE) + 6] == LIVE_LINES
     nat = saved[saved.index("*nat"):]
-    assert NAT_LINE in nat and nat[-1] == "COMMIT" and saved.count("*filter") == 1
+    assert nat[-3:] == [*NAT_LINES, "COMMIT"] and nat[1].startswith("# photonvox-a1:") and saved.count("*filter") == 1
     backups = list((engine.root / "etc/iptables").glob("rules.v4.bak-a1-*"))
     assert len(backups) == 1 and backups[0].read_text() == before
     assert not engine.calls("iptables-save")
@@ -83,8 +88,9 @@ def test_live_firewall_puts_its_lines_after_vox_agents_accept_and_the_nat_line_i
 
 def test_the_proposal_files_fit_together_coturn_installs_behind_nat_after_the_live_firewall(engine):
     """engine/coturn/install.sh --external-ip finds what engine/live/a1-firewall.sh apply <public ip> wrote: the relay drop line for the
-    media address before the lo accept and the local delivery line, live and saved."""
+    media address before the lo accept and the two local delivery lines, live and saved."""
     env = live_like(engine)
+    before = (engine.root / "etc/iptables/rules.v4").read_text()
     (engine.root / "etc/coturn/tls").mkdir(parents=True)
     for f in ("turn.crt", "turn.key"):
         (engine.root / "etc/coturn/tls" / f).write_text("-----BEGIN TEST-----\n")
@@ -100,16 +106,59 @@ def test_the_proposal_files_fit_together_coturn_installs_behind_nat_after_the_li
     assert r.returncode == 0, r.stdout + r.stderr
     conf = (engine.root / "etc/turnserver.conf").read_text()
     assert f"external-ip={PUBLIC}/{MEDIA}" in conf and f"allowed-peer-ip={PUBLIC}" in conf
-    # While coturn runs, undo refuses (the drop line must stay); stopped, undo takes every A1 line out of both, the nat line too.
+    r = run(env, "engine/live/a1-firewall.sh", "check")
+    assert f"coturn behind NAT (external-ip={PUBLIC} in" in r.stdout and "2 of its 2 nat lines live and saved" in r.stdout, r.stdout
+    assert f"coturn behind NAT (external-ip={PUBLIC}): its nat lines live: 2 of 2\n" in run(env, "engine/live/a1-check.sh").stdout
+    # While coturn relies on them, the nat lines stay: undo refuses while coturn runs (the drop line must stay too), and apply refuses
+    # anything but the address coturn names (P12 review: a bare apply, as staging's takes, once took them away and exited 0).
     r = run(env, "engine/live/a1-firewall.sh", "undo")
     assert r.returncode == 1 and "coturn runs" in r.stderr
+    rules = (engine.root / "etc/iptables/rules.v4").read_text()
+    for bad in ([], ["198.51.100.99"]):
+        r = run(env, "engine/live/a1-firewall.sh", "apply", *bad)
+        assert r.returncode == 1 and f"external-ip={PUBLIC}" in r.stderr and "nothing changed" in r.stderr, (bad, r.stdout + r.stderr)
+        assert engine.state()["iptables_nat"]["OUTPUT"] == NAT_LINES and (engine.root / "etc/iptables/rules.v4").read_text() == rules
     s = engine.state()
-    s["services"]["coturn"] = "inactive"
+    s["services"]["coturn"] = "inactive"                                       # stopped, not removed: its configuration still names it
     engine.write_state(s)
+    assert run(env, "engine/live/a1-firewall.sh", "apply").returncode == 1
+    r = run(env, "engine/live/a1-firewall.sh", "apply", PUBLIC)                  # the same address: nothing to change
+    assert r.returncode == 0 and "rules.v4: already as wanted" in r.stdout and "live: 0 line(s) inserted" in r.stdout, r.stdout + r.stderr
+    # Stopped, undo takes every A1 line out of both, the nat lines too, and rules.v4 is the file before A1 again: the *nat table that
+    # apply made is gone with its last line (boot's iptables-restore never flushed a nat table before).
     r = run(env, "engine/live/a1-firewall.sh", "undo")
     assert r.returncode == 0, r.stdout + r.stderr
     assert not [ln for ln in engine.state()["iptables"]["INPUT"] if "photonvox-a1-" in ln] and engine.state()["iptables_nat"]["OUTPUT"] == []
-    assert "photonvox-a1-" not in (engine.root / "etc/iptables/rules.v4").read_text()
+    assert (engine.root / "etc/iptables/rules.v4").read_text() == before
+
+
+def test_the_live_firewalls_nat_lines_go_into_a_nat_table_already_there_and_undo_leaves_it(engine):
+    """A rules.v4 that already has a *nat table of its own: apply adds the two lines before its COMMIT, undo takes only them away."""
+    env = live_like(engine)
+    f = engine.root / "etc/iptables/rules.v4"
+    f.write_text(f.read_text() + "*nat\n:PREROUTING ACCEPT [0:0]\n:INPUT ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n"
+                 "-A POSTROUTING -s 10.10.9.0/24 -o eth0 -j MASQUERADE\nCOMMIT\n")
+    before = f.read_text()
+    assert run(env, "engine/live/a1-firewall.sh", "apply", PUBLIC).returncode == 0
+    saved = f.read_text().splitlines()
+    assert saved.count("*nat") == 1 and saved[-4:] == ["-A POSTROUTING -s 10.10.9.0/24 -o eth0 -j MASQUERADE", *NAT_LINES, "COMMIT"]
+    assert not [ln for ln in saved if ln.startswith("# photonvox-a1:")]
+    assert run(env, "engine/live/a1-firewall.sh", "undo").returncode == 0
+    assert f.read_text() == before
+
+
+def test_the_live_firewalls_nat_lines_touch_only_what_coturn_and_freeswitch_exchange(engine):
+    """The nat lines match UDP for the public address from coturn's relay ports (to any port: the drop line decides), and from FreeSWITCH's
+    RTP range to the relay ports, nothing else (P12 review): FreeSWITCH's SIP or media to a phone that shows the public address is not
+    redirected. The RTP range is switch.conf.xml's."""
+    env = live_like(engine)
+    (engine.root / "etc/freeswitch/autoload_configs/switch.conf.xml").write_text(
+        '<settings>\n    <param name="rtp-start-port" value="20000"/>\n    <param name="rtp-end-port" value="30000"/>\n</settings>\n')
+    assert run(env, "engine/live/a1-firewall.sh", "apply", PUBLIC).returncode == 0
+    nat = engine.state()["iptables_nat"]["OUTPUT"]
+    assert [ln.split(" -m comment ")[0] for ln in nat] == [
+        f"-A OUTPUT -d {PUBLIC}/32 -p udp -m udp --sport 49152:49407", f"-A OUTPUT -d {PUBLIC}/32 -p udp -m udp --sport 20000:30000 --dport 49152:49407"]
+    assert all(ln.endswith(f"--comment photonvox-a1-turn-local -j DNAT --to-destination {MEDIA}") for ln in nat)
 
 
 def test_live_firewall_refuses_without_its_anchor_or_with_it_after_the_lo_accept(engine):
@@ -205,6 +254,7 @@ def test_the_production_render_is_wan_auto_and_otherwise_staging_s():
 
 def test_the_live_check_reads_only_and_says_what_gate_a1a_needs(engine):
     env = live_like(engine)
+    engine.change(ext_rtp_ip=PUBLIC)
     d = changes_folder(engine)
     rules = (engine.root / "etc/iptables/rules.v4").read_text()
     shutil.copy(REPO / "engine/live/a1-check.sh", d / "a1-check.sh")
@@ -212,7 +262,8 @@ def test_the_live_check_reads_only_and_says_what_gate_a1a_needs(engine):
     r = subprocess.run(["bash", str(d / "a1-check.sh")], env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     for want in ("== ports A1 takes", "all free", "== dial strings", "== Opus", "vox-agent's 8781 accept: 2 (line)", "in that order: good",
-                 "sip-auth-fail holds 127.0.0.1: no", "clear of the relay ports", "== snmpd", "== capacity"):
+                 "sip-auth-fail holds 127.0.0.1: no", "clear of the relay ports", "== snmpd", "== capacity",
+                 f"registrations from the public address {PUBLIC} (0 expected): 0", "coturn: no external-ip (no nat line needed)"):
         assert want in r.stdout, (want, r.stdout)
     # Nothing changed: no iptables write, no fs_cli command but reads, rules.v4 as it was.
     assert not [c for c in engine.calls("iptables") if set(c.split()[1:]) & {"-I", "-D", "-A"}]
