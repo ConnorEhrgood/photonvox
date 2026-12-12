@@ -26,6 +26,7 @@ CRITICAL = [
     "app/monitor/classify.py",  # which registrations count as a phone (an app or a softphone never hides a desk phone's absence)
     "app/monitor/useragent.py", # the User-Agent table classify reads
     "app/monitor/store.py",     # what the monitor keeps between reads: a restart must lose nothing the rules decide from
+    "app/monitor/pane.py",      # what customers are told of their phones: the Phones card, their problems, the suite's home line (WP6)
     "app/devices.py",           # the PhotonVox app's devices: their keys and proofs, pairing codes, who may enroll one on which line
     "app/gateway/registry.py",  # what each gateway is sent: which devices may call, credentials only for their lines, the seal
     "app/gdms/signing.py",      # GDMS request signing (docs/GDMS.md §2)
