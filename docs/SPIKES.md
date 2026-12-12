@@ -244,3 +244,29 @@ real phones need an iPhone, an Android phone and a Mac or Xcode Cloud (and, for 
 | Firewall anchors | rules.v4 INPUT line 20: `-s 10.10.0.80/32 … --dports 5432,8780` "PhotonVox from LXC 800"; line 21: `-s 10.2.1.5/32 -i wg-mgmt … 5432,8780` (production demo over mgmtnet); then the guard chains, `-i lo` accept, `RELATED,ESTABLISHED`, the scanner string drops, and accepts for 22, 80, 443, 7443, 5060:5091 (TCP+UDP), 16384:32768/udp, ICMP, 1194/udp. The runner's traffic arrives from **10.10.0.11** (py) | `/etc/iptables/rules.v4`; `SSH_CLIENT` |
 | Opus and spike 2a's edits | `mod_opus` loaded; backups `vars.xml.bak-webrtc-20261211T191314Z`, `modules.conf.xml.bak-webrtc-20261211T191314Z` | `module_exists`; `ls` |
 | Resources with the demo running | 2 cores, 2048 MB: 416 MB used, 1631 MB available. FreeSWITCH 116 MB, PostgreSQL 326 MB, php-fpm 97 MB, nginx 12 MB; load 0.2–0.5 | `free -m`, `ps`, `uptime` |
+
+### 2f. L1 on staging: the first calls through the real gateway (2026-12-12)
+
+**M1 reached** (`engine/staging/prove-apps.sh m1`, 9 of 9): a headless browser device paired by code connects to vox-gateway on CT 610 with
+its device key (55 ms to ready) and calls the echo (answered in 279 ms; Opus, DTLS-SRTP, the tone back, 0 lost; ICE srflx to host); calls the
+SIPp desk phone 201 (one INVITE, the app leg Opus over DTLS); and is called by it (rings, answer to 200 in 152 ms, the desk phone's tone heard
+in the browser). vox-gateway uses 7.6 MB. staging-check.sh passes before and after.
+
+**Installed on CT 610** (A1-PLAN §14 L1): the photonvox-a1-* firewall lines (with the coturn relay drop line), Opus, the `apps` profile
+(started with `sofia profile apps start`, no FreeSWITCH restart), coturn (test certificate), vox-gateway 38494c2db258 (test certificate,
+admin 10.10.0.60:8782 for LXC 800 only, devices 10.10.0.60:8443), vox-agent with the gateway-only secret (then 0.4.0 by the Step 4 session).
+The dev stack on LXC 800 seeded `a1.vox.test` (seed-a1). strace and tcpdump were installed on CT 610 for the debugging (no-install-recommends).
+
+**Found by running it for real, all fixed:**
+
+| Found | Fix |
+|---|---|
+| **Connor's staging guard (`inet vox_guard`) drops TCP/UDP to ports 5060–5099 for any address outside 10/8, 172.16/12, 192.168/16, and 127.0.0.1 is outside them**: the gateway's connection to the apps profile on 127.0.0.1:5091 was silently dropped (520 drops counted). The guard itself is right and untouched | The apps profile moved to **127.0.0.1:5190 (SIP) and 5191 (WS)**; a test keeps both ports out of 5060–5099 |
+| **Chrome refuses FreeSWITCH's WebRTC answer under `bundlePolicy: 'max-bundle'`**: the answer carries no `a=mid`, and with max-bundle the offer already establishes the BUNDLE group ("Answer cannot remove m= section with mid='0' from already-established BUNDLE group"). The same answer is accepted under `balanced` (proved in a bare RTCPeerConnection) | `@photonvox/calling`'s browser peer uses `bundlePolicy: 'balanced'` (one audio section: nothing changes on the wire). react-native-webrtc (A3) must do the same |
+| FreeSWITCH advertised its LAN address (10.10.0.60:5090) in the apps profile's URL, Contact and Via: `ext-sip-ip` was cloned from internal | The apps render sets `ext-sip-ip` to 127.0.0.1 (media keeps `ext-rtp-ip`) |
+| `webrtc.sh` looked for `,opus,` but FreeSWITCH 1.11.1 prints `codec,OPUS (STANDARD),mod_opus` | The check takes both forms; the fake engine prints the real one |
+| CT 610's **/tmp was 755** (since the demo simulator's install on 2026-12-10: an archive of `.` extracted into /tmp), so apt and every non-root writer failed | /tmp back to 1777; demo-sim.sh extracts into its own temp folder; staging-check.sh fails on anything but 1777 |
+| The harness page is fulfilled by Playwright with no real origin, so Chrome's Local Network Access check blocked its socket to the private 10.10.0.60 | The harness turns that check off (a real gateway has a public address, decision 21) |
+| **Desk-phone calls from LXC 800's 10.10.0.80 are taken as the carrier's**: that address is in staging's `providers` list, which the internal profile applies, so the call skipped digest and met `UNALLOCATED_NUMBER` in the public context (SPIKES §1c's trap) | Desk phones' outgoing calls come from the demo's routed network (172.31.61.6); the answering phones stay on 10.10.0.80, as the demo's do (a routed Docker network lets a container's calls out but not an INVITE in) |
+| prove-apps.sh's bare `wait` also waited for the serving devices, which never end; its "paired already" note was parsed as JSON | Each wait names its own call; the note goes to stderr |
+| The gateway's FreeSWITCH supervisor never logs a failed ping, so the dropped connection was silent | Open: log the link's failures (rate-limited) in vox-gateway |

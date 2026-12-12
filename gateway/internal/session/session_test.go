@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -320,6 +321,47 @@ func TestRequests(t *testing.T) {
 	}
 	if e := b.engine.snapshot(); fmt.Sprint(e.handled) != "[reoffer reoffer]" {
 		t.Fatalf("handled %v", e.handled)
+	}
+}
+
+// Queued: how long the request being handled waited for the worker, behind the device's earlier requests. The device's wait for its ack
+// started when it sent the request, so park counts the queue against its own time (docs/A1-PLAN.md §10.6, review 2026-12-12: a park behind
+// a hold that FreeSWITCH answered after 7 s was acked after 10 s).
+func TestQueuedIsTheWaitBehindEarlierRequests(t *testing.T) {
+	b := newBed(t, func(c *Config) { c.Features = []string{protocol.FeaturePark} })
+	ada := b.add("u-ada")
+	b.push(domain)
+	c, _ := b.connect(ada)
+	call := "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24"
+	stuck, release := make(chan *Session, 1), make(chan struct{})
+	var mu sync.Mutex
+	var queued []time.Duration
+	b.engine.setHandle(func(s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
+		mu.Lock()
+		queued = append(queued, s.Queued())
+		first := len(queued) == 1
+		mu.Unlock()
+		if first {
+			stuck <- s
+			<-release
+		}
+		return protocol.ParkResult{}, nil
+	})
+	first := c.send(protocol.Park{CallID: call})
+	s := <-stuck
+	second := c.send(protocol.Park{CallID: call})
+	eventually(t, "the second request waits for the worker", func() bool { return len(s.inbox) == 1 })
+	b.clock.advance(7 * time.Second) // the first request's answer takes 7 s
+	close(release)
+	for _, id := range []string{first, second} {
+		if a := c.ackFor(id); !a.OK {
+			t.Fatal(a)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queued) != 2 || queued[0] != 0 || queued[1] != 7*time.Second {
+		t.Fatalf("queued %v, want [0s 7s]", queued)
 	}
 }
 

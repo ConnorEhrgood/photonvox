@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/emiago/sipgo/sip"
 
@@ -54,14 +55,18 @@ func (e *Engine) dtmf(ctx context.Context, s *session.Session, b protocol.DTMF) 
 
 // transfer is a REFER on the call: blind, Refer-To <sip:<to>@<domain>>; attended, Refer-To <sip:<user>@<domain>?Replaces=...> naming the
 // device's other call by the gateway's own dialog with FreeSWITCH (each user part escaped: # is %23). The ack waits for the 202; NOTIFYs
-// give transfer_progress, and FreeSWITCH's BYE gives bye{transferred}. The target is checked like a dialed number; FreeSWITCH applies the
-// transferor's call class.
+// give transfer_progress, and FreeSWITCH's BYE gives bye{transferred} (told once the REFER is answered, when it comes before: referred).
+// The target is checked like a dialed number; FreeSWITCH applies the transferor's call class. An emergency call is never transferred,
+// either way: the gateway never lets one go (D15), and a transfer would hand the PSAP to another phone.
 func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Transfer) (protocol.AckResult, *protocol.Error) {
 	c, dlg, perrr := e.active(s, b.CallID)
 	if perrr != nil {
 		return nil, perrr
 	}
-	domain := dlg.Domain()
+	if c.emergency {
+		return nil, errEmergency("transferred")
+	}
+	domain := s.Domain() // the line's domain (the registry's), never the dialog's: on a call FreeSWITCH sent to the device, the local URI is its contact on 127.0.0.1 (L2 on CT 610)
 	var referTo string
 	var other *call
 	switch {
@@ -77,61 +82,132 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 		if operr != nil {
 			return nil, operr
 		}
+		if o.emergency {
+			return nil, errEmergency("transferred")
+		}
 		other = o
 		user := sipua.EscapeUser(protocol.NormalizeCaller(odlg.RemoteUser(), "").Number)
 		referTo = "<sip:" + user + "@" + domain + "?Replaces=" + sipua.EscapeHeaderValue(odlg.Replaces()) + ">"
 	}
-	e.mu.Lock()
-	c.transferring = true
+	legs := []*call{c}
 	if other != nil {
-		other.transferring = true
+		legs = append(legs, other)
+	}
+	e.mu.Lock()
+	for _, x := range legs {
+		x.transferring, x.referring = true, true
 	}
 	e.mu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
 	defer cancel()
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", sip.NewHeader("Refer-To", referTo), e.referredBy(s, domain))
-	if err != nil || !res.IsSuccess() {
-		e.mu.Lock()
-		c.transferring = false
-		if other != nil {
-			other.transferring = false
-		}
-		e.mu.Unlock()
+	accepted := err == nil && res.IsSuccess()
+	e.referred(accepted, legs...)
+	if !accepted {
 		return nil, sipError(sipStatus(res), err, "transfer")
 	}
 	e.logCall("transferred", "call_transfer", c, "attended", other != nil)
 	return nil, nil
 }
 
-// park is a blind transfer to the park code (valet's next free slot). The slot is learned by comparing vox-agent's parked list before
-// and after, for up to Timings.ParkWait: exactly one new call is the answer; none, or more than one, is null. It never transfers to a
-// named slot: a valet code that names an occupied slot retrieves that call.
+// errEmergency refuses to park or transfer an emergency call (D15: only the far end or the device's own bye ends one).
+func errEmergency(what string) *protocol.Error {
+	return perr(protocol.ErrNotAllowed, "An emergency call is never "+what+".")
+}
+
+// lot is the gateway's view of one domain's valet lot. vox-agent's live lists the lot's keys and nothing that ties a key to the call that
+// went there, so a park learns its slot as the one key that appeared while it looked: parks in a domain take turns, and a key that a park
+// of the gateway's that gave up may still bring makes the next answer null.
+type lot struct {
+	turn  chan struct{} // held by the park that is looking (one at a time)
+	stray time.Time     // until then, the call of a park that never saw its key may still reach the lot (guarded by e.mu)
+}
+
+func (e *Engine) lotOf(domain string) *lot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := e.lots[domain]
+	if l == nil {
+		l = &lot{turn: make(chan struct{}, 1)}
+		e.lots[domain] = l
+	}
+	return l
+}
+
+// park is a blind transfer to the park code (valet's next free slot). It never transfers to a named slot: a valet code that names an
+// occupied slot retrieves that call. The ack is the slot the call went to, or null when the gateway cannot tell (docs/A1-PLAN.md §10.6):
+//   - The slot is the one key that appears in vox-agent's live (compared by lot key with a look before the REFER) within Timings.ParkWait
+//     of the REFER's answer. None, more than one, or one while another park's call may still arrive (lot.stray), and the answer is null.
+//   - Parks in a domain take turns, so two of the gateway's never look at once: each would take the other's call for its own (review,
+//     2026-12-12). A desk phone's park in the same moment can still be taken for this one: live names no call (open for L1, §12.8).
+//   - The whole park, counted from the request's arrival (it may have waited behind the device's other requests), takes at most
+//     Timings.ParkBudget, inside the device's 10 s wait for the ack: the look is cut short to stay inside it, and a park that cannot start
+//     with a third of it left is refused (timeout) without a REFER.
+//
+// FreeSWITCH hangs up the parked leg as soon as it takes the transfer, before the slot shows up in live: the device hears that bye
+// (transferred) at once, then the ack with the slot (@photonvox/calling waits for it, §11.6). A BYE before the REFER's answer is told once
+// it is answered (referred): transferred if it was accepted, else remote_hung_up.
 func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
 	c, dlg, perrr := e.active(s, callID)
 	if perrr != nil {
 		return nil, perrr
 	}
-	domain := dlg.Domain()
-	known, before := e.parkedKeys(ctx, domain)
-	e.mu.Lock()
-	c.transferring = true
-	e.mu.Unlock()
-	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
+	if c.emergency {
+		return nil, errEmergency("parked")
+	}
+	ctx, cancel := context.WithTimeout(ctx, e.t.ParkBudget-s.Queued())
 	defer cancel()
+	// The turn and the look before the REFER leave a third of the budget for the REFER and the look after it.
+	deadline, _ := ctx.Deadline()
+	start, cancelStart := context.WithDeadline(ctx, deadline.Add(-e.t.ParkBudget/3))
+	defer cancelStart()
+	domain := s.Domain() // the line's domain (the registry's), never the dialog's: on a call FreeSWITCH sent to the device, the local URI is its contact on 127.0.0.1 (L2 on CT 610)
+	l := e.lotOf(domain)
+	late := perr(protocol.ErrTimeout, "The park could not start in time; try again.")
+	if start.Err() != nil {
+		return nil, late
+	}
+	select {
+	case l.turn <- struct{}{}:
+	case <-start.Done():
+		return nil, late
+	}
+	defer func() { <-l.turn }()
+	known, before := e.parkedKeys(start, domain)
+	e.mu.Lock()
+	c.transferring, c.referring = true, true
+	e.mu.Unlock()
+	rctx, rcancel := context.WithTimeout(ctx, e.t.Request)
+	defer rcancel()
 	referTo := sip.NewHeader("Refer-To", "<sip:"+sipua.EscapeUser(e.cfg.ParkCode)+"@"+domain+">")
 	res, err := dlg.Do(rctx, sip.REFER, nil, "", referTo, e.referredBy(s, domain))
-	if err != nil || !res.IsSuccess() {
-		e.mu.Lock()
-		c.transferring = false
-		e.mu.Unlock()
+	accepted := err == nil && res.IsSuccess()
+	e.referred(accepted, c)
+	if !accepted {
+		if res == nil {
+			e.strayIn(l) // no answer: FreeSWITCH may have taken the park all the same
+		}
 		return nil, sipError(sipStatus(res), err, "park")
 	}
 	result := protocol.ParkResult{}
-	if !known {
-		return result, nil
+	if known {
+		result.Slot = e.lookForSlot(ctx, l, domain, before)
 	}
-	deadline := e.now().Add(e.t.ParkWait)
-	for e.now().Before(deadline) {
+	slot := "none"
+	if result.Slot != nil {
+		slot = *result.Slot
+	} else {
+		e.strayIn(l) // its call may reach the lot after this look
+	}
+	e.logCall("parked", "call_parked", c, "slot", slot)
+	return result, nil
+}
+
+// lookForSlot looks at live until one key appears that was not there before, for Timings.ParkWait (and while ctx lasts). It is that key's
+// slot when no other call of the gateway's may still reach the lot; nil otherwise, or when none or more than one appear.
+func (e *Engine) lookForSlot(ctx context.Context, l *lot, domain string, before map[string]string) *string {
+	until := e.now().Add(e.t.ParkWait)
+	for {
 		if ok, after := e.parkedKeys(ctx, domain); ok {
 			var fresh []string
 			for key, slot := range after {
@@ -139,26 +215,32 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 					fresh = append(fresh, slot)
 				}
 			}
-			if len(fresh) == 1 {
-				result.Slot = &fresh[0]
-				break
+			e.mu.Lock()
+			alone := !e.now().Before(l.stray)
+			e.mu.Unlock()
+			switch {
+			case len(fresh) == 1 && alone:
+				return &fresh[0]
+			case len(fresh) > 0:
+				return nil
 			}
-			if len(fresh) > 1 {
-				break
-			}
+		}
+		if !e.now().Before(until) {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return result, nil
+			return nil
 		case <-sleep(e.t.ParkPoll):
 		}
 	}
-	slot := "none"
-	if result.Slot != nil {
-		slot = *result.Slot
-	}
-	e.logCall("parked", "call_parked", c, "slot", slot)
-	return result, nil
+}
+
+// strayIn: a call of the gateway's may reach l without the gateway seeing its key, for up to Timings.ParkWait from now.
+func (e *Engine) strayIn(l *lot) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l.stray = e.now().Add(e.t.ParkWait)
 }
 
 // parkedKeys is the domain's parked calls by lot key (each with its slot), and whether the agent could be read.
