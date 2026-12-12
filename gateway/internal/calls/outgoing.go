@@ -123,26 +123,8 @@ func (e *Engine) place(c *call, p sipua.InviteParams) {
 	for ev := range out.Events() {
 		switch {
 		case ev.Dialog != nil:
-			sdp, ok := validSDP(ev.SDP)
-			e.mu.Lock()
-			c.dlg, c.state = ev.Dialog, stateActive
-			canceled = c.canceled
-			e.mu.Unlock()
-			if canceled { // the device gave up as the answer came: hang it up
-				e.end(c)
-				go ev.Dialog.Bye(context.Background())
-				return
-			}
-			if !ok {
-				e.failed.Add(1)
-				e.tell(c, protocol.Bye{CallID: c.id, Reason: "failed"})
-				e.end(c)
-				go ev.Dialog.Bye(context.Background())
-				return
-			}
-			e.answered.Add(1)
-			e.logCall("answered", "call_answered", c)
-			e.tell(c, protocol.Answered{CallID: c.id, SDP: sdp})
+			e.established(c, ev)
+			return
 		case ev.Status >= 100 && ev.Status < 200:
 			p := protocol.Progress{CallID: c.id, State: "ringing"}
 			if sdp, ok := validSDP(ev.SDP); ok && len(ev.SDP) > 0 {
@@ -169,6 +151,36 @@ func (e *Engine) place(c *call, p sipua.InviteParams) {
 			}
 			e.end(c)
 		}
+	}
+}
+
+// established records an outgoing call's answer and tells the device. FreeSWITCH's BYE may come as soon as sipua has ACKed the 200, before
+// this runs: the call is then ended already (the device was told bye), so the dialog is only forgotten and answered never follows the bye.
+func (e *Engine) established(c *call, ev sipua.Event) {
+	c.order.Lock()
+	defer c.order.Unlock()
+	sdp, ok := validSDP(ev.SDP)
+	e.mu.Lock()
+	ended, canceled := c.ended, c.canceled
+	if !ended {
+		c.dlg, c.state = ev.Dialog, stateActive
+	}
+	e.mu.Unlock()
+	switch {
+	case ended:
+		ev.Dialog.End()
+	case canceled: // the device gave up as the answer came: hang it up
+		e.end(c)
+		go ev.Dialog.Bye(context.Background())
+	case !ok:
+		e.failed.Add(1)
+		e.tell(c, protocol.Bye{CallID: c.id, Reason: "failed"})
+		e.end(c)
+		go ev.Dialog.Bye(context.Background())
+	default:
+		e.answered.Add(1)
+		e.logCall("answered", "call_answered", c)
+		e.tell(c, protocol.Answered{CallID: c.id, SDP: sdp})
 	}
 }
 

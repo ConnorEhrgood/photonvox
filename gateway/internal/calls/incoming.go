@@ -101,8 +101,12 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 			e.end(c)
 			return
 		}
+		// The order lock is held from the 200 until the dialog is recorded: FreeSWITCH's BYE, which may follow its ACK at once, then always
+		// finds c.dlg.
+		c.order.Lock()
 		dlg, confirmed, err := in.Answer(d.sdp, e.inDialog(c))
 		if err != nil {
+			c.order.Unlock()
 			d.settled(perr(protocol.ErrCallGone, "The call ended before it was answered."))
 			e.canceled.Add(1)
 			e.end(c)
@@ -111,6 +115,7 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 		e.mu.Lock()
 		c.dlg, c.state, c.local = dlg, stateActive, d.sdp
 		e.mu.Unlock()
+		c.order.Unlock()
 		d.settled(nil)
 		e.answered.Add(1)
 		e.logCall("answered", "call_answered", c)

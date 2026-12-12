@@ -4,9 +4,14 @@ package calls_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakedevice"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakefs"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 )
 
@@ -76,5 +81,69 @@ func TestDrainEndsCallsToExtensionsLike911(t *testing.T) {
 	case <-e911.Ended():
 		t.Fatal("the drain ended the 911 call")
 	default:
+	}
+}
+
+// FreeSWITCH may hang up as soon as the gateway ACKed its 200, before the gateway recorded the answer. The device then hears bye and never
+// answered after it, and no dialog is left behind in the user agent.
+func TestAByeRightAfterTheAnswerIsTheLastWord(t *testing.T) {
+	b := newBed(t)
+	b.fs.SetBehavior("7500", fakefs.Behavior{ByeOnAck: true})
+	var ls []*line
+	for i := range 6 {
+		ls = append(ls, b.add(fmt.Sprintf("u-%d", i), domainA))
+	}
+	b.push(domainA)
+	var devs []*fakedevice.Device
+	for _, l := range ls {
+		devs = append(devs, b.connect(l))
+	}
+	var wg sync.WaitGroup
+	for _, d := range devs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range limits.DeviceAttempts {
+				id := newID()
+				a, err := d.Request(context.Background(), protocol.Call{CallID: id, To: "7500", SDP: fakedevice.SDP("")})
+				if err != nil || !a.OK {
+					t.Errorf("call: %v %+v", err, a.Error)
+					return
+				}
+				for {
+					m, err := d.Next(context.Background(), "bye")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if m.Body.(protocol.Bye).CallID == id {
+						break
+					}
+				}
+				time.Sleep(250 * time.Millisecond) // under the session's message limit
+			}
+		}()
+	}
+	wg.Wait()
+	b.eventually("no dialog left in the user agent", func() bool { return b.engine.UA().Dialogs() == 0 })
+	for i, d := range devs {
+		over := map[string]bool{}
+		for _, f := range d.Frames() {
+			m, err := protocol.Decode([]byte(f), protocol.ToDevice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch body := m.Body.(type) {
+			case protocol.Bye:
+				over[body.CallID] = true
+			case protocol.Answered:
+				if over[body.CallID] {
+					t.Errorf("device %d: answered after bye for %s", i, body.CallID)
+				}
+			}
+		}
+		if n := len(b.engine.Calls(ls[i].id)); n != 0 {
+			t.Errorf("device %d: %d calls held", i, n)
+		}
 	}
 }

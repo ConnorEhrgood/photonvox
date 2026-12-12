@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
@@ -29,6 +30,11 @@ type call struct {
 	// the broader match that only exempts a call from the limits.
 	emergency bool
 	state     string
+
+	// order puts what the device is told of a call's answer before what it is told of the call's end, and makes sure the dialog of an
+	// answer that crossed FreeSWITCH's BYE is forgotten: place and ring hold it while they record the answer, the BYE's handler while it
+	// ends the call. It is taken before the engine's lock, never inside it.
+	order sync.Mutex
 
 	dlg   *sipua.Dialog   // once answered
 	out   *sipua.Outgoing // an outgoing call's INVITE
@@ -177,12 +183,18 @@ func (e *Engine) inDialog(c *call) func(*sipua.Request) {
 		switch r.Method {
 		case "BYE":
 			r.Respond(200, "OK")
+			// After the answer is recorded and told (place, ring), or before it: then the answer finds the call ended and is never told.
+			c.order.Lock()
+			defer c.order.Unlock()
 			e.mu.Lock()
-			reason := "remote_hung_up"
+			reason, ended := "remote_hung_up", c.ended
 			if c.transferring {
 				reason = "transferred"
 			}
 			e.mu.Unlock()
+			if ended {
+				return
+			}
 			e.logCall("the far end hung up", "call_ended", c, "reason", reason)
 			e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
 			e.end(c)
