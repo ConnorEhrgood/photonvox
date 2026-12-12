@@ -1,9 +1,10 @@
 // A Peer and MediaAdapter that log what the engine asks of them (docs/A1-PLAN.md §11.1 test fakes). SDP is canned; a test can make any
 // operation fail, the way a denied microphone or an SDP the browser cannot take would.
-import type { MediaAdapter, Peer, PeerFactory, PeerState, Permission } from '../src/core/media/adapter'
+import type { MediaAdapter, OfferOptions, Peer, PeerFactory, PeerState, Permission } from '../src/core/media/adapter'
 import type { IceServer } from '../src/core/protocol/messages'
 
-type Step = 'offer' | 'answer' | 'remote' | 'gather'
+/** `microphone` fails an offer or answer that needs the microphone, the way a refused one does (an offer without it never asks). */
+type Step = 'microphone' | 'offer' | 'answer' | 'remote' | 'gather'
 
 export class FakePeer implements Peer {
   readonly log: string[] = []
@@ -12,6 +13,8 @@ export class FakePeer implements Peer {
   fail: Partial<Record<Step, unknown>> = {}
   dtmf = true
   closed = false
+  /** It offered without the microphone (OfferOptions), so it never asks for it again. */
+  receiveOnly = false
   private state: ((s: PeerState) => void) | undefined
   private local = ''
   private n = 0
@@ -24,8 +27,10 @@ export class FakePeer implements Peer {
     if (this.fail[s] !== undefined) throw this.fail[s]
   }
 
-  async createOffer(o?: { iceRestart?: boolean }): Promise<string> {
-    this.log.push(o?.iceRestart ? 'offer:restart' : 'offer')
+  async createOffer(o?: OfferOptions): Promise<string> {
+    this.log.push(`offer${o?.iceRestart ? ':restart' : ''}${o?.microphone === false ? ':no_microphone' : ''}`)
+    if (o?.microphone === false) this.receiveOnly = true
+    else if (!this.receiveOnly) this.check('microphone')
     this.check('offer')
     this.local = `v=0 offer ${++this.n}`
     return this.local
@@ -33,6 +38,7 @@ export class FakePeer implements Peer {
 
   async createAnswer(): Promise<string> {
     this.log.push('answer')
+    if (!this.receiveOnly) this.check('microphone')
     this.check('answer')
     this.local = `v=0 answer ${++this.n}`
     return this.local

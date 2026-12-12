@@ -2,7 +2,7 @@
 // RTCDTMFSender for RFC 4733 digits. Audio only. Non-trickle: an offer or answer is read after bounded gathering (Guard's gathered()).
 // Electron (A2) reuses it. Everything the browser provides can be injected, so it is tested in Node with fakes (test/web/browserMedia.test.ts).
 
-import type { Direction, MediaAdapter, Peer, PeerState, Permission } from '../core/media/adapter'
+import type { Direction, MediaAdapter, OfferOptions, Peer, PeerState, Permission } from '../core/media/adapter'
 import type { IceServer } from '../core/protocol/messages'
 
 export interface BrowserMediaOptions {
@@ -50,6 +50,9 @@ class BrowserPeer implements Peer {
   private track: MediaStreamTrack | undefined
   private sender: RTCRtpSender | undefined
   private muted = false
+  private closed = false
+  /** An emergency call's peer that went on without the microphone (createOffer's `microphone: false`): it receives audio only. */
+  private receiveOnly = false
   private stopPlaying: (() => void) | undefined
 
   constructor(o: Required<BrowserMediaOptions>, iceServers: IceServer[]) {
@@ -64,13 +67,7 @@ class BrowserPeer implements Peer {
   /** The microphone, asked for once, when the first offer or answer needs it; its track joins the call (an offer's audio m-line if any). */
   private microphone(): Promise<void> {
     this.mic ??= this.o.mediaDevices.getUserMedia({ audio: AUDIO, video: false }).then(
-      (stream) => {
-        const track = stream.getAudioTracks()[0]
-        if (track === undefined) throw new MediaFailure('microphone', 'no microphone track')
-        track.enabled = !this.muted
-        this.track = track
-        this.sender = this.pc.addTrack(track, stream)
-      },
+      (stream) => this.use(stream),
       (err: unknown) => {
         throw new MediaFailure('microphone', err instanceof Error ? err.name : 'getUserMedia failed')
       },
@@ -78,15 +75,44 @@ class BrowserPeer implements Peer {
     return this.mic
   }
 
-  async createOffer(o?: { iceRestart?: boolean }): Promise<string> {
-    await this.microphone()
+  /**
+   * The granted stream's first audio track joins the call. When the call ended while the browser asked (the user allowed the microphone
+   * after the desk phone answered, say), or the connection will not take the track, every track of the stream is stopped at once: the
+   * microphone is never left captured by a call that is gone.
+   */
+  private use(stream: MediaStream): void {
+    const release = (what: string, message: string): MediaFailure => {
+      for (const t of stream.getTracks()) t.stop()
+      return new MediaFailure(what, message)
+    }
+    if (this.closed) throw release('closed', 'the call ended before the microphone was granted')
+    const track = stream.getAudioTracks()[0]
+    if (track === undefined) throw release('microphone', 'no microphone track')
+    try {
+      this.sender = this.pc.addTrack(track, stream)
+    } catch (err) {
+      throw release('microphone', err instanceof Error ? err.name : 'addTrack failed')
+    }
+    track.enabled = !this.muted
+    this.track = track
+  }
+
+  /** Receives audio only, from here on: an emergency call whose microphone could not be had (OfferOptions). */
+  private withoutMicrophone(): void {
+    this.receiveOnly = true
+    if (this.pc.getTransceivers().length === 0) this.pc.addTransceiver('audio', { direction: 'recvonly' })
+  }
+
+  async createOffer(o?: OfferOptions): Promise<string> {
+    if (o?.microphone === false) this.withoutMicrophone()
+    else if (!this.receiveOnly) await this.microphone()
     const offer = await this.pc.createOffer({ iceRestart: o?.iceRestart === true })
     await this.pc.setLocalDescription(offer)
     return offer.sdp ?? ''
   }
 
   async createAnswer(): Promise<string> {
-    await this.microphone()
+    if (!this.receiveOnly) await this.microphone()
     const answer = await this.pc.createAnswer()
     await this.pc.setLocalDescription(answer)
     return answer.sdp ?? ''
@@ -114,9 +140,10 @@ class BrowserPeer implements Peer {
     return this.pc.localDescription?.sdp ?? ''
   }
 
-  /** Every transceiver is audio (the device never offers video), so hold changes them all. */
+  /** Every transceiver is audio (the device never offers video), so hold changes them all. Without the microphone nothing is sent either way. */
   setDirection(d: Direction): void {
-    for (const t of this.pc.getTransceivers()) t.direction = d
+    const direction: RTCRtpTransceiverDirection = !this.receiveOnly ? d : d === 'sendrecv' ? 'recvonly' : 'inactive'
+    for (const t of this.pc.getTransceivers()) t.direction = direction
   }
 
   setMuted(m: boolean): void {
@@ -145,6 +172,7 @@ class BrowserPeer implements Peer {
   }
 
   close(): void {
+    this.closed = true
     this.track?.stop()
     this.stopPlaying?.()
     this.pc.close()

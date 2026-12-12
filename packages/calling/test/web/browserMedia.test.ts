@@ -52,7 +52,14 @@ class FakePc {
     if (d.type === 'offer') this.transceivers.push({ direction: 'recvonly', sender: new FakeSender(), receiver: { track: { kind: 'audio' } } })
   }
 
+  addTransceiver(kind: string, init: { direction: string }): Transceiver {
+    const t = { direction: init.direction, sender: new FakeSender(), receiver: { track: { kind } } }
+    this.transceivers.push(t)
+    return t
+  }
+
   addTrack(track: unknown): FakeSender {
+    if (this.closed) throw new DOMException('The RTCPeerConnection is closed.', 'InvalidStateError')
     let t = this.transceivers.find((x) => x.sender.track === null)
     if (t === undefined) {
       t = { direction: 'sendrecv', sender: new FakeSender(), receiver: { track: { kind: 'audio' } } }
@@ -100,7 +107,11 @@ class FakeTrack {
 
 const ICE = [{ urls: ['stun:10.10.0.60:3478'] }]
 
-function setup(over: Partial<BrowserMediaOptions> & { track?: FakeTrack | null; deny?: unknown } = {}) {
+/** A granted stream: its audio track (or none), and any other tracks it holds. */
+const streamOf = (track: FakeTrack | null, others: FakeTrack[] = []): MediaStream =>
+  ({ getAudioTracks: () => (track === null ? [] : [track]), getTracks: () => [...(track === null ? [] : [track]), ...others] }) as unknown as MediaStream
+
+function setup(over: Partial<BrowserMediaOptions> & { track?: FakeTrack | null; deny?: unknown; others?: FakeTrack[]; grant?: Promise<void> } = {}) {
   FakePc.made = []
   const track = over.track === undefined ? new FakeTrack() : over.track
   const asked: unknown[] = []
@@ -110,8 +121,9 @@ function setup(over: Partial<BrowserMediaOptions> & { track?: FakeTrack | null; 
     mediaDevices: {
       getUserMedia: async (c?: MediaStreamConstraints) => {
         asked.push(c)
+        await over.grant // the user answering the browser's prompt
         if (over.deny !== undefined) throw over.deny
-        return { getAudioTracks: () => (track === null ? [] : [track]) } as unknown as MediaStream
+        return streamOf(track, over.others)
       },
     },
     permissions: { query: async () => ({ state: 'granted' }) as PermissionStatus },
@@ -179,8 +191,47 @@ describe('browserMedia', () => {
     expect([(e as MediaFailure).what, (e as MediaFailure).message]).toEqual(['microphone', 'NotAllowedError'])
     const odd = setup({ deny: 'no' })
     expect(((await odd.peer.createAnswer().catch((x: unknown) => x)) as MediaFailure).message).toBe('getUserMedia failed')
-    const none = setup({ track: null })
+    const other = new FakeTrack()
+    const none = setup({ track: null, others: [other] })
     expect(((await none.peer.createOffer().catch((x: unknown) => x)) as MediaFailure).message).toBe('no microphone track')
+    expect(other.stopped).toBe(true)
+  })
+
+  it('a microphone granted after the call ended is stopped at once, never left captured', async () => {
+    let allow = (): void => undefined
+    const { peer, track, pc } = setup({ grant: new Promise<void>((resolve) => { allow = resolve }) })
+    const answering = peer.createAnswer().catch((x: unknown) => x)
+    peer.close() // the desk phone answered while the browser's prompt was up
+    allow()
+    const e = (await answering) as MediaFailure
+    expect([e.what, (track as FakeTrack).stopped, pc.transceivers.length]).toEqual(['closed', true, 0])
+  })
+
+  it('a track the connection will not take is stopped, and the failure names the microphone', async () => {
+    const { peer, pc, track } = setup()
+    pc.closed = true // closed under it (addTrack throws InvalidStateError)
+    const e = (await peer.createOffer().catch((x: unknown) => x)) as MediaFailure
+    expect([e.what, e.message, (track as FakeTrack).stopped]).toEqual(['microphone', 'InvalidStateError', true])
+    const odd = setup()
+    odd.pc.addTrack = () => { throw 'no' }
+    expect(((await odd.peer.createOffer().catch((x: unknown) => x)) as MediaFailure).message).toBe('addTrack failed')
+  })
+
+  it('an offer without the microphone receives audio only, and never asks for it again', async () => {
+    const { peer, pc, asked } = setup({ deny: new DOMException('Permission denied', 'NotAllowedError') })
+    expect(((await peer.createOffer().catch((x: unknown) => x)) as MediaFailure).what).toBe('microphone')
+    expect(await peer.createOffer({ microphone: false })).toBe('v=0 offer')
+    expect(pc.transceivers.map((t) => [t.direction, t.sender.track])).toEqual([['recvonly', null]])
+    await peer.createOffer({ iceRestart: true })
+    await peer.createOffer({ microphone: false }) // one audio transceiver, however often
+    expect(pc.transceivers).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    peer.setDirection('sendonly')
+    expect(pc.transceivers[0]?.direction).toBe('inactive')
+    peer.setDirection('sendrecv')
+    expect(pc.transceivers[0]?.direction).toBe('recvonly')
+    expect(await peer.createAnswer()).toBe('v=0 answer')
+    expect(asked).toHaveLength(1)
   })
 
   it('gathered: at once when complete, on the change to complete, or after maxMs', async () => {
