@@ -2032,6 +2032,12 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
   - `scripts/rehearse-deploy.sh` is still not run (it builds images on LXC 800).
 - **Done-when:** no page changed in WP11 (the web's source is untouched; only the screenshot script `web/scripts/dashboard-shots.mjs`
   gained a size), so there was nothing to look at in three sizes.
+- **Full run after the review's fixes** (2026-12-12, on the tree of commit 84d859b): the same command, all green: inventory parsers, the
+  LXC 800 guards (60), the API's pure tests, the agent 129, the simulator 17, the engine scripts 174 (the eight new: `calls.sql` and
+  `records.sql` on PostgreSQL, the waits, S9's script, the runbooks), vox-gateway with its coverage gate, `@photonvox/calling` 1083, the
+  web's types and 616 tests at 99.05 / 93.88 / 98.56 / 99.5, and the API on LXC 800 with coverage: 2523 passed, 7 skipped, all 36
+  CRITICAL modules at 100%. The new tests failed on the docs before the fixes (the runbook ones against the previous commit's tree).
+  `dashboard-shots.mjs` was run on the web's fictional fixture answers: three shots, 820×1180 looked at, no horizontal scroll.
 - **Full run** (2026-12-12, on the tree of commit 254eb5d): `VOX_TEST_DIR=/root/vox-test/wp11 VOX_TEST_PROJECT=photonvox-test-wp11
   scripts/test-all.sh` all green: inventory parsers, the LXC 800 guards (60), the API's pure tests (1795 passed, 3 skipped), the agent 129,
   the simulator 17, the engine scripts 166 (`test_step5_staging.py` among them), vox-gateway with its coverage gate, `@photonvox/calling`
