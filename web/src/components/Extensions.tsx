@@ -117,6 +117,7 @@ export function Extensions() {
 
 function Row({ r, tz, site, to }: { r: ExtensionRow; tz?: string; site: boolean; to: string }) {
   const devices = devicesLine(r.engine.devices)
+  const plain = r.verdict.words === `${verdictLabel(r.verdict)}.`         // "Working." beside the badge "Working": say only since when
   return (
     <tr>
       <td className="pv-who" data-label="Extension">
@@ -125,7 +126,7 @@ function Row({ r, tz, site, to }: { r: ExtensionRow; tz?: string; site: boolean;
       </td>
       <td data-label="Status">
         <VerdictBadge v={r.verdict} />{r.listed && !r.monitored && r.state !== 'never_seen' && <> <ToneBadge tone="neutral">Not monitored</ToneBadge></>}
-        <br /><small className="ph-hint">{r.verdict.words}{since(r.verdict.since, tz)}</small>
+        <br /><small className="ph-hint">{plain ? (r.verdict.since ? `Since ${whenIn(r.verdict.since, tz)}` : null) : <>{r.verdict.words}{since(r.verdict.since, tz)}</>}</small>
       </td>
       <td data-label="Phone system">{r.engine.words ?? '—'}{devices && <><br /><small className="ph-hint">{devices}</small></>}</td>
       <td data-label="Grandstream"><ToneBadge tone={r.gdms.tone}>{r.gdms.words}</ToneBadge>

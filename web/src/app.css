@@ -257,8 +257,13 @@
 .pv-ext .pv-dash-from { margin: 0 0 0.75rem; }
 .pv-ext-table td { overflow-wrap: anywhere; }
 .pv-ext-table .ph-badge + .ph-badge { margin-left: 0.25rem; }
+@media (max-width: 720px) {     /* stacked: room for "Grandstream" and "Phone system" as the cells' labels */
+  .pv-ext-table td { padding-left: 7.75rem; }
+  .pv-ext-table td::before { margin-left: -7.75rem; width: 7.25rem; }
+}
 .pv-added { margin-top: 1rem; }
 .pv-ext-page { display: grid; gap: 1.25rem; max-width: 64rem; }
+.pv-ext-page > * { min-width: 0; }           /* a grid item never widens the page past a phone's screen (the select's long option) */
 .pv-ext-page > .ph-page-header, .pv-ext-page > p { margin: 0; }
 .pv-ext-where { margin-top: -0.75rem !important; }
 .pv-ext-verdict { padding: 1rem 1.1rem; display: grid; gap: 0.6rem; overflow-wrap: anywhere; }
@@ -271,6 +276,7 @@
 .pv-ext-part > p { margin: 0.25rem 0 0.5rem; }
 .pv-ext-gdms { padding: 0.6rem 0.9rem; overflow-wrap: anywhere; }
 .pv-ext-expect { max-width: 26rem; }
+.pv-ext-expect select { width: 100%; max-width: 100%; box-sizing: border-box; }
 .pv-ext-later li { display: flex; gap: 0.35rem 0.75rem; align-items: baseline; flex-wrap: wrap; }
 .pv-ext-history li { display: grid; grid-template-columns: 10rem 1fr; gap: 0.75rem; }
 .pv-ext-history time { color: var(--text-dim); font-variant-numeric: tabular-nums; }

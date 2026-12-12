@@ -313,10 +313,12 @@ describe('sites set up for phones', () => {
     await userEvent.selectOptions(within(dialog).getByLabelText('A 911 call from here shows'), '+17245550123')
     await userEvent.selectOptions(within(dialog).getByLabelText('Other calls show'), '+17245550123')
     await userEvent.selectOptions(within(dialog).getByLabelText('Office hours'), 'office')
+    await userEvent.selectOptions(within(dialog).getByLabelText('While a user’s phones are offline, calls to them'), 'none')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('911 shows +17245550123')).toBeInTheDocument()
     expect(calls.find((c) => c.path.endsWith('/s2/emergency-locations'))!.body).toEqual({ key: 'main', street: '2 Mill Road', unit: '', city: 'Asheville', state: 'NC', zip: '28801' })
-    expect(saved[0].sites!.s2).toEqual({ emergency_location: 'main', emergency_number: '+17245550123', caller_id: '+17245550123', hours: 'office' })
+    expect(saved[0].sites!.s2).toEqual({ emergency_location: 'main', emergency_number: '+17245550123', caller_id: '+17245550123', hours: 'office',
+      unreachable: 'none' })
   })
 
   it('a site with an address already keeps it; a site with no numbers yet is told; a failure is shown', async () => {

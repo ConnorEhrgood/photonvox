@@ -34,7 +34,7 @@ const ROWS = [
     engine: { registered: true, words: 'Registered', devices: [{ class: 'gizmo', name: 'Gizmo 3000' }] } }),
   row({ id: 'e103', extension: '103', name: 'Yan Youth', state: 'never_seen', verdict: verdict({ code: 'app_only', tone: 'info', words: 'Only the PhotonVox app is connected.', since: null }),
     engine: { registered: false, words: 'No phone registered', devices: [{ class: 'app', name: 'PhotonVox app' }] } }),
-  row({ id: 'e150', extension: '150', name: 'Side gate', kind: 'door', site: 's2', site_name: 'Annex', monitored: false, state: 'working',
+  row({ id: 'e150', extension: '150', name: 'Side gate', kind: 'door', site: 's2', site_name: 'Annex', monitored: false, state: 'working', verdict: verdict({ since: null }),
     gdms: { state: 'stale', tone: 'neutral', words: 'Not checked recently', since: '2026-11-12T19:00:00Z', phones: 1 } }),
 ]
 const LIST = (o: Partial<ExtensionList> = {}): ExtensionList => ({ published: true, site: null, sites: SITES, timezone: 'America/New_York', summary: summary(),
@@ -86,6 +86,8 @@ describe('the Phones page’s extensions', () => {
     expect(rows[0]).toHaveTextContent('Not connected: the phone, its network cable or its power. (since 2:58 PM)')
     expect(within(rows[0]).getByRole('link', { name: 'Olive Office' })).toHaveAttribute('href', '/org/t1/phones/ext/102')
     expect(rows[1]).toHaveTextContent('RegisteredGrandstream GXP2170 · PhotonVox app')
+    expect(within(rows[1]).getAllByRole('cell')[1].textContent).toBe('WorkingSince 1:00 PM')        // never "Working. Working."
+    expect(within(rows[4]).getAllByRole('cell')[1].textContent).toBe('Working Not monitored')
     expect(rows[2]).toHaveTextContent('Gizmo 3000 (Device)')                                    // a kind this page does not know yet: a generic row
     expect(within(rows[2]).getAllByText('Registered')[0]).toHaveClass('ph-badge-info')          // working where the engine doesn't ping
     expect(within(rows[3]).getByText('App only')).toBeInTheDocument()
