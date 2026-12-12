@@ -38,6 +38,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 )
 
 const (
@@ -452,4 +453,92 @@ func TestThePublicPortKeepsNoIdleConnection(t *testing.T) {
 		}
 		conn.Close()
 	}
+}
+
+// The public port holds at most session.PendingPerIP connections from one address that have not upgraded (P12 security review,
+// 2026-12-12). Keep-alive off was not enough: every TLS connection could still wait up to ReadHeaderTimeout (10 s) for its handshake and
+// request, with no cap on how many, so one address could open thousands of silent connections a second and hold them past MemoryMax or
+// LimitNOFILE (the unit would then be killed, and after five kills in 300 s stay stopped). Beyond the cap a connection is closed at once,
+// before its handshake; a connection that closes or upgrades gives its place back (an upgraded socket counts under the hub's caps).
+func TestThePublicPortCapsConnectionsBeforeTheUpgrade(t *testing.T) {
+	g := newGateway(t)
+	cfg, err := config.Load(g.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := config.LoadCertificate(cfg.TLSCert, cfg.TLSKey)
+	logs := &syncBuffer{}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, cert, logx.New(logs, slog.LevelInfo), g.admin, g.public) }()
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			c.Close()
+		}
+		stop()
+		<-done
+	}()
+	silent := func() net.Conn { // a connection that sends nothing, not even a TLS ClientHello
+		t.Helper()
+		c, err := net.Dial("tcp", g.public.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	closedAtOnce := func(c net.Conn) bool { // well under ReadHeaderTimeout
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, err := c.Read(make([]byte, 1))
+		return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	stillHeld := func(c net.Conn) bool {
+		c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		return errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	for range session.PendingPerIP - 1 {
+		held = append(held, silent())
+	}
+	// An upgrade from the same address while those are held: it takes the last place, and gives it back once upgraded.
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: g.pool}}}
+	dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ws, _, err := websocket.Dial(dctx, "wss://"+g.public.Addr().String()+"/v1/device",
+		&websocket.DialOptions{Subprotocols: []string{protocol.Subprotocol}, HTTPClient: client})
+	cancel()
+	if err != nil {
+		t.Fatalf("an upgrade with %d connections held: %v", session.PendingPerIP-1, err)
+	}
+	defer ws.CloseNow()
+	last := silent()
+	held = append(held, last)
+	if !stillHeld(last) {
+		t.Fatal("the upgraded socket still holds a place before the upgrade")
+	}
+	over := silent()
+	defer over.Close()
+	if !closedAtOnce(over) {
+		t.Fatalf("connection %d from one address was not closed at once", session.PendingPerIP+1)
+	}
+	for _, c := range held {
+		if !stillHeld(c) {
+			t.Fatal("a connection within the cap was closed")
+		}
+	}
+	waitFor(t, logs, `"event":"connection_refused"`)
+	// One closed by its client gives its place back.
+	held[0].Close()
+	held = held[1:]
+	var again net.Conn
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		again = silent()
+		if stillHeld(again) {
+			break
+		}
+		again.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("a closed connection's place was not given back")
+		}
+	}
+	held = append(held, again)
 }

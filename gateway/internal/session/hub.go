@@ -46,6 +46,14 @@ const (
 	RetryAfterSpanMS = 3000
 )
 
+// Connections to the public port that have not upgraded yet, held at most this many per address (IPv6 by /64) and in all: cmd/vox-gateway
+// wraps its listener in limits.Listener, which closes more at accept, before their TLS handshake (P12 review, 2026-12-12: before, nothing
+// capped them until ReadHeaderTimeout closed each). An upgraded socket counts under SocketsPerIP and Config.MaxSessions instead.
+const (
+	PendingPerIP = 20
+	PendingTotal = 1000
+)
+
 // FailedWindow is the failed-connect window and block (§10.4: 10 failed connects in 15 minutes, then 4429 for 15 minutes).
 const FailedWindow = 15 * time.Minute
 
