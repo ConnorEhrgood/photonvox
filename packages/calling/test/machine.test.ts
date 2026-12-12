@@ -286,14 +286,27 @@ const ROWS: Row[] = [
   ['resuming', {}, resumed('active'), 'resuming making=resume | timer_cancel'],
 
   // ---- transferring (from active) ----
-  ...commonRows('transferring', 'transferring pending=transfer'),
+  // The gateway holds FreeSWITCH's bye until the transfer's result (§10.6 as built): while the ack is awaited, a bye other than
+  // transferred is the failure's, and the call ends saying the transfer failed with the call gone (P6b, 2026-12-12).
+  ...commonRows('transferring', 'transferring pending=transfer').filter(([, , e]) => e.type !== 'bye'),
+  ['transferring', {}, { type: 'bye' }, ENDED('remote_hung_up', 'notice:transfer_failed')],
+  ['transferring', {}, { type: 'bye', reason: 'hung_up' }, ENDED('remote_hung_up', 'notice:transfer_failed')],
+  ['transferring', {}, { type: 'bye', reason: 'remote_hung_up', sip_status: 403 }, ENDED('remote_hung_up', 'notice:transfer_failed')],
+  ['transferring', {}, { type: 'bye', reason: 'failed', sip_status: 503 }, ENDED('failed', 'notice:transfer_failed')],
+  ['transferring', {}, { type: 'bye', reason: 'shutdown' }, ENDED('shutdown', 'notice:transfer_failed')],
   ['transferring', {}, { type: 'bye', reason: 'transferred' }, ENDED('transferred')],
+  // Acked: the transfer went through, so a later bye is only the call's end.
+  ['transferring', { pending: undefined }, { type: 'bye', reason: 'transferred' }, ENDED('transferred')],
+  ['transferring', { pending: undefined }, { type: 'bye' }, ENDED('remote_hung_up')],
+  ['transferring', { pending: undefined }, { type: 'bye', reason: 'failed', sip_status: 503 }, ENDED('failed', 'notice:call_failed')],
   ['transferring', {}, { type: 'reoffer', sdp: SDP2 }, 'transferring pending=transfer | answer_reoffer'],
   ['transferring', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
   ['transferring', {}, ok('transfer'), 'transferring |'],
   ['transferring', {}, err('transfer', 'not_allowed', 403), 'active | notice:transfer_failed'],
   ['transferring', { before: 'held' }, late('transfer'), 'held | notice:transfer_failed'],
   ['transferring', { pending: undefined }, { type: 'transfer_progress', status: 'failed', sip_status: 486 }, 'active | notice:transfer_failed'],
+  // While the ack is awaited it is the result: a failure's progress waits for it (or for a bye that says the call is gone).
+  ['transferring', {}, { type: 'transfer_progress', status: 'failed', sip_status: 486 }, 'transferring pending=transfer |'],
   ['transferring', { pending: undefined }, { type: 'transfer_progress', status: 'done' }, 'transferring |'],
   ['transferring', {}, resumed('none'), ENDED('lost')],
   ['transferring', { emergency: true }, resumed('none'), ORPHANED('active')],
@@ -580,6 +593,27 @@ describe('making calls', () => {
     const failed = step(waiting.call, err('park', 'call_gone', 481))
     expect(failed.effects.map(effect)).toEqual(['send:bye.hung_up'])
     expect(step(failed.call, err('bye', 'call_gone')).call.reason).toBe('hung_up')
+  })
+
+  it("a transfer's ack is its result; one that failed with the call gone says both, in either of the gateway's orders (P6b, 2026-12-12)", () => {
+    const out = step(at('active'), { type: 'transfer', to: '9005550100' }).call
+    // FreeSWITCH reports the failure and the call stays: back to active, the error and its status in the notice.
+    const refused = step(step(out, { type: 'transfer_progress', status: 'failed', sip_status: 403 }).call, err('transfer', 'not_allowed', 403))
+    expect([refused.call.state, refused.call.pending]).toEqual(['active', undefined])
+    expect(refused.effects).toEqual([{ kind: 'notice', call: ID, notice: { code: 'transfer_failed', error: 'not_allowed', sip_status: 403 } }])
+    // FreeSWITCH had hung up the call: the gateway tells the bye before the ack, the progress before or after it.
+    for (const first of [[], [{ type: 'transfer_progress', status: 'failed', sip_status: 403 } as Event]]) {
+      let c = out
+      for (const e of first) c = step(c, e).call
+      const gone = step(c, { type: 'bye', reason: 'remote_hung_up', sip_status: 403 })
+      expect([gone.call.state, gone.call.reason]).toEqual(['ended', 'remote_hung_up'])
+      expect(gone.effects).toContainEqual({ kind: 'notice', call: ID, notice: { code: 'transfer_failed', error: 'call_gone', sip_status: 403 } })
+      expect(step(gone.call, err('transfer', 'call_gone', 403)).effects).toEqual([])
+    }
+    // Done: transferred, the ack before or after the bye.
+    expect(step(step(out, ok('transfer')).call, { type: 'bye', reason: 'transferred' }).call.reason).toBe('transferred')
+    const byeFirst = step(out, { type: 'bye', reason: 'transferred' })
+    expect([byeFirst.call.reason, byeFirst.effects.some((x) => x.kind === 'notice')]).toEqual(['transferred', false])
   })
 
   it('resumable: the calls a new session should take over', () => {

@@ -60,6 +60,33 @@ describe('against vox-gateway-testbed', () => {
     }
   }, 30_000)
 
+  // P6b (2026-12-12): the gateway acks a transfer with its result, so one the engine refuses keeps the call and says why (L2 on CT 610 found
+  // the device told ok on the REFER's 202). The testbed's fakefs reports 403 for a transfer to its refuse number, and 200 for any other.
+  it('transfers a call; a transfer the engine refuses keeps the call and says so', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    if (tb.refuse === undefined) return ctx.skip('this testbed names no number it refuses a transfer to')
+    const { client, engine } = await device(tb.url, tb.deviceId)
+    const notices: [string, Notice][] = []
+    engine.on({ notice: (c, n) => notices.push([c, n]) })
+    try {
+      client.start()
+      await until('ready', () => client.state === 'ready')
+      const r = engine.dial(tb.answer)
+      const id = (r as { call: string }).call
+      await until('answered', () => engine.list().some((c) => c.id === id && c.state === 'active'))
+      expect(engine.transfer(id, tb.refuse)).toEqual({ ok: true })
+      await until('refused', () => notices.some(([c, n]) => c === id && n.code === 'transfer_failed'))
+      expect(notices).toContainEqual([id, { code: 'transfer_failed', error: 'not_allowed', sip_status: 403 }])
+      expect(engine.list().find((c) => c.id === id)?.state).toBe('active')
+      expect(engine.transfer(id, '202')).toEqual({ ok: true })
+      await until('transferred', () => engine.history().some((c) => c.id === id))
+      expect(engine.history()[0]).toMatchObject({ id, reason: 'transferred' })
+    } finally {
+      engine.dispose()
+      client.stop()
+    }
+  }, 30_000)
+
   // The A1 harness's finding (2026-12-12): FreeSWITCH (fakefs too) hangs up the parked leg before the gateway has found the slot. The gateway
   // tells the device that bye at once and the slot in the park's ack after it; the call waits for the ack in `ending` (§11.6).
   it('parks a call: the slot reaches the device, and a pickup takes the call back', async (ctx) => {
