@@ -14,7 +14,8 @@ schema refuse a document that breaks them; tests/api/test_console_feed_api.py va
   - `gdms` is `not_connected`: no GDMS reading reaches the feed before Step 4 adds desk phones to `phones[]` (STEP5-PLAN §3.13).
 - **A site's `phonesOffline` and `outage` are null together** while the engine source is not ok, while the engine reports itself broken (the
   pane's `engine_down`: its verdicts read unknown), and while the rules hold the site `unknown`. `outage` is the site's state now (§3.5),
-  told only beside its `site_offline` problem; a stored state that says outage without it is not known either.
+  told only beside its `site_offline` problem and while all of at least 2 of its phones (by the published document now) are still down;
+  a stored state that says outage otherwise is not known either.
 - **Today's PhotonConsole point keys come from the same figures** (contract/console-feed/points.py): `registered` follows PhotonConsole's
   rule (some registration answers FreeSWITCH's pings: `system_status.registrations`, collector.registrations), every extension of
   `v_extensions` is listed (`system_status.usage`, usage.py), and so is any other extension with a registration (kind `other`). A door
@@ -156,13 +157,18 @@ def _verdict(e: Optional[Endpoint], engine_ok: bool, view: pane.View, site: str,
 
 
 def _site(st: pane.Stored, sid: str, name: str, eps: List[Endpoint], shown: bool, listed: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """`eps` are the site's endpoints by the published document read now; the site's state is the rules' at the monitor's last round. A
+    stored outage is told only while it still holds for them: all of at least 2 down (a phone kept up only by an unrecognized second device
+    counts as down, as the site rule counts it) and its `site_offline` problem listed. A version published since the round that moved or
+    removed one of its phones makes it not known until the next round."""
     members = rules.site_members(eps)
     offline: Optional[int] = None
     outage: Optional[bool] = None
     if shown:
         state = pane.site_state(st, sid, eps)
         if state == "outage":
-            if any(p["code"] == "site_offline" and p["siteId"] == sid for p in listed):
+            down = len(members) >= 2 and all(e.state == "offline" or rules.kept_by_unknown(e) for e in members)
+            if down and any(p["code"] == "site_offline" and p["siteId"] == sid for p in listed):
                 offline, outage = len(members), True
         elif state != "unknown":
             offline, outage = sum(1 for e in members if e.state == "offline"), False

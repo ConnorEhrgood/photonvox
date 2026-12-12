@@ -333,6 +333,20 @@ def test_a_site_outage_is_told_only_beside_its_problem():
     doc = valid(feed.document(org, alone, tz, NOW))
     assert _sites(doc)[1] == ("Chicago plant", 2, None, None), "a stored outage without its problem is not known"
     assert "site_77777777777747778777777777777777_outage" not in readings(doc, proposed_points=True)
+    # A version published since the monitor's round moved or removed one of the outage's two phones: until the next round, the stored
+    # outage no longer holds for the site's phones now (all of at least 2), so it is not known; never an outage at a one-phone site.
+    ohio = system.site_order[0]
+    moved = tuple(replace(x, site_id=ohio) if x.extension == "301" else x for x in system.specs)
+    removed = tuple(x for x in system.specs if x.extension != "301")
+    for specs, columbus in ((moved, ("Columbus office", 2, 1, False)), (removed, ("Columbus office", 1, 0, False))):
+        doc = valid(feed.document(org, replace(system, specs=specs), tz, NOW))
+        assert _sites(doc) == [columbus, ("Chicago plant", 1, None, None)]
+        assert "site_77777777777747778777777777777777_outage" not in readings(doc, proposed_points=True)
+    # One kept up only by an unrecognized second device counts as down, as the site rule counts it.
+    kept = replace(system.stored.endpoints[4], state="working", devices=(replace(DESK, cls="unknown", ua="Odd/1"),), companions=("Odd/1",))
+    assert rules.kept_by_unknown(kept)
+    held = replace(system, stored=replace(system.stored, endpoints=system.stored.endpoints[:4] + (kept,) + system.stored.endpoints[5:]))
+    assert _sites(valid(feed.document(org, held, tz, NOW)))[1] == ("Chicago plant", 2, 2, True)
 
 
 def test_a_site_the_rules_hold_reads_null_while_the_engine_is_seen():
