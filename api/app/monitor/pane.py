@@ -13,13 +13,15 @@ apply, and counts:
 - `phones`: the Phones card. A phone is an endpoint the rules monitor (rules.site_members: a user's extension or a door station that a
   fixed device has used, or that an admin marked "expected"). An extension no phone has used is "without a phone", never "offline"
   (decision 5): Hickory's "7 of 10" becomes "7 of 7 online · 3 extensions without a phone". The PhotonVox app and softphones never make
-  a phone online (classify); app registrations are counted on their own.
+  a phone online (classify); app registrations are counted on their own. Phones the rules hold unknown (the engine restarted or is
+  reconnecting phones, PhotonVox is checking whether the site or the engine is the cause, or a read is missing) are "being checked", with
+  the rules' words for why (§3.1: "The phone engine restarted; phones are reconnecting."), never offline and never counted as down.
 - `troubles`: the organization's open customer problems at the person's sites (and those with no site: the engine, the carrier), the
   most urgent first. Staff problems never reach this module.
 - `org_line` and `across`: /v1/summary's line for one organization (with its sites) and across every organization a person reaches.
 
-Hooks (§3.13): GDMS reaches `phone_verdict` with Step 4 (`gdms` is None here, and `sources.gdms` reads not_connected); A1's app devices are
-`Endpoint.app_devices`, never a desk phone.
+Hooks (§3.13): GDMS reaches `phone_verdict` with Step 4 (`gdms` is None here, and the route's `sources.gdms` says only whether Photon's
+GDMS account is connected); A1's app devices are `Endpoint.app_devices`, never a desk phone.
 """
 from __future__ import annotations
 
@@ -41,6 +43,13 @@ BLIND_WORDS = "We can't see this phone system right now."
 NEVER_WORDS = "Expected, but no phone has connected to it yet."
 NOT_MONITORED = "phones not monitored yet"          # /v1/summary before the monitor has read the phone system
 SUMMARY_MAX = 120                                   # the summary contract's maxLength
+# Where the profile does not ping, presence is "registered" (decision 4): the card says once that a pulled cable shows only as the
+# registration expires (the tail of rules.phone_verdict's words for working_unverified; tests/unit/test_monitor_pane.py keeps them level).
+UNVERIFIED_WORDS = "This engine doesn't ping phones, so a pulled cable shows only when the registration expires."
+SOME_UNVERIFIED_WORDS = "This engine doesn't ping some of these phones, so a pulled cable there shows only when the registration expires."
+# Why phones read unknown, the engine's own word first (rules.HOLD_REASONS), then PhotonVox's silence; and the summary's few words for it.
+CHECKING_ORDER = {"engine": 0, "held": 1, "stale": 2, "blind": 3}
+CHECKING_SHORT = {"restarted": "the phone engine restarted", "engine": "the phone engine is reconnecting phones"}
 
 # The kinds that make an organization's line `down` (its calls or 911 are affected); the others need a look (`attention`).
 DOWN_KINDS = frozenset({"site_offline", "engine_down", "trunk_trouble", "emergency_route_down"})
@@ -51,6 +60,9 @@ SEVERITY_RANK = {"error": 0, "warning": 1}
 SHORT = {"engine_down": "Photon's phone engine isn't working right", "emergency_route_down": "911 calls will not go through right now",
          "trunk_trouble": "outside calls are not getting through", "emergency_call": "911 was called",
          "emergency_address_invalid": "a 911 address needs fixing"}
+# A 933 call (the 911 address check, made after every change to production) opens an emergency_call too (collector.emergency_want). It is
+# shown, never told as "911 was called", and needs no one's attention (§3.7: "Only 911; 933 is shown with no email").
+ADDRESS_CHECK = "933 was called (the 911 address check)"
 
 
 @dataclass(frozen=True)
@@ -64,6 +76,7 @@ class Stored:
     instance_since: Optional[datetime] = None
     sites: Mapping[str, str] = field(default_factory=dict)      # site id -> the state the rules last gave it (instance_health.rules_state)
     problems: Tuple[Problem, ...] = ()          # the organization's open customer problems (cleared ones inside their hold too)
+    restarted_at: Optional[datetime] = None     # FreeSWITCH's latest restart (instance_health.rules_state): §3.1's restart sentence for its grace
 
 
 @dataclass(frozen=True)
@@ -128,9 +141,25 @@ def _site_words(state: str, outage: bool, c: Mapping[str, Optional[int]]) -> Tup
         return "down", f"Lost its connection · {on} of {total} phones online"
     if state in ("some_offline", "phone_or_site"):
         return "attention", f"{on} of {total} phones online"
-    if state == "unknown":
+    if state == "unknown" and c["unknown"]:
         return "unknown", "Checking the phones"
-    return "ok", f"{on} of {total} phones online"
+    # the rules still hold the site (an engine event's grace) but every one of its phones reads again: what they read, never "checking"
+    return ("attention" if c["offline"] else "ok"), f"{on} of {total} phones online"
+
+
+def checking(st: Stored, members: Sequence[Endpoint], now: datetime, instance: str = "ok") -> Optional[Dict[str, Any]]:
+    """Why phones read unknown, in the rules' words, when any do (None otherwise): within ENGINE_GRACE_S of FreeSWITCH restarting, §3.1's
+    "The phone engine restarted; phones are reconnecting."; else the engine's own word first (rules.UNKNOWN_WORDS), then PhotonVox checking
+    whether the site or the engine is the cause (HELD_WORDS), then a missing read, then PhotonVox unable to see. `since`: the restart, else
+    the earliest of those phones."""
+    held = [e for e in members if e.state == "unknown"]
+    if not held:
+        return None
+    first = min(held, key=lambda e: CHECKING_ORDER.get(e.reason or "", len(CHECKING_ORDER)))
+    restart = first.reason != "blind" and st.restarted_at is not None and _age(now, st.restarted_at) < rules.ENGINE_GRACE_S
+    since = st.restarted_at if restart else min((e.state_since for e in held if e.reason == first.reason and e.state_since), default=None)
+    return {"reason": "restarted" if restart else first.reason,
+            "words": rules.RESTART_WORDS if restart else rules.phone_verdict(first, None, "unknown", instance).words, "since": _iso(since)}
 
 
 def phones(st: Stored, sites: Sequence[Tuple[str, str]], now: datetime) -> Dict[str, Any]:
@@ -162,9 +191,15 @@ def phones(st: Stored, sites: Sequence[Tuple[str, str]], now: datetime) -> Dict[
                      "since": _iso((outage.since or outage.opened_at) if outage else None),
                      "words": outage.words if outage is not None else short, "summary": summary, "short": short})
     c = _count(members, shown)
+    unverified = sum(1 for e in members if e.state == "working_unverified") if shown else None
     return {
         "state": v.state, "words": v.words, "since": _iso(v.since), "as_of": _iso(st.live_at), "stale": v.state in ("none", "stale"),
         **c, "offline": offline,
+        # phones the rules hold unknown: being checked, and why (never offline, never counted against the site)
+        "checking": checking(st, members, now, arg) if shown else None,
+        # registered on a profile that does not ping (decision 4): online, but a pulled cable shows only as the registration expires
+        "unverified": unverified,
+        "unverified_words": (UNVERIFIED_WORDS if unverified == c["online"] else SOME_UNVERIFIED_WORDS) if unverified else None,
         # extensions no phone has used (decision 5): not offline; one only the PhotonVox app or a softphone has used is among them
         "no_phone": sum(1 for e in eps if e.state == "never_seen" and not e.monitored),
         "app_only": sum(1 for e in eps if e.state == "never_seen" and not e.monitored and e.app_devices),
@@ -195,21 +230,36 @@ SITE_VOICEMAIL = "Meanwhile, calls to these phones go to voicemail."
 SITE_UNANSWERED = "Meanwhile, calls to these phones go unanswered."
 PHONE_VOICEMAIL = "Meanwhile, calls to this phone go to voicemail."
 PHONE_UNANSWERED = "Meanwhile, calls to this phone go unanswered."
+# The PhotonVox app still connected on the extension, and the user's calls ring it (A1's `ring` is not "desk"): the extension is
+# registered, so the site's `unreachable` does not apply; calls ring the app, then go to the user's voicemail when it is on.
+PHONE_APP_VOICEMAIL = "Meanwhile, calls to this phone ring the PhotonVox app, then go to voicemail."
+PHONE_APP = "Meanwhile, calls to this phone ring the PhotonVox app."
+SITE_APP_VOICEMAIL = "Meanwhile, calls to these phones ring the PhotonVox app where it is connected, and otherwise go to voicemail."
+SITE_APP_UNANSWERED = "Meanwhile, calls to these phones ring the PhotonVox app where it is connected, and otherwise go unanswered."
 
 
-def meanwhile(problems: Sequence[Problem], unreachable: Mapping[str, str], voicemail: Mapping[str, bool]) -> Dict[str, str]:
+def meanwhile(problems: Sequence[Problem], unreachable: Mapping[str, str], voicemail: Mapping[str, bool],
+              apps: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """subject -> what callers get while the phones are offline (§3.7's "what callers get meanwhile"), from the published document: the
-    site's `unreachable` (voicemail or none) and, for one user's phone, that user's own voicemail (`voicemail`: extension -> on). A door
-    station has no voicemail and no such line."""
+    site's `unreachable` (voicemail or none) and, for one user's phone, that user's own voicemail (`voicemail`: extension -> on). `apps`:
+    extension -> its site, for the users whose calls ring the PhotonVox app, connected now. A door station has no voicemail and no such
+    line."""
+    apps = apps or {}
     out = {}
     for p in problems:
         how = unreachable.get(p.site_id or "")
         if how is None:
             continue
+        ext = str(p.data.get("extension"))
         if p.kind == "site_offline":
-            out[p.subject] = SITE_VOICEMAIL if how == "voicemail" else SITE_UNANSWERED
-        elif p.kind == "phone_offline" and str(p.data.get("extension")) in voicemail:
-            out[p.subject] = PHONE_VOICEMAIL if how == "voicemail" and voicemail[str(p.data.get("extension"))] else PHONE_UNANSWERED
+            app = p.site_id in apps.values()
+            out[p.subject] = ((SITE_APP_VOICEMAIL if app else SITE_VOICEMAIL) if how == "voicemail"
+                              else SITE_APP_UNANSWERED if app else SITE_UNANSWERED)
+        elif p.kind == "phone_offline" and ext in voicemail:
+            if ext in apps:
+                out[p.subject] = PHONE_APP_VOICEMAIL if voicemail[ext] else PHONE_APP
+            else:
+                out[p.subject] = PHONE_VOICEMAIL if how == "voicemail" and voicemail[ext] else PHONE_UNANSWERED
     return out
 
 
@@ -224,6 +274,11 @@ class Line:
     online: Optional[int] = None
     total: Optional[int] = None
     viewer: bool = True
+
+
+def address_check(p: Problem) -> bool:
+    """A 933 call: the 911 address check, not a 911 call."""
+    return p.kind == "emergency_call" and str((p.data or {}).get("dialed")) == "933"
 
 
 def cut(text: str) -> str:
@@ -248,12 +303,22 @@ def org_line(base: Tuple[str, str], published: bool, viewer: bool, st: Stored, s
     card = phones(st, sites, now)
     names = dict(sites)
     live = [p for p in st.problems if p.audience == "customer" and _open(p) and (p.site_id is None or p.site_id in names)]
-    kinds = {p.kind for p in live}
-    on, total = card["online"], card["total"]
-    parts = [f"{on} of {total} phones online" if total else "No phones connected yet"]
+    kinds = {p.kind for p in live if not address_check(p)}
+    on, total, unknown = card["online"], card["total"], card["unknown"]
+    if not total:
+        parts = ["No phones connected yet"]
+    elif unknown == total:                      # not one phone known online: never "0 of N online", which reads as an outage
+        parts = ["Checking the phone" if total == 1 else f"Checking all {total} phones"]
+    elif unknown and not on:
+        parts = [f"Checking {unknown} of {total} phones"]
+    else:
+        parts = [f"{on} of {total} phones online"] + ([f"{unknown} being checked"] if unknown else [])
+    why = (card["checking"] or {}).get("reason")
+    parts += [CHECKING_SHORT[why]] if why in CHECKING_SHORT else []
     parts += [f"{names[p.site_id]} lost its connection" for p in sorted(live, key=lambda p: (p.since or p.opened_at, p.subject))
               if p.kind == "site_offline" and p.site_id in names]
     parts += [SHORT[k] for k in SHORT if k in kinds]
+    parts += [ADDRESS_CHECK] if any(address_check(p) for p in live) else []
     if attention:
         parts.append(head)
     site_lines = tuple((s["id"], s["summary"], cut(s["short"])) for s in card["sites"])
@@ -261,7 +326,7 @@ def org_line(base: Tuple[str, str], published: bool, viewer: bool, st: Stored, s
         out = "down"
     elif kinds or card["offline"] or attention:
         out = "attention"
-    elif total and card["unknown"] == total:
+    elif unknown:                               # phones the rules hold unknown and nothing else wrong: the product cannot tell yet
         out = "unknown"
     else:
         out = "ok"

@@ -148,6 +148,82 @@ def test_a_blind_instance_whose_phone_system_still_reads_shows_its_phones():
                   SITES[:1], T0)["offline"][0]["words"] == rules.OFFLINE_WORDS
 
 
+def test_phones_the_rules_hold_unknown_are_being_checked_with_the_rules_words_never_offline():
+    """§3.1's restart row: within ENGINE_GRACE_S of FreeSWITCH restarting, phones the rules hold unknown read "The phone engine restarted;
+    phones are reconnecting.", never offline, and no customer is alarmed; the engine's other holds, PhotonVox's inference and a missing read
+    in the rules' own words for them."""
+    back = [ep("101"), ep("102")]
+    held = [ep(x, state="unknown", reason="engine", since=-40) for x in ("103", "104", "105", "106", "107")]
+    restart = stored(*back, *held, sites={A: "unknown"}, restarted_at=at(-45))
+    card = phones(restart, SITES[:1], T0)
+    assert (card["state"], card["online"], card["total"], card["unknown"], card["offline"]) == ("ok", 2, 7, 5, [])
+    assert card["checking"] == {"reason": "restarted", "words": rules.RESTART_WORDS, "since": "2026-12-14T14:59:15Z"}
+    assert card["sites"][0]["summary"] == "unknown" and card["sites"][0]["short"] == "Checking the phones"
+    # not within the grace of a restart: the engine's own word for held phones; PhotonVox's inference; a missing read; can't see
+    old = phones(replace(restart, restarted_at=at(-rules.ENGINE_GRACE_S)), SITES[:1], T0)["checking"]
+    assert old == {"reason": "engine", "words": rules.UNKNOWN_WORDS["engine"], "since": "2026-12-14T14:59:20Z"}
+    inferred = stored(*back, ep("103", state="unknown", reason="held", since=-30), ep("104", state="unknown", reason="stale", since=-90))
+    assert phones(inferred, SITES[:1], T0)["checking"] == {"reason": "held", "words": rules.HELD_WORDS, "since": "2026-12-14T14:59:30Z"}
+    stale = phones(stored(*back, ep("104", state="unknown", reason="stale", since=-90)), SITES[:1], T0)["checking"]
+    assert stale["reason"] == "stale" and stale["words"] == "Live status isn't available right now."
+    assert phones(stored(*back, ep("104", state="unknown", reason="stale"), restarted_at=at(-60)), SITES[:1], T0)["checking"]["reason"] == "restarted"
+    blind = phones(stored(*back, ep("104", state="unknown", reason="blind"), instance="blind", restarted_at=at(-60)), SITES[:1], T0)
+    assert blind["checking"]["reason"] == "blind" and blind["checking"]["words"] == "We can't see the phone system right now."
+    assert phones(stored(*back), SITES[:1], T0)["checking"] is None
+    assert phones(stored(*back, *held, live_at=None), SITES[:1], T0)["checking"] is None          # not shown: the card's one sentence
+
+
+def test_a_site_the_rules_still_hold_whose_phones_all_read_again_says_what_they_read():
+    """After a restart the rules hold every site for ENGINE_GRACE_S; once its phones read again the site says so, not "checking"."""
+    card = phones(stored(ep("101"), ep("102"), ep("200", B), ep("201", B, state="offline", since=-86400),
+                         sites={A: "unknown", B: "unknown"}, restarted_at=at(-120)), SITES[:2], T0)
+    assert card["checking"] is None
+    assert [(s["state"], s["summary"], s["short"]) for s in card["sites"]] == [
+        ("unknown", "ok", "2 of 2 phones online"), ("unknown", "attention", "1 of 2 phones online")]
+
+
+def test_phones_registered_where_the_engine_does_not_ping_say_a_pulled_cable_shows_late():
+    """Decision 4: where the profile does not ping, "online" is "registered", and the pane says so once."""
+    tail = rules.phone_verdict(ep("101", state="working_unverified"), None, "ok", "ok").words
+    assert tail == "Registered. " + pane.UNVERIFIED_WORDS                                     # the rules' own words, kept level
+    every = phones(stored(ep("101", state="working_unverified"), ep("102", state="working_unverified")), SITES[:1], T0)
+    assert (every["online"], every["unverified"], every["unverified_words"]) == (2, 2, pane.UNVERIFIED_WORDS)
+    some = phones(stored(ep("101", state="working_unverified"), ep("102")), SITES[:1], T0)
+    assert (some["unverified"], some["unverified_words"]) == (1, pane.SOME_UNVERIFIED_WORDS)
+    assert phones(stored(ep("101")), SITES[:1], T0)["unverified_words"] is None
+    assert phones(stored(ep("101", state="working_unverified"), live_at=None), SITES[:1], T0)["unverified"] is None
+
+
+@pytest.mark.parametrize("variant", ["profile_gone", "agent_silent"])
+def test_the_2026_12_11_outage_replayed_never_alarms_the_customer(variant, monkeypatch):
+    """The 2026-12-11 demo outage through the real rules (tests/unit/test_monitor_timelines.py's replay), each cycle stored and read back
+    as app/monitor/reads.py builds it: while phones are held unknown the card says why in the rules' words and the line is never `ok`, never
+    reads "0 of N online"; after FreeSWITCH restarts, §3.1's restart sentence; no phone but the unplugged conference room is ever offline."""
+    from types import SimpleNamespace as Row
+
+    from app import demo
+    from app.monitor import reads, store
+    from tests.unit.test_monitor_timelines import replay_run
+    monkeypatch.setattr(store, "_uuid", lambda v: v)                   # the replay's ids are not UUIDs
+    _run, seen = replay_run(variant)
+    sites = [(k, v[1]) for k, v in demo.SITES.items()]
+    said = set()
+    for now, c in seen:
+        snap = c.snapshot
+        system = Row(live_at=now, live_ok=not isinstance(snap.live_failing.get("ps-demo"), tuple),
+                     rules_state=store.system_state(snap, "ps-demo"))
+        st = reads.build(system, [Row(**store.endpoint_columns(e)) for e in snap.endpoints.values()],
+                         [Row(id=None, **store.problem_columns(p)) for p in snap.problems], Row(**store.health_columns(snap, now)))
+        card, line = phones(st, sites, now), org_line(BASE, True, True, st, sites, now)
+        if card["state"] != "ok":
+            continue
+        assert [r["extension"] for r in card["offline"]] in ([], ["110"]), now
+        if card["unknown"]:
+            assert card["checking"]["words"] and line.state != "ok" and not line.summary.startswith("0 of"), (now, line)
+            said.add(card["checking"]["words"])
+    assert rules.RESTART_WORDS in said
+
+
 @pytest.mark.parametrize("kw, state", [
     ({"live_at": None}, "none"), ({"live_at": at(-300)}, "stale"), ({"instance": "engine_down"}, "engine_down"),
     ({"instance": "blind", "live_ok": False}, "blind")])
@@ -204,6 +280,11 @@ def test_what_callers_get_meanwhile_follows_the_sites_setting_and_the_users_voic
     got = meanwhile(probs, {A: "voicemail", B: "none"}, {"101": True, "102": False, "200": True, "900": True})
     assert got == {f"site:{A}": pane.SITE_VOICEMAIL, f"site:{B}": pane.SITE_UNANSWERED, "endpoint:e101": pane.PHONE_VOICEMAIL,
                    "endpoint:e102": pane.PHONE_UNANSWERED, "endpoint:e200": pane.PHONE_UNANSWERED}
+    # the PhotonVox app still connected (and the user's calls ring it): the extension is reachable, so calls ring the app, then the
+    # user's own voicemail; never "go to voicemail" beside the offline row's "The PhotonVox app is still connected."
+    app = meanwhile(probs, {A: "voicemail", B: "none"}, {"101": True, "102": False, "200": True}, {"101": A, "102": A, "200": B})
+    assert app == {f"site:{A}": pane.SITE_APP_VOICEMAIL, f"site:{B}": pane.SITE_APP_UNANSWERED, "endpoint:e101": pane.PHONE_APP_VOICEMAIL,
+                   "endpoint:e102": pane.PHONE_APP, "endpoint:e200": pane.PHONE_APP_VOICEMAIL}
 
 
 # ---- /v1/summary ----
@@ -244,6 +325,36 @@ def test_some_phones_offline_and_other_problems_need_attention_and_the_carrier_o
     assert staff.state == "ok"                                                          # never a customer's line
     elsewhere = line(stored(*OFFICE, problems=[problem("site_offline", f"site:{C}", site=C)]), sites=SITES[:2])
     assert elsewhere.state == "ok"                                                      # not one of the person's sites
+
+
+def test_a_933_call_is_the_911_address_check_never_911_was_called():
+    """collector.emergency_want opens an emergency_call for 933 too (Connor's check after every production change): the line names it
+    as the address check and it needs no one's attention; a 911 call beside it is still told."""
+    check = problem("emergency_call", "call:c933", site=A, data={"dialed": "933", "extension": "101"},
+                    words="933 was called from Person 101 at Main office. (933 is the 911 address check.)")
+    ln = line(stored(*OFFICE, problems=[check]))
+    assert (ln.state, ln.summary) == ("ok", "5 of 5 phones online · 933 was called (the 911 address check)")
+    both = line(stored(*OFFICE, problems=[check, problem("emergency_call", "call:c911", site=A, data={"dialed": "911"})]))
+    assert (both.state, both.summary) == ("attention", "5 of 5 phones online · 911 was called · 933 was called (the 911 address check)")
+    assert [r["id"] for r in troubles(stored(problems=[check]), SITES)] == ["p-emergency_call-call:c933"]    # still shown on the pane
+
+
+def test_phones_being_checked_are_never_ok_on_the_line():
+    """The contract's `ok` is "all well": while the rules hold phones unknown (a restart's grace, here) the line is `unknown`, counts what
+    it knows, and says why; a phone offline or a problem still needs attention first."""
+    back, held = [ep("101"), ep("102")], [ep(x, state="unknown", reason="engine") for x in ("103", "104", "105", "106", "107")]
+    ln = line(stored(*back, *held, sites={A: "unknown"}, restarted_at=at(-45)), sites=SITES[:1])
+    assert (ln.state, ln.summary, ln.online, ln.total) == ("unknown", "2 of 7 phones online · 5 being checked · the phone engine restarted", 2, 7)
+    assert ln.sites == ((A, "unknown", "Checking the phones"),)
+    every = line(stored(*held, sites={A: "unknown"}), sites=SITES[:1])
+    assert (every.state, every.summary) == ("unknown", "Checking all 5 phones · the phone engine is reconnecting phones")
+    one = line(stored(held[0], sites={A: "unknown"}), sites=SITES[:1])
+    assert one.summary == "Checking the phone · the phone engine is reconnecting phones"
+    none_up = line(stored(ep("101", state="offline"), *held, problems=[problem("phone_offline", "endpoint:e101", site=A)], sites={A: "unknown"}),
+                   sites=SITES[:1])
+    assert (none_up.state, none_up.summary) == ("attention", "Checking 5 of 6 phones · the phone engine is reconnecting phones")
+    quiet = line(stored(*back, ep("103", state="unknown", reason="stale"), sites={A: "unknown"}), sites=SITES[:1])
+    assert (quiet.state, quiet.summary) == ("unknown", "2 of 3 phones online · 1 being checked")
 
 
 def test_the_phone_systems_own_trouble_is_kept_in_the_line():
@@ -315,6 +426,9 @@ def test_every_kind_of_line_fits_the_summary_contract():
     lines += [org_line(BASE, True, True, stored(*eps, **kw), names, T0)
               for kw in ({"live_at": None}, {"live_at": at(-300)}, {"live_ok": False, "instance": "blind"}, {"instance": "engine_down"})]
     lines += [org_line(BASE, True, False, stored(*eps), names, T0), org_line(("unknown", "Being set up"), False, True, stored(), names, T0)]
+    held = [replace(e, state="unknown", reason="engine") for e in eps[:3]] + eps[3:5]           # a restart's grace; a 933 call
+    lines += [org_line(BASE, True, True, stored(*held, sites={ids[A]: "unknown", ids[B]: "ok"}, restarted_at=at(-30)), names, T0),
+              org_line(BASE, True, True, stored(*eps[:5], problems=[problem("emergency_call", "call:x", data={"dialed": "933"})]), names, T0)]
     assert {ln.state for ln in lines} == {"ok", "attention", "down", "unknown"}
     for ln in lines:
         jsonschema.validate({"product": "vox", "organization_id": str(uuid.uuid4()), "as_of": T0.isoformat(), "state": ln.state,
