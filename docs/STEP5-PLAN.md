@@ -1387,9 +1387,9 @@ spec for WP8–WP11:
   - `alert_mail` is one row per email: `audience` (partner | staff), `event` (start when it tells of any start, else recovery; digest for
     the daily summary), `problem_ids`, `to_person_id`/`to_address`, its `subject` and `body` (recorded before it is sent, so a restart sends
     the same email), `exempt` (it tells of 911: no ceiling), `status`, `reason`, `reference` (Postmark's id), `tries`, `next_at`. Its
-    `tenant_id` is the organization it is about, null for staff's and for one email covering several organizations (row-level security
-    then keeps it staff's; the organization's recent-alerts list counts it without showing it). The app role only reads it; nothing in the
-    API writes it.
+    `tenant_id` is the organization it is about (partners' email only), null for every row of Photon staff's, the ones never sent
+    included, and for one email covering several organizations (row-level security then keeps it staff's; the organization's
+    recent-alerts list counts it without showing it). The app role only reads it; nothing in the API writes it.
   - `alert_setting` as §3.9 (`sites` holds `snoozed_until` too); the app role writes only in its own name (`updated_by`), never deletes.
   - `system_status.registrations` (WP5 as built): `collector.registrations()` fills it from each `live` read, `{extension: {registered,
     fixed, soft, app}}` by PhotonConsole's rule (registered when some registration answers pings; a unit test holds it equal to
@@ -1405,24 +1405,29 @@ spec for WP8–WP11:
   for a problem closed as `recovered`: never one folded into the site's or the engine's problem, removed, renumbered or no longer
   monitored, nor a 911 call (it ended) or a rejected address (entered again). A recovery whose start was never sent (alerts were off, nobody
   to tell, a ceiling) is recorded as not sent ("Its start was not emailed, so its end is not either.").
-- **Re-announcement** (photonboard's rule): a problem of the same kind and subject coming back within `REANNOUNCE_AFTER` of a recovery
-  notice, or of an acknowledged one closing, waits until that hour has passed, and is mailed then if it is still open. So "within 1 h, not
-  announced again" never hides a problem that lasts.
+- **Re-announcement** (photonboard's rule), **for each audience by its own notices**: a problem of the same kind and subject coming back
+  within `REANNOUNCE_AFTER` of that audience's recovery email (one that went out: queued, sent or failed, or its shadow copy; not one
+  recorded as not sent), or for partners of an acknowledged one closing, waits until that hour has passed for that audience, and is mailed
+  then if it is still open. So "within 1 h, not announced again" never hides a problem that lasts, an audience never told of the earlier
+  problem is not held by it (Photon staff's recovery email of a blip the partners never heard of holds nothing of theirs), and an
+  acknowledgement never holds Photon staff's email (`alerts.held_until`, keyed by audience, kind and subject).
 - **Holds for partners only**: an acknowledgement (§3.7's "stops re-announcements": it holds the problem's own start email too, and the
   next one's for an hour after it closes), the site's snooze (at most 7 days, `alerts.SNOOZE_MAX`), the engine's maintenance window (at
   most 2 days ahead, `PUT /platform/instances/{id}/maintenance`), and for the per-phone alert the site's open hours (`is_open`: the
   document's site hours, US federal holidays as the engine's time conditions say them; a site without hours is always open). A snooze or
-  window holds the start; a recovery of a start already sent still goes. Staff email is never held. **911 is exempt from all of it**:
-  `emergency_call` (also once the call has ended: the sweep reads 911 calls closed in the last hour and not told; 933 is never mailed) and
-  `emergency_route_down`, to partners and staff at once, from every hold, snooze, acknowledgement, maintenance window, re-announcement rule
-  and ceiling.
+  window holds the start; a recovery of a start already sent still goes. Staff email is never held by these. **911 is exempt from all of
+  it** (`alerts.EXEMPT_KINDS`): `emergency_call` (also once the call has ended: the sweep reads 911 calls closed in the last hour and not
+  told; 933 is never mailed), `emergency_route_down` and `emergency_address_invalid` (a rejected 911 address: the Alerts page says "911
+  alerts are never held back", and a site's snooze, offered on a site outage, must not silence it), to partners and staff at once, from
+  every hold, snooze, acknowledgement, maintenance window, re-announcement rule and ceiling.
 - **Recipients** (`recipients`): the organization's partner people (`Access.source = partner`) who hold `vox.phone_system.view` at the
   problem's site (today the owners and admins), else its own owners and admins, then the extra addresses (each once, never one a person
   already gets), minus personal opt-outs; for a problem with no site (the engine, outside calls), anyone who holds it somewhere, a
   technician limited to some sites included. Opt-outs come before the fallback: a partner who opted out lets the organization's own people
   be told. An organization the directory removed is told nothing. Worked out at each sweep from the directory copy, and the sender checks
   again that a person still has access before sending (a retry an hour later never reaches someone who left: "Not sent: the person no
-  longer has access to PhotonVox.").
+  longer has access to PhotonVox."), to every organization the email is about: one email covering two organizations is not sent once
+  the person's access to either ended, since it tells of both (the other's problems still show in its pane).
 - **Ceilings are counted from the outbox** (photonboard keeps them in memory, so a restart reset them): what was queued or sent, not exempt,
   in the last hour and day, per person (or extra address) and for the installation. Photon staff's address has the installation's ceiling
   only. An email over a ceiling is recorded as not sent with the reason; the last one before a person's ceiling says so (`alerts.LAST`).
@@ -1430,18 +1435,25 @@ spec for WP8–WP11:
   would have gone); `staff` records the partners' emails as not sent and sends Photon staff one shadow copy of each distinct email, headed
   with who it would have gone to (one email per person per sweep holds for partners; the staff address gets its own email plus one shadow
   per distinct email); `on` sends. The demo organization and a simulated engine are recorded as never mailed (staff's too), and an
-  organization with nobody to tell, and a missing `OPS_ALERT_EMAIL`, are recorded with their reasons.
+  organization with nobody to tell, and a missing `OPS_ALERT_EMAIL`, are recorded with their reasons. **The sender goes by the mode when
+  it sends**, not when the email was queued: switched to `off` (the way back), nothing queued goes, the retries waiting included
+  (recorded as not sent, `alerts.OFF`); switched to `staff`, the partners' queued email does not (`outbox.SHADOWED`) and Photon staff's
+  does.
 - **One email per person per sweep** across organizations: a partner's technician of ten customers on one failed engine gets one email
   listing every customer (tested with two organizations on one broken engine).
 - **The sweep** runs after each monitor pass, at most every 5 s, and only records (one transaction: the emails and the notices); a failure
   is logged and tried next pass, never stopping the collection. **The sender** is a thread of the monitor process that sends only while
   this monitor holds the advisory lock, one email at a time with no transaction open while Postmark is waited on, each committed as sent
   at once; a failure waits 60 s, then 120, 240, 480 (`retry_wait`, doubling to an hour), and the fifth makes it `failed` (listed in the next
-  daily summary). No Postmark token: "Not sent: no Postmark token on this server." Tested with a sender that hangs: the monitor read on for
+  daily summary). **Departure:** §3.7 says a failed email "is shown on Platform"; WP7 lists failed emails in the staff daily summary only,
+  and WP9 shows them on Platform (handed over in WP9's list). No Postmark token: "Not sent: no Postmark token on this server." Tested with a sender that hangs: the monitor read on for
   four minutes meanwhile.
 - **A rejected 911 address** (`emergency_address_invalid`, which no cycle owned) is opened by the sweep, once a minute, from
-  `EmergencyLocation.status = 'rejected'`: subject `location:<id>`, at its site, words "Photon could not validate Main office's 911 address:
-  <staff's note>. Enter it again in PhotonVox (Sites)."; it clears when the address is no longer rejected and closes after `RECOVER_AFTER`.
+  `EmergencyLocation.status = 'rejected'` **where an active site uses it**: its key is the site's `emergency_location` in the published
+  document (what 911 calls use) or in the draft (an address being moved to, or entered before the first publish); an address left under a
+  key nothing uses, or a removed site's, is nobody's to enter again. Subject `location:<id>`, at its site, words "Photon could not validate
+  Main office's 911 address: <staff's note>. Enter it again in PhotonVox (Sites)."; it clears when the address is no longer rejected (or
+  no longer used) and closes after `RECOVER_AFTER`.
 - **The staff daily summary** after 08:00 New York time: unconfirmed 911 numbers (ARCHITECTURE §11a), the User-Agents no table recognizes
   with how many phones send them (the top 20), and the alert emails that failed in the last day; demo organizations left out. With nothing
   to report it is recorded and not sent.
@@ -1462,14 +1474,20 @@ spec for WP8–WP11:
     person cannot see is 404; one they see only as a user is 403 `not_your_site`; the extra addresses need the whole organization
     (`whole_organization`). Audited `alerts.settings_changed`.
   - `GET /tenants/{id}/alerts`: the last week's customer problems at the person's sites with what was emailed of each start and end, and
-    the organization's recent emails (a person limited to some sites: only those to themselves).
+    the organization's recent emails (a person limited to some sites: only those to themselves): the partners' email only (`audience =
+    partner`), never a row of Photon staff's. A recipient is named as the organization's people list names them: a partner's staff
+    "Partner support", and someone whose access row is gone (the directory removes it; it may have been a partner's) "Someone who no
+    longer has access" (`routes/alerts.FORMER`), never by name or address. An email with no words (never written: nobody to tell, the
+    demo, its start not emailed) reads "(no email)" with its reason.
   - `POST`/`DELETE /tenants/{id}/problems/{pid}/acknowledge` (a note of up to 500 characters): an open customer problem the person sees; one
     with no site needs the whole organization. Audited `problem.acknowledged` (with `took_over`) and `problem.acknowledgement_withdrawn`.
   - `POST /tenants/{id}/sites/{sid}/snooze` (`until`, at most 7 days; null ends it). Audited `alerts.snoozed`, `alerts.snooze_ended`.
   - `PUT /platform/instances/{id}/maintenance` (staff). Audited `instance.maintenance_set`, `instance.maintenance_ended`;
     `/platform/instances` shows `maintenance_until`.
   - The Dashboard's problems and the nav badge's carry `actions` (acknowledge, withdraw, snooze: only what the person may do) and their
-    site's `snoozed_until`. An acknowledgement or a snooze clears the Dashboard's ten-second cache for the organization.
+    site's `snoozed_until`. The Dashboard's ten-second cache holds the answer without them (it is shared by everyone who sees the same
+    sites) and adds each person's on every request (`dashboard._personal`). An acknowledgement or a snooze clears that cache for the
+    organization.
   - **The capability** is one constant, `routes/alerts.ALERTS = "vox.phone_system.build"` (§9 7e as proposed), mirrored by the web's
     `ALERTS`; reading needs `vox.phone_system.view`.
 - **The trunk card** (`dashboard._trunk`) says "Photon was told at <time>." once Photon staff's email about the organization's open
@@ -1479,24 +1497,35 @@ spec for WP8–WP11:
   (and `shared.test.tsx`'s row): the mode, the fixed set of alerts with when and to whom, who is told, each site's confirm time, per-phone
   alert and open hours only (disabled where the site has no hours), its snooze with End the snooze, the extra addresses, "Email me these
   alerts", Save, the last week's problems with what was emailed, and the recent emails.
-- **Tests.** `tests/unit/test_alerts.py` (42: every row of the done-when's unit tables, the words, open hours and holidays, the daily
+- **Tests.** `tests/unit/test_alerts.py` (43 after the review: every row of the done-when's unit tables, the words, open hours and holidays, the daily
   summary, the mail stream and sink, the registration figures against the contract, the migration's vocabularies; `alerts.py` at 100% line
   and branch from it alone) and `tests/unit/test_config.py` (the production and alert refusals). On LXC 800 (`VOX_TEST_PROJECT=photonvox-test-wp7`,
-  `VOX_TEST_DIR=/root/vox-test/wp7`): `tests/api/test_alerts_sweep.py` (20, the real monitor with a capturing sender: a site outage mailed
+  `VOX_TEST_DIR=/root/vox-test/wp7`): `tests/api/test_alerts_sweep.py` (25 after the review, the real monitor with a capturing sender: a site outage mailed
   once after its confirm time and its recovery once closed; one email for two organizations on one broken engine; a restart sends once; a
   failing sender's waits 60/120/240/480 s then failed; a hanging sender while the monitor reads on; 911 and the 911 route at once through a
   snooze and a ceiling, 933 never; the demo on a simulated engine never; access ended before sending; maintenance, snooze and
   acknowledgement holding partners only and an acknowledged problem coming back not re-announced; off, staff (with the recovery's shadow)
   and a recovery after alerts were switched on; the ceilings from the outbox; a rejected address; the daily summary; the registration
-  figures; a failing sweep; open hours only) and `tests/api/test_alerts_api.py` (20: the routes, who may do what, and 0016's row-level
-  security). The full suite with `COVERAGE=1`: 2332 passed, 7 skipped; every critical module (29) at 100%, `alerts.py` included;
-  `outbox.py` 95%, `routes/alerts.py` 94%, 99% in all. API unit tests on the runner: 1674 passed, 3 skipped. `scripts/smoke-stack.sh` in
-  the same project: every check passed, the monitor healthy with its sender thread (alerts off), 60 MiB of its 128. Web: `make test-web`
+  figures; a failing sweep; open hours only; and after the review: a partner not held by staff's recovery email of a blip, an
+  acknowledged outside-calls problem coming back reaching staff at once, a rejected address only while a site uses it and through a snooze
+  and a ceiling, a two-organization email stopped when access to one ended, switching off or to the shadow week stopping what is queued)
+  and `tests/api/test_alerts_api.py` (21: the routes, who may do what, the recent email the organization's own and never naming a former
+  member, and 0016's row-level security); `tests/api/test_monitor_pane_api.py` adds the Dashboard's shared answer with each person's
+  actions. The full suite with `COVERAGE=1` (after the review): 2340 passed, 7 skipped; every critical module (29) at 100%, `alerts.py`
+  included; `outbox.py` 95%, `routes/alerts.py` 95%, 99% in all. API unit tests on the runner: 1675 passed, 3 skipped.
+  `scripts/smoke-stack.sh` in the same project: every check passed, the monitor healthy with its sender thread (alerts off), 61 MiB of
+  its 128. Web: `make test-web`
   (tsc, then 551 tests) and `npx vitest run --coverage` at 98.9 / 92.91 / 98.42 / 99.45 (statements, branches, functions, lines) against
   98 / 88 / 85 / 98, nothing lowered. Screenshots (`SHOT_PORT=5197 node scripts/screenshots.mjs dashboard`, then `settings-alerts`):
   `dashboard-acknowledge`, `dashboard-snooze`, `dashboard-acknowledged`, `settings-alerts` and the WP6 dashboards with their new buttons, at
   1440×900, 820×1180 and 390×844, no horizontal scroll, looked at; the buttons' spacing and the snooze choices' label changed after
-  looking.
+  looking. After the review `settings-alerts` was taken again at the three sizes (`SHOT_PORT=5211`: 5199 is another project's dev
+  server) and looked at; the web's figures are unchanged (551 tests; 98.9 / 92.91 / 98.42 / 99.45).
+- **After the review (2026-12-12).** Fixed, each with a test that fails on the code before it: the re-announcement hold keyed by
+  audience (it held Photon staff after a customer's acknowledgement, and partners after staff's recovery email of a blip they never
+  heard of); a rejected 911 address exempt like 911 and a problem only while a site uses it; the sender's access check across every
+  organization an email covers, and the mode at sending; Photon staff's rows out of the organization's recent email, and former members
+  never named; the Dashboard's cached answer decorated per person. Failed alert emails on Platform went to WP9's list (above).
 - **Departure (2) of WP1 is still the lead's or Connor's**: a registration collapse reaches customers as site problems with `cause: wide`,
   which these rules mail on the site's confirm time like any site outage. With `MONITOR_ALERTS=off` (the default) nothing is mailed until
   that is decided.
@@ -1523,6 +1552,8 @@ spec for WP8–WP11:
 
 ### WP9: all customers and Platform
 - `GET /monitor/customers`; `/platform/instances` with health, gateways, maintenance and the stock count.
+- The alert emails that failed (§3.7 Sending, step 4: "shown on Platform"; WP7 lists them only in the staff daily summary): `alert_mail`
+  rows with `status = 'failed'` from the last day, with their reason, on Platform.
 - `Customers.tsx`, `Platform.tsx` and `InstancesPage`.
 
 **Done when:**
