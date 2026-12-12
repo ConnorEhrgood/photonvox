@@ -1550,6 +1550,110 @@ spec for WP8–WP11:
   - NotForYou for a user.
 - The `phones` and `phone-detail` screenshots are taken at three sizes.
 
+**As built (branch `s5/wp8`, on `s5/wp7`; `lead` has Step 4's phones).** Where the build departs from §3.12, §3.13 and the list above, the
+code is the spec for WP9–WP11:
+- **Two modules, as the pane is split.** `app/monitor/phone_level.py` is pure and CRITICAL (100% line and branch from
+  `tests/unit/test_monitor_phone_level.py` alone): each extension's verdict, its two columns, its devices, its page, Check now's answer.
+  `app/routes/extensions.py` reads the rows and is CRITICAL too (100% from the API tests): it decides which extensions a person reaches.
+- **Where the routes live.** §3.12's `GET /tenants/{id}/phones?site=` is Step 4's list on `lead` (the phones added through GDMS, per MAC,
+  with their progress), so the extensions are at **`GET /tenants/{id}/phones/ext?site=`**, as the web's addresses are (`phones`,
+  `phones/ext/:extension`); then `GET …/phones/ext/{extension}`, `POST …/check` and `PUT …/expect` (`{expect: auto | yes | no}`).
+  `app/main.py` mounts this router before Step 4's, whose `/phones/{phone_id}` would otherwise take `/phones/ext` (a 422); a test holds
+  it. All four are `require(…, sites=True)`, in `test_site_scope.SITE_AWARE`, and the two GETs in `test_tenants.py`'s walk. An
+  extension is found in the published document (`rules.expected_endpoints`, so one published since the monitor's last read is listed,
+  "Live phone status isn't available yet."), at a site where the person holds the route's capability; anywhere else is 404
+  `no_extension`, another organization's 404, a plain user 403.
+- **Two sources** (§3.6). The verdict is `rules.phone_verdict`'s, given GDMS's word for the extension's phones: Step 4's `phone` rows on
+  the user at the extension's own site (by the user's key, which a renumbering keeps; Step 4 adds a phone on a user at the same site, so
+  one left at another site after its user moved is on neither the Phones page's row nor the extension's page; a door station is never
+  one), counted when Photon's GDMS account is connected (`gdms_connection`), the phone is `ready`, GDMS was read within `GDMS_STALE_S`
+  (900 s, three of Step 4's reads of a settled phone) **and the read came at least `GDMS_SETTLE_S` (600 s, two such reads) after the
+  engine last saw a phone come or go on the extension** (`settled_after`: its endpoint's `state_since`; none for an extension no phone
+  has ever used, whose state changed only on paper); the best of online, abnormal and offline (one phone online is enough for calls).
+  Otherwise the engine's alone. The settle time exists because GDMS notices a phone go or come by its own heartbeat: without it, a read
+  taken before a pulled cable made every cable pull, and every site outage, a "setup problem" for up to 15 minutes while the Dashboard
+  said offline, and a phone that had just booted read "Grandstream's cloud can't reach it". 600 s is an estimate until GDMS's own
+  detection time is measured (§5). **A site in outage stays the site's** whatever GDMS says (§3.1: one outage, never a setup problem per
+  phone, even when GDMS still reads the phones online long after, as when the route to the engine breaks but not the internet); a
+  `phone_or_site` drop does not, since a GDMS "online" read after the drop settled is what tells the phone from the site. The
+  Grandstream column says `not_connected` ("Not connected yet", neutral gray), `no_phone`, `adding`, `removing`, `failed`, `online`,
+  `abnormal`, `offline`, `missing` (not in GDMS), `unknown`, `earlier` ("Not checked since the change", with when it was read) or `stale`
+  (with when it was last read); each of Step 4's phones on the page says the same. The Dashboard's card stays the engine's alone (WP6: its
+  `sources.gdms` "connected" says each phone's status is on the Phones page). **`providers.DeskProvider` still gives nothing**: the
+  feed's `phones[]` stays door stations only (§3.11), and whether Step 4's records join it is WP10's and Step 4's to decide; the phone
+  level joins them itself.
+- **The verdict while the snapshot can't be shown** is the pane's one sentence (`pane.view`: not read yet, stale, the engine down,
+  PhotonVox blind), and an expected extension no phone has used reads `pane.NEVER_WORDS` when its verdict is offline, as on the
+  Dashboard (GDMS reading its phone online keeps the setup problem's own words); one expected and then set back to not monitored reads
+  "no phone yet" (the rules keep it `offline`). **An extension set to "not monitored"** that is not working is neutral, never red: it
+  never raises a problem, and the line counts it as not monitored. Rows are the worst first (offline and site offline, a setup problem,
+  being checked, working by tone, then the not-monitored ones that are not working, the app only, no phone yet), then by extension, so
+  the red rows at the top are the line's offline count. The page's line is the Dashboard card's counts (`pane.phones`), so the two
+  pages agree.
+- **Devices.** Every device the engine listed at the monitor's last read, by class: desk phone, door station, softphone, the PhotonVox
+  app (listed beside the desk phone, never counted as one), an unrecognized device (named by its scrubbed User-Agent, the only device
+  whose User-Agent leaves the API); a class the web does not know yet is a generic "Device" row. Each has its model, firmware, profile,
+  when it must register again, and its pings in words: "Registered (this engine doesn't ping it)" where its profile is not one of the
+  instance's `pinging_profiles` (decision 4; read as the system, only the names), else the three-way `ping` or vox-agent 0.1.0's flag.
+- **An extension's page** has its problems as the Dashboard says them (its own and its site's outage, with each person's actions from
+  WP7's `alerts.decorate`: Acknowledge and Snooze are those buttons, so `actions_for`'s `acknowledge` is not drawn twice), its last 50
+  state changes in words (`status_event`, read as the person), Step 4's phones on it, the expectation with who set it, and where calls go
+  while it is offline (`offline_calls`: `pane.meanwhile`'s rules, said whether or not it is offline; a unit test holds the two level).
+  **Departure:** §3.12's "a link to the site's `unreachable` setting" had nothing to link to (no page set it), so a site's setup (Sites,
+  "Set up <site> for phones") now sets it ("While a user's phones are offline, calls to them go to their voicemail / go unanswered"),
+  saved in the draft like the site's hours; the link goes to the site's home.
+- **Actions.** `rules.actions_for` with the capabilities the person holds at the extension's site. Available without GDMS: Check now,
+  the expectation, acknowledging, where calls go. Reboot, Re-provision and Factory reset are listed disabled with "Not available yet:
+  PhotonVox can't reboot, re-provision or reset a phone through Grandstream GDMS." and Move with "Not available yet: moving a phone to
+  another user isn't built." (§3.12's "arrives with Step 4" read wrong beside Step 4's own list and "Add phones": the reasons say what is
+  missing). Step 4's GDMS client on `lead` adds, removes and reads phones but cannot reboot, re-provision, reset or move one, so
+  `actions_for(gdms=False, enrollment=False)` stays right until those are built (then it passes `True` and the web needs the handler).
+  The page says a shared reason once, under the buttons it explains.
+- **Check now** asks the instance's vox-agent once through `service.connect_monitor` (the monitor's `MonitorAgent`, 10 s at most; its
+  engine database is never connected to), after ending the request's transaction, and answers the extension's devices classed as the
+  monitor classes them, whether a phone is connected, and nothing stored changes (tested: no `status_event`, the endpoint's row unchanged,
+  no engine connection, the pane the same until the monitor's next read). A failed read answers `ok: false` with the failure's type name
+  only. Throttled to `CHECKS_PER_MINUTE` (6) per organization, counted in the API process's memory (`app.throttle.Throttle`; one API
+  process today); "not found" comes before the throttle, so another site's extension costs nothing. In a suspended organization it is
+  refused like any POST (`tenant_ctx`'s read-only rule), though it changes nothing.
+- **The expectation** (`PUT …/expect`) needs `vox.phone_system.build` at the extension's site (404 where the person does not hold it, as
+  Step 4's phone routes; with today's roles viewing and building go together), 409 `not_listed_yet` until the monitor has listed the
+  endpoint (0015's policy would refuse it), is written as the person under the phone system and the endpoint together (WP4), and is
+  audited `endpoint.expect_set` with the extension, its kind, before and after. The monitor applies it at its next round (tested:
+  "expected" opens the phone's "is expected, but no phone has connected to it yet" problem; "not monitored" closes it as not monitored).
+  So §9 #8 (Hickory's "3 extensions without a phone") can be answered from each extension's page.
+- **Web.** `components/Extensions.tsx` (the list: site tabs from `?site=`, the status said once when it can't be shown, the line, a row
+  per extension with its verdict, "Phone system" and "Grandstream"), `pages/Phone.tsx` (`phones/ext/:extension`), `pages/Phones.tsx`
+  (the extensions above Step 4's list, now "Added through Grandstream GDMS" and kept to the same site), the types in `api/monitor.ts`
+  (`ExtensionRow`, `ExtensionDetail`, `CheckResult`, …). A plain user is told the pages aren't theirs and the API is asked nothing.
+  The expectation's select says "Automatically", "Expected: a phone belongs here" and "Not monitored" (short enough to read closed at
+  390 px; the hint under it says what the choice means for this extension).
+  `Soon.MonitorPage` is gone (nothing routed to it since WP6), and `shared.test.tsx`'s list follows. `App.tsx` changes by two lines.
+- **Tests.** `tests/unit/test_monitor_phone_level.py` (57: both sources and every Grandstream state, a GDMS reading from before the
+  change (a cable pull, a boot, a site outage, and the outage with GDMS still online after it settled), an expected extension GDMS reads
+  online, the not-monitored rows against the line, a phone at another site than its user's, the verdicts, every device class and ping,
+  the rows' order, the page, the actions, the history's words against the rules' states and reasons, Check now's answers) and
+  `tests/api/test_monitor_phones_api.py` (17, the real monitor with a scripted agent: before the first read, a cable pull first in the
+  list, one site, the app beside the desk phone and an app-only extension, GDMS as the second source (a read from before a boot and
+  before a cable pull, each the engine's word as on the Dashboard; a setup problem once the drop settled; stale; being added), a site
+  outage of three phones with GDMS read before it and still online after it settled (the site's on every row, as the Dashboard), a phone
+  at another site on neither page, an extension's page, who sees what and no staff row, the last 50 changes, a phone system not
+  published, Check now (nothing stored, the throttle, a failed read), the expectation applied by the monitor (and "not monitored" then
+  reading "no phone yet"), who may set it, the routes' order, nothing but Check now reading the engine). Web:
+  `src/pages/phonelevel.test.tsx` (23: an app-device fixture, an unknown kind, disabled GDMS actions with their reason said once, a
+  reading from before the change, a gray not-monitored row, Check now throttled, NotForYou for a user on both pages, …);
+  `phones.test.tsx` and `flows.test.tsx` follow the page and the site setup.
+- **The review** (2026-12-12) found the docs uncommitted, a GDMS reading from before the drop deciding the verdict (a pulled cable or a
+  site outage read as a setup problem per phone while the Dashboard said offline), the two routes joining Step 4's phones differently,
+  `NEVER_WORDS` hiding GDMS's setup problem, a not-monitored extension shown red at the top, reasons naming Step 4 as still to come, and
+  the expectation's select cut off at 390 px; all are fixed as above. The `phones` and `phone-detail` screenshots were retaken at the
+  three sizes and looked at.
+- **Full run** (after the review, 2026-12-12): `VOX_TEST_DIR=/root/vox-test/wp8 VOX_TEST_PROJECT=photonvox-test-wp8 scripts/test-all.sh`
+  all green: the API's pure tests 1732 passed (3 skipped), the agent 127, the simulator 17, A1's engine scripts 136, vox-gateway with its
+  coverage gate, `@photonvox/calling` 1046 (statements 100%), the web's types and 573 tests within the coverage ratchet, and the API on
+  LXC 800 2418 passed, 7 skipped, with every CRITICAL module at 100% line and branch (`app/monitor/phone_level.py` and
+  `app/routes/extensions.py` among them). Before the review, the reviewer's run of the same code gave 2411 passed, 7 skipped.
+
 ### WP9: all customers and Platform
 - `GET /monitor/customers`; `/platform/instances` with health, gateways, maintenance and the stock count.
 - The alert emails that failed (§3.7 Sending, step 4: "shown on Platform"; WP7 lists them only in the staff daily summary): `alert_mail`
@@ -1620,6 +1724,7 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
 | A live channel's `uuid` equals the call record's `xml_cdr_uuid` for the a-leg (used to deduplicate the 911 alert; until then it falls back to extension plus a 60 s start window) | staging S1, from an ordinary demo call |
 | "Within a minute" | staging S5 and S6, measured |
 | The feed's figures equal a direct query | staging S8; then the comparison week in Console (GATE 5) |
+| How long GDMS takes to notice a phone go or come (WP8's `GDMS_SETTLE_S`, 600 s, is an estimate: two of Step 4's reads of a settled phone) | once Photon's GDMS account is connected: pull a test phone's cable and time GDMS's `device/list` status |
 
 ---
 
