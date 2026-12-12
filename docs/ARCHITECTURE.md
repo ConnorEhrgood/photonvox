@@ -4,7 +4,8 @@
 (BUILD-GUIDE Step 0's skeleton is). Revision 2 follows Connor's product direction of the same day (below), which takes priority over revision 1
 wherever they differ. The live phone system (FusionPBX in LXC 600, `10.10.0.21`) was **not read or touched**:
 facts about it come from `photon/docs/fusionpbx-integration.md`, PhotonConsole's code and the suite documents; whatever they do not say is a
-question in §22. The build is driven by [BUILD-GUIDE.md](BUILD-GUIDE.md).
+question in §22. The build is driven by [BUILD-GUIDE.md](BUILD-GUIDE.md). §14 (monitoring) was brought to what Step 5 built on 2026-12-12
+(STEP5-PLAN WP11).
 
 Suite-wide topics (PhotonID and organizations, the rules for working on Photon, conventions, hosting, networks, the ASN plan) are in
 `~/projects/photon-suite/ARCHITECTURE.md` and `OPERATIONS.md`; read them first.
@@ -558,20 +559,87 @@ directly and reads PhotonVox's feed instead. Nothing is collected twice.
 
 ### The pane (the integrator's tool)
 
+As built in Step 5 (docs/STEP5-PLAN.md, WP1-WP11; the "As built" notes are the detail). There is no separate Monitor page: the customer level
+is the Dashboard. Before Step 4's GDMS status, a phone is an **extension** (decision 5 below); Step 4's phones are listed on it.
+
 | Level | What it shows |
 |---|---|
-| **All my customers** (partner) | One line per customer: phone system state, phones offline / total, trunks, open problems, last change. Problems first |
-| **A customer** | Per site: phones (GDMS status, line registration, model, firmware, IP, user), numbers and their last inbound call, emergency address state, calls in progress, drift ("changed outside PhotonVox"), the last publishes |
-| **A phone** | GDMS status and its history, each line's registration from GDMS **and** from the engine, last configuration, public address, actions: reboot, re-provision, factory reset, move to another user |
-| **Platform** (Photon staff) | Instances (role, health, load, versions, standby lag in R2), upstream gateways' state per instance, GDMS API health, the fraud breaker's state per organization, stock of numbers |
+| **All my customers** (`/customers`) | One line per organization the person may view the phone system of (`vox.phone_system.view`), for the sites they may view it at: its state and sentence, phones online / offline / being checked of total and extensions without a phone, outside calling, open problems worst first, the last change. Problems first; the demo organization labeled and left out of the totals. Staff's Platform → Organizations has every organization with its engine's state (audited wherever the staff member's own grant would show less) |
+| **A customer** (the Dashboard; a site home's status card) | The Phones card (online of total, each offline phone with since when and whose problem, a site outage as one sentence, extensions without a phone, the PhotonVox app counted apart), open problems with Acknowledge and Snooze, calls in progress (read from the engine on the request), numbers, the 911 address state, drift, the last publishes |
+| **A phone** (`phones/ext/:extension`) | Its verdict from two sources (below), the devices the engine sees (class, model, firmware, profile, ping, registration expiry: never an address), its last 50 changes, its problems, Check now and the expectation (auto, expected, not monitored). Reboot, re-provision, factory reset and move are listed, disabled, until PhotonVox can do them through GDMS. The phone's public address comes only from GDMS, and is not shown yet |
+| **Platform** (Photon staff) | Instances (state, versions, the agent's operations, pinging profiles, uptime, registrations, calls, how long ago the monitor read it, a maintenance window), each instance's carrier gateways with their stock of numbers, staff's open problems, the monitor's own health, the alert mode and the alert emails that failed; GDMS "not connected yet"; the fraud breaker "planned for Step 2" |
+
+**Collected once, stored, then read.** The `monitor` service (the API's image, `python -m app.monitor`, one at a time by an advisory lock)
+reads each engine's vox-agent (`status` every 30 s, `live` per phone system every 15 s) and its database (911 records every 60 s, usage
+figures every 300 s), runs the pure rules (`app/monitor/rules.py`) and stores what they decide. The pane, the alerts and the PhotonConsole
+feed all read what is stored, so they agree, and none of them reads an engine on a request (calls in progress and Check now excepted).
+Never stored: caller numbers, addresses, secrets or raw channels. The worker emails staff when the monitor stops ("nothing watches itself
+alone").
 
 **Two sources agree or the pane says why not:** GDMS online + engine registered = working; GDMS online + engine not registered = a
 configuration or credential problem (PhotonVox offers "re-provision"); GDMS offline + not registered = the phone or the site's network or power;
 **every phone at a site offline together = the site's internet** (said as one problem, not twenty: the camwatch rule, "whose problem it is").
+The engine's word wins where calls are concerned (registered but GDMS offline is "working"). GDMS's word counts only from a read at least
+10 minutes after the engine saw the phone come or go, and a site in outage stays the site's whatever GDMS says. Until Photon's GDMS account
+is connected, the engine is the only source and the pane says GDMS is "not connected yet", never a failure.
 
-**Built-in alerts** (a fixed small set, not a rule engine): a site's phones all offline; an instance or an upstream down; the fraud breaker
-tripped; a 911 call; an emergency address invalid; a phone offline more than a set time (per site, off by default). Sent to the partner's
-contacts for the customer by email (Postmark) and shown on the pane.
+**Extensions without a phone** (decision 5). An extension is monitored once a fixed device has registered on it, and stays monitored, even
+offline for weeks. One no phone has ever used reads "no phone connected", never offline, and the Dashboard says "N extensions without a
+phone". An admin can mark one "expected" (monitored from the start: offline until a phone connects) or "not monitored".
+
+**Which registrations are a phone** (decision 6). `app` (the instance's app profile, `apps`, or a vox-gateway User-Agent), `soft` (a known
+softphone), `door` (a door station's extension), `desk` (a known desk-phone vendor), else `unknown`, which counts as a phone, so an
+unrecognized model still takes part. The PhotonVox app and softphones never make a desk phone online and never hold off a site outage.
+
+**The PhotonVox app (the A1 convention, STEP5-PLAN §7).** vox-gateway registers each device on the separate `apps` profile (SPIKES §2b)
+with the User-Agent `PhotonVox-gateway/<version>`; either is enough to class it `app`. The User-Agent carries no `device=<id>` yet, so the
+pane cannot name which device; the `app` phone provider (A1's to fill) would join on it. Any other way of registering app devices needs
+this convention agreed first: without it an app registration could hide an unplugged desk phone.
+
+**The pinging gate** (decision 4). A pulled cable shows within a minute only where the engine sends SIP OPTIONS pings to registrations.
+Staff record, per instance, the profiles checked to ping (`manage set-monitor <instance> pinging=<profiles>`). Where a profile pings, a phone
+that stops answering is offline; where it does not, presence means "registered", the pane says a pulled cable shows only when the
+registration expires, and the site rule widens its "together" window to the longest registration expiry (at most an hour). Until checked,
+no profile is taken to ping: no false "offline" for every phone of an engine that turns out not to ping.
+
+**Timings** (`rules.py`, `alerts.py`; each named in a test):
+
+| What | Time |
+|---|---|
+| `live` per phone system / engine `status` / 911 records / usage figures | 15 s (10-30 per instance) / 30 s / 60 s / 300 s |
+| A phone offline | one read where the three-way ping (vox-agent 0.3.0 and later) says unreachable; else two reads at least 10 s apart |
+| Phones together (a site outage) | within 180 s where the profile pings |
+| No fresh read, so the phone reads unknown | 60 s |
+| An engine restart's grace (phones re-registering; trouble reaching customers) | 300 s |
+| PhotonVox unable to see an engine (staff told) | 180 s |
+| A site outage mailed | after the site's confirm time, 5 minutes by default (1-15) |
+| Engine and carrier problems mailed to partners / staff | after 5 minutes / at once |
+| One phone offline mailed | only if the site turns it on (5-1440 minutes), optionally in open hours only |
+| Back to normal (a problem closes; its recovery email) | after 5 minutes good, and only if its start was mailed |
+| Not announced again | a problem back within 1 hour of its recovery email |
+| Ceilings | 6 an hour and 20 a day per address, 200 an hour for the installation |
+| 911 (a call, the 911 route down, a rejected 911 address) | at once, exempt from every hold, ceiling, snooze, acknowledgement and maintenance window |
+| Monitoring stopped (staff told by the worker) | its last pass 5 minutes old; then hourly |
+
+**Who is told what** (decision 7; built-in alerts, a fixed small set, not a rule engine). The pane shows every problem within a minute;
+email follows the timings above, to the partner's people who may view the phone system at the problem's site (a technician limited to some
+sites only for theirs), else the organization's own owners and admins, plus up to 5 extra addresses, minus personal opt-outs; Photon staff
+at `OPS_ALERT_EMAIL`.
+
+| Problem | Customers (partner) | Photon staff |
+|---|---|---|
+| A site's phones all offline | yes, one problem for the site (never twenty phones) | no |
+| One phone offline | shown; mailed only if the site turned the per-phone alert on | no |
+| The engine reporting itself broken (a required profile down, an event-socket error, a crash loop) | "Photon's phone engine isn't working right. Photon is on it.", no site or phone problems | at once |
+| Outside calling down (all of the organization's carrier gateways, or its last 3 outbound calls failed) | yes | at once (and for any one carrier gateway down) |
+| 911 called; the 911 route down; a 911 address rejected | yes, at once | copied at once |
+| PhotonVox unable to see an engine; a restart that recovers | **never** (phones read "unknown"; customers are never told their phones are down) | yes |
+| Registrations collapsing, or sites of two organizations dropping together (PhotonVox's inferences) | held for the grace, then each site by its own rule in words that blame neither the site nor the engine (STEP5-PLAN WP1, departure (2): for the lead or Connor) | at once |
+| Anything of the demo organization or a simulated engine | shown, never mailed | never mailed |
+
+Acknowledging a problem (with a note), snoozing a site (at most a week) and an engine's maintenance window (staff) hold partners' email,
+never staff's, and never 911's. `MONITOR_ALERTS` is `off` (recorded, not sent: the default), `staff` (every email to staff only: the shadow
+week) or `on`. The fraud breaker's alert is reserved for Step 2.
 
 ### PhotonEntry (door stations; photonaccess docs/VOX.md, contract/vox/, agreed with a1 2026-11-14)
 
@@ -591,16 +659,27 @@ contacts for the customer by email (Postmark) and shown on the pane.
 ### PhotonConsole
 
 - PhotonVox publishes the suite's read-only feed, `GET /integrations/console/v1/phone-systems` (per-organization token, scope `vox:read`,
-  naming the organization's directory id; PhotonConsole refuses a document naming another organization). It carries today's point keys
-  (`ext_<n>_registered`, `active_call_count`, `cdr_count_7d`, `enabled_extension_count`, `concurrent_calls_peak_month`, per trunk
-  `trunk_<key>_minutes_today` / `_month` / `_month_inbound` / `_month_outbound` / `_channels_in_use` / `_channels_peak_month`) so existing
-  rules and dashboards continue, plus per phone `phone_<id>_online` and `phone_<id>_registered` (from GDMS and the engine).
+  prefix `pvx_console_`, made under Settings → PhotonConsole connection by people with `vox.console.manage`; naming the organization's
+  directory id, and PhotonConsole refuses a document naming another organization). Its contract is `contract/console-feed/` (schema,
+  samples, the reference mapper `points.py` PhotonConsole's poller copies, golden readings). It is served only from what the monitor stored,
+  cached 15 s per organization and timezone, 30 requests a minute per token, `Cache-Control: no-store`.
+- **Today's point keys are kept**, so existing rules and dashboards continue: `ext_<n>_registered`, `active_call_count`, `cdr_count_7d`,
+  `enabled_extension_count`, `concurrent_calls_peak_month`, per trunk `trunk_<key>_minutes_today` / `_month` / `_month_inbound` /
+  `_month_outbound` / `_channels_in_use` / `_channels_peak_month`, and **two this list once left out that PhotonConsole's poller writes
+  today: `registered_extension_count` and `total_extension_count`**. New: per door station `phone_<id>_registered` (Step 4 adds desk
+  phones, and with GDMS `phone_<id>_online`).
+- **Null means "not known", never false or 0.** PhotonConsole then writes no reading, and its own stale rule fires instead of a false
+  alarm: `registered` is null while the engine source is stale, `online` until GDMS, `activeCalls` with no fresh `live` read,
+  `channelsInUse` until vox-agent 0.3.0 or later and the instance's trunk profiles; a site's outage and offline count while PhotonVox
+  cannot tell. Each source (`engine`, `usage`, `gdms`) says whether it is `ok`, `stale` or `unavailable`, with when it was read.
 - **Who does what:** PhotonVox shows phone systems and sends the fixed phone alerts above; PhotonConsole shows phone data beside the building's
   other systems and runs any custom rules a customer wants ("if the lobby phone is offline after hours, page the on-call tech"). PhotonConsole
   never polls FusionPBX or GDMS; PhotonVox never grows a rule engine.
 - **PhotonConsole's change** (a `photonvox` poller replacing `photon_pbx`, point keys kept): a PhotonConsole code change, with Connor's go-ahead
-  (BUILD-GUIDE Step 5). Its `photon_ro` database access and the shim are retired after it.
-- Photon's own platform health goes to Photon's own PhotonConsole organization through the same feed.
+  (BUILD-GUIDE Step 5, GATE 5); the proposal is `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md`. Its `photon_ro` database access and the
+  shim are retired after it.
+- Photon's own platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token: it is a later
+  feed with its own scope, `vox:platform:read`, that only platform staff can issue (STEP5-PLAN §9 7g).
 
 ---
 
