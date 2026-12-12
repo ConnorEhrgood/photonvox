@@ -39,6 +39,8 @@ const (
 	MessagesPerSec   = 20  // messages a second per session
 	MessageBurst     = 40  // with bursts of
 	InboxSize        = 64  // requests waiting for the session's worker; more closes 4429
+	UrgentInboxSize  = 16  // emergency calls' requests waiting for the urgent worker (Session.urgentLane); more closes 4429
+	RememberedUrgent = 32  // calls the urgent lane remembers (a device holds at most 16 calls)
 	RememberedAcks   = 128 // message ids whose ack is kept, so a resent id gets the same ack (ids are idempotent per session)
 	RetryAfterMinMS  = 2000
 	RetryAfterSpanMS = 3000

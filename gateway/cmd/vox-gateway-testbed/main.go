@@ -15,10 +15,11 @@
 // a desk phone on the same domain, idle, or with a call ringing it or that it is on.
 //
 // fakefs answers every number dialed (the answer number among them) with canned SDP. Its blind transfers act as FreeSWITCH's do with the
-// profile setting confirm-blind-transfer, which the `apps` profile does not set yet (docs/A1-PLAN.md §12.8 item 19): it reports 200 for a
-// transfer to any number but the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its dial plan refuses)
-// with the call kept, and after a 200 it keeps the transferor's call for the gateway to hang up. FreeSWITCH's default would report 200
-// for the refuse number too (the gateway's transfer_test.go holds that case). SIGTERM or SIGINT stops it and removes its files. The
+// profile setting confirm-blind-transfer, which the `apps` profile sets since P6c (docs/A1-PLAN.md §12.8 item 19; fakefs's default): it
+// reports 200 for a transfer to any number but the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its
+// dial plan refuses) with the call kept, and after a 200 it keeps the transferor's call for the gateway to hang up; a park keeps it too,
+// and the gateway hangs it up once the park is taken. FreeSWITCH's default would report 200 for the refuse number too (the gateway's
+// transfer_test.go holds that case). SIGTERM or SIGINT stops it and removes its files. The
 // gateway's own log lines go to stderr.
 package main
 
@@ -179,7 +180,6 @@ func start(keys map[string]string, refuse string, phones []fakefs.Phone, log *sl
 		return nil, err
 	}
 	tb.fs.AddUser(domain, extension, credential)
-	tb.fs.SetConfirmBlindTransfer(true) // so a refused transfer reaches the device; see the package's doc
 	tb.fs.SetReferResultFor(refuse, 403)
 	tb.fs.SetPhones(domain, phones)
 	agentLn, err := net.Listen("tcp", "127.0.0.1:0")

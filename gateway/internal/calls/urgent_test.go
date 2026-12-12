@@ -1,0 +1,184 @@
+package calls_test
+
+// An emergency call never waits behind the device's other requests (docs/A1-PLAN.md P6c; BUILD-GUIDE §8: nothing PhotonVox does may
+// delay 911). The session's worker takes a device's requests one at a time, and some wait on FreeSWITCH or vox-agent for seconds: a
+// transfer's result (with confirm-blind-transfer, until the target answers, up to 9 s), a park's look at the lot (up to 6 s), a cold
+// presence watch, a pickup's read of the lot. A 911 call, and every later request of it, take the session's urgent lane: each test sends
+// one while such a wait is in flight and finds its INVITE at fakefs at once. Before P6c each waited behind it (P6b's caveat). Every other
+// request keeps the device's order.
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakedevice"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+)
+
+// promptly is how soon a 911 call must reach fakefs, and its acks the device, while another request waits (a loaded runner included).
+const promptly = 500 * time.Millisecond
+
+// send sends body from d on its own goroutine and gives the channel its ack comes on; it returns once the request is on the wire's way
+// (d.Sent lists it), so requests sent one after another reach the gateway in that order.
+func send(t *testing.T, d *fakedevice.Device, body protocol.Body) <-chan protocol.Ack {
+	t.Helper()
+	n := len(d.Sent())
+	ch := make(chan protocol.Ack, 1)
+	go func() { ch <- request(d, body) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(d.Sent()) == n {
+		if time.Now().After(deadline) {
+			t.Fatal("the request was never sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(5 * time.Millisecond) // its frame written before the next one's
+	return ch
+}
+
+// emergencyNow places a 911 call from d while another of its requests waits, and holds that fakefs has its INVITE, and the device its ack,
+// within promptly; then it hangs the call up, which must be as prompt. It gives the call's id.
+func (b *bed) emergencyNow(d *fakedevice.Device, waiting <-chan protocol.Ack) {
+	t := b.t
+	t.Helper()
+	invites := len(b.fs.Invites())
+	id, sent := newID(), time.Now()
+	a := request(d, protocol.Call{CallID: id, To: "911", SDP: fakedevice.SDP("")})
+	if took := time.Since(sent); !a.OK || took > promptly {
+		t.Fatalf("the 911 call's ack after %v: %+v", took, a.Error)
+	}
+	b.eventually("the 911 INVITE at fakefs", func() bool {
+		for _, inv := range b.fs.Invites()[invites:] {
+			if strings.HasPrefix(inv.RURI, "sip:911@") && inv.Authorized {
+				return true
+			}
+		}
+		return false
+	})
+	if took := time.Since(sent); took > promptly {
+		t.Fatalf("the 911 INVITE reached fakefs after %v", took)
+	}
+	if m := b.next(d, "answered"); m.Body.(protocol.Answered).CallID != id {
+		t.Fatal("answered another call")
+	}
+	select {
+	case a := <-waiting:
+		t.Fatalf("the other request was answered before the 911 call was up (%+v): it did not wait long enough to tell", a)
+	default:
+	}
+	sent = time.Now()
+	if a := request(d, protocol.Bye{CallID: id}); !a.OK || time.Since(sent) > promptly {
+		t.Fatalf("the 911 call's bye after %v: %+v", time.Since(sent), a.Error)
+	}
+}
+
+// A blind transfer whose target rings 3 s before it answers (confirm-blind-transfer, the `apps` profile's since P6c): its ack waits for
+// the answer, and a 911 call meanwhile goes at once.
+func TestA911CallNeverWaitsBehindATransfer(t *testing.T) {
+	b, ada, d := transferBed(t)
+	b.fs.SetReferFinalDelay(3 * time.Second)
+	id, _ := b.answered(d, "9196")
+	sent := time.Now()
+	transferred := send(t, d, protocol.Transfer{CallID: id, To: "202"})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 1 })
+	b.emergencyNow(d, transferred)
+	if a := <-transferred; !a.OK || time.Since(sent) < 3*time.Second {
+		t.Fatalf("the transfer's ack after %v: %+v", time.Since(sent), a.Error)
+	}
+	if got := fmt.Sprint(told(t, d, id)); got != "[progress trying progress done bye transferred ack ok]" {
+		t.Fatalf("told %s", got)
+	}
+	b.idle(ada)
+}
+
+// A park whose call reaches the lot 2 s after its REFER: the park's look waits for it, and a 911 call meanwhile goes at once.
+func TestA911CallNeverWaitsBehindAPark(t *testing.T) {
+	b := newBed(t, func(o *bedOptions) { o.timings.ParkWait = 4 * time.Second })
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	b.fs.SetParkDelay(2 * time.Second)
+	id, leg := b.answered(d, "9196")
+	sent := time.Now()
+	parked := send(t, d, protocol.Park{CallID: id})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 1 })
+	b.emergencyNow(d, parked)
+	a := <-parked
+	if slot := slotOf(t, a); slot != "5901" || b.owner(slot) != leg.CallID || time.Since(sent) < 2*time.Second {
+		t.Fatalf("slot %q holds %q after %v", slot, b.owner(slot), time.Since(sent))
+	}
+	b.idle(ada)
+}
+
+// vox-agent answers live only after 1.5 s: a first watch of the phone system waits for it (up to FirstWait), and a pickup reads the lot
+// first (up to 1 s); a 911 call sent behind either goes at once.
+func TestA911CallNeverWaitsBehindASlowAgent(t *testing.T) {
+	b := newBed(t, withPresence(presence.Config{FirstWait: 3 * time.Second}))
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	b.fs.SetAgentDelay(1500 * time.Millisecond)
+	sent := time.Now()
+	watched := send(t, d, protocol.PresenceWatch{})
+	b.emergencyNow(d, watched)
+	if a := <-watched; !a.OK || time.Since(sent) < 1500*time.Millisecond {
+		t.Fatalf("the watch's ack after %v: %+v", time.Since(sent), a.Error)
+	}
+	// The lot is empty: the pickup's read gives up at 1 s, it dials the slot's code, and fakefs has no call there (404).
+	sent = time.Now()
+	pickup := newID()
+	picked := send(t, d, protocol.Pickup{CallID: pickup, Slot: "5901", SDP: fakedevice.SDP("")})
+	b.emergencyNow(d, picked)
+	if a := <-picked; !a.OK || time.Since(sent) < time.Second {
+		t.Fatalf("the pickup's ack after %v: %+v", time.Since(sent), a.Error)
+	}
+	if bye := b.next(d, "bye").Body.(protocol.Bye); bye.CallID != pickup || bye.SIPStatus != 404 {
+		t.Fatalf("bye %+v", bye)
+	}
+}
+
+// Every other request keeps its turn: sent while a transfer waits for its result, they are answered after it, in the order sent, and the
+// INVITE of an ordinary call among them leaves only then.
+func TestOrdinaryRequestsWaitTheirTurnBehindATransfer(t *testing.T) {
+	b, ada, d := transferBed(t)
+	b.fs.SetReferFinalDelay(time.Second)
+	transferring, _ := b.answered(d, "9196")
+	other, _ := b.answered(d, "9196")
+	transferred := send(t, d, protocol.Transfer{CallID: transferring, To: "202"})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 1 })
+	invites := len(b.fs.Invites())
+	hungUp := send(t, d, protocol.Bye{CallID: other})
+	placed := send(t, d, protocol.Call{CallID: newID(), To: "9196", SDP: fakedevice.SDP("")})
+	held := send(t, d, protocol.DTMF{CallID: transferring, Digits: "1", DurationMS: 100})
+	time.Sleep(300 * time.Millisecond)
+	if n := len(b.fs.Invites()); n != invites {
+		t.Fatalf("%d INVITEs left while the transfer waited", n-invites)
+	}
+	for _, ch := range []<-chan protocol.Ack{transferred, hungUp, placed} {
+		if a := <-ch; !a.OK {
+			t.Fatalf("ack %+v", a.Error)
+		}
+	}
+	ackErr(t, <-held, protocol.ErrCallGone) // the transfer took the call before its turn came
+	all := d.Sent()
+	kind := map[string]string{}
+	for _, m := range all[len(all)-4:] {
+		kind[m.ID] = m.Type
+	}
+	var order []string
+	for _, m := range frames(t, d) {
+		if a, ok := m.Body.(protocol.Ack); ok && kind[a.Ack] != "" {
+			order = append(order, kind[a.Ack])
+		}
+	}
+	if got := fmt.Sprint(order); got != "[transfer bye call dtmf]" {
+		t.Fatalf("acks in the order %s", got)
+	}
+	b.eventually("the new call's INVITE", func() bool { return len(b.fs.Invites()) > invites })
+	b.eventually("the calls are up or gone", func() bool { return len(b.engine.Calls(ada.id)) == 1 })
+}

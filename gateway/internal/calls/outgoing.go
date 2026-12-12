@@ -44,6 +44,26 @@ func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Mess
 	return nil, perr(protocol.ErrNotSupported, "This gateway does not offer that yet.")
 }
 
+// Urgent: m is an emergency call's request (session.Engine; docs/A1-PLAN.md P6c), handled on the session's urgent lane, never behind the
+// device's other requests (a transfer's wait for its result, a park's look at the lot, a re-INVITE, a read of vox-agent): a call to an
+// emergency number (the limits' broad match, which only lets a call through and never changes its route), or a request naming a call the
+// device holds that was made so (one a newer session resumed: the session that made it knew already). A pickup is never one.
+func (e *Engine) Urgent(s *session.Session, m protocol.Message) bool {
+	switch b := m.Body.(type) {
+	case protocol.Call:
+		return e.d.Limits.Emergency().Is(b.To)
+	case protocol.Pickup:
+		return false
+	}
+	c := e.own(s, protocol.CallOf(m.Body))
+	if c == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return c.urgent
+}
+
 // dial places a device's outgoing call (docs/A1-PLAN.md §10.6 "Outgoing call"): the ack is {} once the INVITE is on its way; progress,
 // answered or bye follow. A call_id the device already holds is acked again without a second INVITE (a resent call).
 func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protocol.AckResult, *protocol.Error) {
@@ -89,11 +109,17 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 		return nil, perr(code, detail)
 	}
 	c := newCall(callID, dev, s.Org(), false)
-	c.state, c.emergency, c.local = stateSetup, e.d.Limits.Emergency().Kept(to), []byte(sdp)
+	c.state, c.emergency, c.urgent, c.local = stateSetup, e.d.Limits.Emergency().Kept(to), emergency, []byte(sdp)
 	e.mu.Lock()
 	if dev.calls[callID] != nil {
 		e.mu.Unlock()
 		return nil, nil
+	}
+	// The count again, under the lock: an emergency call is placed on the session's urgent lane, beside the device's other requests
+	// (P6c), so another call may have been made since held was read. The bound of 16 holds for every call, the cap for the others.
+	if n := len(dev.calls); n >= protocol.MaxListedCalls || !emergency && n >= protocol.MaxCalls {
+		e.mu.Unlock()
+		return nil, perr(protocol.ErrTooMany, "Too many calls; try again shortly.")
 	}
 	dev.calls[callID] = c
 	e.mu.Unlock()

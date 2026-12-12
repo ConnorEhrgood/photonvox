@@ -329,6 +329,33 @@ type PresenceSnapshot struct {
 	Parked []ParkedCall    `json:"parked"`
 }
 
+// CallOf is the call a device's request names (its call_id), or "" for a request that names none (ice, presence_watch...).
+func CallOf(b Body) string {
+	switch b := b.(type) {
+	case Call:
+		return b.CallID
+	case Answer:
+		return b.CallID
+	case Decline:
+		return b.CallID
+	case CancelRequest:
+		return b.CallID
+	case Bye:
+		return b.CallID
+	case Reoffer:
+		return b.CallID
+	case DTMF:
+		return b.CallID
+	case Transfer:
+		return b.CallID
+	case Park:
+		return b.CallID
+	case Pickup:
+		return b.CallID
+	}
+	return ""
+}
+
 // Empty is the result of most acks: {}.
 type Empty struct{}
 

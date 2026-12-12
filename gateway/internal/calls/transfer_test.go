@@ -6,8 +6,9 @@ package calls_test
 // reach the gateway before the final NOTIFY (sipgo hands each request its own goroutine): the result is still read, and the device's bye
 // says transferred only for a transfer that took the call.
 //
-// fakefs's blind transfer is FreeSWITCH's default unless a test turns on SetConfirmBlindTransfer: 200 at once whatever comes of the
-// transfer, then the transferor hung up. Only confirm-blind-transfer reports a failure, a late result or none at all (§12.8 item 19).
+// fakefs's blind transfer acts as the `apps` profile's confirm-blind-transfer makes FreeSWITCH's act (P6c, engine/apps_profile.py): what
+// came of the transfer, a failure, a late result or none at all, the transferor kept. SetConfirmBlindTransfer(false) gives FreeSWITCH's
+// default: 200 at once whatever comes of the transfer, then the transferor hung up (§12.8 item 19).
 
 import (
 	"fmt"
@@ -116,11 +117,13 @@ func TestTransferIsAckedOnItsResultNotOnThe202(t *testing.T) {
 	b.eventually("no dialog left", func() bool { return b.engine.UA().Dialogs() == 0 })
 }
 
-// Proof 13 as staging runs it (FreeSWITCH's default blind transfer, no confirm-blind-transfer): FreeSWITCH reports 200 before its dial
-// plan refuses the number, so a transfer to a number the engine refuses is acked ok and the call ends as transferred. The gateway cannot
-// know better; docs/A1-PLAN.md §12.8 item 19 holds the choice.
+// Proof 13 as staging ran it before P6c (FreeSWITCH's default blind transfer, no confirm-blind-transfer): FreeSWITCH reports 200 before
+// its dial plan refuses the number, so a transfer to a number the engine refuses is acked ok and the call ends as transferred. The gateway
+// cannot know better; the `apps` profile sets confirm-blind-transfer since P6c (docs/A1-PLAN.md §12.8 item 19), and then the transfer is
+// refused and the call stays.
 func TestTransferToARefusedNumberUnderFreeSWITCHsDefault(t *testing.T) {
 	b, ada, d := transferBed(t)
+	b.fs.SetConfirmBlindTransfer(false)
 	b.fs.SetReferResultFor("9005550100", 403)
 	id, leg := b.answered(d, "9196")
 	if a := request(d, protocol.Transfer{CallID: id, To: "9005550100"}); !a.OK {

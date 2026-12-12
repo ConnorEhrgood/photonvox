@@ -54,11 +54,13 @@ type Session struct {
 	seq      atomic.Uint64
 	lastRead atomic.Int64 // wall clock, unix ns
 	bucket   limits.Bucket
-	inbox    chan inbound
+	inbox    chan inbound // the device's requests, for the worker
+	urgent   chan inbound // emergency calls' requests, for the urgent worker (urgentLane)
+
+	// urgentCalls: the calls whose requests go to the urgent lane, the newest last (at most RememberedUrgent). The read loop's alone.
+	urgentCalls []string
 
 	attached bool // the engine was told of this session (Attach); read and written under the device's Hub.orderOf lock
-
-	queued time.Duration // how long the request being handled waited for the worker (Queued); the worker's alone
 
 	mu      sync.Mutex
 	pending map[string]chan protocol.Ack
@@ -78,7 +80,7 @@ type inbound struct {
 func newSession(h *Hub, conn *websocket.Conn, ip netip.Addr) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{hub: h, conn: conn, ip: ip, ctx: ctx, cancel: cancel, done: make(chan struct{}), inbox: make(chan inbound, InboxSize),
-		pending: map[string]chan protocol.Ack{}, acks: map[string]*protocol.Ack{}}
+		urgent: make(chan inbound, UrgentInboxSize), pending: map[string]chan protocol.Ack{}, acks: map[string]*protocol.Ack{}}
 	s.lastRead.Store(time.Now().UnixNano())
 	return s
 }
@@ -244,7 +246,8 @@ func (s *Session) serve(ice protocol.ICEConfig, connectID string, resume []strin
 		s.send(latest) // a change recorded while ready was being written
 	}
 	h.attach(s, resume)
-	go s.worker()
+	go s.worker(s.inbox)
+	go s.worker(s.urgent)
 	go s.pinger()
 	h.log.Info("connected", "event", "connected", "device", logx.Device(s.device), "org_id", s.org, "request_id", s.id,
 		"platform", s.platform, "line_state", line.State, "resumed", len(resume))
@@ -279,7 +282,8 @@ func (s *Session) readFailed(err error) {
 	// anything else: the socket is gone
 }
 
-// readLoop reads the device's frames: acks are matched at once, everything else is limited, deduplicated and queued for the worker.
+// readLoop reads the device's frames: acks are matched at once, everything else is limited, deduplicated and queued for a worker: the
+// urgent worker for an emergency call's requests (urgentLane), the worker for every other.
 func (s *Session) readLoop() {
 	h := s.hub
 	rate := limits.PerSecond(MessagesPerSec, MessageBurst)
@@ -317,8 +321,12 @@ func (s *Session) readLoop() {
 			}
 			continue
 		}
+		lane := s.inbox
+		if s.urgentLane(m) {
+			lane = s.urgent
+		}
 		select {
-		case s.inbox <- inbound{m: m, at: h.now()}:
+		case lane <- inbound{m: m, at: h.now()}:
 		default:
 			h.counters.RateLimited.Add(h.now())
 			s.close(protocol.CloseTooMany, "too many messages")
@@ -327,13 +335,37 @@ func (s *Session) readLoop() {
 	}
 }
 
-// worker handles the device's requests one at a time, in order.
-func (s *Session) worker() {
+// urgentLane says whether m goes to the urgent lane (docs/A1-PLAN.md P6c): a request of an emergency call is never queued behind the
+// device's other requests, which the worker handles one at a time and some of which wait on FreeSWITCH or vox-agent for seconds (a
+// transfer's result, a park's look at the lot, a re-INVITE, a cold presence watch). The engine says which calls are emergency calls
+// (Engine.Urgent: a call to an emergency number, or a request naming one it holds); every later request naming a call that went to the
+// urgent lane goes there too, so one call's requests are still handled in the order the device sent them, on one lane. Requests that name
+// no call, and every other call's, keep the one order of the worker.
+func (s *Session) urgentLane(m protocol.Message) bool {
+	id := protocol.CallOf(m.Body)
+	if id == "" {
+		return false
+	}
+	if slices.Contains(s.urgentCalls, id) {
+		return true
+	}
+	if !s.hub.engine.Urgent(s, m) {
+		return false
+	}
+	s.urgentCalls = append(s.urgentCalls, id)
+	if len(s.urgentCalls) > RememberedUrgent {
+		s.urgentCalls = s.urgentCalls[1:]
+	}
+	return true
+}
+
+// worker handles one lane's requests one at a time, in order.
+func (s *Session) worker(lane chan inbound) {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case in := <-s.inbox:
+		case in := <-lane:
 			s.handle(in)
 		}
 	}
@@ -343,23 +375,28 @@ func (s *Session) worker() {
 func (s *Session) handle(in inbound) {
 	h := s.hub
 	m, now := in.m, h.now()
-	s.queued = max(now.Sub(in.at), 0)
 	if v, st := h.store.Lookup(s.device, now); st != registry.Active || v.Domain != s.domain {
 		h.revoke(s, reasonFor(st))
 		if s.ctx.Err() != nil {
 			return
 		}
 	}
-	result, perr := s.answer(m, now)
+	ctx := context.WithValue(s.ctx, queuedKey{}, max(now.Sub(in.at), 0))
+	result, perr := s.answer(ctx, m, now)
 	s.ack(m.ID, result, perr)
 }
 
-// Queued is how long the request being handled waited for the session's worker, behind the device's earlier requests (a hold's re-INVITE
-// may take FreeSWITCH seconds). Only Engine.Handle may call it, for the request it is answering: the device's wait for that request's ack
-// started when it was sent, so park counts it against the time it may take (docs/A1-PLAN.md §10.6).
-func (s *Session) Queued() time.Duration { return s.queued }
+type queuedKey struct{}
 
-func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult, *protocol.Error) {
+// Queued is how long the request Engine.Handle was given ctx for waited for its lane's worker, behind the device's earlier requests (a
+// hold's re-INVITE may take FreeSWITCH seconds); 0 for any other context. The device's wait for that request's ack started when it was
+// sent, so park and transfer count it against the time they may take (docs/A1-PLAN.md §10.6).
+func Queued(ctx context.Context) time.Duration {
+	d, _ := ctx.Value(queuedKey{}).(time.Duration)
+	return d
+}
+
+func (s *Session) answer(ctx context.Context, m protocol.Message, now time.Time) (protocol.AckResult, *protocol.Error) {
 	h := s.hub
 	switch m.Body.(type) {
 	case protocol.ICERequest:
@@ -374,7 +411,7 @@ func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult,
 	if f := featureOf[m.Type]; f != "" && !slices.Contains(h.cfg.Features, f) {
 		return nil, &protocol.Error{Code: protocol.ErrNotSupported, Detail: "This gateway does not offer that yet."}
 	}
-	return h.engine.Handle(s.ctx, s, m)
+	return h.engine.Handle(ctx, s, m)
 }
 
 // pinger sends ping every Timings.Ping, drops a link silent for Timings.Idle, and checks the device against the registry again: it signs

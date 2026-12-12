@@ -27,8 +27,13 @@ type Engine interface {
 	// Handle answers one call message: call, answer, decline, cancel, bye, reoffer, dtmf, transfer, park, pickup, and presence_watch and
 	// presence_unwatch once P11 announces presence. It must not wait on the device (the session reads its acks meanwhile, so
 	// Session.Request is safe from here). While s.Revoked(), it refuses new calls and serves only the calls the device holds (D15).
-	// s.Queued() says how long m waited behind the device's earlier messages.
+	// Queued(ctx) says how long m waited behind the device's earlier messages. It is called from two workers of a session at once: the
+	// urgent lane's (Urgent) and the other's; each lane's requests come one at a time, in order.
 	Handle(ctx context.Context, s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error)
+	// Urgent says whether m, which names a call, is an emergency call's request: a call to an emergency number, or a request naming a call
+	// the engine holds as one (one a newer session resumed). Such requests are handled on a lane of their own, never behind the device's
+	// other requests (docs/A1-PLAN.md P6c). Called by the session's read loop, so it must not block.
+	Urgent(s *Session, m protocol.Message) bool
 	// Revoke ends a signed-out device's calls except an emergency call in progress (D15), and unregisters it. It reports whether an
 	// emergency call is still up; the engine then calls Hub.CallsEnded when it ends.
 	Revoke(device string) (emergency bool)
@@ -43,12 +48,13 @@ type Engine interface {
 // every call message is refused the same way.
 type NoEngine struct{}
 
-func (NoEngine) Attach(*Session, []string)           {}
-func (NoEngine) Detach(string)                       {}
-func (NoEngine) Calls(string) []protocol.ResumedCall { return nil }
-func (NoEngine) Revoke(string) bool                  { return false }
-func (NoEngine) LineReason(string, string) string    { return "engine_unavailable" }
-func (NoEngine) Changed(string)                      {}
+func (NoEngine) Attach(*Session, []string)              {}
+func (NoEngine) Detach(string)                          {}
+func (NoEngine) Calls(string) []protocol.ResumedCall    { return nil }
+func (NoEngine) Revoke(string) bool                     { return false }
+func (NoEngine) LineReason(string, string) string       { return "engine_unavailable" }
+func (NoEngine) Changed(string)                         {}
+func (NoEngine) Urgent(*Session, protocol.Message) bool { return false }
 func (NoEngine) Handle(context.Context, *Session, protocol.Message) (protocol.AckResult, *protocol.Error) {
 	return nil, &protocol.Error{Code: protocol.ErrEngineUnavailable, Detail: "Calling is not available on this gateway yet."}
 }

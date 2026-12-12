@@ -393,6 +393,9 @@ type fakeEngine struct {
 	sawRevoked []bool
 	handle     func(s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error)
 	onCalls    func(device string) // runs at the start of Calls, outside the lock (ready calls it between registering and attaching)
+	urgent     map[string]bool     // call ids Urgent says are an emergency call's (besides a call to 911)
+	asked      []string            // the call ids Urgent was asked about, in order
+	queued     []time.Duration     // Queued(ctx) of each message Handle was given, in order
 }
 
 func newFakeEngine() *fakeEngine {
@@ -463,9 +466,30 @@ func (e *fakeEngine) Changed(d string) {
 	e.changed = append(e.changed, d)
 }
 
-func (e *fakeEngine) Handle(_ context.Context, s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
+// Urgent: a call to 911, or a call the test named (setUrgent).
+func (e *fakeEngine) Urgent(_ *Session, m protocol.Message) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked = append(e.asked, protocol.CallOf(m.Body))
+	if c, ok := m.Body.(protocol.Call); ok && c.To == "911" {
+		return true
+	}
+	return e.urgent[protocol.CallOf(m.Body)]
+}
+
+func (e *fakeEngine) setUrgent(call string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.urgent == nil {
+		e.urgent = map[string]bool{}
+	}
+	e.urgent[call] = true
+}
+
+func (e *fakeEngine) Handle(ctx context.Context, s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
 	e.mu.Lock()
 	e.handled = append(e.handled, m.Type)
+	e.queued = append(e.queued, Queued(ctx))
 	e.sawRevoked = append(e.sawRevoked, s.Revoked())
 	h := e.handle
 	e.mu.Unlock()
@@ -490,6 +514,8 @@ type engineView struct {
 	attachedS                                     []*Session
 	resumed                                       [][]string
 	sawRevoked                                    []bool
+	queued                                        []time.Duration
+	asked                                         []string
 }
 
 func (e *fakeEngine) snapshot() engineView {
@@ -497,7 +523,8 @@ func (e *fakeEngine) snapshot() engineView {
 	defer e.mu.Unlock()
 	return engineView{attached: append([]string(nil), e.attached...), attachedS: append([]*Session(nil), e.attachedS...), detached: append([]string(nil), e.detached...),
 		revoked: append([]string(nil), e.revoked...), changed: append([]string(nil), e.changed...), handled: append([]string(nil), e.handled...),
-		resumed: append([][]string(nil), e.resumed...), sawRevoked: append([]bool(nil), e.sawRevoked...)}
+		resumed: append([][]string(nil), e.resumed...), sawRevoked: append([]bool(nil), e.sawRevoked...),
+		queued: append([]time.Duration(nil), e.queued...), asked: append([]string(nil), e.asked...)}
 }
 
 // eventually waits up to 5 s for cond.

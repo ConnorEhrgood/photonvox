@@ -9,14 +9,15 @@
 //     domain;
 //   - answers the gateway's INVITEs with canned WebRTC SDP (holding canaries for a=fingerprint, a=candidate and a=ice-pwd), puts a UDP
 //     Contact in its responses and requests (the gateway must pin, spike 2b), and sends the 200 again until it is ACKed;
-//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag as FreeSWITCH does: a blind transfer 200 at once whatever comes
-//     of it, then the transferor hung up (its default), or what came of it with the transferor kept (SetConfirmBlindTransfer); it acts on
-//     Refer-To's user only, in the call's own domain (never Refer-To's host); parks a call referred to the park code in a valet-like lot
-//     that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee reaches valet_park only
-//     then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
+//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag as FreeSWITCH does with the `apps` profile's
+//     confirm-blind-transfer (P6c; SetConfirmBlindTransfer(false) for FreeSWITCH's default): a blind transfer reports what came of it, the
+//     transferor kept, or by default 200 at once whatever comes of it, then the transferor hung up; it acts on Refer-To's user only, in the
+//     call's own domain (never Refer-To's host); parks a call referred to the park code in a valet-like lot that its fake vox-agent (Agent)
+//     reports in `live` (SetParkDelay makes it later), with the transferor kept and no result until the call is picked up (confirm), or
+//     after the transferor's BYE (by default), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
-//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too), hang up as soon as its 200 is
-//     ACKed, or report two parked calls at once; it records whose call each slot holds;
+//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too, and its vox-agent: SetAgentDelay),
+//     hang up as soon as its 200 is ACKed, or report two parked calls at once; it records whose call each slot holds;
 //   - has its fake vox-agent report in `live` what presence reads (P11): the gateway's registrations (profile apps), a leg for each of its
 //     calls (as FreeSWITCH names them: the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until
 //     answered), desk phones a test sets (SetPhones), registered on internal, idle, ringing or on a call, and outside calls ringing in on
@@ -153,7 +154,8 @@ type FS struct {
 	referFor    map[string]int // what comes of a transfer to one target, in place of referStatus
 	referFinal  time.Duration  // how long after the REFER's 202 its final NOTIFY comes
 	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
-	confirm     bool           // blind transfers act as with the profile's confirm-blind-transfer (SetConfirmBlindTransfer)
+	confirm     bool           // blind transfers act as with the profile's confirm-blind-transfer (SetConfirmBlindTransfer; the default)
+	agentDelay  time.Duration  // how long its vox-agent takes to answer `live` (SetAgentDelay)
 	closed      bool
 }
 
@@ -169,7 +171,7 @@ func NewAt(addr string) (*FS, error) {
 	fs := &FS{Addr: ln.Addr().String(), ParkCode: "*5900", users: map[string]string{}, nonces: map[string]bool{}, bindings: map[string]*Binding{},
 		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, phones: map[string][]Phone{},
 		carrier: map[string][]string{}, ringing: map[*Fork][2]string{}, nextSlot: 5901,
-		referStatus: 200}
+		referStatus: 200, confirm: true}
 	fs.URL = "ws://" + fs.Addr
 	fs.ln = &tracking{Listener: ln, fs: fs}
 	fs.ua, _ = sipgo.NewUA(sipgo.WithUserAgent("FreeSWITCH-fakefs"), sipgo.WithUserAgentHostname("127.0.0.1"))
@@ -295,25 +297,37 @@ func (fs *FS) ReferHeld() int { return int(fs.referHeld.Load()) }
 // FreeSWITCH's:
 //   - an attended transfer (Refer-To with Replaces): this status in the final NOTIFY (FreeSWITCH reports its own 200, or 403 when it
 //     refuses the replace), then, after a 200, both calls hung up; 0 sends no final NOTIFY;
-//   - a blind transfer, by default as FreeSWITCH's default (sofia.c, sofia_handle_sip_i_refer): 200 the moment the transferee is handed to
-//     the dial plan, before the dial plan runs, then the transferor hung up, whatever this says: a target the engine refuses still reads
-//     as done (L2's proof 13);
-//   - a blind transfer under SetConfirmBlindTransfer: this status, or no final NOTIFY for 0, and the transferor never hung up.
+//   - a blind transfer, as with the `apps` profile's confirm-blind-transfer (the default since P6c): this status, or no final NOTIFY for 0,
+//     and the transferor never hung up;
+//   - a blind transfer after SetConfirmBlindTransfer(false), as FreeSWITCH's default (sofia.c, sofia_handle_sip_i_refer): 200 the moment
+//     the transferee is handed to the dial plan, before the dial plan runs, then the transferor hung up, whatever this says: a target the
+//     engine refuses still reads as done (L2's proof 13 before P6c).
 func (fs *FS) SetReferResult(status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referStatus = status
 }
 
-// SetConfirmBlindTransfer makes blind transfers act as FreeSWITCH's do with the profile setting confirm-blind-transfer (or the channel
-// variable confirm_blind_transfer), which the `apps` profile does not set (docs/A1-PLAN.md §12.8 item 19): the final NOTIFY reports what
-// came of the transfer (SetReferResult; none when the dial plan ends in hangup), and the transferor is parked (park_timeout 600 s, which
-// fakefs does not model), never hung up, whatever the result: after a 200 RFC 5589 §6.1 has the transferor hang up, and after a failure
-// FreeSWITCH gives it the transferee back.
+// SetConfirmBlindTransfer says whether blind transfers act as FreeSWITCH's do with the profile setting confirm-blind-transfer (or the
+// channel variable confirm_blind_transfer), which the `apps` profile sets since P6c (engine/apps_profile.py): on, the default, the final
+// NOTIFY reports what came of the transfer (SetReferResult; none when the dial plan ends in hangup), and the transferor is parked
+// (park_timeout 600 s, which fakefs does not model), never hung up, whatever the result: after a 200 RFC 5589 §6.1 has the transferor
+// hang up, and after a failure FreeSWITCH gives it the transferee back. A park is a blind transfer whose dial plan never bridges
+// (valet_park holds the call): no result until the call is picked up (FreeSWITCH says 200 when the transferee is bridged), the
+// transferor parked meanwhile. Off is FreeSWITCH's default: 200 at once, then the transferor hung up (sofia.c, mod_sofia.c,
+// switch_core_session.c of FreeSWITCH 1.10.12).
 func (fs *FS) SetConfirmBlindTransfer(on bool) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.confirm = on
+}
+
+// SetAgentDelay makes its vox-agent answer `live` this long after the request (a slow or hung agent; a request given up meanwhile gets
+// nothing).
+func (fs *FS) SetAgentDelay(d time.Duration) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.agentDelay = d
 }
 
 // SetReferResultFor sets what comes of a transfer to target (as SetReferResult, for that target only).

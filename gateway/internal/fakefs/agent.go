@@ -128,6 +128,14 @@ func (fs *FS) Agent(secret string) http.Handler {
 			answer(400, map[string]string{"error": "the body must name a domain"})
 			return
 		}
+		fs.mu.Lock()
+		wait := fs.agentDelay
+		fs.mu.Unlock()
+		select {
+		case <-time.After(wait):
+		case <-r.Context().Done():
+			return
+		}
 		answer(200, fs.live(req.Domain))
 	})
 }

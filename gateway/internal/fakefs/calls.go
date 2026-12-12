@@ -290,14 +290,17 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 		// 180 sipfrag for a target that rings.
 		leg.notify(id, 100, "Trying", false)
 		if r.Target == fs.ParkCode {
-			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
-			leg.notify(id, 200, "OK", true)
-			leg.Bye()
+			// FreeSWITCH's default: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot)
+			// after. With confirm-blind-transfer the transferor is parked and hears nothing more until the call is picked up (unpark).
+			if !confirm {
+				leg.notify(id, 200, "OK", true)
+				leg.Bye()
+			}
 			fs.mu.Lock()
 			wait := fs.parkDelay
 			fs.mu.Unlock()
 			time.Sleep(wait)
-			fs.park(leg.Domain, leg.CallID)
+			fs.park(leg.Domain, leg.CallID, confirmed{leg: leg, id: id, on: confirm})
 			return
 		}
 		time.Sleep(finalDelay)
@@ -332,42 +335,65 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 
 // Parked is a call in a domain's lot, as vox-agent's `live` reports it (Owner is fakefs's alone, never reported).
 type Parked struct {
-	Slot   string `json:"slot"`
-	LotKey string `json:"lot_key"`
-	Since  *int64 `json:"since"`
-	Owner  string `json:"-"` // the Call-ID of the gateway's leg whose far end is parked here; "" for a call parked from elsewhere
+	Slot   string    `json:"slot"`
+	LotKey string    `json:"lot_key"`
+	Since  *int64    `json:"since"`
+	Owner  string    `json:"-"` // the Call-ID of the gateway's leg whose far end is parked here; "" for a call parked from elsewhere
+	result confirmed // under confirm-blind-transfer: the park's REFER, told 200 when the call is picked up
+}
+
+// confirmed is a park's REFER under confirm-blind-transfer (on): FreeSWITCH reports 200 to the transferor once the transferee is bridged,
+// which a pickup does (switch_core_session.c: SWITCH_MESSAGE_INDICATE_BRIDGE on a channel with CF_CONFIRM_BLIND_TRANSFER), if the
+// transferor is still there.
+type confirmed struct {
+	leg *Leg
+	id  uint32
+	on  bool
 }
 
 // park puts owner's far end in the domain's lot, on the next free slot (and a call from elsewhere after it, when ParkTwice was set).
-func (fs *FS) park(domain, owner string) {
+func (fs *FS) park(domain, owner string, result confirmed) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	fs.parkLocked(domain, owner)
+	fs.parkLocked(domain, owner, result)
 	if fs.parkTwice {
 		fs.parkTwice = false
-		fs.parkLocked(domain, "")
+		fs.parkLocked(domain, "", confirmed{})
 	}
 }
 
-func (fs *FS) parkLocked(domain, owner string) {
+func (fs *FS) parkLocked(domain, owner string, result confirmed) {
 	slot := strconv.Itoa(fs.nextSlot)
 	fs.nextSlot++
 	now := time.Now().Unix()
-	fs.lots[domain] = append(fs.lots[domain], Parked{Slot: slot, LotKey: "*" + slot, Since: &now, Owner: owner})
+	fs.lots[domain] = append(fs.lots[domain], Parked{Slot: slot, LotKey: "*" + slot, Since: &now, Owner: owner, result: result})
 }
 
-// unpark takes the call on slot out of the domain's lot; false when none is there.
+// unpark takes the call on slot out of the domain's lot; false when none is there. A call parked under confirm-blind-transfer whose
+// transferor is still up has its REFER told 200 now, as FreeSWITCH does when the pickup bridges it.
 func (fs *FS) unpark(domain, slot string) bool {
 	fs.mu.Lock()
-	defer fs.mu.Unlock()
 	lot := fs.lots[domain]
+	var picked *Parked
 	for i, p := range lot {
 		if p.Slot == slot {
 			fs.lots[domain] = append(lot[:i:i], lot[i+1:]...)
-			return true
+			picked = &p
+			break
 		}
 	}
-	return false
+	fs.mu.Unlock()
+	if picked == nil {
+		return false
+	}
+	if r := picked.result; r.on && r.leg != nil {
+		select {
+		case <-r.leg.Ended():
+		default:
+			go r.leg.notify(r.id, 200, "OK", true)
+		}
+	}
+	return true
 }
 
 // Lot is the domain's parked calls now.
