@@ -148,6 +148,14 @@ from the archives, which is not worth it for staging.
   added). Their adds, publishes and removes interleaved; the guard held (an add on a domain the other had just added answered "already
   added"; a remove while it held a phone system was refused, nothing removed). Cleaned up with `manage remove-domain`, the engine checked
   byte-identical to the before-fingerprint, then the run above alone. The script now takes a lock (one run at a time).
+- **`engine/staging/prove-publish.sh` on 0.4.0 (2026-12-12 05:14-05:18 UTC, in A1's window): 60 of 60.** The demo's carrier
+  (`vox-demo-sim-carrier-1`, host network: 5071 and media 6000-6006) was stopped for it and started again after; the demo was back to
+  22 registrations within a minute. Mind two side effects of `acl_off` and `publish --upstreams`: the providers node 10.10.0.80/32 comes
+  back with the same uuid but a new `insert_date`, and the sipp-upstream gateway `895b6ff4…` gets a new `update_date`. Both were set back
+  to their earlier values (2026-11-27 21:28:10.149839+00; checked against the before-fingerprint's hash), after which every engine row and
+  every domain but `adapter.vox.test` (the proof's own) matched the 04:36 fingerprint. `acl_off` also regenerates
+  `/var/cache/fusionpbx/configuration.acl.conf`, which had been stale since 2026-11-27: FreeSWITCH now loads A1's `photonvox-local` list
+  (127.0.0.1/32, in the database since 04:03) as well; the providers list's live entries are unchanged (10.10.0.80/32 only).
 - **Undo:** `/root/vox-agent-backup-20261212/` on CT 610 holds the previous `vox_agent.py` (0.3.0), `vox-agent.service` and
   `/etc/vox-agent.env` (root, 0700). `cp -a /root/vox-agent-backup-20261212/{vox_agent.py,vox-agent.service,vox-agent.env}` back to
   `/opt/vox-agent/`, `/etc/systemd/system/` and `/etc/`, then `systemctl daemon-reload && systemctl restart vox-agent` (tell A1 first).
