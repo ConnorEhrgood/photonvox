@@ -59,6 +59,9 @@ type Timings struct {
 	// TransferAfterBye: once FreeSWITCH has hung up the transferor, its transfer's result is waited for this much longer at most (2 s;
 	// FreeSWITCH sends the result first, so it is normally in already).
 	TransferAfterBye time.Duration
+	// TransferHangup: after a transfer's 2xx result, how long FreeSWITCH's own BYE of the transferor is waited for before the gateway
+	// sends one (1 s).
+	TransferHangup time.Duration
 }
 
 func (t Timings) withDefaults() Timings {
@@ -77,6 +80,7 @@ func (t Timings) withDefaults() Timings {
 	def(&t.Reoffer, 8*time.Second)
 	def(&t.TransferBudget, 9*time.Second)
 	def(&t.TransferAfterBye, 2*time.Second)
+	def(&t.TransferHangup, time.Second)
 	return t
 }
 

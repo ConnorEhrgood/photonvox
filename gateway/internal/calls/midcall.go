@@ -139,6 +139,7 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 	switch {
 	case done:
 		e.logCall("transferred", "call_transfer", c, "attended", other != nil)
+		e.transferred(ctx, c)
 		return nil, nil
 	case known:
 		e.logCall("the transfer failed", "call_transfer_failed", c, "attended", other != nil, "sip_status", status, "call_ended", gone)
@@ -152,6 +153,38 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 		return nil, perr(protocol.ErrTimeout, "FreeSWITCH ended the call without saying whether the transfer went through.")
 	}
 	return nil, perr(protocol.ErrTimeout, "FreeSWITCH has not said in time whether the transfer went through; the call is still up.")
+}
+
+// transferred: a transfer's 2xx result ends the transferor's call. FreeSWITCH's own BYE normally follows at once (its blind transfer
+// hangs up the transferor). One that keeps the call (with confirm-blind-transfer FreeSWITCH parks the transferor until it hangs up, as RFC
+// 5589 §6.1 has the transferor do) gets the gateway's BYE after Timings.TransferHangup, or once the budget is up, and the device
+// bye{transferred} before the ack.
+func (e *Engine) transferred(ctx context.Context, c *call) {
+	t := time.NewTimer(e.t.TransferHangup)
+	defer t.Stop()
+	select {
+	case <-c.done:
+		return
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	c.order.Lock() // as FreeSWITCH's BYE handler: whichever ends the call first tells the device
+	e.mu.Lock()
+	ended, dlg := c.ended, c.dlg
+	e.mu.Unlock()
+	if ended {
+		c.order.Unlock()
+		return
+	}
+	e.logCall("the transferor is hung up", "call_ended", c, "reason", "transferred")
+	e.tell(c, protocol.Bye{CallID: c.id, Reason: "transferred"})
+	e.end(c)
+	c.order.Unlock()
+	go func() {
+		bctx, cancel := context.WithTimeout(context.Background(), e.t.Request)
+		defer cancel()
+		dlg.Bye(bctx)
+	}()
 }
 
 // referResult waits for the result of the REFER whose CSeq is seq (FreeSWITCH's NOTIFYs name it: Event: refer;id=<seq>): the final

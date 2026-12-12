@@ -262,7 +262,7 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	fs.mu.Lock()
 	fs.refers = append(fs.refers, r)
-	status, finalDelay, byeFirst := fs.referStatus, fs.referFinal, fs.referBye
+	status, finalDelay, byeFirst, keep := fs.referStatus, fs.referFinal, fs.referBye, fs.referKeep
 	if s, ok := fs.referFor[r.Target]; ok {
 		status = s
 	}
@@ -307,7 +307,7 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 		if status != 200 {
 			return
 		}
-		if !byeFirst {
+		if !byeFirst && !keep {
 			leg.Bye()
 		}
 		if r.Replaces != "" {

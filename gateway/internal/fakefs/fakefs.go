@@ -145,6 +145,7 @@ type FS struct {
 	referFor    map[string]int // the final sipfrag of a REFER to one target, in place of referStatus
 	referFinal  time.Duration  // how long after the REFER's 202 its final NOTIFY comes
 	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
+	referKeep   bool           // after a 200 result, leave the transferor up (confirm-blind-transfer parks it until it hangs up)
 	closed      bool
 }
 
@@ -308,6 +309,14 @@ func (fs *FS) SetReferFinalDelay(d time.Duration) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referFinal = d
+}
+
+// SetReferKeepsTransferor makes fakefs leave the transferor's call up after a 200 result, as FreeSWITCH with confirm-blind-transfer
+// does (it parks the transferor until the transferor hangs up, RFC 5589 §6.1).
+func (fs *FS) SetReferKeepsTransferor(on bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referKeep = on
 }
 
 // SetReferByeFirst makes fakefs hang up the transferor before it sends a REFER's final NOTIFY, whatever that says. The NOTIFY is made

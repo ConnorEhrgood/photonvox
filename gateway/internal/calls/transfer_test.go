@@ -239,3 +239,44 @@ func TestTransferIsAnsweredWithinItsBudget(t *testing.T) {
 		t.Fatal("a REFER went out, or the call ended")
 	}
 }
+
+// A FreeSWITCH that reports 200 and keeps the transferor's call (confirm-blind-transfer parks it until the transferor hangs up, RFC 5589
+// §6.1) gets the gateway's BYE after TransferHangup, and the device bye{transferred} before the ack; one that hangs up at once (its own
+// blind transfer) is never sent a BYE by the gateway.
+func TestTransferDoneEndsTheTransferorsCall(t *testing.T) {
+	const hangup = 300 * time.Millisecond
+	b, ada, d := transferBed(t, func(o *bedOptions) { o.timings.TransferHangup = hangup })
+	b.fs.SetReferKeepsTransferor(true)
+	id, leg := b.answered(d, "9196")
+	sent := time.Now()
+	a := request(d, protocol.Transfer{CallID: id, To: "202"})
+	took := time.Since(sent)
+	if !a.OK || took < hangup {
+		t.Fatalf("acked %+v after %v", a.Error, took)
+	}
+	if got := fmt.Sprint(told(t, d, id)); got != "[progress trying progress ringing progress done bye transferred ack ok]" {
+		t.Fatalf("told %s", got)
+	}
+	select {
+	case <-leg.Ended():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transferor's call was left up")
+	}
+	if !leg.ByGateway() {
+		t.Fatal("not the gateway's BYE")
+	}
+	b.idle(ada)
+
+	b.fs.SetReferKeepsTransferor(false)
+	id, leg = b.answered(d, "9196")
+	if a := request(d, protocol.Transfer{CallID: id, To: "202"}); !a.OK {
+		t.Fatalf("ack %+v", a.Error)
+	}
+	<-leg.Ended()
+	if leg.ByGateway() {
+		t.Fatal("the gateway hung up a call FreeSWITCH was hanging up")
+	}
+	if got := byes(t, d, id); len(got) != 1 || got[0] != "transferred" {
+		t.Fatalf("byes %v", got)
+	}
+}
