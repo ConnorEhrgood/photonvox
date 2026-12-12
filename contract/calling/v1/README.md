@@ -96,9 +96,13 @@ phone registered for the extension on any profile (a desk phone, an app device) 
 `on_call`, it is placing, on or holding a call (call waiting reads as on a call); `offline`, nothing registered. An extension the gateway
 never named is offline. `since` is when the gateway saw the state begin (an extension first seen ringing or on a call: its call's start).
 The snapshot holds at most 500 states; a larger phone system's other states follow the ack as `presence` messages, which may also come before
-the ack (a device applies them after the snapshot, in order). A watch the gateway cannot answer yet (no `live` within 1.5 s, or none newer
-than 30 s) is refused `engine_unavailable` with `retry_after_ms`. A signed-out device's session (kept for an emergency call, D15) may not
-watch: `not_allowed`. A failed `live` changes nothing the device is sent: there is no v1 word for "not known now".
+the ack (a device applies them after the snapshot, in order). A watch the gateway cannot answer now (its last `live` failed or is older
+than 30 s, or a phone system nobody watched gives none within 500 ms) is refused `engine_unavailable` with `retry_after_ms`, at once: a
+watch never holds the device's other requests for longer than that first read. Nothing of a watch is sent after the ack of the
+`presence_unwatch` (or of the second `presence_watch`) that ends it, so a device that watches again on one session waits for that ack
+first, and never takes an older change for one that came before the new snapshot. A signed-out device's session (kept for an emergency
+call, D15) may not watch: `not_allowed`. A failed `live` changes nothing the device is sent: there is no v1 word for "not known now". A
+leg of an outside call whose caller ID looks like an extension is not that extension's (vox-agent 0.5.0 says whose host the leg names).
 
 **Acks:** `{ack: <id>, ok: true, result}` or `{ack: <id>, ok: false, error: {code, detail, sip_status?: 300–699, retry_after_ms?: 1–3600000}}`;
 never both `result` and `error`. A result's shape is told by its first field, in this order: `session` (ready), `servers` (ice_config),
