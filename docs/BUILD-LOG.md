@@ -971,3 +971,22 @@ loaded or switched on). CT 600, production's PhotonVox, staging (CT 610), Photon
   MANIFEST) and `huepc-export-drill.json` (its dial plan XML held a production PIN), `~/vox-huepc/state*.json`, `diff-pre-f-post-f.json`,
   the proof's agent secret and parameters, and `~/huepc-proof/recon.json`. Kept (secret-free, mode 600 in 700 folders): the drill's
   timings, hashes and coverage text, and the proof scripts. A new restored copy needs P9's sealed backup and its key, or Connor's go.
+
+## 2026-12-12 — HUEPC branch merged to `main`, the drill cleaned up, Connor's runbook (not deployed; nothing run on production)
+
+- **Merged:** `huepc/managed-911-features` (0ac0de7) into `main` (e69aea2, an ordinary fast-forward push). Conflicts: `manage.py`'s usage
+  text (the branch's commands kept, `show` prints the domain as on `main`), DEPLOY.md's Step 4 list (`main`'s order kept: step 10 creates
+  the phone system, add-domain is 11; it now says 23 standard dial plans), BUILD-LOG (both entries kept). Tests on the merge: API full
+  suite on LXC 800 (`photonvox-test-land`) passed with no failure (7 skipped), coverage 99%, every critical module at 100% (`features.py`
+  among them); API unit 1596 passed (3 skipped); vox-agent 127; simulator 17; engine scripts 130 passed, 4 skipped; inventory parsers and
+  the LXC 800 guards pass. Not rerun (unchanged by the branch): vox-gateway, `@photonvox/calling`, web.
+- **Cleanup:** the restored copy of live-a, its network and the unsealed backup on LXC 800 and the runner were already removed by the fix
+  run (BUILD-LOG above; checked: no container, network or volume of it on LXC 800, no `/root/vox-drill-real`, no backup file on the
+  runner). Shredded now: the rest of the runner's `~/vox-drill` (the drill's metadata, table hashes, the 911 route read and HUEPC's
+  coverage text, which named customer rows) and the derived JSON in `~/vox-huepc`; their counts and timings are in ENGINE.md ("The drill
+  with live-a's real data"). Kept: the scratch image, the proof scripts (no secrets). ZFS and LVM thin keep deleted blocks, and NAS
+  snapshots may hold the dump: for Connor. Worktrees removed: fix-merge, huepc, integrate, engine-domains, s4-enroll, land.
+- **Connor's runbook** (DEPLOY.md, first section): one ordered sequence from the deploy to the demo's enrollment, each step with its
+  command, expected output, undo, read-only or not, and tonight or a quiet hour. New in it: the deploy's undo is not a plain redeploy
+  (the old commit's `migrate` fails on a database at 0015; not rehearsed), `OPS_ALERT_EMAIL` before the deploy, a read of CT 600 for
+  anything left by the drill, and the proposed nightly sealed engine backup (`engine/live/vox-engine-backup.cron`, not installed).

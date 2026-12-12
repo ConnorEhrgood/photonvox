@@ -5,6 +5,213 @@ Prepared 2026-11-13 and **deployed the same evening with Connor's go-ahead** (se
 colo. GATE 1c and the write role were applied on 2026-11-13/14 and PhotonVox writes to the live engine: see "The live engine" below
 (the sections after this one describe the first deploy as it was planned and done).
 
+## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; NOTHING in it has been run)
+
+This is the one sequence to follow. It strings together the sections below (P1-P9, E1-E3, G1-G2, H4-H6, Step 4's steps 1-14), which
+keep the long explanations. Every step names its purpose, its command, what to expect, its undo, whether it is read-only, and when:
+
+- **[tonight]**: no customer impact; fine tonight (2026-12-12 is a Saturday).
+- **[quiet hour]**: changes what Hickory's phones do, or touches both domains: a weekday evening after Hickory Church's office has
+  closed. Never Saturday night or Sunday morning (services).
+- **[Connor]**: only Connor can do it (an account, a number, a decision).
+
+Every command on CT 600 goes through `py` and needs Connor's go for that command. Run from the runner, in a shell with:
+
+```bash
+VOX='cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+HUEPC=<Hickory Church's organization id>
+```
+
+Where a step says "run block X", the exact commands are in that block further down this file; run it as written there.
+`… manage <command>` below is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`.
+
+| # | Step | Read-only | When |
+|---|---|---|---|
+| 0 | Nothing left on CT 600 from the 2026-12-12 drill | yes | tonight |
+| 1 | `OPS_ALERT_EMAIL` in production's `.env` | no (one line) | tonight, Connor |
+| 2 | What is deployed now; a host backup; nothing publishing | yes (the backup writes a file) | tonight |
+| 3 | P1: deploy `main` | no (the app only) | tonight |
+| 4 | H0: HUEPC's drift | yes | tonight |
+| 5 | P2: the scripts onto CT 600 | no (files in /root/photon-changes) | tonight |
+| 6 | P3: the scoped role's check | yes | tonight |
+| 7 | P4: a dump before the grant change | yes for FusionPBX (writes a dump) | tonight |
+| 8 | P5: `gate-rw-scope` (the write role held to its own domains) | no | tonight |
+| 9 | P6: vox-agent 0.4.0, operations unchanged | no (agent restart) | tonight |
+| 10 | P9: one sealed engine backup by hand, to the NAS | yes for FusionPBX | tonight |
+| 11 | H5 and E2's dry run: what the two HUEPC changes would do | yes | tonight |
+| 12 | E1: Connor's 911 decision | — | Connor |
+| 13 | Change 1: E2 + E3, Emergency-911 retired (911 entirely PhotonVox's route) | no | quiet hour |
+| 14 | G1 + G2: the engine's global listen-in codes off, then the baseline | no (both domains) | quiet hour |
+| 15 | H4 (or P7): vox-agent may back up | no (agent restart) | tonight or with 16 |
+| 16 | Change 2: H6, the standard features without listen-in | no | quiet hour |
+| 17 | Optional calls on HUEPC (never 911/933/988) | — | quiet hour, Connor with Hickory's okay |
+| 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
+| 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
+
+**0. (read) Nothing left on CT 600 or `py` from the 2026-12-12 drill** [tonight]. The drill's backup of live-a was streamed (`pg_dump -Fc`
+and the file tar to standard output through `pct exec`; the scripts write nothing on the engine), restored on LXC 800 and then deleted
+there and on the runner. This confirms it on the engine side, which no agent was allowed to read:
+`ssh py 'ls -la /tmp; pct exec 600 -- bash -c "ls -la /root/photon-changes /tmp /var/tmp; ls -d /root/engine-backups /var/lib/vox-agent/backups 2>&1"'`
+Expected: no file dated 2026-12-12 anywhere listed; `/root/photon-changes` holds only November's scripts, `*.pass` files and
+`fusionpbx-pre-*.dump`; both `ls -d` say "No such file or directory" (0.4.0 and P9 not yet run). Undo: none.
+
+**1. `OPS_ALERT_EMAIL` in production's `.env`** [tonight, Connor]. The deploy in step 3 starts Step 5's `monitor` service; without this
+address nobody is emailed when monitoring stops (`deploy.sh` warns). Check (prints a count, never the value):
+`ssh prod 'grep -c "^OPS_ALERT_EMAIL=." /opt/photon/vox/.env'` → `1` when set. To set it:
+`ssh prod 'cd /opt/photon/vox && cp -p .env .env.bak-20261212 && echo "OPS_ALERT_EMAIL=<address>" >> .env'`, then the check → `1`.
+Undo: `ssh prod 'cd /opt/photon/vox && cp -p .env.bak-20261212 .env'`.
+
+**2. (read) What runs now, a host backup, nothing publishing** [tonight].
+`ssh prod 'cd /opt/photon/vox && docker inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" $(docker compose -f docker-compose.yml -f docker-compose.prod.yml ps -q web)'`
+→ the commit deployed now (write it down: step 3's undo). Then
+`ssh prod '/opt/photon/photonboard/scripts/backup-host.sh && ls -l "$(ls -1d /opt/photon/backups/2*/ | sort | tail -1)" | grep vox'` → a new
+folder holding `vox-db.dump.enc`; and `ssh prod "$VOX exec -T api python -m app.manage busy"` → `0`. Undo: none.
+
+**3. P1: deploy `main`** [tonight]. Ships everything merged since the last deploy: A1's packages and migration 0011, Step 4's 0017 (GDMS,
+phones, enrollments) and the Phones pages, Step 5's 0015 and the `monitor` service, add-domain (refused on live-a until step 26),
+the HUEPC branch (`import-routes`, `protect-unretire`, `standard-features`, the wider drift check, the publish's emergency read and row
+lock). It writes nothing on CT 600. From a clean checkout beside `photon-ui` (deploy.sh needs `../photon-ui`; the main working tree had
+another session's uncommitted edit on 2026-12-12):
+
+```bash
+git -C ~/projects/photonvox fetch origin
+git -C ~/projects/photonvox worktree add --detach ~/projects/photonvox-deploy origin/main
+cd ~/projects/photonvox-deploy && git log -1 --oneline && scripts/deploy.sh
+```
+Expected: the build, the migrate service's upgrades, `monitor running healthy`, `api 200`, `web 200`, board/account/console `200`, no
+`OPS_ALERT_EMAIL` warning, `deployed <sha>`. Then `ssh prod "$VOX exec -T api python -m app.manage show $HUEPC"` → state `ready`.
+Undo: **not a plain redeploy of the old commit.** The database is then at a migration (0015) the old code does not know, so the old
+commit's `migrate` service fails and `deploy.sh` stops there (the containers running when it stops are kept). The undo is a fix forward;
+if the app must go back anyway: deploy the old commit, then `ssh prod "$VOX up -d --no-deps api worker web"` to start its images without
+`migrate` (not rehearsed). Never `alembic downgrade` (step 5 of Step 4's list below explains what it drops). Remove the checkout after
+step 30 with `git -C ~/projects/photonvox worktree remove ~/projects/photonvox-deploy`.
+
+**4. (read) H0: HUEPC's drift** [tonight]: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"`
+Expected: `changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed` all `[]`; `engine_listen_in` lists
+`intercept-ext-polycom` (290) and `nb-conference` (345) (information only, until step 14). Anything else: a hand edit since the last
+publish; stop and look. Undo: none.
+
+**5. P2: the scripts onto CT 600** [tonight]: run block P2. Expected: the same three sha256 sums on CT 600 and on the runner. Undo: P2's.
+
+**6. (read) P3: the scoped role's check** [tonight]: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh check huepc.pbx-pa.photoninfra.xyz'`
+Expected: `photonvox_rw role: 1`, `the managed list: 0`, `tables with row security: none`, owners `fusionpbx`, `domains: 2`. Stop if any
+table already has row security. Undo: none.
+
+**7. P4: a dump before the grant change** [tonight; reads FusionPBX, writes one file]: run block P4. Expected: about 4 MB or more, the same
+sha256 on CT 600 and in `~/backups/ct600/`. Undo: none (a file).
+
+**8. P5: the write role held to its own domains** [tonight; one transaction, no restart; FusionPBX's own login is a superuser and is not
+affected by row security]: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh apply huepc.pbx-pa.photoninfra.xyz'`
+Expected: 31 lines `ok`, no `FAIL`. Then step 4's drift (all `[]`) and PhotonConsole's read (P5 below) → `2`.
+Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh undo'` → `removed: row security on 0 of the ten tables, policies 0, list 0, function 0`.
+
+**9. P6: vox-agent 0.4.0 on CT 600, its operations unchanged** [tonight; a restart does not drop calls]: run block P6.
+Expected: `active`, then `'agent': '0.4.0'`, `'operations': ['cache/delete', 'check', 'live', 'status']`, `'domains_limited': True`.
+Undo: P6's (the `.bak-20261212` copies).
+
+**10. P9: one sealed engine backup by hand, then to the NAS** [tonight; reads FusionPBX at low priority]: run block P9 (the suite's
+backup certificate onto CT 600, `backup_engine.sh` into `/root/engine-backups`). Expected: the MANIFEST (FusionPBX 5.5.12, 2 domains, the
+counts, two `.enc` parts with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
+
+```bash
+d=$(ssh py 'pct exec 600 -- bash -c "ls -1d /root/engine-backups/engine-* | tail -1"'); n=$(basename "$d")
+mkdir -p -m 700 ~/backups/ct600/"$n"
+for f in fusionpbx.dump.enc files.tar.gz.enc MANIFEST; do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
+chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc)
+```
+Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
+
+**11. (read) What the two HUEPC changes would do** [tonight].
+- Change 2's dry run (H5): `ssh prod "$VOX exec -T api python -m app.manage standard-features $HUEPC"` → 22 in `add`, `"details": 178`,
+  `"already_there": ["recordings"]`, **`"conflicts": []`**, 9 `excluded`, 5 `before_the_routes`. Any conflict or other counts: stop.
+- Change 1's dry run (E2's first command): `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 Emergency-911"` →
+  `"retired": ["Emergency-911"]`, `"changes": ["v_dialplans dialplan_enabled"]`, no new rows; in `calls_out`, 911's `now` names
+  Emergency-911 on a transfer and its `after` is `photonvox.emergency` alone.
+Undo: none.
+
+**12. E1: Connor's decision on HUEPC's 911** [Connor]. Connor asked for the hand-built 911 route to be managed by PhotonVox. The review
+found it cannot be kept as it is: Emergency-911 is skipped on a call's first hunt (PhotonVox's `photonvox.emergency` route carries every
+dialed 911 today) but takes 911 and 9911 on any transfer within the domain (`*870` redial after 911, `*67911`, a blind transfer), with
+HUEPC's outbound caller ID instead of the 911 one. So `import-routes` now refuses it, and a publish with it kept fails its emergency read.
+The choice: **retire it** (recommended; step 13: every 911, dialed or transferred, takes PhotonVox's managed emergency route) **or leave
+it as it is** (skip step 13; nothing is written; transfers to 911 keep using it).
+
+**13. Change 1: Emergency-911 retired, so 911 is PhotonVox's managed route only** [quiet hour]. Run block E2's `protect-apply`, then block
+E3 (the publish with HUEPC's checksums before and after).
+**How to confirm the publish wrote nothing else:** step 11's dry run lists exactly one change (`v_dialplans dialplan_enabled`) and no new
+rows; E3's `diff` of the two checksum files shows **one line pair, `v_dialplans`**, and `v_dialplan_details`, `v_extensions`,
+`v_voicemails`, `v_destinations`, the menu tables and the ring group tables **identical** (zero rows written there: Emergency-911's 12
+details are not touched); the publish reports `"state": "ready"` and 7 checks `"ok": true` (911 and 933 read, never dialed); drift all
+`[]`. On the restored copy of live-a: 1 row updated, 127 unchanged. (If Connor chose "leave it", there is no publish; step 4's drift is the
+check.)
+Undo: `ssh prod "$VOX exec -T api python -m app.manage protect-unretire $HUEPC Emergency-911"`, then E3's one-line switch-on on CT 600 →
+`Emergency-911`; drift `hand_built_changed` `[]` again.
+
+**14. G1 + G2: the engine's global listen-in codes off** [quiet hour; both domains]. `*97<ext>` (intercept another extension's call, no
+PIN) and `*30<n>` (join conference n) are global dial plans reaching every domain, so HUEPC's features are not "without listen-in" until
+they are off. Run block G1 (its read first: both enabled, orders 290 and 345), then
+`ssh prod "$VOX exec -T api python -m app.manage watch-outside $HUEPC"` (G2). Expected: the two names and ids, the cleared cache files;
+drift `engine_listen_in` `[]`; `*97` alone still reaches voicemail. Undo: G1's (the same `update` with `true`, the same cache clear).
+
+**15. H4: vox-agent may back up** [tonight, or just before step 16; an agent restart]: run block H4 (`backup` added only). If Step 4's demo
+follows soon, run block P7 instead (step 26): it adds `backup`, `domain/add` and `domain/remove` in one go. Expected: `active`, the
+operations line. Undo: H4's (the `.bak-features-20261212` copy).
+
+**16. Change 2: the standard features without listen-in** [quiet hour; HUEPC's feature codes change]:
+`ssh prod "$VOX exec -T api python -m app.manage add-standard-features $HUEPC"; echo "exit $?"`
+Expected: `exit 0`, `"outcome": "added"`, a backup (`<stamp>-pre-features-huepc…dump`, about 4.3 MB), `written` 22 dial plans and 178
+details, `cache cleared`, `"changed_elsewhere": []`; then drift all `[]` (`standard_changed` included). Exit 1 (`refused`/`undone`): nothing
+stays on the engine; exit 3 (`stuck`): run the undo. Run again: `"already added"`.
+Undo: `ssh prod "$VOX exec -T api python -m app.manage remove-standard-features $HUEPC"` → `"outcome": "removed"`, 22 removed; drift `[]`.
+
+**17. Optional calls on HUEPC** [quiet hour, Connor, with Hickory's okay; **never 911, 933 or 988**]: one desk phone to another; `*97`
+(voicemail); a call parked on `*5900` and picked up with the announced slot (`*5901`) from another phone. Undo: none.
+
+**18. The nightly sealed engine backup (proposal; not run anywhere)** [tonight once approved; needs steps 5 and 10]. Today live-a has no
+backup of its own beyond the dumps taken by hand. Proposed: `engine/live/vox-engine-backup.cron` on CT 600 (03:45 every night, P9's
+command at low priority, sealed to the suite's certificate, 7 nights kept in `/root/engine-backups`), and step 10's copy to the NAS run
+each morning from the runner.
+
+```bash
+ssh py 'pct exec 600 -- systemctl is-active cron'                       # read: cron runs on CT 600 (expected: active)
+scp engine/live/vox-engine-backup.cron py:/tmp/
+ssh py 'pct push 600 /tmp/vox-engine-backup.cron /etc/cron.d/vox-engine-backup --perms 0644 && rm /tmp/vox-engine-backup.cron && pct exec 600 -- cat /etc/cron.d/vox-engine-backup'
+```
+Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two `.enc` parts and MANIFEST) and
+`/var/log/vox-engine-backup.log`. Undo: `ssh py 'pct exec 600 -- rm /etc/cron.d/vox-engine-backup'`. Open: nothing alerts when a night's
+backup fails (the morning copy finds no new folder); the copy to the NAS is by hand until it has a scheduler (OPERATIONS O1).
+
+**Step 4's demo** (a real Photon organization beside HUEPC on live-a, a real HTC number, a GRP2602G enrolled by scanning). The detail is
+in "Step 4's demo on the live engine" below; these are its steps in this runbook's order. None changes HUEPC (each ends with its drift,
+0). They can run on any evening once Connor's items (19-22) are done.
+
+- **19. [Connor] The organization:** in the directory, Photon's own (or a demo) organization with **vox** on and a site at the address
+  where the demo phone will sit (its 911 address). Undo: switch vox off.
+- **20. [Connor or agent] The 911 address:** Platform → 911, or `ssh prod "$VOX exec -T api python -m app.manage set-911 <org> <site id>
+  <key> <street> <city> <state> <zip> <note>"`. Expected: validated. Undo: none needed (a record).
+- **21. [Connor] The HTC number:** routed by HTC to live-a's trunk like HUEPC's, its 911 address registered with HTC; staff assign it to
+  the organization (`PUT /platform/numbers/<number>`). Undo: unassign; HTC releases it.
+- **22. [Connor] GDMS:** organization "PhotonVox" (196883), root site "Photon" (836355); the go for the first GDMS writes.
+- **23. GDMS connected** [tonight]: `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod "$VOX exec -T api python -m app.manage gdms set"`
+  (standard input, never a command line), then `… manage gdms check` (read). Expected: names and lengths only, the check ok. Undo: `gdms off`.
+- **24. HUEPC's phones adopted** [tonight; read-only toward GDMS]: `… manage gdms adopt $HUEPC 836356 <its site id>`. Expected: each phone
+  and its extension. Undo: none needed (records only).
+- **25. How phones reach live-a** [tonight]: `… manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public name or
+  address HUEPC's phones use>`. Undo: `set-sip-access live-a outbound_proxy=`.
+- **26. P7: live-a allows adding domains** [tonight; an agent restart]: run block P7. Expected: the operations line with `backup`,
+  `domain/add`, `domain/remove`; `ReadWritePaths` and `StateDirectory` as P7 says. Undo: P7's.
+- **27. The phone system created in PhotonVox** [tonight; nothing on the engine]: Phone system → Start as the organization's owner;
+  `… manage show <org>` prints its domain (`<6 characters>.sip.photoninfra.xyz`). Undo: none needed.
+- **28. P8: the domain added** [tonight; HUEPC unchanged, proved by the command itself]: `… manage add-domain <org>`. Expected:
+  `"outcome": "created"`, a backup, written 23 dial plans and 186 details, agent told, `"changed_elsewhere": []`; then
+  `… manage drift $HUEPC` all `[]`. Undo: `… manage remove-domain <org>`.
+- **29. Build and publish the demo phone system** [tonight]: in the app (one user, the number ringing them, the site's 911). Expected:
+  `ready`, its checks ok (911 and 933 read, never dialed); HUEPC's drift `[]`; one internal call on HUEPC (101 → 100). Undo:
+  `… manage unpublish <org> <domain>`, then step 28's undo.
+- **30. [Connor] The enrollment test:** Add phones → scan the GRP2602G → user → Add; plug it in; the card goes Added → Online →
+  Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
+  (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
+
 ## The live engine (FusionPBX on CT 600, 10.10.0.21), since 2026-11-14
 
 Updated 2026-11-21 (audit VOX-B-19). PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
@@ -107,7 +314,8 @@ Step 5's WP5 merged, 0015 after it (expand only: new tables, and new columns wit
 system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P7 (the switch); HUEPC is not
 touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
 (the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
-takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`.
+takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`, but its `migrate` service fails on a database at a migration
+the old code does not know (0015): see the runbook's step 3.
 
 **P2 The scripts onto CT 600** (`/root/photon-changes`, where the takeover's are):
 
@@ -374,7 +582,7 @@ per command). Order matters.
 5. **Agent: deploy** `main` by `scripts/deploy.sh` (P1 above; backup first, as every deploy). It carries everything on `main` since
    2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.4.0 in the repository; A1's
    migration 0011 and Step 5's 0015/0016 if merged by then), Step 4's migration 0017 (new tables only), the Phones pages and nginx's
-   `camera=(self)`, and add-domain (refused on live-a until P7, the switch at the end of step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused.
+   `camera=(self)`, and add-domain (refused on live-a until P7, the switch at the end of step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused (its `migrate` fails on the newer database: the runbook's step 3).
    **Never `alembic downgrade` to undo one step:** the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 (Step 5), so A1's former database
    switch `downgrade 0010` also drops the GDMS connection, sites, SIP servers and accounts PhotonVox made, its phones and enrollments
    (the objects stay in GDMS with nothing tracking them) and Step 5's monitoring. A1 is switched off without a downgrade (A1-PLAN §16).

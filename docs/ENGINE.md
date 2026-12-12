@@ -216,6 +216,18 @@ would not change. A fresh export (docs/DEPLOY.md, R1) lets this run again on tod
   all. Every row of every table the same as the source's but `v_gateways.enabled`, every backed-up file the same, every count as in the
   MANIFEST, 0 pg_restore errors, four SIP profiles running, no gateway, the menu answers, an extension reaches its voicemail, a call out
   fails INVALID_GATEWAY.
+- **The drill with live-a's real data, 2026-12-12** (Connor's go for an unsealed one-off): live-a's database and files read at 04:15Z by
+  the parts of `backup_engine.sh`, streamed to the runner (nothing written on CT 600), restored by `restore_engine.sh` into a throwaway
+  scratch engine on LXC 800 (`vox-scratch-huepc`, internal network, no ports published, gateways switched off). Backup 4.4 s (versions
+  and counts 1.7 s, `pg_dump -Fc` 1.5 s, the file tar 1.2 s); a 4.3 MB dump of a 34 MB database (119 tables, 14,659 rows) and a 4.2 MB
+  file tar (745 entries: configuration, 4 recordings of 4.9 MB, no voicemail storage files). Restore 4.1 s (database 2.8 s, 0
+  pg_restore errors; files 0.45 s). Every count as at the source: 2 domains, 10 extensions, 10 voicemail boxes, 14 voicemail messages, 1
+  gateway, 107 dial plans, 1,533 call records, 4 recordings. 118 of 119 tables identical row for row; the one that differs is
+  `v_gateways` (the gateway switched off, by design). Every file the same (546 files, 198 folders, 1 link; 0 differences). The copy then
+  served the HUEPC proofs (ENGINE.md, "HUEPC: the 911 route and the standard features"). Removed the same day: the engine, its network,
+  every copy of the backup (LXC 800 and the runner) and every file derived from it; the scratch image is kept. On the runner (ZFS) and
+  LXC 800 (ext4 on LVM thin) a delete does not overwrite the old blocks, and NAS snapshots of the runner's home taken between 04:15Z and
+  07:10Z on 2026-12-12 may still hold the dump: for Connor to check.
 - **What scales with live-a:** the database was 4.2 MB as a dump on 2026-11-14 (it grows with call records); the voicemail and recordings
   are not known here (docs/DEPLOY.md, R2 reads them). A full dump is read-only for FusionPBX and takes about a second at that size.
 - **Not done:** the nightly encrypted engine backup (a cron on CT 600 or a pull from the Vultr host, sealed to the suite's certificate,
