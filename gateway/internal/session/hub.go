@@ -330,6 +330,15 @@ func (h *Hub) connected() []*Session {
 	return out
 }
 
+// LineChanged is the engine's word that a device's line may read differently now (its registration was refused or taken, the link to
+// FreeSWITCH came or went): its session is checked again at once, and sent its line if the line changed, rather than at the next ping.
+// The engine calls it holding none of its own locks.
+func (h *Hub) LineChanged(device string) {
+	if s := h.Session(device); s != nil {
+		h.recheck(s)
+	}
+}
+
 // Sessions is the number of connected sessions (status sessions).
 func (h *Hub) Sessions() int {
 	h.mu.Lock()

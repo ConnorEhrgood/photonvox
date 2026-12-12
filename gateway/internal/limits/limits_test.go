@@ -202,6 +202,43 @@ func TestTheEmergencyExemptionAcrossNumberForms(t *testing.T) {
 	}
 }
 
+// Kept (D15: the calls the gateway never ends) is narrower than the exemption: 112 and 1911 to 7911 or 1933 to 7933 may be a colleague's
+// extension (vox-api's extensions are ^[1-8][0-9]{1,4}$ less the reserved numbers), and a number with + or # in it never reaches
+// FreeSWITCH's emergency route (review 2026-12-12).
+func TestKeptIsWhatTheEmergencyRouteTakes(t *testing.T) {
+	e := NewEmergency(nil)
+	for _, n := range []string{"911", "933", "9911", "8911", "9933", "8933", "*67911", "*679911", "*82933", "*00911"} {
+		if !e.Kept(n) || !e.Is(n) {
+			t.Errorf("%q is kept", n)
+		}
+	}
+	for _, n := range []string{"112", "1911", "2911", "7911", "1933", "7933", "+911", "+1911", "911#", "#911", "*911*", "*67112", "*671911",
+		"*6911", "*a9911"} {
+		if e.Kept(n) {
+			t.Errorf("%q is not kept", n)
+		}
+		if !e.Is(n) && n != "*a9911" {
+			t.Errorf("%q is still exempt from the limits", n)
+		}
+	}
+	for _, n := range []string{"", "+", "*67", "988", "9111", "99911", "2015550911"} {
+		if e.Kept(n) {
+			t.Errorf("%q is not kept", n)
+		}
+	}
+	x := NewEmergency([]string{"999", "+44 112 000"})
+	for _, n := range []string{"999", "+999", "*67999", "44112000", "911"} {
+		if !x.Kept(n) {
+			t.Errorf("%q: listed in VOX_GATEWAY_EMERGENCY", n)
+		}
+	}
+	for _, n := range []string{"9999", "999#", "*6999", "*67+", "+44 112 000"} {
+		if x.Kept(n) {
+			t.Errorf("%q is not kept", n)
+		}
+	}
+}
+
 func TestExtraEmergencyNumbersAreComparedByDigits(t *testing.T) {
 	e := NewEmergency([]string{"999", "+44 112 000", "", "none"})
 	for _, n := range []string{"999", "+999", "*67999", "44112000"} {

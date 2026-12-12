@@ -549,14 +549,121 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
   `RUNTIME_DIRECTORY` defaults to `/run/vox-gateway`. `vox-gateway -check` checks the configuration and the TLS pair without serving (for
   P9's installer).
 - **Emergency numbers** are also recognized after a leading feature code (`*67911`); the match stays broad and never changes a route.
+  (P6 review, 2026-12-12: D15's "never cut" uses a narrower match, `Emergency.Kept`; §10.7.)
 - **Both listeners speak HTTP/1.1 only** (WebSockets upgrade over it), which keeps the HTTP/2 server off the public port.
 - **Open for P9: certificate renewal.** systemd copies `LoadCredential=` files once, at start, so the 60 s mtime reload sees a renewal only
   if the unit reads `tls.crt` and `tls.key` from a path systemd does not snapshot (for example `BindReadOnlyPaths=`); otherwise a renewal
   needs a restart in a quiet window.
 - **govulncheck: met on 2026-12-12** after D18 moved PhotonVox to Go 1.27.5 (`No vulnerabilities found`). On go1.27.4 it reported GO-2026-7052 (net/http http2) and GO-2026-7038 (encoding/json), both reachable and fixed in 1.27.5.
+
+### P6: vox-gateway SIP, calls, fake FreeSWITCH and testbed (spec §10.5–10.6, 10.10)
+
+**Done when:**
 - every scenario in §10.10 passes under `-race`;
 - the canary sweep (no SIP password, `a=fingerprint`, `a=candidate`, `Authorization` or TURN credential in any device frame or log line) holds across all of them;
-- `gateway/scripts/build.sh` gives the same SHA-256 twice.
+- `gateway/scripts/build.sh` gives the same SHA-256 twice;
+- `govulncheck` is clean, and `make test-calling` runs P7's e2e test against `vox-gateway-testbed` (§11.6) and passes.
+
+**Built (2026-12-12, branch `a1/p6`).** `gateway/internal/sipua` (the SIP user agent), `internal/calls` (the call table, the hub's
+`session.Engine`) and `internal/agentclient` (vox-agent's `live`), wired into `cmd/vox-gateway`; `internal/fakefs` and
+`internal/fakedevice` (test code only); `cmd/vox-gateway-testbed` (§11.6's interface); `gateway/scripts/build.sh`. Where the build settled
+or changed §10.5–10.6 and §10.10:
+- **sipua uses sipgo's transactions, not its dialog caches.** The dialogs are the gateway's own (`Dialog`, `Incoming`, `Outgoing`), so
+  every request is built from fixed fields. Every request leaves through one choke point (sipgo's `Client.TxRequester`), which sets WS and
+  FreeSWITCH's address whatever the Request-URI says, and every remote target is pinned as spike 2b's `pin()` did. sipgo's own log lines
+  go through logx's redaction at Warn and above; there is no SIP trace.
+- **A lost connection is seen at once.** The WS dialer is the gateway's, so a failed read marks the link down. The gateway then redials
+  (an OPTIONS, 0.5 s doubling to 10 s) and sends every registration again, paced. Calls up are not ended by a reconnect. The link is up
+  only once FreeSWITCH answers that OPTIONS over the new connection, never at the TCP connect, so a FreeSWITCH that takes the connect but
+  never answers (a hung sofia, the wrong port) reads as down and no line flaps (review, 2026-12-12). A request in flight on a connection
+  that is lost fails at once (its context is the connection's), so a REGISTER whose 200 the drop swallowed is sent again with the rest
+  when the link returns, not 10 s later (review, 2026-12-12: a flake of the reconnect tests, about 1 in 20 runs under load, in the first
+  build too).
+- **Pacing is per registration, not per REGISTER request** (review, 2026-12-12; an earlier note said otherwise). One registration starts
+  per 20 ms across the instance (50 a second, §10.5). Each is a REGISTER and, after its 401, the digest REGISTER at once, so FreeSWITCH
+  sees up to 100 REGISTER requests a second during a mass re-register; L1 and L2 count with that (§12.8 item 7). The digest does not wait
+  for a turn of its own: every queued device takes its turn when it is queued, so after a reconnect of 5,000 devices a digest's own turn
+  would come up to 100 s after its challenge, past the life sofia gives a nonce.
+- **Registrations.** A device is registrable while connected and for 60 s after (D12), on every platform in A1 (`wake` is none), when
+  its line has a credential, does not ring desk only, and the device is not signed out. A 403, or a credential challenged again, is
+  `credential_refused` and is tried again after 5 minutes. No answer or a 5xx is tried again after 30 s. A refresh comes at 240 s ±10%,
+  sooner when FreeSWITCH grants less than 300 s. A renumbered line's old binding is removed (Expires 0, the same Call-ID) before the new
+  one is taken.
+- **A line's state reaches the device at once.** The engine calls the new `Hub.LineChanged` when the link to FreeSWITCH comes or goes, or
+  a registration is refused or taken, rather than leaving it to the next ping (25 s).
+- **Incoming calls.** A ring's `from` reads the display name's quoted pairs first (sipgo leaves `\"` as it came), so every `callers`
+  vector rings with exactly its `from` when the name crosses the wire as a quoted string. An INVITE whose offer the contract would refuse
+  (none, no `v=0`, too long) gets 488. Auto-answer markers (D16): `Call-Info` with `answer-after`, an `Alert-Info` naming intercom or auto
+  answer, and `Answer-Mode`/`Priv-Answer-Mode: Auto` (RFC 5373). `Pusher.Wake` is called for a device that is not connected, and the
+  INVITE gets 480 whatever it answers (A3 holds the call there).
+- **`call_gone` for a call that ended** (review, 2026-12-12). The engine remembers each device's 16 most recent ended calls for 2 minutes,
+  so a request for one (`answer` after FreeSWITCH's CANCEL won, as §6.2 says, and also `decline`, `cancel`, `bye`, `reoffer`, `dtmf`,
+  `transfer` and `park`) gets `call_gone`. Another device's call id, or one the device never had, is still `unknown_call`, so ids cannot be
+  probed. A `call` that reuses an ended call's id is placed again, as before (§11.6).
+- **Outgoing calls.** While the registry is stale, ordinary calls get `line_unavailable` (an emergency number still goes). A line with no
+  credential gets `line_unavailable` for every number, 911 included: without the credential the INVITE cannot be authenticated, and the
+  app's emergency handling (§11.6) takes over. A `call` whose `call_id` the device already holds is acked again with no second INVITE. A
+  `bye` on a ringing incoming call declines it (603), and on an outgoing call still being set up cancels it. A `cancel` that crosses the
+  answer is ended with BYE.
+- **An answer and a BYE that cross** (review, 2026-12-12). FreeSWITCH may hang up as soon as the gateway ACKed its 200, before the engine
+  recorded the answer. Each call has an order lock: the answer is recorded and told, then the BYE's handler ends the call; or the BYE
+  ends it first, and the answer only forgets its dialog. So `answered` never follows `bye`, and no dialog is left in the user agent. An
+  incoming call holds the lock from its 200 until its dialog is recorded.
+- **A device's re-INVITE outlives its request** (review, 2026-12-12). `reoffer` (hold, resume, ICE restart) waits for FreeSWITCH as long as
+  the device's request may, but the transaction runs under the user agent's context, up to 32 s: when the session closes or its time is up
+  first, a 200 that comes later is still ACKed. Without the ACK, FreeSWITCH would end the call (RFC 3261 §13.3.1.4), an emergency call too.
+- **`#` in a number** is `%23` in the Request-URI, the To and a Refer-To (RFC 3261 §25.1's `user` has no `#`; sipgo writes a user part as
+  given). L1 checks that sofia hands the dial plan `#` (§12.8 item 17).
+- **Errors from SIP:** 481 is `call_gone`; 486, 491 and 600 `busy`; 408 `timeout`; 5xx `engine_unavailable`; anything else
+  `not_allowed`, each with its `sip_status`.
+- **Transfers.** A NOTIFY's `transfer_progress` is sent before its 200, so the next NOTIFY's never overtakes it. Attended transfer's
+  Replaces is `<B's Call-ID>;to-tag=<FreeSWITCH's tag>;from-tag=<the gateway's>`, because RFC 3891 §3 matches them as an incoming
+  request's tags; it is escaped inside Refer-To, whose user part is B's far end normalized like a caller's number.
+- **Park and pickup.** Park compares `live.parked` by lot key before and after its REFER; the slot is null when the agent cannot be read,
+  or when no new call or more than one appears. Pickup dials the slot's own lot key when `live` lists one that starts with `*`, else the
+  pickup template (§12.4: the lot key's form is L1's to settle).
+- **Emergency calls** are never ended by the gateway: not by revocation, the grace, a `resume` that leaves them out, nor a drain. Which
+  calls count is narrower than the limits' match (review, 2026-12-12): only what FreeSWITCH's locked emergency route takes, 911 or 933
+  after an optional 8 or 9 and an optional feature code of `*` and two digits, plus `VOX_GATEWAY_EMERGENCY` (`limits.Emergency.Kept`).
+  vox-api lets 112, 1911 to 7911 and 1933 to 7933 be extensions, so with the broad match a signed-out device on a call to one of them kept
+  the call, its session and its TURN credentials as long as it liked. Such a call still bypasses the limits and the drain refusal (§10.7).
+  At the end of a drain every other call is hung up with `bye {shutdown}`, then every device is unregistered.
+- **gobwas/ws v1.5.0.** govulncheck found GO-2026-6940 (an unbounded allocation from a peer-declared frame length) reachable through
+  sipgo's WS transport in v1.3.2, sipgo's own requirement. The module now requires v1.5.0 (released 2026-11-03), and govulncheck is clean.
+- **fakefs** is sipgo's own WS server on a loopback listener, not an `httptest` server: sipgo serves a `net.Listener`. It matches an ACK by
+  CSeq and its own To tag, never by Call-ID alone, so the ACK of a 407 does not pass for the ACK of the 200 that follows it (review,
+  2026-12-12: `Leg.Acked` could close, and fakefs stop sending its 200, before the gateway had ACKed it). A fork records every status it
+  got, because sipgo's own 100 Trying can land after the gateway's 180, and its CANCEL waits until its INVITE went out: one issued after
+  the device rang but before the fork's goroutine recorded the INVITE was dropped, and the call rang to its end.
+- **The canary sweep, as read.** A device frame carries SDP (`a=fingerprint`, `a=candidate`) in `sdp` and a TURN credential in
+  `ice.servers[]` by design. So the sweep, run at the end of every scenario's bed, holds that no frame carries a SIP password, an
+  `Authorization`, `WWW-Authenticate` or `Proxy-Authenticate` header, or a digest, and no TURN credential outside `ice`. It also holds that
+  no log line carries any of those, any SDP (fakefs's and the device's fingerprint, candidate and ice-pwd canaries), a TURN credential, or
+  the gateway, TURN or agent secret.
+- **Scenario 20 (200 devices)** measured about 115 KiB of heap per device, for the gateway, fakefs and the fake devices in one process. The
+  swarm dials from 127.0.1.x, because the gateway allows 20 sockets per address; L2's swarm on LXC 800 needs the same, or several hosts.
+  L2 measures the gateway alone.
+- **Open for L1 and L2:** §10.5's fallback of one WS connection per device is not built. A `wss://` `VOX_GATEWAY_FS_WS` (§12.8 item 1's
+  fallback) needs a pinned certificate, so the gateway refuses to start with one.
+- **Done-when results (2026-12-12):** `make test-gateway` passes (vet, `-race`, the 100% gate); every §10.10 scenario is a test in
+  `internal/calls/scenarios_test.go` and passes under `-race`; `scripts/build.sh` gave the same SHA-256 twice; `govulncheck ./...` found no
+  vulnerabilities; `make test-calling` built the testbed and P7's e2e test passed against it.
+- **Review fixes (2026-12-12).** The first build's claim that five repeated runs passed did not hold on a loaded runner: `-race -count=5`
+  found a data race (a call's log line read the device record, which a dial rewrote under the lock) and three flaky scenarios. Scenario 11
+  sent its attempts faster than the session's own limit of 20 messages a second (burst 40), so the socket closed 4429 before the call
+  limit refused; its attempts are now spaced and it checks that `rate_limited` never appears. Scenario 14 judged the pacing by gaps between
+  arrivals at fakefs, which a loaded host compresses; it now checks that the k-th REGISTER came no sooner than k turns after the link was
+  up. Scenario 2 waited for 180 as the fork's last status. The fixes, with a test each that fails on the first build, are the notes above
+  marked "review, 2026-12-12", plus `internal/calls/edges_test.go` and §10.10's gaps: an INVITE to an unknown or malformed contact gets 404
+  (scenario 3), and a line turned desk only is unregistered with no reconnect. After the fixes, `-race -count=10` on `internal/calls`,
+  `internal/sipua`, `internal/fakefs` and the testbed, run at the same time as `-race -count=5 -cpu 1,2` on `internal/calls`, found two
+  more flakes, both in test code (fakefs dropped a CANCEL sent before its fork had recorded the INVITE; a new test read fakefs's ACK count
+  too early), now fixed. Run again, both passed, with the host's load average between 3 and 5; the review's failures came at about 25,
+  which this lane did not recreate on a shared runner. `-race -count=15 -cpu 1,2` of scenarios 2, 11 and 14 and the re-INVITE test
+  passed 150 runs of 150. The whole suite as `make test-gateway` runs it (`go test -race ./...`) then failed 2 runs of 7: both with the
+  reconnect flake (scenario 14 once, sipua's reconnect test once; fixed, see "A lost connection"), and the first also with
+  `cmd/vox-gateway`'s `TestServeEndToEnd` after 5.1 s. That failure's message was lost, and the test passed its 79 runs since (65 of them
+  alone while other packages loaded the host), so its cause is **open**. After the reconnect fix the whole suite passed 8 runs of 8.
 
 ### P7: `@photonvox/calling` (spec §11)
 
@@ -1183,7 +1290,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
   - a **stable Call-ID** `<device_id>@vox-gateway`, so a re-register after a reconnect replaces the old registration instead of adding one;
   - Expires 300, refreshed at 240 s ±10%;
   - digest with the line's credential;
-  - paced at 50 a second or less across the instance.
+  - paced at 50 a second or less across the instance (P6, 2026-12-12: 50 registrations, each a REGISTER and its digest, so up to 100
+    REGISTER requests a second).
 - **Registrable** means: connected, or in the 60 s grace; the line has a credential; `ring != desk`; the domain is in the index. In A3 this extends to `wake != none` devices unseen for less than 30 days.
 - **Refusals:** a 403 on REGISTER marks the line `unavailable` (`credential_refused`). It is counted and retried after 5 minutes.
 - **Fallback:** if L1 shows FreeSWITCH does not fork correctly to several contacts over one connection, `sipua` switches to one WS connection per device. Callers do not see the difference.
@@ -1221,6 +1329,7 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | `pickup` | INVITE to `PICKUP_TEMPLATE` with the slot, like `call` |
 
 **Ownership:** the call table is keyed by (device, call_id). A request naming any other call gets `unknown_call`, even on the same line.
+(P6, 2026-12-12: a device's own call that ended in the last 2 minutes gets `call_gone`, as §6.2's `answer` row says.)
 
 ### 10.7 Limits (all in memory, one process)
 
@@ -1232,6 +1341,8 @@ The environment file is `/etc/vox-gateway.env`, non-secret only. Credentials com
 | Sessions | per §10.4 |
 
 **Emergency numbers bypass every call limit, the drain refusal and the device call cap.** A number counts as emergency when its digits, after normalization, match `^[1-9]?(911|933)$`, equal `112`, or are listed in `VOX_GATEWAY_EMERGENCY`. These calls still need an authenticated session. A broad match is harmless: it exempts a call from limits but never changes its route.
+(P6 review, 2026-12-12: D15 does **not** use this match. 112, 1911 to 7911 and 1933 to 7933 may be extensions, so the calls the gateway
+never ends are only 911 and 933 after an optional 8 or 9 and an optional `*NN`, plus `VOX_GATEWAY_EMERGENCY`: `limits.Emergency.Kept`.)
 
 **The one bound on emergency calls** (P1, 2026-12-11): the gateway never holds more than 16 calls for one device (`protocol.MaxListedCalls`), emergency calls included, and refuses a 17th call of any kind with `too_many`. That is the most `connect.resume` and `ready.calls` can list (`limits.calls` at its most, 10, and six emergency calls beside them), so a reconnecting device always gets every call back. **Lead: confirm.**
 
@@ -1805,6 +1916,8 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
     logs no REGISTER).
 15. `live` reports `profile: apps`, and the dashboard filter works.
 16. A page with auto-answer does not reach apps.
+17. A number with `#` (the gateway sends it as `%23` in the Request-URI, as RFC 3261 requires) reaches the dial plan as `#`: a feature
+    code ending in `#` works from the app as from a desk phone (P6 review, 2026-12-12).
 
 ---
 

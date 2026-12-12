@@ -98,4 +98,4 @@ fails with `VersionError` until the page reloads: offer a reload.
 | `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |
 | `test/sign.test.ts`, `test/web/webcrypto.test.ts` | the contract's vectors byte for byte; real WebCrypto signatures that verify |
 | `test/web/idbKeyStore.test.ts`, `wsTransport.test.ts`, `browserMedia.test.ts` | the browser adapters, on fake-indexeddb and fakes of WebSocket and RTCPeerConnection |
-| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6), when it is built; skipped, saying why, until then |
+| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing |
