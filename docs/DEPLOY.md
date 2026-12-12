@@ -61,8 +61,9 @@ domain identical (a snapshot of every table); the contract exactly, read by Fusi
 another FusionPBX version and for a name in use; an add whose agent step fails is undone by `photonvox_rw` itself. With calls:
 docs/ENGINE.md (23 of 23 the same as a domain seeded by `--defaults`).
 
-**Step 4's demo** ("Step 4's demo on the live engine", below) adds its domain this way: its step 9 is P2-P7 below and its step 10 is P8,
-`manage add-domain <Photon's organization id>`, then `manage drift <Hickory Church>` (0). The command replaces the manual seeding s4 first
+**Step 4's demo** ("Step 4's demo on the live engine", below) adds its domain this way: its step 9 is P2-P7 below, its step 10 creates the
+phone system in PhotonVox (nothing on the engine yet), and its step 11 is P8, `manage add-domain <Photon's organization id>`, then
+`manage drift <Hickory Church>` (0). The command replaces the manual seeding s4 first
 planned (a dump, the domain's row by hand, `--defaults` for every domain, HUEPC's fingerprints, the agent's domain list): it makes the
 backup, writes the domain's standard rows for that domain only, checks every other domain and tells the agent. Its rollback: `manage
 unpublish <org> <domain>`, then `manage remove-domain <org>`.
@@ -102,7 +103,7 @@ Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and record
 **P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011, Step 4's 0017 and, since
 Step 5's WP5 merged, 0015 after it (expand only: new tables, and new columns with defaults), and the monitor service starts beside the worker
 (STEP5-PLAN WP5); this is also Step 4's step 5 below). After it a new phone
-system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P8; HUEPC is not
+system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P7 (the switch); HUEPC is not
 touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
 (the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
 takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`.
@@ -188,7 +189,8 @@ status read then lists `backup`, `domain/add`, `domain/remove`. (The file is rew
 Undo: `ssh py 'pct exec 600 -- cp -p /etc/vox-agent.env.bak-add-20261212 /etc/vox-agent.env; pct exec 600 -- rm
 /etc/systemd/system/vox-agent.service.d/zz-add-domains.conf; pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent'`.
 
-**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox: Step 4's step 10 below):
+**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox, which Step 4's step 10 below
+creates; this is Step 4's step 11):
 `ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage add-domain <organization id>'`
 Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (32, 335), agent told, `"changed_elsewhere": []`;
 then `manage drift <Hickory Church>` → 0. Anything else: the command has undone itself; the report says why. Undo after success:
@@ -248,7 +250,10 @@ per command). Order matters.
 5. **Agent: deploy** `main` by `scripts/deploy.sh` (P1 above; backup first, as every deploy). It carries everything on `main` since
    2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.4.0 in the repository; A1's
    migration 0011 and Step 5's 0015/0016 if merged by then), Step 4's migration 0017 (new tables only), the Phones pages and nginx's
-   `camera=(self)`, and add-domain (refused on live-a until step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused.
+   `camera=(self)`, and add-domain (refused on live-a until P7, the switch at the end of step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused.
+   **Never `alembic downgrade` to undo one step:** the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 (Step 5), so A1's former database
+   switch `downgrade 0010` also drops the GDMS connection, sites, SIP servers and accounts PhotonVox made, its phones and enrollments
+   (the objects stay in GDMS with nothing tracking them) and Step 5's monitoring. A1 is switched off without a downgrade (A1-PLAN §16).
 6. **Agent: GDMS connected:** `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage gdms set'`
    (the file goes through standard input, never a command line; the output lists names and lengths only), then `gdms check` (read only).
    Rollback: `gdms off`.
@@ -261,18 +266,22 @@ per command). Order matters.
 9. **Connor's go per command: the engine made ready to add domains,** P2-P7 above: the scripts onto CT 600, the scoped role's check, a
    dump, the write role held to its own domains (`gate-rw-scope.sh apply`; `add-domain` needs its grant on `v_domains`), vox-agent 0.4.0,
    and live-a's switch (`backup`, `domain/add`, `domain/remove`). HUEPC's drift 0 after each. Rollback: each step's undo there.
-10. **Agent, after Connor's go: the domain added** (P8 above): `manage add-domain <Photon's organization id>` (a backup through vox-agent,
+10. **Agent: Photon's phone system created** in PhotonVox, nothing on the engine yet: Phone system → Start in the app as the organization's
+    owner (or `POST /tenants/<org>/phone-system`). PhotonVox places it on live-a (the active engine in its region) and picks its domain
+    (`<6 random characters>.sip.photoninfra.xyz`); `manage show <org>` prints it. `manage add-domain` (step 11) refuses an organization
+    with no phone system ("this organization has no phone system"). Rollback: none needed (a record in PhotonVox only).
+11. **Agent, after Connor's go: the domain added** (P8 above): `manage add-domain <Photon's organization id>` (a backup through vox-agent,
     the domain's row and its 32 standard dial plans for that domain only, proved to change no other domain, the agent told; undone by
-    itself on any failure), then `manage drift <Hickory Church>` 0. Rollback: `manage remove-domain <org>` (step 11's rollback first if
-    anything was published).
-11. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only
+    itself on any failure), then `manage drift <Hickory Church>` 0. Do not skip to step 12 if it fails: a first publish adds the domain by
+    itself, without this step's separate check. Rollback: `manage remove-domain <org>` (step 12's rollback first if anything was published).
+12. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only
     the new domain, its check calls stay inside the engine (911 and 933 are read, never dialed); then HUEPC's drift (0) and one internal test
     call on HUEPC (101 → 100, as after the takeover). Rollback: `manage unpublish <org> <domain>` (every row PhotonVox wrote removed; the
-    domain's row and standard dial plans stay, empty), then `manage remove-domain <org>` (10's rollback).
-12. **Connor: the enrollment test** with the boxed GRP2602G and his phone: Add phones → scan → user → Add; plug the phone in on a network with
+    domain's row and standard dial plans stay, empty), then `manage remove-domain <org>` (11's rollback).
+13. **Connor: the enrollment test** with the boxed GRP2602G and his phone: Add phones → scan → user → Add; plug the phone in on a network with
     internet; watch the card go Added → Online → Registered; call the number; call out. Rollback: Remove on the card (deletes the device in
     GDMS); the extension stays.
-13. **Optional, agent: GDMS's push** (`manage gdms push https://api.vox.photonind.com`; a GDMS change, Connor's go). Without it new phones are read
+14. **Optional, agent: GDMS's push** (`manage gdms push https://api.vox.photonind.com`; a GDMS change, Connor's go). Without it new phones are read
     every 20 seconds anyway. Rollback: `gdms push` again (a new token) or remove the subscription in GDMS.
 
 **Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role

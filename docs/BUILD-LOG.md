@@ -819,3 +819,21 @@ at aee07d4: `engine/domain-add` (c95039a) first, cleanly, then `s4/enroll` (f65e
   492 (98.78 / 92.27 / 98.25 / 99.41) and its build.
 - Still says `seed-domain` (A1's files, left for A1): `engine/staging/prove-apps.sh` and A1-PLAN's L2 #16 list it among the checks done
   by hand; with 0.4.0 there is no `seed-domain`, so that check has nothing left to run.
+
+## 2026-12-12 — fixes after the merge review (branch `fix/post-merge`, merged to `main`; not deployed)
+
+Four findings of the review of the s4/enroll + engine/domain-add merge (2da12ab). Nothing on staging or production was read or changed.
+
+- **DEPLOY.md, Step 4's sequence:** `manage add-domain` needs the phone system to exist in PhotonVox, and nothing before it created one.
+  New step 10 creates it (Phone system → Start, or `POST /tenants/<org>/phone-system`; `manage show` now prints its domain); add-domain
+  is step 11 (P8), build and publish step 12, enrollment 13, GDMS's push 14. P1 and step 5 now agree that adding domains is refused until
+  P7 (the switch), not "until P8" / "until step 9".
+- **A1's database kill switch:** `alembic downgrade 0010` also drops Step 4's 0017 tables (GDMS records, phones, enrollments) and Step 5's
+  0015, since the chain is 0010 → 0011 → 0017 → 0015. A1-PLAN §16 and DEPLOY.md (step 5) now say so: A1 is switched off by its non-schema
+  switches; never a downgrade to undo one step. The migration test's docstring no longer calls the downgrade production's rollback.
+- **`manage unpublish`** now does what `demo remove` does for the app: on an engine with a gateway, the domain is deleted from the gateway
+  first (its devices told to sign out); then, after the engine rows, every link ends, every device is signed out (`user_removed`, actor
+  `unpublish`) and every waiting pairing code is canceled (`hooks.unpublished`), and the phone system is due (its registry empties). A
+  republish brings none back. Test: `test_unpublish_takes_the_domain_off_the_gateway_and_ends_the_app_lines_with_it` (gateway up and down).
+- **ARCHITECTURE.md** no longer says a new domain is seeded by `upgrade.php --defaults`: PhotonVox adds it itself (`domains.add`).
+- **Tests:** API full suite on LXC 800 (`photonvox-test-fix`), all passed (7 skipped), coverage 99%, every critical module at 100%.

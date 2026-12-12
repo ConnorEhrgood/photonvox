@@ -1,8 +1,9 @@
 """Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4; Step 4's 0017): from head, downgrading to the
 revision before 0015 leaves the schema it made (migration 0015 expands only), to the revision before 0017 the schema that made (0017 expands
 only: new tables), `downgrade 0010` the schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns,
-functions, grants and policies. Production's way back from A1 is `alembic downgrade 0010` (A1-PLAN §16, "Kill switches"), and from Step 5's
-monitoring a downgrade to the revision before 0015 (0017, Step 4's, which merged to main first), so both are proven on every run.
+functions, grants and policies. These prove each migration's downgrade exact; they are not production's rollback path for one step once a
+later migration is applied: `downgrade 0010` now also drops 0017's and 0015's tables, so A1's way back is its non-schema switches (A1-PLAN
+§16, "Kill switches"). Step 5's monitoring can go back by a downgrade to the revision before 0015 (0017) only while 0015 is the head.
 
 And the chain itself: one head, each revision after the one before it, files named after their revisions, and every number up to the
 highest either in the chain or held by work on another branch. The numbers are reserved, not an order: branches each chain their migration

@@ -38,7 +38,7 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     check compares them with
     protect <organization id> <caller extension> [<dial plan to retire> ...]       the protections version as a dry run (reads only)
     protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version)
-    show <organization id>                                                          the phone system's state, versions and last drift check
+    show <organization id>                                                          the phone system's state, domain, versions and last drift check
     busy                                                                            how many versions are queued or being published (deploys wait for 0)
     recover <organization id>                                                       a version left "publishing" by a stopped process: marked failed now
     set-911 <organization id> <site id> <key> <street> <city> <state> <zip> <note>    a site's 911 address, validated (the carrier has it on file:
@@ -46,6 +46,8 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     unpublish <organization id> <its domain, typed again>                          a phone system PhotonVox built, taken off its engine: every row
                                                                                     it wrote removed (the domain's own row and FusionPBX's standard
                                                                                     dial plans stay, empty); PhotonVox keeps its document and versions.
+                                                                                    On an engine with a gateway its domain leaves the gateway too; the
+                                                                                    app's links, devices and pairing codes end (a republish needs them again).
                                                                                     Never a domain taken over in place, never the demo. The rollback
                                                                                     of a first publish (docs/DEPLOY.md, the Step 4 demo)
     demo seed <simulated instance name>                                             the demo organization's phone system (docs/DEMO.md): made if it
@@ -109,7 +111,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.engine import domains, service, takeover
 from app.engine.agent import HttpAgent
-from app.gateway import registry, sync as gateway
+from app.gateway import hooks, registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.gdms import credentials as gdms_credentials
 from app.gdms.client import GdmsClient
@@ -812,12 +814,21 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             if ps.adoption is not None or (tenant is not None and tenant.demo) or args[1] != ps.domain_name:
                 raise SystemExit("only a phone system PhotonVox built (not taken over, not the demo), with its domain typed again")
             _not_busy(s, ps)
+            on_gateway = None
+            if service.serves_apps(i):          # as `demo remove`: the domain off the gateway first (its devices told to sign out)
+                try:
+                    on_gateway = gateway.delete_phone_system(s, ps, i, gateway.client_for(i, make)) or "deleted"
+                except GatewayError as e:
+                    on_gateway = str(e)
             removed = service.remove(s, ps, i, connect)
             ps.published_version, ps.status, ps.drift = None, "new", {}
+            # Its lines are gone: links end, devices are signed out, waiting codes are canceled (a republish brings none back).
+            hooks.unpublished(s, ps)
             audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.unpublished", tenant_id=ps.tenant_id,
-                         target_type="phone_system", target_id=ps.id, domain=ps.domain_name, engine_rows_removed=removed)
+                         target_type="phone_system", target_id=ps.id, domain=ps.domain_name, engine_rows_removed=removed, gateway=on_gateway)
             s.commit()
-            json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed}, out)
+            json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed,
+                       "gateway": on_gateway}, out)
         elif cmd == "gdms":
             _gdms(s, args, stdin, out, gdms_client)
         elif cmd == "busy":
@@ -828,7 +839,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
         elif cmd == "show":
             ps = _ps(s, args[0])
             versions = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id).order_by(PhoneSystemVersion.number)).scalars()
-            json.dump({"status": ps.status, "published_version": ps.published_version, "adopted": ps.adoption is not None,
+            json.dump({"status": ps.status, "domain": ps.domain_name, "published_version": ps.published_version, "adopted": ps.adoption is not None,
                        "versions": [{"number": v.number, "state": v.state, "error": v.error} for v in versions], "drift": ps.drift}, out, indent=1, default=str)
         else:
             out.write(__doc__ or "")

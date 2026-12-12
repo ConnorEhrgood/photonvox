@@ -283,6 +283,7 @@ def test_the_operator_commands_do_the_takeover_without_a_browser(client, world, 
     assert drift["changed"] == [] and drift["hand_built_changed"] == []
     rc, shown = run_("show", world.a)
     assert shown["status"] == "ready" and shown["adopted"] and [(v["number"], v["state"]) for v in shown["versions"]] == [(1, "ready")]
+    assert shown["domain"] == F.DOMAIN
     assert run_("nonsense")[0] == 2 and run_()[0] == 2
     with SystemSession() as s:
         from app.models import AuditLog
