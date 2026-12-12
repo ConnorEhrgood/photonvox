@@ -73,6 +73,8 @@ def test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_lite
     assert got["apply-candidate-acl"] == [{"staging": "rfc1918.auto", "production": "wan.auto"}[target]]
     assert got["inbound-codec-prefs"] == got["outbound-codec-prefs"] == ["OPUS,G722,PCMU,PCMA"]
     assert "global_codec_prefs" not in sql and "0.0.0.0" not in sql and "::" not in sql
+    for name in FORBIDDEN_NAMES:                                                # not even in a check: the SQL never names them
+        assert name not in sql, name
     # Every value that binds SIP is loopback; media (rtp-ip, ext-rtp-ip) stays internal's, so devices reach FreeSWITCH directly.
     bind = {n: v for n, v in rows if n in ("sip-ip", "ws-binding", "wss-binding", "bind-params") or n.endswith("-binding")}
     assert bind and all(v.startswith("127.0.0.1") for v in bind.values())
@@ -190,8 +192,16 @@ def test_the_sql_stops_when_the_guards_list_is_not_what_it_writes_or_a_port_is_t
     db("delete from v_sip_profiles where sip_profile_name = 'apps'")
     db("update v_sip_profile_settings set sip_profile_setting_value = '5090' where sip_profile_setting_name = 'sip-port' and sip_profile_uuid = "
        "(select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
-    r = _psql(db, ap.render(_read(db), "staging", TEMPLATE), check=False)
+    with pytest.raises(ap.Stop, match="another enabled profile uses port 5090"):
+        ap.render(_read(db), "staging", TEMPLATE)                               # seen in the read, so nothing is written
+    r = _psql(db, sql, check=False)                    # and again inside the transaction (a change since the SQL was rendered)
     assert r.returncode != 0 and "another profile uses port" in r.stderr
+    db("update v_sip_profile_settings set sip_profile_setting_value = '5080' where sip_profile_setting_value = '5090' and sip_profile_uuid = "
+       "(select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
+    db("update v_sip_profile_settings set sip_profile_setting_value = '10.10.0.60:5091', sip_profile_setting_enabled = true "
+       "where sip_profile_setting_name = 'ws-binding' and sip_profile_uuid = (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'internal')")
+    with pytest.raises(ap.Stop, match="another enabled profile uses port"):
+        ap.render(_read(db), "staging", TEMPLATE)
 
 
 def test_verify_db_fails_on_every_unsafe_setting(db):

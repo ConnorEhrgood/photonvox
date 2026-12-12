@@ -30,8 +30,8 @@ begin
   end if;
   if exists (select 1 from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid)
               where p.sip_profile_enabled is true and s.sip_profile_setting_enabled is true
-                and ((s.sip_profile_setting_name in ('sip-port', 'tls-sip-port') and s.sip_profile_setting_value in ('{{SIP_PORT}}', '{{WS_PORT}}'))
-                  or (s.sip_profile_setting_name in ('ws-binding', 'wss-binding') and s.sip_profile_setting_value ~ ':({{SIP_PORT}}|{{WS_PORT}})$'))) then
+                and ((s.sip_profile_setting_name like '%port' and s.sip_profile_setting_value in ('{{SIP_PORT}}', '{{WS_PORT}}'))
+                  or s.sip_profile_setting_value ~ ':({{SIP_PORT}}|{{WS_PORT}})$')) then
     raise exception 'STOP: another profile uses port {{SIP_PORT}} or {{WS_PORT}}';
   end if;
   -- STOP unless the guard's list is absent or exactly what this writes.

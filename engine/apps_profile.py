@@ -90,8 +90,8 @@ def read_sql(hostname: str) -> str:
   'port_users', (select coalesce(json_agg(json_build_array(p.sip_profile_name, s.sip_profile_setting_name, s.sip_profile_setting_value)), '[]')
                  from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid)
                  where p.sip_profile_name <> 'apps' and p.sip_profile_enabled is true and s.sip_profile_setting_enabled is true
-                   and ((s.sip_profile_setting_name in ('sip-port', 'tls-sip-port') and s.sip_profile_setting_value in ('{SIP_PORT}', '{WS_PORT}'))
-                     or (s.sip_profile_setting_name in ('ws-binding', 'wss-binding') and s.sip_profile_setting_value ~ ':({SIP_PORT}|{WS_PORT})$'))),
+                   and ((s.sip_profile_setting_name like '%port' and s.sip_profile_setting_value in ('{SIP_PORT}', '{WS_PORT}'))
+                     or s.sip_profile_setting_value ~ ':({SIP_PORT}|{WS_PORT})$')),
   'guard', (select coalesce(json_agg(json_build_array(c.access_control_name, c.access_control_default, n.node_type, n.node_cidr)
                                      order by n.node_cidr), '[]')
               from v_access_controls c left join v_access_control_nodes n using (access_control_uuid) where c.access_control_name = '{GUARD_LIST}'),
@@ -116,6 +116,8 @@ def plan(state: dict, target: str) -> list[tuple[str, str]]:
     """The apps profile's settings, in order: internal's enabled ones the clone keeps, then the overrides."""
     if target not in TARGETS:
         raise Stop(f"unknown target {target!r} (staging or production)")
+    if state.get("port_users"):
+        raise Stop(f"another enabled profile uses port {SIP_PORT} or {WS_PORT}: {state['port_users']}")
     if state.get("internal_profiles") != 1:
         raise Stop(f"{state.get('internal_profiles')} enabled internal profiles for this host, wanted exactly 1")
     internal = [(n, v) for n, v in state["internal"]]

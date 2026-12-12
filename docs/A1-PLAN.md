@@ -1356,7 +1356,9 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
   `secret`, `key`) and is not left out stops the render. On staging that gives 57 settings: 44 as internal, 13 from the table.
 - **The transaction stops unless** internal is the one enabled profile for the host, and its settings are unchanged since the read (an md5
   that PostgreSQL computes in the read and again in the write). It also stops if an `apps` profile exists, if another enabled profile
-  uses 5090 or 5091, or if `photonvox-local` exists and differs from what it writes. It checks what it wrote before the commit. The ids
+  uses 5090 or 5091 (any setting ending in `port` with that value, or any value ending in `:5090` or `:5091`; the render refuses it
+  first), or if `photonvox-local` exists and differs from what it writes. The rendered SQL never names a setting the profile must not
+  hold. It checks what it wrote before the commit. The ids
   are uuid5s from a fixed namespace.
 - **The event guard's allow (SPIKES §2e) is in the same transaction:** access control `photonvox-local`, default deny, one allow node
   127.0.0.1/32. The event guard reads allow nodes from the database on every failure, so nothing restarts. No profile may apply the list:
