@@ -15,13 +15,14 @@ from sqlalchemy import update
 
 from app.db import SystemSession
 from app.engine.agent import AgentTimeout
-from app.models import MonitorProblem
+from app.models import GdmsConnection, MonitorProblem
 from app.monitor import pane, reads, rules
 from app.routes import dashboard as route
 from app.routes import platform, summary
 from tests.api.conftest import auth
 from tests.api.test_monitor_collector import (counted, engine_db, everyone_a, live, office, problems, reg, rig, status,  # noqa: F401 - fixtures
                                               eid, at)
+from tests.api.test_phone_system import built  # noqa: F401 - a fixture
 from tests.api.test_summary import SCHEMA
 
 
@@ -158,6 +159,89 @@ def test_the_engine_reporting_itself_broken_reads_as_photons_problem(pane_rig):
     assert (t["kind"], t["whose"], t["site"], t["words"]) == ("engine_down", "photon", None, rules.CUSTOMER_ENGINE_WORDS)
 
 
+def test_a_freeswitch_restart_reads_reconnecting_and_alarms_no_one(pane_rig):
+    """§3.1's restart row (the 2026-12-11 replay, small): FreeSWITCH restarts (its uptime goes down) and the main office's phones take a
+    while to register again. Inside ENGINE_GRACE_S they read "being checked" with "The phone engine restarted; phones are reconnecting.",
+    never offline: no problem, no red "0 of N", and the suite's line is `unknown`, never `ok`, while they are."""
+    o = pane_rig
+    def script(s):
+        o.i1.fake.answer = status(uptime=864000 + s if s < 60 else s - 55)
+        o.i1.fake.lives["cedar.vox.test"] = live(*(everyone_a(**{"101": None, "102": None, "103": None}) if 60 <= s < 105 else everyone_a()))
+    o.run(0, 90, script)
+    p = board(o)
+    ph = p["phones"]
+    assert (ph["state"], ph["online"], ph["total"], ph["unknown"], ph["offline"]) == ("ok", 2, 5, 3, [])
+    assert ph["checking"] == {"reason": "restarted", "words": rules.RESTART_WORDS, "since": "2026-12-14T15:00:55Z"}
+    assert p["problems"] == [] and badge(o)["open"] == 0
+    body = line(o)
+    assert (body["state"], body["summary"]) == ("unknown", "2 of 5 phones online · 3 being checked · the phone engine restarted")
+    assert (o.world.a1, "unknown", "Checking the phones") in [(s["site_id"], s["state"], s["summary"]) for s in body["sites"]]
+    site = o.client.get(f"/tenants/{o.world.a}/dashboard/phones?site=cw-main", headers=auth("a-admin")).json()
+    assert site["phones"]["checking"]["words"] == rules.RESTART_WORDS
+    # every phone back inside the grace: the rules still hold the sites, but the line and the card say what the phones read
+    o.run(105, 135, script)
+    ph = board(o)["phones"]
+    assert (ph["online"], ph["unknown"], ph["checking"]) == (5, 0, None)
+    body = line(o)
+    assert (body["state"], body["summary"]) == ("ok", "5 of 5 phones online")
+    assert {s["state"] for s in body["sites"]} == {"ok"}
+    assert [p.kind for p in problems(open_only=False) if p.audience == "customer"] == []
+
+
+def test_a_desk_phone_offline_whose_user_has_the_app_rings_the_app_meanwhile(pane_rig):
+    """The offline row says the PhotonVox app is still connected; what callers get meanwhile agrees (A1's `ring` is everywhere)."""
+    o = pane_rig
+    app = reg("101", ua="PhotonVox-Gateway/0.2.0 device=6a9e2f14-3b7c-4d18-a5e0-0000000000b0", profile="apps")
+    def script(s):
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(**({"101": None} if s >= 60 else {})), app)
+    o.run(0, 90, script)
+    p = board(o)
+    [row] = p["phones"]["offline"]
+    assert row["words"] == rules.OFFLINE_WORDS + " The PhotonVox app is still connected."
+    [t] = p["problems"]
+    assert (t["kind"], t["meanwhile"]) == ("phone_offline", pane.PHONE_APP_VOICEMAIL)
+
+
+def test_the_site_homes_card_is_the_snapshot_alone(pane_rig):
+    """GET /tenants/{id}/dashboard/phones: the Phones card, the problems and the sources for a site home's status card, never the engine
+    (§3.12: an answer built from snapshots never reads it), kept to the person's sites."""
+    o = pane_rig
+    def script(s):
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(**({"200": None} if s >= 60 else {})))
+    o.run(0, 90, script)
+    def refuse(_instance):
+        raise AssertionError("the engine was read")
+    o.client.app.dependency_overrides[platform.get_connect] = lambda: refuse
+    r = o.client.get(f"/tenants/{o.world.a}/dashboard/phones?site=cw-annex", headers=auth("a-admin"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["published"], body["site"], body["timezone"]) == (True, o.world.a2, "America/New_York")
+    assert [s["id"] for s in body["phones"]["sites"]] == [o.world.a2] and (body["phones"]["online"], body["phones"]["total"]) == (1, 2)
+    assert [t["site"] for t in body["problems"]] == [o.world.a2] and body["sources"]["engine"]["state"] == "ok"
+    whole = o.client.get(f"/tenants/{o.world.a}/dashboard/phones", headers=auth("a-owner")).json()
+    assert (whole["site"], whole["phones"]["total"]) == (None, 5)
+    assert o.client.get(f"/tenants/{o.world.a}/dashboard/phones?site=cw-annex", headers=auth("a-admin-s1")).status_code == 404
+    assert o.client.get(f"/tenants/{o.world.a}/dashboard/phones", headers=auth("a-user")).status_code == 403
+    assert o.client.get(f"/tenants/{o.world.a}/dashboard/phones", headers=auth("b-owner")).status_code == 404
+
+
+def test_the_site_homes_card_before_the_phone_system_runs(client, world, built):
+    assert client.get(f"/tenants/{world.a}/dashboard/phones", headers=auth("a-admin")).json() == {"published": False, "site": None}
+    assert client.get(f"/tenants/{world.b}/dashboard/phones", headers=auth("b-owner")).json()["detail"]["code"] == "no_phone_system"
+
+
+def test_gdms_connected_is_never_said_not_connected(pane_rig):
+    """Step 4 keeps Photon's GDMS account (gdms_connection). The monitor does not read GDMS yet, so the card says it is connected, never
+    "not connected yet"."""
+    o = pane_rig
+    o.run(0, 30)
+    assert board(o)["sources"]["gdms"] == {"state": "not_connected", "as_of": None}
+    with SystemSession() as s:
+        s.add(GdmsConnection(host="gdms.test", client_id="c", client_secret_sealed="x", username="u", password_hash_sealed="x"))
+        s.commit()
+    assert board(o)["sources"]["gdms"] == {"state": "connected", "as_of": None}
+
+
 def test_a_silent_agent_is_we_cant_see_and_no_customer_problem(pane_rig):
     o = pane_rig
     def script(s):
@@ -264,6 +348,20 @@ def test_the_snapshot_routes_never_read_the_engine(pane_rig):
     fresh()
     assert badge(o)["open"] == 0
     assert line(o)["summary"] == "5 of 5 phones online" and line(o, org=False)["state"] == "ok"
+    assert o.client.get(f"/tenants/{o.world.a}/dashboard/phones", headers=auth("a-admin")).json()["phones"]["online"] == 5
+
+
+def test_the_badge_reads_the_problems_alone(pane_rig, monkeypatch):
+    """The nav badge is asked on every page: the open problems only, never the phones' rows nor the engine's state."""
+    o = pane_rig
+    def script(s):
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(**({"101": None} if s >= 60 else {})))
+    o.run(0, 90, script)
+    def whole(*_a, **_k):
+        raise AssertionError("the badge read the whole snapshot")
+    monkeypatch.setattr(reads, "stored", whole)
+    body = badge(o)
+    assert body["open"] == 1 and [t["kind"] for t in body["problems"]] == ["phone_offline"]
 
 
 def test_an_organization_without_a_phone_system_has_no_problems(client, world):

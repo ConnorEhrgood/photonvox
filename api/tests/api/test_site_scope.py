@@ -28,6 +28,7 @@ SITE_AWARE = {
     ("GET", T + "/numbers"): "the organization's assigned numbers (needed to give one to their site)",
     ("GET", T + "/members"): "only people who share a site where they may see members",
     ("GET", T + "/dashboard"): "only the sites where they may view",
+    ("GET", T + "/dashboard/phones"): "the Dashboard's Phones card and problems alone: only the sites where they may view",
     ("GET", T + "/problems"): "only problems at the sites where they may view (and those with no site); row-level security too",
     # The PhotonVox app (docs/A1-PLAN.md §8.3): your own lines, and admins' devices, links and codes, each kept to the user's site.
     ("GET", T + "/me/lines"): "only your linked users at sites your access reaches",
