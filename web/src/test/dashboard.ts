@@ -15,7 +15,7 @@ export const site = (o: Partial<SiteStatus> = {}): SiteStatus => ({
   words: '14 of 14 phones online', summary: 'ok', short: '14 of 14 phones online', ...o })
 export const card = (o: Partial<PhonesCard> = {}): PhonesCard => ({
   state: 'ok', words: null, since: null, as_of: '2026-11-12T20:29:50Z', stale: false, online: 21, total: 22, unknown: 0,
-  offline: [offline()], no_phone: 0, app_only: 0, not_monitored: 0, devices: 21, apps: 0,
+  offline: [offline()], no_phone: 0, app_only: 0, not_monitored: 0, devices: 21, apps: 0, checking: null, unverified: 0, unverified_words: null,
   sites: [site({ state: 'some_offline', online: 13, offline: 1, words: '13 of 14 phones online', summary: 'attention', short: '13 of 14 phones online' }),
     site({ id: 's2', name: 'Distribution Center', online: 8, total: 8, words: '8 of 8 phones online', short: '8 of 8 phones online' })], ...o })
 export const trouble = (o: Partial<Trouble> = {}): Trouble => ({

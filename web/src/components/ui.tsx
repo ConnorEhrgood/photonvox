@@ -62,8 +62,8 @@ export function NotYet({ title, arrives, children, as }: { title: string; arrive
   )
 }
 
-/** How much of something is so ("21 of 22 phones online"), as a bar with its words for screen readers. */
-export function Meter({ value, max, tone, label }: { value: number; max: number; tone: 'ok' | 'warning' | 'error'; label: string }) {
+/** How much of something is so ("21 of 22 phones online"), as a bar with its words for screen readers. `info`: the rest is not known yet. */
+export function Meter({ value, max, tone, label }: { value: number; max: number; tone: 'ok' | 'info' | 'warning' | 'error'; label: string }) {
   return (
     <div className="pv-meter" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} aria-label={label}>
       <span className={`pv-meter-fill pv-tone-${tone}`} style={{ width: `${max ? (100 * value) / max : 0}%` }} />

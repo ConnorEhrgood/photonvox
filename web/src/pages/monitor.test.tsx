@@ -1,7 +1,7 @@
 // The monitoring pane's customer level in the Dashboard (docs/STEP5-PLAN.md §3.12, WP6): one test per state of the Phones card and the
 // problems (all working, one offline with since, a site outage in one sentence, the engine down, PhotonVox blind, stale, not read yet,
-// GDMS not connected, extensions without a phone, an app device), a viewer without the capability (no buttons), a user (NotForYou),
-// the nav badge and a site home's status card. The answers are shaped as api/app/monitor/pane.py gives them (src/test/dashboard.ts).
+// GDMS not connected, extensions without a phone, an app device, phones being checked after a restart, phones the engine doesn't ping), a
+// viewer without the capability (no buttons), a user (NotForYou), the nav badge and a site home's status card. The answers are shaped as api/app/monitor/pane.py gives them (src/test/dashboard.ts).
 import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
@@ -12,6 +12,8 @@ import { DashboardPage } from './Dashboard'
 
 const B = '/tenants/t1/dashboard'
 const ENGINE = "Photon's phone engine isn't working right. Photon is on it."
+const RESTART = 'The phone engine restarted; phones are reconnecting.'
+const restarted = { reason: 'restarted' as const, words: RESTART, since: '2026-11-12T20:28:00Z' }
 const VIEWER = { ...OWNER, role: 'admin' as const, capabilities: ['vox.phone_system.view', 'vox.self.manage'] }
 
 const page = (data: Dashboard, me = meWith(OWNER)) => renderApp(<DashboardPage />, { me, routes: { [`GET ${B}`]: data } })
@@ -60,6 +62,41 @@ describe('the Phones card', () => {
     expect(within(screen.getByRole('region', { name: 'A problem' })).getByText('Site')).toHaveClass('ph-badge-error')
   })
 
+  it('a restart: phones being checked say why in the rules’ words, never offline, never red (STEP5-PLAN §3.1)', async () => {
+    page({ ...BUSY, problems: [], phones: card({ online: 2, total: 7, unknown: 5, offline: [], checking: restarted,
+      sites: [site({ state: 'unknown', online: 2, unknown: 5, total: 7, summary: 'unknown', short: 'Checking the phones' })] }) })
+    const c = await phonesCard()
+    expect(within(c).getByText('2 of 7')).toBeInTheDocument()
+    expect(c).toHaveTextContent(`${RESTART} (since 3:28 PM)`)
+    expect(c).toHaveTextContent('5 phones being checked.')
+    expect(c.querySelector('.pv-meter-fill')).toHaveClass('pv-tone-info')
+    expect(c.querySelector('.pv-tone-error, .pv-tone-warning')).toBeNull()
+    expect(within(c).queryByRole('list', { name: 'Phones offline' })).toBeNull()
+  })
+
+  it('every phone being checked: no "0 of N", which reads as an outage', async () => {
+    page({ ...BUSY, problems: [], phones: card({ online: 0, total: 23, unknown: 23, offline: [], checking: { reason: 'engine', since: null,
+      words: 'The phone engine is reconnecting phones.' } }) })
+    const c = await phonesCard()
+    expect(within(c).getByText('—')).toBeInTheDocument()
+    expect(c).not.toHaveTextContent('0 of 23')
+    expect(within(c).queryByRole('meter')).toBeNull()
+    expect(c).toHaveTextContent('The phone engine is reconnecting phones.23 phones being checked.')
+  })
+
+  it('phones being checked beside one offline: the color is what is known', async () => {
+    page({ ...BUSY, phones: card({ online: 9, total: 23, unknown: 13, checking: restarted }) })
+    expect((await phonesCard()).querySelector('.pv-meter-fill')).toHaveClass('pv-tone-warning')          // 9 of the 10 known
+  })
+
+  it('where the engine doesn’t ping, the card says a pulled cable shows only when the registration expires (decision 4)', async () => {
+    const words = 'This engine doesn’t ping phones, so a pulled cable shows only when the registration expires.'
+    page({ ...BUSY, phones: card({ online: 22, total: 22, offline: [], unverified: 22, unverified_words: words }) })
+    const c = await phonesCard()
+    expect(c).toHaveTextContent(`Every phone is registered.${words}`)
+    expect(c).not.toHaveTextContent('Every phone is connected.')
+  })
+
   it('the engine down: Photon’s problem in one sentence, no phone blamed', async () => {
     page({ ...BUSY, problems: [], phones: card({ state: 'engine_down', words: ENGINE, since: '2026-11-12T20:01:00Z', online: null, unknown: null, offline: [], devices: null }) })
     const c = await phonesCard()
@@ -97,6 +134,11 @@ describe('the Phones card', () => {
     expect(from).toHaveTextContent('From the phone system, read 3:29 PM · Grandstream GDMS: not connected yet')
     expect(from).toHaveClass('ph-hint')
     expect(from.closest('.ph-error, .ph-badge-error')).toBeNull()
+  })
+
+  it('Photon’s GDMS account connected is never "not connected yet"', async () => {
+    page({ ...BUSY, sources: { engine: BUSY.sources!.engine, gdms: { state: 'connected', as_of: null } } })
+    expect(within(await phonesCard()).getByText(/Grandstream GDMS/)).toHaveTextContent('Grandstream GDMS: connected (each phone’s status is on the Phones page)')
   })
 
   it('a source Step 4 connects is named as it reads', async () => {
@@ -233,7 +275,7 @@ describe('the nav badge and a site home', () => {
   })
 
   it('a site home shows its phones above the site’s setup', async () => {
-    app('/org/cedar-works/site/demo-hq', { [`GET ${B}?site=demo-hq`]: { ...BUSY, site: 's1', problems: [trouble()],
+    const { calls } = app('/org/cedar-works/site/demo-hq', { [`GET ${B}/phones?site=demo-hq`]: { published: true, site: 's1', timezone: 'America/New_York', problems: [trouble()],
       phones: card({ online: 13, total: 14, sites: [site({ state: 'some_offline', online: 13, total: 14, summary: 'attention' })] }) } })
     const status = await screen.findByRole('region', { name: 'Phones' })
     expect(within(status).getByText('Needs a look')).toHaveClass('ph-badge-warning')
@@ -242,6 +284,7 @@ describe('the nav badge and a site home', () => {
     expect(status).toHaveTextContent('1 open problem ·')
     expect(within(status).getByRole('link', { name: 'This site’s dashboard' })).toHaveAttribute('href', '/org/cedar-works/?site=demo-hq')
     expect(await screen.findByRole('heading', { level: 1, name: 'Headquarters' })).toBeInTheDocument()
+    expect(calls.filter((c) => c.path.startsWith(`${B}?`) || c.path === B)).toEqual([])          // the snapshot alone, never the engine read
   })
 
   it.each([
@@ -250,10 +293,14 @@ describe('the nav badge and a site home', () => {
     ['an outage the rules see first', card({ offline: [], sites: [site({ outage: true, state: 'outage', summary: 'down', words: 'Lost its connection · 0 of 14 phones online' })] }),
       'Down', 'Lost its connection · 0 of 14 phones online'],
     ['no phones yet', card({ offline: [], sites: [] }), null, 'No phone has connected at this site yet.'],
-    ['the engine down', card({ state: 'engine_down', words: ENGINE, since: '2026-11-12T20:01:00Z', online: null, offline: [] }), 'Checking', `${ENGINE} since 3:01 PM`],
+    ['the engine down', card({ state: 'engine_down', words: ENGINE, since: '2026-11-12T20:01:00Z', online: null, offline: [] }), 'Down', `${ENGINE} since 3:01 PM`],
+    ['phones being checked', card({ offline: [], checking: restarted, sites: [site({ state: 'unknown', summary: 'unknown', online: 10, unknown: 4 })] }),
+      'Checking', `10 of 14 phones online4 phones being checked: ${RESTART}`],
+    ['every phone being checked', card({ offline: [], checking: restarted, sites: [site({ state: 'unknown', summary: 'unknown', online: 0, unknown: 14 })] }),
+      'Checking', RESTART],
     ['not read yet', card({ state: 'none', words: "Live phone status isn't available yet.", since: null, online: null, offline: [] }), 'Checking', "Live phone status isn't available yet."],
   ])('a site home with %s', async (_name, phones, badge, words) => {
-    app('/org/cedar-works/site/demo-hq', { [`GET ${B}?site=demo-hq`]: { ...BUSY, site: 's1', problems: [], phones } })
+    app('/org/cedar-works/site/demo-hq', { [`GET ${B}/phones?site=demo-hq`]: { published: true, site: 's1', timezone: 'America/New_York', problems: [], phones } })
     const status = await screen.findByRole('region', { name: 'Phones' })
     if (badge) expect(within(status).getByText(badge)).toBeInTheDocument()
     else expect(status.querySelector('.ph-badge')).toBeNull()
@@ -262,12 +309,12 @@ describe('the nav badge and a site home', () => {
   })
 
   it('a site home from an answer without problems', async () => {
-    app('/org/cedar-works/site/demo-hq', { [`GET ${B}?site=demo-hq`]: { ...BUSY, site: 's1', problems: undefined, phones: card({ sites: [site()] }) } })
+    app('/org/cedar-works/site/demo-hq', { [`GET ${B}/phones?site=demo-hq`]: { published: true, site: 's1', phones: card({ sites: [site()] }) } })
     expect(await screen.findByRole('region', { name: 'Phones' })).toHaveTextContent('14 of 14 phones online')
   })
 
   it('a site home before the phone system runs shows only the site', async () => {
-    app('/org/cedar-works/site/demo-hq', { [`GET ${B}?site=demo-hq`]: { published: false, site: null, sites: [] } })
+    app('/org/cedar-works/site/demo-hq', { [`GET ${B}/phones?site=demo-hq`]: { published: false, site: null } })
     expect(await screen.findByRole('heading', { level: 1, name: 'Headquarters' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Phones' })).toBeNull()
   })

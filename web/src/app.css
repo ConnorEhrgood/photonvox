@@ -97,6 +97,7 @@
 .pv-meter { height: 0.5rem; border-radius: var(--radius-pill); background: var(--surface-hover); overflow: hidden; margin-top: 0.6rem; }
 .pv-meter-fill { display: block; height: 100%; border-radius: inherit; }
 .pv-tone-ok { background: var(--sev-ok); }
+.pv-tone-info { background: var(--sev-info); }
 .pv-tone-warning { background: var(--sev-warning); }
 .pv-tone-error { background: var(--sev-error); }
 .pv-chart { margin: 0; }

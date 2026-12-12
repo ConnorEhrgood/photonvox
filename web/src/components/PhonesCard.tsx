@@ -20,21 +20,28 @@ export function offlineLine(o: PhoneRow, tz?: string) {
   )
 }
 
+const GDMS: Partial<Record<Sources['gdms']['state'], string>> = {
+  not_connected: 'not connected yet', connected: 'connected (each phone’s status is on the Phones page)',
+}
+
 /** Where the status comes from: the phone system (through PhotonVox's monitor) and, from Step 4, Grandstream's GDMS, which reads "not
- *  connected yet" in neutral gray until then, never as a failure (STEP5-PLAN §3.6). */
+ *  connected yet" in neutral gray until then, never as a failure (STEP5-PLAN §3.6), and "connected" once Photon's GDMS account is (the
+ *  monitor does not read it yet). */
 function From({ sources, tz }: { sources?: Sources; tz?: string }) {
   if (!sources) return null
   const read = sources.engine.as_of && sources.engine.state === 'ok' ? `, read ${timeIn(sources.engine.as_of, tz)}` : ''
   return (
     <p className="ph-hint pv-dash-from">
-      From the phone system{read} · Grandstream GDMS: {sources.gdms.state === 'not_connected' ? 'not connected yet' : sources.gdms.state}
+      From the phone system{read} · Grandstream GDMS: {GDMS[sources.gdms.state] ?? sources.gdms.state}
     </p>
   )
 }
 
 /** The Dashboard's Phones card (STEP5-PLAN §3.12), from what the monitor stored: "6 of 7 phones online", each offline phone with since
- *  when and why, a site that lost its connection as one sentence, extensions no phone has used yet (never "offline"), the PhotonVox app
- *  counted on its own; or, when the status can't be shown (not read yet, stale, the engine down, PhotonVox blind), that sentence alone. */
+ *  when and why, a site that lost its connection as one sentence, phones being checked with the rules' words for why (§3.1: "The phone
+ *  engine restarted; phones are reconnecting."; never offline, never red), extensions no phone has used yet (never "offline"), the
+ *  PhotonVox app counted on its own, and where the engine doesn't ping that a pulled cable shows late; or, when the status can't be shown
+ *  (not read yet, stale, the engine down, PhotonVox blind), that sentence alone. */
 export function PhonesCard({ data }: { data: Dashboard }) {
   const p = data.phones
   const tz = data.timezone
@@ -57,12 +64,17 @@ export function PhonesCard({ data }: { data: Dashboard }) {
   }
   const outages = p.sites.filter((s) => s.outage)
   const offline = p.offline.filter((o) => !o.folded)
+  const checking = p.unknown ?? 0
   const all = p.total > 0 && p.online === p.total
-  const tone = outages.length ? 'error' : all ? 'ok' : p.online / Math.max(1, p.total) >= 0.8 ? 'warning' : 'error'
+  // The color says what is known: phones being checked never count against it (no customer is alarmed while the rules hold them).
+  const tone = outages.length ? 'error' : p.offline.length === 0 ? (checking ? 'info' : 'ok')
+    : p.online / Math.max(1, p.total - checking) >= 0.8 ? 'warning' : 'error'
+  const counted = !(checking && p.online === 0)          // not one phone known online: no "0 of N", which reads as an outage
   return (
     <div className="ph-card pv-dash-card pv-dash-phones">
-      <div className="pv-dash-big pv-dash-small"><b>{p.online} of {p.total}</b><span>phones online</span></div>
-      {p.total > 0 && <Meter value={p.online} max={p.total} tone={tone} label={`${p.online} of ${p.total} phones online`} />}
+      <div className="pv-dash-big pv-dash-small"><b>{counted ? `${p.online} of ${p.total}` : '—'}</b><span>phones online</span></div>
+      {p.total > 0 && counted && <Meter value={p.online} max={p.total} tone={tone} label={`${p.online} of ${p.total} phones online`} />}
+      {p.checking && <p className="pv-dash-words">{p.checking.words}{p.checking.since && <span className="ph-hint"> ({sinceIn(p.checking.since, tz)})</span>}</p>}
       {outages.map((s) => (
         <p key={s.id} className="pv-dash-words pv-dash-outage">{s.words}{s.since && <span className="ph-hint"> ({sinceIn(s.since, tz)})</span>}</p>
       ))}
@@ -72,8 +84,9 @@ export function PhonesCard({ data }: { data: Dashboard }) {
           {offline.length > 6 && <li className="ph-hint">and {offline.length - 6} more</li>}
         </ul>
       )}
-      {p.unknown ? <p className="ph-hint">{plural(p.unknown, 'phone')} being checked.</p> : null}
-      {all && <p className="ph-hint">Every phone is connected.</p>}
+      {checking ? <p className="ph-hint">{plural(checking, 'phone')} being checked.</p> : null}
+      {all && <p className="ph-hint">{p.unverified === p.online ? 'Every phone is registered.' : 'Every phone is connected.'}</p>}
+      {p.unverified_words && <p className="ph-hint">{p.unverified_words}</p>}
       {p.total === 0 && <p className="ph-hint">No phone has connected yet.</p>}
       {(p.no_phone > 0 || p.apps > 0 || p.not_monitored > 0) && (
         <p className="ph-hint">

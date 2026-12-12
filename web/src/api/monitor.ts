@@ -44,8 +44,18 @@ export interface SiteStatus {
   short: string
 }
 
+/** Why phones read unknown (being checked), in the rules' words: `restarted` within the grace after FreeSWITCH restarted ("The phone
+ *  engine restarted; phones are reconnecting."), `engine` the engine reconnecting phones, `held` PhotonVox checking whether the site or the
+ *  engine is the cause, `stale` a missing read, `blind` PhotonVox unable to see. Never offline, never counted as down. */
+export interface Checking {
+  reason: 'restarted' | 'engine' | 'held' | 'stale' | 'blind'
+  words: string
+  since: string | null
+}
+
 /** The Dashboard's Phones card. `no_phone`: extensions no phone has used yet (not offline; `app_only` of them use only the PhotonVox app).
- *  `apps`: the PhotonVox app's registrations, never counted as a phone online. */
+ *  `apps`: the PhotonVox app's registrations, never counted as a phone online. `unverified`: phones online on a profile that does not ping
+ *  (a pulled cable shows only when the registration expires: `unverified_words`). */
 export interface PhonesCard {
   state: MonitorView
   words: string | null
@@ -62,6 +72,9 @@ export interface PhonesCard {
   devices: number | null
   apps: number
   sites: SiteStatus[]
+  checking: Checking | null
+  unverified: number | null
+  unverified_words: string | null
 }
 
 /** An open problem (the rules' words), the most urgent first. `cleared_at`: back to normal, closing after its hold. `meanwhile`: what
@@ -80,10 +93,22 @@ export interface Trouble {
   acknowledged: { at: string | null; by: string | null; note: string | null } | null
 }
 
-/** Where the pane's phone status comes from: the engine (through the monitor) and, from Step 4, Grandstream's GDMS. */
+/** Where the pane's phone status comes from: the engine (through the monitor) and, from Step 4, Grandstream's GDMS (`connected`: Photon's
+ *  GDMS account is, but the monitor does not read it yet; each phone's GDMS status is on the Phones page). */
 export interface Sources {
   engine: { state: MonitorView; since: string | null; as_of: string | null }
-  gdms: { state: 'not_connected' | 'ok' | 'stale' | 'unavailable'; as_of: string | null }
+  gdms: { state: 'not_connected' | 'connected' | 'ok' | 'stale' | 'unavailable'; as_of: string | null }
+}
+
+/** GET /tenants/{id}/dashboard/phones?site=: the Phones card, the problems and the sources alone, from the monitor's snapshot (never the
+ *  engine): a site home's status card. */
+export interface PhonesStatus {
+  published: boolean
+  site: string | null
+  timezone?: string
+  phones?: PhonesCard | null
+  problems?: Trouble[]
+  sources?: Sources
 }
 
 /** GET /tenants/{id}/problems: the nav badge's count, and the problems. */
