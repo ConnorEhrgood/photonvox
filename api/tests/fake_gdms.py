@@ -1,0 +1,288 @@
+"""A stand-in for Grandstream's GDMS API, as its reference describes it (docs/GDMS.md; samples in contract/gdms/): the OAuth2 password grant
+and refresh, the signature check (app/gdms/signing.py's `verify`: one definition on both sides), a time window on `timestamp`, and the calls
+enrollment uses, with GDMS's refusals: 30010 (a serial that does not match its MAC), 30011 (a device in another company's account), 30012 (a
+model GDMS does not support), 30007, 31004, 31018, 31019, 40000-40003. Push notices are produced the way GDMS sends them ({"messages": [...]},
+unsigned) for a test to post to PhotonVox's receiver.
+
+It is a transport (app/gdms/client.py `Transport`): no sockets. Not production code.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+from urllib.parse import urlparse
+
+from app.gdms import signing
+
+WINDOW_MS = 5 * 60 * 1000
+ACCOUNT_WIDE = {"org/list", "callback/set_url", "subscribe/save"}       # calls that name no organization
+
+
+class FakeGdms:
+    def __init__(self, client_id: str = "100000", client_secret: str = "fake-client-secret-0123456789abcdef", username: str = "photonvox-api",
+                 password: str = "fake password", org_id: int = 196883, now_ms: int = 1_765_500_000_000) -> None:
+        self.client_id, self.client_secret, self.username = client_id, client_secret, username
+        self.password_hash = signing.password_hash(password)
+        self.org_id, self.now_ms = org_id, now_ms
+        self.tokens: Dict[str, int] = {}            # access token -> expiry (ms)
+        self.refresh: Dict[str, str] = {}
+        self.sites: Dict[int, Dict[str, Any]] = {}  # id -> {siteName, parent}
+        self.servers: Dict[int, Dict[str, Any]] = {}
+        self.accounts: Dict[int, Dict[str, Any]] = {}
+        self.devices: Dict[str, Dict[str, Any]] = {}  # bare MAC -> device
+        self.foreign: set = set()                   # MACs held by another company's account (30011)
+        self.models: Dict[str, str] = {}            # bare MAC -> model; GRP2602G when not set
+        self.unsupported = {"GXP1000"}
+        self.calls: List[Tuple[str, str]] = []      # (method, path) in order
+        self.fail: List[Tuple[str, Any]] = []       # (path, retCode | "down" | 500): the next call to that path fails so
+        self.callback: Optional[str] = None
+        self.subscription: Optional[Dict[str, Any]] = None
+        self._ids = 1000
+        self.token_expires_in = 86399          # what the real token call answered (verified 2026-12-12)
+
+    # ---- helpers for tests ----
+
+    def clock(self) -> float:
+        return self.now_ms / 1000
+
+    def advance(self, seconds: float) -> None:
+        self.now_ms += int(seconds * 1000)
+
+    def _id(self) -> int:
+        self._ids += 1
+        return self._ids
+
+    def power_on(self, mac: str, registered: bool = True) -> Dict[str, Any]:
+        """The phone was plugged in: GDMS sees it online (and its line registered); returns the push GDMS would send."""
+        d = self.devices[_bare(mac)]
+        d["status"], d["accountStatus"] = 1, 1 if registered else -1
+        d["firmwareVersion"], d["publicIp"], d["lastTime"] = "1.0.5.68", "203.0.113.7", "2026-12-12 10:00:00"
+        return self.notice(mac, 1)
+
+    def notice(self, mac: str, status: int) -> Dict[str, Any]:
+        return {"messages": [{"type": 1, "enterpriseId": 48, "projectId": 1, "orgId": self.org_id, "mac": _colon(mac), "statusType": 0,
+                              "deviceStatus": status}]}
+
+    # ---- the transport ----
+
+    def __call__(self, method: str, url: str, query: Mapping[str, str], body: Optional[bytes], timeout: float) -> Tuple[int, Any]:
+        path = urlparse(url).path
+        assert path.startswith("/oapi/"), path
+        rest = path[len("/oapi/"):]
+        if rest == "oauth/token":
+            self.calls.append((method, "oauth/token"))
+            return self._token(query)
+        version, _, op = rest.partition("/")
+        assert version in ("v1.0.0", "v1.1.0"), version
+        self.calls.append((method, op))
+        for i, (p, how) in enumerate(self.fail):
+            if p == op:
+                del self.fail[i]
+                if how == "down":
+                    from app.gdms.errors import GdmsError
+                    raise GdmsError(None, "ConnectError", transient=True)
+                if how == 500:
+                    return 500, None
+                if how == 401:
+                    return 401, None
+                return 200, {"data": "", "msg": "injected", "retCode": how}
+        refused = self._check(query, body)
+        if refused:
+            return 200, {"data": "", "msg": "refused", "retCode": refused}
+        data = json.loads(body) if body else {}
+        if op not in ACCOUNT_WIDE:
+            # Photon's API user has no default organization (verified 2026-12-12): an organization's call without orgId in its body is 14007.
+            items = data if isinstance(data, list) else [data]
+            if not items or any(x.get("orgId") != self.org_id for x in items):
+                return 200, {"data": "", "msg": "account not bind default organization", "retCode": 14007}
+        handler = getattr(self, "op_" + op.replace("/", "_"))
+        try:
+            return 200, {"data": handler(data, query), "msg": "", "retCode": 0}
+        except _Refuse as r:
+            return 200, {"data": "", "msg": r.msg, "retCode": r.code}
+
+    def _token(self, q: Mapping[str, str]) -> Tuple[int, Any]:
+        if q.get("client_id") != self.client_id or q.get("client_secret") != self.client_secret:
+            return 401, {"error": "invalid_client", "error_description": "Bad client credentials"}
+        if q.get("grant_type") == "password":
+            if q.get("username") != self.username or q.get("password") != self.password_hash:
+                return 400, {"error": "invalid_grant", "error_description": "Bad credentials"}
+        elif q.get("grant_type") == "refresh_token":
+            if q.get("refresh_token") not in self.refresh:
+                return 400, {"error": "invalid_grant", "error_description": "Invalid refresh token"}
+            self.tokens.pop(self.refresh.pop(q["refresh_token"]), None)
+        else:
+            return 400, {"error": "unsupported_grant_type"}
+        tok, ref = str(uuid.uuid4()), str(uuid.uuid4())
+        self.tokens[tok] = self.now_ms + self.token_expires_in * 1000
+        self.refresh[ref] = tok
+        return 200, {"access_token": tok, "token_type": "bearer", "refresh_token": ref, "expires_in": self.token_expires_in, "scope": "read write"}
+
+    def _check(self, q: Mapping[str, str], body: Optional[bytes]) -> Optional[int]:
+        if not q.get("signature"):
+            return 40000
+        if not q.get("timestamp"):
+            return 40001
+        if abs(int(q["timestamp"]) - self.now_ms) > WINDOW_MS:
+            return 40002
+        if not signing.verify(q, self.client_id, self.client_secret, body):
+            return 40003
+        if self.tokens.get(q.get("access_token", ""), 0) <= self.now_ms:
+            return 403
+        return None
+
+    # ---- the operations ----
+
+    def op_org_list(self, _d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        return {"result": [{"id": self.org_id, "organization": "PhotonVox", "description": "", "isDefault": 0, "createTime": 1}],
+                "total": 1, "pages": 1, "pageSize": 50, "pageNum": 1}
+
+    def _tree(self, parent: Optional[int]) -> List[Dict[str, Any]]:
+        return [{"id": i, "isDefault": 0, "description": s["desc"], "siteName": s["siteName"], "children": self._tree(i)}
+                for i, s in sorted(self.sites.items()) if s["parent"] == parent]
+
+    def op_site_list(self, _d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        return {"result": self._tree(None)}
+
+    def op_site_add(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        if not d.get("siteName"):
+            raise _Refuse(30017)
+        if d.get("parentId") is not None and d["parentId"] not in self.sites:
+            raise _Refuse(20005)
+        if any(s["siteName"] == d["siteName"] and s["parent"] == d.get("parentId") for s in self.sites.values()):
+            raise _Refuse(20008)
+        i = self._id()
+        self.sites[i] = {"siteName": d["siteName"], "parent": d.get("parentId"), "desc": d.get("siteDesc", "")}
+        return {"id": i}
+
+    def _page(self, rows: List[Dict[str, Any]], d: Dict[str, Any]) -> Any:
+        size, num = int(d.get("pageSize") or 10), int(d.get("pageNum") or 1)
+        pages = max(1, -(-len(rows) // size))
+        return {"result": rows[(num - 1) * size:num * size], "total": len(rows), "pages": pages, "pageSize": size, "pageNum": num}
+
+    def op_sip_server_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        rows = [{"id": i, "orgId": self.org_id, "serverName": s["serverName"], "sipServer": s["sipServer"],
+                 "accountNumber": sum(1 for a in self.accounts.values() if a["sipServerId"] == i), "source": 1} for i, s in sorted(self.servers.items())]
+        return self._page(rows, d)
+
+    def op_sip_server_add(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        if not d.get("sipServer"):
+            raise _Refuse(31001)
+        if not d.get("serverName"):
+            raise _Refuse(31053)
+        i = self._id()
+        self.servers[i] = {"serverName": d["serverName"], "sipServer": d["sipServer"], "outboundProxy": d.get("outboundProxy"),
+                           "sipTransport": d.get("sipTransport")}
+        return {"id": i, "orgId": self.org_id, "serverName": d["serverName"], "sipServer": d["sipServer"], "accountNumber": 0, "source": 1}
+
+    def op_sip_account_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        rows = [{"id": i, "orgId": self.org_id, "sipUserId": a["sipUserId"], "accountName": a["accountName"], "displayName": a["displayName"],
+                 "serverName": self.servers[a["sipServerId"]]["serverName"], "sipServer": self.servers[a["sipServerId"]]["sipServer"],
+                 "status": 0, "modifyTime": "2026-12-12 10:00", "source": 1} for i, a in sorted(self.accounts.items())]
+        return self._page(rows, d)
+
+    def op_sip_account_add_single(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        if d.get("sipServerId") not in self.servers:
+            raise _Refuse(31001)
+        if not d.get("sipUserId"):
+            raise _Refuse(31005)
+        if any(a["sipUserId"] == d["sipUserId"] and a["sipServerId"] == d["sipServerId"] for a in self.accounts.values()):
+            raise _Refuse(31004)
+        i = self._id()
+        self.accounts[i] = {k: d.get(k, "") for k in ("sipServerId", "sipUserId", "sipAuthenticationId", "sipAuthenticationPassword",
+                                                       "displayName", "accountName")}
+        return {"id": i, **{k: v for k, v in self.accounts[i].items()}}
+
+    def op_sip_account_edit(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        if d.get("id") not in self.accounts:
+            raise _Refuse(50025)
+        self.accounts[d["id"]].update({k: d[k] for k in ("sipServerId", "sipUserId", "sipAuthenticationId", "sipAuthenticationPassword",
+                                                          "displayName", "accountName") if k in d})
+        return {"id": d["id"]}
+
+    def op_device_add(self, d: Any, _q: Mapping[str, str]) -> Any:
+        assert isinstance(d, list) and 0 < len(d) <= 100
+        errors = []
+        for x in d:
+            mac = _bare(x.get("mac", ""))
+            model = self.models.get(mac, "GRP2602G")
+            code = None
+            if len(mac) != 12:
+                code = 50007
+            elif mac in self.foreign:
+                code = 30011
+            elif not x.get("sn") or not str(x["sn"]).upper().endswith(mac[-6:]) or len(str(x["sn"])) != 16:
+                code = 30010
+            elif model in self.unsupported:
+                code = 30012
+            elif mac in self.devices:
+                code = 30007
+            elif x.get("siteId") not in self.sites:
+                code = 20002
+            if code:
+                errors.append({**x, "mac": mac, "errorMsg": str(code)})
+                continue
+            self.devices[mac] = {"orgId": self.org_id, "deviceName": x.get("deviceName", ""), "deviceType": model, "mac": _colon(mac),
+                                 "sn": x["sn"], "publicIp": "", "privateip": None, "firmwareVersion": None, "lastTime": None, "status": 0,
+                                 "accountStatus": 0, "dnd": 0, "siteId": x["siteId"], "siteName": self.sites[x["siteId"]]["siteName"],
+                                 "isSynchronized": 1, "syncFailureMsg": None, "scheduledTask": 0, "lines": {}}
+        return {"total": len(d), "success": len(d) - len(errors), "failure": len(errors), "errorDeviceList": errors}
+
+    def op_device_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        want = _bare(d["mac"]) if d.get("mac") else None
+        rows = [{k: v for k, v in dev.items() if k != "lines"} for m, dev in sorted(self.devices.items()) if want in (None, m)]
+        return self._page(rows, d)
+
+    def op_device_delete(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        errors = []
+        for m in d.get("macList") or []:
+            if self.devices.pop(_bare(m), None) is None:
+                errors.append({"mac": _bare(m), "errorMsg": "30000"})
+        return {"total": len(d.get("macList") or []), "success": len(d.get("macList") or []) - len(errors), "failure": len(errors),
+                "errorMacList": errors}
+
+    def op_device_account_configuration(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        dev = self.devices.get(_bare(d.get("mac", "")))
+        if dev is None:
+            raise _Refuse(30000)
+        for x in d.get("sipAccountDeviceList") or []:
+            if x.get("sipAccountId") not in self.accounts:
+                raise _Refuse(31000)
+            held = dev["lines"].get(x["accountIndex"])
+            if held == x["sipAccountId"]:
+                raise _Refuse(31018)
+            if held is not None:
+                raise _Refuse(31019)
+            dev["lines"][x["accountIndex"]] = x["sipAccountId"]
+        return ""
+
+    def op_device_account_status(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        dev = self.devices.get(_bare(d.get("mac", "")))
+        if dev is None:
+            raise _Refuse(30000)
+        return {"accountStatus": dev["accountStatus"], "sipAccountInfoList": [
+            {"account": idx, "sipUserId": self.accounts[aid]["sipUserId"], "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled",
+             "callStatus": "Idle", "dnd": 0} for idx, aid in sorted(dev["lines"].items())]}
+
+    def op_callback_set_url(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        self.callback = d.get("callbackUrl")
+        return ""
+
+    def op_subscribe_save(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        self.subscription = d
+        return ""
+
+
+class _Refuse(Exception):
+    def __init__(self, code: int, msg: str = "refused") -> None:
+        self.code, self.msg = code, msg
+
+
+def _bare(mac: str) -> str:
+    return mac.replace(":", "").replace("-", "").upper()
+
+
+def _colon(mac: str) -> str:
+    m = _bare(mac)
+    return ":".join(m[i:i + 2] for i in range(0, 12, 2))

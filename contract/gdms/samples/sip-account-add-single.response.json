@@ -1,0 +1,15 @@
+{
+ "_source": "reference",
+ "data": {
+  "id": 2305344,
+  "sipServerId": 67275,
+  "accountName": "101 Ada Front",
+  "sipUserId": "101",
+  "sipAuthenticationId": "101",
+  "sipAuthenticationPassword": "",
+  "displayName": "Ada Front",
+  "extensionEmail": ""
+ },
+ "msg": "",
+ "retCode": 0
+}

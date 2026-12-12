@@ -1,0 +1,21 @@
+{
+ "_source": "reference",
+ "data": {
+  "result": [
+   {
+    "id": 516,
+    "orgId": 121,
+    "serverName": "k3x9q2.sip.photoninfra.xyz",
+    "sipServer": "k3x9q2.sip.photoninfra.xyz",
+    "accountNumber": 1,
+    "source": 1
+   }
+  ],
+  "total": 1,
+  "pages": 1,
+  "pageSize": 50,
+  "pageNum": 1
+ },
+ "msg": "",
+ "retCode": 0
+}

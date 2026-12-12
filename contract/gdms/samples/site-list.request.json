@@ -1,0 +1,6 @@
+{
+ "_source": "verified 2026-12-12: GET with orgId in the JSON body (as a query parameter: 14007)",
+ "_method": "GET",
+ "_path": "site/list",
+ "orgId": 196883
+}

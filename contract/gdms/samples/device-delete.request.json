@@ -1,0 +1,9 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "device/delete",
+ "macList": [
+  "00:0B:82:ED:16:CF"
+ ],
+ "orgId": 196883
+}

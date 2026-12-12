@@ -1,0 +1,5 @@
+{
+ "_source": "reference",
+ "error": "invalid_client",
+ "error_description": "Bad client credentials"
+}

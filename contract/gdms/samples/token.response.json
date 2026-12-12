@@ -1,0 +1,8 @@
+{
+ "_source": "verified 2026-12-12 (values replaced)",
+ "access_token": "00000000-0000-4000-8000-000000000001",
+ "token_type": "bearer",
+ "refresh_token": "00000000-0000-4000-8000-000000000002",
+ "expires_in": 86399,
+ "scope": "read write"
+}

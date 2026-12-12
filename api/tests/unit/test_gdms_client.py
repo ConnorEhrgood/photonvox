@@ -1,0 +1,180 @@
+"""PhotonVox's GDMS client (app/gdms/client.py) against the fake GDMS (tests/fake_gdms.py), which checks every signature the way the
+reference describes and refuses as GDMS does."""
+import pytest
+
+from app.gdms.client import Credentials, GdmsClient, bare, colon
+from app.gdms.errors import GdmsError, plain, transient
+from tests.fake_gdms import FakeGdms
+
+MAC, SN = "000B82ED16CF", "20EYZK0JA0ED16CF"
+
+
+@pytest.fixture()
+def fake():
+    return FakeGdms()
+
+
+def make(fake, org=True, **kw):
+    creds = Credentials(host="www.gdms.cloud", client_id=fake.client_id, client_secret=fake.client_secret, username=fake.username,
+                        password_hash=fake.password_hash, org_id=fake.org_id if org else None)
+    waits = []
+    c = GdmsClient(creds, transport=fake, clock=fake.clock, sleep=waits.append, **kw)
+    c.waits = waits
+    return c
+
+
+def test_the_credentials_never_show_their_secrets(fake):
+    shown = repr(make(fake).creds)
+    assert fake.client_secret not in shown and fake.password_hash not in shown and "100000" in shown
+
+
+def test_a_token_by_the_password_grant_is_kept_until_shortly_before_it_ends_then_refreshed(fake):
+    c = make(fake)
+    assert c.org_list()[0]["id"] == fake.org_id
+    first = c._token
+    c.site_list()
+    assert c._token == first and [x for x in fake.calls if x[1] == "oauth/token"] == [("GET", "oauth/token")]
+    fake.advance(fake.token_expires_in - 60)     # inside REFRESH_EARLY_S: renewed with the refresh token
+    c.site_list()
+    assert c._token != first and len(fake.refresh) == 1
+
+
+def test_a_refused_refresh_falls_back_to_a_fresh_login(fake):
+    c = make(fake)
+    c.org_list()
+    fake.refresh.clear()
+    fake.advance(fake.token_expires_in)
+    c.org_list()
+    assert c._token in fake.tokens
+
+
+def test_bad_client_credentials_are_refused_without_echoing_anything(fake):
+    c = make(fake)
+    object.__setattr__(c.creds, "client_secret", "wrong")
+    with pytest.raises(GdmsError) as e:
+        c.org_list()
+    assert e.value.code == 401 and not e.value.transient and "wrong" not in str(e.value)
+
+
+def test_a_bad_password_is_refused(fake):
+    c = make(fake)
+    object.__setattr__(c.creds, "password_hash", "0" * 64)
+    with pytest.raises(GdmsError):
+        c.org_list()
+
+
+def test_a_token_gdms_ended_early_means_one_fresh_login_and_the_call_again(fake):
+    c = make(fake)
+    c.org_list()
+    fake.fail.append(("org/list", 401))
+    assert c.org_list()
+    assert c.waits == [0.5]
+
+
+def test_an_unreachable_gdms_is_tried_three_times_with_backoff_then_reported(fake):
+    c = make(fake)
+    fake.fail += [("site/list", "down")] * 3
+    with pytest.raises(GdmsError) as e:
+        c.site_list()
+    assert e.value.code is None and e.value.transient and c.waits == [0.5, 1.5]
+    assert plain(None).startswith("PhotonVox can't reach GDMS")
+
+
+def test_a_server_error_or_a_page_that_is_not_json_may_pass_on_a_retry(fake):
+    c = make(fake)
+    fake.fail.append(("site/list", 500))
+    assert c.site_list() == []
+
+
+def test_a_refusal_is_raised_with_its_code_and_not_retried(fake):
+    c = make(fake)
+    fake.fail.append(("org/list", 14009))
+    with pytest.raises(GdmsError) as e:
+        c.org_list()
+    assert e.value.code == 14009 and not e.value.transient and c.waits == []
+
+
+def test_gdms_own_errors_are_retried(fake):
+    c = make(fake)
+    fake.fail.append(("org/list", 50004))
+    assert c.org_list() and c.waits == [0.5]
+    assert transient(50004) and not transient(30010) and not transient(12345)
+
+
+def test_a_wrong_clock_is_refused_as_gdms_would(fake):
+    c = make(fake, retries=0)
+    c.org_list()
+    c.clock = lambda: fake.clock() + 3600
+    with pytest.raises(GdmsError) as e:
+        c.org_list()
+    assert e.value.code == 40002
+
+
+def test_without_orgid_in_the_body_gdms_refuses_an_organizations_call(fake):
+    c = make(fake, org=False)
+    with pytest.raises(GdmsError) as e:
+        c.site_list()
+    assert e.value.code == 14007
+    c.subscribe()
+    assert fake.subscription == {"device": {"voip": {"orgType": 0, "contents": ["deviceStatus", "accountStatus"]}}}
+
+
+def test_the_calls_enrollment_makes(fake):
+    c = make(fake)
+    top = c.site_add("Cedar Works", None)
+    site = c.site_add("Main office", top, "PhotonVox")
+    assert c.site_list()[0]["children"][0]["id"] == site
+    server = c.sip_server_add("k3x9q2.sip.photoninfra.xyz", "k3x9q2.sip.photoninfra.xyz", "sip-a.example", 2)
+    assert fake.servers[server]["sipTransport"] == "2" and c.sip_server_list()[0]["id"] == server
+    acct = c.sip_account_add(server, "101", "pw-1", "Ada Front")
+    c.sip_account_edit(acct, server, "101", "pw-2", "Ada Front")
+    assert fake.accounts[acct]["sipAuthenticationPassword"] == "pw-2" and c.sip_account_list()[0]["sipUserId"] == "101"
+    c.device_add(MAC, SN, site, "101 Ada Front")
+    assert fake.devices[MAC]["deviceType"] == "GRP2602G"
+    c.assign_line(MAC, acct)
+    assert c.account_status(MAC)["sipAccountInfoList"][0]["sipUserId"] == "101"
+    assert [d["mac"] for d in c.device_list(MAC)] == ["00:0B:82:ED:16:CF"]
+    assert c.device_delete(MAC) is None and c.device_delete(MAC) == 30000
+    c.set_callback("https://api.vox.example/integrations/gdms/v1/notify/t")
+    c.subscribe()
+    assert fake.callback.endswith("/notify/t") and fake.subscription["device"]["voip"]["subscrList"][0]["orgId"] == fake.org_id
+
+
+@pytest.mark.parametrize("serial,code", [("20EYZK0JA0AAAAAA", 30010), ("20EYZK0JA0ED16CF", 30011)])
+def test_a_device_gdms_refuses_is_raised_with_its_code(fake, serial, code):
+    c = make(fake)
+    site = c.site_add("S", None)
+    if code == 30011:
+        fake.foreign.add(MAC)
+    with pytest.raises(GdmsError) as e:
+        c.device_add(MAC, serial, site, "x")
+    assert e.value.code == code and not e.value.transient
+
+
+def test_an_unsupported_model_and_an_unreadable_code(fake):
+    c = make(fake)
+    site = c.site_add("S", None)
+    fake.models[MAC] = "GXP1000"
+    with pytest.raises(GdmsError) as e:
+        c.device_add(MAC, SN, site, "x")
+    assert e.value.code == 30012 and "does not support this model" in plain(30012)
+    # a "success" whose device list holds an unreadable code
+    orig = fake.op_device_add
+    fake.op_device_add = lambda d, q: {"total": 1, "success": 0, "failure": 1, "errorDeviceList": [{"errorMsg": "boom"}]}
+    with pytest.raises(GdmsError) as e:
+        c.device_add(MAC, SN, site, "x")
+    assert e.value.code is None
+    fake.op_device_add = orig
+
+
+def test_lists_are_read_page_by_page(fake):
+    c = make(fake)
+    site = c.site_add("S", None)
+    for i in range(120):
+        mac = f"000B82{i:06X}"
+        c.device_add(mac, "20EYZK0JA0" + mac[-6:], site, "x")
+    assert len(c.device_list()) == 120 and sum(1 for x in fake.calls if x[1] == "device/list") == 3
+
+
+def test_macs_in_gdms_form():
+    assert colon("000b82ed16cf") == "00:0B:82:ED:16:CF" and bare("00-0b-82-ed-16-cf") == "000B82ED16CF"

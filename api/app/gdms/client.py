@@ -1,0 +1,230 @@
+"""PhotonVox's GDMS client (docs/GDMS.md): the token (OAuth2 password grant, refreshed before it ends), signed requests (app/gdms/signing.py),
+retries with backoff for what may pass, and the few calls enrollment needs. Nothing here is logged with its query string: the access token rides
+in it (GDMS's design), so httpx's own request log is turned down to warnings.
+
+The transport is a function, so tests and the fake GDMS (tests/fake_gdms.py) plug in without a network. Shapes as the reference shows them are
+pinned in contract/gdms/ (tests/unit/test_gdms_contract.py); what was confirmed against the real API is recorded in docs/GDMS.md.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+
+from app.gdms import signing
+from app.gdms.errors import GdmsError, transient
+
+logging.getLogger("httpx").setLevel(logging.WARNING)       # its INFO line would print the URL, access token included
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+# (method, url, query, body bytes or None, timeout s) -> (HTTP status, parsed JSON or None)
+Transport = Callable[[str, str, Mapping[str, str], Optional[bytes], float], Tuple[int, Any]]
+PAGE = 50
+REFRESH_EARLY_S = 120          # a token is renewed this long before GDMS says it ends
+
+
+@dataclass(frozen=True)
+class Credentials:
+    """One GDMS account's API access. `password_hash` is sha256(md5(password)) (what the token call sends); the password itself is never
+    kept. repr() never shows a secret."""
+    host: str
+    client_id: str
+    client_secret: str = field(repr=False)
+    username: str = ""
+    password_hash: str = field(default="", repr=False)
+    org_id: Optional[int] = None
+    api_version: str = "v1.0.0"
+
+
+def httpx_transport(method: str, url: str, query: Mapping[str, str], body: Optional[bytes], timeout: float) -> Tuple[int, Any]:  # pragma: no cover - the network
+    import httpx
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    try:
+        r = httpx.request(method, url, params=dict(query), content=body, headers=headers, timeout=timeout)
+    except httpx.HTTPError as e:
+        raise GdmsError(None, type(e).__name__, transient=True) from None
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, None
+
+
+class GdmsClient:
+    def __init__(self, creds: Credentials, transport: Transport = httpx_transport, clock: Callable[[], float] = time.time,
+                 sleep: Callable[[float], None] = time.sleep, retries: int = 2, timeout_s: float = 15.0) -> None:
+        self.creds, self.transport, self.clock, self.sleep, self.retries, self.timeout_s = creds, transport, clock, sleep, retries, timeout_s
+        self._token: Optional[str] = None
+        self._refresh: Optional[str] = None
+        self._expires = 0.0
+
+    # ---- the token ----
+
+    def _base(self) -> str:
+        return f"https://{self.creds.host}/oapi"
+
+    def _token_call(self, query: Dict[str, str]) -> None:
+        status, data = self.transport("GET", f"{self._base()}/oauth/token", query, None, self.timeout_s)
+        if status != 200 or not isinstance(data, dict) or not data.get("access_token"):
+            # {"error": "invalid_client", "error_description": ...} or worse: the reason's kind only, never the answer (it may echo a secret)
+            reason = str(data.get("error", "")) if isinstance(data, dict) else ""
+            raise GdmsError(None if status >= 500 else 401, f"token refused ({status} {reason})".strip(), transient=status >= 500)
+        self._token, self._refresh = str(data["access_token"]), data.get("refresh_token")
+        self._expires = self.clock() + float(data.get("expires_in") or 3600)
+
+    def token(self) -> str:
+        now = self.clock()
+        if self._token and now < self._expires - REFRESH_EARLY_S:
+            return self._token
+        c = self.creds
+        if self._token and self._refresh:
+            try:
+                self._token_call({"grant_type": "refresh_token", "refresh_token": self._refresh, "client_id": c.client_id,
+                                  "client_secret": c.client_secret})
+                return self._token  # type: ignore[return-value]
+            except GdmsError:
+                self._token = self._refresh = None          # fall back to a fresh login
+        self._token_call({"grant_type": "password", "username": c.username, "password": c.password_hash, "client_id": c.client_id,
+                          "client_secret": c.client_secret})
+        return self._token  # type: ignore[return-value]
+
+    # ---- one signed call ----
+
+    def _once(self, method: str, path: str, query: Mapping[str, Any], body: Optional[Any], version: Optional[str]) -> Any:
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode() if body is not None else None
+        params = {k: str(v) for k, v in query.items()}
+        params.update({"access_token": self.token(), "timestamp": str(int(self.clock() * 1000))})
+        params["signature"] = signing.sign(params, self.creds.client_id, self.creds.client_secret, raw)
+        url = f"{self._base()}/{version or self.creds.api_version}/{path}"
+        status, data = self.transport(method, url, params, raw, self.timeout_s)
+        if status == 401:
+            self._token = self._refresh = None              # GDMS ended the token early: one fresh login, then the call again
+            raise GdmsError(401, "token not accepted", transient=True)
+        if status >= 500 or not isinstance(data, dict):
+            raise GdmsError(None, f"HTTP {status}", transient=True)
+        code = int(data.get("retCode", -1))
+        if code != 0:
+            raise GdmsError(code, str(data.get("msg", ""))[:200], transient=transient(code))
+        return data.get("data")
+
+    def call(self, method: str, path: str, body: Optional[Any] = None, query: Optional[Mapping[str, Any]] = None,
+             version: Optional[str] = None) -> Any:
+        """One API call, tried again after a short wait (0.5 s, then 1.5 s) when what failed may pass (the network, GDMS's own errors)."""
+        wait = 0.5
+        for attempt in range(self.retries + 1):
+            try:
+                return self._once(method, path, query or {}, body, version)
+            except GdmsError as e:
+                if not e.transient or attempt == self.retries:
+                    raise
+                self.sleep(wait)
+                wait *= 3
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _org(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """orgId in the body of every organization's call: Photon's API user has no default organization, so without it GDMS answers 14007
+        (verified 2026-12-12). Only a connection with no organization recorded (an account with a default one) leaves it out."""
+        return {**body, "orgId": self.creds.org_id} if self.creds.org_id is not None else body
+
+    def _pages(self, path: str, body: Dict[str, Any]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        page = 1
+        while True:
+            data = self.call("POST", path, self._org({**body, "pageNum": page, "pageSize": PAGE})) or {}
+            out.extend(data.get("result") or [])
+            if page >= int(data.get("pages") or 1):
+                return out
+            page += 1
+
+    # ---- what PhotonVox uses (read only) ----
+
+    def org_list(self) -> List[Dict[str, Any]]:
+        # GET with a JSON body (verified 2026-12-12; docs/GDMS.md §1). Account-wide: no orgId.
+        data = self.call("GET", "org/list", {"pageNum": 1, "pageSize": 30}) or {}
+        return list(data.get("result") or [])
+
+    def site_list(self) -> List[Dict[str, Any]]:
+        # GET with orgId in the JSON body: as a query parameter GDMS answers 14007 for an API user without a default organization (verified).
+        data = self.call("GET", "site/list", self._org({})) or {}
+        return list(data.get("result") or [])
+
+    def device_list(self, mac: Optional[str] = None) -> List[Dict[str, Any]]:
+        return self._pages("device/list", {"mac": colon(mac)} if mac else {})
+
+    def sip_server_list(self) -> List[Dict[str, Any]]:
+        return self._pages("sip/server/list", {})
+
+    def sip_account_list(self) -> List[Dict[str, Any]]:
+        return self._pages("sip/account/list", {})
+
+    def account_status(self, mac: str) -> Dict[str, Any]:
+        return self.call("POST", "device/account/status", self._org({"mac": colon(mac)})) or {}
+
+    # ---- what PhotonVox changes ----
+
+    def site_add(self, name: str, parent_id: Optional[int], description: str = "") -> int:
+        data = self.call("POST", "site/add", self._org({"siteName": name[:64], "parentId": parent_id, "applyParentSiteConfig": False,
+                                                       "siteDesc": description[:120]}))
+        return int(data["id"])
+
+    def sip_server_add(self, name: str, server: str, proxy: Optional[str], transport: int) -> int:
+        data = self.call("POST", "sip/server/add", self._org({"serverName": name[:64], "sipServer": server, "outboundProxy": proxy or None,
+                                                              "sipTransport": str(transport), "source": 1}))
+        return int(data["id"])
+
+    def sip_account_add(self, server_id: int, user_id: str, password: str, display: str) -> int:
+        data = self.call("POST", "sip/account/add/single", self._org({
+            "sipServerId": server_id, "sipUserId": user_id, "sipAuthenticationId": user_id, "sipAuthenticationPassword": password,
+            "displayName": display[:64], "accountName": f"{user_id} {display}"[:64]}))
+        return int(data["id"])
+
+    def sip_account_edit(self, account_id: int, server_id: int, user_id: str, password: str, display: str) -> None:
+        self.call("POST", "sip/account/edit", self._org({
+            "id": account_id, "sipServerId": server_id, "sipUserId": user_id, "sipAuthenticationId": user_id, "sipAuthenticationPassword": password,
+            "displayName": display[:64], "accountName": f"{user_id} {display}"[:64], "source": 1}))
+
+    def device_add(self, mac: str, serial: str, site_id: int, name: str) -> None:
+        """Add one device. A refusal for the device itself comes inside a successful answer (`errorDeviceList`): raised as its code."""
+        data = self.call("POST", "device/add", [self._org({"mac": colon(mac), "sn": serial, "siteId": site_id, "deviceName": name[:64]})]) or {}
+        for bad in data.get("errorDeviceList") or []:
+            code = _int(bad.get("errorMsg"))
+            raise GdmsError(code, "device refused", transient=transient(code))
+
+    def device_delete(self, mac: str) -> Optional[int]:
+        """Delete one device; returns the device's own error code if GDMS refused it (None when deleted)."""
+        data = self.call("POST", "device/delete", self._org({"macList": [colon(mac)]})) or {}
+        for bad in data.get("errorMacList") or []:
+            return _int(bad.get("errorMsg"))
+        return None
+
+    def assign_line(self, mac: str, account_id: int, index: int = 1) -> None:
+        self.call("POST", "device/account/configuration", self._org({"mac": colon(mac), "sipAccountDeviceList": [
+            {"sipAccountId": account_id, "accountIndex": index}]}))
+
+    def set_callback(self, url: str) -> None:
+        self.call("POST", "callback/set_url", {"callbackUrl": url})
+
+    def subscribe(self) -> None:
+        """Device status and SIP account status for PhotonVox's organization (the push is a notice: PhotonVox confirms with device/list)."""
+        voip: Dict[str, Any] = ({"orgType": 1, "subscrList": [{"orgId": self.creds.org_id, "contents": ["deviceStatus", "accountStatus"]}]}
+                                if self.creds.org_id is not None else {"orgType": 0, "contents": ["deviceStatus", "accountStatus"]})
+        self.call("POST", "subscribe/save", {"device": {"voip": voip}})
+
+
+def _int(v: Any) -> Optional[int]:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def colon(mac: str) -> str:
+    """12 hex digits as GDMS's examples write a MAC: upper case, colon separated."""
+    m = mac.replace(":", "").replace("-", "").upper()
+    return ":".join(m[i:i + 2] for i in range(0, 12, 2))
+
+
+def bare(mac: str) -> str:
+    return mac.replace(":", "").replace("-", "").upper()
+

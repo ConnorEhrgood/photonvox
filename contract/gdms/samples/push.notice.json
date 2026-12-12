@@ -1,0 +1,26 @@
+{
+ "_source": "reference (POSTed by GDMS to the callback; not signed)",
+ "messages": [
+  {
+   "type": 1,
+   "enterpriseId": 48,
+   "projectId": 1,
+   "orgId": 48,
+   "mac": "00:0B:82:F4:BE:AD",
+   "statusType": 0,
+   "deviceStatus": 0
+  },
+  {
+   "type": 1,
+   "enterpriseId": 56,
+   "projectId": 1,
+   "orgId": 56,
+   "mac": "C0:74:AD:27:76:3E",
+   "statusType": 1,
+   "accountIndex": 2,
+   "userId": "1115",
+   "accountStatus": "exception",
+   "htType": null
+  }
+ ]
+}

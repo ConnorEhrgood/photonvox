@@ -1,0 +1,11 @@
+{
+ "_source": "reference",
+ "data": {
+  "total": 1,
+  "success": 1,
+  "failure": 0,
+  "errorDeviceList": []
+ },
+ "msg": "",
+ "retCode": 0
+}

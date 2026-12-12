@@ -1,0 +1,16 @@
+{
+ "_source": "verified 2026-12-12 (the fields, the id and the name; isDefault as the reference shows it)",
+ "data": {
+  "result": [
+   {
+    "id": 836346,
+    "isDefault": 1,
+    "description": "",
+    "siteName": "Default",
+    "children": []
+   }
+  ]
+ },
+ "msg": "",
+ "retCode": 0
+}

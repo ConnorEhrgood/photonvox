@@ -1,0 +1,20 @@
+{
+ "_source": "verified 2026-12-12 (Photon's account sees one organization; createTime replaced)",
+ "data": {
+  "result": [
+   {
+    "id": 196883,
+    "organization": "PhotonVox",
+    "description": "",
+    "isDefault": 0,
+    "createTime": 0
+   }
+  ],
+  "total": 1,
+  "pages": 1,
+  "pageSize": 30,
+  "pageNum": 1
+ },
+ "msg": "",
+ "retCode": 0
+}
