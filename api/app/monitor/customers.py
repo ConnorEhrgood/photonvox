@@ -20,8 +20,9 @@ The demo organization (`Tenant.demo`) is labeled and left out of `totals` (docs/
 organizations. The lines are ordered problems first: down, attention, unknown (PhotonVox can't tell yet), then ok, the demo last.
 
 **Staff-only fields** are in a line only when Photon staff ask for every organization (`staff=True`, Platform): the engine the phone system
-runs on and its state (`instance`), and the carrier gateways' own state (`carrier`: `up | some_down | down`, the rules' verdict after two
-reads, with since). Nothing else in a line is staff's, and no staff problem (an engine's, an upstream's, PhotonVox unable to see) is ever in
+runs on, its state as the monitor last judged it and how long ago it read the engine (`instance`, with `lag_s`: a stopped monitor leaves the
+state it last judged), and the carrier gateways' own state (`carrier`: `up | some_down | down`, the rules' verdict after two reads, with
+since). Nothing else in a line is staff's, and no staff problem (an engine's, an upstream's, PhotonVox unable to see) is ever in
 one: those are on Platform's Instances tab.
 """
 from __future__ import annotations
@@ -68,7 +69,7 @@ class Org:
     stored: Stored = Stored()
     change: Optional[Change] = None
     # Staff only (Platform): the engine it runs on, and its carrier gateways' state as the rules judged them.
-    instance: Optional[Mapping[str, Any]] = None     # {id, name, state}
+    instance: Optional[Mapping[str, Any]] = None     # {id, name, state, lag_s}
     carrier: Optional[Mapping[str, Any]] = None      # system_status.carrier: {state, since}
 
 

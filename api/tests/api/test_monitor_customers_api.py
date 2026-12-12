@@ -14,8 +14,9 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from app import db as app_db
 from app.db import SystemSession
 from app.engine import service
 from app.engine.agent import AgentTimeout
@@ -96,6 +97,27 @@ def test_an_ended_grant_or_a_removed_organization_is_not_listed(org_rig, fake):
     assert set(by_id(lines(o, "tech"))) == {w.a}
 
 
+def test_an_ended_or_narrowed_grant_takes_effect_at_once_even_within_the_cache(org_rig, fake):
+    """The answer is cached 30 s per person, but never past a change in what they may see: a grant revoked, or narrowed to some sites, is
+    the next answer's, as the organization's own routes refuse them at once."""
+    o = org_rig
+    w = o.world
+    o.run(0, 45)
+    route._cache.clear()
+
+    def ask(who):
+        return by_id(o.client.get("/monitor/customers", headers=auth(who)).json())
+    assert set(ask("tech")) == {w.a, w.b, o.demo}
+    assert [s["name"] for s in ask("a-admin")[w.a]["sites"]] == ["Annex", "Main office"]
+    fake.revoke(w.people["tech"], w.b)
+    fake.grant(w.people["a-admin"], w.a, "admin", [w.a1])
+    assert pull(fake).ok
+    assert set(ask("tech")) == {w.a, o.demo}                            # within CACHE_S of the answer that listed Birch Co
+    narrowed = ask("a-admin")[w.a]
+    assert [s["name"] for s in narrowed["sites"]] == ["Main office"]
+    assert (narrowed["phones"]["total"], narrowed["access"]["scope"]) == (3, {"sites": [w.a1]})
+
+
 def test_a_line_for_a_person_limited_to_some_sites_covers_only_those_sites(org_rig):
     o = org_rig
     w = o.world
@@ -164,7 +186,7 @@ def test_staff_only_fields_are_absent_for_everyone_else_and_staff_views_are_audi
     rows = by_id(body)
     assert set(rows) == {w.a, w.b, o.demo, o.elm}                        # every organization, with no grant in any
     a = rows[w.a]
-    assert a["instance"] == {"id": str(o.i1.id), "name": "engine-1", "state": "ok"}
+    assert a["instance"] == {"id": str(o.i1.id), "name": "engine-1", "state": "ok", "lag_s": 0}
     assert a["carrier"]["state"] == "up" and a["access"] is None
     assert rows[o.demo]["instance"]["name"] == "demo-sim"
     assert (body["totals"]["organizations"], body["totals"]["demo"]) == (3, 1)
@@ -176,6 +198,40 @@ def test_staff_only_fields_are_absent_for_everyone_else_and_staff_views_are_audi
     o.client.get("/monitor/customers?all=true", headers=auth("staff"))
     with SystemSession() as s:
         assert len(s.execute(select(AuditLog).where(AuditLog.action == "staff.viewed_monitor")).scalars().all()) == 8
+
+
+def test_staff_holding_a_lesser_grant_are_audited_too(org_rig, fake):
+    """Staff asking for every organization see each one whole. Where their own grant would show them less (a plain user's, with no view of
+    the phone system; one limited to some sites) that is a staff view, recorded as one; a grant that shows them the whole line is not."""
+    o = org_rig
+    w = o.world
+    staff = w.people["staff"]
+    fake.grant(staff, w.a, "user")
+    fake.grant(staff, w.b, "admin", [w.b1])
+    fake.grant(staff, o.elm, "admin")
+    assert pull(fake).ok
+    o.run(0, 45)
+    assert set(by_id(lines(o, "staff"))) == {w.b, o.elm}                 # their own grants: no Cedar Works line
+    rows = by_id(lines(o, "staff", all_=True))
+    assert (rows[w.a]["phones"]["total"], rows[w.a]["instance"]["name"], rows[w.a]["access"]["role"]) == (5, "engine-1", "user")
+    with SystemSession() as s:
+        seen = s.execute(select(AuditLog).where(AuditLog.action == "staff.viewed_monitor")).scalars().all()
+    assert sorted(str(a.tenant_id) for a in seen) == sorted([w.a, w.b, o.demo])     # never Elm Street: their grant shows it whole
+
+
+def test_staffs_engine_says_how_long_ago_the_monitor_read_it(org_rig):
+    """The Engine column is the state the monitor last judged; once the monitor stops, that state stays, so the line says how long ago it
+    was read (the web says "not read for N minutes" past the watchdog's 5, as the Instances tab does)."""
+    o = org_rig
+    w = o.world
+    o.clock.t = at(0)
+    before = by_id(lines(o, "staff", all_=True))[w.a]["instance"]
+    assert (before["name"], before["state"], before["lag_s"]) == ("engine-1", "unknown", None)        # not read yet
+    o.run(0, 45)
+    o.clock.t = at(45) + timedelta(hours=2)                             # the monitor stopped after its pass at 45 s
+    a = by_id(lines(o, "staff", all_=True))[w.a]
+    assert (a["view"], a["state"], a["instance"]["state"], a["instance"]["lag_s"]) == ("stale", "unknown", "ok", 7200)
+    assert o.client.get("/platform/monitor", headers=auth("staff")).json()["monitor"]["state"] == "stopped"
 
 
 def test_staff_problems_never_reach_a_line_not_even_staffs(org_rig):
@@ -234,6 +290,24 @@ def test_row_level_security_holds_even_if_the_reach_were_wrong(org_rig):
     assert (a.change.subject_type, a.change.subject_id) == ("site", w.a1)            # never the annex's change
 
 
+def test_every_organizations_last_change_is_one_read(org_rig):
+    """Each line's last change comes from one statement for every organization (a LATERAL index read each), not one per organization."""
+    o = org_rig
+    o.run(0, 45)
+    read = []
+
+    def note(_conn, _cursor, statement, *_a):
+        if "status_event" in statement:
+            read.append(statement)
+    event.listen(app_db.engine, "before_cursor_execute", note)
+    try:
+        body = lines(o, "staff", all_=True)
+    finally:
+        event.remove(app_db.engine, "before_cursor_execute", note)
+    assert len(body["customers"]) == 4 and len(read) == 1
+    assert all(c["last_change"]["words"].endswith("All phones online") for c in body["customers"])
+
+
 def test_cached_per_person_and_never_reading_the_engine(org_rig, monkeypatch):
     o = org_rig
     w = o.world
@@ -254,7 +328,7 @@ def test_cached_per_person_and_never_reading_the_engine(org_rig, monkeypatch):
     assert o.i1.fake.asked == asked                                    # nor its agent
     route._cache[("someone-long-gone", False)] = (time.monotonic() - 3 * route.CACHE_S, {})
     assert o.client.get("/monitor/customers", headers=auth("a-admin")).status_code == 200    # a new answer drops those no longer fresh
-    assert ("someone-long-gone", False) not in route._cache and (str(w.pid("a-admin")), False) in route._cache
+    assert ("someone-long-gone", False) not in route._cache and any(k[:2] == (str(w.pid("a-admin")), False) for k in route._cache)
 
 
 # ---- Platform: the engines, the monitor, the failed alert emails ----
