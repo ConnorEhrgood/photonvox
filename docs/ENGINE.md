@@ -17,6 +17,7 @@ From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE �
 | SIP profiles | internal (5060), external (5080), `htc` (5082, the HTC trunk), and their IPv6 twins |
 | NAT | FreeSWITCH autonat for SIP and RTP |
 | Protection | fail2ban, FusionPBX's event guard, iptables policy DROP |
+| The PhotonVox app (A1) | **Nothing installed** (no `apps` profile, vox-gateway or coturn; vox-agent without the gateway's secret). GATE A1a: the proposal and its read-only checks are in DEPLOY.md, "Proposed for GATE A1a" (`engine/live/a1-check.sh` first) |
 
 ## Staging: `vox-staging` (Proxmox CT 610, 10.10.0.60)
 
@@ -161,6 +162,45 @@ from the archives, which is not worth it for staging.
   `/opt/vox-agent/`, `/etc/systemd/system/` and `/etc/`, then `systemctl daemon-reload && systemctl restart vox-agent` (tell A1 first).
   Without the files: `agent/install.sh … '' cache/delete,check,door-calls,live,reloadacl,rescan,sound,status` switches adding domains off
   and keeps 0.4.0. `/var/lib/vox-agent` may stay (the old agent never reads it).
+
+### A1 on staging: what is installed (L1 and L2, 2026-12-12)
+
+**CT 610 also serves production's demo.** Since 2026-12-10 production's PhotonVox publishes the `demo` organization to CT 610 (instance
+`demo-sim`, over mgmtnet: DEMO.md P3-P5) and reads it for the demo's pane. Anything that restarts FreeSWITCH on CT 610 takes the production
+demo down: a restart needs Connor's OK on the time (A1-PLAN §4), `uuid_kill <uuid>` is the only way to end one call (never `hupall`), and
+`sofia profile … restart` is never used. The A1 pieces below were installed beside it without a FreeSWITCH restart.
+
+| Piece | Where on CT 610 | Installed by (A1-PLAN) |
+|---|---|---|
+| The `apps` sofia profile | SIP **127.0.0.1:5190**, WS **127.0.0.1:5191** (nothing off the host; not 5090/5091: Connor's guard table drops 5060-5099 to 127.0.0.1, SPIKES §2f); Opus first, digest on every call and registration, candidate ACL `rfc1918.auto`; started with `sofia profile apps start` | `engine/staging/apps-profile.sh apply` (§12.1) |
+| The event guard's loopback allow | Access control `photonvox-local`, default deny, one allow node 127.0.0.1/32, applied by no profile | the same transaction |
+| Opus | `mod_opus` loaded and persisted (spike 2a's, kept) | `engine/staging/webrtc.sh apply` (§12.2) |
+| coturn (Debian's 4.6.1, held) | 10.10.0.60:3478 (UDP, TCP), 5349 (TLS, a self-signed test certificate); relay ports 49152-49407; every peer denied but 10.10.0.60 | `engine/coturn/install.sh … --test-cert` (§12.3) |
+| vox-gateway | Devices on **10.10.0.60:8443** (TLS, self-signed; its SPKI pin on the runner), admin API on **10.10.0.60:8782** (LXC 800's dev vox-api only); built 38494c2db258 at L1, rebuilt during L2 with the domain fix (`gateway-status` names the build running) | `gateway/install.sh … --test-cert` (§12.5) |
+| vox-agent's gateway secret | `VOX_AGENT_GATEWAY_SECRET` with `VOX_AGENT_GATEWAY_OPERATIONS=live` (agent 0.4.0 since 04:39 UTC, above) | `agent/install.sh … --gateway` (§12.4) |
+| Firewall lines (comments `photonvox-a1-*`) | 8782 from 10.10.0.80 only; 8443, 3478, 5349 and UDP 3478 from 10.10.0.80 and the runner (10.10.0.11); **the relay drop line** (UDP over `lo` to 10.10.0.60 from the relay ports, to any port outside FreeSWITCH's RTP range 16384-32768) ahead of `-i lo -j ACCEPT`; live and in `rules.v4` | `engine/staging/a1-firewall.sh apply` (§12.6) |
+| Debugging tools | `strace`, `tcpdump` (`--no-install-recommends`), installed for L1 | by hand (SPIKES §2f) |
+
+The dev stack on LXC 800 holds the A1 test organization (`a1.vox.test`: 201 Ada with a SIPp desk phone, 202 Bob app only, 203 Cy browser
+only, 204 Dee desk only, 205 Eve app only at the annex; the ring group `front` and the page 250), seeded by `scripts/dev-stack.sh seed-a1`.
+
+**Still there from spike 2a, to remove after L2** (A1-PLAN §14 "Then clean up"): internal's `wss-binding :7443` and its `apply-candidate-acl
+rfc1918.auto`, extensions 9001-9010 in `spike.vox.test` (`webrtc.sh restore-spike` removes these and marks 7443 for the next restart window,
+§12.2), and on LXC 800 the containers `vox-spike-a0-echo` and `vox-spike-a0-turn`.
+
+**Waiting for the lead** (A1-PLAN P6c, §12.8 item 19): the P6c gateway first (`gateway/install.sh … --when-idle`, then `gateway-status`'s
+`version`), then the `apps` profile again with `confirm-blind-transfer` (`apps-profile.sh check`, `undo`, `apply`, `verify`: the profile
+alone stops and starts; app registrations come back, an app call up then ends; internal and the demo are untouched), then proofs 5, 6 and 13.
+
+**What a restart on CT 610 drops:**
+
+| Restarted | Drops | Never touches |
+|---|---|---|
+| vox-gateway | app calls still up after its drain (up to 300 s) | desk phones, the demo, trunks |
+| coturn | relayed app calls | everything else |
+| the `apps` profile (`undo` + `apply`) | app registrations (they come back) and app calls | `internal`, the demo |
+| vox-agent | presence for a few seconds; the demo's pane reads | calls |
+| FreeSWITCH | **every call, the production demo's too** | only in a window Connor names |
 
 ## The demo on staging (2026-11-27; docs/DEMO.md)
 

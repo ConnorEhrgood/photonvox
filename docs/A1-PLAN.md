@@ -1,6 +1,8 @@
 # PhotonVox phase A1 plan: gateway, engine and browser softphone
 
-**Status:** Plan for phase A1, 2026-12-11; nothing in it is built yet.
+**Status:** Plan for phase A1, 2026-12-11. Built since (2026-12-11/12): P0-P11 with P6b and P6c, each section's "Built" notes saying
+where the build differs; P12's report is [GATE-A1.md](GATE-A1.md). On staging M1 is reached and M2's proofs 1-13 pass but one check
+(GATE-A1.md §3).
 
 **Read first:**
 - [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a) and decisions 20–28
@@ -1217,6 +1219,34 @@ modules at 100%. The screenshot rows were not shot again: what the fixtures chan
   - BUILD-GUIDE status;
   - DEPLOY.md "Proposed for GATE A1a", with the proposal files of §16.
 - The GATE A1 report follows BUILD-GUIDE §11.
+
+**Built (2026-12-12, branch `a1/p12`, on `a1/p6c`).** The report is [GATE-A1.md](GATE-A1.md): what was built, the tests, what was verified on
+staging and what only in tests (with L1's and L2's numbers), what Connor is asked; its Appendix A signs §15.1 line by line, Appendix B the
+threat model, Appendix C the security review of the whole A1 diff. Where the build differs from the list above:
+- **Fixed by the review**, each with a test that fails on the code before it: the gateway's public port kept idle connections that never
+  upgraded (no keep-alive there now, `TestThePublicPortKeepsNoIdleConnection`); a public name no device could sign for passed `-check`
+  (a DNS name or an IP address with a port of 1-65535 now, `TestEachRefusal`); TURN behind CT 600's NAT (below). Accepted or open items are
+  in GATE-A1.md's Appendix C (unauthenticated sockets before `connect`, presence across sites for Connor, staging's SIPp passwords on a
+  command line, pairing timing, proxy variables).
+- **TURN behind NAT (a deviation from §16's "coturn with a real certificate").** CT 600 is behind the colo's NAT (FreeSWITCH's autonat) and
+  staging is not: with the production candidate ACL `wan.auto`, coturn's relayed address 10.10.0.21 would be refused, and the peer a device
+  asks for is FreeSWITCH's public address. `engine/coturn/install.sh` gained `--external-ip <public ip>` (`external-ip=<public>/<listen>`,
+  the public address allowed as a peer), and refuses it unless a nat OUTPUT line commented `photonvox-a1-turn-local` (live and in
+  rules.v4) delivers UDP for the public address on the host itself, so the relay drop line still sees every relayed packet over `lo`.
+  Unproven on a real NAT: DEPLOY.md's step A9 proves it with relay-only calls before devices are given the TURN servers.
+- **The proposal files** (§16), in `engine/live/`, never run: `a1-check.sh` (read-only checks), `a1-firewall.sh` (the lines for CT 600:
+  8782 from 10.2.1.5 on wg-mgmt, devices and TURN from anywhere, the relay drop line, the nat line), `apps-profile.sh` (staging's script run
+  on the engine itself with the production render; never a FreeSWITCH restart), `vox-gateway-live.env` (refused by the gateway's own
+  `-check` until live-a's instance id and the public name are filled in), `vox-gateway-live.conf` (a drop-in: the gateway yields CPU and
+  I/O to FreeSWITCH), `coturn-live.conf` (the installer's render behind NAT, for review). snmpd's bind and Opus are commands in DEPLOY.md.
+  `engine/tests/test_a1_live.py` runs them against the fake engine made to look like CT 600 (the fake's iptables gained the nat table).
+- **Docs:** a new [OPERATIONS.md](OPERATIONS.md) (the suite's eight sections, then vox-gateway and coturn); ENGINE.md's "A1 on staging"
+  (what CT 610 holds, its ports, that it serves production's demo, what a restart drops) and a line under production (nothing of A1 on CT
+  600); DEPLOY.md's "Proposed for GATE A1a" (A0-A9, in §16's order, each with its undo); BUILD-GUIDE's status. SPIKES §2e and BUILD-LOG were
+  the lead's (L0, L1, L2) and are unchanged.
+- **Done when, as run (2026-12-12):** see GATE-A1.md §2 for the numbers: `make test-gateway` (vet, `-race`, the 100% gate), `make
+  test-calling` (with the testbed's e2e), `make test-web`, `pytest engine/tests`, `pytest agent/tests`, and `COVERAGE=1 scripts/remote-test.sh`
+  on LXC 800 (`photonvox-test-p12`) all pass; `govulncheck` clean; `gateway/scripts/build.sh` gave the same SHA-256 twice.
 
 ### P13: optional, non-gating
 
@@ -2943,37 +2973,38 @@ Colleagues' states change within 3 s for ringing, on a call and back, for desk p
 
 ### 15.1 Checklist
 
-Sign each line with its test or evidence.
+Sign each line with its test or evidence. *(Signed by P12, 2026-12-12: [GATE-A1.md](GATE-A1.md), Appendix A, gives each line's tests and
+staging evidence. Every line has evidence; two hold an open part, marked here.)*
 
 **Gateway:**
-- [ ] Connect: fresh single-use 32-byte nonce, 30 s; host bound from the device's own URL; P-256 only; 64-byte P1363 only (DER refused); uniform 4401; `signed_out`/4410 only after a valid signature by a tombstoned key.
-- [ ] Revocation checked on every request of an open session. Revocation pushed within seconds (L2 #7). An emergency call in progress survives (D15).
-- [ ] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate.
-- [ ] Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic.
-- [ ] Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential.
-- [ ] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`.
-- [ ] Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership.
-- [ ] Limits with the emergency exemption (generated test); auto-answer refused.
-- [ ] Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets.
-- [ ] TURN: opaque usernames, short-lived credentials; coturn denies every peer but FreeSWITCH (L2 #11).
-- [ ] Unit hardening; static `-trimpath` build; `go.sum`; `govulncheck` clean or recorded.
+- [x] Connect: fresh single-use 32-byte nonce, 30 s; host bound from the device's own URL; P-256 only; 64-byte P1363 only (DER refused); uniform 4401; `signed_out`/4410 only after a valid signature by a tombstoned key.
+- [x] Revocation checked on every request of an open session. Revocation pushed within seconds (L2 #7). An emergency call in progress survives (D15).
+- [x] Origin allowlist; subprotocol required; per-IP and total caps; failed-connect blocks; 10 s to connect; 64 KiB frames; message rate.
+- [x] Admin API: never wildcard or public; signature, skew and replay checked before the body; body cap; foreign instance refused; revision monotonic.
+- [x] Registry sealed in transit and at rest; no plaintext on disk; credentials only for lines with devices; state 0600 in 0700; keys only in LoadCredential.
+- [x] FreeSWITCH link loopback only; `apps` requires digest with no ACL bypass (L1/L2); no ESL; agent access limited to `live`.
+- [x] Outgoing INVITEs from fixed fields only; `to` and transfer targets validated; Request-URI always in the device's own domain; call ownership.
+- [x] Limits with the emergency exemption (generated test); auto-answer refused.
+- [x] Logs: canary sweep; no SIP trace mode; numbers masked; status holds no secrets.
+- [x] TURN: opaque usernames, short-lived credentials; coturn denies every peer but FreeSWITCH (L2 #11). *(Open part: the allocation toward 10.10.0.80 was not automated; TURN behind NAT, production only, is unproven: GATE-A1.md Appendix C #3.)*
+- [x] Unit hardening; static `-trimpath` build; `go.sum`; `govulncheck` clean or recorded.
 
 **vox-api:**
-- [ ] New tables have RLS from migration 0011; `gateway_push` and `engine_secret` system-only; `app_device` UPDATE limited by column.
-- [ ] Pairing codes: HMAC only, 15 minutes, single use under a lock (concurrency test), one live code per user, throttles, uniform 404, no API origin in the payload.
-- [ ] Enrollment: proof of possession; unique keys; at most 10 per line; explicit links; direct members only; site reach.
-- [ ] Every route has isolation and site-scope tests; `WHILE_SUSPENDED` holds only the two DELETE routes.
-- [ ] `engine_secret` read only inside `registry.build` through SystemSession; never in a response or log (canary).
-- [ ] Every action audited; no key, code or secret in details; `actor_source` at most 10 characters.
-- [ ] CRITICAL at 100%: `app/devices.py` and `app/gateway/registry.py`, plus the existing `deps`, `projection`, `validate`, `compile`, `fusionpbx`.
+- [x] New tables have RLS from migration 0011; `gateway_push` and `engine_secret` system-only; `app_device` UPDATE limited by column.
+- [x] Pairing codes: HMAC only, 15 minutes, single use under a lock (concurrency test), one live code per user, throttles, uniform 404, no API origin in the payload.
+- [x] Enrollment: proof of possession; unique keys; at most 10 per line; explicit links; direct members only; site reach.
+- [x] Every route has isolation and site-scope tests; `WHILE_SUSPENDED` holds only the two DELETE routes.
+- [x] `engine_secret` read only inside `registry.build` through SystemSession; never in a response or log (canary).
+- [x] Every action audited; no key, code or secret in details; `actor_source` at most 10 characters.
+- [x] CRITICAL at 100%: `app/devices.py` and `app/gateway/registry.py`, plus the existing `deps`, `projection`, `validate`, `compile`, `fusionpbx`.
 
 **Client and web:**
-- [ ] Non-extractable key, deleted on 4410; one owning tab; no SIP credential field anywhere in the types.
-- [ ] CSP unchanged except `connect-src` for the gateways; `microphone=(self)` only; the gateway URL checked against the build's list; no fake engine in production bundles.
-- [ ] `route()` at 100% branch with the generated test.
+- [x] Non-extractable key, deleted on 4410; one owning tab; no SIP credential field anywhere in the types.
+- [x] CSP unchanged except `connect-src` for the gateways; `microphone=(self)` only; the gateway URL checked against the build's list; no fake engine in production bundles.
+- [x] `route()` at 100% branch with the generated test.
 
 **Staging hygiene:**
-- [ ] `staging-check.sh` before and after; the guard untouched; `uuid_kill` only; spike leftovers removed or listed.
+- [x] `staging-check.sh` before and after; the guard untouched; `uuid_kill` only; spike leftovers removed or listed. *(Open part: `hupall` was run once on CT 610 in L2, BUILD-LOG 2026-12-12; `uuid_kill` only since. The leftovers are listed in ENGINE.md.)*
 
 ### 15.2 Threat model
 
@@ -2998,7 +3029,9 @@ Sign each line with its test or evidence.
 
 ## 16. Production path (GATE A1a): proposal only
 
-P12 writes these files as proposals. Nothing runs without Connor's go, per command.
+P12 writes these files as proposals. Nothing runs without Connor's go, per command. *(Written 2026-12-12: `engine/live/a1-check.sh`,
+`a1-firewall.sh`, `apps-profile.sh`, `vox-gateway-live.env`, `vox-gateway-live.conf`, `coturn-live.conf`, and DEPLOY.md's "Proposed for GATE
+A1a"; behind CT 600's NAT coturn takes `--external-ip` and a nat line: P12 "Built".)*
 - `engine/live/apps-profile.sh` (gate style, the same SQL template with `wan.auto` and CT 600's media addresses);
 - `engine/live/vox-gateway-live.{conf,env}`;
 - `engine/live/coturn-live.conf`, and CT 600's relay drop line (§12.6) in its rules.v4 and live before coturn is installed
