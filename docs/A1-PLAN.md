@@ -1004,6 +1004,16 @@ check:
   (4) a change within 3 s (2 s polls plus `live`'s time); (5) `live`'s time per poll with a busy lot; (6) what a parked call's own leg
   reads: when its presence_id names an extension (a colleague parked by another), that colleague reads on a call while the call waits in
   the lot, which is right only if FreeSWITCH keeps the leg's presence_id through the park.
+- **Done-when results (2026-12-12, at the branch's head):** `make test-gateway`: vet clean, every package passes under `-race`, the gate's
+  self-test and every target at 100% (`internal/presence/derive.go` 23 statements, `presence.go` 244; the package 95.7% with the
+  wrapper, which scenario 22 runs). vox-agent: `pytest agent/tests` 128 passed, `vox_agent.py` at 100% of 539 statements. `make
+  test-calling`: both type checks, check-typed (46 files), 1,070 tests (the testbed's e2e among them, not skipped), statements 100%,
+  branches 99.52%, functions 100%, lines 100%, `presence/watch.ts` held to 100%. Web: tsc clean; vitest 506 tests, statements 98.82% (was
+  98.78% on `a1/p6b`), branches 92.58% (92.30%), functions 98.30% (98.25%), lines 99.43% (99.41%), no threshold or exclude touched; the
+  vendored shell check passes. Screenshots: every Calls row (`calls-*`, nine rows) and `my-phone`, `my-phone-not-linked` shot at the
+  three sizes with no horizontal scroll; looked at: `calls-people` and `calls-people-transfer` at all three, `calls-ready`, `calls-active`,
+  `calls-mic-blocked` (desktop), `calls-incoming` (phone), `calls-transfer` and `calls-setup` (tablet). Not run: `smoke-stack.sh` (the
+  web image's headers and CSP are unchanged) and anything on a host.
 
 ### P12: security review, docs, reports (spec §15, §16)
 
