@@ -489,3 +489,25 @@ describe('the hub when things change while it waits', () => {
   })
 })
 
+describe('a sign-out during a 911 call', () => {
+  it('keeps the call; the key goes once it ends, and setting up again waits for it', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], {
+      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000003', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } },
+    })
+    await waitFor(() => expect(phase()).toBe('available'))
+    hub.dial(SLOT, '911')
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    f.gateway.signOut()
+    await waitFor(() => expect(phase()).toBe('signed_out'))
+    expect(session()!.calls[0].state).toBe('active') // D15
+    expect(f.store.records.size).toBe(1)
+    await hub.enroll(SLOT)
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    hub.hangup(SLOT, session()!.calls[0].id)
+    await waitFor(() => expect(f.store.records.size).toBe(0))
+    expect(phase()).toBe('signed_out')
+  })
+})
+

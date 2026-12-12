@@ -200,11 +200,12 @@ export class Hub {
 
   // ---- the person's actions ----
 
-  /** "Turn on calls in this browser": the microphone, a new key, the enrollment (POST /tenants/{tid}/me/devices), then the session. */
+  /** "Turn on calls in this browser": the microphone, a new key, the enrollment (POST /tenants/{tid}/me/devices), then the session. Never
+   *  while a call is still up on the line here (an emergency call outlives a sign-out, D15): setting up again would drop its session. */
   async enroll(slot: string): Promise<void> {
     const s = this.sessions.get(slot)
     const api = this.api
-    if (s === undefined || api === undefined || s.fixed === 'enrolling') return
+    if (s === undefined || api === undefined || s.fixed === 'enrolling' || s.calls.length > 0) return
     this.deps.ringer.unlock() // inside the click: the browser lets audio start only there
     const old = s.record?.device_id // a device that is not recognized any more: signed out once the new one is enrolled
     this.shut(s)
