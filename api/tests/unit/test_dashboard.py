@@ -1,6 +1,6 @@
 """The customer dashboard's numbers (app/dashboard.py) from plain rows: which site a call belongs to, today against a usual day, missed
-calls and voicemail, calls in progress and phones from the engine's live view, the outside lines in plain words, emergency calls, and the
-parts the engine could not give."""
+calls and voicemail, calls in progress from the engine's live view, the outside lines in plain words, emergency calls, and the parts the
+engine could not give. The Phones card reads the monitor's stored state, not the live view (tests/unit/test_monitor_pane.py)."""
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -73,7 +73,7 @@ def test_busiest_hours_over_four_weeks():
     assert page(raw([]))["busiest"]["top"] is None
 
 
-def test_calls_in_progress_phones_and_lines_from_the_live_view():
+def test_calls_in_progress_and_lines_from_the_live_view_and_no_phones_card_from_it():
     live = {"registrations": [{"extension": "100", "agent": "Grandstream GRP2614"}, {"extension": "101", "agent": "Yealink"},
                               {"extension": "200", "agent": "x"}, {"extension": "999", "agent": "someone else's"}],
             "channels": [
@@ -97,31 +97,13 @@ def test_calls_in_progress_phones_and_lines_from_the_live_view():
     internal = next(c for c in n["calls"] if c["kind"] == "internal")
     assert internal["state"] == "ringing" and internal["site"] == S2
     assert next(c for c in n["calls"] if c["kind"] == "outbound")["other"] == "…0190"
-    ph = p["phones"]
+    assert "phones" not in p                       # the Phones card is the monitor's (app/monitor/pane.py, decision 10)
     assert (p["today"]["calls"], p["today"]["in_progress"], p["today"]["internal"], p["today"]["minutes"]) == (3, 3, 1, 2)   # 95 s + 20 s talking
     assert sum(sum(h.values()) for h in p["today"]["by_hour"]) == 3
-    assert (ph["online"], ph["total"]) == (3, 4) and ph["offline"] == [{"extension": "102", "name": "Pat Pastor", "site": S1}]
     assert p["trunk"]["state"] == "ok" and p["trunk"]["words"] == "Calls in and out are working."      # only the carrier's gateway counts
     annex = page(raw([], live=live), site=S2)
-    assert annex["now"]["count"] == 1 and (annex["phones"]["online"], annex["phones"]["total"]) == (1, 1)
+    assert annex["now"]["count"] == 1
     assert "4125550188" not in str(p["now"]) and "4125550190" not in str(p["now"])
-
-
-def test_the_photonvox_apps_registrations_are_not_desk_phones():
-    """docs/A1-PLAN.md §8.6: a registration on the `apps` profile is the app (through vox-gateway). It never makes an extension count as
-    online, and is counted on its own."""
-    live = {"registrations": [{"extension": "100", "profile": "internal", "agent": "Grandstream GRP2614"},
-                              {"extension": "101", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
-                              {"extension": "101", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
-                              {"extension": "200", "profile": "apps", "agent": "PhotonVox-gateway/a1b2c3d"},
-                              {"extension": "999", "profile": "apps", "agent": "someone else's"},
-                              {"extension": "102", "agent": "Yealink"}],          # an agent older than `profile`: a desk phone, as before
-            "channels": [], "gateways": []}
-    ph = page(raw([], live=live))["phones"]
-    assert (ph["online"], ph["total"], ph["devices"], ph["apps"]) == (2, 4, 2, 3)
-    assert [o["extension"] for o in ph["offline"]] == ["101", "200"]        # the app alone does not make a desk phone online
-    annex = page(raw([], live=live), site=S2)["phones"]
-    assert (annex["online"], annex["apps"]) == (0, 1)
 
 
 def test_the_outside_lines_in_plain_words():
@@ -162,7 +144,7 @@ def test_voicemails_waiting_by_box():
 
 def test_parts_the_engine_could_not_give_are_none_and_named():
     p = page(d.Raw(calls=None, extensions={}, voicemail=None, live=None, problems=["history", "voicemail", "live"]))
-    assert p["today"] is None and p["now"] is None and p["phones"] is None and p["voicemail"] is None and p["emergency"] is None
+    assert p["today"] is None and p["now"] is None and p["voicemail"] is None and p["emergency"] is None
     assert p["unavailable"] == ["history", "live", "voicemail"] and p["trunk"]["state"] == "unknown"
     assert [n["number"] for n in p["numbers"]] == ["+17245550100", "+17245550110", "+17245550123"]
 

@@ -1,9 +1,10 @@
 """The customer dashboard (docs/DEMO.md §3): what is going on in the organization's phone system, for the whole organization or one site.
 
 `gather` reads the engine: the call history (FusionPBX's `v_xml_cdr`, the columns the read role has), the extensions and the voicemail
-messages (counts only), and vox-agent's `live` (registrations, channels, gateways). `compute` turns that into the page's numbers with no I/O,
-so it is tested with plain rows. A part the engine cannot give (an agent without `live`, a role without the voicemail grant) comes back as
-None and the page says so; the rest still shows.
+messages (counts only), and vox-agent's `live` (channels and gateways for "Right now"). `compute` turns that into the page's numbers with no
+I/O, so it is tested with plain rows. A part the engine cannot give (an agent without `live`, a role without the voicemail grant) comes back
+as None and the page says so; the rest still shows. The Phones card is not computed here: it reads the monitor's stored state
+(app/monitor/pane.py, docs/STEP5-PLAN.md decision 10), which also tells a pulled cable from a registration that has not expired yet.
 
 Privacy: an outside party's number is shown by its last four digits only. Phones are named by extension and the user's name; never an address.
 """
@@ -14,7 +15,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -243,7 +244,6 @@ def compute(doc: Document, sites: Sequence[Mapping[str, Any]], site: Optional[st
         t["minutes"] = round((sum(_int(r.get("billsec")) for r in today) + sum(c["seconds"] for c in out["now"]["calls"] if c["state"] == "talking")) / 60)
         t["in_progress"] = out["now"]["count"]
         t["peak_lines"] = max(t["peak_lines"], out["now"]["lines"])
-    out["phones"] = _phones(raw.live, sh, chosen) if raw.live is not None else None
     out["trunk"] = _trunk(raw.live, rows, carrier_gateways, now)
     out["voicemail"] = _voicemail(raw.voicemail, sh, mine) if raw.voicemail is not None else None
     out["numbers"] = _numbers(doc, by_id, chosen, today)
@@ -367,26 +367,6 @@ def _now(live: Mapping[str, Any], sh: Shape, mine: Any, carrier: Set[str], now: 
     rows.sort(key=lambda r: -r["seconds"])
     lines = sum(1 for r in rows if r["kind"] != "internal")
     return {"calls": rows, "count": len(rows), "lines": lines}
-
-
-APP_PROFILE = "apps"        # the sofia profile the PhotonVox app's gateway registers on (docs/A1-PLAN.md D1, §12.1)
-
-
-def _phones(live: Mapping[str, Any], sh: Shape, chosen: Set[str]) -> Dict[str, Any]:
-    """Desk phones online and offline. A registration on the `apps` profile is the PhotonVox app, not a desk phone: it never makes an
-    extension count as online, and is counted on its own as `apps` (docs/A1-PLAN.md §8.6)."""
-    registered: Dict[str, List[Mapping[str, Any]]] = defaultdict(list)
-    apps: Dict[str, int] = defaultdict(int)
-    for r in live.get("registrations") or []:
-        if r.get("profile") == APP_PROFILE:
-            apps[r.get("extension")] += 1
-        else:
-            registered[r.get("extension")].append(r)
-    expected = [(x, s) for s in chosen for x in sh.endpoints.get(s, [])]
-    online = [x for x, _s in expected if registered.get(x)]
-    offline = [{"extension": x, "name": sh.ext_name.get(x, x), "site": s} for x, s in expected if not registered.get(x)]
-    return {"online": len(online), "total": len(expected), "offline": sorted(offline, key=lambda o: o["extension"]),
-            "devices": sum(len(registered.get(x, [])) for x, _s in expected), "apps": sum(apps.get(x, 0) for x, _s in expected)}
 
 
 def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], carrier: Set[str], now: datetime) -> Dict[str, Any]:

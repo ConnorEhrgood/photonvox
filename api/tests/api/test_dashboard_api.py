@@ -92,7 +92,9 @@ def test_the_engines_records_and_live_view_reach_the_page(client, world, board):
     assert p["published"] is True and p["phone_system"] == {"status": "ready", "version": 1} and p["unavailable"] == []
     assert (p["today"]["calls"], p["today"]["missed"], p["today"]["in_progress"]) == (3, 1, 1)     # two records and the call in progress
     assert p["now"]["count"] == 1 and p["now"]["calls"][0]["kind"] == "internal"
-    assert p["phones"]["online"] == 1 and p["phones"]["total"] >= 2
+    # the Phones card is the monitor's (app/monitor/pane.py): not read from this live view, and no monitor has read this phone system yet
+    assert p["phones"]["state"] == "none" and p["phones"]["online"] is None and p["phones"]["total"] == 0 and p["problems"] == []
+    assert p["sources"]["gdms"] == {"state": "not_connected", "as_of": None}
     assert p["voicemail"]["new"] == 1 and p["voicemail"]["boxes"][0]["box"] == "100"
     assert [n["number"] for n in p["numbers"]] == ["+17245550100"] and p["numbers"][0]["calls_today"] == 2
     assert p["sites"][0]["slug"] == "cw-main" and p["timezone"]
@@ -113,7 +115,8 @@ def test_without_the_live_view_or_voicemail_the_rest_still_shows(client, world, 
     with board["eng"].begin() as c:
         c.execute(text("drop table v_voicemail_messages"))
     p = client.get(f"{board['base']}/dashboard", headers=auth("a-admin")).json()
-    assert p["unavailable"] == ["live", "voicemail"] and p["now"] is None and p["phones"] is None and p["today"]["calls"] == 0
+    assert p["unavailable"] == ["live", "voicemail"] and p["now"] is None and p["today"]["calls"] == 0
+    assert p["phones"]["state"] == "none"                     # the monitor's, whatever the request-time read
     assert p["trunk"]["state"] == "unknown"
 
 
