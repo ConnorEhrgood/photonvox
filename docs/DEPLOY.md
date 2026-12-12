@@ -254,7 +254,14 @@ ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"                   
 Expected: live-a `ok` with its agent's version and about 7 registrations, read within a minute; the demo's engine `ok`. Then look at
 Hickory's Dashboard (Connor, or staff, audited). **Settings that wait for Connor's answers:** `manage set-monitor live-a pinging=internal`
 only once CT 600 is known to ping (§9 #2, #3); `manage set-monitor live-a trunk=htc:htc` once vox-agent 0.3.0 or later runs there (the
-runbook's step 9, P6); `manage set-monitor-db live-a` with `photonvox_ro` optionally (§9 #5). **Way back:** the monitor alone:
+runbook's step 9, P6); `manage set-monitor-db live-a` with `photonvox_ro` optionally (§9 #5). **The demo's engine** (`demo-sim`, CT 610,
+simulated: never mailed): it reads "this engine doesn't ping phones…" and its phones "working, not checked" until its pinging is recorded too
+(ARCHITECTURE §14: until checked, no profile is taken to ping). Once the lead's staging verification (STEP5-STAGING S10) has kept the pinging
+on staging's `internal` and ENGINE.md records it, with Connor's go: `ssh prod "$VOX exec -T api python -m app.manage set-monitor demo-sim
+pinging=internal"` (it prints the settings: `pinging_profiles` `["internal"]`). Expected: within a minute the demo's pane drops the "doesn't
+ping" line and its 22 phones read working (the conference room, 110, stays among the extensions without a phone). Undo: `… set-monitor
+demo-sim pinging=` (the line comes back; nothing is mailed either way). If S10 reverted staging's pinging instead, leave `demo-sim` as it is.
+**Way back:** the monitor alone:
 `ssh prod "$VOX stop monitor"` (the pane, the suite's home line and the feed say the status isn't available; the worker emails
 "monitoring stopped" to `OPS_ALERT_EMAIL`, then hourly) and `ssh prod "$VOX up -d monitor"` to start it again; the code: the runbook's
 step 3 undo (0015's and 0016's tables stay, unused).
@@ -265,15 +272,22 @@ host. B1, **the shadow week** (`staff`: every email to `OPS_ALERT_EMAIL` only; p
 ```bash
 ssh prod 'grep -c "^POSTMARK_TOKEN=." /opt/photon/vox/.env; grep -c "^MONITOR_ALERTS=" /opt/photon/vox/.env'    # 1 and 0
 ssh prod 'cd /opt/photon/vox && cp -p .env .env.bak-step5b && echo "MONITOR_ALERTS=staff" >> .env'
-ssh prod "$VOX up -d monitor worker"                                               # both recreated with the setting
+ssh prod "$VOX up -d monitor worker api"                                           # all three recreated with the setting
 ssh prod "$VOX exec -T monitor python -c 'from app.config import settings; print(settings.monitor_alerts)'"   # staff
+ssh prod "$VOX exec -T api python -c 'from app.config import settings; print(settings.monitor_alerts)'"       # staff
 ```
-Expected: Platform → Instances shows the mode `staff`; the next problems are mailed to `OPS_ALERT_EMAIL` only. B2, **on** (after the week,
-Connor's go): `ssh prod "cd /opt/photon/vox && sed -i 's/^MONITOR_ALERTS=staff$/MONITOR_ALERTS=on/' .env"`, the same `up -d monitor
-worker` and check (`on`). Without `POSTMARK_TOKEN` both refuse to start on `on` (`deploy.sh`'s health wait and `ps` show it). Problems
-already open when alerts are switched on are not mailed (their notices were recorded while off). Optional: `ALERT_MAIL_STREAM=alerts` once
-Photon's Postmark account has that stream. **Way back:** `ssh prod 'cd /opt/photon/vox && cp -p .env.bak-step5b .env'` (or
-`MONITOR_ALERTS=off`) and `up -d monitor worker`: what is queued is not sent (the sender goes by the mode when it sends).
+The API reads `.env` once, when its container starts, and it is what tells people the mode (Platform → Instances; Settings → Alerts' banner,
+"trial week: every email goes to Photon staff only"), so it is recreated with the monitor and the worker: without it Platform still says
+`off`, and after B2 customers would see the trial-week banner while their contacts are already emailed. Recreating it costs a few seconds of
+API restarts (as a deploy's). Expected: Platform → Instances shows the mode `staff`; the next problems are mailed to `OPS_ALERT_EMAIL` only.
+B2, **on** (after the week, Connor's go): B1's `grep -c "^POSTMARK_TOKEN=."` again (1), then `ssh prod "cd /opt/photon/vox && sed -i
+'s/^MONITOR_ALERTS=staff$/MONITOR_ALERTS=on/' .env"`, the same `up -d monitor worker api` and both checks (`on`, then Settings → Alerts
+without the trial-week banner). Without `POSTMARK_TOKEN` all three refuse to start on `on`, **the API included** (in production it refuses
+any setting `config.production_safe` names), so the token check comes first; if one slipped, `MONITOR_ALERTS=staff` and the same `up -d`
+bring them back. Problems already open when alerts are switched on are not mailed (their notices were recorded while off). Optional:
+`ALERT_MAIL_STREAM=alerts` once Photon's Postmark account has that stream. **Way back:** `ssh prod 'cd /opt/photon/vox && cp -p
+.env.bak-step5b .env'` (or `MONITOR_ALERTS=off`) and `up -d monitor worker api` (the API too, so the pages say alerts are off): what is
+queued is not sent (the sender goes by the mode when it sends).
 
 **Checkpoint C: the PhotonConsole feed** (deployed with A: no migration, no service; PhotonConsole itself is unchanged until GATE 5).
 C1: an owner or admin of HUEPC (`vox.console.manage`) makes the token under Settings → PhotonConsole connection; it is shown once and is

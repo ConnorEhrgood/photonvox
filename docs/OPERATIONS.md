@@ -243,7 +243,8 @@ it runs.
   (`vox.phone_system.build`); an engine's maintenance window on Platform → Instances (staff, at most 2 days ahead). They hold partners'
   email, never staff's and never 911's.
 - **Kill switches, narrowest first:** a site's snooze; an engine's maintenance window; `MONITOR_ALERTS=off` in `.env`, then
-  `docker compose … up -d monitor worker` (nothing more is sent; the pane keeps working); stopping the `monitor` service (the pane, the
+  `docker compose … up -d monitor worker api` (nothing more is sent; the pane keeps working; the API is recreated too because it reads
+  `.env` only when it starts and is what shows the mode on Platform and Settings → Alerts); stopping the `monitor` service (the pane, the
   summary line and the PhotonConsole feed say the status isn't available, nothing opens or closes, and the worker emails "monitoring
   stopped"). None of them touches calls: the monitor only reads the engines.
 - **Backups:** its tables are in the cloud database and its backup. A restore starts the rules from the stored state (WP4: a restart
