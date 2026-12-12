@@ -8,18 +8,20 @@ is told of each phone and what they may do about it.
   monitor's last read, their history (status_event), its problems and what may be done. Step 4's phones (per MAC, with GDMS's own status)
   are listed on their user's extension.
 - **Two sources** (§3.6): the verdict is rules.phone_verdict's, given GDMS's view of the extension's phones (`grandstream`) when Photon's
-  GDMS account is connected and one of them was read within GDMS_STALE_S; the engine's alone otherwise. "Not connected yet" is neutral,
-  never a failure.
+  GDMS account is connected and one of them was read within GDMS_STALE_S and at least GDMS_SETTLE_S after the engine last saw the
+  extension change (a read from before the change says nothing of now); the engine's alone otherwise. A site in outage stays the site's:
+  GDMS's "online" never turns it into a setup problem per phone. "Not connected yet" is neutral, never a failure.
 - **The PhotonVox app beside the desk phone** (§3.13): every device on the extension is listed with its class (desk phone, door station,
   softphone, the PhotonVox app, an unrecognized device). The app and softphones never make an extension online (classify, rules.observe).
 - **Actions** (rules.actions_for): what is safe without GDMS is available (Check now, the expectation, acknowledging a problem, where calls
   go); rebooting, re-provisioning, factory reset and moving a phone are listed disabled with their reason.
-- **Rows worst first** (VERDICT_ORDER, then the tone): offline, then a setup problem, being checked, working, app only, no phone yet.
+- **Rows worst first** (VERDICT_ORDER, then the tone): offline, then a setup problem, being checked, working, an extension set to "not
+  monitored" that is not working (neutral, never red: it never raises a problem), app only, no phone yet.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from app.monitor import pane, providers, rules
@@ -30,11 +32,17 @@ from app.monitor.rules import Endpoint, EndpointSpec, Verdict
 # GDMS's status of a phone older than this is not known (three of Step 4's reads of a settled phone: app/phones/enroll.py SETTLED_S;
 # tests/unit/test_monitor_phone_level.py keeps them level). The verdict is then the engine's alone.
 GDMS_STALE_S = 900
+# A GDMS reading decides only when it was taken this long after the engine last saw the extension change (its endpoint's state_since): GDMS
+# notices a phone going or coming by its own heartbeat, so a read soon after the change may still say what was true before it. Two of
+# Step 4's reads of a settled phone. An estimate until GDMS's own detection time is measured (STEP5-PLAN §5).
+GDMS_SETTLE_S = 600
 EVENTS_MAX = 50                    # an extension's page shows its last 50 state changes
 CHECKS_PER_MINUTE = 6              # Check now, per organization (§3.12)
 
-# The worst first: offline (the phone, or its site), a setup problem, being checked, working, only the app or a softphone, no phone yet.
-VERDICT_ORDER = {"offline": 0, "site_offline": 0, "config_problem": 1, "unknown": 2, "working": 3, "app_only": 4, "no_phone": 5, "removed": 6}
+# The worst first: offline (the phone, or its site), a setup problem, being checked, working, then an extension set to "not monitored" that
+# is not working (NOT_MONITORED_ORDER), only the app or a softphone, no phone yet.
+VERDICT_ORDER = {"offline": 0, "site_offline": 0, "config_problem": 1, "unknown": 2, "working": 3, "app_only": 5, "no_phone": 6, "removed": 7}
+NOT_MONITORED_ORDER = 4
 TONE_ORDER = {"error": 0, "warning": 1, "info": 2, "neutral": 3, "good": 4}
 CLASS_NAMES = {"app": "PhotonVox app", "door": "Door station", "desk": "Desk phone", "soft": "Softphone", "unknown": "Unrecognized device"}
 PING_WORDS = {"reachable": "Answers pings", "unreachable": "Not answering pings", "other": "Not pinged"}
@@ -52,6 +60,7 @@ GDMS_COLUMN: Dict[str, Tuple[str, str]] = {
     "offline": ("error", "Offline"),
     "missing": ("warning", "Not found in GDMS"),
     "unknown": ("neutral", "Status not known yet"),
+    "earlier": ("neutral", "Not checked since the change"),   # read recently, but before the engine saw the extension change (GDMS_SETTLE_S)
     "stale": ("neutral", "Not checked recently"),
 }
 SEEN = ("online", "abnormal", "offline")      # GDMS's words that reach the verdict, the best first (one phone online is enough for calls)
@@ -59,6 +68,7 @@ SEEN = ("online", "abnormal", "offline")      # GDMS's words that reach the verd
 ENGINE_WORDS = {"working": "Registered", "working_unverified": "Registered", "never_seen": "No phone registered", "unknown": "Being checked"}
 OFFLINE_ENGINE_WORDS = {"unreachable": "Not answering pings", "absent": "No phone registered"}
 
+NO_PHONE_WORDS = "No phone has connected to this extension yet."      # rules.phone_verdict's for an extension no phone has used
 EXPECT_WORDS = {"yes": "Expected: monitored even before a phone connects to it.", "no": "Not monitored: it never raises a problem."}
 AUTO_ON = "Monitored, since a phone has connected to it."
 AUTO_OFF = "Monitored once a phone connects to it."
@@ -175,13 +185,18 @@ class DeskPhone:
 
 
 def phones_for(spec: EndpointSpec, phones: Sequence[DeskPhone]) -> List[DeskPhone]:
-    """The phones added on this extension: a user's (by the user's key, which a renumbering keeps). A door station is never one."""
-    return [p for p in phones if spec.kind == "user" and p.user_key == spec.doc_key]
+    """The phones added on this extension: a user's (by the user's key, which a renumbering keeps) at the extension's own site, as Step 4
+    adds them (app/phones/rules.py: a phone goes on a user at the same site). One left at another site after its user moved is not the
+    extension's: the Phones page and the extension's page agree, and it stays in Step 4's list at its own site. A door station is never one."""
+    return [p for p in phones if spec.kind == "user" and p.user_key == spec.doc_key and p.site_id == spec.site_id]
 
 
-def grandstream(phones: Sequence[DeskPhone], connected: bool, now: datetime) -> Tuple[Optional[str], Dict[str, Any]]:
+def grandstream(phones: Sequence[DeskPhone], connected: bool, now: datetime,
+                after: Optional[datetime] = None) -> Tuple[Optional[str], Dict[str, Any]]:
     """(the verdict's GDMS input, the Grandstream column {state, tone, words, since, phones}). The input is GDMS's own word (online,
-    abnormal, offline) for a ready phone read within GDMS_STALE_S, the best of them; else None, and the verdict is the engine's alone."""
+    abnormal, offline) for a ready phone read within GDMS_STALE_S and, given `after` (settled_after: when a reading can say anything of
+    the extension's present state), at or after it; the best of them. Else None, and the verdict is the engine's alone: a reading only
+    from before `after` is "earlier", with when it was taken."""
     def column(state: str, since: Optional[datetime] = None) -> Dict[str, Any]:
         tone, words = GDMS_COLUMN[state]
         return {"state": state, "tone": tone, "words": words, "since": _iso(since), "phones": len(phones)}
@@ -194,19 +209,33 @@ def grandstream(phones: Sequence[DeskPhone], connected: bool, now: datetime) -> 
         states = {p.state for p in phones}
         return None, column("failed" if "failed" in states else "adding" if "enrolling" in states else "removing")
     fresh = [p for p in ready if p.checked_at is not None and _age(now, p.checked_at) <= GDMS_STALE_S]
-    seen = {p.status for p in fresh}
+    current = [p for p in fresh if after is None or p.checked_at >= after]
+    seen = {p.status for p in current}
     for s in SEEN:
         if s in seen:
             return s, column(s)
-    if "missing" in seen:
+    if "missing" in {p.status for p in fresh}:
         return None, column("missing")
-    if fresh or any(p.checked_at is None for p in ready):
+    if current or any(p.checked_at is None for p in ready):
         return None, column("unknown")
+    if fresh:
+        return None, column("earlier", max(p.checked_at for p in fresh))
     return None, column("stale", max(p.checked_at for p in ready if p.checked_at is not None))
 
 
-def desk_phone_json(p: DeskPhone, connected: bool, now: datetime) -> Dict[str, Any]:
-    _g, c = grandstream([p], connected, now)
+def settled_after(e: Optional[Endpoint]) -> Optional[datetime]:
+    """The earliest time a GDMS reading says anything of the extension now: GDMS_SETTLE_S after the engine last saw a phone on it come or
+    go. None, and any recent reading counts, where the engine has never seen a phone on it: its state changed only on paper (listed, or
+    marked expected), and GDMS's "online" for a phone that has never signed in is the setup problem this level exists to find."""
+    if e is None or e.state_since is None or e.first_seen_at is None:
+        return None
+    return e.state_since + timedelta(seconds=GDMS_SETTLE_S)
+
+
+def desk_phone_json(p: DeskPhone, connected: bool, now: datetime, after: Optional[datetime] = None) -> Dict[str, Any]:
+    """One of Step 4's phones on the extension's page, its words as the Grandstream column says them (a reading from before the change is
+    "earlier"; its time is `checked_at`)."""
+    _g, c = grandstream([p], connected, now, after)
     return {"id": p.id, "mac": p.mac, "model": p.model, "state": p.state, "status": p.status, "firmware": p.firmware or None,
             "checked_at": _iso(p.checked_at), "adopted": p.adopted, "error": p.error or None, "words": c["words"], "tone": c["tone"]}
 
@@ -214,7 +243,9 @@ def desk_phone_json(p: DeskPhone, connected: bool, now: datetime) -> Dict[str, A
 # ---- the verdict and the two source columns ----
 
 def verdict(lv: Level, e: Optional[Endpoint], gdms: Optional[str]) -> Verdict:
-    """rules.phone_verdict's, where the snapshot can be shown; else the one sentence the pane says (pane.view)."""
+    """rules.phone_verdict's, where the snapshot can be shown; else the one sentence the pane says (pane.view). `gdms` is grandstream()'s
+    input, already limited to readings taken after the change (settled_after). A site in outage is the site's whatever GDMS says (§3.1:
+    one outage, never a setup problem per phone). An extension set to "not monitored" that is not working reads neutral, never red."""
     v = lv.view
     if v.state in ("none", "stale"):
         return Verdict("unknown", "neutral", None, v.words or pane.NONE_WORDS, since=v.since)
@@ -224,10 +255,20 @@ def verdict(lv: Level, e: Optional[Endpoint], gdms: Optional[str]) -> Verdict:
         return Verdict("unknown", "neutral", "photon", pane.BLIND_WORDS, since=v.since)
     if v.state == "engine_down":
         return replace(rules.phone_verdict(e, gdms, "unknown", "engine_down"), since=v.since)
-    out = rules.phone_verdict(e, gdms, lv.site(e.site_id), lv.instance)
-    if e.state == "offline" and e.first_seen_at is None:          # expected, and no phone has ever connected
+    site = lv.site(e.site_id)
+    out = rules.phone_verdict(e, None if site == "outage" and gdms in ("online", "abnormal") else gdms, site, lv.instance)
+    if out.code == "offline" and e.state == "offline" and e.first_seen_at is None:    # no phone has ever connected
+        if not e.monitored:                     # expected once, then set back: what it is now, as an extension never expected reads
+            return Verdict("no_phone", "neutral", None, NO_PHONE_WORDS)
         out = replace(out, words=pane.NEVER_WORDS)
+    if unmonitored(e) and out.code != "working":
+        out = replace(out, tone="neutral")
     return out
+
+
+def unmonitored(e: Optional[Endpoint]) -> bool:
+    """Listed, set to "not monitored" (or no longer expected) and used before: it never raises a problem, so it is never shown as one."""
+    return e is not None and not e.monitored and e.state not in ("never_seen", "removed")
 
 
 def verdict_json(v: Verdict) -> Dict[str, Any]:
@@ -247,7 +288,7 @@ def engine_column(lv: Level, e: Optional[Endpoint]) -> Dict[str, Any]:
 def row(lv: Level, spec: EndpointSpec, phones: Sequence[DeskPhone], expect: str = "auto", site_name: Optional[str] = None) -> Dict[str, Any]:
     """One extension on the Phones page: its verdict and the two sources, the phone system and Grandstream."""
     e = lv.endpoint(spec)
-    gdms, column = grandstream(phones, lv.gdms, lv.now)
+    gdms, column = grandstream(phones, lv.gdms, lv.now, settled_after(e))
     return {"id": spec.id, "extension": spec.extension, "name": spec.name, "kind": spec.kind, "site": spec.site_id, "site_name": site_name,
             "state": e.state if e else None, "monitored": e.monitored if e else expect == "yes", "expect": expect, "listed": e is not None,
             "verdict": verdict_json(verdict(lv, e, gdms)), "engine": engine_column(lv, e), "gdms": column}
@@ -261,8 +302,17 @@ def rows(lv: Level, specs: Sequence[EndpointSpec], phones: Sequence[DeskPhone], 
          sites: Mapping[str, str]) -> List[Dict[str, Any]]:
     """Every extension at the sites given (id -> name), the worst first, then by extension."""
     out = [row(lv, s, phones_for(s, phones), expects.get(s.id, "auto"), sites[s.site_id]) for s in specs if s.site_id in sites]
-    out.sort(key=lambda r: (VERDICT_ORDER[r["verdict"]["code"]], TONE_ORDER[r["verdict"]["tone"]], _ext_key(r["extension"])))
+    out.sort(key=lambda r: (rank(r), TONE_ORDER[r["verdict"]["tone"]], _ext_key(r["extension"])))
     return out
+
+
+def rank(r: Mapping[str, Any]) -> int:
+    """Where a row sorts: its verdict's VERDICT_ORDER, or NOT_MONITORED_ORDER for an extension not monitored that is not working (after
+    the working rows, so the top of the page is what the Dashboard's line counts)."""
+    v = r["verdict"]["code"]
+    if r["listed"] and not r["monitored"] and r["state"] not in ("never_seen", "removed") and v not in ("working", "no_phone"):
+        return NOT_MONITORED_ORDER
+    return VERDICT_ORDER[v]
 
 
 SUMMARY_KEYS = ("state", "words", "since", "as_of", "online", "total", "unknown", "no_phone", "app_only", "not_monitored", "apps",
@@ -328,7 +378,7 @@ def detail(lv: Level, spec: EndpointSpec, phones: Sequence[DeskPhone], expect: E
         "first_seen_at": _iso(e.first_seen_at) if e else None, "last_seen_at": _iso(e.last_seen_at) if e else None,
         "devices": [device_json(d, lv.pinging) for d in e.devices] if shown else [],
         "app_devices": [device_json(d, lv.pinging) for d in e.app_devices] if shown else [],
-        "phones": [desk_phone_json(p, lv.gdms, lv.now) for p in phones],
+        "phones": [desk_phone_json(p, lv.gdms, lv.now, settled_after(e)) for p in phones],
         "expect": expectation_json(expect, e),
         "actions": rules.actions_for(e or Endpoint.new(spec), capabilities, open_problem),
         "as_of": _iso(lv.st.live_at),

@@ -19,7 +19,7 @@ from app.routes import extensions as route
 from tests.api.conftest import auth
 from tests.api.test_monitor_collector import at, eid, everyone_a, live, problems, reg
 from tests.api.test_monitor_collector import counted, engine_db, office, rig  # noqa: F401 - fixtures
-from tests.api.test_monitor_pane_api import fresh, pane_rig  # noqa: F401 - a fixture
+from tests.api.test_monitor_pane_api import board, fresh, pane_rig  # noqa: F401 - a fixture
 
 APP_UA = "PhotonVox-Gateway/0.4.0 device=0a1b2c3d-0000-4000-8000-000000000001"
 DOMAIN = "cedar.vox.test"
@@ -140,36 +140,94 @@ def test_the_app_is_listed_beside_the_desk_phone_and_never_counts_as_one(pane_ri
     assert p["offline_calls"]["words"] == phone_level.CALLS_APP_VOICEMAIL          # the app rings while the desk phone is offline
 
 
+def stamp(*ids, at_s):
+    """Step 4's GDMS read of these phones, at this time."""
+    with SystemSession() as s:
+        s.execute(update(Phone).where(Phone.id.in_(ids)).values(gdms_checked_at=at(at_s)))
+        s.commit()
+
+
 def test_grandstream_is_the_second_source_once_photons_account_is_connected(pane_rig):
     o = pane_rig
+    settle = phone_level.GDMS_SETTLE_S
 
     def script(s):
         o.i1.fake.lives[DOMAIN] = live(*everyone_a(**({"102": None} if s >= 60 else {})))
     o.run(0, 30, script)
     gdms_connected()
-    desk_phone(o, "pastor", status="offline")                          # 101: the engine has it, GDMS's cloud can't reach it
+    pastor = desk_phone(o, "pastor", status="offline")                 # 101: GDMS's cloud can't reach it, read as the engine first saw it
     office_phone = desk_phone(o, "office", status="online", mac="000B82A1B2C3")
     desk_phone(o, "youth", state="enrolling", mac="000B82000003", checked=None)
     desk_phone(o, "annex", status="online", mac="000B82000004", checked=-phone_level.GDMS_STALE_S - 60, site=o.world.a2)
     body = listing(o)
     assert body["sources"]["gdms"] == {"state": "connected", "as_of": None}
     rows = rows_of(body)
-    assert (rows["101"]["verdict"]["code"], rows["101"]["verdict"]["tone"], rows["101"]["gdms"]["words"]) == ("working", "warning", "Offline")
+    # read as the phone came up (a boot): it says nothing of now, so the engine's word alone, and the column says when GDMS read it
+    assert (rows["101"]["verdict"]["code"], rows["101"]["verdict"]["tone"]) == ("working", "good")
+    assert (rows["101"]["gdms"]["state"], rows["101"]["gdms"]["since"]) == ("earlier", "2026-12-14T15:00:00Z")
     assert (rows["103"]["gdms"]["state"], rows["103"]["verdict"]["code"]) == ("adding", "working")
     assert (rows["200"]["gdms"]["state"], rows["200"]["gdms"]["since"], rows["200"]["verdict"]["tone"]) == ("stale", "2026-12-14T14:44:00Z", "good")
     assert rows["150"]["gdms"]["state"] == "no_phone"                                  # a door station: never one of Step 4's phones
-    # 102's desk phone leaves the phone system while GDMS says it is on: it can't sign in (a setup problem), not a pulled cable
+
+    # 102's cable is pulled at 15:01:00. GDMS read it online before, and again 15 s after, sooner than GDMS notices a phone gone: the
+    # engine's word, as on the Dashboard, never a setup problem
     o.run(45, 75, script)
-    with SystemSession() as s:
-        s.execute(update(Phone).where(Phone.id == office_phone).values(gdms_checked_at=at(75)))
-        s.commit()
+    for read in (30, 75):
+        stamp(office_phone, at_s=read)
+        v = rows_of(listing(o))["102"]["verdict"]
+        assert (v["code"], v["whose"], v["action"], v["words"]) == ("offline", "phone", None, rules.OFFLINE_WORDS)
+        assert [(x["extension"], x["verdict"]) for x in board(o)["phones"]["offline"]] == [("102", "offline")]
+        assert page(o, "102")["verdict"]["code"] == "offline"
+
+    # once the drop has settled, GDMS still says 102 is on: it can't sign in (a setup problem), not a pulled cable; and 101, which the
+    # engine has had all along, is one GDMS's cloud can't reach
+    o.run(90, 60 + settle + 15, script, step=30)
+    stamp(office_phone, pastor, at_s=60 + settle)
     rows = rows_of(listing(o))
     v = rows["102"]["verdict"]
     assert (v["code"], v["whose"], v["action"], v["words"]) == ("config_problem", "config", "reprovision",
                                                                 "The phone is on but can't sign in to the phone system.")
+    assert (rows["101"]["verdict"]["code"], rows["101"]["verdict"]["tone"], rows["101"]["gdms"]["words"]) == ("working", "warning", "Offline")
     assert listing(o)["rows"][0]["extension"] == "102"                                  # the worst first
     p = page(o, "102")
     assert [(x["model"], x["mac"], x["words"], x["tone"]) for x in p["phones"]] == [("GRP2602G", "00:0B:82:A1:B2:C3", "Online", "good")]
+
+
+def test_a_site_outage_is_the_sites_on_every_extension_whatever_gdms_read(pane_rig):
+    """§3.1's 3 a.m. test with GDMS connected: the main office's internet fails at 15:01:00 and its three phones drop together. GDMS read
+    them online before; later it still reads them online (the route to the phone system broken, not the internet). Never a setup problem
+    per phone: the site's outage, as the Dashboard says it."""
+    o = pane_rig
+
+    def script(s):
+        o.i1.fake.lives[DOMAIN] = live(*everyone_a(**({"101": None, "102": None, "103": None} if s >= 60 else {})))
+    o.run(0, 45, script)
+    gdms_connected()
+    ids = [desk_phone(o, u, status="online", checked=30, mac=f"000B82{i:06d}") for i, u in enumerate(("pastor", "office", "youth"))]
+    o.run(60, 120, script)
+    main = {k: r for k, r in rows_of(listing(o, site="cw-main")).items()}
+    assert {(k, r["verdict"]["code"], r["verdict"]["whose"]) for k, r in main.items()} == {
+        ("101", "site_offline", "site"), ("102", "site_offline", "site"), ("103", "site_offline", "site")}
+    card = board(o, site="cw-main")["phones"]
+    assert {(x["extension"], x["verdict"]) for x in card["offline"]} == {(k, r["verdict"]["code"]) for k, r in main.items()}
+    assert page(o, "101")["verdict"]["code"] == "site_offline"
+    o.run(150, 60 + phone_level.GDMS_SETTLE_S + 30, script, step=30)
+    stamp(*ids, at_s=60 + phone_level.GDMS_SETTLE_S + 30)
+    assert {r["verdict"]["code"] for r in listing(o, site="cw-main")["rows"]} == {"site_offline"}
+
+
+def test_a_phone_left_at_another_site_is_on_neither_page(pane_rig):
+    """Step 4 adds a phone on a user at the user's own site. One whose site no longer matches (its user moved) is not the extension's, on
+    the Phones page's row or on the extension's own page; Step 4's list keeps it at its site."""
+    o = pane_rig
+    o.run(0, 30)
+    gdms_connected()
+    moved = desk_phone(o, "pastor", status="online", site=o.world.a2)
+    row = rows_of(listing(o))["101"]
+    p = page(o, "101")
+    assert (row["gdms"]["state"], p["gdms"]["state"], p["phones"]) == ("no_phone", "no_phone", [])
+    assert row["verdict"] == p["verdict"]
+    assert [x["id"] for x in o.client.get(f"/tenants/{o.world.a}/phones", headers=auth("a-admin")).json()] == [str(moved)]
 
 
 # ---- one extension's page ----
@@ -322,7 +380,9 @@ def test_an_extension_marked_expected_is_monitored_before_a_phone_connects_and_o
     expect(o, "103", "no")
     o.run(75, 90)
     assert problems(subject=f"endpoint:{eid(o.a, 'youth')}") == []
-    assert rows_of(listing(o))["103"]["monitored"] is False
+    r = rows_of(listing(o))["103"]
+    assert (r["monitored"], r["verdict"]["code"], r["verdict"]["tone"], r["verdict"]["words"]) == (
+        False, "no_phone", "neutral", phone_level.NO_PHONE_WORDS)                       # never "Expected, ..." once it is not
     with SystemSession() as s:
         assert s.execute(select(func.count()).select_from(EndpointSetting)).scalar() == 1
 
