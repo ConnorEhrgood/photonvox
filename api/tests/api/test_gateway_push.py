@@ -232,6 +232,56 @@ def test_a_change_made_while_a_push_is_in_flight_is_pushed_after_it(client, worl
     assert fake.active(ready.domain) == {} and device_id in fake.tombstones(ready.domain)
 
 
+def test_a_publish_committed_while_a_push_waits_for_the_row_is_in_that_push(client, world, ready, gateways, monkeypatch):
+    """The push loaded the phone system, then waited for its row while a publish held it (after_publish's bump takes it). Once it holds the
+    row it reads the phone system again, so it carries the version just published: it marks the phone system pushed, so carrying the one
+    before would leave the new version's names, extensions and rings off the gateway until the sweep (review finding, 2026-12-12)."""
+    ada(client, world)
+    real = sync._row
+
+    def publish_meanwhile(s, ps):
+        if not getattr(publish_meanwhile, "done", False):
+            publish_meanwhile.done = True
+            with SystemSession() as other:                                             # as service._publish commits a version: ready, bumped
+                p = other.get(PhoneSystem, ready.ps_id)
+                old = other.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == p.id,
+                                                                     PhoneSystemVersion.number == p.published_version)).scalar_one()
+                doc = copy.deepcopy(old.document)
+                doc["users"]["u-ada-front"]["name"] = "Ada Renamed"
+                other.add(PhoneSystemVersion(tenant_id=p.tenant_id, phone_system_id=p.id, number=old.number + 1, document=doc, state="ready",
+                                             published_at=utcnow()))
+                old.state, p.published_version = "superseded", old.number + 1
+                sync.bump(other, p.id)
+                other.commit()
+        return real(s, ps)
+    monkeypatch.setattr(sync, "_row", publish_meanwhile)
+    with SystemSession() as s:
+        sync.bump(s, ready.ps_id)
+        s.commit()
+    assert push_due(gateways) == 1
+    assert ready.gw.lines(ready.domain)["u-ada-front"]["name"] == "Ada Renamed"
+    r = row(ready.ps_id)
+    assert r.revision == r.pushed_revision == ready.gw.snapshot(ready.domain)["revision"]
+
+
+def test_a_turn_off_committed_while_a_push_waits_for_the_row_stops_that_push(client, world, ready, gateways, monkeypatch):
+    """`set-gateway … off` clears the gateway, then DELETEs: a push that loaded the instance before it and took the row after it must not
+    PUT with the settings it loaded (the domain would be back on the gateway after its DELETE)."""
+    ada(client, world)
+    sent = len(ready.gw.puts())
+    real = sync._row
+
+    def off_meanwhile(s, ps):
+        set_instance(ready, gateway={}, gateway_secret_sealed="")
+        return real(s, ps)
+    monkeypatch.setattr(sync, "_row", off_meanwhile)
+    with SystemSession() as s:
+        sync.bump(s, ready.ps_id)
+        s.commit()
+        assert sync.push(s, ready.ps_id, gateways).error == "it has no gateway registry"
+    assert len(ready.gw.puts()) == sent and row(ready.ps_id).error == ""
+
+
 def test_a_wrong_secret_or_unusable_settings_are_recorded_not_raised(client, world, ready, gateways):
     ada(client, world)
     set_instance(ready, gateway_secret_sealed=crypto.seal("another gateway secret, long enough to be one"))

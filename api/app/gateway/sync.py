@@ -3,9 +3,10 @@
 - **bump** marks a phone system due: `gateway_push.revision` passes `pushed_revision`. It is one upsert that takes the row's lock, so a push
   in flight either sees the change that bumped (it locked the row after it) or leaves the phone system due for the next (it held the lock).
   Only a phone system on an engine with a gateway, and not taken over in place (D11), is ever due.
-- **push** sends one phone system's snapshot: the row locked, everything read and built (registry.py), the revision `max(previous + 1, unix
-  ms)` set and sealed, committed, then the PUT. A 200 records the revision and content hash it carried, only if newer; a 409 lifts the
-  revision to the gateway's for the next try; any other failure is kept in a plain sentence (`gateway_push.error`), the details in the log.
+- **push** sends one phone system's snapshot: the row locked, then everything read (the phone system and its instance again too) and built
+  (registry.py), the revision `max(previous + 1, unix ms)` set and sealed, committed, then the PUT. A 200 records the revision and content
+  hash it carried, only if newer; a 409 lifts the revision to the gateway's for the next try; any other failure is kept in a plain sentence
+  (`gateway_push.error`), the details in the log.
 - **push_due** pushes every due phone system (the worker, every tick, first), trying a gateway that did not answer only once a pass (its
   instance's other phone systems stay due); **push_now** is a route's immediate push after an enrollment or
   a sign-out, in a background task (the "refused within seconds" path); **mark_due** bumps from a route whose own session cannot (vox_app has
@@ -167,15 +168,21 @@ def push(s: Session, phone_system_id: uuid.UUID, make: Make = HttpGateway, now: 
         _row(s, ps)
         _failed(s, ps, "its domain is not in the gateway contract's form", now)
         return Pushed(str(ps.id), ps.domain_name, False, error="its domain is not in the gateway contract's form")
+    row = _row(s, ps)
+    # Everything is read again once the row is locked: a publish (its bump takes this lock) or `set-gateway … off` that committed while this
+    # waited is in this push, not behind it (the published version's users, the gateway's settings and secret).
+    s.refresh(ps)
+    s.refresh(instance)
+    if not _eligible(ps, instance):
+        s.rollback()
+        return Pushed(str(ps.id), ps.domain_name, False, error="it has no gateway registry")
     try:
         client = client_for(instance, make)
         key = crypto.unseal(instance.gateway_secret_sealed)
     except GatewayError as e:
-        _row(s, ps)
         _failed(s, ps, str(e), now)
         return Pushed(str(ps.id), ps.domain_name, False, error=str(e), unreachable=True)
-    row = _row(s, ps)
-    body, content_hash = snapshot(s, ps, instance, key, now)          # read after the lock: a bump before it is in this push
+    body, content_hash = snapshot(s, ps, instance, key, now)
     revision = registry.next_revision(row.revision, now)
     row.revision, row.tenant_id, row.instance_id = revision, ps.tenant_id, ps.instance_id
     envelope = registry.seal(key, str(instance.id), ps.domain_name, revision, registry.plaintext(registry.stamp(body, revision, now)))
