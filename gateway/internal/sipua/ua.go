@@ -105,7 +105,8 @@ type UA struct {
 	kick   chan struct{}
 
 	mu      sync.Mutex
-	link    bool      // connected now
+	link    bool      // connected now: FreeSWITCH answered over the connection, which is not lost since
+	alive   bool      // the newest connection is open (dialed, not lost); up only once FreeSWITCH answers over it
 	gen     uint64    // the connection's number: each dial gets a new one
 	since   time.Time // when link last changed
 	dialogs map[string]*Dialog
@@ -186,7 +187,8 @@ func (p pinned) Request(ctx context.Context, req *sip.Request) (sip.ClientTransa
 
 // ---- the connection ----
 
-// netDial dials FreeSWITCH for sipgo's WS transport and watches the connection, so its loss is seen at once.
+// netDial dials FreeSWITCH for sipgo's WS transport and watches the connection, so its loss is seen at once. The link is not up yet: a
+// TCP connect alone (a hung sofia, the wrong port) proves nothing; up does it when FreeSWITCH answers.
 func (u *UA) netDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
 	if err != nil {
@@ -195,20 +197,32 @@ func (u *UA) netDial(ctx context.Context, network, addr string) (net.Conn, error
 	u.mu.Lock()
 	u.gen++
 	gen := u.gen
-	changed := !u.link
+	u.alive = true
+	u.mu.Unlock()
+	return &watched{Conn: c, lost: func() { u.lost(gen) }}, nil
+}
+
+// up marks the link up once FreeSWITCH answered over the newest connection (the supervisor's OPTIONS); it says whether the link is up.
+func (u *UA) up() bool {
+	u.mu.Lock()
+	if !u.alive || u.link {
+		up := u.link
+		u.mu.Unlock()
+		return up
+	}
 	u.link, u.since = true, time.Now()
 	u.mu.Unlock()
-	u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", addr)
-	u.poke()
-	if changed {
-		go u.h.LinkChanged(true)
-	}
-	return &watched{Conn: c, lost: func() { u.lost(gen) }}, nil
+	u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", u.fsAddr)
+	go u.h.LinkChanged(true)
+	return true
 }
 
 // lost is the connection gen's end: a read failed, or it was closed.
 func (u *UA) lost(gen uint64) {
 	u.mu.Lock()
+	if u.gen == gen {
+		u.alive = false
+	}
 	changed := u.gen == gen && u.link
 	if changed {
 		u.link, u.since = false, time.Now()
@@ -285,7 +299,10 @@ func (u *UA) supervise() {
 	}
 }
 
-// ping sends OPTIONS to FreeSWITCH: any answer means the connection is up.
+// errNotUp: FreeSWITCH answered, but over a connection lost since.
+var errNotUp = errors.New("sipua: the connection was lost as FreeSWITCH answered")
+
+// ping sends OPTIONS to FreeSWITCH (dialing it when no connection is open): any answer means the link is up.
 func (u *UA) ping() error {
 	if u.ctx.Err() != nil {
 		return u.ctx.Err()
@@ -295,8 +312,13 @@ func (u *UA) ping() error {
 	req := u.newRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: u.fsHost, Port: u.fsPort})
 	req.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: "vox-gateway", Host: ContactHost}, Params: tagParams(newTag())})
 	req.AppendHeader(&sip.ToHeader{Address: sip.Uri{Scheme: "sip", Host: u.fsHost, Port: u.fsPort}})
-	_, err := u.cli.Do(ctx, req)
-	return err
+	if _, err := u.cli.Do(ctx, req); err != nil {
+		return err
+	}
+	if !u.up() {
+		return errNotUp
+	}
+	return nil
 }
 
 // newRequest is a request towards FreeSWITCH with what every one carries.

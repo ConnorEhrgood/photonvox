@@ -3,7 +3,9 @@ package sipua
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -273,5 +275,52 @@ func TestShutdownUnregisters(t *testing.T) {
 	b.ua.Shutdown(ctx)
 	if n := len(b.fs.Bindings("201@" + domain)); n != 0 {
 		t.Fatalf("%d left", n)
+	}
+}
+
+// A FreeSWITCH that takes the TCP connect but never answers (a hung sofia, the wrong port) is never connected: no LinkChanged, Connected
+// false throughout (review 2026-12-12: the link was marked up at the TCP connect, so every line flapped ready and unavailable).
+func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan struct{}, 64)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- struct{}{}
+			go io.Copy(io.Discard, c) // reads what comes, answers nothing
+		}
+	}()
+	h := &handler{}
+	tm := Timings{BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond}
+	ua, err := New(Config{FSWS: "ws://" + ln.Addr().String(), Timings: tm}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ua.Close()
+	select {
+	case <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("never dialed")
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if up, _ := ua.Connected(); up {
+			t.Fatal("connected to a FreeSWITCH that never answered")
+		}
+	}
+	ua.Register(device, Binding{Domain: domain, Extension: "201", Credential: password})
+	if st := ua.RegState(device); st != RegPending {
+		t.Fatalf("registration %v", st)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.links) != 0 {
+		t.Fatalf("LinkChanged %v", h.links)
 	}
 }
