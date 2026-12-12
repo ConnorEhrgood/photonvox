@@ -40,6 +40,9 @@ case "${1:-}" in
     ssh $HOST "[ -d $DIR ] && $C down -v --rmi local 2>&1 | tail -2; docker image rm photonvox-api:stgadd 2>/dev/null; rm -rf $DIR; true" ;;
   run)
     mkdir -p "$OUT" && chmod 700 "$OUT"
+    # One run at a time: two runs at once (it happened, 2026-12-12) add, publish and remove the same domain under each other.
+    exec 9> "$OUT/.prove-add-domain.lock"
+    flock -n 9 || { echo "another prove-add-domain.sh run holds $OUT/.prove-add-domain.lock: wait for it" >&2; exit 1; }
     echo "== before"
     bash engine/staging/fingerprints.sh > "$OUT/fp-1-before.txt"
     check "the test domain is not on the engine" "$(grep -c "|$DOMAIN|" "$OUT/fp-1-before.txt")" 0
@@ -72,7 +75,7 @@ case "${1:-}" in
     echo "== manage publish (with the post-publish check)"
     manage publish $ORG "'staging add-domain proof'" > "$OUT/publish.json"
     python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("   version", r["version"], r["state"], r["error"] or ""); [print("   check", c.get("kind"), c.get("number"), c.get("ok"), c.get("got")) for c in r["checks"]]' "$OUT/publish.json"
-    check "published" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$OUT/publish.json")" published
+    check "published (the version's state: ready)" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"])' "$OUT/publish.json")" ready
     check "  every post-publish check passed (synthetic calls; 911 and 933 read, never dialed)" \
       "$(python3 -c 'import json,sys; c=json.load(open(sys.argv[1]))["checks"]; print(len(c) > 0 and all(x["ok"] for x in c))' "$OUT/publish.json")" True
     manage drift $ORG > "$OUT/drift.json"
@@ -82,8 +85,8 @@ case "${1:-}" in
       "$(q "select string_agg(dialplan_name || '=' || dialplan_enabled, ',' order by dialplan_name) from v_dialplans d join v_domains o using (domain_uuid) where o.domain_name = '$DOMAIN' and dialplan_name in ('eavesdrop', 'intercept-ext', 'group-intercept')")" \
       "eavesdrop=false,group-intercept=false,intercept-ext=false"
 
-    echo "== calls in, from the upstream's address (SIPp on LXC 800; nobody registered, so voicemail answers)"
-    call() { $SIPP run "$1" -sf /scenarios/call.xml -s "$2" -set from 3105550199 -set domain 10.10.0.60 -i 10.10.0.80 -p 5124 -m 1 -timeout 45s -d 2000 \
+    echo "== calls in, from the upstream's address (SIPp on LXC 800, ports 5141/6141/8941: clear of A1's 5121-5124, 6000-6014 and 8888-8892; nobody registered, so voicemail answers)"
+    call() { $SIPP run "$1" -sf /scenarios/call.xml -s "$2" -set from 3105550199 -set domain 10.10.0.60 -i 10.10.0.80 -p 5141 -mi 10.10.0.80 -mp 6141 -cp 8941 -m 1 -timeout 45s -d 2000 \
                10.10.0.60:5080 > /dev/null 2>&1; echo $?; }
     check "the direct number 2125550901 (user 801, unregistered): voicemail answers" "$(call addtest-801 2125550901)" 0
     check "the main number +12125550900 (the group, nobody registered, then the general box): answered" "$(call addtest-main +12125550900)" 0
@@ -113,7 +116,8 @@ case "${1:-}" in
     # engine keeps nothing of the test domain: deleted by its id once imported, as postgres.
     sleep 70
     echo "   the test domain's call records deleted: $(q "with a as (delete from v_xml_cdr_json where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1), b as (delete from v_xml_cdr_flow where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1), c as (delete from v_xml_cdr_logs where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1), e as (delete from v_xml_cdr_extensions where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1), f as (delete from v_xml_cdr_transcripts where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1), g as (delete from v_xml_cdr where domain_uuid = 'ad0d0000-0000-4000-8000-0000000000d1' returning 1) select (select count(*) from g) || ' records (' || (select count(*) from a) + (select count(*) from b) + (select count(*) from c) + (select count(*) from e) + (select count(*) from f) || ' detail rows)'")"
-    S "rmdir /var/lib/freeswitch/storage/voicemail/default/$DOMAIN 2>/dev/null; rm -f /var/cache/fusionpbx/*$DOMAIN*; true"
+    # FusionPBX's voicemail makes a folder per box it is asked about (801, 9901 for the group's box); only empty folders are removed.
+    S "[ ! -d /var/lib/freeswitch/storage/voicemail/default/$DOMAIN ] || find /var/lib/freeswitch/storage/voicemail/default/$DOMAIN -depth -type d -empty -delete; rm -f /var/cache/fusionpbx/*$DOMAIN*; true"
     bash engine/staging/fingerprints.sh > "$OUT/fp-5-after.txt"
     check "the engine as before: every domain and the engine's own rows, files and folders byte-identical" \
       "$(diff "$OUT/fp-1-before.txt" "$OUT/fp-5-after.txt" > "$OUT/diff-after.txt" && echo same)" same
