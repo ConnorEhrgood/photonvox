@@ -349,6 +349,11 @@ type Fork struct {
 	leg      *Leg
 	inviteR  *sip.Request
 	tx       sip.ClientTransaction
+	sent     chan struct{} // closed once the INVITE went out (or could not): its Via, which a CANCEL copies, is set then
+}
+
+func newFork(fs *FS, contact sip.Uri) *Fork {
+	return &Fork{fs: fs, Contact: contact.String(), CallID: random(12) + "@fakefs", sent: make(chan struct{})}
 }
 
 // Status is the last status the fork's contact answered (180, 200, 486, 480, 487...), or 0.
@@ -392,7 +397,7 @@ func (fs *FS) Originate(aor string, opt OriginateOptions) *Origination {
 	o := &Origination{fs: fs, answered: make(chan *Leg, 1), done: make(chan struct{})}
 	ext, domain, _ := strings.Cut(aor, "@")
 	for _, b := range fs.Bindings(aor) {
-		f := &Fork{fs: fs, Contact: b.Contact.String(), CallID: random(12) + "@fakefs"}
+		f := newFork(fs, b.Contact)
 		o.Forks = append(o.Forks, f)
 		o.wg.Add(1)
 		go o.fork(f, b, ext, domain, opt)
@@ -413,7 +418,7 @@ func (fs *FS) OriginateContact(user string, opt OriginateOptions) *Origination {
 		b := all[0]
 		b.Contact = sip.Uri{Scheme: "sip", User: user, Host: "127.0.0.1", UriParams: params("transport", "ws")}
 		ext, domain, _ := strings.Cut(b.AOR, "@")
-		f := &Fork{fs: fs, Contact: b.Contact.String(), CallID: random(12) + "@fakefs"}
+		f := newFork(fs, b.Contact)
 		o.Forks = append(o.Forks, f)
 		o.wg.Add(1)
 		go o.fork(f, b, ext, domain, opt)
@@ -464,11 +469,13 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 		f.mu.Lock()
 		f.status = 503
 		f.mu.Unlock()
+		close(f.sent)
 		return
 	}
 	f.mu.Lock()
 	f.inviteR, f.tx = req, tx
 	f.mu.Unlock()
+	close(f.sent)
 	defer tx.Terminate()
 	for {
 		select {
@@ -515,8 +522,14 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 	}
 }
 
-// cancel sends CANCEL for the fork's INVITE, with reason as its Reason header ("" for none).
+// cancel sends CANCEL for the fork's INVITE, with reason as its Reason header ("" for none). It waits for the INVITE to have gone out: the
+// gateway may ring the device before this fork's goroutine has recorded it, and a CANCEL dropped then left the call ringing to its end.
 func (f *Fork) cancel(reason string) {
+	select {
+	case <-f.sent:
+	case <-time.After(5 * time.Second):
+		return
+	}
 	f.mu.Lock()
 	inv, status := f.inviteR, f.status
 	f.mu.Unlock()

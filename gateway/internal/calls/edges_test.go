@@ -140,9 +140,8 @@ func TestReofferAnsweredAfterTheSessionClosedIsACKed(t *testing.T) {
 	if a, _ := d.Request(context.Background(), protocol.Reoffer{CallID: id, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"}); !a.OK {
 		t.Fatal(a.Error)
 	}
-	if n := b.fs.ReinvitesAcked(); n != 2 {
-		t.Fatalf("%d re-INVITEs ACKed", n)
-	}
+	// The device's ack comes once the gateway has sent the ACK, maybe before fakefs has read it.
+	b.eventually("the hold's 200 ACKed", func() bool { return b.fs.ReinvitesAcked() == 2 })
 }
 
 // FreeSWITCH may hang up as soon as the gateway ACKed its 200, before the gateway recorded the answer. The device then hears bye and never
