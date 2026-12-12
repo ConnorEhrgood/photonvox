@@ -16,6 +16,8 @@ export interface ContractFolder {
 declare module 'vitest' {
   export interface ProvidedContext {
     contract: { calling: ContractFolder; gateway: ContractFolder }
+    /** api/app/document/model.py and validate.py, as text (test/route.test.ts reads the extensions vox-api accepts). */
+    api: { model: string; validate: string }
     /** vitest.testbed.ts: where vox-gateway-testbed listens, or why it is not running. */
     testbed: { url: string; answer: string; deviceId: string } | { skip: string }
   }

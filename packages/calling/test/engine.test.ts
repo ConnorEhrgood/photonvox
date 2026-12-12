@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { CallingEngine, HISTORY } from '../src/core/call/engine'
 import type { CallView, EngineOptions, Tone } from '../src/core/call/engine'
 import type { Notice } from '../src/core/call/machine'
-import { COMMON_EMERGENCY } from '../src/core/emergency/numbers'
+import { COMMON_EMERGENCY, GSM_EMERGENCY_112 } from '../src/core/emergency/numbers'
 import { BROWSER_DEVICE } from '../src/core/emergency/route'
 import { CLOSE } from '../src/core/protocol/messages'
 import { SignalingClient } from '../src/core/signaling/client'
@@ -113,7 +113,10 @@ describe('outgoing calls', () => {
     await settle()
     expect(t.gw.last('call')).toMatchObject({ to: '911' })
     expect(t.engine.list()[0]?.emergency).toBe(true)
-    const phone = await setup({}, { device: { platform: 'android', hasPhoneRadio: true, cellular: 'in_service', airplaneMode: false, sim: 'absent' } })
+    const phone = await setup({}, {
+      device: { platform: 'android', hasPhoneRadio: true, cellular: 'in_service', airplaneMode: false, sim: 'absent' },
+      route: { emergency: [...COMMON_EMERGENCY, GSM_EMERGENCY_112], outsidePrefixes: ['9'] },
+    })
     expect(phone.engine.dial('112')).toEqual({ ok: true, handoff: '112', kind: 'emergency' })
     expect(phone.engine.list()).toEqual([])
   })

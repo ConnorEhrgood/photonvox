@@ -1,11 +1,13 @@
 // route() by hand (docs/A1-PLAN.md §11.4): every number form, device state and platform that decides something, with the action, kind,
 // number and reason each must give. test/route.generated.test.ts sweeps the whole cross product and random input.
-import { describe, expect, it } from 'vitest'
-import { COMMON_EMERGENCY, asciiDigit, digitsOf, normalize } from '../src/core/emergency/numbers'
+import { describe, expect, inject, it } from 'vitest'
+import { COMMON_EMERGENCY, GSM_EMERGENCY_112, asciiDigit, digitsOf, normalize } from '../src/core/emergency/numbers'
 import { BROWSER_DEVICE, route } from '../src/core/emergency/route'
 import type { DeviceState, Route, RouteConfig } from '../src/core/emergency/route'
 
 const CONFIG: RouteConfig = { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] }
+/** The list with 112, which an app passes only once vox-api reserves 112, 8112 and 9112 as extensions (docs/A1-PLAN.md §11.6). */
+const WITH_112: RouteConfig = { emergency: [...COMMON_EMERGENCY, GSM_EMERGENCY_112], outsidePrefixes: ['9'] }
 const phone = (over: Partial<DeviceState> = {}): DeviceState => ({
   platform: 'ios', hasPhoneRadio: true, cellular: 'in_service', airplaneMode: false, sim: 'ready', ...over,
 })
@@ -24,12 +26,28 @@ describe('number forms (an iPhone in service, and a browser)', () => {
     ['９１１', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
     ['٩١١', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
     ['+911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
-    ['112', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
-    ['1-1-2', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['９‑１‑１', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['9\u2011911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a non-breaking hyphen
+    ['9\u2013911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // an en dash
+    ['9\u2212911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // the minus sign
+    ['9\u2010911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a hyphen
+    ['911\u200b', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a zero-width space
+    ['\u2066911\u2069', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a bidi isolate
+    ['\u202a911\u202c', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // an embedding
+    ['911\u00ad', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a soft hyphen
+    ['911\u200e', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a direction mark
+    ['\ufeff911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // a byte-order mark
+    ['（９１１）', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'], // full-width parentheses
+    ['tel:911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
+    [' TEL:9-911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['911tel:', 'refuse ordinary 911tel: invalid', 'refuse ordinary 911tel: invalid'], // only a leading scheme is dropped
+    // 112 is not in the default list: 112 is a valid extension today (docs/A1-PLAN.md §11.6; "112, opted in" below).
+    ['112', 'voip ordinary 112 number', 'voip ordinary 112 number'],
+    ['1-1-2', 'voip ordinary 112 number', 'voip ordinary 112 number'],
     ['9911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
     ['9-911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
     ['9 911', 'handoff emergency 911 cellular', 'voip911 emergency 911 not_a_phone'],
-    ['9112', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['9112', 'voip ordinary 9112 number', 'voip ordinary 9112 number'],
     ['933', 'handoff test_933 933 cellular', 'voip911 test_933 933 not_a_phone'],
     ['9-933', 'handoff test_933 933 cellular', 'voip911 test_933 933 not_a_phone'],
     ['*911', 'voip ordinary *911 feature_code', 'voip ordinary *911 feature_code'],
@@ -56,6 +74,18 @@ describe('number forms (an iPhone in service, and a browser)', () => {
   it.each(forms)('%j', (dialed, onPhone, onBrowser) => {
     expect(brief(route(dialed, phone(), CONFIG))).toBe(onPhone)
     expect(brief(route(dialed, BROWSER_DEVICE, CONFIG))).toBe(onBrowser)
+  })
+})
+
+describe('112, opted in (once vox-api reserves 112, 8112 and 9112)', () => {
+  const forms: [string, string, string][] = [
+    ['112', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['1-1-2', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
+    ['9112', 'handoff emergency 112 cellular', 'voip911 emergency 911 not_a_phone'],
+  ]
+  it.each(forms)('%j', (dialed, onPhone, onBrowser) => {
+    expect(brief(route(dialed, phone(), WITH_112))).toBe(onPhone)
+    expect(brief(route(dialed, BROWSER_DEVICE, WITH_112))).toBe(onBrowser)
   })
 })
 
@@ -101,7 +131,7 @@ describe("Android's own verdict", () => {
   })
 
   it('never removes one', () => {
-    for (const n of ['911', '112', '9911', '933']) expect(['handoff', 'voip911']).toContain(route(n, android(false), CONFIG).action)
+    for (const n of ['911', '112', '9911', '933']) expect(['handoff', 'voip911']).toContain(route(n, android(false), WITH_112).action)
   })
 
   it('over PhotonVox, it is a 911 call', () => {
@@ -141,6 +171,51 @@ describe('configuration', () => {
   it('reads 911 and 933 before the test number and the list', () => {
     expect(route('911', phone(), { ...CONFIG, testNumber: '911' }).kind).toBe('emergency')
     expect(route('933', phone(), { emergency: ['933'], outsidePrefixes: [] }).kind).toBe('test_933')
+  })
+})
+
+// The extensions vox-api accepts, read from its own source (vitest.config.ts provides api/app/document/model.py and validate.py): a softphone
+// that turned one of them into a 911 call would place a real emergency call where a desk phone rings a colleague.
+describe('extensions vox-api accepts', () => {
+  const { model, validate } = inject('api')
+  const patterns = new Set([...model.matchAll(/extension: str = Field\(pattern=r"([^"]+)"\)/gu)].map((m) => m[1] as string))
+  const codes = [.../SERVICE_CODES = frozenset\(\{([^}]*)\}\)/u.exec(validate)?.[1]?.matchAll(/"([0-9]+)"/gu) ?? []].map((m) => m[1] as string)
+  const after = [.../RESERVED = SERVICE_CODES \| frozenset\(p \+ c for p in \(([^)]*)\)/u.exec(validate)?.[1]?.matchAll(/"([0-9]+)"/gu) ?? []].map((m) => m[1] as string)
+  const sitePrefixes = [.../outside_prefix: Optional\[Literal\[([^\]]*)\]\]/u.exec(model)?.[1]?.matchAll(/"([0-9]+)"/gu) ?? []].map((m) => m[1] as string)
+  const reserved = new Set([...codes, ...after.flatMap((p) => codes.map((c) => p + c))])
+  const pattern = new RegExp([...patterns][0] as string, 'u')
+  const accepted = (n: string): boolean => pattern.test(n) && !reserved.has(n)
+
+  it('reads the extension pattern, the reserved codes and the outside-line prefixes from vox-api', () => {
+    expect(patterns.size, 'every extension field in model.py has one pattern').toBe(1)
+    expect(codes).toContain('911')
+    expect(codes).toContain('933')
+    expect(after.length).toBeGreaterThan(0)
+    expect(sitePrefixes.length).toBeGreaterThan(0)
+    expect(pattern.test('100000'), 'extensions have at most 5 digits; widen the sweep below if that changes').toBe(false)
+  })
+
+  it('none routes as an emergency call under the default list, with any outside-line prefix', () => {
+    const configs: RouteConfig[] = [[], ...sitePrefixes.map((p) => [p]), sitePrefixes].map((outsidePrefixes) => ({ emergency: COMMON_EMERGENCY, outsidePrefixes }))
+    let checked = 0
+    for (let len = 1; len <= 5; len++) {
+      for (let i = 0; i < 10 ** len; i++) {
+        const n = String(i).padStart(len, '0')
+        if (!accepted(n)) continue
+        checked++
+        for (const config of configs) {
+          const r = route(n, BROWSER_DEVICE, config)
+          if (r.kind !== 'ordinary' || r.action !== 'voip') expect.fail(`extension ${n} with prefixes ${JSON.stringify(config.outsidePrefixes)}: ${brief(r)}`)
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(80_000)
+  })
+
+  it('112 is still one, which is why the default list leaves it out', () => {
+    // When this fails, vox-api reserves 112: the default list may take GSM_EMERGENCY_112 (and §11.6's open question is settled).
+    expect(['112', '8112'].map(accepted)).toEqual([true, true])
+    expect(route('112', BROWSER_DEVICE, WITH_112).action).toBe('voip911')
   })
 })
 

@@ -1,24 +1,37 @@
 // What a person dialed, read the way route() needs it (docs/A1-PLAN.md §11.4 rules 1–3; ARCHITECTURE §18a part 4, layer 1). Pure and
 // synchronous. CRITICAL: 100% lines and branches.
 //
-// Normalizing is deliberately forgiving, because no form of an emergency number may be refused: every space (any Unicode whitespace) and
-// each of -().  is dropped, and a decimal digit in any script (full-width, Arabic-Indic…) counts as its ASCII digit. What is left must be
-// the contract's dialed form, `^\+?[0-9*#]{1,32}$`, or the input is invalid.
+// Normalizing is deliberately forgiving, because no form of an emergency number may be refused: a leading `tel:` is dropped, and so is every
+// space (any Unicode whitespace), every invisible format character (zero-width space, direction marks and isolates, the soft hyphen), every
+// dash (the hyphen, the non-breaking hyphen, en and em dashes, the minus sign) and each of `().` (and their full-width forms). A decimal
+// digit in any script (full-width, Arabic-Indic…) counts as its ASCII digit. What is left must be the contract's dialed form,
+// `^\+?[0-9*#]{1,32}$`, or the input is invalid.
 
 /** 911 is always an emergency number, whatever the configuration says (rule 4). */
 export const EMERGENCY_911 = '911'
 /** The address read-back test (ARCHITECTURE decision 23): it follows 911's path, without a Kari's Law notification. */
 export const ADDRESS_TEST_933 = '933'
 /**
- * The list an app passes as `RouteConfig.emergency` unless it has its own (ARCHITECTURE §18a part 4: "911 always, 112 and the other common
- * ones"). 112 is the GSM emergency number; US carriers route it to 911.
+ * The list an app passes as `RouteConfig.emergency` unless it has its own: 911 only (which route() adds anyway). ARCHITECTURE §18a part 4
+ * asks for "911 always, 112 and the other common ones", but 112 is left out on purpose (docs/A1-PLAN.md §11.6): 112, 8112 and 9112 are
+ * valid extensions today (vox-api's validate.py reserves only the N11 codes, 933 and 988, and those after 8 or 9), a desk phone rings that
+ * extension, and route() would make the same digits a 911 call. test/route.test.ts fails the day an extension vox-api accepts would route as
+ * an emergency call under this list.
  */
-export const COMMON_EMERGENCY: readonly string[] = ['911', '112']
+export const COMMON_EMERGENCY: readonly string[] = ['911']
+/**
+ * The GSM emergency number (US carriers route it to 911). An app adds it to `RouteConfig.emergency` only once vox-api's validation reserves
+ * 112, 8112 and 9112 as extensions; until then it would turn an extension into a 911 call (open for the lead, docs/A1-PLAN.md §11.6).
+ */
+export const GSM_EMERGENCY_112 = '112'
 
 /** The contract's form of a dialed number (contract/calling/v1 `to`). */
 export const DIALED_FORM = /^\+?[0-9*#]{1,32}$/u
 
-const DROPPED = /^[\s\-().]$/u
+/** Formatting, dropped: whitespace, format characters (Cf), dashes (Pd) and the minus sign, and `().` with their full-width forms. */
+const DROPPED = /^[\s\p{Cf}\p{Pd}\u2212().\uFF08\uFF09\uFF0E]$/u
+/** A tel: URI's scheme, as a pasted or linked number carries it. */
+const TEL = /^\s*tel:/iu
 const DECIMAL = /^\p{Nd}$/u
 
 export interface Dialed {
@@ -47,7 +60,7 @@ export function asciiDigit(ch: string): string {
 /** Rule 1: drop the formatting, keep digits, `*`, `#` and a leading `+`. Anything else makes the input invalid, not shorter. */
 export function normalize(dialed: string): Dialed {
   let text = ''
-  for (const ch of typeof dialed === 'string' ? dialed : '') {
+  for (const ch of typeof dialed === 'string' ? dialed.replace(TEL, '') : '') {
     if (!DROPPED.test(ch)) text += asciiDigit(ch)
   }
   const core = text.startsWith('+') ? text.slice(1) : text
