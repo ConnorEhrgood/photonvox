@@ -21,10 +21,12 @@ const (
 // call is one of a device's calls. id, dev, org and incoming never change once it is made; the other fields are guarded by the engine's
 // lock.
 type call struct {
-	id        string
-	dev       *device
-	org       string // the device's organization when the call was made (logs read it without the lock)
-	incoming  bool
+	id       string
+	dev      *device
+	org      string // the device's organization when the call was made (logs read it without the lock)
+	incoming bool
+	// emergency: a call D15 never lets the gateway end (limits.Emergency.Kept: 911 or 933 as FreeSWITCH's emergency route takes them), not
+	// the broader match that only exempts a call from the limits.
 	emergency bool
 	state     string
 

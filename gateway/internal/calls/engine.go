@@ -10,8 +10,9 @@
 //   - an outgoing call is built from fixed fields only (sipua), within the call limits (§10.7), an emergency number bypassing every limit
 //     but the bound of 16 calls;
 //   - a call belongs to one device: any other's request for it is unknown_call;
-//   - an emergency call is never ended by the gateway: not by revocation (D15), a lost session, a newer session that leaves it out of
-//     resume, nor a drain; only by its far end, or by the device's own bye.
+//   - an emergency call (911 or 933 as FreeSWITCH's emergency route takes them: limits.Emergency.Kept, narrower than the limits' match) is
+//     never ended by the gateway: not by revocation (D15), a lost session, a newer session that leaves it out of resume, nor a drain;
+//     only by its far end, or by the device's own bye.
 package calls
 
 import (

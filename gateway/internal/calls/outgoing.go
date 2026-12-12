@@ -66,6 +66,8 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 	held := len(dev.calls)
 	e.mu.Unlock()
 	v, st := e.d.Store.Lookup(s.Device(), now)
+	// The broad match (§10.7) only lets a call through: past the limits, the drain and a stale registry. Whether the gateway may ever end
+	// the call (D15) is the narrow one, Kept: an internal extension such as 1911 or 112 is no reason to outlive a revocation.
 	emergency := e.d.Limits.Emergency().Is(to)
 	switch {
 	case st != registry.Active:
@@ -87,7 +89,7 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 		return nil, perr(code, detail)
 	}
 	c := newCall(callID, dev, s.Org(), false)
-	c.state, c.emergency, c.local = stateSetup, emergency, []byte(sdp)
+	c.state, c.emergency, c.local = stateSetup, e.d.Limits.Emergency().Kept(to), []byte(sdp)
 	e.mu.Lock()
 	if dev.calls[callID] != nil {
 		e.mu.Unlock()
@@ -95,7 +97,7 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 	}
 	dev.calls[callID] = c
 	e.mu.Unlock()
-	e.logCall("calling", "call_started", c, "to", to, "emergency", emergency)
+	e.logCall("calling", "call_started", c, "to", to, "emergency", c.emergency)
 	go e.place(c, sipua.InviteParams{Domain: v.Domain, Extension: v.Line.Extension, Password: v.Line.Credential.Reveal(), To: to,
 		Contact: sipua.ContactUser(s.Device()), SDP: []byte(sdp)})
 	return nil, nil
