@@ -684,6 +684,18 @@ def test_the_gateways_secret_reads_live_and_nothing_else(agent):
     assert call(agent, "GET", "/v1/status")[0] == 200                  # the API's secret still reaches everything
 
 
+def test_live_holds_what_vox_gateways_presence_reads(agent):
+    """A1 P11 (A1-PLAN D19): vox-gateway's presence polls `live` with its own secret and reads these keys: each registration's extension
+    and profile; each channel's direction, callstate, presence, gateway and created; each parked call's slot, lot_key and since. The Go side
+    reads the same names (gateway/internal/agentclient, TestLiveReadsRegistrationsAndChannels): a rename here is a change there."""
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
+    assert code == 200 and r["registrations"] and r["channels"] and r["parked"]
+    assert all({"extension", "profile"} <= set(x) and isinstance(x["extension"], str) for x in r["registrations"])
+    assert all({"direction", "callstate", "presence", "gateway", "created"} <= set(c) and isinstance(c["gateway"], bool)
+               for c in r["channels"])
+    assert all({"slot", "lot_key", "since"} <= set(p) for p in r["parked"])
+
+
 def test_a_wrong_secret_is_refused_and_the_gateways_only_where_it_is_configured(agent):
     for secret in ("x" * 40, GATEWAY[:-1] + "h", SECRET + GATEWAY):
         assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=secret) == (401, {"error": "bad signature"})
