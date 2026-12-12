@@ -13,7 +13,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 | What | Where | Can |
 |---|---|---|
 | `photonvox_ro` (GATE 1c, `engine/live/gate-1c.sql`) | Postgres on CT 600, `pg_hba` from 10.2.1.5 only | read 15 tables, column by column, every domain (no SIP passwords, PINs or gateway logins) |
-| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql` is the proposed fix, not applied) |
+| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql`, revised 2026-12-12 for adding domains and proved on a scratch engine, is the fix: not applied, steps below) |
 | vox-agent (eccbea08, 2026-12-10) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing only FusionPBX's cache (`engine/live/vox-agent-live.conf`) | `status`, `cache/delete`, `check`, `live`, HUEPC's domain only (`engine/live/vox-agent-live.env`) |
 
 - **Credentials:** sealed in PhotonVox's database (`SECRETS_KEY`). Copies of record with Connor. The runner still had plaintext copies in
@@ -31,6 +31,184 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
   <org> 2` (before the access is taken away).
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
+
+## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add; NOT enabled on live-a)
+
+A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
+`upgrade.php --defaults` is never run again: on a copy of HUEPC it switched on eavesdrop and intercept there and changed 38 of its rows.
+
+    python -m app.manage add-domain <organization id>        (and the first publish of a phone system whose domain is not on its engine)
+    python -m app.manage remove-domain <organization id>     the undo, once the phone system's own rows are off the engine
+
+`add-domain`, in order (`app/engine/domains.py`; exit 0 created or already added, 1 refused or undone, 3 stuck):
+1. the engine's vox-agent (0.4.0) must allow `backup`, `domain/add` and `domain/remove` (**the per-instance switch: off unless its
+   VOX_AGENT_OPERATIONS names them**) and report a FusionPBX version with a reviewed contract (5.5.12); otherwise refused, nothing written;
+2. a domain with this id and name that already holds the contract's rows under PhotonVox's ids is "already added" (nothing written); any
+   other domain with this id or name: refused;
+3. **a backup**: vox-agent `backup`, a full `pg_dump -Fc` of FusionPBX's database on the engine (`/var/lib/vox-agent/backups`, mode 600,
+   the newest 10 kept, read back with `pg_restore --list`); if it fails, refused;
+4. **one repeatable-read transaction**: fingerprints of every other domain's rows (and of the rows of no domain) in the ten tables a domain
+   is made of; the domain claimed in `photonvox_managed_domain` where the engine has the scoped write role; its `v_domains` row and its 32
+   standard dial plans with 335 details; the fingerprints again; the rows read back against the contract. Any difference or error:
+   rolled back, nothing written;
+5. after the commit: vox-agent `domain/add` (the agent manages the domain from now on, beside VOX_AGENT_DOMAINS, and makes its recordings
+   folders as FusionPBX does), then the fingerprints once more. If either fails or anything else changed: **undone** (the domain's rows and
+   its row deleted by id and domain, `domain/remove`), and the JSON report says what changed where.
+
+Proved on a scratch engine holding a copy of HUEPC with the live engine's roles and `gate-rw-scope.sql` applied, as `photonvox_rw`
+(`engine/scratch/add_domain_proof.py`, 16 of 16): added in about a second (the backup 0.45 s); every row of every other domain and of no
+domain identical (a snapshot of every table); the contract exactly, read by FusionPBX's own login; added again writes nothing; refused for
+another FusionPBX version and for a name in use; an add whose agent step fails is undone by `photonvox_rw` itself. With calls:
+docs/ENGINE.md (23 of 23 the same as a domain seeded by `--defaults`).
+
+**Step 4's demo (branch `s4/enroll`, docs/DEPLOY.md "Step 4's demo on the live engine") when both are merged:** its step 9 (rehearse the
+seed on a staging copy) is no longer needed, and its step 10 becomes, after P1-P8 below: `manage add-domain <Photon's organization id>`
+(10a's dump, 10b's row by hand, 10c's `--defaults`, 10d's fingerprints and 10e's agent file are what the command does), then
+`manage drift <Hickory Church>` (0). Its rollback: `manage unpublish <org> <domain>` (s4), then `manage remove-domain <org>`. The two
+branches both change `api/app/manage.py` (each adds commands to the docstring and to `main`; s4 also adds `_gdms` and a `gdms_client`
+argument) and this file (s4 adds its section; this branch adds this one): a merge keeps both.
+
+## Production steps (prepared 2026-12-12; NONE run). Connor's go per command.
+
+Each command runs from the runner in `~/projects/photonvox` (on `main` once this branch is merged). Reads first; then the scoped write
+role; then vox-agent 0.4.0 with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
+
+**R1 (read) HUEPC as it is today**, for docs/ENGINE.md's coverage and a rerun of the `--defaults` test on today's rows (offline, scratch):
+
+```bash
+RUN='import sys; pw=sys.stdin.readline().strip(); g={"__name__": "export"}; exec(sys.stdin.read(), g); g["main"](sys.argv[1], sys.argv[2], sys.argv[3], pw)'
+{ cat ~/.config/photonvox/live-ro.pass; cat engine/live/export_domain.py; } \
+  | ssh prod "cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -c '$RUN' 10.10.0.21 photonvox_ro 'huepc.%'" \
+  > ~/vox-takeover/data/huepc-export-3.json; chmod 600 ~/vox-takeover/data/huepc-export-3.json
+ssh prod "cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T db psql -U photonvox -d photonvox -tAc \
+  \"select adoption from phone_system where domain_name like 'huepc.%'\"" > ~/vox-takeover/data/huepc-adoption-3.json; chmod 600 ~/vox-takeover/data/huepc-adoption-3.json
+PYTHONPATH=api ~/.venvs/photonvox/bin/python engine/live/coverage.py ~/vox-takeover/data/huepc-export-3.json ~/vox-takeover/data/huepc-adoption-3.json
+```
+Expected: a JSON export of about 340 KB (no secret column: the export's deny list), the adoption (rows without secrets), and the coverage
+report. Undo: none (reads; delete the two files when done).
+
+**R2 (read) on CT 600:** its FusionPBX version, the database's size, voicemail and recordings, the logins, the disk:
+
+```bash
+ssh py 'pct exec 600 -- bash -s' <<'CT600'
+sed -n "s/.*return '\([0-9.]*\)'.*/fusionpbx \1/p" /var/www/fusionpbx/core/software/resources/classes/software.php | head -1
+echo "database $(runuser -u postgres -- psql -d fusionpbx -tAc "select pg_size_pretty(pg_database_size('fusionpbx'))")"
+du -sh /var/lib/freeswitch/storage /var/lib/freeswitch/recordings; df -h / | tail -1
+runuser -u postgres -- psql -d fusionpbx -tAc "select rolname || case when rolsuper then ' (superuser)' else '' end from pg_roles where rolcanlogin order by 1"
+CT600
+```
+Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and recordings sizes (the engine backup's size); `fusionpbx
+(superuser)`, `photon_ro`, `photonvox_ro`, `photonvox_rw`, `postgres (superuser)`. Undo: none.
+
+**P1 Deploy** the merged `main` (`scripts/deploy.sh`, its backup first as every deploy; no migration in this branch). After it a new phone
+system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P8; HUEPC is not
+touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
+(the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
+takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`.
+
+**P2 The scripts onto CT 600** (`/root/photon-changes`, where the takeover's are):
+
+```bash
+scp engine/live/gate-rw-scope.sh engine/live/gate-rw-scope.sql engine/live/backup_engine.sh engine/live/restore_engine.sh py:/tmp/
+ssh py 'set -e; for f in gate-rw-scope.sh gate-rw-scope.sql backup_engine.sh restore_engine.sh; do pct push 600 /tmp/$f /root/photon-changes/$f --perms 0700; rm /tmp/$f; done
+  pct exec 600 -- sha256sum /root/photon-changes/gate-rw-scope.sh /root/photon-changes/gate-rw-scope.sql /root/photon-changes/backup_engine.sh'
+sha256sum engine/live/gate-rw-scope.sh engine/live/gate-rw-scope.sql engine/live/backup_engine.sh
+```
+Expected: the same three sums. Undo: `ssh py 'pct exec 600 -- rm /root/photon-changes/{gate-rw-scope.sh,gate-rw-scope.sql,backup_engine.sh,restore_engine.sh}'`.
+
+**P3 (read) the scoped role's check:** `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh check huepc.pbx-pa.photoninfra.xyz'`
+Expected: the domain's id, `photonvox_rw role: 1`, `the managed list: 0`, `tables with row security: none`, owners `fusionpbx`, the logins
+as R2, `domains: 2`. Stop if any table already has row security or the owner is not a superuser.
+
+**P4 A dump before the grant change** (the takeover's script, on CT 600 since 2026-11-14), and its copy on the NAS:
+
+```bash
+ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh dump /root/photon-changes/fusionpbx-pre-scope-20261212.dump'
+ssh py 'pct pull 600 /root/photon-changes/fusionpbx-pre-scope-20261212.dump /tmp/pre-scope.dump && chmod 600 /tmp/pre-scope.dump'
+scp py:/tmp/pre-scope.dump ~/backups/ct600/fusionpbx-pre-scope-20261212.dump && ssh py 'rm /tmp/pre-scope.dump'
+sha256sum ~/backups/ct600/fusionpbx-pre-scope-20261212.dump
+```
+Expected: the dump's size (about 4 MB or more) and sha256 on CT 600; the same sha256 on the NAS. Undo: none needed (a file).
+
+**P5 The write role held to its own domains (VOX-B-1)**, one transaction, no restart, no `pg_hba` change:
+`ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh apply huepc.pbx-pa.photoninfra.xyz'`
+Expected: 20 lines `ok`, no `FAIL` (as proved on the scratch engine: row security on the ten tables; HUEPC listed "adopted"; FusionPBX's
+login a superuser, untouched; `photonvox_rw` and `photonvox_ro` still read every domain; `photonvox_rw` changes HUEPC's rows and no other
+domain's, no global dial plan, never updates or deletes a domain row it did not create, may add a new one only after listing it, never under
+a name in use; nothing of the checks kept). Any `FAIL`: run the undo. Later, any time (read only in effect: its checks run in transactions
+that are rolled back): `gate-rw-scope.sh verify huepc.pbx-pa.photoninfra.xyz`.
+Then: `manage drift <Hickory Church>` → 0, and PhotonConsole's read: `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc
+"begin; set local role photon_ro; select count(*) from v_domains; rollback"'` → `2`.
+Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh undo'` → `removed: row security on 0 of the ten tables,
+policies 0, list 0`.
+
+**P6 vox-agent 0.4.0 on CT 600, adding domains still off** (it carries 0.3.0's read-only facts too: STEP5-PLAN §9 #4 is the same go):
+
+```bash
+scp agent/vox_agent.py agent/vox-agent.service py:/tmp/
+ssh py 'set -e; d=20261212
+  pct exec 600 -- cp -p /opt/vox-agent/vox_agent.py /opt/vox-agent/vox_agent.py.bak-$d
+  pct exec 600 -- cp -p /etc/systemd/system/vox-agent.service /etc/systemd/system/vox-agent.service.bak-$d
+  pct push 600 /tmp/vox_agent.py /opt/vox-agent/vox_agent.py --perms 0644
+  pct push 600 /tmp/vox-agent.service /etc/systemd/system/vox-agent.service --perms 0644
+  rm /tmp/vox_agent.py /tmp/vox-agent.service
+  pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent; sleep 2; pct exec 600 -- systemctl is-active vox-agent'
+ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -c "
+from sqlalchemy import select
+from app import crypto
+from app.db import SystemSession
+from app.engine.agent import HttpAgent
+from app.models import PbxInstance
+with SystemSession() as s:
+    i = s.execute(select(PbxInstance).where(PbxInstance.name == \"live-a\")).scalar_one()
+    st = HttpAgent(i.agent[\"url\"], crypto.unseal(i.agent_secret_sealed)).status()
+print({k: st.get(k) for k in (\"agent\", \"fusionpbx\", \"operations\", \"domains_limited\", \"registrations\")})"'
+```
+Expected: `active`; then `{'agent': '0.4.0', 'fusionpbx': '5.5.12', 'operations': ['cache/delete', 'check', 'live', 'status'],
+'domains_limited': True, 'registrations': <about 7>}` (no secret printed). A call in progress is not dropped by the restart (2026-12-10).
+Undo: `ssh py 'pct exec 600 -- cp -p /opt/vox-agent/vox_agent.py.bak-20261212 /opt/vox-agent/vox_agent.py; pct exec 600 -- cp -p
+/etc/systemd/system/vox-agent.service.bak-20261212 /etc/systemd/system/vox-agent.service; pct exec 600 -- systemctl daemon-reload;
+pct exec 600 -- systemctl restart vox-agent'`.
+
+**P7 The switch: live-a allows adding domains** (the per-instance switch; the drop-in lets `domain/add` make the recordings folders):
+
+```bash
+scp engine/live/vox-agent-live-add-domains.conf py:/tmp/
+ssh py 'set -e; pct exec 600 -- cp -p /etc/vox-agent.env /etc/vox-agent.env.bak-add-20261212
+  pct exec 600 -- bash -c "f=/etc/vox-agent.env; awk '\''!/^VOX_AGENT_OPERATIONS=/'\'' \$f > \$f.new
+    echo VOX_AGENT_OPERATIONS=status,cache/delete,check,live,backup,domain/add,domain/remove >> \$f.new; cat \$f.new > \$f; rm \$f.new"
+  pct push 600 /tmp/vox-agent-live-add-domains.conf /etc/systemd/system/vox-agent.service.d/zz-add-domains.conf --perms 0644
+  rm /tmp/vox-agent-live-add-domains.conf
+  pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent; sleep 2
+  pct exec 600 -- grep ^VOX_AGENT_OPERATIONS= /etc/vox-agent.env; pct exec 600 -- systemctl show -p ReadWritePaths -p StateDirectory vox-agent'
+```
+Expected: the operations line; `ReadWritePaths=/var/cache/fusionpbx /var/lib/freeswitch/recordings`; `StateDirectory=vox-agent`; P6's
+status read then lists `backup`, `domain/add`, `domain/remove`. (The file is rewritten in place, so it keeps root:www-data 0640.)
+Undo: `ssh py 'pct exec 600 -- cp -p /etc/vox-agent.env.bak-add-20261212 /etc/vox-agent.env; pct exec 600 -- rm
+/etc/systemd/system/vox-agent.service.d/zz-add-domains.conf; pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent'`.
+
+**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox):
+`ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage add-domain <organization id>'`
+Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (32, 335), agent told, `"changed_elsewhere": []`;
+then `manage drift <Hickory Church>` → 0. Anything else: the command has undone itself; the report says why. Undo after success:
+`manage remove-domain <organization id>` (after the phone system's own rows are off: s4's `unpublish`).
+
+**P9 The engine backup on CT 600** (reads FusionPBX; writes only the backup folder), sealed to the suite's backup certificate, then to the NAS:
+
+```bash
+ssh prod 'cat /opt/photon/secrets/backup-cert.pem' > /tmp/backup-cert.pem && scp /tmp/backup-cert.pem py:/tmp/ && rm /tmp/backup-cert.pem
+ssh py 'pct push 600 /tmp/backup-cert.pem /root/photon-changes/backup-cert.pem --perms 0644 && rm /tmp/backup-cert.pem'
+ssh py 'pct exec 600 -- bash /root/photon-changes/backup_engine.sh /root/engine-backups /root/photon-changes/backup-cert.pem'
+```
+Expected: the MANIFEST (versions; counts: 2 domains, the extensions, voicemail messages, recordings; the two parts' sizes and sha256;
+seconds: the dump about a second). Then to the NAS (`pct pull` each of the three files to `py:/tmp`, `scp` to
+`~/backups/ct600/engine-<stamp>/`, compare sha256, remove the `py` copies). Restoring it in a drill needs the backup key (Connor's: it is on
+neither machine), or Connor's go for an unsealed one-off moved straight to a scratch engine on an internal network and deleted after
+(it holds HUEPC's real SIP passwords). Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
+
+**Not prepared here (proposals):** the nightly engine backup (P9's command from cron on CT 600, or pulled by the Vultr host's nightly
+backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
+"rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
 
 ## Deployed (2026-11-13, commit ba15639)
 

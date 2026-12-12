@@ -16,9 +16,12 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
-# FusionPBX's cache, and what its upgrade.php --defaults (seeding a domain) writes: the Lua scripts it copies, FreeSWITCH's configuration and
-# storage. All www-data's already; everything else stays read-only.
-ReadWritePaths=/var/cache/fusionpbx /usr/share/freeswitch /etc/freeswitch /var/lib/freeswitch
+# FusionPBX's cache and FreeSWITCH's recordings (greetings: `sound`), both www-data's already; its own state (/var/lib/vox-agent: the
+# domains `domain/add` added, the backups), which systemd makes for it. Everything else stays read-only. (Before 0.4.0 FreeSWITCH's
+# configuration, scripts and storage were writable too, for FusionPBX's upgrade.php --defaults, which the agent no longer runs.)
+ReadWritePaths=/var/cache/fusionpbx /var/lib/freeswitch/recordings
+StateDirectory=vox-agent
+StateDirectoryMode=0700
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -37,6 +37,9 @@ def create():
             extra = (", " + EXTRA[t]) if t in EXTRA else ""
             c.execute(text(f"create table {t} ({body}{extra}, insert_date timestamptz, update_date timestamptz)"))
         c.execute(text("alter table v_dialplans alter column app_uuid type uuid using app_uuid::uuid"))
+        # Columns FusionPBX's own standard dial plans fill and PhotonVox's never do (a new domain's rows: app/engine/defaults.py).
+        c.execute(text("alter table v_dialplans add column hostname text, add column dialplan_destination text"))
+        c.execute(text("alter table v_dialplan_details add column dialplan_detail_break text"))
         c.execute(text("create table v_domains (domain_uuid uuid primary key, domain_name text, domain_enabled boolean, domain_description text, "
                        "insert_date timestamptz, update_date timestamptz)"))
         c.execute(text("create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, username text, password text, "

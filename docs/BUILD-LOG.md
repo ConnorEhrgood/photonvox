@@ -721,3 +721,42 @@ test per finding, and merged by the lead after the suites ran again on `main`. N
 - **Connor (2026-12-11 late):** FreeSWITCH restarts on CT 610 are fine for the next few days (no meaningful demos).
 - **Running:** A1 P2→P3 (vox-api devices, pairing, registry push), P6 (gateway SIP and calls, the testbed), P10 (browser softphone).
   Step 5 WP4 waits for P2's migration 0011.
+
+## 2026-12-12 — Adding a client's domain, made routine (branch `engine/domain-add`; not merged, nothing run on live-a)
+
+Connor asked for it the same day: onboarding is frequent and "needs to be solid and reliable". He approved the five items below, not any
+production change. Everything ran on disposable engines on LXC 800 (and reads of staging's FreeSWITCH binaries); CT 600 and CT 610's demo
+were not touched or read.
+
+- **Scratch engines** (`engine/scratch/`, docs/ENGINE.md): FusionPBX 5.5.12 at staging's pins with production's FreeSWITCH build copied
+  from staging, in throwaway containers. Found building them: FusionPBX's `switch` settings (storage, voicemail, scripts folders) come from
+  FreeSWITCH's event socket during `--defaults`; the first image ran without FreeSWITCH and had none. Fixed, and everything redone.
+- **1, domain-scoped creation.** `upgrade.php --defaults` writes 32 dial plans and 335 details (and two recordings folders) for a new
+  domain, the same for every domain but the domain, the ids and six random PINs. Pinned as a contract (`api/app/engine/defaults/
+  fusionpbx-5.5.12.json`, sha256 in `defaults.py`); PhotonVox writes those rows itself, through the adapter, in that domain only. A
+  FusionPBX version without a reviewed contract refuses. Proved: 23 of 23 call checks the same in a domain added this way and one seeded by
+  `--defaults` (`engine/scratch/ab_calls.py`).
+- **2, what `--defaults` does to existing domains** (a copy of HUEPC, export of 2026-11-13): the first run adds 31 standard dial plans
+  to HUEPC (eavesdrop and intercept enabled among them), changes 28 details of three hand-built routes (911 among them: the rows, not the
+  XML FreeSWITCH runs) and two columns of its 10 voicemail boxes, and makes folders; the second run changes only `update_date` of each
+  domain's `domain-variables`. A normalization run on live-a is not safe as it is (docs/ENGINE.md).
+- **3, one guarded command** (`manage add-domain`, `app/engine/domains.py`, critical module at 100%): the agent's switch and the contract,
+  a backup through vox-agent, one transaction that proves no other domain's rows changed and reads the new rows back, then the agent told,
+  checked again, undone on any failure; idempotent. A first publish runs the same. `manage remove-domain` is its undo. vox-agent 0.4.0:
+  `seed-domain` removed; `backup`, `domain/add`, `domain/remove` opt-in (never in the default list); `status` reports FusionPBX's version;
+  100% coverage. Proved on a scratch engine with the live roles and the scoped grant, as `photonvox_rw` (16 of 16).
+- **4, HUEPC under PhotonVox:** from the takeover's export, PhotonVox manages 47 rows and watches 72; it does not see the 2 greetings'
+  rows and a FusionPBX user and its link; HUEPC lacks 31 of the 32 standard dial plans. The drift check now lists dial plans, menu options,
+  group members and boxes added by hand, reports the domain row switched off or renamed, and (after `manage watch-outside`) global dial
+  plans and recordings changed. HUEPC's drift stays 0 by construction (its known rows are excluded); to confirm after the deploy (P1).
+- **5, Step 2 groundwork:** `engine/live/backup_engine.sh` and `restore_engine.sh`, and the drill between scratch engines (31.5 s; every
+  row and file back, gateways off, on an internal network). `gate-rw-scope.sql` revised for adding domains (insert and delete of the
+  domains PhotonVox created only, never an update of a domain row, a claim list Postgres checks) and proved on a scratch engine: 20 checks,
+  undo exact. The production steps R1-R2 and P1-P9 are in docs/DEPLOY.md, each for Connor's go.
+- **Tests:** API suite on LXC 800 green with coverage, critical modules at 100% (`defaults.py`, `domains.py` added); the 25 lines not
+  covered are main's own (dashboard, monitor timing, importer); vox-agent 127 at 100%; API unit tests; engine scripts; the LXC 800 guards.
+- **For the merge:** `api/app/manage.py` and `docs/DEPLOY.md` also change on `s4/enroll`: keep both (DEPLOY.md "Adding a domain to an
+  engine" says how s4's steps 9 and 10 become `manage add-domain`). vox-agent's version is 0.4.0 here; if another branch reaches main
+  first with that number, this one takes the next. A1-PLAN's check that `seed-domain` leaves the `apps` rows alone is moot (no seeding).
+  A publish of a **new** domain on staging (CT 610, agent 0.1.x) is refused until its agent is updated with the three operations: the
+  demo's existing domain is not affected.

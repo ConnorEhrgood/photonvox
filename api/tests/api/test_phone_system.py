@@ -26,12 +26,22 @@ class FakeAgent:
     """Plays vox-agent: the check reads the dial plans the adapter wrote and says what a synthetic call would find; `answers` forces one."""
 
     def __init__(self, eng):
-        self.eng, self.answers, self.calls, self.fail_seed, self.fail_cache_after = eng, {}, [], False, None
+        self.eng, self.answers, self.calls, self.fail_backup, self.fail_cache_after = eng, {}, [], False, None
 
-    def seed_domain(self):
-        self.calls.append("seed")
-        if self.fail_seed:
+    def status(self):
+        return {"agent": "0.4.0", "fusionpbx": "5.5.12", "operations": ["status", "cache/delete", "check", "backup", "domain/add", "domain/remove"]}
+
+    def backup(self, label):          # the first step of adding a phone system's domain (app/engine/domains.py)
+        self.calls.append("backup")
+        if self.fail_backup:
             raise RuntimeError("engine unreachable")
+        return {"file": f"20261212T000000Z-{label}.dump", "bytes": 1}
+
+    def domain_add(self, name):
+        self.calls.append("add")
+
+    def domain_remove(self, name):
+        self.calls.append("remove")
 
     def clear_cache(self, keys):
         self.calls.append("cache")
@@ -188,7 +198,7 @@ def test_publish_writes_checks_and_records_it(client, world, built, connect, age
     assert ps.status == "ready" and ps.published_version == 1
     v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
     assert v["state"] == "ready" and v["checks"]["passed"] == v["checks"]["total"] == 4 and v["checks"]["failed"] == []   # 1 number, premium; 911 and 933 read
-    assert agent.calls[0] == "seed"
+    assert agent.calls[:2] == ["backup", "add"]                    # the domain added, guarded, before anything else
     with SystemSession() as s:
         objs = s.execute(select(EngineObject).where(EngineObject.phone_system_id == ps.id)).scalars().all()
         secrets_ = {x.label: crypto.unseal(x.sealed) for x in s.execute(select(EngineSecret).where(EngineSecret.phone_system_id == ps.id)).scalars()}
@@ -231,10 +241,10 @@ def test_a_failed_first_publish_removes_what_it_wrote(client, world, built, conn
 
 def test_an_engine_that_fails_leaves_an_honest_record(client, world, built, connect, agent):
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))
-    agent.fail_seed = True
+    agent.fail_backup = True
     run(connect)
     v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
-    assert v["state"] == "failed" and v["error"].startswith("publish failed: the engine did not take the change")
+    assert v["state"] == "failed" and v["error"].startswith("publish failed: the phone system's domain could not be added to the engine")
 
 
 def test_a_version_that_became_unpublishable_in_the_queue_fails_without_touching_the_engine(client, world, built, connect, agent):
@@ -686,11 +696,11 @@ def test_a_number_another_domain_answers_on_the_engine_is_never_taken_over(clien
 
 def test_a_failed_publish_says_so_without_the_engines_details_and_test_calls_hide_gateway_ids(client, world, built, connect, agent):
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))
-    agent.fail_seed = True
+    agent.fail_backup = True
     run(connect)
     v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
-    assert v["error"].startswith("publish failed: the engine did not take the change") and "unreachable" not in v["error"]
-    agent.fail_seed = False
+    assert v["error"].startswith("publish failed: the phone system's domain could not be added") and "unreachable" not in v["error"]
+    agent.fail_backup = False
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))
     agent.answers["7245550100"] = "reached 0b5e8c1a-0000-4000-8000-0000000000a1"     # dialed as ten digits
     run(connect)

@@ -3,13 +3,18 @@
 leaves the host. Python 3 standard library only (Debian 12's), run by systemd as www-data, the user that owns FusionPBX's cache and logs.
 
 Operations (JSON over HTTP, on the management network only):
-    GET  /v1/status          FreeSWITCH's version and uptime, its SIP profiles and gateways, the registration and call counts, and this
-                             agent's own settings as far as a monitor needs them: the operations it allows, and whether its domains are
-                             limited (never which)
+    GET  /v1/status          FreeSWITCH's version and uptime, its SIP profiles and gateways, the registration and call counts, FusionPBX's
+                             version (`fusionpbx`, from its code: which new-domain contract applies), and this agent's own settings as far
+                             as a monitor needs them: the operations it allows, and whether its domains are limited (never which)
     POST /v1/cache/delete    {"keys": [file names under the cache directory]}
     POST /v1/rescan          {"profiles": [...], "kill": [gateway uuids]}: stop removed gateways, rescan the profiles
     POST /v1/reloadacl       {}
-    POST /v1/seed-domain     {}: FusionPBX's own `upgrade.php --defaults` (a new domain's standard dial plans)
+    POST /v1/backup          {"label"}: a full dump of FusionPBX's database (pg_dump, custom format) into this agent's backups folder, before
+                             PhotonVox adds a domain: {"file", "bytes", "sha256", "seconds", "tables"}; the newest VOX_AGENT_BACKUPS_KEEP kept
+    POST /v1/domain/add      {"domain_name"}: a domain PhotonVox has just added to the database (docs/DEPLOY.md, "Adding a domain"): from now
+                             on one this engine lets PhotonVox manage (beside VOX_AGENT_DOMAINS), its recordings folders made as FusionPBX's
+                             --defaults makes them (<recordings>/<domain> and its archive, mode 0750), its dial plan cache entries cleared
+    POST /v1/domain/remove   {"domain_name"}: the undo of domain/add (never a domain the operator listed in VOX_AGENT_DOMAINS)
     POST /v1/sound           {"domain_name", "name": "photonvox-<hash>.wav", "data": base64 WAV}: a spoken greeting into the domain's recordings
     POST /v1/door-calls      {"domain_name", "extension", "since": unix seconds}: what a door station's calls logged since then (read only):
                              {"calls": [{"call", "started", "answered", "callee"}]} (PhotonEntry's door-calls, through PhotonVox)
@@ -32,11 +37,17 @@ refused as if it did not exist. The main secret is tried first, then the gateway
 Configuration (environment, from /etc/vox-agent.env): VOX_AGENT_SECRET (required, 32+ characters), VOX_AGENT_BIND (default 127.0.0.1:8780),
 and optionally VOX_AGENT_ESL (host:port), VOX_AGENT_ESL_PASSWORD (default: read from FreeSWITCH's event_socket.conf.xml; when neither gives
 one, every operation that needs the event socket fails rather than trying FreeSWITCH's well-known default), VOX_AGENT_CACHE, VOX_AGENT_LOG,
-VOX_AGENT_FUSIONPBX, VOX_AGENT_PHP, VOX_AGENT_OPERATIONS: the operations this engine allows, comma-separated (default all), and
+VOX_AGENT_FUSIONPBX, VOX_AGENT_OPERATIONS: the operations this engine allows, comma-separated (default all but OPT_IN, below), and
 VOX_AGENT_DOMAINS: the domains PhotonVox manages here, comma-separated (default any); `check`, `sound`, `live` and `door-calls` refuse any
-other. An engine PhotonVox only adopted (decision 32) allows "status,cache/delete,check": it never seeds a domain, rescans profiles, reloads
-the ACL or takes a greeting; anything else is refused as if it did not exist. For vox-gateway (A1): VOX_AGENT_GATEWAY_SECRET (optional, 32+
-characters, not the main secret) and VOX_AGENT_GATEWAY_OPERATIONS (default and only allowed value: `live`; anything else refuses to start).
+other, except those `domain/add` has added since (kept in VOX_AGENT_STATE/domains). An engine PhotonVox only adopted (decision 32) allows
+"status,cache/delete,check": it never rescans profiles, reloads the ACL or takes a greeting; anything else is refused as if it did not exist.
+**`backup`, `domain/add` and `domain/remove` are never allowed by default** (OPT_IN): an engine allows PhotonVox to add domains only when its
+VOX_AGENT_OPERATIONS names them (the per-instance switch, off by default). For them: VOX_AGENT_STATE (default /var/lib/vox-agent, the
+unit's StateDirectory), VOX_AGENT_FUSIONPBX_CONF (default /etc/fusionpbx/config.conf: FusionPBX's own database login, which `backup` uses
+and never returns), VOX_AGENT_PG_DUMP and VOX_AGENT_PG_RESTORE (default /usr/bin/pg_dump, /usr/bin/pg_restore), VOX_AGENT_BACKUPS_KEEP
+(default 10). FusionPBX's `upgrade.php --defaults` is no longer an operation (0.4.0): it changes every domain on the engine.
+For vox-gateway (A1): VOX_AGENT_GATEWAY_SECRET (optional, 32+ characters, not the main secret) and VOX_AGENT_GATEWAY_OPERATIONS (default
+and only allowed value: `live`; anything else refuses to start).
 The gateway's operations are also limited by VOX_AGENT_OPERATIONS and its requests by VOX_AGENT_DOMAINS, as the API's are.
 
 Whatever the caller asks, a synthetic call is never placed to an emergency or service number (911, 933, 988, N11, with or without a leading
@@ -59,7 +70,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.3.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
+VERSION = "0.4.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -76,6 +87,10 @@ SOUND = re.compile(r"^photonvox-[0-9a-f]{32}\.wav$")
 # outside-line digit (9911, 1911, 8933...). The same list as engine/live/test_calls.sh.
 NEVER_DIALED = re.compile(r"1?[0-9]?(?:911|933|988|[2-8]11)")
 GATEWAY_OPERATIONS = frozenset({"live"})        # all that vox-gateway's own secret may ever call (A1-PLAN D19); read only
+OPT_IN = frozenset({"backup", "domain/add", "domain/remove"})   # never allowed unless VOX_AGENT_OPERATIONS names them (adding domains, 0.4.0)
+LABEL = re.compile(r"^[a-z0-9][a-z0-9.-]{0,79}$")
+BACKUP = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[a-z0-9][a-z0-9.-]{0,79}\.dump$")
+SOFTWARE = re.compile(r"return '([0-9]+\.[0-9]+\.[0-9]+)'")
 FOUND = re.compile(r"PhotonVox-synthetic token=(\w+) (?:reached=([^\s)]+)|route=([^\s)]+) gateways=([^\s)]+) dial=([^\s)]*))"
                    r"|PhotonVox blocked (\w+) .* token=(\w+)")
 
@@ -100,14 +115,21 @@ class Config:
         self.cache = e.get("VOX_AGENT_CACHE", "/var/cache/fusionpbx")
         self.log = e.get("VOX_AGENT_LOG", "/var/log/freeswitch/freeswitch.log")
         self.fusionpbx = e.get("VOX_AGENT_FUSIONPBX", "/var/www/fusionpbx")
-        self.php = e.get("VOX_AGENT_PHP", "/usr/bin/php")
         self.recordings = e.get("VOX_AGENT_RECORDINGS", "/var/lib/freeswitch/recordings")
+        self.fusionpbx_conf = e.get("VOX_AGENT_FUSIONPBX_CONF", "/etc/fusionpbx/config.conf")
+        self.pg_dump = e.get("VOX_AGENT_PG_DUMP", "/usr/bin/pg_dump")
+        self.pg_restore = e.get("VOX_AGENT_PG_RESTORE", "/usr/bin/pg_restore")
+        self.state = e.get("VOX_AGENT_STATE", "/var/lib/vox-agent")
+        keep = e.get("VOX_AGENT_BACKUPS_KEEP", "10")
+        if not keep.isdigit() or not 1 <= int(keep) <= 100:
+            raise SystemExit("VOX_AGENT_BACKUPS_KEEP must be a whole number from 1 to 100")
+        self.backups_keep = int(keep)
         self.domains = frozenset(d.strip() for d in e.get("VOX_AGENT_DOMAINS", "").split(",") if d.strip())
         bad = [d for d in self.domains if not DOMAIN.fullmatch(d)]
         if bad:
             raise SystemExit(f"VOX_AGENT_DOMAINS: not a domain name: {', '.join(sorted(bad))}")
         names = {path[len("/v1/"):]: key for key in ROUTES for _m, path in [key]}
-        wanted = [w.strip() for w in e.get("VOX_AGENT_OPERATIONS", ",".join(names)).split(",") if w.strip()]
+        wanted = [w.strip() for w in e.get("VOX_AGENT_OPERATIONS", ",".join(n for n in names if n not in OPT_IN)).split(",") if w.strip()]
         unknown = [w for w in wanted if w not in names]
         if unknown or not wanted:
             raise SystemExit(f"VOX_AGENT_OPERATIONS: unknown operation {', '.join(unknown) or '(none listed)'}; known: {', '.join(sorted(names))}")
@@ -222,10 +244,23 @@ def _str(body: Dict[str, Any], key: str, pattern: re.Pattern) -> str:
     return v
 
 
+_domains_lock = threading.Lock()
+
+
+def _added(cfg: Config) -> frozenset:
+    """The domains `domain/add` has added on this engine (VOX_AGENT_STATE/domains, one per line; none when there is no such file)."""
+    try:
+        with open(os.path.join(cfg.state, "domains")) as f:
+            return frozenset(x.strip() for x in f if DOMAIN.fullmatch(x.strip()))
+    except FileNotFoundError:
+        return frozenset()
+
+
 def _domain(cfg: Config, body: Dict[str, Any]) -> str:
-    """The request's domain, which must be one this engine lets PhotonVox manage (VOX_AGENT_DOMAINS; any when that is empty)."""
+    """The request's domain, which must be one this engine lets PhotonVox manage: VOX_AGENT_DOMAINS and those `domain/add` added since (any
+    domain when VOX_AGENT_DOMAINS is empty)."""
     domain = _str(body, "domain_name", DOMAIN)
-    if cfg.domains and domain not in cfg.domains:
+    if cfg.domains and domain not in cfg.domains and domain not in _added(cfg):
         raise Refused("domain_name: not a domain PhotonVox manages on this engine")
     return domain
 
@@ -251,9 +286,19 @@ def status(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
                 gateways.append({"profile": profile, "gateway": gw, "state": parts[2]})
         regs = _count(api("show registrations count"))
         calls = _count(api("show calls count"))
-    return {"agent": VERSION, "freeswitch": version, "uptime_s": int(uptime) if uptime.isdigit() else None, "profiles": profiles,
-            "gateways": gateways, "registrations": regs, "calls": calls,
+    return {"agent": VERSION, "freeswitch": version, "fusionpbx": fusionpbx_version(cfg), "uptime_s": int(uptime) if uptime.isdigit() else None,
+            "profiles": profiles, "gateways": gateways, "registrations": regs, "calls": calls,
             "operations": sorted(path[len("/v1/"):] for _method, path in cfg.operations), "domains_limited": bool(cfg.domains)}
+
+
+def fusionpbx_version(cfg: Config) -> Optional[str]:
+    """FusionPBX's version as its code says it (core/software/resources/classes/software.php), or None when that cannot be read."""
+    try:
+        with open(os.path.join(cfg.fusionpbx, "core/software/resources/classes/software.php")) as f:
+            m = SOFTWARE.search(f.read())
+    except OSError:
+        return None
+    return m.group(1) if m else None
 
 
 def _count(text: str) -> Optional[int]:
@@ -286,11 +331,109 @@ def reloadacl(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
     return {"result": esl_api(cfg, "reloadacl").strip()}
 
 
-def seed_domain(cfg: Config, _body: Dict[str, Any]) -> Dict[str, Any]:
-    r = subprocess.run([cfg.php, "core/upgrade/upgrade.php", "--defaults"], cwd=cfg.fusionpbx, capture_output=True, text=True, timeout=300)
-    if r.returncode != 0:
-        raise RuntimeError(f"upgrade.php --defaults exited {r.returncode}")
-    return {"seeded": True}
+def fusionpbx_login(path: str) -> Dict[str, str]:
+    """FusionPBX's own database login from its config.conf (`database.0.host = ...`): host, port, name, username, password."""
+    out: Dict[str, str] = {}
+    with open(path) as f:
+        for line in f:
+            key, sep, value = line.partition("=")
+            if sep and key.strip().startswith("database.0."):
+                out[key.strip()[len("database.0."):]] = value.strip()
+    if not all(out.get(k) for k in ("host", "name", "username", "password")):
+        raise RuntimeError("FusionPBX's config.conf has no complete database.0 login")
+    return out
+
+
+def backup(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A full dump of FusionPBX's database, made with FusionPBX's own login (never returned or logged; given to pg_dump in its environment,
+    never on a command line), written whole or not at all, mode 600, and read back (`pg_restore --list`: the tables with data). The newest
+    VOX_AGENT_BACKUPS_KEEP of this agent's dumps are kept; nothing else in the folder is touched."""
+    label = body.get("label", "photonvox")
+    if not isinstance(label, str) or not LABEL.fullmatch(label):
+        raise Refused(f"label: must match {LABEL.pattern}")
+    login = fusionpbx_login(cfg.fusionpbx_conf)
+    folder = os.path.join(cfg.state, "backups")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{label}.dump"
+    path = os.path.join(folder, name)
+    tmp = path + ".part"
+    env = {"PATH": "/usr/bin:/bin", "PGPASSWORD": login["password"], "PGCONNECT_TIMEOUT": "10"}
+    started = time.monotonic()
+    try:
+        r = subprocess.run([cfg.pg_dump, "-Fc", "-h", login["host"], "-p", login.get("port") or "5432", "-U", login["username"], "-d", login["name"],
+                            "-f", tmp], env=env, capture_output=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError(f"pg_dump exited {r.returncode}")
+        os.chmod(tmp, 0o600)
+        listing = subprocess.run([cfg.pg_restore, "--list", tmp], capture_output=True, text=True, timeout=120)
+        tables = sum(1 for line in listing.stdout.splitlines() if " TABLE DATA " in line)
+        if listing.returncode != 0 or not tables:
+            raise RuntimeError("the dump does not read back")
+        digest = hashlib.sha256()
+        with open(tmp, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+    seconds = round(time.monotonic() - started, 2)
+    for old in sorted(n for n in os.listdir(folder) if BACKUP.fullmatch(n))[:-cfg.backups_keep]:
+        os.remove(os.path.join(folder, old))
+    return {"file": name, "bytes": os.path.getsize(path), "sha256": digest.hexdigest(), "seconds": seconds, "tables": tables}
+
+
+def _write_added(cfg: Config, domains: frozenset) -> None:
+    os.makedirs(cfg.state, mode=0o700, exist_ok=True)
+    path = os.path.join(cfg.state, "domains")
+    with open(path + ".part", "w") as f:
+        f.write("".join(d + "\n" for d in sorted(domains)))
+    os.replace(path + ".part", path)
+
+
+def _domain_cache(cfg: Config, domain: str) -> int:
+    """A domain's dial plan cache entries (its own context and its conference-transfer one), deleted."""
+    return cache_delete(cfg, {"keys": [f"dialplan.{domain}", f"dialplan.conf-xfer@{domain}"]})["deleted"]
+
+
+def _folders(cfg: Config, domain: str) -> List[str]:
+    """The domain's folders FusionPBX's --defaults makes (its recordings app): <recordings>/<domain> and <recordings>/<domain>/archive."""
+    top = os.path.join(cfg.recordings, domain)
+    return [top, os.path.join(top, "archive")]
+
+
+def domain_add(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
+    """PhotonVox has written a new domain to the database (its rows only, docs/DEPLOY.md "Adding a domain"): this engine now lets PhotonVox
+    manage it (its checks, readings and greetings), its recordings folders are made as FusionPBX makes them, and its dial plan cache is
+    cleared. Again for the same domain: the same answer."""
+    domain = _str(body, "domain_name", DOMAIN)
+    with _domains_lock:
+        added = _added(cfg)
+        new = domain not in cfg.domains and domain not in added
+        if new:
+            _write_added(cfg, added | {domain})
+    made = 0
+    for folder in _folders(cfg, domain):
+        if not os.path.isdir(folder):
+            os.mkdir(folder, 0o750)
+            os.chmod(folder, 0o750)                 # as FusionPBX makes them, whatever the umask
+            made += 1
+    return {"domain": domain, "added": new, "folders": made, "cleared": _domain_cache(cfg, domain)}
+
+
+def domain_remove(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The undo of domain/add: never a domain the operator listed in VOX_AGENT_DOMAINS."""
+    domain = _str(body, "domain_name", DOMAIN)
+    if domain in cfg.domains:
+        raise Refused("domain_name: listed in VOX_AGENT_DOMAINS by the operator; not removed")
+    with _domains_lock:
+        added = _added(cfg)
+        if domain in added:
+            _write_added(cfg, added - {domain})
+    for folder in reversed(_folders(cfg, domain)):    # only while empty: a recording made meanwhile is never deleted
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+    return {"domain": domain, "removed": domain in added, "cleared": _domain_cache(cfg, domain)}
 
 
 def sound(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -505,8 +648,8 @@ def check(cfg: Config, body: Dict[str, Any], wait_s: float = 3.0) -> Dict[str, A
 
 ROUTES: Dict[Tuple[str, str], Callable[[Config, Dict[str, Any]], Dict[str, Any]]] = {
     ("GET", "/v1/status"): status, ("POST", "/v1/cache/delete"): cache_delete, ("POST", "/v1/rescan"): rescan,
-    ("POST", "/v1/reloadacl"): reloadacl, ("POST", "/v1/seed-domain"): seed_domain, ("POST", "/v1/check"): check, ("POST", "/v1/door-calls"): door_calls, ("POST", "/v1/sound"): sound,
-    ("POST", "/v1/live"): live,
+    ("POST", "/v1/reloadacl"): reloadacl, ("POST", "/v1/check"): check, ("POST", "/v1/door-calls"): door_calls, ("POST", "/v1/sound"): sound,
+    ("POST", "/v1/live"): live, ("POST", "/v1/backup"): backup, ("POST", "/v1/domain/add"): domain_add, ("POST", "/v1/domain/remove"): domain_remove,
 }
 
 

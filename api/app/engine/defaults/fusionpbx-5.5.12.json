@@ -1,0 +1,3921 @@
+{
+ "apps": [
+  "app/transcribe d0c5420e945a1303f7f9bc49c027820d5b72deda",
+  "app/speech 42ce556c4a60cfe77d563b3b0e4d71fba50d982a",
+  "app/language_model 4e1f395e6fcd56d59bcec304432c5e839b2daf08",
+  "app/device_logs 0a4f9e8f513e3a1e8253942c4cf6922b48259b20"
+ ],
+ "counts": {
+  "details": 335,
+  "dialplans": 32
+ },
+ "dialplans": [
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_add_begin$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "api_result=${conference(${conf_xfer_number} unmute ${conference_member_id} quiet)}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf-xfer,*0,api:lua,transfer2.lua ${uuid} conf_enter_number::XML::conf-xfer@${domain_name} conf_enter_to::XML::conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf-xfer,##,api:lua,transfer2.lua ${uuid} conf_enter_number::XML::conf-xfer@${domain_name} ::KILL::",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf-xfer,*#,api:lua,transfer2.lua ${uuid} conf_add_end::XML::conf-xfer@${domain_name} ::KILL::",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf,*#,exec:execute_extension,conf_add_begin XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "none,NONE,api:sleep,1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "continue_on_fail=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_enter_number XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "transfer"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_add_end$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "digit_action_set_realm"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "api_result=${conference(${conf_xfer_number} mute ${conference_member_id})}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 65,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${conf_xfer_number}@page",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 70,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "conference"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_enter_number$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "none",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 85,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "digit_action_set_realm"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "2 11 'tone_stream://%(10000,0,350,440)' target_num 30000 #",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 90,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "read"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_bridge_${target_num} XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 95,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "execute_extension"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_bridge_$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 105,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_add_end  XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 110,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "execute_extension"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_bridge_\\*$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 120,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_add_end XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 125,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "execute_extension"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_bridge_(\\d{2,7})$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 135,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf-xfer",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 140,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "digit_action_set_realm"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "{conf_xfer_number=${conf_xfer_number},transfer_after_bridge=conf_enter_to:XML:conf-xfer@${domain_name}}user/$1@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 145,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bridge"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_enter_number  XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 150,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "execute_extension"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_bridge_",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 160,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "voicemail/vm-that_was_an_invalid_ext.wav",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 165,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "playback"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf_enter_number XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 170,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "execute_extension"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^conf_enter_to$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 180,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 185,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "unbind_meta_app"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf,*#,exec:execute_extension,conf_add_begin XML conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 190,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "conf",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 195,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "digit_action_set_realm"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 200,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "tone_stream://L=1;%(500, 0, 640)",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 205,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "playback"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${conf_xfer_number}@page",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 210,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "conference"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^conf_xfer_from_dialplan$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 220,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "transfer2.lua ${uuid} conf_add_begin::XML::conf-xfer@${domain_name} conf_enter_to::XML::conf-xfer@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 225,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "04e6a380-a27e-4032-bedf-f5b2249ea54d",
+    "dialplan_context": "conf-xfer@@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "conf-xfer",
+    "dialplan_number": null,
+    "dialplan_order": 250,
+    "dialplan_xml": "<extension name=\"conf-xfer\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^conf_add_begin$\" break=\"on-true\">\n\t\t<action application=\"set\" data=\"api_result=${conference(${conf_xfer_number} unmute ${conference_member_id} quiet)}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"conf-xfer,*0,api:lua,transfer2.lua ${uuid} conf_enter_number::XML::conf-xfer@${domain_name} conf_enter_to::XML::conf-xfer@${domain_name}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"conf-xfer,##,api:lua,transfer2.lua ${uuid} conf_enter_number::XML::conf-xfer@${domain_name} ::KILL::\"/>\n\t\t<action application=\"bind_digit_action\" data=\"conf-xfer,*#,api:lua,transfer2.lua ${uuid} conf_add_end::XML::conf-xfer@${domain_name} ::KILL::\"/>\n\t\t<action application=\"bind_digit_action\" data=\"conf,*#,exec:execute_extension,conf_add_begin XML conf-xfer@${domain_name}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"none,NONE,api:sleep,1\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=true\"/>\n\t\t<action application=\"transfer\" data=\"conf_enter_number XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_add_end$\" break=\"on-true\">\n\t\t<action application=\"digit_action_set_realm\" data=\"conf\"/>\n\t\t<action application=\"set\" data=\"api_result=${conference(${conf_xfer_number} mute ${conference_member_id})}\"/>\n\t\t<action application=\"conference\" data=\"${conf_xfer_number}@page\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_enter_number$\" break=\"on-true\">\n\t\t<action application=\"digit_action_set_realm\" data=\"none\"/>\n\t\t<action application=\"read\" data=\"2 11 'tone_stream://%(10000,0,350,440)' target_num 30000 #\"/>\n\t\t<action application=\"execute_extension\" data=\"conf_bridge_${target_num} XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_bridge_$\" break=\"on-true\">\n\t\t<action application=\"execute_extension\" data=\"conf_add_end  XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_bridge_\\*$\" break=\"on-true\">\n\t\t<action application=\"execute_extension\" data=\"conf_add_end XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_bridge_(\\d{2,7})$\" break=\"on-true\">\n\t\t<action application=\"digit_action_set_realm\" data=\"conf-xfer\"/>\n\t\t<action application=\"bridge\" data=\"{conf_xfer_number=${conf_xfer_number},transfer_after_bridge=conf_enter_to:XML:conf-xfer@${domain_name}}user/$1@${domain_name}\"/>\n\t\t<action application=\"execute_extension\" data=\"conf_enter_number  XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_bridge_\" break=\"on-true\">\n\t\t<action application=\"playback\" data=\"voicemail/vm-that_was_an_invalid_ext.wav\"/>\n\t\t<action application=\"execute_extension\" data=\"conf_enter_number XML conf-xfer@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_enter_to$\" break=\"on-true\">\n\t\t<action application=\"unbind_meta_app\" data=\"\"/>\n\t\t<action application=\"bind_digit_action\" data=\"conf,*#,exec:execute_extension,conf_add_begin XML conf-xfer@${domain_name}\"/>\n\t\t<action application=\"digit_action_set_realm\" data=\"conf\"/>\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"playback\" data=\"tone_stream://L=1;%(500, 0, 640)\"/>\n\t\t<action application=\"conference\" data=\"${conf_xfer_number}@page\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^conf_xfer_from_dialplan$\">\n\t\t<action application=\"lua\" data=\"transfer2.lua ${uuid} conf_add_begin::XML::conf-xfer@${domain_name} conf_enter_to::XML::conf-xfer@${domain_name}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^0$|^operator$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "transfer_context=${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "export"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "4 ab s execute_extension::att_xfer XML ${domain_name}",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_meta_app"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "5 ab s execute_extension::xfer_vm XML ${domain_name}",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_meta_app"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "domain_name=${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${operator} XML ${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "transfer"
+    }
+   ],
+   "row": {
+    "app_uuid": "0e1cd2d7-9d84-4959-8b6c-0cb23de4de59",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "operator",
+    "dialplan_number": "0",
+    "dialplan_order": 480,
+    "dialplan_xml": "<extension name=\"operator\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^0$|^operator$\">\n\t\t<action application=\"export\" data=\"transfer_context=${domain_name}\"/>\n\t\t<action application=\"set\" data=\"domain_name=${domain_name}\"/>\n\t\t<action application=\"transfer\" data=\"${operator} XML ${domain_name}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*8$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^(.+)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${sip_h_X-intercept_uuid}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "$1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "intercept"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": null
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "intercept_group.lua inbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "15332e83-12f5-44d3-8472-633736eb4b9b",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "group-intercept",
+    "dialplan_number": "*8",
+    "dialplan_order": 230,
+    "dialplan_xml": "<extension name=\"group-intercept\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*8$\"/>\n\t<condition field=\"${sip_h_X-intercept_uuid}\" expression=\"^(.+)$\" break=\"on-true\">\n\t\t<action application=\"intercept\" data=\"$1\"/>\n\t</condition>\n\t<condition field=\"\" expression=\"\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"lua\" data=\"intercept_group.lua inbound\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*0(.*)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "permissions=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua speed_dial $1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "1a4a2611-01e3-4582-982b-4ada4d314ea3",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "speed_dial",
+    "dialplan_number": "*0[ext]",
+    "dialplan_order": 70,
+    "dialplan_xml": "<extension name=\"speed_dial\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*0(.*)$\">\n\t\t<action application=\"set\" data=\"permissions=false\"/>\n\t\t<action application=\"lua\" data=\"app.lua speed_dial $1\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*8(\\d{2,7})$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "destinations=$1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "mute=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "check_destination_status=false",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "moderator=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "page.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "1b224444-de8b-448d-b2d1-19feaac3effa",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "page-extension",
+    "dialplan_number": "*8[ext]",
+    "dialplan_order": 250,
+    "dialplan_xml": "<extension name=\"page-extension\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*8(\\d{2,7})$\">\n\t\t<action application=\"set\" data=\"destinations=$1\"/>\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"set\" data=\"mute=true\"/>\n\t\t<action application=\"set\" data=\"moderator=false\"/>\n\t\t<action application=\"lua\" data=\"page.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*724$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "caller_id_name=Page",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "caller_id_number=",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "destinations=101-103,105",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "moderator=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "mute=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "delay=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "check_destination_status=false",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "api_hangup_hook=conference page-${destination_number}@${domain_name} hup all",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "execute_on_answer=sched_hangup +80 allotted_timeout",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "page.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "2011c518-696d-4878-a9b2-b217b6311311",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "page",
+    "dialplan_number": "*724",
+    "dialplan_order": 240,
+    "dialplan_xml": "<extension name=\"page\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*724$\">\n\t\t<action application=\"set\" data=\"caller_id_name=Page\"/>\n\t\t<action application=\"set\" data=\"caller_id_number=\"/>\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"set\" data=\"destinations=101-103,105\"/>\n\t\t<action application=\"set\" data=\"moderator=false\"/>\n\t\t<action application=\"set\" data=\"mute=true\"/>\n\t\t<action application=\"set\" data=\"delay=false\"/>\n\t\t<action application=\"lua\" data=\"page.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^nway",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${destination_number}@${domain_name}+flags{mintwo}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "conference"
+    }
+   ],
+   "row": {
+    "app_uuid": "20617852-b069-4ace-9137-3d6a16588f6f",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "nway_conference",
+    "dialplan_number": "nway",
+    "dialplan_order": 570,
+    "dialplan_xml": "<extension name=\"nway_conference\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^nway\">\n\t\t<action application=\"conference\" data=\"${destination_number}@${domain_name}+flags{mintwo}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(?:park\\+)?(59[0-9][0-9])$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "5900@${context} $1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "valet_park"
+    }
+   ],
+   "row": {
+    "app_uuid": "242130d4-61d6-4daf-9dd1-b139a2b3b166",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "valet_park_out",
+    "dialplan_number": "5901-5999",
+    "dialplan_order": 475,
+    "dialplan_xml": "<extension name=\"valet_park_out\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^(?:park\\+)?(59[0-9][0-9])$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"valet_park\" data=\"5900@${context} $1\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^\\*\\*(\\d+)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "intercept.lua $1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*\\*$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^(.+)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${sip_h_X-intercept_uuid}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "$1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "intercept"
+    }
+   ],
+   "row": {
+    "app_uuid": "2b7b2f82-edfe-4339-8cc5-7d0cf36e1e68",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "intercept-ext",
+    "dialplan_number": "**[ext]",
+    "dialplan_order": 290,
+    "dialplan_xml": "<extension name=\"intercept-ext\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*\\*(\\d+)$\" break=\"on-true\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"lua\" data=\"intercept.lua $1\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^\\*\\*$\"/>\n\t<condition field=\"${sip_h_X-intercept_uuid}\" expression=\"^(.+)$\" break=\"on-true\">\n\t\t<action application=\"intercept\" data=\"$1\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(park\\+)?(5900)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_announce_slot=disable",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_hold_music=${hold_music}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_orbit_exten=${referred_by_user}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_timeout=900",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "5900@${context} auto in 5901 5999",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "valet_park"
+    }
+   ],
+   "row": {
+    "app_uuid": "2ed78bcf-0b40-485d-9815-aa0568dd4edc",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "valet_park_in",
+    "dialplan_number": "5900",
+    "dialplan_order": 470,
+    "dialplan_xml": "<extension name=\"valet_park_in\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^(park\\+)?(5900)$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"valet_hold_music=${hold_music}\"/>\n\t\t<action application=\"set\" data=\"valet_parking_orbit_exten=${referred_by_user}\"/>\n\t\t<action application=\"set\" data=\"valet_parking_timeout=900\"/>\n\t\t<action application=\"valet_park\" data=\"5900@${context} auto in 5901 5999\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${hold_music}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "hold_music=${user_data ${destination_number}@${domain_name} var hold_music}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "3ace0990-ef23-45b2-a81d-a5857a671e74",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "user_hold_music",
+    "dialplan_number": null,
+    "dialplan_order": 80,
+    "dialplan_xml": "<extension name=\"user_hold_music\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${user_exists}\" expression=\"true\"/>\n\t<condition field=\"${hold_music}\" expression=\"^$\"/>\n\t<condition field=\"${from_user_exists}\" expression=\"false\">\n\t\t<action application=\"set\" data=\"hold_music=${user_data ${destination_number}@${domain_name} var hold_music}\" inline=\"true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*(3472)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "dialplan_context=${context}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound_caller_id_name=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound_caller_id_number=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "predefined_destination=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fallback_destination=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "digit_min_length=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "digit_max_length=",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "disa.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "3ade2d9a-f55d-4240-bb60-b4a3ab36951c",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "disa",
+    "dialplan_number": "*3472",
+    "dialplan_order": 420,
+    "dialplan_xml": "<extension name=\"disa\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*(3472)$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"set\" data=\"dialplan_context=${context}\"/>\n\t\t<action application=\"lua\" data=\"disa.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^.+$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${sip_refer_to}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "sip:(.*)@(.*?)(?::\\d+)?\\>",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${sip_refer_to}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "referred_by_host=$2",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "sip:(.*)@(.*?)(?::\\d+)?\\>",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${sip_h_Referred-By}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "referred_by_user=$1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^.+$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${referred_by_user}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_context=${referred_by_host}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_context=${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 70,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_in_use=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 75,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_lot=$2",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 90,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^.+$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 95,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${referred_by_user}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_in_use=${regex ${valet_info park@${valet_context}}|\\*${park_lot}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 100,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^(park)?\\+?\\*(59[0-9][0-9])$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 110,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_in_use=${regex ${valet_info park@${domain_name}}|\\*${park_lot}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 115,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^true:.+$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 125,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${park_in_use}:${referred_by_user}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "hangup_after_bridge=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 130,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_after_bridge=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 135,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "continue_on_fail=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 140,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "effective_caller_id_name=${caller_id_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 145,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "effective_caller_id_number=${caller_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 150,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "user/${referred_by_user}@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 155,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bridge"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 165,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${park_in_use}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park_uuid=${regex(${valet_info park@${domain_name}}|extension\\suuid=.([0-9a-f-]{36})..\\*${park_lot}..extension|%1|n)}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 170,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "callee_id_name=${uuid_getvar ${park_uuid} caller_id_name} callee_id_number=${uuid_getvar ${park_uuid} caller_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 175,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "multiset"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "effective_caller_id_name=${callee_id_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 180,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "effective_caller_id_number=${callee_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 185,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${uuid_setvar ${park_uuid} effective_caller_id_name ${callee_id_name}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 190,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "eval"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${uuid_setvar ${park_uuid} effective_caller_id_number ${callee_id_number}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 195,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "eval"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${uuid_setvar ${park_uuid} park_uuid ${park_uuid}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 200,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "eval"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "nolocal:park_uuid=${park_uuid}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 205,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "export"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "nolocal:effective_caller_id_name=${callee_id_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 210,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "export"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "nolocal:effective_caller_id_number=${callee_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 215,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "export"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "sip_h_P-Asserted-Identity=${callee_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 220,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "ignore_display_updates=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 225,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park@${domain_name} *${park_lot}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 230,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "valet_park"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "effective_caller_id_name=${cond ${regex ${direction} | inbound} == true ? 'park#${caller_id_name}' : 'park#${callee_id_name}'}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 235,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_timeout=900",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 240,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_hold_music=${hold_music}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 245,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_orbit_exten=${cond ${regex ${referred_by_user} | ^$} == true ? ${sip_from_user} : ${referred_by_user}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 250,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 255,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "park@${valet_context} *${park_lot}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 260,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "valet_park"
+    }
+   ],
+   "row": {
+    "app_uuid": "3cc8363d-5ce3-48aa-8ac1-143cf297c4f7",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "valet_park",
+    "dialplan_number": "park+*5901-*5999",
+    "dialplan_order": 470,
+    "dialplan_xml": "<extension name=\"valet_park\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$\" break=\"never\"/>\n\t<condition field=\"${sip_refer_to}\" expression=\"^.+$\" break=\"never\"/>\n\t<condition field=\"${sip_refer_to}\" expression=\"sip:(.*)@(.*?)(?::\\d+)?\\>\" break=\"never\">\n\t\t<action application=\"set\" data=\"referred_by_host=$2\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${sip_h_Referred-By}\" expression=\"sip:(.*)@(.*?)(?::\\d+)?\\>\" break=\"never\">\n\t\t<action application=\"set\" data=\"referred_by_user=$1\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$\" break=\"never\"/>\n\t<condition field=\"${referred_by_user}\" expression=\"^.+$\" break=\"never\">\n\t\t<action application=\"set\" data=\"valet_context=${referred_by_host}\" inline=\"true\"/>\n\t\t<anti-action application=\"set\" data=\"valet_context=${domain_name}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$\" break=\"never\">\n\t\t<action application=\"set\" data=\"park_in_use=false\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"park_lot=$2\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^(park)?\\+?\\*(59(0[1-9]|[1-9][0-9]))$\"/>\n\t<condition field=\"${referred_by_user}\" expression=\"^.+$\" break=\"never\">\n\t\t<action application=\"set\" data=\"park_in_use=${regex ${valet_info park@${valet_context}}|\\*${park_lot}}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^(park)?\\+?\\*(59[0-9][0-9])$\" break=\"never\">\n\t\t<action application=\"set\" data=\"park_in_use=${regex ${valet_info park@${domain_name}}|\\*${park_lot}}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${park_in_use}:${referred_by_user}\" expression=\"^true:.+$\" break=\"on-true\">\n\t\t<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n\t\t<action application=\"set\" data=\"park_after_bridge=false\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=false\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${caller_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${caller_id_number}\"/>\n\t\t<action application=\"bridge\" data=\"user/${referred_by_user}@${domain_name}\"/>\n\t</condition>\n\t<condition field=\"${park_in_use}\" expression=\"true\" break=\"never\">\n\t\t<action application=\"set\" data=\"park_uuid=${regex(${valet_info park@${domain_name}}|extension\\suuid=.([0-9a-f-]{36})..\\*${park_lot}..extension|%1|n)}\"/>\n\t\t<action application=\"multiset\" data=\"callee_id_name=${uuid_getvar ${park_uuid} caller_id_name} callee_id_number=${uuid_getvar ${park_uuid} caller_id_number}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${callee_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${callee_id_number}\"/>\n\t\t<action application=\"eval\" data=\"${uuid_setvar ${park_uuid} effective_caller_id_name ${callee_id_name}}\"/>\n\t\t<action application=\"eval\" data=\"${uuid_setvar ${park_uuid} effective_caller_id_number ${callee_id_number}}\"/>\n\t\t<action application=\"eval\" data=\"${uuid_setvar ${park_uuid} park_uuid ${park_uuid}}\"/>\n\t\t<action application=\"export\" data=\"nolocal:park_uuid=${park_uuid}\"/>\n\t\t<action application=\"export\" data=\"nolocal:effective_caller_id_name=${callee_id_name}\"/>\n\t\t<action application=\"export\" data=\"nolocal:effective_caller_id_number=${callee_id_number}\"/>\n\t\t<action application=\"set\" data=\"sip_h_P-Asserted-Identity=${callee_id_number}\"/>\n\t\t<action application=\"set\" data=\"ignore_display_updates=true\"/>\n\t\t<action application=\"valet_park\" data=\"park@${domain_name} *${park_lot}\"/>\n\t\t<anti-action application=\"set\" data=\"effective_caller_id_name=${cond ${regex ${direction} | inbound} == true ? 'park#${caller_id_name}' : 'park#${callee_id_name}'}\" inline=\"true\"/>\n\t\t<anti-action application=\"set\" data=\"valet_parking_timeout=900\"/>\n\t\t<anti-action application=\"set\" data=\"valet_hold_music=${hold_music}\"/>\n\t\t<anti-action application=\"set\" data=\"valet_parking_orbit_exten=${cond ${regex ${referred_by_user} | ^$} == true ? ${sip_from_user} : ${referred_by_user}}\"/>\n\t\t<anti-action application=\"answer\" data=\"\"/>\n\t\t<anti-action application=\"valet_park\" data=\"park@${valet_context} *${park_lot}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*(732)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "recording_id=",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "recording_prefix=recording",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_append=false",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_ext=wav",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "recordings.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "430737df-5385-42d1-b933-22600d3fb79e",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "recordings",
+    "dialplan_number": "*732",
+    "dialplan_order": 400,
+    "dialplan_xml": "<extension name=\"recordings\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*(732)$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"set\" data=\"recording_id=\"/>\n\t\t<action application=\"set\" data=\"recording_prefix=recording\"/>\n\t\t<action application=\"set\" data=\"record_append=false\"/>\n\t\t<action application=\"set\" data=\"record_ext=wav\"/>\n\t\t<action application=\"lua\" data=\"recordings.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^all$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 65,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 75,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 85,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 90,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 100,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "from_user_record=${user_data ${sip_from_user}@${sip_from_host} var user_record}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 4,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 105,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 115,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^all$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 120,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 5,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 125,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 135,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 140,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 145,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 6,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 150,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 160,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 165,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 170,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 7,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 175,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 185,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 190,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 195,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_record}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_session=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 8,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 200,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 9,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 210,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_session}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 9,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 215,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 9,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 220,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 10,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 230,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_session}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 10,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 235,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo_swap=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 10,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 240,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 11,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 250,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_session}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 11,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 255,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 11,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 260,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 270,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_path}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 275,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_session}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 280,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_name=${uuid}.${record_ext}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 285,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${record_path}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 290,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "mkdir"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*5,api:uuid_record,${uuid} mask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 295,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*6,api:uuid_record,${uuid} unmask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 300,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_append=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 305,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_in_progress=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 310,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "recording_follow_transfer=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 315,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "uuid_record_result=${uuid_record ${uuid} start ${record_path}/${record_name}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": "false",
+     "dialplan_detail_order": 320,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_answer_req=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 325,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${record_path}/${record_name}",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 12,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 330,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "record_session"
+    }
+   ],
+   "row": {
+    "app_uuid": "43539dd3-d555-4498-835a-3245a0b184ca",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "user_record",
+    "dialplan_number": null,
+    "dialplan_order": 50,
+    "dialplan_xml": "<extension name=\"user_record\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${user_record}\" expression=\"^all$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^inbound$\" break=\"never\"/>\n\t<condition field=\"${user_record}\" expression=\"^inbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^outbound$\" break=\"never\"/>\n\t<condition field=\"${user_record}\" expression=\"^outbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^local$\" break=\"never\"/>\n\t<condition field=\"${user_record}\" expression=\"^local$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${from_user_exists}\" expression=\"^true$\" break=\"never\">\n\t\t<action application=\"set\" data=\"from_user_record=${user_data ${sip_from_user}@${sip_from_host} var user_record}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${from_user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${from_user_record}\" expression=\"^all$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${from_user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^inbound$\" break=\"never\"/>\n\t<condition field=\"${from_user_record}\" expression=\"^inbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${from_user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^outbound$\" break=\"never\"/>\n\t<condition field=\"${from_user_record}\" expression=\"^outbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${from_user_exists}\" expression=\"^true$\" break=\"never\"/>\n\t<condition field=\"${call_direction}\" expression=\"^local$\" break=\"never\"/>\n\t<condition field=\"${from_user_record}\" expression=\"^local$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_session=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${record_session}\" expression=\"^true$\"/>\n\t<condition field=\"${call_direction}\" expression=\"^inbound\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${record_session}\" expression=\"^true$\"/>\n\t<condition field=\"${call_direction}\" expression=\"^outbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo_swap=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${record_session}\" expression=\"^true$\"/>\n\t<condition field=\"${call_direction}\" expression=\"^local$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${record_path}\" expression=\"^$\"/>\n\t<condition field=\"${record_session}\" expression=\"^true$\">\n\t\t<action application=\"set\" data=\"record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"record_name=${uuid}.${record_ext}\" inline=\"true\"/>\n\t\t<action application=\"mkdir\" data=\"${record_path}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*5,api:uuid_record,${uuid} mask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*6,api:uuid_record,${uuid} unmask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self\"/>\n\t\t<action application=\"set\" data=\"record_append=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"record_in_progress=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"recording_follow_transfer=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"uuid_record_result=${uuid_record ${uuid} start ${record_path}/${record_name}}\" inline=\"false\"/>\n\t\t<action application=\"set\" data=\"record_answer_req=true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(inbound|outbound)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "hash inbound ${domain_name} ${limit_max} !USER_BUSY",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "limit"
+    }
+   ],
+   "row": {
+    "app_uuid": "4670c44c-45dd-4bae-97ba-b0dfe0aca639",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "call-limit",
+    "dialplan_number": null,
+    "dialplan_order": 25,
+    "dialplan_xml": "<extension name=\"call-limit\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_direction}\" expression=\"^(inbound|outbound)$\">\n\t\t<action application=\"limit\" data=\"hash inbound ${domain_name} ${limit_max} !USER_BUSY\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${hold_music}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "hold_music=local_stream://default",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "5c6f066d-1637-4b05-b896-979a8a5595f0",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "default_hold_music",
+    "dialplan_number": null,
+    "dialplan_order": 82,
+    "dialplan_xml": "<extension name=\"default_hold_music\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${hold_music}\" expression=\"^$\">\n\t\t<action application=\"set\" data=\"hold_music=local_stream://default\" inline=\"true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^\\*75$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "enabled=toggle",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "ring_group_number=",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "forward_destination=",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "forward_reset=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app/ring_groups/resources/scripts/call_forward.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "738cba74-4fa1-4e85-9c50-1bbdbc25346c",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "ring-group-forward",
+    "dialplan_number": "*75",
+    "dialplan_order": 495,
+    "dialplan_xml": "<extension name=\"ring-group-forward\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*75$\" break=\"on-true\">\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"set\" data=\"enabled=toggle\"/>\n\t\t<action application=\"set\" data=\"ring_group_number=\"/>\n\t\t<action application=\"set\" data=\"forward_destination=\"/>\n\t\t<action application=\"set\" data=\"forward_reset=true\"/>\n\t\t<action application=\"lua\" data=\"app/ring_groups/resources/scripts/call_forward.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "inbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua caller_id database",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "74a025d2-0c59-492b-955f-e31cdc46c981",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "caller_id",
+    "dialplan_number": null,
+    "dialplan_order": 80,
+    "dialplan_xml": "<extension name=\"caller_id\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_direction}\" expression=\"inbound\">\n\t\t<action application=\"lua\" data=\"app.lua caller_id database\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${default_language}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "default_language=en",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "default_dialect=us",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "default_voice=callie",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "7aeb5e2d-8ee7-4ea6-b6d7-e93096c2fe4f",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "default_language",
+    "dialplan_number": null,
+    "dialplan_order": 75,
+    "dialplan_xml": "<extension name=\"default_language\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${default_language}\" expression=\"^$\" break=\"never\">\n\t\t<action application=\"set\" data=\"default_language=en\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"default_dialect=us\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"default_voice=callie\" inline=\"true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bind_target=self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bind_action_target=self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bind_target=peer",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bind_action_target=peer",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "anti-action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": null
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*1,exec:execute_extension,dx XML ${context},${bind_target},${bind_action_target}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*3,exec:execute_extension,cf XML ${context},${bind_target},${bind_action_target}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*4,exec:execute_extension,att_xfer XML ${context},${bind_target},${bind_action_target}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "digit_action_set_realm"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 65,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 70,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${from_user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bridge_pre_execute_bleg_app=execute_extension",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 75,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "bridge_pre_execute_bleg_data='m:^:   bind_digit_action:local,*1,exec:execute_extension,dx,self,self^   bind_digit_action:local,*3,exec:execute_extension,cf,self,self^   bind_digit_action:local,*4,exec:execute_extension,att_xfer,self,self' inline",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "7e007a4d-886b-4cdf-81f4-da9eb4689f1c",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "bind_digit_action",
+    "dialplan_number": null,
+    "dialplan_order": 85,
+    "dialplan_xml": "<extension name=\"bind_digit_action\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${from_user_exists}\" expression=\"true\" break=\"never\">\n\t\t<action application=\"set\" data=\"bind_target=self\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"bind_action_target=self\" inline=\"true\"/>\n\t\t<anti-action application=\"set\" data=\"bind_target=peer\" inline=\"true\"/>\n\t\t<anti-action application=\"set\" data=\"bind_action_target=peer\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"\" expression=\"\">\n\t\t<action application=\"bind_digit_action\" data=\"local,*1,exec:execute_extension,dx XML ${context},${bind_target},${bind_action_target}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*3,exec:execute_extension,cf XML ${context},${bind_target},${bind_action_target}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*4,exec:execute_extension,att_xfer XML ${context},${bind_target},${bind_action_target}\"/>\n\t\t<action application=\"digit_action_set_realm\" data=\"local\"/>\n\t</condition>\n\t<condition field=\"${user_exists}\" expression=\"true\"/>\n\t<condition field=\"${from_user_exists}\" expression=\"true\">\n\t\t<action application=\"set\" data=\"bridge_pre_execute_bleg_app=execute_extension\"/>\n\t\t<action application=\"set\" data=\"bridge_pre_execute_bleg_data='m:^:   bind_digit_action:local,*1,exec:execute_extension,dx,self,self^   bind_digit_action:local,*3,exec:execute_extension,cf,self,self^   bind_digit_action:local,*4,exec:execute_extension,att_xfer,self,self' inline\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${user_exists}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_simo=1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_timeout=1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_lag=1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_destroy_after_use=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_music=local_stream://default",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "result=${fifo_member(add ${destination_number}@${domain_name} {fifo_member_wait=nowait}user/${destination_number}@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${destination_number}@${domain_name} in",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "fifo"
+    }
+   ],
+   "row": {
+    "app_uuid": "854df474-bf40-419e-9ba7-3bd27a52d98a",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "extension_queue",
+    "dialplan_number": null,
+    "dialplan_order": 560,
+    "dialplan_xml": "<extension name=\"extension_queue\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${user_exists}\" expression=\"^true$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"fifo_simo=1\"/>\n\t\t<action application=\"set\" data=\"fifo_timeout=1\"/>\n\t\t<action application=\"set\" data=\"fifo_lag=1\"/>\n\t\t<action application=\"set\" data=\"fifo_destroy_after_use=true\"/>\n\t\t<action application=\"set\" data=\"fifo_music=local_stream://default\"/>\n\t\t<action application=\"set\" data=\"result=${fifo_member(add ${destination_number}@${domain_name} {fifo_member_wait=nowait}user/${destination_number}@${domain_name}\"/>\n\t\t<action application=\"fifo\" data=\"${destination_number}@${domain_name} in\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${emergency_caller_id_name}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "emergency_caller_id_name=${default_emergency_caller_id_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${emergency_caller_id_number}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "emergency_caller_id_number=${default_emergency_caller_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${loopback_leg}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${outbound_caller_id_name}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound_caller_id_name=${default_outbound_caller_id_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 70,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 75,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${loopback_leg}"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${outbound_caller_id_number}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "outbound_caller_id_number=${default_outbound_caller_id_number}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 85,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "9660e536-976d-47cb-872e-85957c51bd3d",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "default_caller_id",
+    "dialplan_number": null,
+    "dialplan_order": 80,
+    "dialplan_xml": "<extension name=\"default_caller_id\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_direction}\" expression=\"outbound\"/>\n\t<condition field=\"${emergency_caller_id_name}\" expression=\"^$\" break=\"never\">\n\t\t<action application=\"set\" data=\"emergency_caller_id_name=${default_emergency_caller_id_name}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${call_direction}\" expression=\"outbound\"/>\n\t<condition field=\"${emergency_caller_id_number}\" expression=\"^$\" break=\"never\">\n\t\t<action application=\"set\" data=\"emergency_caller_id_number=${default_emergency_caller_id_number}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${call_direction}\" expression=\"outbound\"/>\n\t<condition field=\"${loopback_leg}\" expression=\"^$\"/>\n\t<condition field=\"${outbound_caller_id_name}\" expression=\"^$\" break=\"never\">\n\t\t<action application=\"set\" data=\"outbound_caller_id_name=${default_outbound_caller_id_name}\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${call_direction}\" expression=\"outbound\"/>\n\t<condition field=\"${loopback_leg}\" expression=\"^$\"/>\n\t<condition field=\"${outbound_caller_id_number}\" expression=\"^$\" break=\"never\">\n\t\t<action application=\"set\" data=\"outbound_caller_id_number=${default_outbound_caller_id_number}\" inline=\"true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": null
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "origination_callee_id_name=${caller_destination}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "export"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "operator=1000",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "9f356fe7-8cf8-4c14-8fe2-6daf89304458",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "domain-variables",
+    "dialplan_number": null,
+    "dialplan_order": 20,
+    "dialplan_xml": "<extension name=\"domain-variables\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"\" expression=\"\">\n\t\t<action application=\"export\" data=\"origination_callee_id_name=${caller_destination}\"/>\n\t\t<action application=\"set\" data=\"operator=1000\" inline=\"true\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(inbound|outbound)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua call_block",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "b1b31930-d0ee-4395-a891-04df94599f1f",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "call_block",
+    "dialplan_number": null,
+    "dialplan_order": 40,
+    "dialplan_xml": "<extension name=\"call_block\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_direction}\" expression=\"^(inbound|outbound)$\">\n\t\t<action application=\"lua\" data=\"app.lua call_block\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^true$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_screen_enabled}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^inbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "call_screen_file=/tmp/${domain_name}-call_screen-${uuid}.${record_ext}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "1000",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "sleep"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "voicemail_record_name",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "phrase"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "tone_stream://%(500, 0, 640)",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "playback"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "playback_terminators=#*0123456789",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${call_screen_file} 7 200 2",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "record"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "group_confirm_key=1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fail_on_single_reject=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "group_confirm_file=phrase:screen_confirm:${call_screen_file}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    }
+   ],
+   "row": {
+    "app_uuid": "b26a08a5-a062-42ca-b90f-d47f905dd876",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "call_screen",
+    "dialplan_number": "[ext]",
+    "dialplan_order": 495,
+    "dialplan_xml": "<extension name=\"call_screen\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_screen_enabled}\" expression=\"^true$\"/>\n\t<condition field=\"${call_direction}\" expression=\"^inbound$\">\n\t\t<action application=\"set\" data=\"call_screen_file=/tmp/${domain_name}-call_screen-${uuid}.${record_ext}\" inline=\"true\"/>\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"sleep\" data=\"1000\"/>\n\t\t<action application=\"phrase\" data=\"voicemail_record_name\"/>\n\t\t<action application=\"playback\" data=\"tone_stream://%(500, 0, 640)\"/>\n\t\t<action application=\"set\" data=\"playback_terminators=#*0123456789\"/>\n\t\t<action application=\"record\" data=\"${call_screen_file} 7 200 2\"/>\n\t\t<action application=\"set\" data=\"group_confirm_key=1\"/>\n\t\t<action application=\"set\" data=\"fail_on_single_reject=true\"/>\n\t\t<action application=\"set\" data=\"group_confirm_file=phrase:screen_confirm:${call_screen_file}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^(park\\+)?\\*(5900)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_announce_slot=enable",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_hold_music=${hold_music}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_orbit_exten=${referred_by_user}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_timeout=900",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_direction=in",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "valet_parking_display=enable",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua valet_park",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "c192ee50-084d-40d8-8d9a-6959369382c8",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "valet_park_auto",
+    "dialplan_number": "park+*5900",
+    "dialplan_order": 470,
+    "dialplan_xml": "<extension name=\"valet_park_auto\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^(park\\+)?\\*(5900)$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"valet_hold_music=${hold_music}\"/>\n\t\t<action application=\"set\" data=\"valet_parking_orbit_exten=${referred_by_user}\"/>\n\t\t<action application=\"set\" data=\"valet_parking_timeout=900\"/>\n\t\t<action application=\"set\" data=\"valet_parking_direction=in\"/>\n\t\t<action application=\"set\" data=\"valet_parking_display=enable\"/>\n\t\t<action application=\"lua\" data=\"app.lua valet_park\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "on-true",
+     "dialplan_detail_data": "^\\*11$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "reboot=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "action=login",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua provision",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*12$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "reboot=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "action=logout",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "app.lua provision",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "d31d267d-7235-4887-a01b-d59f3a1dfcca",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "provision",
+    "dialplan_number": "*11,*12",
+    "dialplan_order": 220,
+    "dialplan_xml": "<extension name=\"provision\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*11$\" break=\"on-true\">\n\t\t<action application=\"set\" data=\"reboot=true\"/>\n\t\t<action application=\"set\" data=\"action=login\"/>\n\t\t<action application=\"lua\" data=\"app.lua provision\"/>\n\t</condition>\n\t<condition field=\"destination_number\" expression=\"^\\*12$\">\n\t\t<action application=\"set\" data=\"reboot=true\"/>\n\t\t<action application=\"set\" data=\"action=logout\"/>\n\t\t<action application=\"lua\" data=\"app.lua provision\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^inbound",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^outbound$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo_swap=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 1,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": "never",
+     "dialplan_detail_data": "^local$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${call_direction}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_stereo=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 2,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 50,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "${record_path}"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 55,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_name=${uuid}.${record_ext}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 60,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${record_path}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 65,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "mkdir"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*5,api:uuid_record,${uuid} mask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 70,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "local,*6,api:uuid_record,${uuid} unmask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 75,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "bind_digit_action"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_append=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 80,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_in_progress=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 85,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "recording_follow_transfer=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "true",
+     "dialplan_detail_order": 90,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "uuid_record_result=${uuid_record ${uuid} start ${record_path}/${record_name}}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": "false",
+     "dialplan_detail_order": 95,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "record_answer_req=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 100,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "${record_path}/${record_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 3,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 105,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "record_session"
+    }
+   ],
+   "row": {
+    "app_uuid": "d83d8d76-413b-4a2e-aae0-bedf988833f0",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": true,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": false,
+    "dialplan_name": "record_all",
+    "dialplan_number": null,
+    "dialplan_order": 50,
+    "dialplan_xml": "<extension name=\"record_all\" continue=\"1\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"${call_direction}\" expression=\"^inbound\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${call_direction}\" expression=\"^outbound$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo_swap=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${call_direction}\" expression=\"^local$\" break=\"never\">\n\t\t<action application=\"set\" data=\"record_stereo=true\" inline=\"true\"/>\n\t</condition>\n\t<condition field=\"${record_path}\" expression=\"^$\">\n\t\t<action application=\"set\" data=\"record_path=${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"record_name=${uuid}.${record_ext}\" inline=\"true\"/>\n\t\t<action application=\"mkdir\" data=\"${record_path}\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*5,api:uuid_record,${uuid} mask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self\"/>\n\t\t<action application=\"bind_digit_action\" data=\"local,*6,api:uuid_record,${uuid} unmask ${recordings_dir}/${domain_name}/archive/${strftime(%Y)}/${strftime(%b)}/${strftime(%d)}/${uuid}.${record_ext},both,self\"/>\n\t\t<action application=\"set\" data=\"record_append=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"record_in_progress=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"recording_follow_transfer=true\" inline=\"true\"/>\n\t\t<action application=\"set\" data=\"uuid_record_result=${uuid_record ${uuid} start ${record_path}/${record_name}}\" inline=\"false\"/>\n\t\t<action application=\"set\" data=\"record_answer_req=true\"/>\n\t\t<action application=\"record_session\" data=\"${record_path}/${record_name}\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*(925)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "wakeup_call_sound=${sounds_dir}/${default_language}/${default_dialect}/${default_voice}/ivr/ivr-wakey_wakey_sunshine.wav",
+     "dialplan_detail_enabled": false,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "time_zone_offset=-7",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "wakeup.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "e27abe68-41c0-4188-bb0f-67d93de0c610",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "wake-up",
+    "dialplan_number": "*925",
+    "dialplan_order": 440,
+    "dialplan_xml": "<extension name=\"wake-up\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*(925)$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"time_zone_offset=-7\"/>\n\t\t<action application=\"lua\" data=\"wakeup.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*33(\\d{2,7})$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": null,
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "answer"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "pin_number=@@PIN@@",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "eavesdrop.lua $1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "e944af7e-8fcc-429b-a32f-0dcdce1585d8",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "eavesdrop",
+    "dialplan_number": "*33[ext]",
+    "dialplan_order": 260,
+    "dialplan_xml": "<extension name=\"eavesdrop\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*33(\\d{2,7})$\">\n\t\t<action application=\"answer\" data=\"\"/>\n\t\t<action application=\"set\" data=\"pin_number=@@PIN@@\"/>\n\t\t<action application=\"lua\" data=\"eavesdrop.lua $1\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  },
+  {
+   "details": [
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "^\\*800(.*)$",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 5,
+     "dialplan_detail_tag": "condition",
+     "dialplan_detail_type": "destination_number"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_music=$${hold_music}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 10,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "extension_queue=queue_$1@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 15,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_simo=1",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 20,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_timeout=30",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 25,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_lag=10",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 30,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_destroy_after_use=true",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 35,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "fifo_extension_member=$1@${domain_name}",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 40,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "set"
+    },
+    {
+     "dialplan_detail_break": null,
+     "dialplan_detail_data": "extension_queue.lua",
+     "dialplan_detail_enabled": true,
+     "dialplan_detail_group": 0,
+     "dialplan_detail_inline": null,
+     "dialplan_detail_order": 45,
+     "dialplan_detail_tag": "action",
+     "dialplan_detail_type": "lua"
+    }
+   ],
+   "row": {
+    "app_uuid": "eb837d10-890d-11e3-baa8-0800200c9a66",
+    "dialplan_context": "@@DOMAIN_NAME@@",
+    "dialplan_continue": null,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "number_queue",
+    "dialplan_number": "*800[ext]",
+    "dialplan_order": 290,
+    "dialplan_xml": "<extension name=\"number_queue\" continue=\"\" uuid=\"@@DIALPLAN_UUID@@\">\n\t<condition field=\"destination_number\" expression=\"^\\*800(.*)$\">\n\t\t<action application=\"set\" data=\"fifo_music=${hold_music}\"/>\n\t\t<action application=\"set\" data=\"extension_queue=queue_$1@${domain_name}\"/>\n\t\t<action application=\"set\" data=\"fifo_simo=1\"/>\n\t\t<action application=\"set\" data=\"fifo_timeout=30\"/>\n\t\t<action application=\"set\" data=\"fifo_lag=10\"/>\n\t\t<action application=\"set\" data=\"fifo_destroy_after_use=true\"/>\n\t\t<action application=\"set\" data=\"fifo_extension_member=$1@${domain_name}\"/>\n\t\t<action application=\"lua\" data=\"extension_queue.lua\"/>\n\t</condition>\n</extension>",
+    "hostname": null
+   }
+  }
+ ],
+ "fusionpbx": "5.5.12",
+ "fusionpbx_commit": "0d7a9866f98cf63b9e1d6f5e8db52fc72f1b6049",
+ "markers": {
+  "@@DIALPLAN_UUID@@": "the dial plan's own uuid",
+  "@@DOMAIN_NAME@@": "the domain's name",
+  "@@DOMAIN_UUID@@": "the domain's uuid",
+  "@@PIN@@": "a new random PIN of 8 digits for each dial plan"
+ },
+ "not_written": {
+  "domain-variables update_date": "touched on every domain at every run of --defaults",
+  "v_database_transactions": "FusionPBX's log of its own saves (one row per dial plan)"
+ },
+ "recorded_from": "upgrade.php --defaults (as www-data) for a brand-new domain on a scratch engine (engine/scratch/record-defaults.sh)"
+}

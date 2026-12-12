@@ -21,7 +21,6 @@ def test_the_http_agent_signs_each_call_and_speaks_the_agents_operations():
         return httpx.Response(200, json=reply)
 
     a = HttpAgent("http://engine:8780/", "s" * 40, httpx.Client(transport=httpx.MockTransport(handler)))
-    a.seed_domain()
     a.clear_cache(["dialplan.x.test"])
     a.clear_cache([])
     a.rescan(["external"], ["g1"])
@@ -29,9 +28,14 @@ def test_the_http_agent_signs_each_call_and_speaks_the_agents_operations():
     a.reload_acl()
     assert a.check("inbound", "+17245550100", "x.test", "d0", T) == "reached 301" and a.status() == {"agent": "0.1.0"}
     a.put_sound("x.test", "photonvox-" + "a" * 32 + ".wav", b"RIFF")
-    assert [p for _m, p, _s, _c in seen] == ["/v1/seed-domain", "/v1/cache/delete", "/v1/rescan", "/v1/reloadacl", "/v1/check", "/v1/status", "/v1/sound"]
     assert json.loads(seen[-1][3]) == {"domain_name": "x.test", "name": "photonvox-" + "a" * 32 + ".wav", "data": "UklGRg=="}
-    method, path, sig, body = seen[1]
+    a.backup("pre-add-x.test")
+    a.domain_add("x.test")
+    a.domain_remove("x.test")
+    assert [p for _m, p, _s, _c in seen] == ["/v1/cache/delete", "/v1/rescan", "/v1/reloadacl", "/v1/check", "/v1/status", "/v1/sound", "/v1/backup",
+                                             "/v1/domain/add", "/v1/domain/remove"]
+    assert [json.loads(c) for _m, _p, _s, c in seen[-3:]] == [{"label": "pre-add-x.test"}, {"domain_name": "x.test"}, {"domain_name": "x.test"}]
+    method, path, sig, body = seen[0]
     parts = dict(p.split("=", 1) for p in sig.split(","))
     assert sig == agent.sign("s" * 40, method, path, body, int(parts["t"]), parts["n"]) and json.loads(body) == {"keys": ["dialplan.x.test"]}
     assert len({s for _m, _p, s, _c in seen}) == len(seen) and agent.sign("k" * 40, "GET", "/v1/status", b"", 1) != agent.sign("k" * 40, "GET", "/v1/status", b"", 1)
@@ -147,7 +151,7 @@ def test_the_monitors_client_reads_status_and_live_signed_and_nothing_else():
     parts = dict(p.split("=", 1) for p in sig.split(","))
     assert (method, path, json.loads(body)) == ("POST", "/v1/live", {"domain_name": "x.test"})
     assert sig == agent.sign("s" * 40, method, path, body, int(parts["t"]), parts["n"])
-    for write in ("seed_domain", "clear_cache", "rescan", "reload_acl", "put_sound", "check", "door_calls", "call"):
+    for write in ("backup", "domain_add", "domain_remove", "clear_cache", "rescan", "reload_acl", "put_sound", "check", "door_calls", "call"):
         assert not hasattr(m, write), write                                         # the monitor cannot change an engine
     assert agent.MonitorAgent("http://engine:8780", "s" * 40).http.client.timeout == httpx.Timeout(10, connect=5)     # never 310 s
 

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Restore a whole-engine backup (engine/live/backup_engine.sh) onto a FusionPBX engine built at the same versions (engine/staging/build.sh, or
+# a scratch engine). Runs ON the target, as root. docs/ENGINE.md "Backup and restore".
+#   restore_engine.sh <backup dir> [--key <key.pem> --cert <cert.pem>] [--keep-gateways] [--start]
+# In order: the parts unsealed (when sealed) into a private folder and checked against MANIFEST's sha256; FreeSWITCH stopped; the
+# FusionPBX database dropped and restored whole from the dump (with its encoding; roles its grants name are made first, without a login,
+# so every grant and row-level policy restores: their passwords are set again with gate-1c.sh / gate-rw.sh); **every gateway switched off**
+# (v_gateways.enabled), unless --keep-gateways (a real recovery onto the engine's own address, never a drill); the files put back where they
+# were (owners and modes as saved); FusionPBX's login given the password its restored config.conf names (never printed); the cache
+# emptied; then, with --start, FreeSWITCH started. Prints each step's time and the counts against MANIFEST's.
+# A DRILL TARGET MUST NOT REACH A CARRIER: on LXC 800 it runs on an internal Docker network (engine/scratch/restore-drill.sh); a staging
+# container has its nftables guard. Gateways are off anyway.
+set -euo pipefail
+SRC=${1:?usage: restore_engine.sh <backup dir> [--key <key.pem> --cert <cert.pem>] [--keep-gateways] [--start]}; shift
+KEY='' CERT='' KEEP=0 START=0
+while [ $# -gt 0 ]; do
+  case $1 in --key) KEY=$2; shift 2;; --cert) CERT=$2; shift 2;; --keep-gateways) KEEP=1; shift;; --start) START=1; shift;;
+             *) echo "unknown option $1" >&2; exit 2;; esac
+done
+pg() { ( cd / && runuser -u postgres -- psql -qtAX -v ON_ERROR_STOP=1 "$@" ); }
+t() { date +%s.%N; }
+since() { awk -v a="$1" -v b="$(t)" 'BEGIN { printf "%.2f", b - a }'; }
+step() { echo "== $1 ($(since "$T") s)"; T=$(t); }
+WORK=$(mktemp -d /var/tmp/photonvox-restore.XXXXXX); chmod 711 "$WORK"
+trap 'rm -rf "$WORK"' EXIT
+T0=$(t); T=$T0
+
+# 1. the parts, unsealed and checked
+for part in fusionpbx.dump files.tar.gz; do
+  if [ -f "$SRC/$part.enc" ]; then
+    [ -n "$KEY" ] && [ -n "$CERT" ] || { echo "$part is sealed: give --key and --cert" >&2; exit 1; }
+    want=$(awk -v p="$part.enc" '$1 == "part" && $2 == p { print $4 }' "$SRC/MANIFEST")
+    [ "$(sha256sum "$SRC/$part.enc" | cut -c1-64)" = "$want" ] || { echo "$part.enc does not match MANIFEST" >&2; exit 1; }
+    openssl cms -decrypt -binary -inform DER -in "$SRC/$part.enc" -inkey "$KEY" -recip "$CERT" -out "$WORK/$part"
+  else
+    want=$(awk -v p="$part" '$1 == "part" && $2 == p { print $4 }' "$SRC/MANIFEST")
+    [ "$(sha256sum "$SRC/$part" | cut -c1-64)" = "$want" ] || { echo "$part does not match MANIFEST" >&2; exit 1; }
+    cp "$SRC/$part" "$WORK/$part"
+  fi
+done
+chmod 644 "$WORK/fusionpbx.dump"         # postgres reads it from this private folder (711: nobody can list it)
+step "unsealed and checked against MANIFEST"
+
+# 2. FreeSWITCH stopped (systemd where there is one; a scratch engine has none)
+if command -v systemctl > /dev/null && systemctl is-active --quiet freeswitch 2>/dev/null; then systemctl stop freeswitch
+else fs_cli -x "fsctl shutdown" > /dev/null 2>&1 || true; for i in $(seq 1 20); do pgrep -x freeswitch > /dev/null || break; sleep 1; done; fi
+step "FreeSWITCH stopped"
+
+# 3. the database, whole
+for role in $(runuser -u postgres -- pg_restore -f - --schema-only "$WORK/fusionpbx.dump" | grep -oE '(TO|FROM) [a-z_][a-z0-9_]*' | awk '{print $2}' | sort -u); do
+  case $role in public|postgres|fusionpbx) ;; *) pg -d postgres -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname = '$role') then
+                                                 create role $role nologin; raise notice 'made role % (no login)', '$role'; end if; end \$\$" ;; esac
+done
+pg -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'fusionpbx' and pid <> pg_backend_pid()" > /dev/null
+pg -d postgres -c "drop database if exists fusionpbx"
+( cd / && runuser -u postgres -- pg_restore -C -d postgres "$WORK/fusionpbx.dump" ) 2> "$WORK/pg_restore.err" || true
+errors=$(grep -c '^pg_restore: error' "$WORK/pg_restore.err" || true)
+[ "$(pg -d fusionpbx -c 'select count(*) from v_domains')" -gt 0 ] || { cat "$WORK/pg_restore.err" >&2; echo "the database did not restore" >&2; exit 1; }
+step "database restored ($errors pg_restore errors$([ "$errors" = 0 ] || echo ": $(grep '^pg_restore: error' "$WORK/pg_restore.err" | head -3 | tr '\n' ' ')"))"
+
+# 4. every gateway off (a drill must never reach a carrier)
+if [ $KEEP = 0 ]; then
+  echo "   gateways switched off: $(pg -d fusionpbx -c "with x as (update v_gateways set enabled = 'false' where enabled is distinct from 'false' returning 1) select count(*) from x") (of $(pg -d fusionpbx -c 'select count(*) from v_gateways'))"
+fi
+step "gateways"
+
+# 5. the files, as saved; FusionPBX's login as its config.conf says; the cache emptied
+tar -C / -xzpf "$WORK/files.tar.gz"
+pw=$(sed -n 's/^database\.0\.password *= *//p' /etc/fusionpbx/config.conf | head -1)
+[ -n "$pw" ] && printf "alter role fusionpbx with password '%s';\n" "$pw" | ( cd / && runuser -u postgres -- psql -qX -d postgres -v ON_ERROR_STOP=1 ) > /dev/null
+unset pw
+find /var/cache/fusionpbx -mindepth 1 -delete
+step "files restored ($(tar -tzf "$WORK/files.tar.gz" | wc -l) entries), FusionPBX's login set, cache emptied"
+
+# 6. FreeSWITCH, when asked
+if [ $START = 1 ]; then
+  if command -v systemctl > /dev/null && systemctl list-unit-files freeswitch.service > /dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl start freeswitch
+  else /usr/bin/freeswitch -u www-data -g www-data -ncwait -nonat > /var/log/freeswitch/console.log 2>&1; fi
+  for i in $(seq 1 30); do fs_cli -x status > /dev/null 2>&1 && break; sleep 1; done
+  sleep 3
+  step "FreeSWITCH started: $(fs_cli -x 'sofia status' | awk '$2 == "profile" && /RUNNING/' | wc -l) SIP profiles running, $(fs_cli -x 'sofia status gateway' | awk '$1 ~ /::/ && $1 != "Profile::Gateway-Name"' | wc -l) gateways"
+fi
+
+pgc() { pg -d fusionpbx -c "$1"; }
+echo "== counts (restored / in MANIFEST)"
+for k in "domains:select count(*) from v_domains" "extensions:select count(*) from v_extensions" "voicemail boxes:select count(*) from v_voicemails" \
+         "voicemail msgs:select count(*) from v_voicemail_messages" "gateways:select count(*) from v_gateways" "dial plans:select count(*) from v_dialplans" \
+         "call records:select count(*) from v_xml_cdr"; do
+  printf '   %-17s %s / %s\n' "${k%%:*}" "$(pgc "${k#*:}")" "$(awk -v k="${k%%:*}" 'substr($0, 1, length(k)) == k { print $NF }' "$SRC/MANIFEST")"
+done
+printf '   %-17s %s / %s\n' "storage files" "$(find /var/lib/freeswitch/storage -type f | wc -l)" "$(sed -n 's/^storage files *\([0-9]*\).*/\1/p' "$SRC/MANIFEST")"
+printf '   %-17s %s / %s\n' "recordings files" "$(find /var/lib/freeswitch/recordings -type f | wc -l)" "$(sed -n 's/^recordings files *\([0-9]*\).*/\1/p' "$SRC/MANIFEST")"
+echo "== restored in $(since "$T0") s"

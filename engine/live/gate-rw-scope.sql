@@ -1,25 +1,44 @@
--- PROPOSED, NOT APPLIED (audit VOX-B-1, 2026-11-21): limit photonvox_rw's writes to the domains PhotonVox manages, in the database itself.
--- gate-rw.sql grants insert, update and delete on nine tables with no row limit: PhotonVox scopes every statement to its domain, the role did
--- not. With this, a write by photonvox_rw to any other domain (or to a global row, domain_uuid null) is refused by Postgres.
+-- PhotonVox's write role held to its own domains in the database itself (audit VOX-B-1), and allowed to add new domains and nothing more
+-- (docs/DEPLOY.md, "Adding a domain"). Revised 2026-12-12 for adding domains (branch engine/domain-add); proved on a scratch engine (FusionPBX
+-- 5.5.12, PostgreSQL 18, the live engine's roles: engine/scratch/grants-proof.sh). NOT APPLIED on CT 600: engine/live/gate-rw-scope.sh
+-- apply, with Connor's go. Run by that script as postgres, which sets :'domain' (HUEPC's domain_uuid, read by name).
 --
--- How: row-level security on the nine tables with
---   * one PERMISSIVE policy for everyone (`to public using (true)`), so every other role (FusionPBX's own login if it is not the tables'
---     owner, photon_ro, photonvox_ro) reads and writes exactly as before; the tables' owner and superusers are not subject to RLS at all;
---   * RESTRICTIVE policies for photonvox_rw on insert, update and delete only: the row's domain must be in photonvox_managed_domain.
---     Reads are left alone on purpose: the writer's check that no other domain already answers a number reads other domains' numbers.
--- Run as postgres on CT 600, in a transaction, with the managed domain's uuid:
---   runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -v domain=<HUEPC domain_uuid> -f gate-rw-scope.sql
--- Check first (read only) who owns the nine tables and which roles log in, so nobody is cut off:
---   select tablename, tableowner from pg_tables where tablename like 'v\_%' and rowsecurity;   -- none should have RLS yet
--- Undo: the block at the end of this file (commented out).
--- Proved on a scratch Postgres 15 only (photonvox_rw refused on another domain and on a global row, allowed on its own; other roles
--- unchanged); not on FusionPBX's schema.
+-- After it, photonvox_rw (engine/live/gate-rw.sql) may:
+--   * read what photonvox_ro reads, as before (every domain: the writer's check that no other domain answers a number, and the add-domain
+--     guard's fingerprints, read other domains);
+--   * insert, update and delete rows of the nine tables PhotonVox writes **only in a domain listed in photonvox_managed_domain** (HUEPC,
+--     "adopted"; the domains it added, "created"); a row of any other domain, or of no domain, is refused by Postgres;
+--   * add a domain: list a domain_uuid that is not on the engine yet as "created" (the only rows it may add to that list), then insert that
+--     domain's v_domains row (5 columns, a name no domain has), then its rows; delete a v_domains row only of a domain it created (the
+--     add-domain undo). It may never update a v_domains row, delete one it did not create, or list an existing domain.
+-- Every other role reads and writes exactly as before: one permissive policy for everyone on each table, and the restrictive ones name
+-- photonvox_rw alone. FusionPBX's own login (fusionpbx) is a superuser, which row-level security never applies to.
+-- Undo: engine/live/gate-rw-scope.sh undo (the policies, row-level security, the two grants on v_domains and the list, all gone).
 \set ON_ERROR_STOP on
 begin;
-create table if not exists photonvox_managed_domain (domain_uuid uuid primary key, note text not null default '', added_at timestamptz not null default now());
+create table photonvox_managed_domain (
+  domain_uuid uuid primary key,
+  kind text not null check (kind in ('adopted', 'created')),
+  note text not null default '',
+  added_at timestamptz not null default now());
 revoke all on photonvox_managed_domain from public;
-grant select on photonvox_managed_domain to photonvox_rw;
-insert into photonvox_managed_domain (domain_uuid, note) values (:'domain', 'adopted (decision 32)') on conflict do nothing;
+grant select, insert (domain_uuid, kind, note) on photonvox_managed_domain to photonvox_rw;
+alter table photonvox_managed_domain enable row level security;
+create policy photonvox_rw_read on photonvox_managed_domain for select to photonvox_rw using (true);
+create policy photonvox_rw_claim on photonvox_managed_domain for insert to photonvox_rw
+  with check (kind = 'created' and not exists (select 1 from v_domains d where d.domain_uuid = photonvox_managed_domain.domain_uuid));
+insert into photonvox_managed_domain (domain_uuid, kind, note) values (:'domain', 'adopted', 'taken over in place (decision 32)');
+
+grant insert (domain_uuid, domain_name, domain_enabled, domain_description, insert_date) on v_domains to photonvox_rw;
+grant delete on v_domains to photonvox_rw;
+alter table v_domains enable row level security;
+create policy photonvox_everyone on v_domains as permissive for all to public using (true) with check (true);
+create policy photonvox_rw_insert on v_domains as restrictive for insert to photonvox_rw
+  with check (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m where m.kind = 'created')
+              and not exists (select 1 from v_domains d where lower(d.domain_name) = lower(v_domains.domain_name)));
+create policy photonvox_rw_update on v_domains as restrictive for update to photonvox_rw using (false);
+create policy photonvox_rw_delete on v_domains as restrictive for delete to photonvox_rw
+  using (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m where m.kind = 'created'));
 
 do $$
 declare t text;
@@ -29,26 +48,12 @@ begin
     execute format('alter table %I enable row level security', t);
     execute format('create policy photonvox_everyone on %I as permissive for all to public using (true) with check (true)', t);
     execute format('create policy photonvox_rw_insert on %I as restrictive for insert to photonvox_rw '
-                   'with check (domain_uuid in (select domain_uuid from photonvox_managed_domain))', t);
+                   'with check (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m))', t);
     execute format('create policy photonvox_rw_update on %I as restrictive for update to photonvox_rw '
-                   'using (domain_uuid in (select domain_uuid from photonvox_managed_domain)) '
-                   'with check (domain_uuid in (select domain_uuid from photonvox_managed_domain))', t);
+                   'using (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m)) '
+                   'with check (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m))', t);
     execute format('create policy photonvox_rw_delete on %I as restrictive for delete to photonvox_rw '
-                   'using (domain_uuid in (select domain_uuid from photonvox_managed_domain))', t);
+                   'using (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m))', t);
   end loop;
 end $$;
 commit;
-
--- Undo:
--- begin;
--- do $$ declare t text; begin
---   foreach t in array array['v_extensions', 'v_voicemails', 'v_destinations', 'v_ivr_menus', 'v_ivr_menu_options', 'v_ring_groups',
---                            'v_ring_group_destinations', 'v_dialplans', 'v_dialplan_details'] loop
---     execute format('drop policy if exists photonvox_rw_delete on %I', t);
---     execute format('drop policy if exists photonvox_rw_update on %I', t);
---     execute format('drop policy if exists photonvox_rw_insert on %I', t);
---     execute format('drop policy if exists photonvox_everyone on %I', t);
---     execute format('alter table %I disable row level security', t);
---   end loop; end $$;
--- drop table if exists photonvox_managed_domain;
--- commit;
