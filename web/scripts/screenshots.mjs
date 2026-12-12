@@ -16,6 +16,7 @@ import { chromium } from 'playwright-core'
 import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
+import { customerFixtures } from './fixtures/customers.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
@@ -39,6 +40,7 @@ const SITES = [
   { id: 's2', slug: 'cw-annex', name: 'Annex', address: '', timezone: 'America/New_York' },
 ]
 const { DASHBOARDS, shown, ANNEX_HOME } = dashboardFixtures(SITES)    // the Dashboard in each of its states (STEP5-PLAN WP6)
+const CUST = customerFixtures()                                       // every customer's line and Platform's engines (STEP5-PLAN WP9)
 const member = (o) => ({ person_id: 'm', name: 'Bo User', email: 'bo@example.com', role: 'user', scope: { all: true }, source: 'direct', pending: false, ...o })
 const MEMBERS = [
   member({ person_id: 'm1', name: 'Ada Owner', email: 'ada@example.com', role: 'owner' }),
@@ -81,7 +83,7 @@ const TEMPLATES = [{ key: 'ring-everyone', name: 'Small office', description: 'T
 const answers = (who) => ({
   '/me': who === 'pending' ? [503, { detail: { code: 'access_pending', detail: 'x' } }] : who === 'noaccess' ? [403, { detail: { code: 'no_access', detail: 'x' } }]
     : [200, who === 'user' ? me([tenant({ role: 'user', capabilities: ['vox.self.manage'] })], { name: 'Ben Office', email: 'ben@example.com' })
-      : who === 'staff' ? me([tenant()], { name: 'Sam Staff', is_platform_admin: true })
+      : who === 'staff' ? me([tenant()], { name: 'Sam Staff', is_platform_admin: true, is_staff: true })
       : who === 'tech' ? me([tech(), tech({ id: 't2', name: 'Birch Co', status: 'suspended' }), tech({ id: 't3', name: 'Elm Street Dental' })], { name: 'Tom Tech' })
       : me([tenant()])],
   '/tenants/t1/sites': [200, SITES], '/tenants/t1/members': [200, MEMBERS],
@@ -98,7 +100,7 @@ const answers = (who) => ({
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
-  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(),
+  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(), ...CUST.customers,
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
 
@@ -137,7 +139,7 @@ const DANA = { number: '+17245550199', name: 'Dana Whitfield' }
 const PAGES = [
   ['login', '/login', 'signedout'], ['pending', '/', 'pending'], ['noaccess', '/', 'noaccess'],
   ['customers-tech', '/', 'tech'], ['overview-owner', '/overview', 'owner'], ['phones-owner', '/phones', 'owner'], ['sites', '/sites', 'owner'],
-  ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff'], ['platform-gdms', '/platform/gdms', 'staff'],
+  ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff', [], {}, CUST.staff], ['platform-gdms', '/platform/gdms', 'staff'],
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
   // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
   ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),
@@ -146,6 +148,9 @@ const PAGES = [
   ['dashboard-acknowledge', '/org/cedar-works/', 'owner', ['Acknowledge'], {}, shown('dashboard-site-outage')],
   ['dashboard-snooze', '/org/cedar-works/', 'owner', ['Snooze this site’s alerts'], {}, shown('dashboard-site-outage')],
   ['settings-alerts', '/org/cedar-works/settings/alerts', 'owner', [], {}, alertFixtures()],
+  // The all-customers level and Platform (STEP5-PLAN WP9): a technician's customers, and Platform's Organizations and Instances.
+  ['customers-monitor', '/customers', 'tech', [], {}, { ...CUST.customers, '/me': [200, me(CUST.tenants.map((t) => tech(t)), { name: 'Tom Tech' })] }],
+  ['platform-instances', '/platform/instances', 'staff', [], {}, CUST.staff],
   // The extension and phone level (STEP5-PLAN WP8): the Phones page's extensions, one site's, and an extension's page (Check now asked).
   ['phones', '/org/cedar-works/phones', 'owner'], ['phones-annex', '/org/cedar-works/phones?site=cw-annex', 'owner'],
   ['phone-detail', '/org/cedar-works/phones/ext/102', 'owner'], ['phone-detail-checked', '/org/cedar-works/phones/ext/102', 'owner', 'Check now'],
