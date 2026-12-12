@@ -1,8 +1,14 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
 <!DOCTYPE scenario SYSTEM "sipp.dtd">
 <!-- A registered phone answering: any INVITE, then waits for the BYE (run after phone-register.xml, on the same port). With -trace_msg,
-     the log shows what reached the phone (the caller ID it was given). -->
+     the log shows what reached the phone (the caller ID it was given).
+     -set answer_delay <ms> (0: at once; without it SIPp notes an "Invalid double conversion" in its error file and answers at once) rings
+     that long first, 180 Ringing sent, so ring-together can be tried in both orders
+     (docs/A1-PLAN.md §12.7, L2 #4). While it rings, a CANCEL (another phone or the app answered first: Reason SIP;cause=200) is taken: 200 to
+     the CANCEL, 487 to the INVITE, and the call counts as done. It waits in steps of 250 ms, listening for the CANCEL, because SIPp aborts
+     a call that gets a message during a plain pause. -->
 <scenario name="phone-answer">
+  <Global variables="answer_delay"/>
   <recv request="INVITE" crlf="true"/>
   <send>
     <![CDATA[
@@ -15,6 +21,37 @@
       Content-Length: 0
     ]]>
   </send>
+  <nop>
+    <action>
+      <todouble assign_to="left" variable="answer_delay"/>
+      <test assign_to="now" variable="left" compare="less_than" value="1"/>
+    </action>
+  </nop>
+  <nop test="now" next="answer"/>
+  <send>
+    <![CDATA[
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:phone@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+  <label id="ring"/>
+  <recv request="CANCEL" timeout="250" ontimeout="tick" next="cancelled"/>
+  <label id="tick"/>
+  <nop>
+    <action>
+      <subtract assign_to="left" value="250"/>
+      <test assign_to="now" variable="left" compare="less_than" value="1"/>
+    </action>
+  </nop>
+  <nop test="now" next="answer"/>
+  <nop next="ring"/>
+  <label id="answer"/>
   <send retrans="500">
     <![CDATA[
       SIP/2.0 200 OK
@@ -38,6 +75,18 @@
   </send>
   <recv request="ACK" crlf="true"/>
   <recv request="BYE"/>
+  <send next="done">
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+  <label id="cancelled"/>
   <send>
     <![CDATA[
       SIP/2.0 200 OK
@@ -49,5 +98,18 @@
       Content-Length: 0
     ]]>
   </send>
+  <send>
+    <![CDATA[
+      SIP/2.0 487 Request Terminated
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      CSeq: [cseq] INVITE
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv request="ACK"/>
+  <label id="done"/>
   <ResponseTimeRepartition value="10, 20, 30, 40, 50, 100, 150, 200"/>
 </scenario>

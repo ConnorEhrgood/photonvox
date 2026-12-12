@@ -13,7 +13,7 @@ fresh() {   # restart the answering phones and the upstream, so each check count
   local p
   for p in $PHONES; do $SIPP stop ph${p%:*}; done
   $SIPP stop up
-  for p in $PHONES; do $SIPP start ph${p%:*} -sf /scenarios/phone-answer.xml -i 10.10.0.80 -p ${p#*:} -mi 10.10.0.80; done
+  for p in $PHONES; do $SIPP start ph${p%:*} -sf /scenarios/phone-answer.xml -set answer_delay 0 -i 10.10.0.80 -p ${p#*:} -mi 10.10.0.80; done
   $SIPP start up -sf /scenarios/upstream-uas.xml -i 10.10.0.80 -p 5071 -mi 10.10.0.80
   sleep 1
 }
