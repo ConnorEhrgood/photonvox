@@ -6,7 +6,9 @@
 #   scratch.sh build                              the image photonvox-scratch-engine:5.5.12 (about 1 GB)
 #   scratch.sh up <name> <pg port> <agent port> [VAR=value ...]   a fresh engine (SCRATCH_SWITCH=0: no FreeSWITCH); on the network
 #                                                 SCRATCH_NETWORK (default vox-scratch) at SCRATCH_IP when given
-#   scratch.sh net <network> <subnet>             a network of ours with a fixed subnet (for engines and SIPp at fixed addresses)
+#   scratch.sh net <network> <subnet> [internal]  a network of ours with a fixed subnet (for engines and SIPp at fixed addresses);
+#                                                 "internal": no way out of it at all (a restore drill's target: never a carrier)
+#                                                 (SCRATCH_PORTS=0 for an engine on it: nothing published)
 #   scratch.sh down <name> | clean [--image]       remove one | all of ours (and the image)
 #   scratch.sh x <name> <command...>              a command in the engine, as root
 #   scratch.sh sql <name> <sql>                   psql as postgres on fusionpbx (-qtAX)
@@ -42,11 +44,11 @@ case "${1:-}" in
     envs=""; for e in "$@"; do [[ $e =~ ^SCRATCH_[A-Z_]+=[A-Za-z0-9._/+-]*$ ]] || { echo "refused: $e" >&2; exit 2; }; envs+=" -e $e"; done
     R "docker network inspect $NET > /dev/null 2>&1 || docker network create --label $LABEL $NET > /dev/null
        docker run -d --name vox-scratch-$name --hostname vox-scratch-$name --label $LABEL --network $NET ${SCRATCH_IP:+--ip $SCRATCH_IP} --memory 1g \
-         -p 127.0.0.1:$pg:5432 -p 127.0.0.1:$ag:8780 $envs $IMAGE > /dev/null
+         $([ "${SCRATCH_PORTS:-1}" = 0 ] || echo "-p 127.0.0.1:$pg:5432 -p 127.0.0.1:$ag:8780") $envs $IMAGE > /dev/null
        for i in \$(seq 1 60); do docker exec vox-scratch-$name runuser -u postgres -- pg_isready -q -d fusionpbx 2>/dev/null && break; sleep 1; done
        docker exec vox-scratch-$name runuser -u postgres -- pg_isready -d fusionpbx" ;;
   net)   [[ ${2:-} =~ ^vox-scratch(-[a-z0-9]+)?$ && ${3:-} =~ ^[0-9./]+$ ]] || { echo "refused: net vox-scratch[-name] <subnet>" >&2; exit 2; }
-         R "docker network inspect $2 > /dev/null 2>&1 || docker network create --label $LABEL --subnet $3 $2 > /dev/null" ;;
+         R "docker network inspect $2 > /dev/null 2>&1 || docker network create --label $LABEL --subnet $3 $([ "${4:-}" = internal ] && echo --internal) $2 > /dev/null" ;;
   down)  name_ok "${2:-}"; R "docker rm -f vox-scratch-$2 > /dev/null 2>&1 || true" ;;
   clean) R "ids=\$(docker ps -aq --filter label=$LABEL); [ -z \"\$ids\" ] || docker rm -f \$ids > /dev/null
             for n in \$(docker network ls -q --filter label=$LABEL); do docker network rm \$n > /dev/null 2>&1 || true; done"
@@ -67,5 +69,5 @@ case "${1:-}" in
     pgrep -f "ssh -N -f -o ExitOnForwardFailure=yes -L ${2:?}:127.0.0.1:${4:?} " > /dev/null \
       || ssh -N -f -o ExitOnForwardFailure=yes -L "$2:127.0.0.1:$4" -L "${3:?}:127.0.0.1:${5:?}" "$HOST"
     pgrep -n -f "ssh -N -f -o ExitOnForwardFailure=yes -L $2:127.0.0.1:$4 " ;;
-  *) sed -n 2,16p "$0"; exit 2 ;;
+  *) sed -n 2,18p "$0"; exit 2 ;;
 esac
