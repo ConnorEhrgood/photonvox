@@ -253,8 +253,8 @@ def test_cached_per_person_and_never_reading_the_engine(org_rig, monkeypatch):
     assert by_id(lines(o, "a-admin-s1"))[w.a]["state"] == "attention"
     assert o.i1.fake.asked == asked                                    # nor its agent
     route._cache[("someone-long-gone", False)] = (time.monotonic() - 3 * route.CACHE_S, {})
-    lines(o, "tech")
-    assert ("someone-long-gone", False) not in route._cache
+    assert o.client.get("/monitor/customers", headers=auth("a-admin")).status_code == 200    # a new answer drops those no longer fresh
+    assert ("someone-long-gone", False) not in route._cache and (str(w.pid("a-admin")), False) in route._cache
 
 
 # ---- Platform: the engines, the monitor, the failed alert emails ----

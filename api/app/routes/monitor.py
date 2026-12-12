@@ -70,7 +70,7 @@ def _orgs(db: Session, reach: Dict[uuid.UUID, str], grants: Dict[uuid.UUID, Any]
         tenants = {t.id: t for t in s.execute(select(Tenant).where(Tenant.id.in_(ids))).scalars()}
         sites = summary._sites(s, ids)
         found = reads.stored_many(db, ids, system=s)
-        instances = {i.id: i.name for i in s.execute(select(PbxInstance)).scalars()} if staff else {}
+        instances = dict(s.execute(select(PbxInstance.id, PbxInstance.name)).all()) if staff else {}
     carrier = ({r.phone_system_id: r.carrier for r in db.execute(select(SystemStatus).where(
         SystemStatus.phone_system_id.in_([ps.id for ps, _st in found.values()]))).scalars()} if staff and found else {})
     out = []
