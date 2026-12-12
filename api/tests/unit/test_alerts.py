@@ -104,6 +104,7 @@ def test_engine_and_carrier_problems_reach_staff_at_once_and_partners_after_five
     assert starts([blind], m=BLIND_AFTER_S / 60 - 0.01) == [] and starts([blind], m=BLIND_AFTER_S / 60) == [("monitoring_blind", "staff", "start")]
     assert starts([it("emergency_address_invalid", whose="config")]) == [("emergency_address_invalid", "partner", "start"),
                                                                          ("emergency_address_invalid", "staff", "start")]
+    assert starts([it("fraud_breaker", whose="carrier")]) == [("fraud_breaker", "partner", "start")]      # reserved: no hold of its own
 
 
 def test_each_audience_is_told_once_and_recovery_only_after_its_start_notice():
@@ -130,16 +131,44 @@ def test_a_problem_coming_back_within_the_hour_after_its_recovery_email_is_not_a
                   recovery_notified_at=at(15))
     again = it("site_offline", m=20, subject="site:a")
     ctx = Context(held=held_until([old]))
-    assert ctx.held[("site_offline", "site:a")] == at(15) + REANNOUNCE_AFTER
+    assert ctx.held == {("partner", "site_offline", "site:a"): at(15) + REANNOUNCE_AFTER}
     assert starts([again], ctx, m=30) == []                                # flapping: the same story, no second email
     assert starts([again], ctx, m=75) == [("site_offline", "partner", "start")]     # still going an hour after: told
     # an acknowledged problem that closed holds its successor the same way (an acknowledgement stops re-announcements)
     acked = replace(old, notified_at=None, recovery_notified_at=None, acknowledged_at=at(2))
-    assert held_until([acked]) == {("site_offline", "site:a"): at(15) + REANNOUNCE_AFTER}
+    assert held_until([acked]) == {("partner", "site_offline", "site:a"): at(15) + REANNOUNCE_AFTER}
     assert held_until([replace(old, recovery_notified_at=None)]) == {}     # never told it ended: nothing to hold
     # the latest of two closed ones holds
     two = held_until([old, replace(old, recovery_notified_at=at(40))])
-    assert two[("site_offline", "site:a")] == at(40) + REANNOUNCE_AFTER and held_until([replace(old, recovery_notified_at=at(40)), old]) == two
+    assert two[("partner", "site_offline", "site:a")] == at(40) + REANNOUNCE_AFTER
+    assert held_until([replace(old, recovery_notified_at=at(40)), old]) == two
+    # a recovery recorded but never emailed (alerts off, nobody to tell, its start not emailed) holds nothing: nobody heard the story
+    assert held_until([old], went=set()) == {} and held_until([old], went={(old.id, "partner")}) == ctx.held
+
+
+def test_each_audience_is_held_only_by_what_it_was_told():
+    """Outside calls (a kind Photon staff are copied on): the re-announcement hold is each audience's own, and an acknowledgement holds the
+    organization's contacts only."""
+    trunk = it("trunk_trouble", whose="carrier", subject="trunk:x", site_id=None)
+    # the partner acknowledged A (staff were told at once; partners never, the acknowledgement held it); A closes at 30, B comes at 40
+    a = replace(trunk, staff_notified_at=at(0), acknowledged_at=at(1), cleared_at=at(25), closed_at=at(30), close_reason="recovered")
+    b = it("trunk_trouble", m=40, whose="carrier", subject="trunk:x", site_id=None)
+    ctx = Context(held=held_until([a]))
+    assert ctx.held == {("partner", "trunk_trouble", "trunk:x"): at(90)}
+    assert starts([b], ctx, m=40) == [("trunk_trouble", "staff", "start")]                 # Photon staff at once: never held by a customer
+    assert starts([b], ctx, m=89) == [("trunk_trouble", "staff", "start")]                 # the partners wait out the hour after A closed
+    assert starts([b], ctx, m=90) == [("trunk_trouble", "partner", "start"), ("trunk_trouble", "staff", "start")]
+    # staff's own recovery email of A holds staff's start of B the same hour (the re-announcement rule), and still not the partners' longer
+    told = replace(a, staff_recovery_notified_at=at(30))
+    assert held_until([told]) == {("partner", "trunk_trouble", "trunk:x"): at(90), ("staff", "trunk_trouble", "trunk:x"): at(90)}
+    assert held_until([told], went={(a.id, "partner")}) == {("partner", "trunk_trouble", "trunk:x"): at(90)}     # staff's never went
+    # a 3-minute blip that only staff heard of (start at once, end at 8): the partners' first email about B, at 20, is not held by it
+    blip = replace(trunk, staff_notified_at=at(0), cleared_at=at(3), closed_at=at(8), close_reason="recovered", staff_recovery_notified_at=at(8))
+    b2 = it("trunk_trouble", m=20, whose="carrier", subject="trunk:x", site_id=None)
+    ctx2 = Context(held=held_until([blip]))
+    assert ctx2.held == {("staff", "trunk_trouble", "trunk:x"): at(68)}
+    assert starts([b2], ctx2, m=25) == [("trunk_trouble", "partner", "start")]             # NOTIFY_AFTER, as if A2 had never been
+    assert starts([b2], ctx2, m=68) == [("trunk_trouble", "partner", "start"), ("trunk_trouble", "staff", "start")]
 
 
 def test_an_acknowledgement_a_snooze_and_maintenance_hold_partner_mail_and_never_staff_mail():
@@ -157,7 +186,8 @@ def test_an_acknowledgement_a_snooze_and_maintenance_hold_partner_mail_and_never
 
 def test_911_is_exempt_from_every_hold_and_933_is_never_mailed():
     call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
-    ctx = Context(sites={S1: SiteSetting(snoozed_until=at(60))}, maintenance={INST: at(60)}, held={("emergency_call", call.subject): at(60)})
+    held = {(aud, kind, call.subject): at(60) for aud in ("partner", "staff") for kind in alerts.EXEMPT_KINDS}
+    ctx = Context(sites={S1: SiteSetting(snoozed_until=at(60))}, maintenance={INST: at(60)}, held=held)
     for p in (call, replace(call, acknowledged_at=at(0)), replace(call, cleared_at=at(0), closed_at=at(0), close_reason="call ended")):
         assert starts([p], ctx, m=0) == [("emergency_call", "partner", "start"), ("emergency_call", "staff", "start")]
     assert starts([replace(call, data={"dialed": "933"})], ctx) == []
@@ -169,6 +199,11 @@ def test_911_is_exempt_from_every_hold_and_933_is_never_mailed():
     assert starts([back], m=6) == [("emergency_route_down", "partner", "recovery"), ("emergency_route_down", "staff", "recovery")]
     address = replace(it("emergency_address_invalid"), notified_at=at(0), staff_notified_at=at(0), closed_at=at(6), close_reason="recovered")
     assert starts([address], m=6) == []                                    # an address entered again: no "back to normal"
+    # a rejected 911 address: at once through a snooze (offered on a site outage), a maintenance window, an acknowledgement and the hold of
+    # an acknowledged one that closed; once it is entered again (cleared), nothing more
+    rejected = replace(it("emergency_address_invalid", whose="config", subject=call.subject), acknowledged_at=at(0))
+    assert starts([rejected], ctx, m=0) == [("emergency_address_invalid", "partner", "start"), ("emergency_address_invalid", "staff", "start")]
+    assert starts([replace(rejected, cleared_at=at(1))], ctx, m=1) == []
 
 
 # ---- settings ----
@@ -328,6 +363,8 @@ def test_demo_and_simulated_are_never_mailed_and_nobody_to_tell_is_recorded():
     demo = replace(world(), orgs={ORG: Org("Demo", "demo", demo=True)})
     out = mails(dues((it("site_offline"), "partner", "start"), (it("engine_down"), "staff", "start")), demo, Counts())
     assert {(m.audience, m.status, m.reason) for m in out} == {("partner", "skipped", alerts.DEMO), ("staff", "skipped", alerts.DEMO)}
+    # the organization's row is in its recent-alerts list; Photon staff's is staff's (no organization), as their other rows are
+    assert {(m.audience, m.tenant_id) for m in out} == {("partner", ORG), ("staff", None)}
     sim = replace(world(), instances={INST: ("demo-sim", True)})
     out = mails(dues((it("site_offline"), "partner", "start"), (it("upstream_down"), "staff", "start")), sim, Counts())
     assert {(m.audience, m.status, m.reason) for m in out} == {("partner", "skipped", alerts.SIMULATED), ("staff", "skipped", alerts.SIMULATED)}
@@ -345,9 +382,13 @@ def test_the_ceilings_hold_back_email_say_so_in_the_last_one_and_never_hold_911(
     [m] = mails(dues((site, "partner", "start")), world(), c)
     assert (m.status, m.reason) == ("skipped", alerts.CEILING_PERSON)
     call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
-    out = mails(dues((call, "partner", "start"), (call, "staff", "start")), world(), Counts(hour={"tech": 99}, day={"tech": 99}, all_hour=999))
+    full = Counts(hour={"tech": 99}, day={"tech": 99}, all_hour=999)
+    out = mails(dues((call, "partner", "start"), (call, "staff", "start")), world(), full)
     assert {(m.audience, m.status, m.exempt) for m in out} == {("partner", "queued", True), ("staff", "queued", True)}
     assert all(alerts.LAST not in m.body for m in out)
+    address = it("emergency_address_invalid", whose="config", words="Photon could not validate Main office's 911 address.")
+    out = mails(dues((address, "partner", "start"), (address, "staff", "start")), world(), full)
+    assert {(m.audience, m.status, m.exempt) for m in out} == {("partner", "queued", True), ("staff", "queued", True)}
     [m] = mails(dues((it("upstream_down"), "staff", "start")), world(), Counts(all_hour=ALL_PER_HOUR))
     assert (m.status, m.reason) == ("skipped", alerts.CEILING_ALL)
     [m] = mails(dues((it("upstream_down"), "staff", "start")), world(), Counts(hour={"staff": 99}, day={"staff": 99}))
@@ -495,4 +536,7 @@ def test_a_recovery_is_mailed_only_to_an_audience_whose_start_email_went_out():
     pairs = dues((back, "partner", "recovery"), (back, "staff", "recovery"))
     out = mails(pairs, world(started={(back.id, "staff")}), Counts())
     assert sorted((m.audience, m.status, m.reason) for m in out) == [("partner", "skipped", alerts.NOT_STARTED), ("staff", "queued", None)]
+    out = mails(pairs, world(started=set()), Counts())
+    assert sorted((m.audience, m.status, m.reason, m.tenant_id) for m in out) == [("partner", "skipped", alerts.NOT_STARTED, ORG),
+                                                                                  ("staff", "skipped", alerts.NOT_STARTED, None)]
     assert all(m.status == "queued" for m in mails(pairs, world(), Counts()))            # not looked at: every recorded start counts

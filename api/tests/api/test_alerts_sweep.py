@@ -8,7 +8,11 @@
 - the demo organization on a simulated engine is never mailed; a person whose access ended is not mailed;
 - maintenance, a snooze and an acknowledgement hold partner email and never staff email;
 - off records and sends nothing; staff sends partners' email to Photon staff only;
-- the ceilings, counted from the outbox; a rejected 911 address; the staff daily summary; the trunk card's "Photon was told at";
+- each audience held by its own re-announcement rule only (Photon staff's recovery email never holds partners, nor an acknowledgement staff);
+- an email about two organizations is not sent once access to one of them ended; switching alerts off (or to the shadow week) stops what
+  is queued;
+- the ceilings, counted from the outbox; a rejected 911 address (only one a site uses, and exempt like 911); the staff daily summary; the
+  trunk card's "Photon was told at";
 - `system_status.registrations` from each `live` read (the PhotonConsole feed's per-extension figures).
 """
 from __future__ import annotations
@@ -24,8 +28,8 @@ from sqlalchemy import select, update
 from app import alerts
 from app.config import settings
 from app.db import SystemSession
-from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, MonitorProblem, PbxInstance, SystemStatus,
-                        Tenant)
+from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, MonitorProblem, PbxInstance, PhoneSystem, Site,
+                        SystemStatus, Tenant)
 from app.monitor import outbox as outbox_mod
 from app.routes import alerts as alert_routes
 from tests.api.test_monitor_collector import (GATEWAYS, HTC, at, counted, doc_a, doc_b, engine_db, everyone_a, everyone_b, live,  # noqa: F401
@@ -356,17 +360,162 @@ def test_a_rejected_911_address_is_a_problem_mailed_at_once_and_entering_it_agai
         s.add(loc)
         s.commit()
         lid = loc.id
+    with SystemSession() as s:                                              # exempt, as 911 is: a snooze, the ceilings
+        s.add(AlertSetting(tenant_id=uuid.UUID(o.world.a), sites={o.world.a1: {"snoozed_until": at(3600).isoformat()}}))
+        for n in range(alerts.PER_DAY):
+            s.add(AlertMail(tenant_id=uuid.UUID(o.world.a), audience="partner", event="start", to_person_id=o.world.pid("tech"),
+                            to_address="tech@example.com", status="sent", created_at=at(-60)))
+        s.commit()
     o.run(0, 15)
     [p] = problems(kind="emergency_address_invalid")
     assert (p.subject, p.audience, str(p.site_id), str(p.instance_id)) == (f"location:{lid}", "customer", o.world.a1, str(o.i1.id))
     assert p.words == "Photon could not validate Main office's 911 address: No such street in the 911 database. Enter it again in PhotonVox (Sites)."
-    assert sorted((m.audience, m.to_address) for m in mails()) == [("partner", "tech@example.com"), ("staff", "ops@photon.test")]
+    told = [m for m in mails() if m.status != "sent"]
+    assert sorted((m.audience, m.to_address, m.status, m.exempt) for m in told) == [("partner", "tech@example.com", "queued", True),
+                                                                                  ("staff", "ops@photon.test", "queued", True)]
     with SystemSession() as s:
         s.execute(update(EmergencyLocation).where(EmergencyLocation.id == lid).values(status="pending"))
         s.commit()
     o.run(75, 450)
     [p] = problems(open_only=False, kind="emergency_address_invalid")
-    assert (p.cleared_at, p.closed_at, p.close_reason) == (at(75), at(375), "recovered") and len(mails()) == 2      # no "back to normal"
+    assert (p.cleared_at, p.closed_at, p.close_reason) == (at(75), at(375), "recovered")
+    assert len([m for m in mails() if m.status != "sent"]) == 2                                             # no "back to normal"
+
+
+def test_a_rejected_address_is_a_problem_only_while_a_site_uses_it(alerting):
+    """The address a site's published document uses, or its draft (an address being moved to): not one left under a key nothing uses,
+    nor a removed site's, which nobody would ever enter again."""
+    o = alerting
+    w = o.world
+    where = {"street": "9 Elm Street", "city": "Asheville", "state": "NC", "zip": "28801"}
+    with SystemSession() as s:
+        s.add(EmergencyLocation(tenant_id=uuid.UUID(w.a), site_id=uuid.UUID(w.a1), key="main", status="validated", address=where))
+        s.add(EmergencyLocation(tenant_id=uuid.UUID(w.a), site_id=uuid.UUID(w.a1), key="old-hq", status="rejected", note="No such street",
+                                address=where))
+        s.add(EmergencyLocation(tenant_id=uuid.UUID(w.a), site_id=uuid.UUID(w.a2), key="main", status="rejected", address=where))
+        s.execute(update(Site).where(Site.id == uuid.UUID(w.a2)).values(status="removed"))
+        s.commit()
+    o.run(0, 45)
+    assert problems(kind="emergency_address_invalid") == [] and mails() == []
+    # the draft moves the main office to "new-hq", which Photon rejects: the customer is told (the published version still uses "main")
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(w.a))).scalar_one()
+        draft = doc_a(w)
+        draft["sites"][w.a1]["emergency_location"] = "new-hq"
+        ps.draft = draft
+        new = EmergencyLocation(tenant_id=uuid.UUID(w.a), site_id=uuid.UUID(w.a1), key="new-hq", status="rejected", address=where)
+        s.add(new)
+        s.commit()
+        lid = new.id
+    o.run(60, 75)
+    [p] = problems(kind="emergency_address_invalid")
+    assert p.subject == f"location:{lid}" and {m.audience for m in mails()} == {"partner", "staff"}
+    # the draft goes back to "main": the rejected "new-hq" is used by nothing, and the problem clears
+    with SystemSession() as s:
+        s.execute(update(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(w.a)).values(draft=doc_a(w)))
+        s.commit()
+    o.run(120, 120)
+    assert problems(kind="emergency_address_invalid")[0].cleared_at == at(120)
+
+
+def gateways(o, *down):
+    """The HTC gateway down during each (start, end) span, else up."""
+    fail = [{"gateway": HTC, "profile": "external", "state": "FAIL_WAIT", "status": "DOWN"}]
+
+    def script(s):
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(), gateways=fail if any(a <= s < b for a, b in down) else GATEWAYS)
+    return script
+
+
+def problem_mails(kind, **where) -> List[AlertMail]:
+    ids = {p.id for p in problems(open_only=False, kind=kind)}
+    return [m for m in mails(**where) if ids & set(m.problem_ids)]
+
+
+def test_a_partner_is_not_held_by_photon_staffs_recovery_email_of_a_blip_they_never_heard_of(alerting):
+    """Outside calls fail for a minute (Photon staff are told at once, and of its end; the partners never: it ended before their five
+    minutes), then fail again for good: the partners' first email about it goes after their five minutes, not an hour later."""
+    o = alerting
+    script = gateways(o, (60, 120), (480, 10_000))
+    o.run(0, 465, script)
+    [first] = problems(open_only=False, kind="trunk_trouble")
+    assert (first.close_reason, first.notified_at, first.staff_recovery_notified_at) == ("recovered", None, at(420))
+    assert problem_mails("trunk_trouble", audience="partner") == []
+    o.run(480, 765, script)
+    assert problem_mails("trunk_trouble", audience="partner") == []                     # the second's five minutes run from 480
+    o.run(780, 780, script)
+    [m] = problem_mails("trunk_trouble", audience="partner")
+    assert (m.to_address, m.event, m.status) == ("tech@example.com", "start", "queued") and "outside calls are not getting through" in m.subject
+    # Photon staff heard of the first and of its end an hour ago at most: the second is not announced to them again within that hour
+    # (911's route is, at once, always)
+    again = [m for m in mails(audience="staff") if m.created_at >= at(480)]
+    assert [sorted(p.kind for p in problems(open_only=False) if p.id in m.problem_ids) for m in again] == [["emergency_route_down"]]
+
+
+def test_an_acknowledged_outside_calls_problem_coming_back_reaches_photon_staff_at_once(alerting, monkeypatch):
+    """Alerts off on deploy day: outside calls fail, the customer acknowledges it ("carrier ticket 123"), it ends; alerts are switched on,
+    and it fails again within the hour. Photon staff are told at once (nobody emailed them the first, and an acknowledgement is the
+    organization's, never staff's); the partners wait out the hour after the acknowledged one closed."""
+    o = alerting
+    monkeypatch.setattr(settings, "monitor_alerts", "off")
+    script = gateways(o, (60, 120), (480, 10_000))
+    o.run(0, 75, script)
+    with SystemSession() as s:
+        s.execute(update(MonitorProblem).where(MonitorProblem.kind == "trunk_trouble").values(
+            acknowledged_at=at(80), acknowledged_by=o.world.pid("a-admin"), note="carrier ticket 123"))
+        s.commit()
+    o.run(90, 435, script)
+    [first] = problems(open_only=False, kind="trunk_trouble")
+    assert first.closed_at == at(420) and first.staff_recovery_notified_at == at(420)        # recorded, not sent: its start never was
+    assert {m.status for m in mails()} == {"skipped"}
+    monkeypatch.setattr(settings, "monitor_alerts", "on")
+    o.run(450, 495, script)
+    [second] = problems(kind="trunk_trouble")
+    assert (second.since, second.staff_notified_at) == (at(480), at(495))                    # on opening, after the second read
+    [m] = [m for m in mails(audience="staff") if second.id in m.problem_ids]
+    assert (m.to_address, m.status) == ("ops@photon.test", "queued")
+    o.run(510, 900, script)
+    assert problem_mails("trunk_trouble", audience="partner", status="queued") == []        # acknowledged and closed at 420: until 4020
+
+
+def test_an_email_about_two_organizations_is_not_sent_once_access_to_one_of_them_ended(alerting):
+    o = alerting
+    o.publish(o.world.b, o.i1, doc_b(o.world), "birch.vox.test")
+
+    def script(s):
+        broken = s >= 60
+        o.i1.fake.answer = status("DOWN" if broken else "RUNNING")
+        o.i1.fake.lives["cedar.vox.test"] = live(*([] if broken else everyone_a()))
+        o.i1.fake.lives["birch.vox.test"] = live(*([] if broken else everyone_b()))
+    o.run(0, 360, script)
+    [tech] = mails(audience="partner")
+    assert tech.tenant_id is None and "Cedar Works" in tech.body and "Birch Co" in tech.body
+    with SystemSession() as s:                                            # Cedar Works ends the technician's access before it is sent
+        s.execute(update(Access).where(Access.person_id == o.world.pid("tech"), Access.tenant_id == uuid.UUID(o.world.a))
+                  .values(expires_at=o.clock.t))
+        s.commit()
+    assert [to for to, _s, _b in flush(o)] == ["ops@photon.test"] * len(mails(audience="staff", status="sent"))
+    [tech] = mails(audience="partner")
+    assert (tech.status, tech.reason) == ("skipped", outbox_mod.GONE)
+
+
+def test_switching_alerts_off_or_to_the_shadow_week_stops_what_is_queued(alerting, monkeypatch):
+    o = alerting
+    o.run(0, 75, gateways(o, (60, 10_000)))                                # 911's route at once: one email to the partner, one to staff
+    assert sorted((m.audience, m.status) for m in mails()) == [("partner", "queued"), ("staff", "queued")]
+    monkeypatch.setattr(settings, "monitor_alerts", "staff")               # the shadow week: staff's still goes, the partner's does not
+    assert [to for to, _s, _b in flush(o)] == ["ops@photon.test"]
+    assert sorted((m.audience, m.status, m.reason) for m in mails()) == [("partner", "skipped", outbox_mod.SHADOWED), ("staff", "sent", None)]
+    monkeypatch.setattr(settings, "monitor_alerts", "on")
+    o.run(90, 360, gateways(o, (60, 10_000)))                              # outside calls, five minutes on: queued, and a retry waiting
+    queued = mails(status="queued")
+    assert queued
+    with SystemSession() as s:
+        s.execute(update(AlertMail).where(AlertMail.id == queued[0].id).values(next_at=at(3600), tries=1))
+        s.commit()
+    monkeypatch.setattr(settings, "monitor_alerts", "off")                 # the way back: nothing more goes, the retry included
+    assert flush(o) == [] and mails(status="queued") == []
+    assert {m.reason for m in mails() if m.id in {q.id for q in queued}} == {alerts.OFF}
 
 
 def test_the_staff_daily_summary_is_made_once_a_day(alerting, monkeypatch):

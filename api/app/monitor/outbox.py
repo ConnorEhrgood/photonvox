@@ -1,16 +1,18 @@
 """The alerts' sweep and outbox, in the monitor process (docs/STEP5-PLAN.md §3.7, WP7): app/alerts.py decides, this reads and writes.
 
 - **The sweep** (`Outbox.sweep`, called by the collector after each pass, at most every SWEEP_EVERY_S): it opens and closes the problem of a
-  rejected 911 address (emergency_address_invalid, which no cycle owns), reads the problems that may be due (open ones, those recovered
-  lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each organization's recipients (alerts.recipients) and
-  the emails (alerts.mails), and **records them before anything is sent**: the alert_mail rows (queued, or skipped with the reason) and the
-  problems' notices, in one transaction. Once a day it makes Photon staff's daily summary (alerts.summary). It never sends.
+  rejected 911 address that a site uses (emergency_address_invalid, which no cycle owns), reads the problems that may be due (open ones,
+  those recovered lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each organization's recipients
+  (alerts.recipients) and the emails (alerts.mails), and **records them before anything is sent**: the alert_mail rows (queued, or skipped
+  with the reason) and the problems' notices, in one transaction. Once a day it makes Photon staff's daily summary (alerts.summary). It
+  never sends.
 - **The sender** (`Outbox.send_due`, on a thread of its own while this monitor holds the lock): every queued email whose time has come is
   sent through mail.alert (the alert stream; MAIL_SINK in development) and committed as sent at once. A failure is tried again after a
   growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times, then failed (the daily summary lists it). A person
-  whose access has ended meanwhile is not mailed. So a slow or failing mail service never delays the collection, a monitor stopped between
-  recording and sending sends after its restart, once, and a stop between sending and its commit resends one email at most: for alerts a
-  duplicate is better than a loss.
+  whose access has ended meanwhile (to any organization the email is about) is not mailed, and what is queued goes only as the mode now
+  allows (alerts switched off send nothing more; the shadow week, Photon staff's only). So a slow or failing mail service never delays
+  the collection, a monitor stopped between recording and sending sends after its restart, once, and a stop between sending and its
+  commit resends one email at most: for alerts a duplicate is better than a loss.
 
 Recipients are read as the system (alerts are the platform's to send); what an organization's people read of the outbox is migration
 0016's policies and routes/alerts.py's.
@@ -47,6 +49,7 @@ SEND_BUDGET_S = 60.0           # and stops after this long in one look (it looks
 AGENTS_MAX = 20                # unrecognized User-Agents listed in the daily summary
 GONE = "Not sent: the person no longer has access to PhotonVox."
 NO_TOKEN = "Not sent: no Postmark token on this server."
+SHADOWED = "Not sent: alerts were switched to the shadow week (MONITOR_ALERTS=staff) before it went."
 Clock = Callable[[], datetime]
 
 
@@ -104,7 +107,7 @@ class Outbox:
             dues = alerts.due(items, ctx, now)
             recorded = 0
             if dues:
-                world = replace(self._world(db, dues, ctx, now), started=self._started(db, [d for d in dues if d.event == "recovery"]))
+                world = replace(self._world(db, dues, ctx, now), started=self._went(db, [d.item for d in dues if d.event == "recovery"], "start"))
                 made = alerts.mails(dues, world, self._counts(db, now))
                 self._record(db, made, now)
                 for d in dues:
@@ -150,7 +153,8 @@ class Outbox:
         open_items = [i for i in items if i.closed_at is None]
         recent = [i for i in items if i.closed_at is not None]
         live = {(i.kind, i.subject) for i in open_items}
-        held = alerts.held_until(i for i in recent if (i.kind, i.subject) in live)
+        before = [i for i in recent if (i.kind, i.subject) in live]
+        held = alerts.held_until(before, self._went(db, before, "recovery"))
         tenants = {i.tenant_id for i in items if i.tenant_id}
         sites: Dict[str, alerts.SiteSetting] = {}
         for row in db.execute(select(AlertSetting).where(AlertSetting.tenant_id.in_([uuid.UUID(t) for t in tenants]))).scalars() if tenants else ():
@@ -209,19 +213,19 @@ class Outbox:
                               {u.extension: u.voicemail for u in doc.users.values()}, apps)
 
     @staticmethod
-    def _started(db: Session, recoveries: Sequence[alerts.Due]) -> Set[Tuple[str, str]]:
-        """(problem id, audience) whose start email went out: an email recorded with the start's notice (the same sweep, so the same time)
-        that was queued, sent or failed; in the shadow week, a partner email that went to Photon staff as its shadow copy."""
-        items = {d.item.id: d.item for d in recoveries}
-        if not items:
+    def _went(db: Session, items: Sequence[alerts.Item], event: str) -> Set[Tuple[str, str]]:
+        """(problem id, audience) whose `event` (start | recovery) email went out: an email recorded with that notice (the same sweep, so the
+        same time) that was queued, sent or failed; in the shadow week, a partner email that went to Photon staff as its shadow copy."""
+        by_id = {i.id: i for i in items}
+        if not by_id:
             return set()
         out: Set[Tuple[str, str]] = set()
         for m in db.execute(select(AlertMail).where(AlertMail.event != "digest",
-                                                    AlertMail.problem_ids.overlap([uuid.UUID(i) for i in items]))).scalars():
+                                                    AlertMail.problem_ids.overlap([uuid.UUID(i) for i in by_id]))).scalars():
             went = m.status in ("queued", "sent", "failed") or (m.reason == alerts.STAFF_MODE and settings.monitor_alerts == "staff")
             for pid in m.problem_ids:
-                it = items.get(str(pid))
-                if it is not None and went and m.created_at == alerts.notice(it, m.audience, "start"):
+                it = by_id.get(str(pid))
+                if it is not None and went and m.created_at == alerts.notice(it, m.audience, event):
                     out.add((it.id, m.audience))
         return out
 
@@ -256,16 +260,19 @@ class Outbox:
         with self.sessions() as db:
             rejected = db.execute(select(EmergencyLocation).where(EmergencyLocation.status == "rejected")).scalars().all()
             tids = sorted({loc.tenant_id for loc in rejected}, key=str)
-            names = {str(s.id): s.name for s in db.execute(select(Site).where(Site.tenant_id.in_(tids))).scalars()} if tids else {}
-            placed = {str(p.tenant_id): str(p.instance_id) for p in db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id.in_(tids))).scalars()} \
+            sites = {str(s.id): s for s in db.execute(select(Site).where(Site.tenant_id.in_(tids))).scalars()} if tids else {}
+            systems = {str(p.tenant_id): p for p in db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id.in_(tids))).scalars()} \
                 if tids else {}
             wants = []
             for loc in rejected:
-                site = names.get(str(loc.site_id), "A site")
+                site, ps = sites.get(str(loc.site_id)), systems.get(str(loc.tenant_id))
+                if site is None or site.status != "active" or loc.key not in self._keys_in_use(db, ps, str(loc.site_id)):
+                    continue                    # an address no site uses (a key left behind, a removed site): nothing to enter again
                 note = alerts.clean(loc.note, 200)
-                words = f"Photon could not validate {site}'s 911 address" + (f": {note}" if note else "") + ". Enter it again in PhotonVox (Sites)."
+                words = (f"Photon could not validate {site.name}'s 911 address" + (f": {note}" if note else "")
+                         + ". Enter it again in PhotonVox (Sites).")
                 wants.append(rules.Want("emergency_address_invalid", f"location:{loc.id}", words, loc.validated_at or loc.created_at,
-                                        tenant_id=str(loc.tenant_id), site_id=str(loc.site_id), instance_id=placed.get(str(loc.tenant_id)),
+                                        tenant_id=str(loc.tenant_id), site_id=str(loc.site_id), instance_id=str(ps.instance_id) if ps else None,
                                         data={"key": loc.key}))
             open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind == "emergency_address_invalid",
                                                                 MonitorProblem.closed_at.is_(None))).scalars().all()
@@ -276,6 +283,19 @@ class Outbox:
             if t.opened:
                 db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
             db.commit()
+
+    def _keys_in_use(self, db: Session, ps: Optional[PhoneSystem], site_id: str) -> Set[str]:
+        """The emergency address keys a site uses: in the published document (what 911 calls use now) and in the draft (an address being
+        moved to, or one entered before the first publish)."""
+        if ps is None:
+            return set()
+        draft = ps.draft if isinstance(ps.draft, Mapping) else {}
+        site = (draft.get("sites") or {}).get(site_id) if isinstance(draft.get("sites"), Mapping) else None
+        keys = {str(site["emergency_location"])} if isinstance(site, Mapping) and site.get("emergency_location") else set()
+        doc = self._doc(db, str(ps.tenant_id))
+        if doc is not None and site_id in doc.sites:
+            keys.add(doc.sites[site_id].emergency_location)
+        return keys
 
     # ---- the staff daily summary ----
 
@@ -319,6 +339,7 @@ class Outbox:
         """Send every queued email whose time has come, one at a time, each committed as soon as it is sent. Returns how many were sent."""
         started, sent = monotonic(), 0
         tried: Set[uuid.UUID] = set()            # each email at most once per look
+        self._withhold()
         while monotonic() - started < budget_s:
             at = now or self.clock()
             with self.sessions() as db:
@@ -348,6 +369,19 @@ class Outbox:
             sent += ref is not None
         return sent
 
+    def _withhold(self) -> None:
+        """The mode now, not when an email was queued: alerts switched off (the way back) send nothing more, the retries waiting included,
+        and the shadow week sends Photon staff's email only. What is held back is recorded as not sent, with why."""
+        mode = settings.monitor_alerts
+        if mode == "on":
+            return
+        q = update(AlertMail).where(AlertMail.status == "queued")
+        if mode == "staff":
+            q = q.where(AlertMail.audience == "partner")
+        with self.sessions() as db:
+            db.execute(q.values(status="skipped", reason=alerts.OFF if mode == "off" else SHADOWED))
+            db.commit()
+
     def _failed(self, mid: uuid.UUID, at: datetime, e: BaseException) -> None:
         with self.sessions() as db:
             row = db.get(AlertMail, mid)
@@ -363,15 +397,17 @@ class Outbox:
 
     @staticmethod
     def _may_receive(db: Session, row: AlertMail, now: datetime) -> bool:
-        """The person is still active and still has access (to the organization the email is about, or to one at all): access that ended
-        since the email was made stops it."""
+        """The person is still active and still has access to every organization the email is about (one email can cover several: its
+        problems say which). Access that ended since the email was made stops it, also when it ended at only one of them, since the email
+        tells of that one too; the others' problems still show in their pane."""
         person = db.get(Person, row.to_person_id)
         if person is None or not person.active:
             return False
-        q = select(Access).where(Access.person_id == row.to_person_id)
-        if row.tenant_id is not None:
-            q = q.where(Access.tenant_id == row.tenant_id)
-        return any(is_active(Grant.from_row(a), now) for a in db.execute(q).scalars())
+        about = {row.tenant_id} if row.tenant_id is not None else set(db.execute(select(MonitorProblem.tenant_id).where(
+            MonitorProblem.id.in_(list(row.problem_ids or [])), MonitorProblem.tenant_id.is_not(None))).scalars())
+        reach = {a.tenant_id for a in db.execute(select(Access).where(Access.person_id == row.to_person_id)).scalars()
+                 if is_active(Grant.from_row(a), now)}
+        return about <= reach if about else bool(reach)
 
     def run(self, stop: threading.Event) -> None:
         """The sender's loop: while this monitor holds the lock, send what is due; look again every SEND_EVERY_S."""

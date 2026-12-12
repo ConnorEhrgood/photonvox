@@ -10,13 +10,14 @@ The model is photonboard's alerts.py (BUILD-GUIDE §3):
   staff, PhotonVox unable to see an engine after BLIND_AFTER_S (staff only). A problem back to normal before its hold (a blip) is never
   mailed. Its recovery is mailed once it has closed as recovered (RECOVER_AFTER of good state, which the rules wait out), and only to an
   audience told of its start; a problem folded into a site's or the engine's problem, removed, renumbered or no longer monitored gets none.
-  A problem that comes back within REANNOUNCE_AFTER of its recovery notice (or of an acknowledged one closing) waits until that hour has
-  passed: a link that drops for six minutes at a time is not an email every six minutes.
+  A problem that comes back within REANNOUNCE_AFTER of an audience's recovery email (or, for partners, of an acknowledged one closing)
+  waits until that hour has passed for that audience: a link that drops for six minutes at a time is not an email every six minutes. An
+  audience never told of the earlier problem is not held by it (telling them is not a re-announcement).
 - **Holds for partners only**: an acknowledgement ("ISP ticket 123"), a snooze of the site's alerts, the engine's maintenance window. Staff
   email is never held by them.
 - **911 is exempt from every hold, ceiling, snooze, acknowledgement and maintenance window** (EXEMPT_KINDS): a 911 call (933, the address
-  check, is shown and never mailed) and 911 calls unable to go through (the emergency route down) are mailed at once to partners and staff,
-  also when the call has already ended. A 911 email is never described as a Kari's Law notification.
+  check, is shown and never mailed), 911 calls unable to go through (the emergency route down) and a rejected 911 address are mailed at
+  once to partners and staff, a call also when it has already ended. A 911 email is never described as a Kari's Law notification.
 - **Who** (`recipients`): the organization's partner contacts (owners and admins through the partner grant) whose access reaches the
   problem's site and has not ended; if there are none, its own owners and admins; plus up to EXTRA_EMAILS_MAX extra addresses; minus those
   who opted out. Photon staff's copy goes to OPS_ALERT_EMAIL. Worked out when the email is made, so a person whose access ended is not mailed.
@@ -50,7 +51,8 @@ MAIL_AUDIENCES = ("partner", "staff")            # alert_mail.audience (migratio
 MAIL_EVENTS = ("start", "recovery", "digest")
 MAIL_STATUSES = ("queued", "sent", "skipped", "failed")
 VIEW = "vox.phone_system.view"                   # who may see the pane: who is told (today the owners and admins)
-EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down"})          # 911: no hold, ceiling, snooze or maintenance window
+# 911: no hold, ceiling, snooze, acknowledgement, maintenance window or re-announcement rule
+EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid"})
 NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid"})      # a call that ended, an address entered again: no "back to normal"
 # Customer problems Photon staff are copied on, at once: what affects every call (the engine, outside calls), 911, a rejected address.
 STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", "emergency_call", "emergency_address_invalid"})
@@ -199,11 +201,12 @@ class SiteSetting:
 @dataclass(frozen=True)
 class Context:
     """What `due` needs besides the problems: each site's settings (a site with none has the defaults), each instance's maintenance window,
-    whether each site is open now (a site not listed is), and the (kind, subject) pairs whose start is held until a time (`held_until`)."""
+    whether each site is open now (a site not listed is), and the (audience, kind, subject) triples whose start is held until a time
+    (`held_until`)."""
     sites: Mapping[str, SiteSetting] = field(default_factory=dict)
     maintenance: Mapping[str, datetime] = field(default_factory=dict)
     open_now: Mapping[str, bool] = field(default_factory=dict)
-    held: Mapping[Tuple[str, str], datetime] = field(default_factory=dict)
+    held: Mapping[Tuple[str, str, str], datetime] = field(default_factory=dict)
     phone_or_site: bool = False        # settings.alert_phone_or_site
 
 
@@ -214,17 +217,23 @@ class Due:
     event: str                         # start | recovery
 
 
-def held_until(recent: Iterable[Item]) -> Dict[Tuple[str, str], datetime]:
-    """(kind, subject) -> until when a problem of that kind and subject coming back is not announced: REANNOUNCE_AFTER after its recovery
-    notice, or after an acknowledged one closed (an acknowledgement stops re-announcements). `recent`: problems closed lately."""
-    out: Dict[Tuple[str, str], datetime] = {}
+def held_until(recent: Iterable[Item], went: Optional[AbstractSet[Tuple[str, str]]] = None) -> Dict[Tuple[str, str, str], datetime]:
+    """(audience, kind, subject) -> until when a problem of that kind and subject coming back is not announced to that audience again:
+    REANNOUNCE_AFTER after that audience's own recovery email, and for partners also after an acknowledged one closed (an acknowledgement
+    stops re-announcements to the organization's contacts, never Photon staff's). Each audience by its own notices only: a partner never
+    told of the earlier problem is not held by staff's recovery email, nor staff by the organization's. `recent`: problems closed lately.
+    `went`: the (problem id, audience) pairs whose recovery email went out (queued, sent or failed; in the shadow week, its shadow copy), so a
+    recovery recorded as not sent (alerts off, nobody to tell, its start never emailed) holds nothing; None: every recorded notice counts."""
+    out: Dict[Tuple[str, str, str], datetime] = {}
     for it in recent:
-        times = [t for t in (it.recovery_notified_at, it.staff_recovery_notified_at) if t is not None]
-        if it.acknowledged_at is not None and it.closed_at is not None:
-            times.append(it.closed_at)
-        if times:
-            key, until = (it.kind, it.subject), max(times) + REANNOUNCE_AFTER
-            out[key] = max(out.get(key, until), until)
+        for audience in MAIL_AUDIENCES:
+            back = notice(it, audience, "recovery")
+            times = [back] if back is not None and (went is None or (it.id, audience) in went) else []
+            if audience == "partner" and it.acknowledged_at is not None and it.closed_at is not None:
+                times.append(it.closed_at)
+            if times:
+                key, until = (audience, it.kind, it.subject), max(times) + REANNOUNCE_AFTER
+                out[key] = max(out.get(key, until), until)
     return out
 
 
@@ -269,7 +278,7 @@ def _start_due(it: Item, audience: str, ctx: Context, now: datetime) -> bool:
         return False
     if audience == "partner" and _partner_held(it, ctx, now):
         return False
-    until = ctx.held.get((it.kind, it.subject))
+    until = ctx.held.get((audience, it.kind, it.subject))
     return until is None or until <= now
 
 
@@ -598,7 +607,9 @@ def mails(dues: Sequence[Due], w: World, counts: Counts) -> List[Mail]:
         if why is None and d.event == "recovery" and w.started is not None and (d.item.id, d.audience) not in w.started:
             why = NOT_STARTED                  # recorded, never sent: alerts were off, nobody was told, or a ceiling held it back
         if why is not None:
-            never.setdefault((d.item.tenant_id, d.audience, why), []).append(d)
+            # Photon staff's email is staff's (migration 0016): recorded with no organization, as their other rows are, so it is never in
+            # an organization's recent-alerts list
+            never.setdefault((d.item.tenant_id if d.audience == "partner" else None, d.audience, why), []).append(d)
         elif d.audience == "staff":
             staff.append(d)
         else:
