@@ -5,6 +5,8 @@
 // gateway of src/calling/fakeEngine.ts, set up per row through sessionStorage `pv-fake-calling` (devFake's scenario).
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
+//   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
+// A fixture is looked up by path and query first ("/tenants/t1/dashboard?site=cw-annex"), then by path alone.
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -12,7 +14,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 
-const PORT = 5183
+const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
 const SIZES = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
 const only = process.argv[2]
@@ -92,8 +94,81 @@ const answers = (who) => ({
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
+  ...shown('dashboard'), '/tenants/t1/dashboard?site=cw-annex': [200, ANNEX_HOME],
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
+
+// The Dashboard and the monitoring pane (docs/STEP5-PLAN.md §3.12, WP6), shaped as api/app/monitor/pane.py answers: a normal day with one
+// phone offline (dashboard), the main office's connection lost (dashboard-site-outage), Photon's engine reporting itself broken
+// (dashboard-engine-down), PhotonVox unable to reach the engine (dashboard-blind). Times are minutes before now, in the sites' zone.
+const ago = (min) => new Date(Date.now() - min * 60e3).toISOString().replace(/\.\d+Z$/, 'Z')
+const mix = (at = {}) => Array.from({ length: 24 }, (_, h) => ({ inbound: 0, outbound: 0, internal: 0, ...at[h] }))
+const DESK_WORDS = 'Not connected: the phone, its network cable or its power.'
+const OUTAGE = 'Main office lost its connection: all 4 phones went offline together. Usually the site\'s internet or power.'
+const ENGINE_WORDS = "Photon's phone engine isn't working right. Photon is on it."
+const phoneSite = (o) => ({ id: 's1', name: 'Main office', state: 'ok', outage: false, online: 4, offline: 0, unknown: 0, total: 4, since: null,
+  words: '4 of 4 phones online', summary: 'ok', short: '4 of 4 phones online', ...o })
+const ANNEX = phoneSite({ id: 's2', name: 'Annex', online: 2, total: 2, words: '2 of 2 phones online', short: '2 of 2 phones online' })
+const down = (ext, name, o) => ({ id: `e${ext}`, extension: ext, name, kind: 'user', site: 's1', since: ago(40), verdict: 'offline', tone: 'error',
+  whose: 'phone', words: DESK_WORDS, folded: false, ...o })
+const phonesCard = (o) => ({ state: 'ok', words: null, since: null, as_of: ago(0.2), stale: false, online: 5, total: 6, unknown: 0,
+  offline: [down('102', 'Pat Pastor')], no_phone: 1, app_only: 0, not_monitored: 0, devices: 5, apps: 1,
+  sites: [phoneSite({ state: 'some_offline', online: 3, offline: 1, words: '3 of 4 phones online', summary: 'attention', short: '3 of 4 phones online' }), ANNEX], ...o })
+const problem = (o) => ({ id: 'p1', kind: 'phone_offline', severity: 'warning', whose: 'phone', words: 'Pat Pastor (102) is offline: the phone, its cable or its power.',
+  since: ago(40), site: 's1', site_name: 'Main office', cleared_at: null, meanwhile: 'Meanwhile, calls to this phone go to voicemail.', acknowledged: null, ...o })
+const SOURCES = (state = 'ok', since = null) => ({ engine: { state, since, as_of: ago(state === 'ok' ? 0.2 : 8) }, gdms: { state: 'not_connected', as_of: null } })
+const dashboard = (o = {}) => ({
+  published: true, as_of: ago(0), timezone: 'America/New_York', site: null, sites: SITES.map(({ id, slug, name }) => ({ id, slug, name })), unavailable: [],
+  phone_system: { status: 'ready', version: 3 },
+  now: { count: 2, lines: 1, calls: [
+    { kind: 'inbound', who: [{ extension: '100', name: 'Ada Front' }], other: '…0188', number: '+17245550100', state: 'talking', seconds: 254, site: 's1' },
+    { kind: 'internal', who: [{ extension: '200', name: 'Cy Annex' }, { extension: '101', name: 'Ben Office' }], other: 'Ben Office', number: null, state: 'ringing', seconds: 4, site: 's2' }] },
+  phones: phonesCard(), problems: [problem()], sources: SOURCES(),
+  trunk: { state: 'ok', words: 'Calls in and out are working.', gateways: 1, last_in: ago(6), last_out: ago(22) },
+  today: { calls: 38, minutes: 112, answered: 31, missed: 4, to_voicemail: 3, inbound: 21, outbound: 11, internal: 6, peak_lines: 3,
+    by_hour: mix({ 8: { inbound: 3, outbound: 1 }, 9: { inbound: 6, outbound: 2, internal: 1 }, 10: { inbound: 5, outbound: 3, internal: 2 }, 11: { inbound: 4, outbound: 3, internal: 1 },
+      12: { inbound: 2, outbound: 1 }, 13: { inbound: 1, outbound: 1, internal: 2 } }) },
+  typical: { days: 4, weekday: new Date().toLocaleDateString('en-US', { weekday: 'long' }), by_hour: Array.from({ length: 24 }, (_, h) => (h >= 8 && h < 17 ? 4 : 0)),
+    calls_so_far: 33, minutes_so_far: 104, missed_so_far: 3 },
+  busiest: { grid: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => (d < 5 && h >= 8 && h < 17 ? (h === 10 ? 7 : 3) : d === 6 && h >= 9 && h < 12 ? 5 : 0))),
+    top: { weekday: 1, hour: 10, calls: 7 } },
+  week: { inbound: 140, outbound: 76, internal: 41 }, emergency: [],
+  voicemail: { new: 3, boxes: [{ box: '102', extension: '102', name: 'Pat Pastor', new: 2, oldest_new: ago(180) }, { box: '9901', extension: null, name: 'General mailbox', new: 1, oldest_new: ago(95) }] },
+  numbers: [{ number: '+17245550100', site: 'Main office', rings: 'the main menu', closed: 'voicemail (General mailbox)', calls_today: 19, last_call: ago(6) },
+    { number: '+17245550110', site: 'Annex', rings: 'the annex group', closed: null, calls_today: 4, last_call: ago(51) },
+    { number: '+17245550123', site: 'Main office', rings: 'Pat Pastor (102)', closed: null, calls_today: 2, last_call: ago(130) }],
+  ...o,
+})
+const DASHBOARDS = {
+  dashboard: dashboard(),
+  'dashboard-site-outage': dashboard({
+    now: { count: 0, lines: 0, calls: [] },
+    phones: phonesCard({ online: 2, offline: ['100', '101', '102', '150'].map((x, i) => down(x, ['Ada Front', 'Ben Office', 'Pat Pastor', 'Front door'][i],
+      { since: ago(6), verdict: 'site_offline', words: "The site's internet or power is down.", folded: true, kind: x === '150' ? 'door' : 'user' })),
+    sites: [phoneSite({ state: 'outage', outage: true, online: 0, offline: 4, since: ago(6), words: OUTAGE, summary: 'down', short: 'Lost its connection · 0 of 4 phones online' }), ANNEX] }),
+    problems: [problem({ id: 'p2', kind: 'site_offline', severity: 'error', whose: 'site', words: OUTAGE, since: ago(6), meanwhile: 'Meanwhile, calls to these phones go to voicemail.' })],
+  }),
+  'dashboard-engine-down': dashboard({
+    now: { count: 0, lines: 0, calls: [] },
+    phones: phonesCard({ state: 'engine_down', words: ENGINE_WORDS, since: ago(12), online: null, unknown: null, offline: [], devices: null,
+      sites: [phoneSite({ state: 'unknown', online: null, offline: null, unknown: null, words: ENGINE_WORDS, summary: 'unknown', short: ENGINE_WORDS }), { ...ANNEX, state: 'unknown', summary: 'unknown' }] }),
+    problems: [problem({ id: 'p3', kind: 'engine_down', severity: 'error', whose: 'photon', words: ENGINE_WORDS, since: ago(12), site: null, site_name: null, meanwhile: null })],
+    sources: SOURCES('engine_down', ago(12)),
+  }),
+  'dashboard-blind': dashboard({
+    unavailable: ['live'], now: null,
+    trunk: { state: 'unknown', words: "We can't see the phone lines right now.", gateways: 0, last_in: ago(6), last_out: ago(22) },
+    phones: phonesCard({ state: 'blind', words: "We can't see this phone system right now.", since: ago(8), online: null, unknown: null, offline: [], devices: null,
+      sites: [phoneSite({ state: 'unknown', online: null, offline: null, unknown: null, summary: 'unknown' }), { ...ANNEX, state: 'unknown', summary: 'unknown' }] }),
+    problems: [], sources: SOURCES('blind', ago(8)),
+  }),
+}
+const troubles = (d) => ({ problems: d.problems, open: d.problems.filter((p) => !p.cleared_at).length })
+const ANNEX_HOME = dashboard({ site: 's2', problems: [], phones: phonesCard({ online: 2, total: 2, offline: [], no_phone: 0, apps: 0, sites: [ANNEX] }) })
+const shown = (name) => {
+  const d = DASHBOARDS[name] ?? DASHBOARDS.dashboard
+  return { '/tenants/t1/dashboard': [200, d], '/tenants/t1/problems': [200, troubles(d)] }
+}
 
 // The softphone's fixtures.
 const GATEWAY = 'wss://gateway.fake.test:8443' // src/calling/fakeEngine.ts FAKE_ORIGIN; the dev server's VITE_GATEWAY_ORIGINS
@@ -128,6 +203,8 @@ const PAGES = [
   ['customers-tech', '/', 'tech'], ['overview-owner', '/overview', 'owner'], ['phones-owner', '/phones', 'owner'], ['sites', '/sites', 'owner'],
   ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff'], ['platform-gdms', '/platform/gdms', 'staff'],
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
+  // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
+  ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),
   ['switcher-open', '/org/cedar-works/site/cw-annex/', 'owner', 'Switch app'],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
@@ -174,8 +251,8 @@ try {
       await ctx.addInitScript((sc) => sessionStorage.setItem('pv-fake-calling', JSON.stringify(sc)), scenario ?? {})
       const table = { ...answers(who), ...fixtures }
       await ctx.route(`${API}/**`, async (r) => {
-        const path = new URL(r.request().url()).pathname
-        const hit = table[path]
+        const url = new URL(r.request().url())
+        const hit = table[url.pathname + url.search] ?? table[url.pathname]
         if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
         const [status, body] = hit ?? [404, { detail: 'no fixture' }]
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
