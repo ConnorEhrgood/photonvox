@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.gateway import registry
-from app.gateway.client import Conflict, GatewayError, HttpGateway, admin_url_problem, put_timeout
+from app.gateway.client import Conflict, GatewayError, HttpGateway, Unreachable, admin_url_problem, put_timeout
 from tests.api.fake_gateway import FakeGateway, FakeGateways, open_seal, verify, Replay
 from tests.unit.test_gateway_contract import judge
 
@@ -150,10 +150,18 @@ def test_a_gateway_that_cannot_be_reached_or_does_not_answer_in_time():
 
     def slow(request):
         raise httpx.ReadTimeout("slow", request=request)
-    with pytest.raises(GatewayError, match="could not be reached"):
+    with pytest.raises(Unreachable, match="could not be reached"):
         gateway(down).status()
-    with pytest.raises(GatewayError, match="did not answer in time"):
+    with pytest.raises(Unreachable, match="did not answer in time"):
         gateway(slow).seen()
+
+
+def test_only_no_answer_is_unreachable_a_refusal_or_an_odd_answer_is_not():
+    """sync.push_due stops trying a gateway for the pass only when it did not answer (app/gateway/sync.py): an answer of any kind is not that."""
+    for answer in (httpx.Response(500, json={"error": "no"}), httpx.Response(200, content=b"not json"), httpx.Response(409, json={"current": 3})):
+        with pytest.raises(GatewayError) as e:
+            gateway(lambda request, a=answer: a).status()
+        assert not isinstance(e.value, Unreachable)
 
 
 # ---- the fake gateway the API tests use, held to the contract ----

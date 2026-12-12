@@ -6,7 +6,8 @@
 - **push** sends one phone system's snapshot: the row locked, everything read and built (registry.py), the revision `max(previous + 1, unix
   ms)` set and sealed, committed, then the PUT. A 200 records the revision and content hash it carried, only if newer; a 409 lifts the
   revision to the gateway's for the next try; any other failure is kept in a plain sentence (`gateway_push.error`), the details in the log.
-- **push_due** pushes every due phone system (the worker, every tick, first); **push_now** is a route's immediate push after an enrollment or
+- **push_due** pushes every due phone system (the worker, every tick, first), trying a gateway that did not answer only once a pass (its
+  instance's other phone systems stay due); **push_now** is a route's immediate push after an enrollment or
   a sign-out, in a background task (the "refused within seconds" path); **mark_due** bumps from a route whose own session cannot (vox_app has
   no grant on gateway_push).
 - **sweep** (the worker, every 300 s; `manage gateway-sweep`), for each instance with a gateway: reads `/v1/status` into
@@ -35,7 +36,7 @@ from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine.service import serves_apps
 from app.gateway import registry
-from app.gateway.client import Conflict, GatewayError, HttpGateway
+from app.gateway.client import Conflict, GatewayError, HttpGateway, Unreachable
 from app.models import AppDevice, EngineSecret, GatewayPush, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Tenant, utcnow
 
 log = logging.getLogger("photonvox.gateway")
@@ -52,6 +53,7 @@ class Pushed:
     ok: bool
     revision: Optional[int] = None
     error: str = ""
+    unreachable: bool = False             # the gateway did not answer, or its settings could not be used: so would the next push there
 
 
 def client_for(instance: PbxInstance, make: Make = HttpGateway) -> Any:
@@ -171,7 +173,7 @@ def push(s: Session, phone_system_id: uuid.UUID, make: Make = HttpGateway, now: 
     except GatewayError as e:
         _row(s, ps)
         _failed(s, ps, str(e), now)
-        return Pushed(str(ps.id), ps.domain_name, False, error=str(e))
+        return Pushed(str(ps.id), ps.domain_name, False, error=str(e), unreachable=True)
     row = _row(s, ps)
     body, content_hash = snapshot(s, ps, instance, key, now)          # read after the lock: a bump before it is in this push
     revision = registry.next_revision(row.revision, now)
@@ -187,7 +189,7 @@ def push(s: Session, phone_system_id: uuid.UUID, make: Make = HttpGateway, now: 
     except GatewayError as e:
         log.warning("push of %s (%s) to the gateway of %s failed: %s", ps.id, ps.domain_name, instance.name, e)
         _failed(s, ps, str(e), now)
-        return Pushed(str(ps.id), ps.domain_name, False, revision, str(e))
+        return Pushed(str(ps.id), ps.domain_name, False, revision, str(e), unreachable=isinstance(e, Unreachable))
     s.execute(update(GatewayPush).where(GatewayPush.phone_system_id == ps.id, GatewayPush.pushed_revision < revision)
               .values(pushed_revision=revision, pushed_hash=content_hash, pushed_at=now, error="", error_at=None))
     s.commit()
@@ -197,20 +199,30 @@ def push(s: Session, phone_system_id: uuid.UUID, make: Make = HttpGateway, now: 
 
 def push_due(s: Session, make: Make = HttpGateway, now: Optional[datetime] = None, instance_id: Optional[uuid.UUID] = None) -> int:
     """Push every due phone system (on one instance, if given). Returns how many were tried. One that fails in a way a push does not record
-    (a stored document that no longer loads, say) is logged and left due; the others still go."""
+    (a stored document that no longer loads, say) is logged and left due; the others still go. A gateway that did not answer (or whose
+    settings cannot be used) is tried once a pass: its instance's other phone systems stay due for the next pass, so one hung or unreachable
+    gateway costs a tick one timeout, not one per phone system, and never holds up the other instances or the publishing after it."""
     due = s.execute(select(GatewayPush.phone_system_id).where(GatewayPush.revision > GatewayPush.pushed_revision)
                     .order_by(GatewayPush.phone_system_id)).scalars().all()
     tried = 0
+    silent: Dict[uuid.UUID, int] = {}         # instance -> phone systems left due behind a gateway that did not answer this pass
     for ps_id in due:
         ps = s.get(PhoneSystem, ps_id)
         if ps is None or (instance_id is not None and ps.instance_id != instance_id) or not _eligible(ps, s.get(PbxInstance, ps.instance_id)):
             continue
+        if ps.instance_id in silent:
+            silent[ps.instance_id] += 1
+            continue
         try:
-            push(s, ps_id, make, now)
+            if push(s, ps_id, make, now).unreachable:
+                silent[ps.instance_id] = 0
         except Exception:  # noqa: BLE001
             log.exception("push of phone system %s failed before it reached the gateway", ps_id)
             s.rollback()
         tried += 1
+    for iid, left in silent.items():
+        if left:
+            log.warning("the gateway of instance %s did not answer: %d more phone system(s) left due for the next pass", iid, left)
     return tried
 
 

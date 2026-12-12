@@ -2,10 +2,13 @@
 the instance's gateway secret in vox-agent's exact form (`app.engine.agent.sign`: the time, a fresh nonce, the method, the path and the body),
 so the gateway checks it as vox-agent does. Reached over the management network: plain http:// only to an inside address (audit VOX-A-10).
 
-Timeouts: 2 s to connect and 3 s for an answer (§8.4), except a registry PUT, which is given 3 s plus 1 s for each MiB of its body (at most
-19 s for the 16 MiB the contract allows). 3 s alone would refuse the largest snapshots on a slow link: a 12 MiB PUT (the contract's
-largest, README "Size") over a WireGuard path doing 8 Mbit/s takes about 13 s to send. Nothing waits on a push but the worker's tick and a
-background task, so the longer wait costs nothing; an engine that is down still fails in 2 s.
+Timeouts: 2 s to connect, and 3 s for each read or write on the socket (§8.4). httpx (httpcore) applies these to each socket operation, not
+to the whole request: a body that keeps moving is never cut off however slow the link, and no figure here bounds a request's total time.
+A registry PUT's read limit is 3 s plus 1 s for each MiB of its body (at most 19 s for the 16 MiB the contract allows), because its first
+read waits for the gateway to open, check and store the snapshot (decrypt, schema check, fsync) before it answers, and that grows with the
+size. An engine that is down fails in 2 s, and a gateway that stops answering fails at the next read's limit. A gateway that answers a byte
+at a time could hold a request longer; it is our own process on an inside address. sync.push_due tries a gateway that did not answer only
+once a pass, so a tick waits on at most one such request for each gateway.
 """
 from __future__ import annotations
 
@@ -32,6 +35,10 @@ class GatewayError(Exception):
     def __init__(self, sentence: str, status: Optional[int] = None) -> None:
         super().__init__(sentence)
         self.status = status
+
+
+class Unreachable(GatewayError):
+    """No answer: the connection failed, or a read or write passed its limit. Another request there now would most likely fare the same."""
 
 
 class Conflict(GatewayError):
@@ -82,9 +89,9 @@ class HttpGateway:
         try:
             r = self.client.request(method, self.url + path, content=data or None, headers=headers, **extra)
         except httpx.TimeoutException as e:
-            raise GatewayError("the gateway did not answer in time") from e
+            raise Unreachable("the gateway did not answer in time") from e
         except httpx.HTTPError as e:
-            raise GatewayError("the gateway could not be reached") from e
+            raise Unreachable("the gateway could not be reached") from e
         if r.status_code == 409:
             current = _field(r, "current")
             if isinstance(current, int) and not isinstance(current, bool):

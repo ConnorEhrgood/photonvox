@@ -15,6 +15,7 @@ import re
 import uuid
 from datetime import timedelta
 
+import httpx
 import pytest
 from sqlalchemy import select, text
 
@@ -265,6 +266,40 @@ def test_only_a_phone_system_on_an_engine_with_a_gateway_and_not_taken_over_is_e
         s.commit()
         assert sync.push(s, ready.ps_id, gateways).error == "its domain is not in the gateway contract's form"
     assert row(ready.ps_id).error == "its domain is not in the gateway contract's form" and ready.gw.puts() == []
+
+
+def test_a_gateway_that_does_not_answer_is_tried_once_a_pass_and_holds_up_no_other(client, world, ready, gateways, caplog):
+    """A hung gateway costs each attempt its full timeout: the worker tries it once a pass, leaves its instance's other phone systems due,
+    and still pushes another instance's (review finding, 2026-12-12)."""
+    assert client.post(f"/tenants/{world.b}/phone-system", headers=auth("tech")).status_code == 201
+    with SystemSession() as s:
+        birch = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.b))).scalar_one()
+        other = PbxInstance(name="colo-b", hostname="vox-b", gateway={**GATEWAY, "admin_url": "http://10.10.0.62:8782"},
+                            gateway_secret_sealed=crypto.seal(GATEWAY_SECRET))
+        s.add(other)
+        s.flush()
+        away = PhoneSystem(tenant_id=uuid.uuid4(), instance_id=other.id, domain_name="elsewhere.vox.test", domain_uuid=uuid.uuid4())
+        s.add(away)
+        s.flush()
+        for ps_id in (ready.ps_id, birch.id, away.id):
+            assert sync.bump(s, ps_id)
+        s.commit()
+        here, away_id, other_id = (ready.ps_id, birch.id), away.id, other.id
+    elsewhere = gateways.add("http://10.10.0.62:8782", str(other_id), GATEWAY_SECRET)
+    real, asked = ready.gw.handle, []
+
+    def hung(request):
+        asked.append(request.url.path)
+        raise httpx.ReadTimeout("no answer", request=request)
+    ready.gw.handle = hung
+    assert push_due(gateways) == 2                                                     # one on the hung gateway, then the other instance's
+    assert len(asked) == 1 and elsewhere.snapshot("elsewhere.vox.test") is not None and row(away_id).pushed_revision == row(away_id).revision
+    assert all(row(p).revision > row(p).pushed_revision for p in here)                 # both stay due
+    assert sorted(row(p).error for p in here) == ["", "the gateway did not answer in time"]
+    assert "did not answer: 1 more phone system(s) left due for the next pass" in caplog.text
+    ready.gw.handle = real
+    assert push_due(gateways) == 2
+    assert all(row(p).revision == row(p).pushed_revision and row(p).error == "" for p in here)
 
 
 # ---- the sweep ----
