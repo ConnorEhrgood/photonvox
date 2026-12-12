@@ -265,7 +265,9 @@ func TestRefusalSentencesNeverRepeatAMadeUpKey(t *testing.T) {
 }
 
 // TestTheStateFileHoldsNoPlaintext: the envelope is kept exactly as received, 0600 in a 0700 directory, and nothing in the state
-// directory holds a credential, a name or an extension.
+// directory holds a credential, a name or an extension. The envelope's keys are exactly instance_id, revision and sealed, and sealed is
+// the ciphertext as sent; the canaries are looked for everywhere but inside it, since random base64url holds a short one like "201" by
+// chance (about 1 run in 200 when the whole file was searched).
 func TestTheStateFileHoldsNoPlaintext(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Load(Config{Dir: dir, InstanceID: instance, Secrets: []string{secret}, MaxSilence: time.Hour})
@@ -294,8 +296,20 @@ func TestTheStateFileHoldsNoPlaintext(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Errorf("%s is %v", p, info.Mode().Perm())
 		}
+		content := readFile(t, p)
+		if filepath.Ext(p) == ".json" {
+			var env map[string]json.RawMessage
+			if err := json.Unmarshal(content, &env); err != nil || len(env) != 3 || env["instance_id"] == nil || env["revision"] == nil {
+				t.Fatalf("%s is not an envelope: %v", p, err)
+			}
+			var sealed string
+			if err := json.Unmarshal(env["sealed"], &sealed); err != nil || !bytes.Contains(body, []byte(`"sealed":"`+sealed+`"`)) {
+				t.Fatalf("%s: sealed is not the ciphertext as sent", p)
+			}
+			content = bytes.Replace(content, []byte(sealed), nil, 1)
+		}
 		for _, canary := range []string{"TESTONLYnotApassword0001", "Ada Park", "u-ada", "201", "photonvox-registry"} {
-			if bytes.Contains(readFile(t, p), []byte(canary)) {
+			if bytes.Contains(content, []byte(canary)) {
 				t.Errorf("%s holds %q", p, canary)
 			}
 		}
