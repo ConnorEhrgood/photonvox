@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -14,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -399,5 +401,55 @@ func TestServeWithAStateDirectoryItCannotUse(t *testing.T) {
 	}
 	if _, err := net.Dial("tcp", g.admin.Addr().String()); err == nil {
 		t.Fatal("the listeners are closed")
+	}
+}
+
+// The public port holds no idle connection (P12 security review, 2026-12-12). Its per-address and total caps are the hub's, applied once a
+// socket is upgraded; a request that is not an upgrade (a 404, a 400 for a missing subprotocol) never reaches them. With HTTP keep-alive and
+// no idle timeout, anyone could open such connections and leave them idle for ever, until the gateway ran out of file descriptors
+// (LimitNOFILE) or memory (MemoryMax), and new devices could not connect. Every answer that is not an upgrade closes its connection.
+func TestThePublicPortKeepsNoIdleConnection(t *testing.T) {
+	g := newGateway(t)
+	cfg, err := config.Load(g.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := config.LoadCertificate(cfg.TLSCert, cfg.TLSKey)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, cert, logx.New(io.Discard, slog.LevelInfo), g.admin, g.public) }()
+	defer func() {
+		stop()
+		<-done
+	}()
+	for _, req := range []string{
+		"GET /nothing-here HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",                                                      // 404
+		"GET /v1/device HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",                                                         // 400: no subprotocol
+		"GET /v1/device HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-WebSocket-Protocol: " + protocol.Subprotocol + "\r\n\r\n", // no upgrade
+	} {
+		conn, err := tls.Dial("tcp", g.public.Addr().String(), &tls.Config{RootCAs: g.pool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, req); err != nil {
+			t.Fatal(err)
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("%q: %v", req, err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode < 400 {
+			t.Fatalf("%q: %d", req, resp.StatusCode)
+		}
+		// The server closes the connection after its answer: the next read ends at once, not at the deadline.
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, err := br.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%q: the connection stayed open after a %d (%v)", req, resp.StatusCode, err)
+		}
+		conn.Close()
 	}
 }

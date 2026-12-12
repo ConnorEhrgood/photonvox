@@ -90,6 +90,11 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 		Protocols: http1Only(), // WebSockets upgrade over HTTP/1.1; offering nothing else keeps the HTTP/2 server off the public port
 	}
+	// No keep-alive on the public port (P12 security review, 2026-12-12): its only use is one upgrade per connection, which is hijacked
+	// (net/http keeps a 101's Connection: Upgrade), and the hub's caps per address and in all apply only once a socket is upgraded. Any
+	// other answer (a 404, a 400 for a missing subprotocol) closes its connection, so nobody can hold idle connections there until the
+	// gateway runs out of file descriptors or memory. A connection's handshake and header are bounded by ReadHeaderTimeout.
+	publicSrv.SetKeepAlivesEnabled(false)
 	errs := make(chan error, 2)
 	go func() { errs <- adminSrv.Serve(adminLn) }()
 	go func() { errs <- publicSrv.ServeTLS(publicLn, "", "") }()
