@@ -150,7 +150,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 
 | PhotonConsole key (unchanged) | From | Semantics (PhotonConsole `pollers/fusionpbx.py`) |
 |---|---|---|
-| `ext_<slug>_registered` | `extensions[].registered` | slug: every character that is not a letter or digit becomes `_`, then leading and trailing `_` go (`*97` → `97`). **Legacy mode** (the default, and the comparison week's) writes it only for an extension with a registration (`fixed + soft + app > 0`), exactly as today. **New mode** also writes false for a monitored extension with none. Connor chooses the mode at the switch (STEP5-PLAN §9 7c) |
+| `ext_<slug>_registered` | `extensions[].registered` | slug: every character that is not a letter or digit becomes `_`, then leading and trailing `_` go (`*97` → `97`). **Legacy mode** (the default, and the comparison week's) writes it only for an extension with a registration (`fixed + soft + app > 0`), exactly as today. **New mode** also writes false for a monitored extension with none whose `verdict` is known. While the verdict reads `unknown` (the rules hold it: after an engine restart every registration collapses at once while the engine source stays ok) it writes nothing there, as legacy mode does, so PhotonConsole's rules see no false alarm. Connor chooses the mode at the switch (STEP5-PLAN §9 7c) |
 | `registered_extension_count` | `totals.registeredExtensions` | the number of true. **Missing from ARCHITECTURE §14; kept** |
 | `enabled_extension_count`, `total_extension_count` | `totals` | `v_extensions` with `enabled = 'true'` / all. **`total_` is missing from §14; kept** |
 | `cdr_count_7d` | `totals.cdrCount7d` | every row in a rolling 7 days, no leg filter, unanswered calls included |
@@ -181,7 +181,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 ## What differs from the old poller
 
 These are the comparison week's **intended** differences (STEP5-PLAN §8 C6); anything else is unexplained and must not happen:
-- `ext_*` in new mode: false for a monitored extension with no registration, where the old poller wrote nothing.
+- `ext_*` in new mode: false for a monitored extension with no registration and a known verdict, where the old poller wrote nothing.
 - Registrations on every profile, where the old shim read only `internal`.
 - Inbound minutes by the dialed number's carrier, where the old poller used `network_addr`. A number Photon does not hold for the
   organization counts on no trunk.
