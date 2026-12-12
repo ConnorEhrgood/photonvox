@@ -870,3 +870,32 @@ def test_no_sip_password_reaches_a_log_line_through_pushes_and_sweeps(client, wo
     for secret in (password(ready.ps_id, "100"), password(ready.ps_id, "101"), CY_PASSWORD, GATEWAY_SECRET):
         assert secret not in caplog.text
     assert all(password(ready.ps_id, "100") not in json.dumps(r.detail) for r in audit_rows())
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_unpublish_takes_the_domain_off_the_gateway_and_ends_the_app_lines_with_it(client, world, ready, gateways, connect, down):
+    """`manage unpublish` (s4's rollback of a first publish) handles the app's side as `demo remove` does: the domain leaves the gateway
+    first, then every link, device and waiting pairing code of the phone system ends, so a later publish brings none of them back."""
+    from app.models import PhoneUserLink
+    device_id = ada(client, world)
+    make_code(client, world)
+    assert ready.gw.snapshot(ready.domain)["devices"] != []
+    ready.gw.down = down
+    rc, out = manage_run(gateways, connect, "unpublish", world.a, ready.domain)
+    assert rc == 0 and out["engine_rows_removed"] > 0
+    if down:
+        assert out["gateway"] == "the gateway could not be reached"
+    else:
+        assert out["gateway"] == "deleted" and ready.gw.snapshot(ready.domain) is None
+    d = device(device_id)
+    assert d.revoked_at is not None and d.revoked_reason == "user_removed" and d.revoked_by_label == "unpublish"
+    with SystemSession() as s:
+        assert s.execute(select(PhoneUserLink).where(PhoneUserLink.phone_system_id == ready.ps_id)).first() is None
+        codes = s.execute(select(PairingCode).where(PairingCode.phone_system_id == ready.ps_id)).scalars().all()
+        assert codes and all(c.canceled_at is not None for c in codes)
+    assert row(ready.ps_id).revision > row(ready.ps_id).pushed_revision                   # due: the worker sends what is left (nothing)
+    ready.gw.down = False
+    push_due(gateways)
+    snap = ready.gw.snapshot(ready.domain)                                                 # no line, and the device told it is signed out
+    assert snap["lines"] == [] and [(x["id"], x["state"]) for x in snap["devices"]] == [(device_id, "signed_out")]
+    assert {a.action for a in audit_rows()} >= {"device.revoked", "phone_user.unlinked", "pairing_code.canceled", "phone_system.unpublished"}

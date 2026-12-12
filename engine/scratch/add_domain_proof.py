@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "api"))
 from sqlalchemy import create_engine  # noqa: E402
 
-from app.engine import domains  # noqa: E402
+from app.engine import defaults, domains  # noqa: E402
 from app.engine.agent import HttpAgent  # noqa: E402
 
 S = str(ROOT / "engine/scratch/scratch.sh")
@@ -92,13 +92,18 @@ def main(engine: str, pg_port: str, agent_port: str, managed: str) -> int:
     d = diff(engine, "proof-before", "proof-after", new)
     others = {t: v for t, v in d["summary"].items() if t != "photonvox_managed_domain" and set().union(*[set(c) for c in v.values()]) - {"this domain"}}
     check("  every table, every row of every other domain and of no domain: identical (snapshot diff)", others, {})
-    check("  what was added: the domain, 32 dial plans, 335 details (and the managed list's claim)",
-          {t: v for t, v in d["summary"].items()}, {"photonvox_managed_domain": {"added": {"this domain": 1}}, "v_dialplan_details": {"added": {"this domain": 335}},
-                                                     "v_dialplans": {"added": {"this domain": 32}}, "v_domains": {"added": {"this domain": 1}}})
+    # Since 2026-12-12 without the EXCLUDED dial plans (eavesdrop, intercept and the others of app/engine/defaults.py): 23 and 186 (32 and 335
+    # when this proof ran on 2026-12-12, before they were left out).
+    w = defaults.wanted(defaults.contract_for("5.5.12"))["counts"]
+    check(f"  what was added: the domain, {w['dialplans']} dial plans, {w['details']} details (and the managed list's claim)",
+          {t: v for t, v in d["summary"].items()}, {"photonvox_managed_domain": {"added": {"this domain": 1}},
+                                                     "v_dialplan_details": {"added": {"this domain": w["details"]}},
+                                                     "v_dialplans": {"added": {"this domain": w["dialplans"]}}, "v_domains": {"added": {"this domain": 1}}})
     check("  files: the domain's two recordings folders (0750, as --defaults makes them), nothing else (but the agent's own state)",
           [(f["path"], f.get("mode")) for f in d["files"]["added"] + d["files"]["changed"] + d["files"]["removed"] if not f["path"].startswith("/var/lib/vox-agent")],
           [(f"/var/lib/freeswitch/recordings/{name}", "0o750"), (f"/var/lib/freeswitch/recordings/{name}/archive", "0o750")])
-    contract = subprocess.run([sys.executable, str(ROOT / "engine/scratch/defaults_contract.py"), "check", engine, new, name], capture_output=True, text=True,
+    contract = subprocess.run([sys.executable, str(ROOT / "engine/scratch/defaults_contract.py"), "check", engine, new, name, "--written"],
+                              capture_output=True, text=True,
                               env={"PYTHONPATH": str(ROOT / "api"), "PATH": "/usr/bin:/bin"})
     check("  read by FusionPBX's own login: the contract for 5.5.12, nothing missing or different", (contract.returncode, json.loads(contract.stdout)["differences"]), (0, []))
     sha = x(engine, "sha256sum", f"/var/lib/vox-agent/backups/{r.backup['file']}").split()[0]

@@ -7,6 +7,7 @@ call, and marks their phone systems due for their gateway (sync.bump).
 | A person's access to an organization removed (also a role this build does not know, which is no access) | the projection | `access_removed` |
 | An organization removed (no longer entitled, or archived) | the projection | `org_removed`; its waiting pairing codes canceled |
 | A user gone from the newly published version | `engine/service._publish` (after_publish) | `user_removed`; their waiting codes canceled |
+| The phone system taken off its engine (`manage unpublish`) | `manage` (unpublished; actor `unpublish`) | `user_removed` (every user is gone from the engine); every waiting code canceled |
 
 A link that ends takes every active device of its line with it, paired ones too, as an admin's unlink does (P2); the person's own devices on
 lines no longer linked to them are signed out as well. Each line is taken under the same lock enrollments and pairings take
@@ -30,6 +31,7 @@ from app.models import AppDevice, PairingCode, PhoneSystem, PhoneUserLink, utcno
 Line = Tuple[uuid.UUID, str]          # (phone system, user key)
 DIRECTORY = "directory"
 PUBLISH = "publish"
+UNPUBLISH = "unpublish"         # `manage unpublish` (the operator is in that command's own audit row)
 
 
 def line_lock(s: Session, phone_system_id: uuid.UUID, user_key: str) -> None:
@@ -106,6 +108,17 @@ def org_removed(s: Session, tenant_id: uuid.UUID) -> None:
     touched = end_lines(s, [(p, k) for p, k in list(linked) + list(used)], "org_removed", DIRECTORY)
     sync.bump_all(s, touched)
     sync.bump_organization(s, tenant_id)          # its snapshot's status too
+
+
+def unpublished(s: Session, ps: PhoneSystem) -> None:
+    """The phone system was taken off its engine: none of its lines exists there any more. Every waiting code is canceled, every link ends
+    and every device is signed out, so a later publish brings nobody back without pairing again; the phone system is due (its registry
+    empties). In the caller's transaction."""
+    _cancel_codes(s, _waiting(s, PairingCode.phone_system_id == ps.id), "user_removed", UNPUBLISH)
+    linked = s.execute(select(PhoneUserLink.user_key).where(PhoneUserLink.phone_system_id == ps.id)).scalars().all()
+    used = s.execute(select(AppDevice.user_key).where(AppDevice.phone_system_id == ps.id, AppDevice.revoked_at.is_(None))).scalars().all()
+    end_lines(s, [(ps.id, k) for k in set(linked) | set(used)], "user_removed", UNPUBLISH)
+    sync.bump(s, ps.id)
 
 
 def after_publish(s: Session, ps: PhoneSystem, users: Mapping[str, Any]) -> None:

@@ -5,8 +5,9 @@ Runs on the runner, reaching a scratch engine through engine/scratch/scratch.sh 
     PYTHONPATH=api ~/.venvs/photonvox/bin/python engine/scratch/defaults_contract.py record <engine> <domain uuid> <domain name> <out.json>
         the rows `upgrade.php --defaults` wrote for that domain (engine/scratch/record-defaults.sh), in the contract's form, with the
         engine's FusionPBX version and commit. Review it, then pin its sha256 in defaults.CONTRACTS.
-    ... defaults_contract.py check <engine> <domain uuid> <domain name> [<contract.json>]
-        the domain's standard dial plans against a contract (default: the reviewed one for the engine's version); exit 1 if they differ
+    ... defaults_contract.py check <engine> <domain uuid> <domain name> [<contract.json> | --written]
+        the domain's standard dial plans against a contract (default: the reviewed one for the engine's version); exit 1 if they differ.
+        --written: against what PhotonVox writes (the contract without defaults.EXCLUDED: a domain add-domain added since 2026-12-12)
     ... defaults_contract.py same <engine> <domain uuid> <domain name> <domain uuid> <domain name>
         two domains of one engine compared in the contract's form (FusionPBX writes every domain alike but for the markers)
 """
@@ -57,7 +58,9 @@ def main(argv) -> int:
     if cmd == "check":
         domain_uuid, domain_name = argv[2:4]
         version = sql(engine, "select software_version from v_software where software_name = 'FusionPBX'")
-        contract = json.loads(Path(argv[4]).read_text()) if len(argv) > 4 else defaults.contract_for(version)
+        contract = json.loads(Path(argv[4]).read_text()) if len(argv) > 4 and argv[4] != "--written" else defaults.contract_for(version)
+        if argv[4:] == ["--written"]:
+            contract = defaults.wanted(contract)
         dps, dets = rows(engine, domain_uuid)
         found = defaults.normalize(dps, dets, domain_uuid, domain_name)
         diff = defaults.compare(found, contract)

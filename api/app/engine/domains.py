@@ -14,8 +14,9 @@ whose domain is not there yet (app/engine/publish.py). In order:
 4. **One transaction** (repeatable read, so it sees one snapshot of everyone else's rows): fingerprints of every other domain's rows (and
    the rows of no domain) in the ten tables a domain is made of; the domain claimed in `photonvox_managed_domain` when the engine has it
    (engine/live/gate-rw-scope.sql, where Postgres then lets the write role touch that domain's rows only); its `v_domains` row and the
-   contract's rows; the fingerprints again; the new rows read back and compared with the contract. Any difference, or any error: rolled
-   back, so nothing was ever written.
+   contract's rows, **without the EXCLUDED dial plans** (eavesdrop, intercept and the others of app/engine/defaults.py; since 2026-12-12);
+   the fingerprints again; the new rows read back and compared with the contract. Any difference, or any error: rolled back, so nothing
+   was ever written.
 5. **After the commit:** vox-agent `domain/add` (the agent manages the domain from now on; its dial plan cache cleared), then the other
    domains' fingerprints once more. If either fails or anything changed: **undo** (the domain's contract rows and its row deleted, by id
    and domain, vox-agent `domain/remove`) and the report says what changed where.
@@ -258,26 +259,30 @@ def undo(eng: Engine, agent: Any, rows: defaults.Rows, before: Fingerprints, rep
                                      {"d": rows.domain_uuid, "n": rows.domain_name})
                 except DBAPIError:
                     kept = True
-        agent.domain_remove(rows.domain_name)
-        with eng.connect() as conn:
-            after, _ = fingerprint(conn, rows.domain_uuid)
-    except Exception as e:  # noqa: BLE001 - a person must look: the report names the backup
+    except Exception as e:  # noqa: BLE001 - a person must look: the rows are still there
         report.step("undo failed", error=f"{type(e).__name__}: {e}"[:300])
-        raise Stuck(report, "the domain was written and could not be undone: restore from the backup or remove it by hand "
-                            "(docs/DEPLOY.md, \"Adding a domain\")") from None
+        raise Stuck(report, "the domain was written and its rows could not be deleted again: look at what else the domain holds (the "
+                            "report), then remove-domain; the backup is the last resort (docs/DEPLOY.md, \"Adding a domain\")") from None
+    try:                    # the rows are gone (committed): what follows only tells the agent and measures
+        agent.domain_remove(rows.domain_name)
+    except Exception as e:  # noqa: BLE001
+        report.step("agent not told", error=type(e).__name__, domain=rows.domain_name)
+    with eng.connect() as conn:
+        after, _ = fingerprint(conn, rows.domain_uuid)
     report.step(label, domain_row_kept=kept, still_changed=len(differences(before, after)))
 
 
-def _allowed(agent: Any, report: Report, contract_for: Callable[[Optional[str]], Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """The engine's agent status and the contract for its FusionPBX, or Refused: an agent that does not answer, does not allow adding
-    domains (its operations), or reports a version without a reviewed contract."""
+def _allowed(agent: Any, report: Report, contract_for: Callable[[Optional[str]], Dict[str, Any]], needs: Sequence[str] = NEEDS,
+             what: str = "adding domains") -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """The engine's agent status and the contract for its FusionPBX, or Refused: an agent that does not answer, does not allow `what` (its
+    operations lack one of `needs`), or reports a version without a reviewed contract."""
     try:
         status = agent.status()
     except Exception as e:  # noqa: BLE001
         raise Refused(report, f"the engine's vox-agent did not answer ({type(e).__name__})") from None
-    missing = [op for op in NEEDS if op not in (status.get("operations") or [])]
+    missing = [op for op in needs if op not in (status.get("operations") or [])]
     if missing:
-        raise Refused(report, f"this engine's vox-agent does not allow adding domains (its VOX_AGENT_OPERATIONS lacks {', '.join(missing)})")
+        raise Refused(report, f"this engine's vox-agent does not allow {what} (its VOX_AGENT_OPERATIONS lacks {', '.join(missing)})")
     try:
         return status, contract_for(status.get("fusionpbx"))
     except defaults.ContractError as e:
@@ -290,7 +295,9 @@ def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     rows: a phone system published there is taken off first. Outcome "removed" or "not there"; Refused, or Stuck when it fails half-way."""
     report = Report(domain_uuid, domain_name)
     _status, contract = _allowed(agent, report, contract_for)
-    rows = defaults.build(contract, domain_uuid, domain_name)
+    rows = defaults.build(defaults.wanted(contract), domain_uuid, domain_name)
+    # Every standard dial plan under PhotonVox's ids is taken off, the EXCLUDED ones too: a domain added before they were left out has them.
+    full = defaults.build(contract, domain_uuid, domain_name, pin=lambda: "")
     with eng.connect() as conn:
         try:
             now = state(conn, domain_uuid, domain_name)
@@ -304,13 +311,21 @@ def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
         held = sum(conn.execute(text(f"select count(*) from {t} where domain_uuid = :d"), {"d": domain_uuid}).scalar()
                    for t in WRITABLE if t not in WRITTEN)
         held += conn.execute(text("select count(*) from v_dialplans where domain_uuid = :d and not (dialplan_uuid = any(cast(:ids as uuid[])))"),
-                             {"d": domain_uuid, "ids": [d["dialplan_uuid"] for d in rows.dialplans]}).scalar()
+                             {"d": domain_uuid, "ids": [d["dialplan_uuid"] for d in full.dialplans]}).scalar()
         if held:
             raise Refused(report, f"the domain still holds {held} row(s) of a phone system: take it off first (nothing removed)")
         before, _ = fingerprint(conn, domain_uuid)
-    undo(eng, agent, rows, before, report, label="removed")
+    undo(eng, agent, full, before, report, label="removed")
     report.outcome = "removed"
+    report.reason = _agent_note(report).lstrip("; ")
     return report
+
+
+def _agent_note(report: Report) -> str:
+    if any(st["step"] == "agent not told" for st in report.steps):
+        return (f"; the rows are deleted, but vox-agent was not told: it still lists {report.domain_name} among the domains whose cache "
+                "it may clear (harmless; its domain/remove takes it off)")
+    return ""
 
 
 def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
@@ -319,6 +334,7 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     Stuck, each carrying the report."""
     report = Report(domain_uuid, domain_name)
     status, contract = _allowed(agent, report, contract_for)
+    contract = defaults.wanted(contract)                # never the EXCLUDED dial plans (listen-in and the like: app/engine/defaults.py)
     rows = defaults.build(contract, domain_uuid, domain_name)
     report.step("allowed", fusionpbx=contract["fusionpbx"], agent=status.get("agent"))
     with eng.connect() as conn:
@@ -354,10 +370,10 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     except Exception as e:  # noqa: BLE001
         report.step("after the write", error=type(e).__name__)
         undo(eng, agent, rows, before, report, keep_domain=now == "empty")
-        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})") from None
+        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})" + _agent_note(report)) from None
     if report.changed:
         undo(eng, agent, rows, before, report, keep_domain=now == "empty")
         raise Undone(report, f"undone: {len(report.changed)} other row group(s) changed while the domain was added (not by this write, "
-                             "which was checked: by the engine or a person meanwhile); look, then run it again")
+                             "which was checked: by the engine or a person meanwhile); look, then run it again" + _agent_note(report))
     report.outcome = "created"
     return report

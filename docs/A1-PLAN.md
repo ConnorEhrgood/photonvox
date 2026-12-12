@@ -2633,7 +2633,7 @@ P12 writes these files as proposals. Nothing runs without Connor's go, per comma
 | Engine profile | `sofia profile apps stop`, rows disabled, cache cleared |
 | coturn | `systemctl disable --now coturn`, iptables lines removed |
 | Web | `VITE_GATEWAY_ORIGINS` empty |
-| Database | `alembic downgrade 0010` |
+| Database | none by schema once later migrations are applied: the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 (Step 5), so `alembic downgrade 0010` also drops Step 4's GDMS, phone and enrollment tables and Step 5's monitoring tables (CASCADE). A1 is switched off by the rows above (`set-gateway <x> off`, `VITE_GATEWAY_ORIGINS` empty); 0011's tables stay, unused. Dropping only them would need a migration of its own (not written). `downgrade 0010` was A1's switch only while 0011 was the head (2026-12-12 merge review) |
 
 **Capacity:**
 - about 2.5% of a core per transcoded app call (SPIKES §2a), so about 40 per core;

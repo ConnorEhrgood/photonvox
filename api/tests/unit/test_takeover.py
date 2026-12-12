@@ -322,3 +322,135 @@ class _Conn:
             def mappings(self):
                 return []
         return R()
+
+
+# ---- hand-built dial plans kept exactly as they are (import-routes; HUEPC's Emergency-911, 2026-12-12) ----
+
+E911 = (f'<extension name="Emergency-911" continue="" uuid="{F._u(39)}">\n\t<condition field="${{user_exists}}" expression="false"/>\n'
+        f'\t<condition field="destination_number" expression="^9?911$">\n\t\t<action application="bridge" data="sofia/gateway/{F.GATEWAY}/911"/>\n'
+        '\t</condition>\n</extension>')
+
+
+BELL = (f'<extension name="Night-Bell" continue="" uuid="{F._u(39)}">\n\t<condition field="destination_number" expression="^\\*4000$">\n'
+        f'\t\t<action application="bridge" data="sofia/gateway/{F.GATEWAY}/7245550199"/>\n\t</condition>\n</extension>')
+
+
+def with_911(detail_domain=F.D, name="Emergency-911", xml=E911, expression="^9?911$", order=5):
+    """The fixture with a hand-built 911 route as HUEPC's is: order 5, details whose `enabled` FusionPBX's screens left empty (or, with
+    the other arguments, another hand-built route made the same way)."""
+    e = F.hand_built()
+    e["tables"]["v_dialplans"].append(F._dialplan(39, name, order, F.OUTBOUND_APP, xml))
+    e["tables"]["v_dialplan_details"] += [{**F._detail(58, 39, "condition", "destination_number", expression, 20), "dialplan_detail_enabled": None},
+                                          {**F._detail(59, 39, "action", "bridge", f"sofia/gateway/{F.GATEWAY}/911", 30), "domain_uuid": detail_domain}]
+    return e
+
+
+def with_route(**kw):
+    """A hand-built route that takes no emergency number (a night bell on *4000), made as HUEPC's Emergency-911 is: what may be kept."""
+    return with_911(name="Night-Bell", xml=BELL, expression="^\\*4000$", **kw)
+
+
+class Held:
+    def __init__(self, adoption, draft=None):
+        self.adoption, self.draft = adoption, draft
+
+
+def test_a_kept_dial_plan_is_built_exactly_as_read_in_every_version_and_is_no_longer_watched():
+    from app.engine import service
+    e = with_route()
+    proof = takeover.prove(e, PS, SITE, "htc")
+    rows = takeover.kept_rows(Held(proof["adoption"]), e, ["Night-Bell"])
+    assert set(rows) == {f"v_dialplans:{F._u(39)}", f"v_dialplan_details:{F._u(58)}", f"v_dialplan_details:{F._u(59)}"}
+    kept = takeover._keeping(proof["adoption"], rows)
+    assert not set(rows) & set(kept["extras"]) and len(kept["extras"]) == len(proof["adoption"]["extras"]) - 3
+    assert set(rows) <= set(service.known_rows(kept))
+    a = service.adoption(Held(kept))
+    for doc, protected in ((proof["document"], False), ({**proof["document"], "protections": True}, True)):
+        b = build_with(doc, a, protected)
+        got = compare.as_rows(b)
+        assert all(got[k] == {c: v for c, v in r.items() if c not in fusionpbx.AUDIT} for k, r in rows.items())     # byte for byte, every version
+        assert b.row_cache[("v_dialplans", F._u(39))] == [f"dialplan.{F.DOMAIN}"]
+    assert compare.rows_diff(build_with(proof["document"], a), compare.live_rows(e)) == []                    # nothing to write
+
+
+def test_only_a_watched_hand_built_dial_plan_of_the_domain_with_every_detail_in_it_is_kept():
+    e = with_route()
+    held = Held(takeover.prove(e, PS, SITE, "htc")["adoption"])
+    for names, why in (([], "name at least one"), (["Main Menu"], r"Main Menu \(0 found\)"), (["nothing"], r"nothing \(0 found\)")):
+        with pytest.raises(takeover.TakeoverError, match=why):
+            takeover.kept_rows(held, e, names)
+    with pytest.raises(takeover.TakeoverError, match="a detail of it carries no domain"):        # as the fixture's Outbound NANP
+        takeover.kept_rows(held, e, ["Outbound NANP"])
+    twice = with_route()
+    twice["tables"]["v_dialplans"].append({**F._dialplan(40, "Night-Bell", 6, F.OUTBOUND_APP, BELL)})
+    with pytest.raises(takeover.TakeoverError, match=r"\(2 found\)"):
+        takeover.kept_rows(Held(takeover.prove(twice, PS, SITE, "htc")["adoption"]), twice, ["Night-Bell"])
+
+
+def test_a_dial_plan_that_takes_an_emergency_number_before_the_emergency_route_is_never_kept():
+    """Review of 2026-12-12: HUEPC's Emergency-911 (order 5) takes 911 and 9911 on any transfer within the domain (redial *870, *67, a
+    speed dial), with the outbound caller ID: kept, it would fail every publish's emergency read. Connor decides first."""
+    e = with_911()
+    held = Held(takeover.prove(e, PS, SITE, "htc")["adoption"])
+    with pytest.raises(takeover.TakeoverError, match=r"Emergency-911: it takes 911, 9911 at order 5, before PhotonVox's emergency route.*Connor decides"):
+        takeover.kept_rows(held, e, ["Emergency-911"])
+    # With a site that dials 8 for an outside line, 8911 too; ordered after the emergency route, or switched off, it is no hazard.
+    e8 = with_911(xml=E911.replace("^9?911$", "^8911$"), expression="^8911$")
+    with pytest.raises(takeover.TakeoverError, match="it takes 8911"):
+        takeover.kept_rows(Held(takeover.prove(e8, PS, SITE, "htc")["adoption"], {"sites": {SITE: {"outside_prefix": "8"}}}), e8, ["Emergency-911"])
+    late = with_911(order=150)
+    assert len(takeover.kept_rows(Held(takeover.prove(late, PS, SITE, "htc")["adoption"]), late, ["Emergency-911"])) == 3
+    off = with_911()
+    off["tables"]["v_dialplans"][-1]["dialplan_enabled"] = False
+    assert len(takeover.kept_rows(Held(takeover.prove(off, PS, SITE, "htc")["adoption"]), off, ["Emergency-911"])) == 3
+
+
+def test_a_dial_plan_in_another_context_edited_since_the_takeover_or_holding_a_secret_is_never_kept():
+    e = with_route()
+    proof = takeover.prove(e, PS, SITE, "htc")
+    for context in ("global", "${domain_name}", "other.example.test"):
+        moved = with_route()
+        moved["tables"]["v_dialplans"][-1]["dialplan_context"] = context
+        with pytest.raises(takeover.TakeoverError, match="not the domain's own or public: it runs in other domains' calls"):
+            takeover.kept_rows(Held(takeover.prove(moved, PS, SITE, "htc")["adoption"]), moved, ["Night-Bell"])
+    public = with_route()
+    public["tables"]["v_dialplans"][-1]["dialplan_context"] = "public"
+    assert len(takeover.kept_rows(Held(takeover.prove(public, PS, SITE, "htc")["adoption"]), public, ["Night-Bell"])) == 3
+    edited = with_route()
+    edited["tables"]["v_dialplan_details"][-1]["dialplan_detail_data"] = "sofia/gateway/other/7245550199"        # after the adoption
+    with pytest.raises(takeover.TakeoverError, match=r"Night-Bell: changed since the takeover \(1 of its rows"):
+        takeover.kept_rows(Held(proof["adoption"]), edited, ["Night-Bell"])
+    for secret in ("pin_number=12345678", "password=x", "PIN = 4321"):
+        pinned = with_route()
+        pinned["tables"]["v_dialplan_details"][-2]["dialplan_detail_data"] = f"{secret} ^\\*4000$"
+        with pytest.raises(takeover.TakeoverError, match="carries a PIN or a password"):
+            takeover.kept_rows(Held(takeover.prove(pinned, PS, SITE, "htc")["adoption"]), pinned, ["Night-Bell"])
+
+
+def test_a_dial_plan_ordered_before_fusionpbxs_user_exists_misses_the_first_hunt_but_takes_a_transfer():
+    """Found on the restored copy of the live engine (2026-12-12): FreeSWITCH sets ${user_exists} in FusionPBX's global user_exists dial plan
+    (order 10), so HUEPC's Emergency-911 (order 5), which tests it, takes no call on its first hunt (911 goes to PhotonVox's emergency route,
+    9911 nowhere). On a transfer within the domain (redial *870, *67, a speed dial) the channel still holds "false" from the hunt before, and
+    it takes 911 and 9911 (the merge review's finding): outbound says both."""
+    e = with_911()
+    live = compare.live_rows(e)
+    late = F._dialplan(41, "photonvox.emergency", 100, F.OUTBOUND_APP, E911.replace("^9?911$", "^(911|933)$"))
+    live[f"v_dialplans:{F._u(41)}"] = late
+    got = compare.outbound(live, F.D, F.DOMAIN, "100", ("911", "9911", "933"))
+    transfer = "; on a transfer within the domain: Emergency-911 (order 5): bridge gateway/…/911"
+    assert got == {"911": "photonvox.emergency (order 100): bridge gateway/…/911" + transfer, "9911": "no route (the call fails)" + transfer,
+                   "933": "photonvox.emergency (order 100): bridge gateway/…/911"}
+    late["dialplan_order"] = 4
+    assert compare.outbound(live, F.D, F.DOMAIN, "100", ("911",))["911"] == \
+        "no route (the call fails); on a transfer within the domain: photonvox.emergency (order 4): bridge gateway/…/911"
+
+
+def test_the_engines_global_dial_plans_are_in_the_model_whatever_domain_they_carry():
+    e = with_route()
+    live = compare.live_rows(e)
+    for n, ctx, dom in ((42, "global", None), (43, "${domain_name}", "0b5e8c1a-0000-4000-8000-0000000000ff")):
+        live[f"v_dialplans:{F._u(n)}"] = F._dialplan(n, f"g{n}", 3 + n, None, f'<extension name="g{n}"><condition field="destination_number" '
+                                                     f'expression="^{n}11$"><action application="hangup" data="G"/></condition></extension>',
+                                                     context=ctx, domain=dom)
+    got = compare.outbound(live, F.D, F.DOMAIN, "100", ("4211", "4311", "4411"))
+    assert got == {"4211": "g42 (order 45): hangup G", "4311": "g43 (order 46): hangup G", "4411": "no route (the call fails)"}

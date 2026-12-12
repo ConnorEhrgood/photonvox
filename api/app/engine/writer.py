@@ -5,7 +5,11 @@
   update date), so publishing an unchanged phone system, or adopting a hand-built one (decision 32), changes nothing on the engine.
   FusionPBX's own bookkeeping columns (dates, users) are never written.
 - **Removes** what the previous publish wrote and this one does not (the previous manifest), children first.
-- **Scoped:** every statement names the phone system's `domain_uuid`; a row of another domain is never read, changed or removed.
+- **Scoped:** every statement names the phone system's `domain_uuid`; a row of another domain is never read, changed or removed. And
+  since FusionPBX picks dial plans by context and by number, not by domain: a dial plan is written only in the domain's own context, the
+  public one or its own conference-transfer context (never `global` or `${domain_name}`, which run in every domain's calls); a detail, a
+  menu option, a group member or a number only under a parent of the same domain (`_scoped`). The database holds the write role to the
+  same rules (engine/live/gate-rw-scope.sql).
 - **Secrets:** a SIP password or voicemail PIN is generated only when its row is new; an existing one is kept. New ones are returned once so
   PhotonVox can keep its encrypted copy; they are never logged.
 - Returns the cache entries vox-agent must delete (this build's, and those of removed objects).
@@ -54,6 +58,7 @@ def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mappi
         for r in b.rows[table]:
             if r["domain_uuid"] != domain_uuid:          # the builder guarantees it; checked again before anything is written
                 raise ValueError(f"{table} row {r[KEYS[table]]} is not in domain {domain_uuid}")
+    _scoped(conn, b, domain_uuid)
     tens = [r["destination_number"][-10:] for r in b.rows["v_destinations"]]
     if tens:     # a number another phone system on this engine already answers is never taken over (review C2), in any stored form
         taken = conn.execute(text("select destination_number from v_destinations where domain_uuid <> :d and "
@@ -89,6 +94,32 @@ def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mappi
         conn.execute(text("update v_dialplans set dialplan_enabled = :e, update_date = now() where domain_uuid = :d and app_uuid = :a "
                           "and dialplan_enabled is distinct from :e"), {"e": enabled, "d": domain_uuid, "a": app_uuid})
     return res
+
+
+PARENTS = {"v_dialplan_details": ("dialplan_uuid", "v_dialplans"), "v_ivr_menu_options": ("ivr_menu_uuid", "v_ivr_menus"),
+           "v_ring_group_destinations": ("ring_group_uuid", "v_ring_groups"), "v_destinations": ("dialplan_uuid", "v_dialplans")}
+
+
+def _scoped(conn: Connection, b: Build, domain_uuid: str) -> None:
+    """Every dial plan in a context of this domain only, and every child under a parent of this domain (in the build, or already on the
+    engine in this domain): ValueError before anything is written otherwise. An empty build (a phone system taken off) writes nothing."""
+    if not any(b.rows[t] for t in TABLES):
+        return
+    name = conn.execute(text("select domain_name from v_domains where domain_uuid = :d"), {"d": domain_uuid}).scalar()
+    if name is None:
+        raise ValueError(f"domain {domain_uuid} is not on the engine")
+    allowed = {name, "public", f"conf-xfer@{name}"}
+    for r in b.rows["v_dialplans"]:
+        if r.get("dialplan_context") not in allowed:
+            raise ValueError(f"v_dialplans row {r['dialplan_uuid']} is in context {r.get('dialplan_context')!r}, which is not this domain's")
+    for table, (col, parent) in PARENTS.items():
+        want = {str(r[col]) for r in b.rows[table] if r.get(col)}
+        missing = want - {str(r[KEYS[parent]]) for r in b.rows[parent]}
+        if missing:
+            have = {str(x) for x in conn.execute(text(f"select {KEYS[parent]} from {parent} where {KEYS[parent]} = any(cast(:ids as uuid[])) "
+                                                     "and domain_uuid = :d"), {"ids": sorted(missing), "d": domain_uuid}).scalars()}
+            if missing - have:
+                raise ValueError(f"a {table} row names {parent} {sorted(missing - have)[0]}, which is not this domain's")
 
 
 def _existing(conn: Connection, table: str, rows: Sequence[Mapping[str, Any]], domain_uuid: str) -> Dict[str, Mapping[str, Any]]:

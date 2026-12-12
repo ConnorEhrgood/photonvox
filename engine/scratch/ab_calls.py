@@ -16,7 +16,9 @@ Then, for each domain: the post-publish check (synthetic calls) and the 911 rout
 answer; 301 calls 302; 301 calls out (the number and caller ID the upstream gets); premium refused; the main number answers in its three
 forms; its menu's key 1 rings both phones; an unregistered user's number reaches voicemail and a message is left and stored; and, placed by
 FreeSWITCH itself (loopback): park (*5900) into the domain's lot, voicemail *97 and *99301, recordings *732, eavesdrop *33302 refused
-(the publish switched it off). Each result is compared between the two domains: they must be the same, and as expected.
+(the publish switched it off; since 2026-12-12 add-domain does not add it at all), and the engine's global listen-in codes *97302
+(intercept-ext-polycom) and *3012 (nb-conference), reached exactly while those are switched on. Each result is compared between the two domains:
+they must be the same, and as expected.
 Never 911, 933 or 988, not even here. SIP passwords stay in memory; nothing secret is printed.
 """
 from __future__ import annotations
@@ -228,9 +230,19 @@ def calls(env: dict, which: str, pub: dict) -> dict:
         out[f"{what}: answered"] = feature(digits)[:3]
         fs("hupall NORMAL_CLEARING")
     feature("*33302")
-    out["eavesdrop (*33302), switched off by the publish: never reached"] = (logged(rf"loopback/[*]33302-b parsing \[{re.escape(name)}->eavesdrop\]")
+    out["eavesdrop (*33302), switched off by the publish or not there at all: never reached"] = (logged(rf"loopback/[*]33302-b parsing \[{re.escape(name)}->eavesdrop\]")
                                                                             + logged(r"loopback/[*]33302-b eavesdrop[(]"))
     fs("hupall NORMAL_CLEARING")
+    # The engine's global listen-in dial plans (every domain's calls pass through them): intercept-ext-polycom (*97<ext>, intercept.lua)
+    # and nb-conference (*30<n>). On live-a until Connor's command switches them off (docs/DEPLOY.md); reported as found here.
+    for digits, plan in (("*97302", "intercept-ext-polycom"), ("*3012", "nb-conference")):
+        on = sql(f"select count(*) from v_dialplans where dialplan_name = '{plan}' and dialplan_context = 'global' and dialplan_enabled = true")
+        before = logged(rf"loopback/[*]{digits[1:]}-b parsing \[{re.escape(name)}->{plan}\]")
+        feature(digits)
+        got = logged(rf"loopback/[*]{digits[1:]}-b parsing \[{re.escape(name)}->{plan}\]") - before
+        out[f"{digits}: the engine's global {plan}, reached only while switched on"] = "as switched" if got == min(int(on or 0), 1) \
+            else f"reached {got}, switched on {on}"
+        fs("hupall NORMAL_CLEARING")
     folders = scratch("x", "ab", "find", f"/var/lib/freeswitch/recordings/{name}", "-maxdepth", "1", "-type", "d", "-printf", "%m ")
     out["the domain's recordings folders (as --defaults makes them)"] = folders
     time.sleep(1)
@@ -248,7 +260,9 @@ def main() -> int:
             "  the upstream got +1 and ten digits, with 301's direct number": "1/1", "301 dials a premium number: refused": "refused",
             "  nothing reached the upstream": 0, "the menu, key 1: the desk group": 0, "  both desk phones rang": 2,
             "304 (not registered) by its number: voicemail answers, a message is left": 0, "  the message is stored in 304's box": 1,
-            "park (*5900): into the domain's own lot, first slot": "+OK 1", "eavesdrop (*33302), switched off by the publish: never reached": 0,
+            "park (*5900): into the domain's own lot, first slot": "+OK 1",
+            "*97302: the engine's global intercept-ext-polycom, reached only while switched on": "as switched",
+            "*3012: the engine's global nb-conference, reached only while switched on": "as switched", "eavesdrop (*33302), switched off by the publish or not there at all: never reached": 0,
             "the domain's recordings folders (as --defaults makes them)": "750 750"}
     bad = 0
     print(f"\n{'':74} {'seeded (--defaults)':>22} {'scoped (PhotonVox)':>20}")

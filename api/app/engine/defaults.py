@@ -19,6 +19,14 @@ rows), a fresh random PIN for each dial plan that has one. `normalize` takes row
 Not written, on purpose: FusionPBX's change log of its own saves (`v_database_transactions`, one row per dial plan: PhotonVox audits its own
 writes) and the `update_date` FusionPBX touches on each domain's `domain-variables` dial plan at every run (bookkeeping). No file is needed:
 voicemail makes its folders as it records (FusionPBX's Lua `mkdir -p`), and vox-agent's `sound` makes the recordings folder.
+
+**Never written: the EXCLUDED dial plans** (Connor, 2026-12-12: the standard features without listen-in). Listen-in proper (eavesdrop,
+intercept, group intercept), and the ones that let one person hear, join or take another's calls or audio in other ways, or that the review
+was not sure of (call recording, an open conference, the conference transfer, mid-call digit bindings that make a joinable conference,
+hot-desk login). `wanted(contract)` is the contract without them: what `manage add-domain` writes for a new domain (since 2026-12-12; until
+then every new domain got all 32, eavesdrop and intercept switched on until its first publish switched them off) and what `manage
+add-standard-features` adds to a domain that lacks them (app/engine/features.py). The list is checked against every contract by the tests:
+a dial plan that runs eavesdrop, intercept, a conference, a recording or a digit binding and is not on it fails them.
 """
 from __future__ import annotations
 
@@ -30,7 +38,7 @@ import string
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = Path(__file__).resolve().parent / "defaults"
 # FusionPBX version -> sha256 of its contract file. A contract is added here only after it is recorded on a scratch engine at that version
@@ -46,6 +54,34 @@ DIALPLAN_COLUMNS = ("app_uuid", "dialplan_context", "dialplan_name", "dialplan_n
                     "dialplan_xml", "dialplan_order", "dialplan_enabled", "dialplan_description", "hostname")
 DETAIL_COLUMNS = ("dialplan_detail_tag", "dialplan_detail_type", "dialplan_detail_data", "dialplan_detail_break", "dialplan_detail_inline",
                   "dialplan_detail_group", "dialplan_detail_order", "dialplan_detail_enabled")
+
+
+# FusionPBX's standard per-domain dial plans PhotonVox never writes, by FusionPBX's app uuid (the same in every version): name, and why.
+LISTEN_IN = "listen-in"
+UNSURE = "not sure: excluded until Connor decides"
+EXCLUDED: Dict[str, Tuple[str, str, str]] = {
+    "e944af7e-8fcc-429b-a32f-0dcdce1585d8": ("eavesdrop", LISTEN_IN, "*33<extension>: listen to another extension's call"),
+    "2b7b2f82-edfe-4339-8cc5-7d0cf36e1e68": ("intercept-ext", LISTEN_IN, "**<extension>: pick up another extension's ringing call"),
+    "15332e83-12f5-44d3-8472-633736eb4b9b": ("group-intercept", LISTEN_IN, "*8: pick up a ringing call of one's call group"),
+    "43539dd3-d555-4498-835a-3245a0b184ca": ("user_record", UNSURE, "records an extension's calls when FusionPBX's per-extension recording "
+                                             "is set: the calls can then be heard by others from FusionPBX's call recordings"),
+    "d83d8d76-413b-4a2e-aae0-bedf988833f0": ("record_all", UNSURE, "records every call of the domain when switched on (off by default)"),
+    "20617852-b069-4ace-9137-3d6a16588f6f": ("nway_conference", UNSURE, "nway…: a conference anyone who dials the same name joins "
+                                             "(off by default)"),
+    "04e6a380-a27e-4032-bedf-f5b2249ea54d": ("conf-xfer", UNSURE, "a page's conference transfer: brings other extensions into a "
+                                             "conference (off by default)"),
+    "7e007a4d-886b-4cdf-81f4-da9eb4689f1c": ("bind_digit_action", UNSURE, "*1 / *3 / *4 during a call; *3 moves the call into conference "
+                                             "*30<extension>, which anyone may join with the engine's global *30 (off by default)"),
+    "d31d267d-7235-4887-a01b-d59f3a1dfcca": ("provision", UNSURE, "*11 / *12: log a phone in to another extension (its calls ring there) "
+                                             "(off by default)"),
+}
+
+# What lets one person hear, join or take another's call or audio, as a dial plan runs it: these applications, and these scripts
+# (intercept.lua also takes any call whose uuid an INVITE's X-intercept_uuid header names: docs/ENGINE.md). Every contract dial plan that
+# matches is EXCLUDED (tests/unit/test_engine_defaults.py); the drift check lists any enabled global dial plan that matches (the engine's
+# intercept-ext-polycom `*97<ext>` and nb-conference `*30<n>` on live-a: service.engine_listen_in).
+REACH_IN = re.compile(r'application="(eavesdrop|intercept|three_way|conference|record_session|userspy|bind_digit_action)"'
+                      r'|uuid_record|data="(eavesdrop|intercept|intercept_group|three_way)\.lua|app\.lua provision')
 
 
 class ContractError(ValueError):
@@ -80,6 +116,12 @@ def contract_for(version: Optional[str], read: Callable[[Path], bytes] = lambda 
     if c.get("fusionpbx") != version:
         raise ContractError(f"the contract file for FusionPBX {version} says it is for {c.get('fusionpbx')}")
     return c
+
+
+def wanted(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """The contract without the EXCLUDED dial plans: what PhotonVox writes (same shape, its counts recounted)."""
+    dps = [d for d in contract["dialplans"] if d["row"]["app_uuid"] not in EXCLUDED]
+    return {**contract, "dialplans": dps, "counts": {"dialplans": len(dps), "details": sum(len(d["details"]) for d in dps)}}
 
 
 def new_pin() -> str:

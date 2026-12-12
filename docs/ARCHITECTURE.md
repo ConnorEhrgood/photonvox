@@ -222,7 +222,10 @@ active/active is needed (§16).
   staging in Step 3 (`app/engine/`): a pure builder makes every row and dial plan from the plan, each in the phone system's domain with ids
   derived from the phone system's id; the writer **upserts** PhotonVox's columns only (what phone users set, such as call forwarding, survives),
   removes what the previous publish wrote and this one does not, generates a SIP password or PIN only for a new row, and returns the manifest
-  that becomes `engine_object`. A new domain is seeded by FusionPBX's own `upgrade.php --defaults` through vox-agent. The connection uses a
+  that becomes `engine_object`. A new domain is added by PhotonVox itself (`app/engine/domains.py`; `manage add-domain` or a first publish): the
+  domain's row and FusionPBX's standard rows for that domain only, built from the reviewed FusionPBX 5.5.12 contract
+  (`app/engine/defaults/`), guarded (a backup through vox-agent, one transaction proving every other domain unchanged, undone on any
+  failure). `upgrade.php --defaults` is never run on a live engine: it touches every domain (docs/ENGINE.md, "A new domain"). The connection uses a
   UTF-8 client encoding (FusionPBX's database is SQL_ASCII).
 - **Each object is written exactly as FusionPBX's own page would** (the known trap: an inbound number needs a destination row consistent with its
   dial plan, or calls drop silently). Every kind of write has a test on a staging instance of the same version, ending in a real SIP call.

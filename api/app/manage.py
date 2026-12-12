@@ -37,8 +37,28 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     recordings as they are now (read), kept as the baseline its drift
                                                                                     check compares them with
     protect <organization id> <caller extension> [<dial plan to retire> ...]       the protections version as a dry run (reads only)
-    protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version)
-    show <organization id>                                                          the phone system's state, versions and last drift check
+    protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version);
+                                                                                    the dial plans named are retired beside those retired before
+    protect-unretire <organization id> <dial plan> ...                              the undo of retiring them: watched again, no publish touches them
+                                                                                    (they stay switched off on the engine: docs/DEPLOY.md)
+    import-routes <organization id> <caller extension> <dial plan> ...             hand-built dial plans (and their details) managed exactly as
+                                                                                    they are, as a dry run (reads only): the rows, what the next
+                                                                                    publish would write with them (0 when the engine holds what
+                                                                                    is published), calls out now and after (read, never dialed)
+    import-routes-apply <organization id> <dial plan> ...                           keep them: every version's publish writes them as they were
+                                                                                    read now (a change or a removal is put back) and the drift
+                                                                                    check compares them; no longer watched. No engine write
+    import-routes-undo <organization id> <dial plan> ...                            back to watched (nothing written; no publish removes them)
+    standard-features <organization id>                                             FusionPBX's standard dial plans the domain lacks, without
+                                                                                    listen-in (app/engine/defaults.py EXCLUDED), as a dry run:
+                                                                                    what would be added, what never is and why, the conflicts
+    add-standard-features <organization id>                                         add them, guarded (app/engine/features.py): a backup, one
+                                                                                    transaction proved to change no other row, undone if anything
+                                                                                    fails. Again: "already added". Exit 0 added, 1 refused or
+                                                                                    undone, 3 stuck (a person must look)
+    remove-standard-features <organization id>                                      the undo: every standard dial plan PhotonVox added there
+                                                                                    removed, guarded; "not there" when none is
+    show <organization id>                                                          the phone system's state, domain, versions and last drift check
     busy                                                                            how many versions are queued or being published (deploys wait for 0)
     recover <organization id>                                                       a version left "publishing" by a stopped process: marked failed now
     set-911 <organization id> <site id> <key> <street> <city> <state> <zip> <note>    a site's 911 address, validated (the carrier has it on file:
@@ -46,6 +66,8 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     unpublish <organization id> <its domain, typed again>                          a phone system PhotonVox built, taken off its engine: every row
                                                                                     it wrote removed (the domain's own row and FusionPBX's standard
                                                                                     dial plans stay, empty); PhotonVox keeps its document and versions.
+                                                                                    On an engine with a gateway its domain leaves the gateway too; the
+                                                                                    app's links, devices and pairing codes end (a republish needs them again).
                                                                                     Never a domain taken over in place, never the demo. The rollback
                                                                                     of a first publish (docs/DEPLOY.md, the Step 4 demo)
     demo seed <simulated instance name>                                             the demo organization's phone system (docs/DEMO.md): made if it
@@ -107,9 +129,9 @@ from sqlalchemy import delete, select
 from app import audit, crypto, demo, devices
 from app.config import settings
 from app.db import SystemSession
-from app.engine import domains, service, takeover
+from app.engine import domains, features, service, takeover
 from app.engine.agent import HttpAgent
-from app.gateway import registry, sync as gateway
+from app.gateway import hooks, registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.gdms import credentials as gdms_credentials
 from app.gdms.client import GdmsClient
@@ -679,8 +701,20 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_id=i.id, upstream=key, format=fmt)
             s.commit()
             json.dump({"instance": name, "dial_formats": i.dial_formats}, out)
+        elif cmd == "protect-unretire" and len(args) >= 2:
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
+            if ps.adoption is None:
+                raise SystemExit("only a phone system taken over in place retires hand-built dial plans")
+            _not_busy(s, ps)
+            res = takeover.unretire(s, ps, list(args[1:]))
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.protect_unretire",
+                         tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, dial_plans=list(args[1:]))
+            s.commit()
+            json.dump(res, out, indent=1)
         elif cmd in ("readopt", "protect", "protect-apply"):
-            ps = _ps(s, args[0])
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
+            if cmd != "protect":
+                _not_busy(s, ps)
             i = s.get(PbxInstance, ps.instance_id)
             eng, _agent = connect(i)
             try:
@@ -700,8 +734,55 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                              tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, **({"retire": args[1:]} if cmd == "protect-apply" else {}))
                 s.commit()
             json.dump(res, out, indent=1, default=str)
-        elif cmd == "watch-outside" and len(args) == 1:
+        elif cmd in ("import-routes", "import-routes-apply", "import-routes-undo") and len(args) >= 2:
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
+            if ps.adoption is None:
+                raise SystemExit("only a phone system taken over in place has hand-built dial plans to keep")
+            _not_busy(s, ps)
+            i = s.get(PbxInstance, ps.instance_id)
+            if cmd == "import-routes-undo":
+                res = takeover.import_routes_undo(s, ps, list(args[1:]))
+            else:
+                eng, _agent = connect(i)
+                try:
+                    with eng.connect() as conn:
+                        if cmd == "import-routes":
+                            res = takeover.import_routes_preview(s, ps, i, conn, list(args[2:]), args[1])
+                        else:
+                            res = takeover.import_routes_apply(ps, takeover.read_domain(conn, ps.domain_name), list(args[1:]))
+                finally:
+                    eng.dispose()
+            if cmd == "import-routes":
+                s.rollback()                        # a dry run: nothing kept
+            else:
+                audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action=f"phone_system.{cmd.replace('-', '_')}",
+                             tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, dial_plans=list(args[1:]))
+                s.commit()
+            json.dump(res, out, indent=1, default=str)
+        elif cmd in ("standard-features", "add-standard-features", "remove-standard-features") and len(args) == 1:
             ps = _ps(s, args[0])
+            _not_busy(s, ps)
+            i = s.get(PbxInstance, ps.instance_id)
+            eng, agent_ = connect(i)
+            try:
+                if cmd == "standard-features":
+                    res = features.preview(eng, agent_, str(ps.domain_uuid), ps.domain_name)
+                else:
+                    res = (features.add if cmd == "add-standard-features" else features.remove)(eng, agent_, str(ps.domain_uuid),
+                                                                                                ps.domain_name).as_dict()
+            except domains.AddError as e:
+                res, rc = e.report.as_dict(), 3 if isinstance(e, domains.Stuck) else 1
+            finally:
+                eng.dispose()
+            if cmd != "standard-features":
+                audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action=f"phone_system.{cmd.replace('-', '_')}",
+                             tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, instance=i.name, domain=ps.domain_name,
+                             outcome=res["outcome"], reason=res["reason"][:300], backup=(res["backup"] or {}).get("file"),
+                             changed_elsewhere=len(res["changed_elsewhere"]))
+                s.commit()
+            json.dump(res, out, indent=1, default=str)
+        elif cmd == "watch-outside" and len(args) == 1:
+            ps = service.lock(s, _ps(s, args[0]))                 # it changes the adoption, as import-routes does
             if ps.adoption is None:
                 raise SystemExit("only a phone system taken over in place keeps a baseline of what is outside its rows")
             i = s.get(PbxInstance, ps.instance_id)
@@ -812,12 +893,21 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             if ps.adoption is not None or (tenant is not None and tenant.demo) or args[1] != ps.domain_name:
                 raise SystemExit("only a phone system PhotonVox built (not taken over, not the demo), with its domain typed again")
             _not_busy(s, ps)
+            on_gateway = None
+            if service.serves_apps(i):          # as `demo remove`: the domain off the gateway first (its devices told to sign out)
+                try:
+                    on_gateway = gateway.delete_phone_system(s, ps, i, gateway.client_for(i, make)) or "deleted"
+                except GatewayError as e:
+                    on_gateway = str(e)
             removed = service.remove(s, ps, i, connect)
             ps.published_version, ps.status, ps.drift = None, "new", {}
+            # Its lines are gone: links end, devices are signed out, waiting codes are canceled (a republish brings none back).
+            hooks.unpublished(s, ps)
             audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.unpublished", tenant_id=ps.tenant_id,
-                         target_type="phone_system", target_id=ps.id, domain=ps.domain_name, engine_rows_removed=removed)
+                         target_type="phone_system", target_id=ps.id, domain=ps.domain_name, engine_rows_removed=removed, gateway=on_gateway)
             s.commit()
-            json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed}, out)
+            json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed,
+                       "gateway": on_gateway}, out)
         elif cmd == "gdms":
             _gdms(s, args, stdin, out, gdms_client)
         elif cmd == "busy":
@@ -828,7 +918,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
         elif cmd == "show":
             ps = _ps(s, args[0])
             versions = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id).order_by(PhoneSystemVersion.number)).scalars()
-            json.dump({"status": ps.status, "published_version": ps.published_version, "adopted": ps.adoption is not None,
+            json.dump({"status": ps.status, "domain": ps.domain_name, "published_version": ps.published_version, "adopted": ps.adoption is not None,
                        "versions": [{"number": v.number, "state": v.state, "error": v.error} for v in versions], "drift": ps.drift}, out, indent=1, default=str)
         else:
             out.write(__doc__ or "")

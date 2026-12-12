@@ -22,6 +22,7 @@ CRITICAL = [
     "app/engine/fusionpbx.py",  # the engine rows: every one in its own domain, call classes anchored, 911 and the block route as built
     "app/engine/defaults.py",   # a new domain's standard rows: FusionPBX's own, for that domain only, as the reviewed contract pins them
     "app/engine/domains.py",    # adding a domain: the backup, the guard that no other domain changes, the undo
+    "app/engine/features.py",   # a domain's standard features: never the excluded (listen-in), the conflicts, the guard, the undo
     "app/monitor/rules.py",     # what customers and staff are told: phone, site and engine states, whose problem it is, which problems open
     "app/monitor/classify.py",  # which registrations count as a phone (an app or a softphone never hides a desk phone's absence)
     "app/monitor/useragent.py", # the User-Agent table classify reads
