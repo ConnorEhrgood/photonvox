@@ -9,7 +9,11 @@ points, their history and the rules on them. It adds points per door station now
 `GET https://api.vox.photonind.com/integrations/console/v1/phone-systems?timezone=<IANA>`
 - **Auth:** `Authorization: Bearer pvx_console_…`, a per-organization `integration_token` with scope `vox:read`, made by the organization's
   admins (`vox.console.manage`) under Settings → PhotonConsole, shown once and revocable.
-- **Caching:** `Cache-Control: no-store`; cached 15 s per organization; at most 30 requests a minute per token.
+- **Caching:** `Cache-Control: no-store`; cached 15 s per organization (and timezone); at most 30 requests a minute per token (429 with
+  `Retry-After` past it, cached answers included).
+- **Refusals:** 401 for no token, an unknown or a revoked one, or an organization the directory removed; 403 for a token of another
+  product (PhotonEntry's `vox:entry`, which this one is on PhotonEntry's routes); 400 for a `timezone` none of the organization's sites
+  has. PHOTONCONSOLE-PROPOSAL.md §1 says what PhotonConsole does about each.
 - **Served only from PhotonVox's stored readings** (the monitor's snapshots). Answering never reads an engine.
 - **`timezone`** must be one of the organization's sites' timezones; the main site's is the default. PhotonConsole passes its own site's
   timezone, so its day and month windows match exactly.
@@ -28,8 +32,12 @@ points, their history and the rules on them. It adds points per door station now
 | `figures.py` | The figures worked out in Python from engine rows, with PhotonConsole's semantics: what PhotonVox's usage SQL (WP5) must equal |
 | `check.py` | The rules JSON Schema cannot say (the tenant id, an ok source that is fresh, counts that must agree, no IPv4 or IPv6 address and no full number, the windows) |
 | `invalid/` | Invalid answers, each a valid sample with one defect; `invalid/index.json` says what is wrong and which check refuses it |
+| `PHOTONCONSOLE-PROPOSAL.md` | PhotonConsole's side, as a proposal only (STEP5-PLAN §8, GATE 5): what PhotonVox serves, and the source, poller and conversion PhotonConsole would build |
 
 The test is `api/tests/unit/test_console_feed_contract.py` (`cd api && ~/.venvs/photonvox/bin/python -m pytest tests/unit/test_console_feed_contract.py`).
+The route that serves it (WP10) is `api/app/routes/console.py`, built by the pure `api/app/monitor/feed.py`: `tests/unit/test_console_feed.py`
+makes each sample here, exactly, from the stored readings it describes, and `tests/api/test_console_feed_api.py` (on LXC 800) validates
+every answer the route makes, driven by the real monitor, against `schema.json` and `check.py` and maps it with `points.py`.
 
 ## The document
 
@@ -77,8 +85,12 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
   (the PhotonVox app). The mapper can then apply another rule later.
 - **`phones[]`** holds door stations only before Step 4, with ids equal to their endpoint ids (32 hex). Step 4 adds desk phones and A1 adds app
   devices, under their own ids.
+- **`trunks[].name`** is "PhotonVox Trunking" for the only trunk or the first the instance's routing names, and "PhotonVox Trunking
+  (<key>)" for the others: the name PhotonConsole gives a trunk's points when it creates them.
 - **`trunks[].id`** is the upstream's key or the own gateway's key (`htc`). `engineGatewayId` is `upstreams.gateway_uuid(instance, key)` or
   the `own_gateways` value, used once for PhotonConsole's key map (§8 C6).
+- **`sites[]`** lists every site with an extension, a phone or a problem (a site whose 911 address was rejected may have no extension
+  yet), the published document's sites first, in its order.
 - **`sites[].phonesTotal`** counts the site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones
   (STEP5-PLAN §3.5).
 - **`sites[].outage`** is the site's state now (STEP5-PLAN §3.5): true while all of `phonesTotal` are offline, at least 2, and they went
@@ -89,8 +101,10 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
   site's state is `unknown` (an engine event holds, such as the grace after an engine restart, or one of its endpoints reads unknown). Writing
   `outage: false` then would be saying something not known.
 - **`problems[]`** holds the customer kinds of STEP5-PLAN §3.7, worst first, then the oldest: `site_offline`, `phone_offline`,
-  `engine_down`, `trunk_trouble`, `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). Severity is
-  `error`, `warning` or `info` (the web's tones). Messages never carry an address (IPv4 or IPv6), and show an outside number by its last 4
+  `engine_down`, `trunk_trouble`, `emergency_route_down` (WP1's: 911 calls will not go through, Photon's emergency carrier line being
+  down), `emergency_call`, `emergency_address_invalid`, and `fraud_breaker` (reserved, Step 2). The open ones, and those back to normal
+  while they wait out `RECOVER_AFTER`. Severity is `error`, `warning` or `info` (the web's tones); `info` is a 933 call, the 911 address
+  check, which needs no one's attention. Messages never carry an address (IPv4 or IPv6), and show an outside number by its last 4
   digits only (a date such as 2026-12-10 is not a number).
 - Photon's platform health (instances, upstreams, GDMS, the breaker) never rides on an organization's `vox:read` token. It is a later feed
   with its own scope, `vox:platform:read` (STEP5-PLAN §9 7g).

@@ -1801,6 +1801,113 @@ WP10–WP11. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
 
 The `settings-console` screenshot is taken at three sizes.
 
+**As built (branch `s5/wp10`, on `s5/wp9`).** Where the build departs from §3.11, §3.12 and the list above, the code is the spec for WP11
+and PhotonConsole's side. No migration (the chain stays 0011 → 0017 → 0015 → 0016).
+- **Three CRITICAL modules.** `app/tokens.py` holds every product's integration tokens: a `Kind` (path, capability, scope, prefix,
+  product) with `ENTRY` and `CONSOLE`; `kind_routes(router, kind)` gives the organization's list, make and revoke routes for one kind;
+  `token_caller(kind)` and `token_tenant(kind)` are the dependency. The plan's `token_tenant(scope, label)` takes the `Kind` instead (the
+  routes share it), `integrations.entry_tenant` is `token_tenant(ENTRY)`, and the refusal of another scope reads "This token is not for
+  <product>". `app/monitor/feed.py` is the pure `document(org, system, timezone, now)` (100% line and branch from
+  `tests/unit/test_console_feed.py` alone). `app/routes/console.py` reads the rows (100% from the API tests).
+- **The routes.** `/tenants/{id}/integrations/console-tokens` (GET, POST, DELETE `/{token_id}`): `vox.console.manage`,
+  organization-wide (a person limited to some sites is refused; `test_site_scope.py`'s walk), scope `vox:read`, prefix `pvx_console_`,
+  default label "PhotonConsole". A token of one kind is neither listed nor revoked through the other's path. `GET
+  /integrations/console/v1/phone-systems` (`console.router`; `main.py` mounts it with `console.manage`, two lines).
+- **Served from the stored rows, as the system** (the caller is a token, not a person): `system_status`, `endpoint_status`, the
+  organization's open customer problems and `instance_health`, through `reads.build` as the Dashboard reads them; the published document's
+  users and doors (`rules.expected_endpoints`); the sites (the directory copy); the instance's carrier gateways and routing. Nothing takes
+  `get_connect` (tested with `service.connect`, `connect_monitor` and `get_connect` refusing).
+- **The sources** (§3.11, `check.py`):
+  - `engine` is `ok` while the latest `live` read answered, its registration figures and calls were stored, and it is at most 60 s old at
+    `generatedAt`; `stale` when older (`collectedAt` that read); `unavailable` when the latest read failed (`collectedAt` the last good one,
+    from `system_status.rules_state`) or there never was one (null). The pane's `engine_down` keeps the source ok (its registrations were
+    read), but every verdict reads `unknown` since the engine's trouble began and every site's offline count and outage are null. A blind
+    instance whose `live` still reads shows its phones as read (the pane's rule).
+  - `usage` is `ok` while the figures for the timezone asked for are at most 600 s old and the latest attempt did not fail; `stale` after;
+    `unavailable` when it failed (`collectedAt` the last good figures) or the timezone was never worked out (null: a sixth timezone and
+    beyond, `collector.TIMEZONES_MAX`).
+  - `gdms` reads `not_connected`. WP8 left "whether Step 4's records join `phones[]`" to WP10 and Step 4: they do not join yet
+    (`providers.DeskProvider` still gives nothing), so `phones[]` stays door stations only and no GDMS figure reaches the feed until Step 4
+    puts desk phones there under their own ids.
+  - `generatedAt` is the request's time, or the latest `collectedAt` when that is later (the monitor's clock and the API's, one host), so
+    no source ever reads as read after its document.
+- **The document.**
+  - `extensions[]`: the published document's users and doors (their kind and site; `monitored` from the endpoint; one published since the
+    monitor's last read, or under a key the monitor still holds as removed, reads `unknown` and not monitored), every `v_extensions` row as
+    last read (listed whatever the usage source's state, `enabled` only while it is ok), and, while the engine is ok, any other extension
+    with a registration (kind `other`). In number order; one the schema cannot hold (empty, over 64 characters, a control character) is left
+    out, and a user comes before a door sharing its number. `registered` and `registrations` are `system_status.registrations` (no entry:
+    false and zeros).
+  - The verdict is `rules.phone_verdict` with the site's state (`pane.site_state`) and no GDMS, `since` the endpoint's `state_since`. While
+    the engine is not ok: `unknown`, since the endpoint's own unknown since, else the start of the run of failed reads, else the latest read.
+  - `phones[]`: `providers.phones(…, FEED_KINDS)` (door stations), each with the published document's extension, name and site, its id
+    the endpoint id's 32 hex digits, `registered` and `verdict` its extension's, `lastSeenAt` the endpoint's.
+  - `sites[]`: every site named by an extension, a phone **or a problem** (departure: the schema said "an extension or a phone", but a
+    rejected 911 address's site may have no extension yet, and `check.py` needs every problem's site listed), the document's order first.
+    `phonesTotal` is `rules.site_members`. `phonesOffline` and `outage` are null unless the engine is ok, the pane's view is ok and the
+    rules do not hold the site `unknown`. `outage` is the rules' state `outage` (`phonesOffline` then `phonesTotal`: a phone kept up only by
+    an unrecognized second device counts as down, as the site rule counts it), told only beside its `site_offline` problem; stored rows
+    that say outage without it read null (not known).
+  - `problems[]`: the customer audience and the schema's codes, worst first then the oldest, cleared ones (inside `RECOVER_AFTER`)
+    included; words without an address (classify's patterns) and with outside numbers to their last four digits (`alerts.mask_numbers`),
+    at most 300 characters; a 933 call is `info`.
+  - `trunks[]`: with usage ok, the trunks its figures were worked out for; otherwise the instance's carrier gateways now
+    (`collector.gateway_ids`) with null figures. A row without a valid key or gateway uuid is left out. Named "PhotonVox Trunking" for the
+    only one or the first the routing names (`national` first), "PhotonVox Trunking (<key>)" for the others, as the two-timezones sample
+    names them. `channelsInUse` is `system_status.trunk_channels` while the engine is ok.
+  - `phoneSystems` holds the organization's phone system whatever its state (before publishing: status `new`, only its trunks listed), and
+    is empty without one.
+- **The timezone.** Any active site's timezone that the zone database knows and the schema's pattern allows; the default is the first of
+  `collector.site_timezones` (the published document's sites first) among them, else UTC. Another is a 400 naming them.
+- **Cache and limit.** Cached 15 s per organization and timezone in the process (`console._cache`; stale entries dropped on the next
+  miss); at most 30 answers a minute per token (`console.feed_throttle`, `app.throttle.Throttle`), cached ones counted: 429 with
+  `Retry-After: 30`. `Cache-Control: no-store` on 200, 400 and 429. Both are per API process (one today).
+- **The contract, where code reality differed** (`schema.json`, `README.md`): `emergency_route_down` joins the problem codes (WP1's
+  customer kind, which the schema lacked); severity `info` is a 933 call; `sites[]` also names a problem's site; the two-timezones sample's
+  extension 101, used only by a softphone, reads `app_only` as the rules say it (`no_phone` before), in the sample and its two invalid
+  copies. The README says how the route is tested and refuses.
+- **PhotonConsole's side is a proposal file only:** `contract/console-feed/PHOTONCONSOLE-PROPOSAL.md` (§8 refined with what was built:
+  every answer and what PhotonConsole does about it, the poller's timezone and cadence, the trunk names, the questions for Connor; the
+  PhotonConsole facts read, read only, from branch `photonconsole` at 9c41c68). Nothing in `~/projects/photon` was changed. WP11 still
+  owes §8's copy into the README (it can point to the proposal).
+- **Web.** `components/TokenPanel.tsx` is factored out of `pages/Entry.tsx` (which keeps its words and tests); `pages/Console.tsx`
+  replaces `Soon.ConsolePage` (and its row in `shared.test.tsx`): what PhotonConsole reads, that it only reads and never sees a full
+  number or an address, that Photon sets up PhotonConsole's side for now (§8, GATE 5) with the address to give, then the tokens. A token
+  and the address wrap anywhere (`.pv-secret`), so nothing scrolls sideways at 390 px. `types.ts` names the token `IntegrationToken`
+  (`EntryToken` kept). `App.tsx` changes by two lines. `screenshots.mjs`: a fixture may name its method (`"POST /path"`), so a page that
+  makes something can be shot after the click (`web/scripts/fixtures/console.mjs`).
+- **Tests.** `tests/unit/test_console_feed.py` (20, 27 cases; `feed.py` at 100% line and branch from it alone): **the contract's four
+  samples are each made, exactly, from the stored readings they describe**; the feed's constants are the schema's, `check.py`'s and
+  `points.py`'s; `with-door`'s legacy keys equal its golden file; nothing known before the monitor reads; no phone system; the engine `ok`
+  up to 60 s and `stale` after, a failed read `unavailable` since the run began, a good read without its figures not ok; usage at 600 s,
+  601 s and after a failure; a timezone never worked out; `generatedAt` never before its data; an outage only beside its problem; a held
+  site null with the engine seen; the engine reporting itself broken; a problem's site with no phones; problems worst first with no address
+  and no full number, 933 as `info`, staff's and unknown kinds left out; the extension list (late, re-added, clashing, unholdable); a blind
+  instance; trunks' keys, gateway ids, names and channels; names. `tests/api/test_console_feed_api.py` (14, LXC 800, the real monitor with
+  a scripted agent, a fake clock and FusionPBX's tables; every answer validated against `schema.json` and `check.py`, `check_linked`, and
+  mapped by `points.py`): the console tokens made, listed and revoked (shown once, each product's apart, audited); 401 for none, an
+  unknown, a revoked or a person's sign-in token and for a removed organization; 403 for PhotonEntry's token here and this one on both of
+  PhotonEntry's routes; the first use each day audited; 429 past the limit, per token; the feed through the monitor (the legacy keys, the
+  door's `phone_<id>_registered`, HTC's channels from the `htc` profile, a cable pull false at once with its problem, new mode's false);
+  a site outage; stale readings null, never false or 0, for the engine and then the usage; a silent agent `unavailable` with no customer
+  problem; organization A's token never sees B; the timezone (the main site's, another site's windows, 400 for any other); the 15 s cache;
+  the engine never read; before publishing and with no phone system, and sites whose timezone cannot be named. `test_tenants.py` walks the
+  console-token list (isolation, a token needed); `test_site_scope.py` holds its routes organization-wide. Web:
+  `src/pages/console.test.tsx` (5: the Settings tab for admins and owners only, what the page says and the address, making a token
+  shown once and revoking with its own words, a cancelled revoke, a refusal); `entry.test.tsx` unchanged on the shared panel.
+- **Runs** (2026-12-12): on LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp10`, `VOX_TEST_DIR=/root/vox-test/wp10`, `COVERAGE=1
+  scripts/remote-test.sh`: 2488 passed, 7 skipped; every CRITICAL module (36) at 100% line and branch, `app/tokens.py`,
+  `app/monitor/feed.py` and `app/routes/console.py` among them; 99% in all (`routes/integrations.py` at 98%: a door without its SIP
+  secret yet, untested before WP10 too). The contract tests on the runner (`test_console_feed_contract.py` and `test_console_feed.py`):
+  119 passed; the API unit tests 1769 passed, 3 skipped. Web: `make test-web` (tsc, then 613 tests) and `npx vitest run --coverage` at
+  99.05 / 93.85 / 98.55 / 99.5 (statements, branches, functions, lines) against 98 / 88 / 85 / 98, nothing lowered. Screenshots
+  (`SHOT_PORT=5231 node scripts/screenshots.mjs settings-console`): `settings-console` and `settings-console-made` at 1440×900, 820×1180
+  and 390×844, no horizontal scroll, looked at; the made token's card was tightened and "every minute or so" (PhotonConsole's cadence,
+  not PhotonVox's to promise) dropped after looking.
+- **For the lead or Connor.** Deploy checkpoint C is this package with no migration and no new service (§9 #1). GATE 5 and §9 7c, 7d and
+  7g are listed in the proposal's §3. HUEPC's token is made in PhotonVox under Settings → PhotonConsole connection once checkpoint C is
+  deployed.
+
 ### WP11: docs and the full run
 - **ARCHITECTURE §14:**
   - the two kept keys;
