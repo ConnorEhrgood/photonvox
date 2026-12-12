@@ -88,6 +88,9 @@ func TestScenario22Presence(t *testing.T) {
 	b.push(domainB)
 	b.fs.SetPhones(domainA, []fakefs.Phone{{Extension: "204"}, {Extension: "205", Call: "on_call"}})
 	b.fs.SetPhones(domainB, []fakefs.Phone{{Extension: "301"}})
+	// An outside caller whose caller ID is 204 rings in on the carrier's own profile: its leg's presence names 204 on the carrier's host,
+	// which is not domain A's desk phone 204 (it stays available).
+	b.fs.SetCarrierCalls(domainA, []string{"204"})
 	da := b.connect(ada)
 	if !strings.Contains(fmt.Sprint(da.Hello.Features), protocol.FeaturePresence) {
 		t.Fatalf("presence is not announced: %v", da.Hello.Features)

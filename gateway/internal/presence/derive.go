@@ -33,7 +33,9 @@ type observed struct {
 // derive reads each extension's state from one `live` (docs/A1-PLAN.md D19, P11):
 //   - a registration on any profile makes its extension available;
 //   - a leg whose presence_id names an extension makes it ringing or on a call (legState), whatever is registered;
-//   - a trunk leg is left out: its presence_id, if any, is the far end's;
+//   - a trunk leg is left out: its presence_id, if any, is the far end's; so is a leg whose presence_id's host is not the domain (vox-agent
+//     0.5.0 says so): with manage-presence on, FreeSWITCH gives an inbound leg with none <From user>@<From host>, so a carrier's leg on a
+//     profile of its own (CT 600's htc, not a gateway leg) with a short caller ID would otherwise name the extension of that number;
 //   - an extension in neither is not in the result: offline, for the caller to tell.
 func derive(l agentclient.Live) map[string]observed {
 	out := map[string]observed{}
@@ -44,7 +46,7 @@ func derive(l agentclient.Live) map[string]observed {
 	}
 	for _, c := range l.Channels {
 		st := legState(c)
-		if c.Gateway || st == "" || !reExtension.MatchString(c.Presence) {
+		if c.Gateway || c.PresenceElsewhere || st == "" || !reExtension.MatchString(c.Presence) {
 			continue
 		}
 		var started int64

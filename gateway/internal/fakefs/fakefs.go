@@ -19,7 +19,8 @@
 //     ACKed, or report two parked calls at once; it records whose call each slot holds;
 //   - has its fake vox-agent report in `live` what presence reads (P11): the gateway's registrations (profile apps), a leg for each of its
 //     calls (as FreeSWITCH names them: the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until
-//     answered) and desk phones a test sets (SetPhones), registered on internal, idle, ringing or on a call.
+//     answered), desk phones a test sets (SetPhones), registered on internal, idle, ringing or on a call, and outside calls ringing in on
+//     a carrier's own profile (SetCarrierCalls), whose presence names the caller ID on another host (vox-agent 0.5.0's presence_in_domain).
 //
 // An ACK is matched by CSeq and fakefs's To tag, never by Call-ID alone, and a fork records every status it got.
 //
@@ -141,6 +142,7 @@ type FS struct {
 	legs        map[string]*Leg // dialogs with the gateway, by Call-ID
 	lots        map[string][]Parked
 	phones      map[string][]Phone  // desk phones its agent reports, by domain (SetPhones)
+	carrier     map[string][]string // outside calls ringing in that its agent reports, by domain: their caller IDs (SetCarrierCalls)
 	ringing     map[*Fork][2]string // forks whose INVITE is out and unanswered: their domain and extension (its agent reports them ringing)
 	nextSlot    int
 	parkTwice   bool
@@ -166,7 +168,7 @@ func NewAt(addr string) (*FS, error) {
 	}
 	fs := &FS{Addr: ln.Addr().String(), ParkCode: "*5900", users: map[string]string{}, nonces: map[string]bool{}, bindings: map[string]*Binding{},
 		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, phones: map[string][]Phone{},
-		ringing: map[*Fork][2]string{}, nextSlot: 5901,
+		carrier: map[string][]string{}, ringing: map[*Fork][2]string{}, nextSlot: 5901,
 		referStatus: 200}
 	fs.URL = "ws://" + fs.Addr
 	fs.ln = &tracking{Listener: ln, fs: fs}

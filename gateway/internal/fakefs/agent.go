@@ -24,6 +24,15 @@ func (fs *FS) SetPhones(domain string, phones []Phone) {
 	fs.phones[domain] = append([]Phone(nil), phones...)
 }
 
+// SetCarrierCalls sets the outside calls ringing in on domain that the agent reports, one per caller ID: a carrier's leg on a trunk profile
+// of its own (htc, as on CT 600: not a gateway leg), in the domain's context, with the presence_id FreeSWITCH gives it from its From
+// (<caller ID>@<the carrier's address>), so `presence` is the caller ID and `presence_in_domain` false (vox-agent 0.5.0).
+func (fs *FS) SetCarrierCalls(domain string, callerIDs []string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.carrier[domain] = append([]string(nil), callerIDs...)
+}
+
 type liveRegistration struct {
 	Extension string `json:"extension"`
 	Agent     string `json:"agent"`
@@ -36,10 +45,12 @@ type liveChannel struct {
 	Profile   string `json:"profile"`
 	CallState string `json:"callstate"`
 	Presence  string `json:"presence"`
+	InDomain  bool   `json:"presence_in_domain"`
 	Created   int64  `json:"created"`
 }
 
-// live is what vox-agent's `live` would report of fakefs now, for domain: registrations, legs and parked calls (vox_agent.py _live).
+// live is what vox-agent's `live` would report of fakefs now, for domain: registrations, legs and parked calls (vox_agent.py _live). Every
+// leg but a carrier's names the domain in its presence_id (FusionPBX's dial string and directory, and the gateway's From).
 func (fs *FS) live(domain string) map[string]any {
 	now := time.Now()
 	fs.mu.Lock()
@@ -54,16 +65,21 @@ func (fs *FS) live(domain string) map[string]any {
 		regs = append(regs, liveRegistration{Extension: p.Extension, Agent: "Yealink SIP-T54W", Profile: "internal"})
 		switch p.Call {
 		case "ringing":
-			chans = append(chans, liveChannel{Direction: "outbound", Profile: "internal", CallState: "RINGING", Presence: p.Extension, Created: now.Unix()})
+			chans = append(chans, liveChannel{Direction: "outbound", Profile: "internal", CallState: "RINGING", Presence: p.Extension, InDomain: true,
+				Created: now.Unix()})
 		case "on_call":
-			chans = append(chans, liveChannel{Direction: "inbound", Profile: "internal", CallState: "ACTIVE", Presence: p.Extension, Created: now.Unix()})
+			chans = append(chans, liveChannel{Direction: "inbound", Profile: "internal", CallState: "ACTIVE", Presence: p.Extension, InDomain: true,
+				Created: now.Unix()})
 		}
+	}
+	for _, cid := range fs.carrier[domain] {
+		chans = append(chans, liveChannel{Direction: "inbound", Profile: "htc", CallState: "RINGING", Presence: cid, Created: now.Unix()})
 	}
 	for _, l := range fs.legs {
 		if l.Domain != domain {
 			continue
 		}
-		c := liveChannel{Direction: "outbound", Profile: "apps", CallState: "ACTIVE", Presence: l.Number, Created: now.Unix()}
+		c := liveChannel{Direction: "outbound", Profile: "apps", CallState: "ACTIVE", Presence: l.Number, InDomain: true, Created: now.Unix()}
 		if l.FromGW { // the gateway placed it: the device's own extension is the caller (its From)
 			c.Direction, c.Presence = "inbound", l.remote.User
 		}
@@ -71,7 +87,8 @@ func (fs *FS) live(domain string) map[string]any {
 	}
 	for f, at := range fs.ringing {
 		if at[0] == domain && f.Status() < 200 {
-			chans = append(chans, liveChannel{Direction: "outbound", Profile: "apps", CallState: "RINGING", Presence: at[1], Created: now.Unix()})
+			chans = append(chans, liveChannel{Direction: "outbound", Profile: "apps", CallState: "RINGING", Presence: at[1], InDomain: true,
+				Created: now.Unix()})
 		}
 	}
 	parked := append([]Parked{}, fs.lots[domain]...)

@@ -58,8 +58,11 @@ type Channel struct {
 	Direction string // FreeSWITCH's: inbound (the phone placed this leg) or outbound (FreeSWITCH calls the phone)
 	CallState string // FreeSWITCH's callstate: DOWN, RINGING, EARLY, ACTIVE, HELD, HANGUP…
 	Presence  string // the user part of the leg's presence_id: the extension the leg belongs to, or ""
-	Gateway   bool   // a trunk leg (sofia/gateway/… or sofia/external/…)
-	Created   *int64 // unix seconds, when the agent could tell
+	// PresenceElsewhere: the agent says the presence_id's host is not the domain (vox-agent 0.5.0's presence_in_domain false), as on a
+	// carrier's leg that FreeSWITCH gave <From user>@<From host>. An older agent does not say: false.
+	PresenceElsewhere bool
+	Gateway           bool   // a trunk leg (sofia/gateway/… or sofia/external/…)
+	Created           *int64 // unix seconds, when the agent could tell
 }
 
 // Live is the part of `live` the gateway reads.
@@ -92,6 +95,7 @@ func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 			Direction string          `json:"direction"`
 			CallState string          `json:"callstate"`
 			Presence  string          `json:"presence"`
+			InDomain  *bool           `json:"presence_in_domain"`
 			Gateway   bool            `json:"gateway"`
 			Created   json.RawMessage `json:"created"`
 		} `json:"channels"`
@@ -109,7 +113,8 @@ func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 		out.Registrations = append(out.Registrations, Registration{Extension: cut(r.Extension), Profile: cut(r.Profile)})
 	}
 	for _, ch := range raw.Channels {
-		e := Channel{Direction: cut(ch.Direction), CallState: cut(ch.CallState), Presence: cut(ch.Presence), Gateway: ch.Gateway}
+		e := Channel{Direction: cut(ch.Direction), CallState: cut(ch.CallState), Presence: cut(ch.Presence), Gateway: ch.Gateway,
+			PresenceElsewhere: ch.InDomain != nil && !*ch.InDomain}
 		e.Created = unix(ch.Created)
 		out.Channels = append(out.Channels, e)
 	}
