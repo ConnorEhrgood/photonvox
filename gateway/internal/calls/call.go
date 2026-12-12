@@ -18,10 +18,12 @@ const (
 	stateActive  = "active"
 )
 
-// call is one of a device's calls. Its fields are guarded by the engine's lock.
+// call is one of a device's calls. id, dev, org and incoming never change once it is made; the other fields are guarded by the engine's
+// lock.
 type call struct {
 	id        string
 	dev       *device
+	org       string // the device's organization when the call was made (logs read it without the lock)
 	incoming  bool
 	emergency bool
 	state     string
@@ -49,8 +51,8 @@ type decision struct {
 	reply  chan *protocol.Error // nil: nobody waits
 }
 
-func newCall(id string, dev *device, incoming bool) *call {
-	return &call{id: id, dev: dev, incoming: incoming, controlled: true, done: make(chan struct{}), decide: make(chan decision, 1)}
+func newCall(id string, dev *device, org string, incoming bool) *call {
+	return &call{id: id, dev: dev, org: org, incoming: incoming, controlled: true, done: make(chan struct{}), decide: make(chan decision, 1)}
 }
 
 func (c *call) stopOrphan() {

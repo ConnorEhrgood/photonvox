@@ -103,13 +103,16 @@ type Engine struct {
 	answered, failed, canceled atomic.Int64
 }
 
+// device is the engine's record of a device. Its id never changes; every other field is guarded by the engine's lock (the domain, user,
+// organization and platform are set when the record is made and again by Attach).
 type device struct {
-	id, domain, user, org, platform string
-	session                         *session.Session // the attached session, or nil
-	regUntil                        time.Time        // registered until then after the session ended (D12); zero while connected
-	regTimer                        *time.Timer
-	revoked                         bool
-	calls                           map[string]*call
+	id                          string
+	domain, user, org, platform string
+	session                     *session.Session // the attached session, or nil
+	regUntil                    time.Time        // registered until then after the session ended (D12); zero while connected
+	regTimer                    *time.Timer
+	revoked                     bool
+	calls                       map[string]*call
 }
 
 // New makes the engine and its SIP user agent, which starts dialing FreeSWITCH. SetHub must follow before devices connect.
@@ -153,15 +156,20 @@ func (e *Engine) draining() bool {
 	return e.closing.Load() || h != nil && h.Draining()
 }
 
-// deviceFor is the record of s's device, made on first use; e.mu is held.
+// deviceFor is the record of s's device, made on first use; e.mu is held. It does not change a record that exists: only Attach does.
 func (e *Engine) deviceFor(s *session.Session) *device {
 	dev := e.devices[s.Device()]
 	if dev == nil {
 		dev = &device{id: s.Device(), calls: map[string]*call{}}
+		dev.bind(s)
 		e.devices[s.Device()] = dev
 	}
-	dev.domain, dev.user, dev.org, dev.platform = s.Domain(), s.User(), s.Org(), s.Platform()
 	return dev
+}
+
+// bind takes the device's domain, user, organization and platform from its session; e.mu is held.
+func (dev *device) bind(s *session.Session) {
+	dev.domain, dev.user, dev.org, dev.platform = s.Domain(), s.User(), s.Org(), s.Platform()
 }
 
 // ---- session.Engine ----
@@ -171,6 +179,7 @@ func (e *Engine) deviceFor(s *session.Session) *device {
 func (e *Engine) Attach(s *session.Session, resume []string) {
 	e.mu.Lock()
 	dev := e.deviceFor(s)
+	dev.bind(s)
 	dev.session = s
 	if dev.regTimer != nil {
 		dev.regTimer.Stop()
@@ -464,6 +473,8 @@ func validSDP(b []byte) (string, bool) {
 	return s, len(s) >= 3 && s[:3] == "v=0" && len([]rune(s)) <= protocol.MaxSDP
 }
 
+// logCall logs about a call from any goroutine, without the engine's lock: it reads only what the call kept when it was made (its id, its
+// device's id and organization), never the device record, which Attach changes under the lock.
 func (e *Engine) logCall(msg, event string, c *call, attrs ...any) {
-	e.log.Info(msg, append([]any{"event", event, "call", c.id, "device", logx.Device(c.dev.id), "org_id", c.dev.org}, attrs...)...)
+	e.log.Info(msg, append([]any{"event", event, "call", c.id, "device", logx.Device(c.dev.id), "org_id", c.org}, attrs...)...)
 }
