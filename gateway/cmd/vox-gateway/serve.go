@@ -12,9 +12,14 @@ import (
 	"time"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/admin"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/agentclient"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/calls"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/config"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/status"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/turn"
 )
@@ -27,7 +32,8 @@ var (
 )
 
 // serve runs the gateway on the two listeners until ctx ends, then drains (§10.9): new sockets get 503 and idle sessions going_away; it
-// waits for calls up to DRAIN_MAX, keeping the admin API up so a revocation still lands, then closes both listeners.
+// waits for calls up to DRAIN_MAX, keeping the admin API up so a revocation still lands, unregisters every device, then closes both
+// listeners. The SIP side (internal/calls over internal/sipua, P6) dials FreeSWITCH's apps profile from the start.
 func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, log *slog.Logger, adminLn, publicLn net.Listener) error {
 	started := time.Now()
 	store, err := registry.Load(registry.Config{Dir: cfg.StateDir, InstanceID: cfg.InstanceID, Secrets: cfg.Secrets(), MaxSilence: cfg.MaxSilence})
@@ -39,16 +45,27 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	counters := &status.Counters{}
 	minter := &turn.Minter{Secret: cfg.TURNSecret.Reveal(), TTL: cfg.TURNTTL, STUN: cfg.STUNURLs, TURN: cfg.TURNURLs, Random: rand.Reader,
 		Issued: func() { counters.TURNIssued.Add(time.Now()) }}
-	hub := session.NewHub(session.Config{Names: cfg.PublicNames, Origins: cfg.Origins, MaxSessions: cfg.MaxSessions},
-		session.Deps{Store: store, Engine: session.NoEngine{}, ICE: minter.ICE, Log: log, Counters: counters, Now: time.Now, Random: rand.Reader})
+	callLimits := limits.NewCallLimits(limits.NewEmergency(cfg.Emergency))
+	engine, err := calls.New(calls.Config{ParkCode: cfg.ParkCode, PickupTemplate: cfg.PickupCode,
+		SIP: sipua.Config{FSWS: cfg.FSWS, UserAgent: "PhotonVox-gateway/" + config.Version, Log: log}},
+		calls.Deps{Store: store, Limits: callLimits, ICE: minter.ICE, Agent: &agentclient.Client{URL: cfg.AgentURL, Secret: cfg.AgentSecret.Reveal()},
+			Pusher: push.NoPush{}, Log: log, Now: time.Now})
+	if err != nil {
+		adminLn.Close()
+		publicLn.Close()
+		return err
+	}
+	hub := session.NewHub(session.Config{Names: cfg.PublicNames, Origins: cfg.Origins, MaxSessions: cfg.MaxSessions, Features: calls.Features()},
+		session.Deps{Store: store, Engine: engine, ICE: minter.ICE, Log: log, Counters: counters, Now: time.Now, Random: rand.Reader})
+	engine.SetHub(hub)
 	statusNow := func() status.Status {
 		now := time.Now()
 		domains, devices, lines := store.Counts()
+		fs, callCounts := engine.Status()
 		return status.Status{
 			Version: config.Version, StartedAt: started.UTC().Format(status.TimeLayout), InstanceID: cfg.InstanceID, Draining: hub.Draining(),
 			Registry: status.Registry{Domains: domains, Devices: devices, Lines: lines, Stale: store.Stale(now), LastAdminContact: status.Time(store.LastContact())},
-			// The FreeSWITCH link and the calls are P6's engine's; until then there is no link and no call.
-			FS:       status.FS{Since: started.UTC().Format(status.TimeLayout)},
+			FS:       fs, Calls: callCounts,
 			Sessions: hub.Sessions(), Security: counters.Security(now), TURN: status.TURN{Issued5m: counters.TURNIssued.Count(now)},
 			TLS: status.TLS{NotAfter: cert.NotAfter().UTC().Format(status.TimeLayout)},
 		}
@@ -91,6 +108,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 				return
 			case <-t.C:
 				hub.Prune()
+				callLimits.Prune(time.Now())
 			}
 		}
 	}()
@@ -104,8 +122,11 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	case failed = <-errs:
 		log.Error("a listener stopped", "event", "listener_failed", "err", failed)
 	}
+	// The drain (§10.9): new sockets 503, idle sessions going_away, INVITEs to devices 480, new calls but emergency calls refused; calls
+	// are waited for up to DRAIN_MAX, then whatever is left but an emergency call is ended and every device unregistered, paced.
 	drain, cancel := context.WithTimeout(context.Background(), cfg.DrainMax)
 	hub.Drain(drain)
+	engine.Shutdown(drain)
 	cancel()
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

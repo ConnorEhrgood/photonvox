@@ -5,7 +5,7 @@
 //	vox-gateway -version   prints "vox-gateway <version>"
 //
 // Settings come from the environment (/etc/vox-gateway.env), credentials from systemd's LoadCredential= (internal/config). SIGTERM or
-// SIGINT drains (§10.9) and exits 0. P5 is the core: the SIP side (P6) plugs into the hub as its session.Engine.
+// SIGINT drains (§10.9) and exits 0. P5 built the core; the SIP side (P6: internal/calls over internal/sipua) is the hub's session.Engine.
 package main
 
 import (
