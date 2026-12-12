@@ -79,6 +79,21 @@
 .pv-dash-tile small { display: block; margin-top: 0.35rem; }
 .pv-dash-pair { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; margin-top: 1rem; }
 .pv-dash-foot { margin-top: 2rem; }
+/* The monitoring pane's customer level (STEP5-PLAN §3.12): the open problems after the emergency card, the Phones card's lines, the nav
+   badge, a site home's status card. */
+.pv-problems { margin: 1rem 0; }
+.pv-problem-list { gap: 0.6rem; margin: 0; }
+.pv-problem { padding: 0.8rem 1rem; min-width: 0; }
+.pv-problem-words { margin: 0.45rem 0 0.25rem; overflow-wrap: anywhere; }
+.pv-problem p.ph-hint { margin: 0.15rem 0 0; overflow-wrap: anywhere; }
+.pv-problem .ph-btn { margin-top: 0.6rem; }
+.pv-dash-phones { overflow-wrap: anywhere; }
+.pv-dash-phones .pv-dash-offline { margin: 0.6rem 0 0; gap: 0.5rem; }
+.pv-dash-outage { color: var(--sev-error); }
+.pv-dash-from { margin: 0.6rem 0 0; font-size: 0.78rem; }
+.pv-nav-badge { margin-left: auto; padding: 0 0.45rem; font-variant-numeric: tabular-nums; }
+.pv-site-status { padding: 1rem 1.1rem; margin-bottom: 1.25rem; overflow-wrap: anywhere; }
+.pv-site-status p { margin: 0.4rem 0 0; }
 .pv-meter { height: 0.5rem; border-radius: var(--radius-pill); background: var(--surface-hover); overflow: hidden; margin-top: 0.6rem; }
 .pv-meter-fill { display: block; height: 100%; border-radius: inherit; }
 .pv-tone-ok { background: var(--sev-ok); }

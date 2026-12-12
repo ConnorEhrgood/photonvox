@@ -9,6 +9,7 @@ import { settingsTabs } from '../pages/Hubs'
 import { useCalling } from '../calling/CallingProvider'
 import { SIGN_OUT_AFTER_911 } from '../calling/copy'
 import { CallBanner, useCallBanner } from './CallBanner'
+import { OpenBadge, useOpenProblems } from './Problems'
 
 /** "Manage organization": people, sites and products are managed in the PhotonID directory app, not here. */
 export const DIRECTORY_URL = config.directoryAppUrl
@@ -24,6 +25,7 @@ export function Layout() {
   const siteMatch = useMatch('/org/:orgSlug/site/:siteSlug/*')
   const calling = useCalling()
   const callBanner = useCallBanner()
+  const problems = useOpenProblems()        // the Dashboard item's badge: open problems at the person's sites (STEP5-PLAN §3.12)
   // The person's lines are read again on every page they open here, so Calls appears (or goes) once a link, a publish or a gateway change
   // made it so, without a reload. (Before the provider has attached, the hub reads them itself.)
   const { pathname } = useLocation()
@@ -49,7 +51,7 @@ export function Layout() {
   const items: (NavItem & { cap?: string })[] = !current ? [] : [
     ...(isIntegrator(tenants) ? [{ to: '/customers', label: 'Customers', icon: 'clients' as const }] : []),
     // Icons as photon-ui DESIGN.md "Icons" says (id1, 2026-11-14): a desk phone for phones, a handset for one's own, a call for live calls.
-    { to: at(''), label: 'Dashboard', icon: 'overview', cap: 'vox.phone_system.view', end: true },
+    { to: at(''), label: 'Dashboard', icon: 'overview', cap: 'vox.phone_system.view', end: true, badge: problems ? <OpenBadge open={problems} /> : undefined },
     { to: at('/users'), label: 'Users', icon: 'people', cap: 'vox.phone_system.view' },
     { to: at('/phones'), label: 'Phones', icon: 'deskphone', cap: 'vox.phone_system.view' },
     { to: at('/numbers'), label: 'Numbers', icon: 'numbers', cap: 'vox.phone_system.view' },

@@ -7,6 +7,7 @@ import { isIntegrator, Layout } from './components/Layout'
 import { CallingProvider, useCalling } from './calling/CallingProvider'
 import type { CallingDeps } from './calling/deps'
 import { SignInAfterCall } from './components/CallBanner'
+import { SiteStatus } from './components/SiteStatus'
 import { CallsPage } from './pages/Calls'
 import { MyPhonePage } from './pages/MyPhone'
 import { CustomersPage } from './pages/Customers'
@@ -100,10 +101,11 @@ export function OrgHome() {
   return can('vox.phone_system.view') ? <DashboardPage /> : <Navigate to="my-phone" replace />
 }
 
-/** A site's home, /org/<slug>/site/<site-slug>/: the site set up for phones (its 911 address, numbers and hours). */
+/** A site's home, /org/<slug>/site/<site-slug>/: its phones (a small status card), then the site set up for phones (its 911 address,
+ *  numbers and hours). */
 function SiteHome() {
   const { siteSlug = '' } = useParams()
-  return <SitesPage only={siteSlug} />
+  return <><SiteStatus slug={siteSlug} /><SitesPage only={siteSlug} /></>
 }
 
 /** A page for people whose role includes `cap`; anyone else following a link there is told so (the API refuses them anyway). */

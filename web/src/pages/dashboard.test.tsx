@@ -1,34 +1,12 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { Dashboard, HourMix } from '../api/types'
+import type { Dashboard } from '../api/types'
+import { BUSY, hours } from '../test/dashboard'
 import { meWith, OWNER, renderApp } from '../test/helpers'
 import { DashboardPage, versus } from './Dashboard'
 
 const B = '/tenants/t1/dashboard'
-const hours = (at: Record<number, Partial<HourMix>> = {}): HourMix[] =>
-  Array.from({ length: 24 }, (_, h) => ({ inbound: 0, outbound: 0, internal: 0, ...at[h] }))
-const SITES = [{ id: 's1', slug: 'demo-hq', name: 'Headquarters' }, { id: 's2', slug: 'demo-warehouse', name: 'Distribution Center' }]
-
-export const BUSY: Dashboard = {
-  published: true, as_of: '2026-11-12T20:30:00Z', timezone: 'America/New_York', site: null, sites: SITES, unavailable: [],
-  phone_system: { status: 'ready', version: 4 },
-  now: { count: 3, lines: 2, calls: [
-    { kind: 'inbound', who: [{ extension: '100', name: 'Reception' }], other: '…0188', number: '+14125550100', state: 'talking', seconds: 95, site: 's1' },
-    { kind: 'outbound', who: [{ extension: '103', name: 'Jordan Lee' }], other: '…0190', number: null, state: 'talking', seconds: 20, site: 's1' },
-    { kind: 'internal', who: [{ extension: '200', name: 'Shipping desk' }, { extension: '101', name: 'Sam Ortiz' }], other: 'Sam Ortiz', number: null, state: 'ringing', seconds: 3, site: 's2' }] },
-  phones: { online: 21, total: 22, devices: 21, offline: [{ extension: '110', name: 'Conference room', site: 's1' }] },
-  trunk: { state: 'ok', words: 'Calls in and out are working.', gateways: 1, last_in: '2026-11-12T20:28:00Z', last_out: '2026-11-12T20:29:00Z' },
-  today: { calls: 142, minutes: 388, answered: 128, missed: 9, to_voicemail: 5, inbound: 80, outbound: 41, internal: 21, peak_lines: 7,
-           by_hour: hours({ 9: { inbound: 12, outbound: 5, internal: 2 }, 10: { inbound: 18, outbound: 7, internal: 3 }, 14: { inbound: 15, outbound: 6 } }) },
-  typical: { days: 4, weekday: 'Thursday', by_hour: Array.from({ length: 24 }, (_, h) => (h >= 8 && h < 17 ? 14 : 0)), calls_so_far: 120, minutes_so_far: 380, missed_so_far: 8 },
-  busiest: { grid: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_, h) => (d < 5 && h >= 8 && h < 17 ? (h === 10 ? 21 : 9) : 0))),
-             top: { weekday: 1, hour: 10, calls: 21 } },
-  week: { inbound: 520, outbound: 260, internal: 140 },
-  emergency: [],
-  voicemail: { new: 4, boxes: [{ box: '100', extension: '100', name: 'Reception', new: 3, oldest_new: '2026-11-12T14:00:00Z' }, { box: '9901', extension: null, name: 'Company mailbox', new: 1, oldest_new: null }] },
-  numbers: [{ number: '+14125550100', site: 'Headquarters', rings: 'the main menu', closed: 'voicemail (Company mailbox)', calls_today: 61, last_call: '2026-11-12T20:28:00Z' }],
-}
 
 const page = (data: Dashboard, more: Record<string, Dashboard> = {}) =>
   renderApp(<DashboardPage />, { me: meWith(OWNER), routes: { [`GET ${B}`]: data, ...Object.fromEntries(Object.entries(more).map(([q, d]) => [`GET ${B}${q}`, d])) } })
@@ -44,7 +22,7 @@ describe('the customer dashboard', () => {
     expect(within(now).getByText('ringing')).toBeInTheDocument()
     expect(within(now).getByText('21 of 22')).toBeInTheDocument()
     expect(within(now).getByRole('meter', { name: '21 of 22 phones online' })).toBeInTheDocument()
-    expect(within(now).getByText(/Offline: Conference room \(110\)/)).toBeInTheDocument()
+    expect(within(within(now).getByRole('list', { name: 'Phones offline' })).getByText('Conference room')).toBeInTheDocument()
     expect(within(now).getByText('Calls in and out are working.')).toBeInTheDocument()
     expect(within(now).getByText('Most at once today: 7')).toBeInTheDocument()
     const today = screen.getByRole('region', { name: 'Today' })
