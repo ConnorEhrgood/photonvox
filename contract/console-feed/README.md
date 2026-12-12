@@ -175,7 +175,7 @@ only if an organization ever has several phone systems, `phone_system_id`.
 | `trunk_<key>_minutes_today` / `_month` / `_month_inbound` / `_month_outbound` | `trunks[]` | as above; unit `min`; rounded to 0.1 |
 | `trunk_<key>_channels_in_use` | `channelsInUse` | left out when null |
 | `trunk_<key>_channels_peak_month` | `channelsPeakMonth` | the higher of it and `channelsInUse` |
-| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; `online` only once GDMS is `ok`. At most 49 characters |
+| new: `phone_<id>_registered`, `phone_<id>_online` | `phones[]` | only when not null; `registered` false only while the phone's `verdict` is known (not in the engine hold above); `online` only once GDMS is `ok`. At most 49 characters |
 | proposed: `site_<id>_outage`, `site_<id>_phones_offline`, `alert_count`, `alert_worst` | `sites[]`, `problems[]` | with `proposed_points` only, and only while the engine source is ok: problems are neither opened nor closed while the engine is not seen, so a count would read as a fresh all-clear. `<id>` is the site's uuid without dashes; `alert_worst` is `none`, `info`, `warning` or `error`. The PhotonBoard precedent, for PhotonConsole's own rules |
 
 - **`<key>`** is PhotonConsole's own trunk key (`sip`, `sip2`, …) from `config.trunk_keys[trunks[].id]`. **The poller calls

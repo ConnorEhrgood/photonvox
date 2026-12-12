@@ -438,6 +438,21 @@ def test_new_mode_writes_no_false_while_the_rules_hold_an_extension_unknown():
     assert ext(values(doc, ext_mode="new")) == {"ext_200_registered": False}
 
 
+def test_a_door_stations_false_is_written_only_while_its_verdict_is_known():
+    doc = sample("with-door")
+    front, side = (f"phone_{p['id']}_registered" for p in doc["phoneSystems"][0]["phones"])
+    assert (values(doc)[front], values(doc)[side]) == (True, False), "working and offline: both written"
+    for p in doc["phoneSystems"][0]["phones"]:
+        p["verdict"] = "unknown"                                                      # the rules hold it: the engine restarted
+    for x in doc["phoneSystems"][0]["extensions"]:
+        if x["kind"] == "door":
+            x.update(verdict="unknown")
+    assert schema_errors(doc) == [] and check.invariants(doc) == []
+    for mode in ("legacy", "new"):
+        v = values(doc, ext_mode=mode)
+        assert (v[front], side in v) == (True, False), "a registration that answered is still true; no false while held"
+
+
 def test_outage_is_the_site_state_now_and_its_problem_outlives_it_until_it_closes():
     doc = sample("two-timezones")
     chicago = doc["phoneSystems"][0]["sites"][1]

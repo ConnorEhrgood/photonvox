@@ -363,7 +363,7 @@ def test_a_site_the_rules_hold_reads_null_while_the_engine_is_seen():
 def test_an_engine_restart_the_rules_hold_writes_no_false_in_either_mode():
     """FreeSWITCH restarted and every registration collapsed: the engine source is ok (it was read), the rules hold every endpoint and
     site unknown. The feed says registered false (today's rule, from what was read) with the verdict unknown; neither mode writes an
-    ext_* reading then, so PhotonConsole's own rules see no phone go down."""
+    ext_* or phone_* reading then, so PhotonConsole's own rules see no phone go down."""
     org, system, tz = small_office()
     eps = tuple(replace(e, state="unknown", reason="engine", devices=(), state_since=at(-30)) for e in system.stored.endpoints)
     st = replace(system.stored, endpoints=eps, sites={k: "unknown" for k in system.stored.sites}, problems=())
@@ -375,6 +375,14 @@ def test_an_engine_restart_the_rules_hold_writes_no_false_in_either_mode():
     for mode in ("legacy", "new"):
         v = readings(doc, ext_mode=mode, proposed_points=True)
         assert [k for k in v if k.startswith(("ext_", "site_"))] == [] and v["registered_extension_count"] == 0.0
+    # and a door station's new point: no phone_<id>_registered false while its verdict is unknown
+    org, system, tz = with_door()
+    eps = tuple(replace(e, state="unknown", reason="engine", devices=(), state_since=at(-30)) for e in system.stored.endpoints)
+    st = replace(system.stored, endpoints=eps, sites={k: "unknown" for k in system.stored.sites}, problems=())
+    doc = valid(feed.document(org, replace(system, stored=st, registrations={}), tz, NOW))
+    assert {(p["registered"], p["verdict"]) for p in doc["phoneSystems"][0]["phones"]} == {(False, "unknown")}
+    for mode in ("legacy", "new"):
+        assert [k for k in readings(doc, ext_mode=mode) if k.startswith(("ext_", "phone_"))] == []
 
 
 def test_the_engine_reporting_itself_broken_reads_unknown_with_its_registrations_still_read():

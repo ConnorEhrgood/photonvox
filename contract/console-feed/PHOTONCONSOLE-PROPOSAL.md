@@ -99,9 +99,9 @@ Branch `photonconsole`; its next migration is 0034. It copies the PhotonBoard so
 - **7c:** `ext_<n>_registered` in legacy mode (only extensions with a registration, as today) or new mode (also false for a monitored
   extension with none) at the switch; and whether it counts app devices once A1 registers them (`registrations.app`). During an engine
   hold (FreeSWITCH restarts and every registration collapses, while the engine source stays ok and the rules hold the sites unknown),
-  every verdict reads `unknown`: new mode then writes nothing for an extension with no registration, as legacy mode does, rather than a
-  false that would set off PhotonConsole's own rules. In both modes `registered_extension_count` reads what was registered (0 at the
-  collapse), as the old poller would.
+  every verdict reads `unknown`: new mode then writes nothing for an extension with no registration, as legacy mode does, and neither
+  mode writes a door station's `phone_<id>_registered` false; a false there would set off PhotonConsole's own rules. In both modes
+  `registered_extension_count` reads what was registered (0 at the collapse), as the old poller would.
 - **7d:** whether the PhotonVox source stays staff-managed after the switch.
 - **7g:** a `vox:platform:read` feed for Photon's own PhotonConsole organization (engines, upstreams, GDMS, the breaker), now or later.
   None of it rides on an organization's `vox:read` token.
