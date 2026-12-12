@@ -40,6 +40,7 @@ def test_answers_are_kept_and_dropped_safely_from_many_threads(monkeypatch):
     finally:
         sys.setswitchinterval(switch)
     assert errors == []
+    console._keep((uuid.uuid4(), ""), {})                 # the next answer kept drops every one gone stale meanwhile
     assert all(clock[0] - t < console.CACHE_S for t, _b in console._cache.values()), "only fresh answers are kept"
 
 
