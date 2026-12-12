@@ -1,18 +1,23 @@
 // Calls (docs/A1-PLAN.md §13.2, §13.3): the browser softphone. Your line and its status, the dialer (keypad and paste), every call in
 // progress with its controls (mute, hold, keypad, transfer, park, hang up), call waiting and the consultation call of an attended transfer,
-// and this session's recent calls (D20: no server history in A1). Emergency calls are placed at once, never delayed or confirmed.
+// this session's recent calls (D20: no server history in A1), and (P11) the People list: colleagues' states while the page is open, a click
+// to call or transfer, and the calls parked on the phone system for pickup. Emergency calls are placed at once, never delayed or confirmed.
 
 import { useEffect, useState } from 'react'
-import type { ActionResult } from '@photonvox/calling'
+import type { ActionResult, PresenceState, PresenceView } from '@photonvox/calling'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, endText, lineStateText, noticeText, showNumber, stateText, who } from '../calling/copy'
+import {
+  NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, PRESENCE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
+  stateText, who,
+} from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge, SoundButton } from '../components/LineStatus'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { useLoad, type Loaded } from '../lib/useLoad'
+import { Icon } from '../shell/icons'
 import { ringLabel } from './Users'
 
 /** How long a passing notice (a failed hold, a park's slot) stays on its call. */
@@ -59,10 +64,13 @@ export function CallsPage() {
   const tid = current!.id
   const hub = calling?.hub
   useEffect(() => { hub?.refresh(tid) }, [hub, tid])
+  // Colleagues' states while this page is open (P11): the gateway polls the engine only while someone watches.
+  useEffect(() => hub?.watchPresence(tid), [hub, tid])
+  const [picker, setPicker] = useState<{ call: string; to?: string } | null>(null)
   const sessions = calling?.sessionsOf(tid) ?? []
   // The company's people (GET /me/directory): names for extensions, and the transfer picker's list. Only for a person with a line here.
-  const people = sessions.length > 0
-  const directory = useLoad(async () => (people ? api.get<{ people: DirectoryEntry[] }>(`/tenants/${tid}/me/directory`) : null), [api, tid, people])
+  const hasLine = sessions.length > 0
+  const directory = useLoad(async () => (hasLine ? api.get<{ people: DirectoryEntry[] }>(`/tenants/${tid}/me/directory`) : null), [api, tid, hasLine])
   const names = Object.fromEntries((directory.data?.people ?? []).map((p) => [p.extension, p.name]))
   const live = (calling?.sessions.flatMap((s) => s.calls) ?? []).map((c) => named(c, names, tid))
   const now = useNow(live.length > 0)
@@ -71,6 +79,9 @@ export function CallsPage() {
   const history = calling.sessions.flatMap((s) => s.history).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 50).map((c) => named(c, names, tid))
   const dialable = sessions.filter((s) => s.deviceId !== undefined && DIALABLE.has(s.phase))
   const lines = load?.status === 'ok' ? load.lines : []
+  const presence = sessions.find((s) => s.presence !== undefined && s.features.presence)?.presence
+  const pickerCall = picker && live.find((c) => c.id === picker.call)
+  const people = directory.data?.people ?? []
   return (
     <>
       <PageHeader title="Calls">
@@ -90,13 +101,118 @@ export function CallsPage() {
         <div className="pv-calls">
           <div className="pv-calls-main">
             {sessions.map((s) => <LineCard key={s.slot} s={s} />)}
-            {live.map((c) => <CallCard key={c.id} c={c} calling={calling} now={now} directory={c.slot.startsWith(`${tid}:`) ? directory : NO_DIRECTORY} />)}
+            {live.map((c) => <CallCard key={c.id} c={c} calling={calling} now={now} onTransfer={() => setPicker({ call: c.id })} />)}
             {dialable.length > 0 && <Dialer sessions={dialable} calling={calling} />}
           </div>
-          {(dialable.length > 0 || history.length > 0) && <Recent history={history} calling={calling} />}
+          <div className="pv-calls-side">
+            {presence && <Parked presence={presence} sessions={sessions} calling={calling} now={now} />}
+            {dialable.length > 0 && people.length > 0 && (
+              <People people={people} sessions={sessions} presence={presence} calling={calling} live={live} tid={tid}
+                onTransfer={(call, to) => setPicker({ call, to })} />
+            )}
+            {(dialable.length > 0 || history.length > 0) && <Recent history={history} calling={calling} />}
+          </div>
         </div>
       )}
+      {pickerCall && (
+        <TransferPicker key={pickerCall.id} c={pickerCall} s={calling.sessions.find((x) => x.slot === pickerCall.slot) as SessionView} calling={calling}
+          people={pickerCall.slot.startsWith(`${tid}:`) ? directory : NO_DIRECTORY} presence={presence} initial={picker?.to} onClose={() => setPicker(null)} />
+      )}
     </>
+  )
+}
+
+/** A colleague's state: its word beside its icon in a badge (never color alone). */
+function PresenceBadge({ state }: { state: PresenceState['state'] }) {
+  const p = PRESENCE[state]
+  return <span className={`ph-badge${p.tone ? ` ph-badge-${p.tone}` : ''} pv-presence`}><Icon name={p.icon} size={14} />{p.text}</span>
+}
+
+/** The answered call a click on a colleague transfers, on one of this organization's lines: one that may be transferred now. */
+function transferable(live: LiveCall[], sessions: SessionView[]): LiveCall | undefined {
+  return live.find((c) => {
+    const s = sessions.find((x) => x.slot === c.slot)
+    return s?.features.transfer && c.state === 'active' && !c.emergency && !c.controlLost && c.consultFor === undefined
+      && !live.some((x) => x.consultFor === c.id)
+  })
+}
+
+/**
+ * People (P11, §13.3): the company's people with each one's state as text and icon, while the gateway says it. A click calls them, or,
+ * while a call is up here, opens the transfer for it with them picked. Your own lines are left out.
+ */
+function People({ people, sessions, presence, calling, live, tid, onTransfer }: {
+  people: DirectoryEntry[]; sessions: SessionView[]; presence: PresenceView | undefined; calling: Calling; live: LiveCall[]; tid: string
+  onTransfer: (call: string, to: string) => void
+}) {
+  const [q, setQ] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const own = new Set(sessions.map((s) => s.line.extension))
+  const term = q.trim().toLowerCase()
+  const list = people.filter((p) => !own.has(p.extension)).filter((p) => !term || p.name.toLowerCase().includes(term) || p.extension.startsWith(term))
+  const from = sessions.find((s) => s.phase === 'available')
+  const call = transferable(live, sessions.filter((s) => s.tenantId === tid))
+  const states = presence?.status === 'live' ? presence.states : undefined
+  return (
+    <section className="ph-card pv-people" aria-label="People">
+      <h2 className="pv-h">People</h2>
+      {presence?.status === 'waiting' && Object.keys(presence.states).length === 0 && <p className="ph-hint">{PRESENCE_WAITING}</p>}
+      {presence && (presence.status === 'unavailable' || (presence.status === 'waiting' && Object.keys(presence.states).length > 0)) && (
+        <p className="ph-hint">{PRESENCE_UNAVAILABLE}</p>
+      )}
+      {people.length > 12 && (
+        <input className="ph-input pv-people-find" aria-label="Find a person" placeholder="Find a person" autoComplete="off" value={q}
+          onChange={(e) => setQ(e.target.value)} />
+      )}
+      <ul className="pv-people-list">
+        {list.map((p) => (
+          <li key={p.user}>
+            <div className="pv-people-who">
+              <strong>{p.name}</strong>
+              <span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
+            </div>
+            {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
+            {call ? (
+              <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Transfer to ${p.name}`} onClick={() => onTransfer(call.id, p.extension)}>Transfer</button>
+            ) : (
+              <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Call ${p.name}`} disabled={!from} onClick={() => {
+                const d = calling.hub.dial((from as SessionView).slot, p.extension)
+                setError(d.ok ? null : DIAL_TEXT[d.why])
+              }}>Call</button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {list.length === 0 && <p className="ph-hint">No one matches.</p>}
+      <ErrorText>{error}</ErrorText>
+    </section>
+  )
+}
+
+/** The calls parked on the phone system (P11), each with Pick up while a line here can take it. Shown only while there are some. */
+function Parked({ presence, sessions, calling, now }: { presence: PresenceView; sessions: SessionView[]; calling: Calling; now: number }) {
+  const [error, setError] = useState<string | null>(null)
+  const from = sessions.find((s) => s.phase === 'available' && s.features.park)
+  if (presence.status !== 'live' || presence.parked.length === 0) return null
+  return (
+    <section className="ph-card pv-parked" aria-label="Parked calls">
+      <h2 className="pv-h">Parked calls</h2>
+      <ul className="pv-people-list">
+        {presence.parked.map((p) => (
+          <li key={p.slot}>
+            <div className="pv-people-who">
+              <strong>Parked in {p.slot}</strong>
+              <span className="ph-hint">{ago(p.since, now)}</span>
+            </div>
+            <button className="ph-btn ph-btn-sm" aria-label={`Pick up the call parked in ${p.slot}`} disabled={!from} onClick={() => {
+              const d = calling.hub.pickup((from as SessionView).slot, p.slot)
+              setError(d.ok ? null : DIAL_TEXT[d.why])
+            }}>Pick up</button>
+          </li>
+        ))}
+      </ul>
+      <ErrorText>{error}</ErrorText>
+    </section>
   )
 }
 
@@ -164,11 +280,10 @@ type Directory = Loaded<{ people: DirectoryEntry[] } | null>
 /** A call on another organization's line (a person linked in two) transfers by number only: this page has this organization's people. */
 const NO_DIRECTORY: Directory = { data: null, error: null, loading: false, reload: async () => undefined }
 
-function CallCard({ c, calling, now, directory }: { c: LiveCall; calling: Calling; now: number; directory: Directory }) {
+function CallCard({ c, calling, now, onTransfer }: { c: LiveCall; calling: Calling; now: number; onTransfer: () => void }) {
   const hub = calling.hub
   const s = calling.sessions.find((x) => x.slot === c.slot) as SessionView
   const [keypad, setKeypad] = useState(false)
-  const [transfer, setTransfer] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const act = (r: ActionResult) => setError(actionText(r))
   const id = c.id
@@ -212,7 +327,7 @@ function CallCard({ c, calling, now, directory }: { c: LiveCall; calling: Callin
               </>
             ) : control && answered && !c.emergency && !consulting && (
               <>
-                {s.features.transfer && <button className="ph-btn ph-btn-secondary" onClick={() => setTransfer(true)}>Transfer</button>}
+                {s.features.transfer && <button className="ph-btn ph-btn-secondary" onClick={onTransfer}>Transfer</button>}
                 {s.features.park && <button className="ph-btn ph-btn-secondary" onClick={() => act(hub.park(c.slot, id))}>Park</button>}
               </>
             )}
@@ -222,15 +337,20 @@ function CallCard({ c, calling, now, directory }: { c: LiveCall; calling: Callin
       </div>
       {keypad && <Keypad onKey={(k) => act(hub.dtmf(c.slot, id, k))} />}
       <ErrorText>{error}</ErrorText>
-      {transfer && <TransferPicker c={c} s={s} calling={calling} people={directory} onClose={() => setTransfer(false)} />}
     </article>
   )
 }
 
-/** Transfer: a colleague from the company directory or a number; "Transfer now" (blind) or "Talk first" (attended). */
-function TransferPicker({ c, s, calling, people, onClose }: { c: LiveCall; s: SessionView; calling: Calling; people: Directory; onClose: () => void }) {
+/**
+ * Transfer: a colleague from the company directory (with their state, while the People list watches it) or a number; "Transfer now"
+ * (blind) or "Talk first" (attended). `initial`: a colleague picked already (a click on the People list).
+ */
+function TransferPicker({ c, s, calling, people, presence, initial, onClose }: {
+  c: LiveCall; s: SessionView; calling: Calling; people: Directory; presence: PresenceView | undefined; initial?: string; onClose: () => void
+}) {
   const [q, setQ] = useState('')
-  const [to, setTo] = useState('')
+  const [to, setTo] = useState(initial ?? '')
+  const states = presence?.status === 'live' ? presence.states : undefined
   const [error, setError] = useState<string | null>(null)
   const term = q.trim().toLowerCase()
   const list = (people.data?.people ?? []).filter((p) => p.extension !== s.line.extension)
@@ -252,7 +372,11 @@ function TransferPicker({ c, s, calling, people, onClose }: { c: LiveCall; s: Se
         {list.slice(0, 50).map((p) => (
           <li key={p.user}>
             <button type="button" className={`pv-pick-item${to === p.extension ? ' pv-picked' : ''}`} aria-pressed={to === p.extension} onClick={() => setTo(p.extension)}>
-              <span>{p.name}</span><span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
+              <span>{p.name}</span>
+              <span className="pv-pick-meta">
+                {states && <PresenceBadge state={states[p.extension]?.state ?? 'offline'} />}
+                <span className="ph-hint">{p.extension}{p.site_name ? ` · ${p.site_name}` : ''}</span>
+              </span>
             </button>
           </li>
         ))}

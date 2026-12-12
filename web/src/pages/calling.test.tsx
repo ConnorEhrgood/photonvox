@@ -779,6 +779,11 @@ describe('the softphone after review', () => {
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Customer' }), 't1')
     await userEvent.click(await within(screen.getAllByRole('navigation')[0]).findByRole('link', { name: /Calls/ }))
     const card = await call('100') // not Cedar Works' Ada Front
+    // Its transfer goes by number: this page holds Cedar Works' people, not Birch Co's.
+    await userEvent.click(await within(card).findByRole('button', { name: 'Transfer' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Transfer 100' })
+    expect(within(dialog).queryAllByRole('listitem')).toHaveLength(0)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     await userEvent.click(within(card).getByRole('button', { name: 'Hang up' }))
     const recent = screen.getByRole('region', { name: 'Recent calls' })
     await userEvent.click(await within(recent).findByRole('button', { name: 'Call 100 back' }))
@@ -943,5 +948,126 @@ describe('the softphone against P2 and P3 as built', () => {
     await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
     expect(screen.queryByRole('menuitem', { name: 'My phone' })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'Manage organization' })).toBeInTheDocument()
+  })
+})
+
+describe('People and presence (P11)', () => {
+  const T = '2026-12-15T14:00:00.000Z'
+  const PRESENCE = {
+    states: [{ extension: '100', state: 'on_call' as const, since: T }, { extension: '201', state: 'available' as const, since: T }],
+    parked: [{ slot: '5901', since: new Date(Date.now() - 3 * 60_000).toISOString() }],
+  }
+  const people = () => screen.findByRole('region', { name: 'People' }, { timeout: 3000 })
+  const row = (list: HTMLElement, name: string) => within(list).getByText(name).closest('li') as HTMLElement
+
+  it('lists colleagues with their state in words, follows each change, and lists parked calls for pickup', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('On a call')).toBeInTheDocument())
+    expect(within(row(list, 'Cy Annex')).getByText('Offline')).toBeInTheDocument() // never named: nothing registered
+    expect(within(list).queryByText('Bo User')).toBeNull() // your own line
+    f.gateway.presenceChange([{ extension: '100', state: 'available', since: T }, { extension: '200', state: 'ringing', since: T }])
+    await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('Available')).toBeInTheDocument())
+    expect(within(row(list, 'Cy Annex')).getByText('Ringing')).toBeInTheDocument()
+    const parked = screen.getByRole('region', { name: 'Parked calls' })
+    expect(within(parked).getByText('Parked in 5901')).toBeInTheDocument()
+    expect(within(parked).getByText('3 min ago')).toBeInTheDocument()
+    await userEvent.click(within(parked).getByRole('button', { name: 'Pick up the call parked in 5901' }))
+    await call('5901')
+    expect(f.gateway.received.find((m) => m.type === 'pickup')?.body).toMatchObject({ slot: '5901' })
+    // The lot empties: the card goes.
+    f.gateway.presenceChange([], [])
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Parked calls' })).toBeNull())
+  })
+
+  it('a click calls a colleague; while a call is up, it opens the transfer with them picked', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await available()
+    await userEvent.click(within(list).getByRole('button', { name: 'Call Cy Annex' }))
+    const card = await call('Cy Annex')
+    expect(f.gateway.received.find((m) => m.type === 'call')?.body).toMatchObject({ to: '200' })
+    await waitFor(() => expect(within(card).getByRole('status')).toHaveTextContent(/^0:0\d/))
+    await userEvent.click(within(list).getByRole('button', { name: 'Transfer to Ada Front' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Transfer Cy Annex' })
+    expect(within(dialog).getByRole('button', { name: /Ada Front/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(within(dialog).getByRole('button', { name: /Ada Front/ })).getByText('On a call')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Transfer now' }))
+    expect(await within(screen.getByRole('region', { name: 'Recent calls' })).findByText(/Transferred\./)).toBeInTheDocument()
+    expect(f.gateway.received.find((m) => m.type === 'transfer')?.body).toMatchObject({ to: '100' })
+    // No call up any more: Call again.
+    expect(within(list).getByRole('button', { name: 'Call Ada Front' })).toBeInTheDocument()
+  })
+
+  it('watches only while Calls is open: leaving the page stops the watch', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    await people()
+    await waitFor(() => expect(f.gateway.watching).toBe(true))
+    await userEvent.click(screen.getByRole('link', { name: /My phone/ }))
+    await screen.findByRole('heading', { name: 'My phone' })
+    await waitFor(() => expect(f.gateway.watching).toBe(false))
+    expect(f.gateway.received.some((m) => m.type === 'presence_unwatch')).toBe(true)
+  })
+
+  it('when the gateway cannot say who is available, the list says so and still calls', async () => {
+    const f = fakeCalling()
+    f.gateway.presenceDown = true
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    expect(await within(list).findByText('Who’s available can’t be shown right now. You can still call and transfer.')).toBeInTheDocument()
+    expect(within(list).queryByText('Offline')).toBeNull()
+    await available()
+    await userEvent.click(within(list).getByRole('button', { name: 'Call Ada Front' }))
+    await call('Ada Front')
+  })
+
+  it('a gateway without presence: the list without states, and nothing asked', async () => {
+    const f = fakeCalling({ gateway: { features: ['hold', 'dtmf', 'transfer', 'park'] } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await available()
+    expect(within(list).queryByText('Offline')).toBeNull()
+    expect(within(list).queryByText(/Who’s available/)).toBeNull()
+    expect(f.gateway.received.some((m) => m.type === 'presence_watch')).toBe(false)
+  })
+
+  it('with as many calls as the line allows, Call and Pick up say so', async () => {
+    const f = fakeCalling({ gateway: { presence: PRESENCE, answers: false } })
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f })
+    const list = await people()
+    await available()
+    for (const n of ['301', '302', '303']) {
+      await userEvent.click(within(list).getByRole('button', { name: 'Call Ada Front' }))
+      await waitFor(() => expect(f.gateway.received.filter((m) => m.type === 'call')).toHaveLength(Number(n) - 300))
+    }
+    await userEvent.click(within(list).getByRole('button', { name: 'Call Cy Annex' }))
+    expect(await within(list).findByRole('alert')).toHaveTextContent('You’re on as many calls as your line allows. End one first.')
+    const parked = screen.getByRole('region', { name: 'Parked calls' })
+    await userEvent.click(within(parked).getByRole('button', { name: 'Pick up the call parked in 5901' }))
+    expect(await within(parked).findByRole('alert')).toHaveTextContent('You’re on as many calls as your line allows. End one first.')
+  })
+
+  it('a long list can be searched', async () => {
+    const many = { people: Array.from({ length: 14 }, (_, i) => ({ user: `u-${i}`, name: `Person ${String.fromCharCode(65 + i)}`, extension: String(300 + i), site_name: '' })) }
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    app('/org/t1/calls', { f, routes: { 'GET /tenants/t1/me/directory': many } })
+    const list = await people()
+    await userEvent.type(within(list).getByLabelText('Find a person'), 'person c')
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    await userEvent.clear(within(list).getByLabelText('Find a person'))
+    await userEvent.type(within(list).getByLabelText('Find a person'), '31')
+    expect(within(list).getAllByRole('listitem')).toHaveLength(4) // 310 to 313
+    await userEvent.type(within(list).getByLabelText('Find a person'), '9')
+    expect(within(list).getByText('No one matches.')).toBeInTheDocument()
   })
 })

@@ -904,3 +904,56 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
     expect(hub.getSnapshot().lines.t2).toEqual({ status: 'none' })
   })
 })
+
+describe('presence (P11)', () => {
+  const STATES = [{ extension: '202', state: 'on_call' as const, since: '2026-12-15T14:00:00.000Z' }]
+  const watches = (f: FakeCalling) => f.gateway.received.filter((m) => m.type === 'presence_watch').length
+
+  it('watches only while a page asks, counting pages; a session set up while one asks watches too', async () => {
+    const f = fakeCalling({ gateway: { presence: { states: STATES, parked: [{ slot: '5901', since: '2026-12-15T14:01:00.000Z' }] } } })
+    f.enrolled('t1', 'u-ada')
+    const { hub, session } = start(f)
+    await waitFor(() => expect(session()?.phase).toBe('available'))
+    expect(session()?.features.presence).toBe(true)
+    expect(session()?.presence).toBeUndefined()
+    expect(watches(f)).toBe(0)
+    const one = hub.watchPresence('t1')
+    const two = hub.watchPresence('t1')
+    await waitFor(() => expect(session()?.presence?.status).toBe('live'))
+    expect(session()?.presence?.states['202']?.state).toBe('on_call')
+    expect(session()?.presence?.parked).toEqual([{ slot: '5901', since: '2026-12-15T14:01:00.000Z' }])
+    expect(watches(f)).toBe(1)
+    f.gateway.presenceChange([{ extension: '202', state: 'available', since: '2026-12-15T14:02:00.000Z' }], [])
+    await waitFor(() => expect(session()?.presence?.states['202']?.state).toBe('available'))
+    expect(session()?.presence?.parked).toEqual([])
+    one()
+    one() // twice: once
+    expect(session()?.presence?.status).toBe('live')
+    two()
+    expect(session()?.presence).toBeUndefined()
+    await waitFor(() => expect(f.gateway.received.some((m) => m.type === 'presence_unwatch')).toBe(true))
+    expect(f.gateway.watching).toBe(false)
+  })
+
+  it('a page that asks before the line’s session is up gets it watched once it is', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, session } = start(f)
+    const release = hub.watchPresence('t1')
+    await waitFor(() => expect(session()?.presence?.status).toBe('live'))
+    expect(f.gateway.watching).toBe(true)
+    release()
+  })
+
+  it('picks up a parked call from a line that is available, and not otherwise', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, session } = start(f)
+    expect(hub.pickup(SLOT, '5901')).toEqual({ ok: false, why: 'not_available' })
+    await waitFor(() => expect(session()?.phase).toBe('available'))
+    const d = hub.pickup(SLOT, '5901')
+    expect(d).toMatchObject({ ok: true, emergency: false })
+    await waitFor(() => expect(f.gateway.received.find((m) => m.type === 'pickup')?.body).toMatchObject({ slot: '5901' }))
+    expect(hub.pickup(SLOT, 'not-a-slot')).toEqual({ ok: false, why: 'invalid' })
+  })
+})

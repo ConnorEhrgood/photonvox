@@ -1,6 +1,6 @@
 import { END_REASONS, STATES, type NoticeCode } from '@photonvox/calling'
 import { describe, expect, it } from 'vitest'
-import { BADGE, ERROR_TEXT, LINE_REASON, LINE_STATE, NOT_CALLABLE, duration, endText, lineStateText, micHelp, noticeText, setupMore, showNumber, stateText, who } from './copy'
+import { BADGE, ERROR_TEXT, LINE_REASON, LINE_STATE, NOT_CALLABLE, PRESENCE, ago, duration, endText, lineStateText, micHelp, noticeText, setupMore, showNumber, stateText, who } from './copy'
 import type { LiveCall } from './hub'
 
 const call = (o: Partial<LiveCall>): LiveCall => ({ id: 'c', slot: 't1:u', direction: 'out', state: 'active', remote: { number: '201' }, emergency: false, muted: false, startedAt: 0, ...o })
@@ -63,6 +63,20 @@ describe('the softphone’s words', () => {
     expect(showNumber('+442079460000')).toBe('+442079460000')
     expect(who(call({ remote: { number: '+17245550199', name: 'Dana' } }))).toBe('Dana')
     expect(who(call({ remote: { number: '+17245550199' } }))).toBe('(724) 555-0199')
+  })
+
+  it('every colleague’s state has a word and an icon (never color alone), and parked calls say how long ago (P11)', () => {
+    for (const p of Object.values(PRESENCE)) {
+      expect(p.text).not.toBe('')
+      expect(p.icon).not.toBe('')
+    }
+    expect(Object.keys(PRESENCE).sort()).toEqual(['available', 'offline', 'on_call', 'ringing'])
+    const now = Date.parse('2026-12-15T14:00:00.000Z')
+    expect(ago('2026-12-15T13:59:30.000Z', now)).toBe('just now')
+    expect(ago('2026-12-15T14:00:30.000Z', now)).toBe('just now') // a clock a little ahead
+    expect(ago('not a time', now)).toBe('just now')
+    expect(ago('2026-12-15T13:56:00.000Z', now)).toBe('4 min ago')
+    expect(ago('2026-12-15T11:59:00.000Z', now)).toBe('2 hr ago')
   })
 
   it('every phase has a badge word, every gateway reason a sentence, every browser microphone help', () => {
