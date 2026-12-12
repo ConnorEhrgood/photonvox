@@ -82,7 +82,7 @@ function Board() {
       )}
       <ErrorText>{d.error}</ErrorText>
       <Emergency data={data} />
-      <Problems problems={data.problems ?? []} tz={tz} sites={data.sites.length} />
+      <Problems problems={data.problems ?? []} tz={tz} sites={data.sites.length} onChange={d.reload} />
 
       <section aria-labelledby="now" className="pv-dash-section">
         <h2 id="now" className="pv-dash-h">Right now</h2>
@@ -202,7 +202,7 @@ function Trunk({ data }: { data: Dashboard }) {
   return (
     <div className={`ph-card pv-dash-card pv-dash-trunk pv-dash-trunk-${t.state}`}>
       <StatusBadge tone={tone}>{t.state === 'ok' ? 'Working' : t.state === 'trouble' ? 'Trouble' : 'Unknown'}</StatusBadge>
-      <p className="pv-dash-words">{t.words.replace(/since (\S+Z)/, (_m, iso: string) => `since ${timeIn(iso, data.timezone)}`)}</p>
+      <p className="pv-dash-words">{t.words.replace(/\b(since|at) (\d{4}-\d\d-\d\dT[\d:]+Z)/g, (_m, w: string, iso: string) => `${w} ${timeIn(iso, data.timezone)}`)}</p>
       <p className="ph-hint">
         {t.last_in ? `Last answered call in: ${whenIn(t.last_in, data.timezone)}` : 'No answered call in yet'}
         {' · '}

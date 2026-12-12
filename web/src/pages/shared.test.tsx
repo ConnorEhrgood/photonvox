@@ -7,7 +7,7 @@ import * as Soon from './Soon'
 
 describe('pages for later steps', () => {
   const pages: [string, () => React.ReactElement, string][] = [
-    ['Monitor', Soon.MonitorPage, 'Step 5'], ['Templates', Soon.TemplatesPage, 'Step 3'], ['Alerts', Soon.AlertsPage, 'Step 5'],
+    ['Monitor', Soon.MonitorPage, 'Step 5'], ['Templates', Soon.TemplatesPage, 'Step 3'],
     ['PhotonConsole connection', Soon.ConsolePage, 'Step 5'], ['Audit log', Soon.AuditPage, 'Step 3'], ['Instances', Soon.InstancesPage, 'Step 1'],
     ['Upstreams', Soon.UpstreamsPage, 'Step 3'], ['GDMS', Soon.GdmsPage, 'Step 4'],
   ]

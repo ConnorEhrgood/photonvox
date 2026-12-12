@@ -15,12 +15,6 @@ export const TemplatesPage = () => (
   </NotYet>
 )
 
-export const AlertsPage = () => (
-  <NotYet as="h2" title="Alerts" arrives="Step 5: the monitoring pane">
-    <p>Who is told when a site’s phones all go offline, a trunk fails, the spending limit stops calls, or someone dials 911.</p>
-  </NotYet>
-)
-
 export const ConsolePage = () => (
   <NotYet as="h2" title="PhotonConsole connection" arrives="Step 5: the monitoring pane">
     <p>A token that lets PhotonConsole show this phone system beside the building’s other systems and run your own alert rules on it.</p>
