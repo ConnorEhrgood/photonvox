@@ -15,8 +15,8 @@ points, their history and the rules on them. It adds points per door station now
   product (PhotonEntry's `vox:entry`, which this one is on PhotonEntry's routes); 400 for a `timezone` none of the organization's sites
   has. PHOTONCONSOLE-PROPOSAL.md §1 says what PhotonConsole does about each.
 - **Served only from PhotonVox's stored readings** (the monitor's snapshots). Answering never reads an engine.
-- **`timezone`** must be one of the organization's sites' timezones; the main site's is the default. PhotonConsole passes its own site's
-  timezone, so its day and month windows match exactly.
+- **`timezone`** must be one of the organization's sites' timezones; the main site's is the default (the timezone most of the published
+  document's users and doors are in). PhotonConsole passes its own site's timezone, so its day and month windows match exactly.
 - **The tenant check:** `organization.consoleTenantId` is the organization's directory id, which PhotonConsole's tenant ids are too.
   PhotonConsole refuses a document naming another tenant, when the source is added and on every poll (`points.check_linked`).
 
@@ -106,7 +106,7 @@ never told their phones are down: that is Photon's problem (STEP5-PLAN decision 
 - **`trunks[].id`** is the upstream's key or the own gateway's key (`htc`). `engineGatewayId` is `upstreams.gateway_uuid(instance, key)` or
   the `own_gateways` value, used once for PhotonConsole's key map (§8 C6).
 - **`sites[]`** lists every site with an extension, a phone or a problem (a site whose 911 address was rejected may have no extension
-  yet), the published document's sites first, in its order.
+  yet), the published document's sites first, in the order PhotonVox stores them (by site id), then any others.
 - **`sites[].phonesTotal`** counts the site rule's endpoints: monitored users and doors, leaving out those never seen and app-only ones
   (STEP5-PLAN §3.5).
 - **`sites[].outage`** is the site's state now (STEP5-PLAN §3.5): true while all of `phonesTotal` are offline, at least 2, and they went

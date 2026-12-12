@@ -7,8 +7,8 @@ PhotonConsole reads the organization's phone system with it, never writing anyth
 - **Served only from what the monitor stored** (app/monitor/feed.py builds it from the rows read here, as the system: the caller is a
   token, not a person). Answering never reads an engine: no route here takes `get_connect`, and tests hold `service.connect` and
   `connect_monitor` to refusing.
-- **`timezone`** must be one of the organization's sites' timezones (400 otherwise); the default is its main site's: the first of the
-  monitor's own order (collector.site_timezones: the published document's sites first). It sets the day and month windows.
+- **`timezone`** must be one of the organization's sites' timezones (400 otherwise); the default is its main site's: the timezone most of
+  the published document's users and doors are in (`_main`). It sets the day and month windows.
 - **Cached `CACHE_S` per organization and timezone, in this process; at most `PER_MINUTE` answers a minute per token** (429 after, cached
   ones included: the limit is the token's, not the engine's). The cache is read and written under a lock: the route runs in FastAPI's
   threadpool, and several organizations' polls land together. `Cache-Control: no-store` on the feed (200), its 400 and its 429 (the
@@ -21,6 +21,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from collections import Counter
 from typing import Any, Dict, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -63,6 +64,16 @@ def _zones(sites: Dict[str, Site]) -> Dict[str, None]:
                 continue
             out[tz] = None
     return out
+
+
+def _main(doc: Optional[Document], sites: Dict[str, Site], zones: Dict[str, None]) -> str:
+    """The default timezone, the main site's: the one most of the published document's users and doors are in; on a tie (or with none),
+    the earlier in the monitor's own order (collector.site_timezones); UTC when no site has one the feed can name. Not simply the document's
+    first site: it is stored as JSONB, which keeps an object's keys in its own order (by length, then bytes), so that would be whichever
+    site id sorts first."""
+    placed = (*doc.users.values(), *doc.doors.values()) if doc else ()
+    phones = Counter(sites[x.site].timezone or "UTC" for x in placed if x.site in sites)
+    return max((z for z in site_timezones(doc or Document(), sites) if z in zones), key=lambda z: phones[z], default="UTC")
 
 
 def _system(s: Session, ps: PhoneSystem, doc: Optional[Document]) -> feed.System:
@@ -122,7 +133,7 @@ def phone_systems(response: Response, tz: Optional[str] = Query(None, alias="tim
                                                            PhoneSystemVersion.number == ps.published_version)).scalar_one()
             doc = Document.model_validate(v.document)
         zones = _zones(sites)
-        main = next((z for z in site_timezones(doc or Document(), sites) if z in zones), "UTC")
+        main = _main(doc, sites, zones)
         if tz is not None and tz not in zones:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "timezone: one of the organization's sites' timezones "
                                 f"({', '.join(sorted(zones)) or 'it has none'})", headers=NO_STORE)

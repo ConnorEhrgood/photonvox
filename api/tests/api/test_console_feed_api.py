@@ -317,6 +317,13 @@ def test_the_timezone_is_one_of_the_organizations_sites_and_sets_the_windows(wir
         r = o.client.get(FEED, headers=bearer(o.token), params={"timezone": tz})
         assert r.status_code == 400 and r.headers["cache-control"] == "no-store", tz
         assert "America/Chicago, America/New_York" in r.json()["detail"]
+    # The main site is where most of the published document's phones are (the main office: 101-103), whatever order the two random
+    # site ids sort in (the document comes back from JSONB with its sites by id): its timezone moves, the default follows it.
+    with SystemSession() as s:
+        s.execute(update(Site).where(Site.id == uuid.UUID(o.world.a1)).values(timezone="America/Chicago"))
+        s.execute(update(Site).where(Site.id == uuid.UUID(o.world.a2)).values(timezone="America/New_York"))
+        s.commit()
+    assert ask(o.client, o.token)["phoneSystems"][0]["windows"]["timezone"] == "America/Chicago"
 
 
 def test_an_answer_is_cached_fifteen_seconds_per_organization_and_timezone(wired):
