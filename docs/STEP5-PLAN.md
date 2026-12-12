@@ -1904,6 +1904,43 @@ and PhotonConsole's side. No migration (the chain stays 0011 → 0017 → 0015 �
   (`SHOT_PORT=5231 node scripts/screenshots.mjs settings-console`): `settings-console` and `settings-console-made` at 1440×900, 820×1180
   and 390×844, no horizontal scroll, looked at; the made token's card was tightened and "every minute or so" (PhotonConsole's cadence,
   not PhotonVox's to promise) dropped after looking.
+- **After the review (2026-12-12).** Fixed, each with a test that fails on the code before it:
+  - **A site's outage only while it holds for the site's phones now.** The stored state is the monitor's last round, but the members are
+    counted from the published document read at request time: a version published since the round that moved or removed one of an
+    outage's phones gave `outage` true at a one-phone site, which `check.py` refuses. `outage` is now told only while all of at least 2
+    of the site's phones are still down (one kept up only by an unrecognized second device counts as down); otherwise null until the next
+    round.
+  - **Names masked as messages are** (`feed.name()`): the organization's, a site's and a door's label. The document's Label allows dots
+    and digits, so "Intercom 192.168.1.50" or "Gate (call 570-555-0100)" made a document `check.py` refuses and broke the Settings page's
+    "never sees a caller's full number or a phone's address". The contract README says so for names too.
+  - **The answer cache under a lock** (`console._cached`, `_keep`): the route runs in FastAPI's threadpool, and dropping stale answers
+    while another thread kept its own raised "dictionary changed size during iteration" (or KeyError): a 500 for that poll
+    (`tests/unit/test_console_route.py`, 8 threads, failed every run without the lock). `app.throttle.Throttle` has the same unlocked
+    sweep; it is house-wide, used by A1's pairing routes, and left to the lead.
+  - **New mode writes no `ext_*` false while an extension's verdict is `unknown`** (`points.py`, WP2's mapper): during an engine hold
+    (FreeSWITCH restarts, every registration collapses, the engine source stays ok, the rules hold the sites) new mode wrote false for
+    every monitored extension, the false alarm the hold exists to prevent. No golden file changes (no sample holds an extension unknown
+    with the engine seen); the replay is tested in the contract tests and through `feed.document`. The proposal's 7c says so.
+  - **Found beside it: a door station's `phone_<id>_registered` false**, written in both modes during the same hold, is now written only
+    while its verdict is known (a registration that answered is still true).
+  - **Words:** `console.py`'s docstring says `no-store` is on the 200, 400 and 429 only (the token's 401 and 403 come from `tokens.py`,
+    FastAPI's 422 without it), as this note already said; DEV.md's screenshot row gives the fixture lookup's method-first order, and its
+    WP10 row points to the README's new "Checking one answer by hand" snippet (neither `check.py` nor `points.py` has a command).
+  - **Found by the reruns: the default timezone.** It was the first of the published document's sites, but the document is stored as
+    JSONB, which keeps an object's keys by length then bytes, so the "main site" was whichever site id sorted first, and
+    `test_the_timezone_is_one_of_the_organizations_sites_and_sets_the_windows` failed about one run in two with the test world's random
+    ids. The default is now the timezone most of the published document's users and doors are in (`console._main`; a tie goes to
+    `collector.site_timezones`' order, UTC when no site has one the feed can name). The document's sites in `sites[]` keep their stored
+    order (by site id), as the README now says. `tests/unit/test_console_route.py` holds the cache and the default; the API test swaps
+    the two sites' timezones.
+  - **Runs** (2026-12-12, on the final tree): LXC 800 as `VOX_TEST_PROJECT=photonvox-test-wp10`, `VOX_TEST_DIR=/root/vox-test/wp10`,
+    `COVERAGE=1 scripts/remote-test.sh`: 2495 passed, 7 skipped; all 36 CRITICAL modules at 100% line and branch; 99% in all
+    (`routes/integrations.py` still 98%). Earlier reruns: one failed only on the cache test's freshness assertion (fixed: an answer gone
+    stale stays until the next is kept), one passed, one failed only on the default timezone (above). On the runner: the API unit tests
+    1776 passed, 3 skipped (three runs in a row); the contract, feed and route tests 126 passed; `feed.py` at 100% line and branch from
+    `test_console_feed.py` alone. Web unchanged: `make test-web` (tsc, then 613 tests) and `npx vitest run --coverage` at 99.05 / 93.85 /
+    98.55 / 99.5; `settings-console` and `settings-console-made` shot again at the three sizes (`SHOT_PORT=5231`) and looked at, no
+    horizontal scroll.
 - **For the lead or Connor.** Deploy checkpoint C is this package with no migration and no new service (§9 #1). GATE 5 and §9 7c, 7d and
   7g are listed in the proposal's §3. HUEPC's token is made in PhotonVox under Settings → PhotonConsole connection once checkpoint C is
   deployed.
