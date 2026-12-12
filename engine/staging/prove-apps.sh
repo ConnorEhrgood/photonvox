@@ -543,6 +543,9 @@ if want 16; then
   header "16 operational"
   r=$(ask cy call '*9196')
   [ "$(field "$r" state)" = active ] || check "a call up for the restart" no yes
+  # install.sh needs a built binary (gateway/bin/vox-gateway, git-ignored); one built from this checkout differs from the running gateway
+  # whenever its commit does, so the install really swaps and restarts.
+  [ -x gateway/bin/vox-gateway ] || gateway/scripts/build.sh > /dev/null
   gateway/install.sh "$STAGING" $STAGING_KEY --when-idle=3m > "$T/install.out" 2>&1 &
   inst=$!
   sleep 20
