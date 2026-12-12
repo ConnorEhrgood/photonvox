@@ -264,3 +264,7 @@ def test_the_snapshot_routes_never_read_the_engine(pane_rig):
     fresh()
     assert badge(o)["open"] == 0
     assert line(o)["summary"] == "5 of 5 phones online" and line(o, org=False)["state"] == "ok"
+
+
+def test_an_organization_without_a_phone_system_has_no_problems(client, world):
+    assert client.get(f"/tenants/{world.b}/problems", headers=auth("b-owner")).json() == {"problems": [], "open": 0}

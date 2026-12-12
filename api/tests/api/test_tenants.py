@@ -19,7 +19,8 @@ def test_there_are_tenant_routes_to_check():
                                    "/tenants/{tenant_id}/phone-system", "/tenants/{tenant_id}/phone-system/links",
                                    "/tenants/{tenant_id}/phone-system/pairing-codes", "/tenants/{tenant_id}/phone-system/templates",
                                    "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/setup",
-                                   "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/sites"]
+                                   "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/problems",
+                                   "/tenants/{tenant_id}/sites"]
 
 
 @pytest.mark.parametrize("path", tenant_get_routes())
