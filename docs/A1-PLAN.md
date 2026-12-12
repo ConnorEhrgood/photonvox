@@ -394,7 +394,10 @@ or changed §10.5–10.6 and §10.10:
 - **A lost connection is seen at once.** The WS dialer is the gateway's, so a failed read marks the link down. The gateway then redials
   (an OPTIONS, 0.5 s doubling to 10 s) and sends every registration again, paced. Calls up are not ended by a reconnect. The link is up
   only once FreeSWITCH answers that OPTIONS over the new connection, never at the TCP connect, so a FreeSWITCH that takes the connect but
-  never answers (a hung sofia, the wrong port) reads as down and no line flaps (review, 2026-12-12).
+  never answers (a hung sofia, the wrong port) reads as down and no line flaps (review, 2026-12-12). A request in flight on a connection
+  that is lost fails at once (its context is the connection's), so a REGISTER whose 200 the drop swallowed is sent again with the rest
+  when the link returns, not 10 s later (review, 2026-12-12: a flake of the reconnect tests, about 1 in 20 runs under load, in the first
+  build too).
 - **Pacing is per registration, not per REGISTER request** (review, 2026-12-12; an earlier note said otherwise). One registration starts
   per 20 ms across the instance (50 a second, §10.5). Each is a REGISTER and, after its 401, the digest REGISTER at once, so FreeSWITCH
   sees up to 100 REGISTER requests a second during a mass re-register; L1 and L2 count with that (§12.8 item 7). The digest does not wait
@@ -476,7 +479,10 @@ or changed §10.5–10.6 and §10.10:
   more flakes, both in test code (fakefs dropped a CANCEL sent before its fork had recorded the INVITE; a new test read fakefs's ACK count
   too early), now fixed. Run again, both passed, with the host's load average between 3 and 5; the review's failures came at about 25,
   which this lane did not recreate on a shared runner. `-race -count=15 -cpu 1,2` of scenarios 2, 11 and 14 and the re-INVITE test
-  passed 150 runs of 150.
+  passed 150 runs of 150. The whole suite as `make test-gateway` runs it (`go test -race ./...`) then failed 2 runs of 7: both with the
+  reconnect flake (scenario 14 once, sipua's reconnect test once; fixed, see "A lost connection"), and the first also with
+  `cmd/vox-gateway`'s `TestServeEndToEnd` after 5.1 s. That failure's message was lost, and the test passed its 79 runs since (65 of them
+  alone while other packages loaded the host), so its cause is **open**. After the reconnect fix the whole suite passed 8 runs of 8.
 
 ### P7: `@photonvox/calling` (spec §11)
 
