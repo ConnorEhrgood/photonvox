@@ -596,3 +596,46 @@ func FuzzOpenRegistry(f *testing.F) {
 		}
 	})
 }
+
+// domainOf makes a valid domain of exactly n characters (63-character labels, then .test).
+func domainOf(n int) string {
+	var labels []string
+	for left := n - len(".test"); left > 0; {
+		k := min(63, left)
+		if left-k == 1 { // no room for a label after the dot: make this one shorter
+			k--
+		}
+		labels = append(labels, strings.Repeat("a", k))
+		left -= k + 1
+	}
+	return strings.Join(labels, ".") + ".test"
+}
+
+// TestADomainTooLongToKeepOnDiskIsRefused: the contract allows 253 characters, but "<domain>.json.tmp" must fit a 255-byte file name, so
+// the store keeps domains up to 246 characters and refuses a longer one with 400 at /domain, not 500 on every push.
+func TestADomainTooLongToKeepOnDiskIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Dir: dir, InstanceID: instance, Secrets: []string{secret}, MaxSilence: time.Hour}
+	s, _ := Load(cfg)
+	longest := domainOf(MaxStoredDomain)
+	if len(longest) != 246 || !ValidDomain(longest) {
+		t.Fatalf("%d", len(longest))
+	}
+	if a := put(t, s, longest, 3); a.Status != 200 {
+		t.Fatalf("246 characters: %+v", a)
+	}
+	if again, _ := Load(cfg); again.Revisions()[longest] != 3 {
+		t.Fatal("not kept across a restart")
+	}
+	for _, n := range []int{MaxStoredDomain + 1, 253} {
+		d := domainOf(n)
+		if len(d) != n || !ValidDomain(d) {
+			t.Fatalf("%d", len(d))
+		}
+		for what, a := range map[string]Answer{"PUT": put(t, s, d, 4), "DELETE": s.Delete(d, deleteBody(instance, 4))} {
+			if a.Status != 400 || a.Field != "/domain" || a.Error != "/domain is longer than the 246 characters this gateway can keep on disk" {
+				t.Errorf("%s at %d characters: %+v", what, n, a)
+			}
+		}
+	}
+}

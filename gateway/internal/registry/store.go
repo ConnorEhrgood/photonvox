@@ -149,12 +149,27 @@ func sentence(fe *FieldError) string {
 	return strings.TrimPrefix(fe.Field+" "+fe.Reason, " ")
 }
 
+// MaxStoredDomain is the longest domain the store can keep: its file, "<domain>.json", is written as "<domain>.json.tmp" first, and a
+// file name holds at most 255 bytes. The contract allows 253; vox-api's domain names are at most 200. A longer one is refused with 400.
+const MaxStoredDomain = 255 - len(".json.tmp")
+
+// storable refuses a domain that is not in the contract's form, or too long to be kept on disk (400 at /domain).
+func storable(name string) error {
+	switch {
+	case !ValidDomain(name):
+		return &FieldError{"/domain", "is not a lower-case FusionPBX domain"}
+	case len(name) > MaxStoredDomain:
+		return &FieldError{"/domain", "is longer than the 246 characters this gateway can keep on disk"}
+	}
+	return nil
+}
+
 // Put applies PUT /v1/registry/{name}, after the admin API has checked the signature and the size. In the README's order: the instance
 // (403), the revision (409; an equal revision with an identical body is 200), the seal, the schema and the rules across fields (400). The
 // envelope is written to disk as received before the index is swapped, so the gateway never serves what it could not keep (500).
 func (s *Store) Put(name string, body []byte) Answer {
-	if !ValidDomain(name) {
-		return refused(400, &FieldError{"/domain", "is not a lower-case FusionPBX domain"})
+	if err := storable(name); err != nil {
+		return refused(400, err)
 	}
 	env, err := DecodeEnvelope(body)
 	if err != nil {
@@ -189,8 +204,8 @@ func (s *Store) Put(name string, body []byte) Answer {
 // Delete applies DELETE /v1/registry/{name}: the domain is dropped (its devices are no longer known) and its revision kept, on disk like
 // a snapshot, so no older PUT brings it back. A domain the gateway does not hold is dropped all the same.
 func (s *Store) Delete(name string, body []byte) Answer {
-	if !ValidDomain(name) {
-		return refused(400, &FieldError{"/domain", "is not a lower-case FusionPBX domain"})
+	if err := storable(name); err != nil {
+		return refused(400, err)
 	}
 	env, err := DecodeDelete(body)
 	if err != nil {
