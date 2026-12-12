@@ -689,6 +689,56 @@ or changed §10.5–10.6 and §10.10:
   `cmd/vox-gateway`'s `TestServeEndToEnd` after 5.1 s. That failure's message was lost, and the test passed its 79 runs since (65 of them
   alone while other packages loaded the host), so its cause is **open**. After the reconnect fix the whole suite passed 8 runs of 8.
 
+**P6b: gateway and calling follow-ups from L2 (built 2026-12-12, branch `a1/p6b`).** What L2 on CT 610 left open (SPIKES §2f), and the
+tests the domain fix of commit b405461 lacked:
+- **Transfer results.** L2 found the gateway acking ok on the REFER's 202 for a blind transfer to a premium number that the engine then
+  refused (proof 13). The ack is now the transfer's result: `{}` only on a 2xx in the final NOTIFY's sipfrag, matched to its REFER by the
+  Event's `id` (the REFER's CSeq, as FreeSWITCH writes it); a failure is its status as an error (`sipError`: 403 `not_allowed`, 486
+  `busy` and so on), or `call_gone` with the status when FreeSWITCH had hung up the call meanwhile; no result is `timeout`. The REFER and
+  the wait end within `Timings.TransferBudget` (9 s) of the request's arrival, counting its time behind the device's other requests, as a
+  park's do. Blind and attended alike. An emergency call is still refused before any REFER. Park is unchanged: its ack is its slot.
+- **FreeSWITCH's BYE and the result.** The BYE of the transferor still ends the call at once, but the device's bye is now held until the
+  result (before, only until the REFER's answer): `transferred` when the transfer was done, or when nothing said it failed;
+  `remote_hung_up` with the status when it failed. It goes out before the ack. While the transfer waits, the dialog stays open for its
+  NOTIFYs, because sipgo hands each request its own goroutine and the result may be read after the BYE. After the BYE, the result is
+  waited for at most `TransferAfterBye` (2 s). sipua now takes in-dialog requests other than a re-INVITE whatever their CSeq order. It
+  used to refuse an older one with 500, which lost the result. After a 2xx result the transferor's call ends: FreeSWITCH's own BYE
+  normally follows at once, and if none comes within `TransferHangup` (1 s) the gateway sends one (RFC 5589 §6.1).
+- **@photonvox/calling** (§11.6): a failure's progress waits for the ack while the ack is due. A bye other than `transferred` while the
+  result is awaited ends the call with `transfer_failed {error: call_gone, sip_status}`, which the web page shows as "The transfer didn't
+  go through. The call had already ended."
+- **What FreeSWITCH reports** (read in FreeSWITCH 1.10.12's source, `sofia.c`, `mod_sofia.c`, `switch_core_state_machine.c`; not seen on
+  CT 610). Its blind transfer (`sofia_handle_sip_i_refer`) sends `SIP/2.0 200 OK` as soon as it hands the transferee to the dial plan,
+  before the dial plan runs, and hangs up the transferor (`BLIND_TRANSFER`). **So proof 13's premium transfer still reads as done with
+  this change alone:** the engine refuses the number after it reported 200, and the device ends as `transferred`. Only the profile
+  setting `confirm-blind-transfer` (or the channel variable `confirm_blind_transfer`) makes FreeSWITCH report the dial plan's outcome. It
+  then parks the transferor and sends 200 once the transferee is bridged (the target answered). It sends 403, or the target's failure
+  status, when the dial plan ends without a bridge or finds no route, and gives the transferee back to the transferor (`intercept`).
+  Caveats before the `apps` profile uses it, open for the lead (§12.8 item 19):
+  - a dial plan that ends in `hangup` (the locked block route's `CALL_REJECTED`) sends no result at all, so the transferor stays parked
+    until its `park_timeout` of 600 s, and the gateway acks `timeout` at 9 s with the call still up;
+  - a transfer to a phone that rings reports when that phone answers, often after the gateway's 9 s, so it acks `timeout` though it may
+    still go through (its later BYE is told `transferred`).
+- **The line's domain (commit b405461) now has tests.** fakefs addresses an INVITE to a device as FreeSWITCH does: the Request-URI and To
+  are both the contact, on 127.0.0.1. Before, it put `<ext>@<domain>` in To, so the dialog named the domain and no test could see the bug.
+  Its REFER acts on Refer-To's user only, in the call's own domain (FreeSWITCH's `${domain_name}`), never Refer-To's host.
+  `internal/calls/domain_test.go`: park, blind and attended transfer of a call FreeSWITCH sent use the line's domain, and a park finds its
+  slot when the lot fills 3 s after the transfer, with the gateway's own timings (a 6 s look in a 9 s budget). Both tests fail with the
+  dialog's host. `sipua.Dialog.Domain` is gone, since it named 127.0.0.1 on such a call.
+- **The FreeSWITCH link's failures are logged** (SPIKES §2f): `fs_unreachable` (Warn) with FreeSWITCH's address, a reason (`refused`,
+  `timeout`, `reset`, `lost` or `error`), the error's text (it carries no credential, and goes through logx's redaction) and the attempts
+  failed since the link was last up. The first is logged at once, then at most one a minute (`sipua.Timings.LogEvery`). `fs_connected`
+  then gives `after_failures` and `down_s`.
+- **fakefs and the testbed.** NOTIFYs say `Event: refer;id=<CSeq>`; new: `SetReferFinalDelay`, `SetReferByeFirst`,
+  `SetReferKeepsTransferor`, `SetReferResult(0)` (no result), `SetReferResultFor`, `NewAt`, `Leg.Prepare` and `Leg.Send`. The testbed
+  reports a transfer to its `-refuse` number (default 9005550100) as refused (403) and names it in `VOX_TESTBED` (`refuse`). P7's e2e test
+  has such a transfer refused with the call kept, then one that goes through.
+- **Done-when results (2026-12-12):** `make test-gateway` passes (vet, `-race`, the 100% gate), twice, and `go test -race -count=3 ./...`
+  passed; the new tests passed `-race -count=8` (`internal/calls`' transfer, park and domain tests with scenarios 6 and 7; all of
+  `internal/sipua`). `make test-calling` built the testbed and passed, its e2e test against the testbed included (3 of 3: the call, the
+  transfers, the park); `~/.venvs/photonvox/bin/python -m pytest engine/tests -q` passed (134); `govulncheck ./...` (v1.10.0, Go 1.27.5)
+  found no vulnerabilities. web/'s type check and tests also pass. Nothing ran on staging: proof 13 waits for the lead (§12.8 item 19).
+
 ### P7: `@photonvox/calling` (spec §11)
 
 **Done when:**
@@ -904,7 +954,7 @@ Either can slip to A3 without blocking GATE A1.
 | `bye` | both | `{call_id, reason?: hung_up\|remote_hung_up\|failed\|transferred\|signed_out\|shutdown\|lost, sip_status?}` | `{}` | core |
 | `reoffer` | both | `{call_id, sdp, purpose: hold\|resume\|ice_restart\|remote}` | `{sdp}` (the answer) | `hold` |
 | `dtmf` | D→G | `{call_id, digits, duration_ms: 40-400}` | `{}`. **Fallback only**, sent as SIP INFO; the primary path is RFC 4733 in media (`RTCDTMFSender`), which PhotonEntry's `#` needs | `dtmf` |
-| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces: call_id}` (attended; both calls this device's) | `{}` once the REFER is accepted | `transfer` |
+| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces: call_id}` (attended; both calls this device's) | `{}` once the REFER is accepted (P6b, 2026-12-12: once the transfer is done, its REFER's final NOTIFY a 2xx; an error otherwise, §10.6) | `transfer` |
 | `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?}` | `{}` | `transfer` |
 | `park` | D→G | `{call_id}` | `{slot: string\|null}` | `park` |
 | `pickup` | D→G | `{call_id, slot: ^[0-9]{1,4}$, sdp}` (P1, 2026-12-11: 1–4 digits, because FusionPBX's slots are `*5901`–`*5999`, SPIKES §2e) | like `call` | `park` |
@@ -1407,7 +1457,7 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 | `reoffer` from the device (hold, resume, ICE restart) | in-dialog INVITE; the 200's SDP is the ack result |
 | re-INVITE from FreeSWITCH | `reoffer {purpose: remote}`; the ack's SDP goes in the 200. A body-less re-INVITE is answered with the device's last SDP. |
 | `dtmf` | INFO `application/dtmf-relay` |
-| blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). (As built, 2026-12-12: never an emergency call, `not_allowed`; a BYE before the REFER's answer is told after it, `remote_hung_up` when the REFER failed.) |
+| blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). (As built, 2026-12-12: never an emergency call, `not_allowed`; a BYE before the REFER's answer is told after it, `remote_hung_up` when the REFER failed. P6b, 2026-12-12: the ack is the transfer's result, not the 202, and the bye waits for it; the domain is always the line's. P6's notes, "P6b".) |
 | attended `transfer` | REFER on call A with `Replaces=<B's Call-ID;to-tag;from-tag>` taken from the gateway's own dialog B |
 | `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). (As built, 2026-12-12: parks in a domain take turns; the ack goes out within 6 s of the request's arrival; FreeSWITCH's BYE of the parked leg is told at once, before the ack; never an emergency call. P6's notes.) |
 | `pickup` | INVITE to `PICKUP_TEMPLATE` with the slot, like `call` |
@@ -1496,7 +1546,9 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 3. INVITE to a disconnected browser device gets 480;
 4. outgoing with 407, answered and canceled; a `to` containing `@` is refused and no INVITE is sent;
 5. hold, resume, and a remote re-offer;
-6. blind and attended transfer (the exact `Refer-To` and `Replaces` asserted);
+6. blind and attended transfer (the exact `Refer-To` and `Replaces` asserted); P6b: `transfer_test.go`, the ack on the result (done, failed, none, after
+   FreeSWITCH's BYE, within the budget, the transferor hung up), and `domain_test.go`, park and transfer on a call FreeSWITCH sent (its To
+   on 127.0.0.1) using the line's domain;
 7. park (slot learned, and slot null when two appear) and pickup; `park_test.go`: the parked leg's `bye` before the ack, two parks at once,
    a park after one that gave up, the budget, emergency calls, and a BYE, a hangup or a drop while the REFER is out;
 8. call ownership across two devices on one line;
@@ -1640,7 +1692,8 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
   `cmd/vox-gateway-testbed` must do:** take `-device <device_id>=<SPKI base64url>` (the contract's TEST-ONLY device key, which the testbed
   must accept even if a real gateway refuses it), register that device on one line, listen with TLS on 127.0.0.1, and once it accepts
   connects print one stdout line `VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "<a number fakefs
-  answers>"}` (`ca` optional, `answer` defaulting to 9196); SIGTERM stops it. The test connects, dials `answer`, waits for `active`, hangs
+  answers>"}` (`ca` optional, `answer` defaulting to 9196; P6b adds `refuse`, a number fakefs reports a transfer to as refused); SIGTERM
+  stops it. The test connects, dials `answer`, waits for `active`, hangs
   up and expects `hung_up`. `make test-calling` builds the binary into `packages/calling/.testbed/` once `gateway/cmd/vox-gateway-testbed`
   exists (`$VOX_GATEWAY_TESTBED` overrides the path). Until then the test is skipped, and test-all prints why.
 - **`Peer.setRemote` also takes `pranswer`.** Early media (a 183's SDP) is set as a provisional answer and the 200's SDP as the answer,
@@ -1683,6 +1736,10 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
     as `lost`).
   - **Transfer and park are refused for an emergency call** (`not_allowed`, nothing sent), and `attend()` with an emergency call as the
     other call too (review, 2026-12-12; D15). The web page already hid the buttons; the gateway refuses them as well (§10.6 as built).
+  - **A transfer's ack is its result** (P6b, 2026-12-12; §10.6 as built): a failure takes the call back where it was, with
+    `transfer_failed` carrying the gateway's error and status. A `transfer_progress {failed}` waits for that ack while it is due. A `bye`
+    other than `transferred` while the result is awaited (the gateway tells it before the ack) ends the call for its reason with
+    `transfer_failed {error: call_gone}`: the transfer failed and the call is gone.
   - The table test also checks that every pair it lists does something for some event and call. The emergency property covers every new
     session state and `none`, and the refused microphone.
 - **The signaling client keeps no queue.** A request with no session fails `offline`, and the machine decides: an ordinary call fails at
@@ -2172,6 +2229,11 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
     of the parked channel names the transferor (a channel variable such as `transfer_source`, `refer_uuid` or `sip_refer_*`, compared
     with the transferor's `sip_call_id`), so a lot entry can be tied to the gateway's dialog and a desk phone's park in the same moment is
     never taken for the app's (P6's "Parks in a domain take turns", a1/park review, 2026-12-12).
+19. Proof 13's transfer to a premium number (P6b, 2026-12-12): with FreeSWITCH's default blind transfer the gateway is told 200 before the
+    dial plan runs, so the refusal cannot reach the device. Settle whether the `apps` profile sets `confirm-blind-transfer` (P6's notes,
+    "P6b": what FreeSWITCH then reports, and its two caveats: a block route's `hangup` sends no result and leaves the transferor parked up
+    to 600 s; a ringing target reports past the gateway's 9 s), or the proof's transfer check is recorded as found. Either way, read the
+    NOTIFYs FreeSWITCH sends for a blind transfer from the app, and their order against its BYE of the transferor.
 
 ---
 

@@ -64,7 +64,7 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 | `bye` | both | `{call_id, reason?: hung_up\|remote_hung_up\|failed\|transferred\|signed_out\|shutdown\|lost, sip_status?: 300–699}` | `{}` | core |
 | `reoffer` | both | `{call_id, sdp, purpose: hold\|resume\|ice_restart\|remote}` | `{sdp}` (the answer) | `hold` |
 | `dtmf` | D→G | `{call_id, digits, duration_ms: 40–400}`: the SIP INFO fallback; RFC 4733 in the media is the primary path | `{}` | `dtmf` |
-| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces}` (attended), never both | `{}` once the REFER is accepted | `transfer` |
+| `transfer` | D→G | `{call_id, to}` (blind) or `{call_id, replaces}` (attended), never both | `{}` once the transfer is done: the REFER's final NOTIFY reports a 2xx (2026-12-12, P6b; before, once the REFER was accepted). Otherwise an error with the result's `sip_status` (`not_allowed`, `busy` and so on), `call_gone` when the call ended meanwhile, or `timeout` when no result came. The gateway's `bye` of the call comes before this ack when the call ended first, and says `transferred` only for a transfer that took the call | `transfer` |
 | `transfer_progress` | G→D | `{call_id, status: trying\|ringing\|done\|failed, sip_status?: 100–699}` | `{}` | `transfer` |
 | `park` | D→G | `{call_id}`: the next free slot; a device never names one | `{slot: "5901" \| null}` | `park` |
 | `pickup` | D→G | `{call_id, slot, sdp}` | like `call` | `park` |
