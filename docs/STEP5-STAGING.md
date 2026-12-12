@@ -159,6 +159,10 @@ $P up                                           # three containers, then "regist
 $P wait 301 working; $P wait 350 working; $P wait 322 working; $P site "Main office" ok; $P site Annex ok
 problems; mail                                  # nothing yet
 ```
+`wait` matches the start of the state, so `working_unverified` passes `wait … working` too: if the phones read `working_unverified`, the
+monitor does not take `internal` to ping (`set-monitor` above not applied yet), and S5's cable pull would wait for the registration to
+expire. Fix that before going on.
+
 The monitor reads every instance of the dev stack (the entry and A1 test organizations' too, read only); `MONITOR_ALERTS=on` with
 `MAIL_SINK` writes their email to the same folder, so every count below greps the Step 5 test's own subject (`PhotonVox: Step 5 test
 (dev): …`) or staff's address. Recipients: the organization's owner, `owner@s5.example.test` (it has no partner); staff:
