@@ -37,6 +37,8 @@ CRITICAL = [
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone
     "app/routes/phones.py",     # phones: every route's organization and site scope, the push receiver
     "app/routes/extensions.py", # the phone level: each extension at the person's sites only, Check now's throttle, who sets the expectation
+    "app/monitor/customers.py", # the all-customers level: each organization's line, the demo out of the totals, staff-only fields for staff (WP9)
+    "app/routes/monitor.py",    # which organizations and sites each person's lines cover; staff's view of every organization, audited (WP9)
 ]
 
 data = json.load(open(sys.argv[1]))["files"]

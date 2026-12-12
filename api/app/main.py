@@ -8,8 +8,8 @@ from sqlalchemy.exc import DataError
 
 from app.config import settings
 from app.db import engine, system_engine
-from app.routes import (alerts, dashboard, devices, directory_notify, extensions, integrations, me, phone_system, phones, platform, summary,
-                        tenants)
+from app.routes import (alerts, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones, platform,
+                        summary, tenants)
 
 problem = settings.production_safe()
 if problem:
@@ -25,6 +25,7 @@ app.include_router(alerts.router)
 app.include_router(platform.router)
 app.include_router(directory_notify.router)
 app.include_router(summary.router)
+app.include_router(monitor.router)
 app.include_router(integrations.manage)
 app.include_router(integrations.entry)
 app.include_router(devices.tenant)
