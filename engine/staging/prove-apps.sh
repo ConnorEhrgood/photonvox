@@ -124,6 +124,14 @@ unserve() {   # unserve <name>: quit it (its tab closes)
 }
 ok() { [ "$(field "$1" ok)" = True ]; }
 
+# A desk phone's OUTGOING calls come from the demo's routed network (docs/DEMO.md §2: 172.31.61.0/29 on LXC 800, routed back by CT 610's
+# vox-demo-sim-route), not from LXC 800's 10.10.0.80: that address is in staging's providers list, which the internal profile applies to
+# every request, so a call from it skipped digest and landed in the public context (UNALLOCATED_NUMBER for 203; L1, 2026-12-12; SPIKES
+# §1c). The answering phones stay on 10.10.0.80, as the demo's do: a routed Docker network lets a container's own calls out but not an
+# INVITE in (FreeSWITCH's INVITE to a phone registered from 172.31.61.3 went unanswered), and calls TO a phone do not meet the list.
+DESK_NET=vox-demo-sim-phones
+DESK_CALL_IP=172.31.61.6       # one SIPp at a time places desk calls; the demo's phones use .2
+
 # A SIPp desk phone, answering after <delay ms> (phone-answer.xml's answer_delay), registered first.
 phone() {   # phone <extension> [delay ms]
   local ext=$1 port; port=$(tr ' ' '\n' <<<"$PHONES" | sed -n "s/^$ext://p")
@@ -137,7 +145,8 @@ phone() {   # phone <extension> [delay ms]
 desk_call() {   # desk_call <name> <from ext> <to> <hold ms> [speak]
   safe "$3" || { echo "FAIL  refused to dial $3" >&2; echo 99; return; }
   local sf=call.xml; [ "${5:-}" = speak ] && sf=call-speak.xml
-  $SIPP run "$1" -sf /scenarios/$sf -s "$3" -set from "$2" -set domain $DOMAIN -au "$2" -ap "$(pw "$2")" -i 10.10.0.80 -p 5129 -mi 10.10.0.80 \
+  SIPP_IP=$DESK_CALL_IP SIPP_NET=$DESK_NET $SIPP run "$1" -sf /scenarios/$sf -s "$3" -set from "$2" -set domain $DOMAIN -au "$2" -ap "$(pw "$2")" \
+    -i $DESK_CALL_IP -p 5129 -mi $DESK_CALL_IP \
     -m 1 -d "$4" -timeout 40s 10.10.0.60:5060 > /dev/null 2>&1; local rc=$?; sleep 1; echo $rc
 }
 # A call from the SIPp upstream to one of the A1 test's numbers (in through the external profile, as a carrier's).
@@ -186,6 +195,9 @@ cleanup() {
 trap cleanup EXIT
 
 header "staging-check.sh (before): nothing runs unless it passes"
+# The desk phones' network and CT 610's route back to it (scripts/demo-sim.sh up made both; the demo's own phones may be stopped).
+ssh lxc800 "docker network inspect $DESK_NET > /dev/null 2>&1" || { echo "STOP: no Docker network $DESK_NET on LXC 800 (scripts/demo-sim.sh up makes it); no call was made"; trap - EXIT; rm -rf "$T"; exit 1; }
+[ -n "$(S "ip route show 172.31.61.0/29")" ] || { echo "STOP: CT 610 has no route to 172.31.61.0/29 (vox-demo-sim-route.service); no call was made"; trap - EXIT; rm -rf "$T"; exit 1; }
 if ! bash scripts/staging-check.sh > "$T/check.txt"; then cat "$T/check.txt"; echo "STOP: staging-check.sh failed; no call was made"; trap - EXIT; rm -rf "$T"; exit 1; fi
 tail -n 2 "$T/check.txt"
 check "the gateway serves the A1 test (gateway-status: this instance, the domain held, FreeSWITCH connected)" \
@@ -215,10 +227,11 @@ if [ "$MODE" = m1 ]; then
   r=$(ask cy call 201)
   check "cy (203) calls the desk phone 201: answered" "$(field "$r" state)" active
   m=$(ask cy measure 3); ask cy hangup > /dev/null
-  check "  the desk phone got one INVITE; the app leg is Opus over DTLS" "$(invites ph201)/$(field "$m" inbound.codec)/$(field "$m" dtls)" 1/audio/opus/connected
+  # The app leg's codec from what the browser sends: phone-answer.xml answers without media, so there is no inbound RTP to name one.
+  check "  the desk phone got one INVITE; the app leg is Opus over DTLS" "$(invites ph201)/$(field "$m" outbound.codec)/$(field "$m" dtls)" 1/audio/opus/connected
   tell cy answer-next 0
   desk_call o-201-203 201 203 8000 speak > "$T/m1" &
-  r=$(hear cy); m=$(ask cy measure 4); wait; rc=$(cat "$T/m1")
+  r=$(hear cy); m=$(ask cy measure 4); wait $!; rc=$(cat "$T/m1")
   check "the desk phone 201 calls cy (203): the browser rings and answers" "$(field "$r" state)/$rc" active/0
   check "  the desk phone's tone is heard in the browser" "$(audible "$m")" yes
   note "INVITE to ring: about $(field "$r" ms_to_ring) ms after the device listened; answer to 200: $(field "$r" ms_ring_to_active) ms"
@@ -237,7 +250,7 @@ if want 1; then
   check "cy calls the desk phone 201: answered, Opus over DTLS on the app leg" "$(field "$r" state)/$(field "$m" inbound.codec)/$(field "$m" dtls)" active/audio/opus/connected
   tell cy answer-next 0
   desk_call b1 201 203 8000 speak > "$T/b1" &
-  r=$(hear cy); m=$(ask cy measure 4); wait; rc=$(cat "$T/b1")
+  r=$(hear cy); m=$(ask cy measure 4); wait $!; rc=$(cat "$T/b1")
   check "the desk phone calls cy: answered, the desk phone's tone heard in the browser" "$(field "$r" state)/$(audible "$m")/$rc" active/yes/0
   ask cy hangup > /dev/null
 fi
@@ -286,20 +299,20 @@ if want 5; then
   r=$(hear ada); tell cy answer-next 0
   t=$(ask ada transfer 203); rc=$(hear cy)
   check "Ada answers an outside call and transfers it blind to cy (203): it lands there" "$(field "$r" state)/$(field "$t" reason)/$(field "$rc" state)" active/transferred/active
-  ask cy hangup > /dev/null; wait
+  ask cy hangup > /dev/null; wait $!
   tell ada answer-next 0
   did_call i-attended "$ADA_NUMBER" 20000 > "$T/a5" &
   r=$(hear ada); tell cy answer-next 0
   t=$(ask ada attend 203); rc=$(hear cy)
   check "Ada consults cy (203), then completes the attended transfer" "$(field "$r" state)/$(field "$t" ok)/$(field "$rc" state)" active/True/active
-  ask cy hangup > /dev/null; wait; sleep 2
+  ask cy hangup > /dev/null; wait $!; sleep 2
   check "nothing left in show channels" "$(channels)" "$base"
 fi
 
 if want 6; then
   header "6  park and pickup"
   tell ada answer-next 0
-  did_call i-park "$ADA_NUMBER" 25000 speak > "$T/p6" &
+  did_call i-park "$ADA_NUMBER" 25000 speak > "$T/p6" & local_park=$!
   r=$(hear ada); p=$(ask ada park)
   slot=$(field "$p" slot) gslot=$(field "$p" slot)
   if [ -z "$slot" ]; then
@@ -314,7 +327,7 @@ if want 6; then
     r=$(ask cy pickup "$slot"); m=$(ask cy measure 4); ask cy hangup > /dev/null
     check "cy picks up slot $slot: audio (the caller's tone)" "$(field "$r" state)/$(audible "$m")" active/yes
   fi
-  wait
+  wait "$local_park"   # only the call above: a bare wait would also wait for the serving devices, which never end
 fi
 
 if want 7; then
@@ -508,7 +521,7 @@ if want 13; then
   r=$(hear ada); t=$(ask ada transfer 9005550100)
   check "Ada transfers a call to a premium number: refused (the transferor's class), nothing at the upstream for it" \
     "$(field "$t" ok)/$($SIPP log up | grep -c '^INVITE sip:+19005550100@')" "False/0"
-  ask ada hangup > /dev/null; wait
+  ask ada hangup > /dev/null; wait $!
 fi
 
 if want 14; then header "14 [by hand] limit_max with a desk phone and three browsers; an ICE restart after a forced network drop (recorded as found)"; fi

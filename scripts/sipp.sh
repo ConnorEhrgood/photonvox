@@ -17,7 +17,15 @@ cd "$(dirname "$0")/.."
 
 docker_run() {  # <name> <detach flag> <sipp args...>
   local name="$1" detach="$2"; shift 2
-  ssh "$HOST" "mkdir -p $DIR/logs && docker run $detach --rm --name vox-sipp-$name --label $LABEL --network host \
+  # SIPP_IP puts the container on a routed Docker network (SIPP_NET, default the demo's vox-demo-sim-phones, 172.31.61.0/29: docs/DEMO.md
+  # §2) at that address instead of the host's network: calls from LXC 800's own 10.10.0.80 are taken as the carrier's by staging's
+  # providers list (SPIKES §1c). Unset, everything is as before.
+  local net="--network host"
+  if [ -n "${SIPP_IP:-}" ]; then
+    [[ "$SIPP_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "sipp.sh: SIPP_IP must be an IPv4 address" >&2; return 2; }
+    net="--network ${SIPP_NET:-vox-demo-sim-phones} --ip $SIPP_IP"
+  fi
+  ssh "$HOST" "mkdir -p $DIR/logs && docker run $detach --rm --name vox-sipp-$name --label $LABEL $net \
     -v $DIR/logs:/logs $IMAGE -nostdin -trace_msg -message_file /logs/$name.log -trace_err -error_file /logs/$name.err -cid_str %u-$name-\$(date +%s%N)@%s $(printf '%q ' "$@")"
 }
 
