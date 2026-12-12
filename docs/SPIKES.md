@@ -76,7 +76,9 @@ What it settles (with the source study of FusionPBX 5.5.12, kept outside git; it
 - **Inbound numbers (the known trap), precisely:** in this install's `single` mode, a public dial plan is loaded only if a `v_destinations` row
   points at it **and** its number columns equal the incoming number; the regex in the XML must also match it. The adapter writes both from one
   value and the publish check calls every number (ARCHITECTURE §5).
-- **New domains are seeded by FusionPBX's own `--defaults`**, not by copying rows. It runs every application's defaults for every domain: on
+- **Superseded 2026-12-12 (docs/ENGINE.md, "A new domain"): PhotonVox now writes a new domain's standard rows itself, for that domain
+  only, from a contract recorded from `--defaults`; the global command is no longer run.** As found here:
+  **new domains are seeded by FusionPBX's own `--defaults`**, not by copying rows. It runs every application's defaults for every domain: on
   staging it also deleted the 72 empty dial plan rows the domain page had left and normalized a few null columns elsewhere. It is idempotent and
   is FusionPBX's own upgrade step, but on a production instance it touches every domain, so vox-agent runs it as one operation per publish of a
   new domain and the drift check runs after it.

@@ -232,6 +232,14 @@ Production changes, each with Connor's go-ahead, in a quiet hour, with test call
 - FusionPBX's screens, the event socket and Postgres only over mgmtnet; MFA on staff screens.
 - vox-agent installed on the live engine beside the shim.
 
+*Progress 2026-12-12 (branch engine/domain-add, not merged; nothing run on live-a): the whole-engine backup and restore
+(`engine/live/backup_engine.sh`, `restore_engine.sh`) and the drill between scratch engines on LXC 800 (`engine/scratch/restore-drill.sh`:
+31.5 s for a copy of HUEPC; every row and file restored, gateways off; docs/ENGINE.md "Backup and restore"). The write role held to its own
+domains (audit VOX-B-1: `engine/live/gate-rw-scope.sql` revised for adding domains, proved on a scratch engine with the live roles). Adding a
+customer's domain without FusionPBX's global `--defaults` (`manage add-domain`; docs/DEPLOY.md "Adding a domain to an engine"). Still
+open here: the backup's production side and its nightly run (docs/DEPLOY.md P9 and the proposal after it), a rebuild timed onto a
+Proxmox container (Connor's to make; staging serves the demo), the fraud defaults, the spend breaker, screens over mgmtnet only, MFA.*
+
 **Done when:** the rebuild drill is recorded; staging proves each fraud scenario is stopped and 911 is not; the live engine has the defaults.
 **GATE 2.**
 
