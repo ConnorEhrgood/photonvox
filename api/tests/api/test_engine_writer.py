@@ -4,6 +4,7 @@ The same code is proven against the real engine, with calls, on staging (engine/
 from __future__ import annotations
 
 import copy
+import re
 import uuid
 
 import pytest
@@ -26,6 +27,9 @@ TARGET = Target(PS, DOMAIN, GW)
 @pytest.fixture()
 def eng():
     e = fpbx.create()
+    with e.begin() as c:                     # the domain's row (the writer writes only in a context of a domain that is on the engine)
+        c.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled) values (:d, :n, true), (:o, 'other.example.test', true)"),
+                  {"d": DOMAIN, "n": plan()["domain"], "o": OTHER})
     yield e
     fpbx.drop(e)
 
@@ -239,3 +243,38 @@ def test_a_number_already_answered_by_another_domain_is_refused_in_any_stored_fo
     with eng.begin() as c:
         with pytest.raises(ValueError, match="already answered by another phone system"):
             writer.write(c, fusionpbx.build(plan(), TARGET), DOMAIN)
+
+
+def test_rows_that_would_run_in_another_domains_calls_are_refused_before_anything_is_written(eng):
+    """FusionPBX picks dial plans by context and by number, not by domain (the review of 2026-12-12): a dial plan of this domain in the global
+    context, `${domain_name}` or another domain's context, or a child under another domain's parent, would run in other domains' calls."""
+    with eng.begin() as c:
+        c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name) values (:u, :o, 'other.example.test', 'x')"),
+                  {"u": "0b5e8c1a-0000-4000-8000-0000000000f1", "o": OTHER})
+        c.execute(text("insert into v_ivr_menus (ivr_menu_uuid, domain_uuid) values ('0b5e8c1a-0000-4000-8000-0000000000f2', :d)"), {"d": DOMAIN})
+    base = fusionpbx.build(plan(), TARGET)
+
+    def refused(change, why):
+        b = copy.deepcopy(base)
+        change(b)
+        with pytest.raises(ValueError, match=why):
+            with eng.begin() as c:
+                writer.write(c, b, DOMAIN)
+        with eng.connect() as c:
+            assert count(c, "v_extensions") == 0
+
+    for ctx in ("global", "${domain_name}", "other.example.test", "conf-xfer@other.example.test"):
+        refused(lambda b, ctx=ctx: b.rows["v_dialplans"][0].update(dialplan_context=ctx), f"is in context '{re.escape(ctx)}', which is not this domain's")
+    refused(lambda b: b.rows["v_dialplan_details"][0].update(dialplan_uuid="0b5e8c1a-0000-4000-8000-0000000000f1"),
+            "a v_dialplan_details row names v_dialplans 0b5e8c1a-0000-4000-8000-0000000000f1, which is not this domain's")
+    refused(lambda b: b.rows["v_destinations"][0].update(dialplan_uuid="0b5e8c1a-0000-4000-8000-0000000000f1"), "a v_destinations row names v_dialplans")
+    refused(lambda b: b.rows["v_ivr_menu_options"][0].update(ivr_menu_uuid="0b5e8c1a-0000-4000-8000-0000000000f9"), "a v_ivr_menu_options row names")
+    ok = copy.deepcopy(base)                 # a parent already on the engine in this domain, and the public and conference contexts: written
+    ok.rows["v_ivr_menu_options"][0]["ivr_menu_uuid"] = "0b5e8c1a-0000-4000-8000-0000000000f2"
+    ok.rows["v_dialplans"][0]["dialplan_context"] = f"conf-xfer@{plan()['domain']}"
+    with eng.begin() as c:
+        assert writer.write(c, ok, DOMAIN).inserted > 0
+    with eng.begin() as c:                   # nothing to write, no domain needed (a phone system taken off an engine whose domain went)
+        assert writer.write(c, fusionpbx.Build(), "0b5e8c1a-0000-4000-8000-0000000000aa").removed == 0
+        with pytest.raises(ValueError, match="is not on the engine"):
+            writer.write(c, fusionpbx.build(plan(), Target(PS, "0b5e8c1a-0000-4000-8000-0000000000aa", GW)), "0b5e8c1a-0000-4000-8000-0000000000aa")

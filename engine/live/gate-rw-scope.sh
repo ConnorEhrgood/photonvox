@@ -52,6 +52,21 @@ verify() {
       delete from v_dialplans where domain_uuid = '$new'; delete from v_domains where domain_uuid = '$new'")" ok
   ok "never a second domain under an existing name" "$(as_rw "insert into photonvox_managed_domain (domain_uuid, kind) values ('$new', 'created');
       insert into v_domains (domain_uuid, domain_name, domain_enabled) values ('$new', upper((select domain_name from v_domains where domain_uuid = '$D')), true)")" "*row-level security*"
+  # What runs where: FusionPBX picks dial plans by context and by number, not by domain.
+  ok "never a dial plan of its domain in the global context" "$(as_rw "insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name) values (gen_random_uuid(), '$D', 'global', 'x')")" "*row-level security*"
+  ok "  nor in \${domain_name} (every domain's)" "$(as_rw "insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name) values (gen_random_uuid(), '$D', '\${domain_name}', 'x')")" "*row-level security*"
+  ok "  nor moved there" "$(as_rw "update v_dialplans set dialplan_context = 'global' where domain_uuid = '$D'")" "*row-level security*"
+  ok "  in its own context, it may" "$(as_rw "insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name) values (gen_random_uuid(), '$D', (select domain_name from v_domains where domain_uuid = '$D'), 'x')")" ok
+  ok "a detail only under a dial plan of its domain (not a global one)" "$(as_rw "insert into v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid) values (gen_random_uuid(), '$D', (select dialplan_uuid from v_dialplans where domain_uuid is null limit 1))")" "*row-level security*"
+  ok "  nor under a dial plan that does not exist" "$(as_rw "insert into v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid) values (gen_random_uuid(), '$D', gen_random_uuid())")" "*row-level security*"
+  ok "a number only pointing to a dial plan of its domain" "$(as_rw "insert into v_destinations (destination_uuid, domain_uuid, destination_number, dialplan_uuid) values (gen_random_uuid(), '$D', '5550001234', (select dialplan_uuid from v_dialplans where domain_uuid is null limit 1))")" "*row-level security*"
+  if [ -n "$other" ]; then
+    ok "never a dial plan in another domain's context" "$(as_rw "insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name) values (gen_random_uuid(), '$D', (select domain_name from v_domains where domain_uuid = '$other'), 'x')")" "*row-level security*"
+    ok "a detail never under another domain's dial plan" "$(as_rw "insert into v_dialplan_details (dialplan_detail_uuid, domain_uuid, dialplan_uuid) values (gen_random_uuid(), '$D', (select dialplan_uuid from v_dialplans where domain_uuid = '$other' limit 1))")" "*row-level security*"
+    ok "never a number another domain holds (in any form)" "$(as_rw "reset role; insert into v_destinations (destination_uuid, domain_uuid, destination_number) values (gen_random_uuid(), '$other', '5550009999');
+      set local role photonvox_rw; insert into v_destinations (destination_uuid, domain_uuid, destination_prefix, destination_number) values (gen_random_uuid(), '$D', '+1', '555-000-9999')")" "*row-level security*"
+    ok "  a number no one holds, it may" "$(as_rw "insert into v_destinations (destination_uuid, domain_uuid, destination_number) values (gen_random_uuid(), '$D', '5550009998')")" ok
+  fi
   ok "nothing of the checks was kept" "$(pg -c "select count(*) from v_domains where domain_uuid = '$new'")$(pg -c "select count(*) from photonvox_managed_domain where domain_uuid = '$new'")" 00
   [ $bad = 0 ]
 }
@@ -76,15 +91,17 @@ case "${1:-}" in
     ;;
   verify) D=$(domain_uuid "${2:?domain name}"); verify "$D" ;;
   undo)
-    pg -c "begin" -c "do \$\$ declare t text; begin
+    pg -c "set client_min_messages = warning" -c "begin" -c "do \$\$ declare t text; begin
       foreach t in array array[$(list "$TEN")] loop
+        execute format('drop policy if exists photonvox_rw_scope_insert on %I', t); execute format('drop policy if exists photonvox_rw_scope_update on %I', t);
         execute format('drop policy if exists photonvox_rw_delete on %I', t); execute format('drop policy if exists photonvox_rw_update on %I', t);
         execute format('drop policy if exists photonvox_rw_insert on %I', t); execute format('drop policy if exists photonvox_everyone on %I', t);
         execute format('alter table %I disable row level security', t);
       end loop; end \$\$" \
       -c "revoke insert (domain_uuid, domain_name, domain_enabled, domain_description, insert_date) on v_domains from photonvox_rw" \
-      -c "revoke delete on v_domains from photonvox_rw" -c "drop table if exists photonvox_managed_domain" -c "commit"
-    echo "removed: row security on $(pg -c "select count(*) from pg_class where relrowsecurity and relname in ($(list "$TEN"))") of the ten tables, policies $(pg -c "select count(*) from pg_policies where policyname like 'photonvox%'"), list $(pg -c "select count(*) from pg_class where relname = 'photonvox_managed_domain'")"
+      -c "revoke delete on v_domains from photonvox_rw" -c "drop table if exists photonvox_managed_domain" \
+      -c "drop function if exists photonvox_ten(text, text, text)" -c "commit"
+    echo "removed: row security on $(pg -c "select count(*) from pg_class where relrowsecurity and relname in ($(list "$TEN"))") of the ten tables, policies $(pg -c "select count(*) from pg_policies where policyname like 'photonvox%'"), list $(pg -c "select count(*) from pg_class where relname = 'photonvox_managed_domain'"), function $(pg -c "select count(*) from pg_proc where proname = 'photonvox_ten'")"
     ;;
   *) echo "usage: gate-rw-scope.sh check|apply|verify <domain name> | undo" >&2; exit 2 ;;
 esac

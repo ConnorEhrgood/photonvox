@@ -10,8 +10,10 @@ writes the ones it lacks from the reviewed contract, for that domain only, as ad
 2. **What the domain lacks:** the domain must be there under this id and name. A standard dial plan is lacking when the domain has no dial
    plan of its FusionPBX app uuid (FusionPBX's own rule). Nothing lacking: "already added" (PhotonVox's are there) or "nothing to add".
 3. **Conflicts**, read from the domain as it is (`conflicts`): a dial plan to add that would answer a number the domain already answers (an
-   extension or its alias, a menu, a ring group, a dial plan's own number), or that would change which dial plan takes a call out to 911,
-   933 or any other of app/engine/compare.py's PROBES (read from the dial plans, never dialed). Any conflict: refused, nothing written.
+   extension or its alias, a menu, a ring group, a dial plan's own number), a code one of the engine's global dial plans answers when it
+   is ordered before that one (`shadowed`), or that would change which dial plan takes a call out to 911, 933 or any other of
+   app/engine/compare.py's PROBES (the domain's and the global dial plans, on a first hunt and on a transfer; read, never dialed). Any
+   conflict: refused, nothing written. Read again inside the write's transaction (step 5).
 4. **A backup** of the engine's database (vox-agent `backup`). If it fails: refused.
 5. **One repeatable-read transaction:** fingerprints of every other domain's rows (and of the rows of no domain), and of this domain's own
    rows; what the domain lacks, read again (it must be what step 2 read); the new rows; the fingerprints again (every other domain's, and this domain's but the new rows: unchanged); the new rows read back
@@ -20,12 +22,21 @@ writes the ones it lacks from the reviewed contract, for that domain only, as ad
    meanwhile: **undone** (the new rows deleted by id and domain).
 
 `remove` is the undo: every standard dial plan under PhotonVox's ids in the domain (an EXCLUDED one too, should one be there) and their
-details, deleted in one transaction that proves nothing else changed, after a backup; then the cache. Run again, either does nothing.
+details, deleted in one transaction that proves nothing else changed, after a backup; then the cache. Run again, either does nothing. It
+refuses a domain PhotonVox's add-domain made (`made_by_add_domain`): those ids are add-domain's, and remove-domain is their undo.
+
+An undo after a failed step deletes the new rows (committed) and then clears the cache: only a delete that fails is "stuck"; a cache that
+cannot be cleared afterwards is a step of the "undone" report, naming the entry to clear.
 """
 from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+
+try:                                                # Python 3.11+
+    from re import _parser                          # type: ignore[attr-defined]
+except ImportError:                                 # pragma: no cover - older Pythons
+    import sre_parse as _parser                     # type: ignore[no-redef]
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy import text
@@ -34,7 +45,7 @@ from sqlalchemy.engine import Connection, Engine
 from app.engine import compare, defaults
 from app.engine.domains import (FINGERPRINTED, WRITTEN, Fingerprints, Refused, Report, Stuck, Undone, _allowed, _insert, _Rollback, _rows,
                                 differences, fingerprint, readable, state)
-from app.engine.fusionpbx import KEYS, OUTBOUND_APP
+from app.engine.fusionpbx import KEYS, OUTBOUND_APP, answers
 
 NEEDS = ("backup", "cache/delete")                  # vox-agent operations
 WHAT = "changing a domain's standard features"
@@ -63,10 +74,18 @@ def own(conn: Connection, domain_uuid: str, leave_out: Sequence[str]) -> Own:
     return out
 
 
+# FusionPBX runs a domain's calls through its own context and through these, whatever domain a row carries (dialplan.lua: `dialplan_context
+# in (:call_context, '${domain_name}', 'global')`).
+GLOBAL_CONTEXTS = ("global", "${domain_name}")
+
+
 def domain_rows(conn: Connection, domain_uuid: str) -> Dict[str, List[Dict[str, Any]]]:
-    """What a conflict is looked for in: the domain's dial plans, extensions, menus and ring groups (the columns that say what each answers)."""
-    q = {"v_dialplans": "select dialplan_uuid, domain_uuid, app_uuid, dialplan_name, dialplan_context, dialplan_number, dialplan_order, "
-                        "dialplan_enabled, dialplan_xml from v_dialplans where domain_uuid = :d",
+    """What a conflict is looked for in: the domain's dial plans, extensions, menus and ring groups (the columns that say what each answers),
+    and the engine's global dial plans (`globals`: every domain's calls pass through them)."""
+    dp = ("select dialplan_uuid, domain_uuid, app_uuid, dialplan_name, dialplan_context, dialplan_number, dialplan_order, dialplan_enabled, "
+          "dialplan_xml from v_dialplans where ")
+    q = {"v_dialplans": dp + "domain_uuid = :d",
+         "globals": dp + "dialplan_context in ('" + "', '".join(GLOBAL_CONTEXTS) + "') and not (domain_uuid is not distinct from :d)",
          "v_extensions": "select extension_uuid, domain_uuid, extension, number_alias, toll_allow from v_extensions where domain_uuid = :d",
          "v_ivr_menus": "select ivr_menu_uuid, ivr_menu_extension from v_ivr_menus where domain_uuid = :d",
          "v_ring_groups": "select ring_group_uuid, ring_group_extension from v_ring_groups where domain_uuid = :d"}
@@ -89,18 +108,58 @@ def ours(contract: Mapping[str, Any], domain_uuid: str, dialplans: Sequence[Mapp
 
 # ---- conflicts ----
 
-def answers(xml: str, number: str) -> bool:
-    """Whether a dial plan would take a call to `number`, from its destination conditions alone: every one that must hold does (or, with
-    only break="on-true" ones, one of them does). Any other condition is taken to hold, so this errs toward a conflict. A dial plan that
-    continues, or has no destination condition, takes no call."""
-    ext = ET.fromstring(xml)
-    if ext.get("continue") in ("true", "1"):
-        return False
-    conds = [c for c in ext.findall("condition") if c.get("field") == "destination_number"]
-    must = [c for c in conds if c.get("break", "on-false") == "on-false"]
-    if must:
-        return all(re.search(c.get("expression") or "", number) for c in must)
-    return any(re.search(c.get("expression") or "", number) for c in conds)
+# `answers` (fusionpbx.answers): whether a dial plan would take a call to a number, from its destination conditions alone.
+
+
+def examples(expression: str) -> List[str]:
+    """Numbers a destination condition's expression matches, one per alternative (a digit run as its shortest form: `^\\*97(\\d+)$` gives
+    `*970`), for the regular expressions FusionPBX's dial plans use. An expression it cannot read gives none."""
+    try:
+        tree = _parser.parse(expression)
+    except re.error:
+        return []
+    out = [x for x in _walk(list(tree)) if re.search(expression, x)]
+    return sorted(set(out))
+
+
+def _walk(items: List[Any]) -> List[str]:
+    """Every string the parsed pattern makes, taking each alternative once and each repeat at its least (at least once)."""
+    got = [""]
+    for op, arg in items:
+        name = str(op)
+        if name == "LITERAL":
+            alts = [chr(arg)]
+        elif name == "IN":
+            alts = [_first_in(arg)]
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            lo, _hi, sub = arg
+            one = _walk(list(sub))
+            alts = [x * max(lo, 1) for x in one] if lo else [""] + one
+        elif name == "SUBPATTERN":
+            alts = _walk(list(arg[-1]))
+        elif name == "BRANCH":
+            alts = [x for branch in arg[1] for x in _walk(list(branch))]
+        elif name == "ANY":
+            alts = ["0"]
+        else:                                       # AT (^, $), and anything else that makes no character
+            alts = [""]
+        got = [g + a for g in got for a in alts][:64]
+    return got
+
+
+def _char(op: Any, v: Any) -> Optional[str]:
+    name = str(op)
+    if name == "LITERAL":
+        return chr(v)
+    if name == "RANGE":
+        return chr(v[0])
+    if name == "CATEGORY":
+        return "0" if "DIGIT" in str(v) else "a"
+    return None                                     # NEGATE: the next item names a character it would refuse (filtered out after)
+
+
+def _first_in(arg: Any) -> str:
+    return next((c for c in (_char(op, v) for op, v in arg) if c is not None), "0")
 
 
 def numbers(existing: Mapping[str, Sequence[Mapping[str, Any]]], domain_name: str) -> Dict[str, str]:
@@ -126,6 +185,30 @@ def _as_rows(dialplans: Sequence[Mapping[str, Any]], extensions: Sequence[Mappin
     return {**{f"v_dialplans:{d['dialplan_uuid']}": d for d in dialplans}, **{f"v_extensions:{x['extension_uuid']}": x for x in extensions}}
 
 
+def _on(d: Mapping[str, Any]) -> bool:
+    return str(d.get("dialplan_enabled")).lower() in ("true", "t", "1")
+
+
+def shadowed(new: Sequence[Mapping[str, Any]], globals_: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The engine's enabled global dial plans whose codes a new dial plan ordered before them would take (each code as the global's own
+    destination expressions make it: `examples`)."""
+    out: List[str] = []
+    for g in sorted(globals_, key=lambda g: (int(g.get("dialplan_order") or 0), str(g.get("dialplan_name")))):
+        if not _on(g):
+            continue
+        try:
+            conds = [c.get("expression") or "" for c in ET.fromstring(g.get("dialplan_xml") or "").findall("condition")
+                     if c.get("field") == "destination_number"]
+        except ET.ParseError:
+            continue
+        codes = sorted({x for e in conds for x in examples(e) if answers(g["dialplan_xml"], x)})
+        for d in new:
+            if int(d["dialplan_order"]) < int(g.get("dialplan_order") or 0):
+                out += [f"{d['dialplan_name']} (order {d['dialplan_order']}) would take {x}, which the engine's global "
+                        f"{g['dialplan_name']} (order {g['dialplan_order']}) answers" for x in codes if answers(d["dialplan_xml"], x)]
+    return out
+
+
 def conflicts(new: defaults.Rows, existing: Mapping[str, Sequence[Mapping[str, Any]]], domain_name: str,
               probes: Sequence[str] = compare.PROBES) -> List[str]:
     """What adding these rows would change for what the domain already does, in sentences (empty: nothing). Only the new dial plans that are
@@ -137,8 +220,10 @@ def conflicts(new: defaults.Rows, existing: Mapping[str, Sequence[Mapping[str, A
         for n, what in sorted(taken.items()):
             if answers(d["dialplan_xml"], n):
                 out.append(f"{d['dialplan_name']} would answer {n}, which is {what}'s")
-    # Calls out (911 and 933 among them), from each extension: the dial plan that takes each, before and after (read, never dialed).
-    before = _as_rows(existing["v_dialplans"], existing["v_extensions"])
+    out += shadowed(on, existing.get("globals") or [])
+    # Calls out (911 and 933 among them), from each extension: the dial plan that takes each, before and after (read, never dialed), the
+    # engine's global dial plans included.
+    before = _as_rows(list(existing["v_dialplans"]) + list(existing.get("globals") or []), existing["v_extensions"])
     after = {**before, **{f"v_dialplans:{d['dialplan_uuid']}": d for d in new.dialplans}}
     for x in existing["v_extensions"]:
         was = compare.outbound(before, new.domain_uuid, domain_name, str(x["extension"]), tuple(probes))
@@ -254,9 +339,14 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     try:
         with eng.connect().execution_options(isolation_level="REPEATABLE READ") as conn, conn.begin():
             others, mine = _guarded(conn, domain_uuid, new)
-            now = lacking(contract, domain_rows(conn, domain_uuid)["v_dialplans"])
+            existing = domain_rows(conn, domain_uuid)
+            now = lacking(contract, existing["v_dialplans"])
             if [d["row"]["app_uuid"] for d in now["dialplans"]] != [d["row"]["app_uuid"] for d in p["todo"]["dialplans"]]:
                 raise _Rollback("the domain's dial plans changed since they were read (during the backup): run it again")
+            late = conflicts(rows, existing, domain_name)          # again, from what this transaction reads: a number added meanwhile
+            if late:
+                report.step("conflicts", found=late)
+                raise _Rollback(f"{len(late)} conflict(s) appeared since they were read: " + "; ".join(late[:3]))
             _insert(conn, "v_dialplans", rows.dialplans)
             _insert(conn, "v_dialplan_details", rows.details)
             changed = differences(others, fingerprint(conn, domain_uuid)[0])
@@ -283,25 +373,47 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     except Exception as e:  # noqa: BLE001
         report.step("after the write", error=type(e).__name__)
         _undo(eng, agent, report, domain_uuid, domain_name, [d["dialplan_uuid"] for d in rows.dialplans])
-        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})") from None
+        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})" + _cache_note(report)) from None
     if report.changed:
         _undo(eng, agent, report, domain_uuid, domain_name, [d["dialplan_uuid"] for d in rows.dialplans])
         raise Undone(report, f"undone: {len(report.changed)} row group(s) changed while the features were added (not by this write, which "
-                             "was checked: by the engine or a person meanwhile); look, then run it again")
+                             "was checked: by the engine or a person meanwhile); look, then run it again" + _cache_note(report))
     report.outcome = "added"
     return report
 
 
 def _undo(eng: Engine, agent: Any, report: Report, domain_uuid: str, domain_name: str, dialplans: Sequence[str]) -> None:
+    """The new rows deleted again (committed), then the cache. Stuck only when the delete itself fails (the rows are still there); a cache
+    that cannot be cleared after it leaves the rows gone and is reported as a step (`cache not cleared`), with the entry to clear."""
     try:
         with eng.begin() as conn:
             _delete(conn, domain_uuid, dialplans)
-        agent.clear_cache([f"dialplan.{domain_name}"])
-    except Exception as e:  # noqa: BLE001 - a person must look: the report names the backup
+    except Exception as e:  # noqa: BLE001 - a person must look
         report.step("undo failed", error=f"{type(e).__name__}: {e}"[:300])
-        raise Stuck(report, "the features were written and could not be undone: remove-standard-features, or restore from the backup "
-                            "(docs/DEPLOY.md)") from None
+        raise Stuck(report, "the features were written and could not be deleted again: run remove-standard-features (it removes only "
+                            "PhotonVox's ids); docs/DEPLOY.md H6") from None
     report.step("undone")
+    try:
+        agent.clear_cache([f"dialplan.{domain_name}"])
+    except Exception as e:  # noqa: BLE001 - the rows are gone; FreeSWITCH may hold them until the cache entry goes
+        report.step("cache not cleared", error=type(e).__name__, entry=f"dialplan.{domain_name}")
+
+
+def _cache_note(report: Report) -> str:
+    if any(st["step"] == "cache not cleared" for st in report.steps):
+        return (f"; the rows are deleted, but the dial plan cache was not cleared: clear dialplan.{report.domain_name} (vox-agent cache/delete) "
+                "or FreeSWITCH may run the removed features until the entry expires")
+    return ""
+
+
+def made_by_add_domain(conn: Connection, domain_uuid: str) -> bool:
+    """Whether PhotonVox's add-domain made the domain (its row says so, or the scoped write role's list does): its standard dial plans are
+    then add-domain's, under the same ids, and only remove-domain takes them off."""
+    if conn.execute(text("select domain_description from v_domains where domain_uuid = :d"), {"d": domain_uuid}).scalar() == "PhotonVox":
+        return True
+    if not conn.execute(text("select to_regclass('photonvox_managed_domain') is not null")).scalar():
+        return False
+    return conn.execute(text("select kind from photonvox_managed_domain where domain_uuid = :d"), {"d": domain_uuid}).scalar() == "created"
 
 
 def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
@@ -313,6 +425,9 @@ def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     full = defaults.build(contract, domain_uuid, domain_name, pin=lambda: "")
     with eng.connect() as conn:
         _present(conn, report, domain_uuid, domain_name)
+        if made_by_add_domain(conn, domain_uuid):
+            raise Refused(report, "this domain was made by add-domain: its standard dial plans are add-domain's (the same ids), and "
+                                  "remove-domain takes them off with the domain; nothing removed")
         mine_ids = [str(d["dialplan_uuid"]) for d in ours(contract, domain_uuid, domain_rows(conn, domain_uuid)["v_dialplans"])]
     if not mine_ids:
         report.outcome = "not there"

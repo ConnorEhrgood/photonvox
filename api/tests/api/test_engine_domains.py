@@ -54,13 +54,18 @@ class Agent:
         return {"domain": name, "removed": True, "cleared": 0}
 
 
+def other_plan():
+    """The sample phone system, in the other domain's name (its dial plans in that domain's context, as the writer requires)."""
+    return {**plan(), "domain": OTHER_NAME}
+
+
 @pytest.fixture()
 def eng():
     e = fpbx.create()
     # Another phone system already on the engine (published by PhotonVox: every table has its rows), and a dial plan of no domain.
     with e.begin() as c:
         c.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled) values (:d, :n, true)"), {"d": OTHER, "n": OTHER_NAME})
-        writer.write(c, fusionpbx.build(plan(), Target(PS, OTHER, GW)), OTHER)
+        writer.write(c, fusionpbx.build(other_plan(), Target(PS, OTHER, GW)), OTHER)
         c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name, dialplan_xml) "
                        "values (gen_random_uuid(), null, 'global', 'local_extension', '<extension/>')"))
     yield e
@@ -272,17 +277,24 @@ def test_an_undo_keeps_a_domain_row_that_was_there_before_or_that_it_may_not_del
     assert count(eng, "v_dialplan_details") == 0
 
 
-def test_an_undo_that_cannot_finish_is_stuck_and_says_so(eng):
+def test_an_undo_whose_agent_does_not_answer_is_undone_and_says_the_agent_was_not_told(eng):
+    """The rows are deleted (committed) before the agent is told: an agent that does not answer then is not "stuck" (the review of
+    2026-12-12: the runbook sent the operator to the whole-database backup for it)."""
     a = Agent()
     a.fail = {"add", "remove"}
-    with pytest.raises(domains.Stuck, match="could not be undone: restore from the backup") as e:
+    with pytest.raises(domains.Undone, match="the rows are deleted, but vox-agent was not told") as e:
         domains.add(eng, a, NEW, NAME)
-    assert e.value.report.outcome == "stuck" and e.value.report.steps[-1]["step"] == "undo failed" and e.value.report.backup["file"]
+    assert e.value.report.outcome == "undone" and [s["step"] for s in e.value.report.steps][-2:] == ["agent not told", "undone"]
+    assert count(eng, "v_dialplans") == 0 and count(eng, "v_domains") == 0
+
+
+def test_an_undo_that_cannot_delete_is_stuck_and_says_so(eng):
     a = Agent()
     a.domain_add = lambda name: _add_extension_then_fail(eng)     # the domain holds a row PhotonVox did not add with it: never deleted under it
-    with pytest.raises(domains.Stuck) as e:
+    with pytest.raises(domains.Stuck, match="its rows could not be deleted again: look at what else the domain holds") as e:
         domains.add(eng, a, NEW, NAME)
     assert "1 row(s) PhotonVox did not add" in e.value.report.steps[-1]["error"] and count(eng, "v_dialplans") == 23
+    assert e.value.report.outcome == "stuck" and e.value.report.backup["file"]
 
 
 def _add_extension_then_fail(eng):
@@ -366,10 +378,10 @@ def test_the_operator_adds_a_phone_systems_domain_and_it_is_audited(client, worl
     stuck = Agent()
     stuck.fail = {"add", "remove"}
     rc, out = run_("add-domain", world.a, agent=stuck)
-    assert rc == 3 and out["outcome"] == "stuck" and out["backup"]["file"]
+    assert rc == 1 and out["outcome"] == "undone" and out["backup"]["file"] and "vox-agent was not told" in out["reason"]
     with SystemSession() as s:
         events = s.execute(select(AuditLog).where(AuditLog.action == "phone_system.add_domain").order_by(AuditLog.id)).scalars().all()
-        assert [e.detail["outcome"] for e in events] == ["created", "already added", "refused", "stuck"]
+        assert [e.detail["outcome"] for e in events] == ["created", "already added", "refused", "undone"]
         assert events[0].detail["backup"].endswith(".dump") and events[0].actor_label == manage.OPERATOR
         row = s.get(PhoneSystem, ps.id)
         row.adoption = {"objects": {}, "rows": {}, "ids": {}, "meanings": {}}
@@ -402,7 +414,7 @@ def test_a_drift_compare_without_the_domains_name_does_not_look_at_the_domain_ro
     with eng.begin() as c:
         c.execute(text("update v_domains set domain_enabled = false where domain_uuid = :o"), {"o": OTHER})
     with eng.connect() as c:
-        b = fusionpbx.build(plan(), Target(PS, OTHER, GW))
+        b = fusionpbx.build(other_plan(), Target(PS, OTHER, GW))
         assert service.compare(c, b, OTHER)["changed"] == []                                     # the staging harness's call
         assert service.compare(c, b, OTHER, domain_name=OTHER_NAME)["changed"] == [{"table": "v_domains", "uuid": OTHER, "columns": ["domain_enabled"]}]
 
@@ -420,8 +432,13 @@ def test_a_domain_added_is_removed_again_once_nothing_of_a_phone_system_is_on_it
         c.execute(text("delete from v_extensions where domain_uuid = :d"), {"d": NEW})
     r = domains.remove(eng, a, NEW, NAME)
     assert r.outcome == "removed" and r.steps[-1] == {"step": "removed", "domain_row_kept": False, "still_changed": 0} and ("remove", NAME) in a.calls
-    assert count(eng, "v_domains") == 0 and count(eng, "v_dialplans") == 0 and fp(eng) == before
+    assert count(eng, "v_domains") == 0 and count(eng, "v_dialplans") == 0 and fp(eng) == before and r.reason == ""
     assert domains.remove(eng, a, NEW, NAME).outcome == "not there"
+    domains.add(eng, a, NEW, NAME)
+    deaf = Agent()
+    deaf.fail = {"remove"}                                                     # removed all the same; the agent's list says so
+    r = domains.remove(eng, deaf, NEW, NAME)
+    assert r.outcome == "removed" and "vox-agent was not told" in r.reason and count(eng, "v_domains") == 0
 
 
 def test_a_domain_added_before_the_exclusions_is_removed_whole_and_counts_as_added(eng):

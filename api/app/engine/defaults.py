@@ -76,6 +76,13 @@ EXCLUDED: Dict[str, Tuple[str, str, str]] = {
                                              "(off by default)"),
 }
 
+# What lets one person hear, join or take another's call or audio, as a dial plan runs it: these applications, and these scripts
+# (intercept.lua also takes any call whose uuid an INVITE's X-intercept_uuid header names: docs/ENGINE.md). Every contract dial plan that
+# matches is EXCLUDED (tests/unit/test_engine_defaults.py); the drift check lists any enabled global dial plan that matches (the engine's
+# intercept-ext-polycom `*97<ext>` and nb-conference `*30<n>` on live-a: service.engine_listen_in).
+REACH_IN = re.compile(r'application="(eavesdrop|intercept|three_way|conference|record_session|userspy|bind_digit_action)"'
+                      r'|uuid_record|data="(eavesdrop|intercept|intercept_group|three_way)\.lua|app\.lua provision')
+
 
 class ContractError(ValueError):
     """No reviewed contract for this FusionPBX version, or a contract file that is not the one pinned."""

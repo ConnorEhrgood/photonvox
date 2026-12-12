@@ -37,7 +37,10 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     recordings as they are now (read), kept as the baseline its drift
                                                                                     check compares them with
     protect <organization id> <caller extension> [<dial plan to retire> ...]       the protections version as a dry run (reads only)
-    protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version)
+    protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version);
+                                                                                    the dial plans named are retired beside those retired before
+    protect-unretire <organization id> <dial plan> ...                              the undo of retiring them: watched again, no publish touches them
+                                                                                    (they stay switched off on the engine: docs/DEPLOY.md)
     import-routes <organization id> <caller extension> <dial plan> ...             hand-built dial plans (and their details) managed exactly as
                                                                                     they are, as a dry run (reads only): the rows, what the next
                                                                                     publish would write with them (0 when the engine holds what
@@ -704,8 +707,20 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_id=i.id, upstream=key, format=fmt)
             s.commit()
             json.dump({"instance": name, "dial_formats": i.dial_formats}, out)
+        elif cmd == "protect-unretire" and len(args) >= 2:
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
+            if ps.adoption is None:
+                raise SystemExit("only a phone system taken over in place retires hand-built dial plans")
+            _not_busy(s, ps)
+            res = takeover.unretire(s, ps, list(args[1:]))
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.protect_unretire",
+                         tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, dial_plans=list(args[1:]))
+            s.commit()
+            json.dump(res, out, indent=1)
         elif cmd in ("readopt", "protect", "protect-apply"):
-            ps = _ps(s, args[0])
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
+            if cmd != "protect":
+                _not_busy(s, ps)
             i = s.get(PbxInstance, ps.instance_id)
             eng, _agent = connect(i)
             try:
@@ -726,7 +741,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 s.commit()
             json.dump(res, out, indent=1, default=str)
         elif cmd in ("import-routes", "import-routes-apply", "import-routes-undo") and len(args) >= 2:
-            ps = _ps(s, args[0])
+            ps = service.lock(s, _ps(s, args[0]))                 # a publish waits for this, or this for it (service.lock)
             if ps.adoption is None:
                 raise SystemExit("only a phone system taken over in place has hand-built dial plans to keep")
             _not_busy(s, ps)
@@ -773,7 +788,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 s.commit()
             json.dump(res, out, indent=1, default=str)
         elif cmd == "watch-outside" and len(args) == 1:
-            ps = _ps(s, args[0])
+            ps = service.lock(s, _ps(s, args[0]))                 # it changes the adoption, as import-routes does
             if ps.adoption is None:
                 raise SystemExit("only a phone system taken over in place keeps a baseline of what is outside its rows")
             i = s.get(PbxInstance, ps.instance_id)

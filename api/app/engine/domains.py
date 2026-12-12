@@ -259,13 +259,16 @@ def undo(eng: Engine, agent: Any, rows: defaults.Rows, before: Fingerprints, rep
                                      {"d": rows.domain_uuid, "n": rows.domain_name})
                 except DBAPIError:
                     kept = True
-        agent.domain_remove(rows.domain_name)
-        with eng.connect() as conn:
-            after, _ = fingerprint(conn, rows.domain_uuid)
-    except Exception as e:  # noqa: BLE001 - a person must look: the report names the backup
+    except Exception as e:  # noqa: BLE001 - a person must look: the rows are still there
         report.step("undo failed", error=f"{type(e).__name__}: {e}"[:300])
-        raise Stuck(report, "the domain was written and could not be undone: restore from the backup or remove it by hand "
-                            "(docs/DEPLOY.md, \"Adding a domain\")") from None
+        raise Stuck(report, "the domain was written and its rows could not be deleted again: look at what else the domain holds (the "
+                            "report), then remove-domain; the backup is the last resort (docs/DEPLOY.md, \"Adding a domain\")") from None
+    try:                    # the rows are gone (committed): what follows only tells the agent and measures
+        agent.domain_remove(rows.domain_name)
+    except Exception as e:  # noqa: BLE001
+        report.step("agent not told", error=type(e).__name__, domain=rows.domain_name)
+    with eng.connect() as conn:
+        after, _ = fingerprint(conn, rows.domain_uuid)
     report.step(label, domain_row_kept=kept, still_changed=len(differences(before, after)))
 
 
@@ -314,7 +317,15 @@ def remove(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
         before, _ = fingerprint(conn, domain_uuid)
     undo(eng, agent, full, before, report, label="removed")
     report.outcome = "removed"
+    report.reason = _agent_note(report).lstrip("; ")
     return report
+
+
+def _agent_note(report: Report) -> str:
+    if any(st["step"] == "agent not told" for st in report.steps):
+        return (f"; the rows are deleted, but vox-agent was not told: it still lists {report.domain_name} among the domains whose cache "
+                "it may clear (harmless; its domain/remove takes it off)")
+    return ""
 
 
 def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
@@ -359,10 +370,10 @@ def add(eng: Engine, agent: Any, domain_uuid: str, domain_name: str,
     except Exception as e:  # noqa: BLE001
         report.step("after the write", error=type(e).__name__)
         undo(eng, agent, rows, before, report, keep_domain=now == "empty")
-        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})") from None
+        raise Undone(report, f"undone: the step after the write failed ({type(e).__name__})" + _agent_note(report)) from None
     if report.changed:
         undo(eng, agent, rows, before, report, keep_domain=now == "empty")
         raise Undone(report, f"undone: {len(report.changed)} other row group(s) changed while the domain was added (not by this write, "
-                             "which was checked: by the engine or a person meanwhile); look, then run it again")
+                             "which was checked: by the engine or a person meanwhile); look, then run it again" + _agent_note(report))
     report.outcome = "created"
     return report

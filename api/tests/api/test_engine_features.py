@@ -257,12 +257,38 @@ def test_a_change_meanwhile_gets_it_undone_and_named(hue):
     assert [(c["table"], c["domain"]) for c in e.value.report.changed] == [("v_voicemails", HUE)]
 
 
-def test_an_undo_that_cannot_finish_is_stuck_and_says_so(hue):
-    a = Agent()
+def test_an_undo_whose_cache_is_not_cleared_is_undone_and_names_the_entry(hue):
+    """The review of 2026-12-12: the delete commits before the cache is cleared; a cache that fails then (vox-agent away: the likely cause of
+    the first failure too) leaves the rows gone, so the outcome is "undone", naming the cache entry, never "stuck" with a database restore."""
+    a, before, mine = Agent(), others(hue), own(hue)
     a.cache_fails = 2
-    with pytest.raises(domains.Stuck, match="could not be undone: remove-standard-features, or restore from the backup") as e:
+    with pytest.raises(domains.Undone, match=f"the rows are deleted, but the dial plan cache was not cleared: clear dialplan.{NAME}") as e:
         features.add(hue, a, HUE, NAME)
-    assert e.value.report.outcome == "stuck" and e.value.report.steps[-1]["step"] == "undo failed" and e.value.report.backup["file"]
+    assert e.value.report.outcome == "undone" and [s["step"] for s in e.value.report.steps][-3:] == ["after the write", "undone", "cache not cleared"]
+    assert e.value.report.steps[-1]["entry"] == f"dialplan.{NAME}" and others(hue) == before and own(hue) == mine and len(standard(hue)) == 1
+    b = Agent()                                                             # the same after a change meanwhile: its undo's cache fails
+
+    def first():
+        with hue.begin() as c:
+            c.execute(text("update v_voicemails set voicemail_description = 'edited' where domain_uuid = :o"), {"o": OTHER})
+
+        def second():
+            b.cache_fails = 1
+        b.meanwhile = second
+    b.meanwhile = first
+    with pytest.raises(domains.Undone, match="changed while the features were added.*cache was not cleared") as e:
+        features.add(hue, b, HUE, NAME)
+    assert len(standard(hue)) == 1
+
+
+def test_an_undo_that_cannot_delete_is_stuck_and_never_sends_the_operator_to_the_backup_first(hue, monkeypatch):
+    a = Agent()
+    a.cache_fails = 1
+    monkeypatch.setattr(features, "_delete", lambda *x: (_ for _ in ()).throw(RuntimeError("grant")))
+    with pytest.raises(domains.Stuck, match="could not be deleted again: run remove-standard-features") as e:
+        features.add(hue, a, HUE, NAME)
+    assert e.value.report.outcome == "stuck" and e.value.report.steps[-1]["step"] == "undo failed" and "backup" not in e.value.report.reason
+    assert len(standard(hue)) == 23
 
 
 # ---- the undo (remove-standard-features) ----
@@ -348,6 +374,10 @@ def test_the_operator_adds_and_removes_the_standard_features_and_it_is_audited(c
     assert run_("add-domain", world.a)[1]["outcome"] == "created"                     # a domain PhotonVox added has them already
     rc, out = run_("add-standard-features", world.a)
     assert rc == 0 and out["outcome"] == "already added" and count(eng, "v_dialplans", str(ps.domain_uuid)) == 23
+    rc, out = run_("remove-standard-features", world.a)                               # they are add-domain's: never removed this way
+    assert rc == 1 and out["outcome"] == "refused" and "made by add-domain" in out["reason"] and count(eng, "v_dialplans", str(ps.domain_uuid)) == 23
+    with eng.begin() as c:                                                             # a domain made by hand, then (as HUEPC's)
+        c.execute(text("update v_domains set domain_description = 'hand-built' where domain_uuid = :d"), {"d": str(ps.domain_uuid)})
     rc, out = run_("remove-standard-features", world.a)
     assert rc == 0 and out["outcome"] == "removed" and count(eng, "v_dialplans", str(ps.domain_uuid)) == 0
     rc, dry = run_("standard-features", world.a)
@@ -366,6 +396,47 @@ def test_the_operator_adds_and_removes_the_standard_features_and_it_is_audited(c
         events = s.execute(select(AuditLog).where(AuditLog.action.in_(("phone_system.add_standard_features", "phone_system.remove_standard_features")))
                            .order_by(AuditLog.id)).scalars().all()
         assert [(e.action.split(".")[1], e.detail["outcome"]) for e in events] == [
-            ("add_standard_features", "already added"), ("remove_standard_features", "removed"), ("add_standard_features", "added"),
+            ("add_standard_features", "already added"), ("remove_standard_features", "refused"), ("remove_standard_features", "removed"),
+            ("add_standard_features", "added"),
             ("remove_standard_features", "refused"), ("remove_standard_features", "stuck")]
-        assert events[1].detail["backup"].endswith(".dump") and events[0].actor_label == manage.OPERATOR
+        assert events[2].detail["backup"].endswith(".dump") and events[0].actor_label == manage.OPERATOR
+
+
+def test_a_domain_listed_as_made_by_photonvox_keeps_its_standard_dial_plans(hue):
+    """remove-standard-features never takes add-domain's rows (the same ids): known by the domain's row or by the scoped role's list."""
+    features.add(hue, Agent(), HUE, NAME)
+    with hue.begin() as c:
+        c.execute(text("create table photonvox_managed_domain (domain_uuid uuid primary key, kind text not null)"))
+        c.execute(text("insert into photonvox_managed_domain values (:d, 'adopted')"), {"d": HUE})
+    assert features.remove(hue, Agent(), HUE, NAME).outcome == "removed"            # adopted (HUEPC): its features are add-standard-features'
+    features.add(hue, Agent(), HUE, NAME)
+    with hue.begin() as c:
+        c.execute(text("update photonvox_managed_domain set kind = 'created' where domain_uuid = :d"), {"d": HUE})
+    with pytest.raises(domains.Refused, match="made by add-domain"):
+        features.remove(hue, Agent(), HUE, NAME)
+    assert len(standard(hue)) == 23
+
+
+def test_a_conflict_that_appears_during_the_backup_is_refused_inside_the_write(hue):
+    """The review of 2026-12-12: conflicts are read again inside the write's transaction, so a code added during the backup is seen."""
+    a, real = Agent(), Agent.backup
+
+    def backup(self, label):                    # someone makes extension *925's dial plan by hand while the backup runs
+        with hue.begin() as c:
+            c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name, dialplan_number, dialplan_order, "
+                           "dialplan_enabled, dialplan_xml) values ('0b5e8c1a-0000-4000-8000-00000000e927', :d, :n, 'wake the pastor', '*925', "
+                           "300, true, '<extension/>')"), {"d": HUE, "n": NAME})
+        return real(self, label)
+    a.backup = backup.__get__(a)
+    with pytest.raises(domains.Refused, match=r"rolled back, nothing written: 1 conflict\(s\) appeared since they were read: wake-up would answer \*925") as e:
+        features.add(hue, a, HUE, NAME)
+    assert e.value.report.steps[-1]["step"] == "conflicts" and len(standard(hue)) == 1
+
+
+def test_a_global_dial_plan_the_new_ones_would_shadow_is_a_conflict(hue):
+    with hue.begin() as c:
+        c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_context, dialplan_name, dialplan_order, dialplan_enabled, "
+                       "dialplan_xml) values (gen_random_uuid(), null, 'global', 'global wake', 900, true, '<extension name=\"w\"><condition "
+                       "field=\"destination_number\" expression=\"^\\*925$\"><action application=\"lua\" data=\"w.lua\"/></condition></extension>')"))
+    p = features.preview(hue, Agent(), HUE, NAME)
+    assert p["conflicts"] == ["wake-up (order 440) would take *925, which the engine's global global wake (order 900) answers"]

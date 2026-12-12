@@ -2,7 +2,6 @@
 `upgrade.php --defaults` on a scratch engine (engine/scratch/defaults_contract.py), and the rows built from it for one domain."""
 import hashlib
 import json
-import re
 import uuid
 
 import pytest
@@ -117,9 +116,8 @@ REVIEWED = {
     "user_record": defaults.UNSURE, "record_all": defaults.UNSURE, "nway_conference": defaults.UNSURE, "conf-xfer": defaults.UNSURE,
     "bind_digit_action": defaults.UNSURE, "provision": defaults.UNSURE,
 }
-# What lets one person hear, join or take another's call or audio, as a dial plan would run it: these applications, and these scripts.
-REACH_IN = re.compile(r'application="(eavesdrop|intercept|three_way|conference|record_session|userspy|bind_digit_action)"'
-                      r'|uuid_record|data="(eavesdrop|intercept|intercept_group|three_way)\.lua|app\.lua provision')
+# What lets one person hear, join or take another's call or audio, as a dial plan would run it (defaults.REACH_IN).
+REACH_IN = defaults.REACH_IN
 
 
 def test_every_standard_dial_plan_was_reviewed_and_the_excluded_ones_are_named_by_their_fusionpbx_ids(contract):

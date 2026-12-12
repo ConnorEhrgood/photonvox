@@ -18,6 +18,11 @@ its site, the gateway) are in a private parameters file, never in git.
     huepc_proof.py <params.json> drift                     the drift check (service.compare + watch_extras), as `manage drift` reports it
     huepc_proof.py <params.json> checks                    the post-publish check: synthetic calls through the agent, 911/933 read only
     huepc_proof.py <params.json> features-preview|features-add|features-remove      app/engine/features.py, as the manage commands run it
+    huepc_proof.py <params.json> retire <name>...          protect-apply of more dial plans on the protected record (beside those retired)
+    huepc_proof.py <params.json> unretire <name>...        protect-unretire (its records of what was published dropped, as the command does)
+    huepc_proof.py <params.json> reach-in <ext> <other ext>  which enabled dial plan (the domain's or the engine's global ones) takes each
+                                                           listen-in code (*97<ext>, *30<n>, *33<ext>, **<ext>, *8) from the dial plans
+                                                           (read; the calls themselves: the call scripts), and service.engine_listen_in
 The password of photonvox_rw comes on standard input (first line); the agent's secret from the file the parameters name."""
 from __future__ import annotations
 
@@ -28,7 +33,7 @@ import sys
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.compiler.compile import Context, compile_plan
@@ -40,8 +45,8 @@ from app.engine.agent import HttpAgent
 class PS:
     """What takeover's functions read of a phone system."""
 
-    def __init__(self, adoption):
-        self.adoption = adoption
+    def __init__(self, adoption, draft=None):
+        self.adoption, self.draft = adoption, draft
 
 
 def main(argv):
@@ -92,7 +97,7 @@ def main(argv):
     if cmd in ("routes-preview", "routes-apply"):
         with eng.connect() as c:
             export = takeover.read_domain(c, domain)
-        rows = takeover.kept_rows(PS(adoption), export, args)
+        rows = takeover.kept_rows(PS(adoption, doc), export, args)
         new = takeover._keeping(adoption, rows)
         b = fusionpbx.build(plan_of(doc), target(new))
         live = compare.live_rows(export)
@@ -106,6 +111,23 @@ def main(argv):
         if cmd == "routes-apply":
             json.dump({**st, "adoption": new}, open(state_file, "w"), default=str)
         out(res)
+        return 0
+    if cmd == "retire":
+        with eng.connect() as c:
+            export = takeover.read_domain(c, domain)
+        new = takeover._retiring(adoption, export, takeover.retire_ids(PS(adoption), export, args))
+        json.dump({**st, "adoption": new}, open(state_file, "w"), default=str)
+        out({"retire": len(new["retire"]), "names": sorted(r["dialplan_name"] for r in new["retired_rows"].values())})
+        return 0
+    if cmd == "unretire":
+        rows = adoption.get("retired_rows") or {}
+        ids = {r["dialplan_uuid"] for r in rows.values() if r["dialplan_name"] in args}
+        back = {k: r for k, r in rows.items() if r["dialplan_uuid"] in ids}
+        new = {**adoption, "retire": [u for u in adoption["retire"] if u not in ids], "retired_rows": {k: r for k, r in rows.items() if k not in back},
+               "extras": {**adoption["extras"], **{k: service.extra_hash(r) for k, r in back.items()}}}
+        prev = [m for m in (st.get("previous") or st.get("manifest") or []) if m["uuid"] not in ids]
+        json.dump({**st, "adoption": new, "previous": prev}, open(state_file, "w"), default=str)
+        out({"retire": len(new["retire"]), "unretired": sorted(r["dialplan_name"] for r in back.values())})
         return 0
     if cmd == "routes-compare":
         kept = {k: r for k, r in adoption.get("kept", {}).items() if k.startswith("v_dialplans:")}
@@ -128,6 +150,8 @@ def main(argv):
         with eng.connect() as c:
             found = service.compare(c, b, D, service.known_rows(adoption), domain)
             found["hand_built_changed"] = service.watch_extras(c, adoption["extras"], D)
+            found["standard_changed"] = service.standard_drift(c, D, domain, b.features)
+            found["engine_listen_in"] = service.engine_listen_in(c)
         names = {r["dialplan_uuid"]: r["dialplan_name"] for r in b.rows["v_dialplans"]}
         for k in ("changed", "missing"):
             for x in found[k]:
@@ -150,6 +174,44 @@ def main(argv):
             r = e.report.as_dict()
         out(r)
         return 0 if r["outcome"] in ("added", "already added", "nothing to add", "removed", "not there") else 1
+    if cmd == "reach-in":
+        ext, other = args
+        with eng.connect() as c:
+            rows = [dict(r) for r in c.execute(text(
+                "select dialplan_name, dialplan_context, dialplan_order, dialplan_xml, domain_uuid from v_dialplans where dialplan_enabled = true "
+                "and ((domain_uuid = cast(:d as uuid) and dialplan_context = :n) or dialplan_context in ('global', '${domain_name}')) "
+                "order by dialplan_order, dialplan_name"), {"d": D, "n": domain}).mappings()]
+            listen = service.engine_listen_in(c)
+        def takes(xml, code):
+            """Every condition that must hold does, as FreeSWITCH would see a phone's call: the number dialed, ${user_exists} false (not a
+            user), every other variable empty; a dial plan that continues takes nothing."""
+            try:
+                x = ET.fromstring(xml)
+            except ET.ParseError:
+                return False
+            if x.get("continue") in ("true", "1") or not x.findall("condition"):
+                return False
+            last = False
+            for cnd in x.findall("condition"):
+                value = {"destination_number": code, "${user_exists}": "false"}.get(cnd.get("field") or "", "")
+                try:
+                    ok = cnd.get("field") is None or re.search(cnd.get("expression") or "", value) is not None
+                except re.error:                    # PCRE Python cannot read (\Q…\E): FreeSWITCH's log says what it does
+                    ok = False
+                brk = cnd.get("break", "on-false")
+                if ok and brk == "on-true":
+                    return True
+                if not ok and brk == "on-false":
+                    return False
+                last = ok
+            return last
+        res = {}
+        for code in (f"*97{other}", "*3012", f"*33{other}", f"**{other}", "*8", "*97"):
+            took = next((f"{r['dialplan_name']} ({'global' if r['domain_uuid'] is None or r['dialplan_context'] != domain else 'domain'}, "
+                         f"order {r['dialplan_order']})" for r in rows if takes(r["dialplan_xml"] or "", code)), "no dial plan")
+            res[code] = took
+        out({"caller": ext, "codes": res, "engine_listen_in": [f"{x['name']} (order {x['order']})" for x in listen]})
+        return 0
     raise SystemExit(__doc__)
 
 

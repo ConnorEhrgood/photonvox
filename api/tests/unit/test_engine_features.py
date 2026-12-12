@@ -98,7 +98,35 @@ def test_a_new_dial_plan_that_would_take_a_call_out_first_is_a_conflict(contract
     rows.dialplans.append(dp(7, "takes 911", 50, '<extension name="t"><condition field="destination_number" expression="^911$">'
                                                  '<action application="hangup" data="X"/></condition></extension>'))
     found = features.conflicts(rows, domain(), NAME, probes=("911", "933"))
-    assert found == ["a call to 911 from 100 would go to takes 911 (order 50): hangup X instead of photonvox.emergency (order 100): bridge sofia/gateway/x/911",
-                     "a call to 911 from 101 would go to takes 911 (order 50): hangup X instead of photonvox.emergency (order 100): bridge sofia/gateway/x/911"]
+    # Emergency-911 (order 5) takes 911 on a transfer within the domain in both cases (compare.USER_EXISTS_ORDER): said on each side.
+    transfer = "; on a transfer within the domain: Emergency-911 (order 5): bridge sofia/gateway/x/911"
+    assert found == [f"a call to 911 from {x} would go to takes 911 (order 50): hangup X{transfer} instead of photonvox.emergency (order 100): "
+                     f"bridge sofia/gateway/x/911{transfer}" for x in ("100", "101")]
     rows.dialplans[-1]["dialplan_enabled"] = False                                      # off: it takes nothing
     assert features.conflicts(rows, domain(), NAME, probes=("911", "933")) == []
+
+
+def test_examples_are_numbers_a_destination_expression_matches():
+    assert features.examples(r"^\*97(\d+)$") == ["*970"] and features.examples(r"^\*30(\d{2,7})$") == ["*3000"]
+    assert features.examples(r"^(redial|\*870)$") == ["*870", "redial"] and features.examples(r"^9?911$") == ["911", "9911"]
+    assert features.examples(r"^[*]59[0-9]{2}$") == ["*5900"] and features.examples(r"^(\*)?0.$") == ["*00", "00"]
+    assert features.examples(r"^\d*$") == ["", "0"] and features.examples(r"^.+?$") == ["0"]
+    assert features.examples(r"^[\w]$") == ["a"] and features.examples(r"^[^0]$") == [] and features.examples(r"^[^0-9]$") == []
+    assert features.examples(r"^[x1-3]$") == ["x"] and features.examples(r"^[1-3x]$") == ["1"]
+    assert features.examples("(") == [] and features.examples(r"^a(?=b)") == []         # unreadable, or nothing it makes matches
+
+
+def test_a_new_dial_plan_ordered_before_a_global_one_that_would_take_its_code_is_a_conflict(contract):
+    glob = lambda n, name, order, expr, on=True: {**dp(n, name, order, f'<extension name="{name}"><condition field="destination_number" '  # noqa: E731
+                                                       f'expression="{expr}"><action application="lua" data="x.lua"/></condition></extension>',
+                                                       enabled=on, context="global"), "domain_uuid": None}
+    globals_ = [glob(20, "intercept-ext-polycom", 290, r"^\*97(\d+)$"), glob(21, "redial", 60, r"^(redial|\*870)$"),
+                glob(22, "off one", 300, r"^\*0(\d+)$", on=False),
+                {**glob(23, "broken", 300, ""), "dialplan_xml": "<extension"}]
+    rows = defaults.build(features.lacking(contract, domain()["v_dialplans"]), D, NAME)
+    assert features.conflicts(rows, domain(globals=globals_), NAME) == []                 # the 22 standard ones shadow none of them
+    rows.dialplans.append(dp(8, "grabs *97", 100, '<extension name="g"><condition field="destination_number" expression="^\\*97(\\d+)$">'
+                                                   '<action application="hangup"/></condition></extension>'))
+    assert features.conflicts(rows, domain(globals=globals_), NAME) == [
+        "grabs *97 (order 100) would take *970, which the engine's global intercept-ext-polycom (order 290) answers"]
+    assert features.shadowed([rows.dialplans[-1]], globals_[1:2]) == []                     # a global ordered before it: not shadowed

@@ -143,9 +143,13 @@ PROBES = ("2125550123", "12125550123", "+12125550123", "8005550100", "1800555010
           "8095550100", "3405550100", "7875550100", "211", "411", "511", "611", "711", "811", "988", "311", "011442079460000", "911", "933", "9911")
 
 
-# FusionPBX's global `user_exists` dial plan (order 10) sets ${user_exists}; a dial plan FreeSWITCH reaches before it sees it empty (found
-# 2026-12-12 on the restored copy of the live engine: HUEPC's hand-built Emergency-911, order 5, tests it and so never takes a call).
+# FusionPBX's global `user_exists` dial plan (order 10) sets ${user_exists}; a dial plan FreeSWITCH reaches before it sees it empty on a call's
+# first hunt (found 2026-12-12 on the restored copy of the live engine: HUEPC's hand-built Emergency-911, order 5, tests it). On a transfer
+# within the context (redial *870, *67, is_transfer, speed dial *0, a blind transfer) the channel keeps the value of the hunt before, so such a
+# dial plan does take the call then ("false" after a number that is no user): `outbound` reports both.
 USER_EXISTS_ORDER = 10
+# FusionPBX runs a domain's calls through these contexts too, whatever domain a row carries (dialplan.lua).
+GLOBAL_CONTEXTS = ("global", "${domain_name}")
 
 
 def _cond_value(field: str, number: str, caller: str, toll_allow: str, known: bool = True) -> str:
@@ -200,19 +204,25 @@ def _evaluate(xml: str, number: str, caller: str, toll_allow: str, known: bool =
 
 def outbound(rows: Rows, domain_uuid: str, domain_name: str, caller: str, numbers: Tuple[str, ...] = PROBES) -> Dict[str, str]:
     """For each number, the dial plan that takes a call to it from extension `caller` (with that extension's call classes) and what it does,
-    from the domain's enabled dial plans in their order (one ordered before FusionPBX's global user_exists sees ${user_exists} empty, as
-    FreeSWITCH does). Read only."""
-    plans = sorted((r for k, r in rows.items() if k.startswith("v_dialplans:") and r.get("domain_uuid") == domain_uuid
-                    and r.get("dialplan_context") == domain_name and r.get("dialplan_enabled") in (True, "true", "t")),
+    from the domain's enabled dial plans and the engine's global ones among `rows`, in their order (one ordered before FusionPBX's global
+    user_exists sees ${user_exists} empty, as FreeSWITCH does on the call's first hunt). Where a transfer within the domain would land the
+    same number elsewhere (${user_exists} then "false": see USER_EXISTS_ORDER), that is said too. Read only."""
+    plans = sorted((r for k, r in rows.items() if k.startswith("v_dialplans:") and r.get("dialplan_enabled") in (True, "true", "t")
+                    and ((r.get("domain_uuid") == domain_uuid and r.get("dialplan_context") == domain_name)
+                         or r.get("dialplan_context") in GLOBAL_CONTEXTS)),
                    key=lambda r: (int(r.get("dialplan_order") or 0), r.get("dialplan_name") or ""))
     ext = next((r for k, r in rows.items() if k.startswith("v_extensions:") and r.get("extension") == caller and r.get("domain_uuid") == domain_uuid), {})
     toll = ext.get("toll_allow") or ""
+
+    def first(n: str, transfer: bool) -> str:
+        for p in plans:
+            got = _evaluate(p.get("dialplan_xml") or "", n, caller, toll, transfer or int(p.get("dialplan_order") or 0) > USER_EXISTS_ORDER)
+            if got:
+                return f"{p.get('dialplan_name')} (order {p.get('dialplan_order')}): {got}"
+        return "no route (the call fails)"
+
     out: Dict[str, str] = {}
     for n in numbers:
-        out[n] = "no route (the call fails)"
-        for p in plans:
-            got = _evaluate(p.get("dialplan_xml") or "", n, caller, toll, int(p.get("dialplan_order") or 0) > USER_EXISTS_ORDER)
-            if got:
-                out[n] = f"{p.get('dialplan_name')} (order {p.get('dialplan_order')}): {got}"
-                break
+        hunt, again = first(n, False), first(n, True)
+        out[n] = hunt if hunt == again else f"{hunt}; on a transfer within the domain: {again}"
     return out
