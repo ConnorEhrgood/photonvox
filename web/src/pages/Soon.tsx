@@ -3,12 +3,6 @@ import { NotYet } from '../components/ui'
 // Pages whose features come in later steps (docs/BUILD-GUIDE.md §6). Each says plainly that it is not built and what it will hold, so nobody
 // mistakes an empty page for a phone system that is failing.
 
-export const PhonesPage = () => (
-  <NotYet title="Phones" arrives="Step 4: GDMS and barcode enrollment">
-    <p>Scan the barcode on a phone’s box with this device’s camera, pick the user, and the phone sets itself up when it is plugged in. Status, reboot and reassignment live here too.</p>
-  </NotYet>
-)
-
 export const MonitorPage = () => (
   <NotYet title="Monitor" arrives="Step 5: the monitoring pane">
     <p>Every phone’s status from GDMS and from the phone system, trunks, and calls in progress, per site, with problems first and said in words: “the site’s internet is down”, not twenty offline phones.</p>

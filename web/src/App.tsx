@@ -11,11 +11,12 @@ import { CallFlowsPage } from './pages/CallFlows'
 import { Emergency911Page } from './pages/Emergency911'
 import { NumberStockPage } from './pages/NumberStock'
 import { NumbersPage } from './pages/Numbers'
+import { AddPhonesPage, PhonesPage } from './pages/Phones'
 import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
 import { SitesPage } from './pages/Sites'
 import {
-  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, MyPhonePage, PhonesPage,
+  AlertsPage, AuditPage, ConsolePage, GdmsPage, InstancesPage, MyPhonePage,
   TemplatesPage, UpstreamsPage,
 } from './pages/Soon'
 import { TeamPage } from './pages/Team'
@@ -116,6 +117,7 @@ export function App() {
               <Route path="overview" element={<Navigate to="../phone-system" replace />} />
               <Route path="users" element={<UsersPage />} />
               <Route path="phones" element={<PhonesPage />} />
+              <Route path="phones/add" element={<AddPhonesPage />} />
               <Route path="numbers" element={<NumbersPage />} />
               <Route path="call-flows" element={<CallFlowsPage />} />
               <Route path="sites" element={<SitesPage />} />

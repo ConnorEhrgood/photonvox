@@ -191,3 +191,29 @@ export interface Dashboard {
   voicemail?: { new: number; boxes: { box: string; extension: string | null; name: string; new: number; oldest_new: string | null }[] } | null
   numbers?: { number: string; site: string | null; rings: string; closed: string | null; calls_today: number; last_call: string | null }[]
 }
+
+// ---- phones (Step 4: api/app/routes/phones.py) ----
+
+export interface PhoneSite { id: string; slug: string; name: string; ready: boolean; code: string; reason: string }
+export interface PhoneUser { key: string; name: string; extension: string; has_phone: boolean }
+/** GET /tenants/{id}/phones/setup: the sites this person may add phones at, each ready or not (and why), and the chosen site's users. */
+export interface PhonesSetup { sites: PhoneSite[]; site: string | null; users: PhoneUser[]; next_extension: string | null }
+export type PhoneState = 'enrolling' | 'ready' | 'failed' | 'removing' | 'removed'
+/** A phone's live card: added (in GDMS), online (GDMS sees it), registered (the phone system sees it). */
+export interface PhoneCard {
+  id: string
+  mac: string
+  serial: string
+  model: string
+  site_id: string
+  user: { key: string; name: string; extension: string } | null
+  state: PhoneState
+  steps: { added: boolean; online: boolean; registered: boolean }
+  gdms: { status: string; account_status: string; firmware: string }
+  error_code: string
+  error: string
+  created_at: string | null
+  warnings: string[]
+  enrollment?: { state: string; steps: string[]; waiting_for_publish: boolean; retrying: boolean }
+}
+export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }

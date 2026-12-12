@@ -1,0 +1,232 @@
+import { act, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import type { PhoneCard, PhonesSetup } from '../api/types'
+import { meWith, OWNER, renderApp, USER } from '../test/helpers'
+import { AddPhonesPage, DEFAULT_SCAN, nextHint, PhoneProgress, PhonesPage, type ScanDeps } from './Phones'
+
+const B = '/tenants/t1'
+const card = (o: Partial<PhoneCard> = {}): PhoneCard => ({
+  id: 'p1', mac: '00:0B:82:ED:16:CF', serial: '20EYZK0JA0ED16CF', model: 'GRP2602G', site_id: 's1', user: { key: 'u-ada', name: 'Ada Front', extension: '100' },
+  state: 'ready', steps: { added: true, online: false, registered: false }, gdms: { status: 'offline', account_status: 'none', firmware: '' },
+  error_code: '', error: '', created_at: '2026-12-12T10:00:00Z', warnings: [], enrollment: { state: 'done', steps: [], waiting_for_publish: false, retrying: false }, ...o })
+const SETUP = (o: Partial<PhonesSetup> = {}): PhonesSetup => ({
+  sites: [{ id: 's1', slug: 'main', name: 'Main office', ready: true, code: '', reason: '' },
+    { id: 's2', slug: 'annex', name: 'Annex', ready: false, code: 'no_emergency_address', reason: 'This site has no validated emergency (911) address yet.' }],
+  site: 's1', users: [{ key: 'u-ada', name: 'Ada Front', extension: '100', has_phone: false }, { key: 'u-ben', name: 'Ben Office', extension: '101', has_phone: true }],
+  next_extension: '102', ...o })
+const refuse = (status: number, detail: string) => new Response(JSON.stringify({ detail: { code: 'x', detail } }), { status })
+
+function fakeScan(texts: string[][], over: Partial<ScanDeps> = {}) {
+  const stop = vi.fn()
+  let i = 0
+  const scan: ScanDeps = {
+    detector: async () => ({ kind: 'zxing', detect: async () => texts[Math.min(i++, texts.length - 1)] }),
+    camera: async () => ({ stream: {} as MediaStream, stop }), beep: vi.fn(), everyMs: 5, ...over }
+  return { scan, stop }
+}
+
+describe('the phones list', () => {
+  it('shows each phone with its progress in words, and removes or retries', async () => {
+    let phones = [card(), card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', user: null, state: 'failed', error: 'The serial number does not match this MAC.' }),
+      card({ id: 'p3', model: '', user: { key: 'u-cy', name: 'Cy New', extension: '102' }, state: 'enrolling', enrollment: { state: 'queued', steps: [], waiting_for_publish: true, retrying: false } })]
+    const routes = {
+      [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'UTC' }],
+      [`DELETE ${B}/phones/p1`]: () => { phones = phones.filter((p) => p.id !== 'p1'); return card({ state: 'removing' }) },
+      [`POST ${B}/phones/p2/retry`]: () => { phones = phones.map((p) => (p.id === 'p2' ? { ...p, state: 'ready' as const, error: '' } : p)); return phones[1] },
+    }
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes })
+    expect(await screen.findByText('Ada Front (100)')).toBeInTheDocument()
+    expect(screen.getByText('The serial number does not match this MAC.')).toBeInTheDocument()
+    expect(screen.getByText('Adding the user first…')).toBeInTheDocument()
+    expect(screen.getAllByText('Main office')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Add phones' })).toHaveAttribute('href', '/add')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])        // cancelled
+    expect(screen.getByText('Ada Front (100)')).toBeInTheDocument()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    await waitFor(() => expect(screen.queryByText('Ada Front (100)')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText('The serial number does not match this MAC.')).toBeNull())
+  })
+
+  it('says when there are none, and offers adding only to those who may', async () => {
+    renderApp(<PhonesPage />, { me: meWith(USER), routes: { [`GET ${B}/phones`]: [], [`GET ${B}/sites`]: [] } })
+    expect(await screen.findByText(/No phones yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Add phones' })).toBeNull()
+  })
+
+  it('shows a failed action plainly', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones`]: [card()], [`GET ${B}/sites`]: [],
+      [`DELETE ${B}/phones/p1`]: () => refuse(409, 'This phone is still being added or removed.') } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText('This phone is still being added or removed.')).toBeInTheDocument()
+  })
+})
+
+describe('progress and hints', () => {
+  it('says each state in words', () => {
+    const { rerender } = renderApp(<PhoneProgress card={card({ state: 'removed' })} />, { routes: {}, bare: true })
+    expect(screen.getByText('Removed')).toBeInTheDocument()
+    rerender(<PhoneProgress card={card({ state: 'removing' })} />)
+    expect(screen.getByText('Removing…')).toBeInTheDocument()
+    rerender(<PhoneProgress card={card({ state: 'enrolling', enrollment: { state: 'queued', steps: [], waiting_for_publish: false, retrying: true } })} />)
+    expect(screen.getByText('Retrying…')).toBeInTheDocument()
+    rerender(<PhoneProgress card={card({ state: 'enrolling', enrollment: undefined })} />)
+    expect(screen.getByText('Adding…')).toBeInTheDocument()
+    rerender(<PhoneProgress card={card({ steps: { added: true, online: true, registered: true } })} />)
+    expect(screen.getByText('✓ Registered')).toBeInTheDocument()
+  })
+
+  it('tells the integrator what comes next', () => {
+    expect(nextHint(card({ state: 'failed' }))).toBe('')
+    expect(nextHint(card())).toMatch(/Plug the phone in/)
+    expect(nextHint(card({ steps: { added: true, online: true, registered: false } }))).toMatch(/Waiting for it to sign in/)
+    expect(nextHint(card({ user: null, steps: { added: true, online: true, registered: false } }))).toMatch(/no line until a user/)
+    expect(nextHint(card({ steps: { added: true, online: true, registered: true } }))).toMatch(/Ready/)
+  })
+
+  it('has real defaults for the camera', () => {
+    expect(DEFAULT_SCAN.everyMs).toBe(200)
+    expect(typeof DEFAULT_SCAN.detector).toBe('function')
+    DEFAULT_SCAN.beep()
+    void DEFAULT_SCAN.camera().catch(() => {})
+    void DEFAULT_SCAN.detector().catch(() => {})
+  })
+})
+
+describe('adding phones', () => {
+  it('says the 911 rule before any scan, and offers nothing at a site without a validated address', async () => {
+    localStorage.setItem('pv.phones.site.t1', 's2')
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup?site_id=s2`]: SETUP({ site: 's2', users: [] }) } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('no validated emergency (911) address')
+    expect(screen.queryByRole('tab', { name: 'Scan' })).toBeNull()
+    expect(screen.getByRole('option', { name: 'Annex (not ready)' })).toBeInTheDocument()
+  })
+
+  it('scans the MAC and serial in one pass, beeps, and adds the phone for a user; its card follows it', async () => {
+    const { scan, stop } = fakeScan([['GRP2602G'], ['000B82ED16CF', '6947273701234'], ['20EYZK0JA0ED16CF']])
+    let polled = 0
+    const routes = {
+      [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(),
+      [`POST ${B}/phones`]: () => card({ state: 'enrolling', enrollment: { state: 'queued', steps: [], waiting_for_publish: false, retrying: false } }),
+      [`GET ${B}/phones/p1`]: () => { polled++; return card({ steps: { added: true, online: polled > 1, registered: polled > 2 } }) },
+    }
+    const { calls } = renderApp(<AddPhonesPage scan={scan} pollMs={20} />, { me: meWith(OWNER), routes })
+    expect(await screen.findByRole('note')).toHaveTextContent('911 address is validated')
+    await userEvent.click(screen.getByRole('button', { name: 'Start camera' }))
+    expect(await screen.findByText(/GRP2602G · MAC 00:0B:82:ED:16:CF · SN 20EYZK0JA0ED16CF/)).toBeInTheDocument()
+    await waitFor(() => expect(scan.beep).toHaveBeenCalled())
+    expect(stop).toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Scan another' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()                // nobody chosen yet
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search users' }), 'ben')
+    expect(screen.queryByRole('option', { name: /Ada Front/ })).toBeNull()
+    expect(screen.getByRole('option', { name: 'Ben Office (101) · has a phone' })).toBeInTheDocument()
+    await userEvent.clear(screen.getByRole('textbox', { name: 'Search users' }))
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'User' }), 'u-ada')
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ site_id: 's1', mac: '000B82ED16CF', serial: '20EYZK0JA0ED16CF', assign: { kind: 'user', user: 'u-ada' } })
+    expect(await screen.findByText('✓ Registered', {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.getByText(/Ready: it can make and take calls/)).toBeInTheDocument()
+    expect(screen.queryByTestId('found')).toBeNull()                                  // ready for the next box
+  })
+
+  it('stops the camera on request, and says why it could not start', async () => {
+    const { scan, stop } = fakeScan([[]])
+    renderApp(<AddPhonesPage scan={scan} />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP() } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Start camera' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('PhotonVox’s barcode reader')
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(stop).toHaveBeenCalled()
+    scan.camera = async () => { throw new Error('The camera was not allowed.') }
+    await userEvent.click(screen.getByRole('button', { name: 'Start camera' }))
+    expect(await screen.findByText('The camera was not allowed.')).toBeInTheDocument()
+  })
+
+  it('says which reader it uses when the browser has its own', async () => {
+    const { scan } = fakeScan([[]], { detector: async () => ({ kind: 'native', detect: async () => [] }) })
+    renderApp(<AddPhonesPage scan={scan} />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP() } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Start camera' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('the browser’s barcode reader')
+  })
+
+  it('takes typed or pasted phones one by one, for a new user or nobody, and shows the API’s refusal', async () => {
+    let n = 0
+    const routes = {
+      [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(),
+      [`POST ${B}/phones`]: () => (++n === 1 ? refuse(409, 'This phone is already added. Remove it first to add it again.')
+        : card({ id: `p${n}`, user: n === 2 ? { key: 'u-cy', name: 'Cy New', extension: '150' } : null, steps: { added: true, online: true, registered: false } })),
+      [`GET ${B}/phones/p3`]: () => card({ id: 'p3', user: null, steps: { added: true, online: true, registered: false } }),
+    }
+    const { calls } = renderApp(<AddPhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    const box = screen.getByRole('textbox', { name: /MAC and serial/ })
+    await userEvent.type(box, 'nothing here')
+    expect(screen.getByText(/No MAC or serial found/)).toBeInTheDocument()
+    await userEvent.clear(box)
+    await userEvent.click(box)
+    await userEvent.paste('000B82ED16CF 20EYZK0JA0ED16CF\n001565A1B2C3 20EYZK0JA0A1B2C3')
+    expect(screen.getByText('2 phones: add them one by one.')).toBeInTheDocument()
+    expect(screen.queryByText(/not one of Grandstream’s/)).toBeNull()
+    await userEvent.click(screen.getByRole('radio', { name: 'A new user' }))
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    await userEvent.type(screen.getByRole('textbox', { name: 'New user’s name' }), 'Cy New')
+    await userEvent.type(screen.getByRole('textbox', { name: 'Extension' }), '1a50')
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText('This phone is already added. Remove it first to add it again.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText('Cy New (150)')).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST')[1].body).toMatchObject({ assign: { kind: 'new', name: 'Cy New', extension: '150' } })
+    // The second pasted phone is next: a MAC that is not Grandstream's is warned about, and it goes on nobody yet.
+    expect(await screen.findByText(/MAC 00:15:65:A1:B2:C3/)).toBeInTheDocument()
+    expect(screen.getByText('This MAC is not one of Grandstream’s. Check it against the label.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText(/no line until a user is chosen/)).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST')[2].body).toMatchObject({ mac: '001565A1B2C3', assign: { kind: 'none' } })
+    expect(screen.queryByTestId('found')).toBeNull()                                  // both pasted phones added
+  })
+
+  it('moves to another site and remembers it', async () => {
+    const routes = { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(), [`GET ${B}/phones/setup?site_id=s2`]: SETUP({ site: 's2', users: [] }) }
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes })
+    await userEvent.selectOptions(await screen.findByRole('combobox'), 's2')
+    expect(await screen.findByRole('alert')).toHaveTextContent('911')
+    expect(localStorage.getItem('pv.phones.site.t1')).toBe('s2')
+  })
+
+  it('says when there is no site to add phones at, and refuses people whose role does not include it', async () => {
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP({ sites: [], site: null }) } })
+    expect(await screen.findByText('There is no site where you can add phones.')).toBeInTheDocument()
+  })
+
+  it('is not for users', async () => {
+    renderApp(<AddPhonesPage />, { me: meWith(USER), routes: { [`GET ${B}/phones/setup`]: SETUP() } })
+    expect(await screen.findByText('Your role does not include adding phones.')).toBeInTheDocument()
+  })
+
+  it('retries and removes from the card', async () => {
+    let state: PhoneCard['state'] = 'failed'
+    const routes = {
+      [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(),
+      [`POST ${B}/phones`]: () => card({ state: 'failed', error: 'GDMS refused the change (Photon has been told).' }),
+      [`POST ${B}/phones/p1/retry`]: () => { state = 'ready'; return card({ steps: { added: true, online: true, registered: true } }) },
+      [`DELETE ${B}/phones/p1`]: () => { state = 'removed'; return null },
+      [`GET ${B}/phones/p1`]: () => card({ state }),
+    }
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp(<AddPhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText('GDMS refused the change (Photon has been told).')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('✓ Registered')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await act(async () => { await new Promise((r) => setTimeout(r, 80)) })
+    expect(await screen.findByText('Removed')).toBeInTheDocument()
+  })
+})
