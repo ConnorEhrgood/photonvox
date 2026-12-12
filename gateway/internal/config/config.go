@@ -101,6 +101,7 @@ var (
 	rePickup   = regexp.MustCompile(`^[*#0-9]{0,8}\{slot\}[*#0-9]{0,8}$`)
 	reNumber   = regexp.MustCompile(`^\+?[0-9]{2,15}$`)
 	reSecret   = regexp.MustCompile(`^[^\x00-\x1f\x7f]+$`)
+	reDNSName  = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 // Load reads the configuration from environ (os.Environ()) and the credential files.
@@ -271,12 +272,30 @@ func hostPort(s string) bool {
 
 // publicName is a name devices dial, as host[:port], made into the connect string's host (lower case, no :443).
 func publicName(s string) (string, error) {
+	bad := errors.New("a name must be host or host:port")
 	if strings.ContainsAny(s, "/@?#") || s == "" {
-		return "", errors.New("a name must be host or host:port")
+		return "", bad
 	}
 	h, err := devauth.Host("wss://" + s + "/v1/device")
 	if err != nil {
-		return "", errors.New("a name must be host or host:port")
+		return "", bad
+	}
+	// The host must be one a device's URL can hold as it is: a DNS name or an IP address, with a port of 1-65535 (P12 review: url.Parse
+	// takes a host such as <gw.example> or gw_1.example, for which no device could ever sign).
+	host, port := h, ""
+	if i := strings.LastIndex(h, ":"); i > strings.LastIndex(h, "]") {
+		host, port = h[:i], h[i+1:]
+	}
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", bad
+		}
+	}
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return h, nil // devauth.Host brackets an IPv6 address, and only that
+	}
+	if len(host) > 253 || !reDNSName.MatchString(host) {
+		return "", bad
 	}
 	return h, nil
 }

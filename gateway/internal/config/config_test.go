@@ -139,6 +139,14 @@ func TestEachRefusal(t *testing.T) {
 		{"VOX_GATEWAY_PUBLIC_NAMES", "", "VOX_GATEWAY_PUBLIC_NAMES is required"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", "wss://10.10.0.60:8443/v1/device", "a name must be host or host:port"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", "10.10.0.60:84%43", "a name must be host or host:port"},
+		// A host that is not a DNS name or an IP address (P12 review: a placeholder such as <gw.example> passed, and no device could
+		// ever sign for it, since its URL holds the same characters only percent-encoded or not at all).
+		{"VOX_GATEWAY_PUBLIC_NAMES", "<gw.example>:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw_1.example:8443", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "-gw.example", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw..example", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:0", "a name must be host or host:port"},
+		{"VOX_GATEWAY_PUBLIC_NAMES", "gw.example:65536", "a name must be host or host:port"},
 		{"VOX_GATEWAY_PUBLIC_NAMES", strings.Repeat("a,", 16) + "a", "holds more than 16 items"},
 		{"VOX_GATEWAY_ORIGINS", "*", "never * or null"},
 		{"VOX_GATEWAY_ORIGINS", "https://*.photonind.com", "never * or null"},
