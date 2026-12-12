@@ -45,6 +45,7 @@ await store.put(slot, { device_id, gateway_url, keys: pair, created_at: new Date
 
 // Calling.
 const client = new SignalingClient({ transport: wsTransport(), url: gateway_url, deviceId: device_id, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
+// COMMON_EMERGENCY is 911 only: 112 is a valid extension until vox-api reserves it (docs/A1-PLAN.md §11.6).
 const engine = new CallingEngine({ client, media: browserMedia(), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE,
                                    route: { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] } })
 engine.on({ calls: render, tone: play, notice: show, wipe: () => void store.remove(slot) })
@@ -58,19 +59,28 @@ engine.dial('9-911')  // { ok: true, call, kind: 'emergency' }: a browser always
 | Event | Meaning |
 |---|---|
 | engine `wipe` | The gateway signed this device out (4410 or `signed_out`). Remove the key now: `store.remove(slot)`. It waits for any emergency call to end first. |
-| client `state: not_recognized` | 4401 for 60 s. **Never a wipe** (4401 proves nothing). Offer to sign in again; `client.start()` retries. |
-| client `state: replaced` | A newer session of this device (another tab) took over (4409). Offer "use here", which calls `client.start()`. |
-| engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed`, `park_failed`, `parked` (with `slot`). |
+| client `state: not_recognized` | 4401 for 60 s. **Never a wipe** (4401 proves nothing). Offer to sign in again; `client.start()` retries. Dialing 911 retries too. |
+| client `state: replaced` | A newer session of this device (another tab) took over (4409). Offer "use here", which calls `client.start()`. Dialing 911, or hanging up a 911 call, takes the line back by itself. |
+| engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed`, `park_failed`, `parked` (with `slot`). For emergency calls, which these never end: `emergency_waiting` (no session yet; it goes when one comes), `emergency_no_line` (still none after 10 s: say to call 911 from another phone, while the call keeps waiting), `no_microphone` (the call goes on without it: the PSAP cannot hear the caller but has the call-back number and address), `control_lost` (the gateway restarted: the media may still flow, but hold, transfer and park cannot work). |
 | engine `tone` | `ring`, `waiting` (a call rings while another is up), `ringback`, `off`. |
+| engine `calls` | Each `CallView` also carries `noMicrophone` and `controlLost` for an emergency call in those states. |
 
 Offer ordinary calls only while `client.state` is `ready`: one dialed with no session fails at once (`call_failed`, error `offline`). 911
-dialed while the client reconnects waits for the session and is sent by it. `dial()` returns `offline` when the client has stopped for good,
-even for 911: the UI must then say to call 911 from another phone.
+dialed while the client reconnects waits for the session and is sent by it, with the two notices above. 911 dialed on a client that is
+replaced, not recognized or not yet started starts it. `dial()` returns `offline` for 911 only when the device is signed out or the app
+stopped the client: the UI must then say to call 911 from another phone.
+
+If another tab (a newer build) upgrades the key store's IndexedDB database, `IdbKeyStore` closes it for that tab, and every later request
+fails with `VersionError` until the page reloads: offer a reload.
 
 ## The rules it keeps
 
 - **911:** `route()` is pure and synchronous, and never refuses or delays an emergency, 933 or test number (`test/route.generated.test.ts`).
-  An emergency call bypasses the call limit, is never put on hold for call waiting, and never ends on a sign-out or a lost session.
+  No extension vox-api accepts routes as an emergency call under `COMMON_EMERGENCY` (`test/route.test.ts`, read from vox-api's own source).
+  An emergency call bypasses the call limit, is never put on hold for call waiting, and ends only on `bye`, the user's hangup or a media
+  failure: not on a sign-out, a lost session, a restarted gateway, a missed `answered` or a refused microphone. Its bye is owed across a
+  lost session until a session that holds the call hears it.
+- **No message of a feature the gateway did not announce** is ever sent (`not_supported`).
 - **No SIP credential** reaches a device; the only credential is a TURN credential inside an ICE server.
 - **The connect signature binds the host of the URL stored at enrollment**, never anything the gateway says (D9).
 - **Every frame in and out is checked by the contract's guard**, so the device never sends what the gateway would refuse.
@@ -82,7 +92,7 @@ even for 911: the UI must then say to call 911 from another phone.
 
 | Test | What |
 |---|---|
-| `test/route.test.ts`, `route.generated.test.ts` | the hand table; every DeviceState enum × about 40 number forms, and 10,000 seeded random strings |
+| `test/route.test.ts`, `route.generated.test.ts` | the hand table, and every extension vox-api accepts; every DeviceState enum × about 50 number forms, and 10,000 seeded random strings |
 | `test/machine.test.ts` | the full state × event table, and the machine's properties on every pair |
 | `test/client.test.ts` | the handshake (the contract vector's signature), acks, keepalive, reconnect, every close code |
 | `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |

@@ -322,7 +322,8 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 
 **Packages:** `internal/sipua`, `internal/calls`, `internal/agentclient` (for park slots), and the test-only `internal/fakefs` and `internal/fakedevice`.
 
-**Testbed:** `cmd/vox-gateway-testbed`, the gateway plus fakefs in one process on localhost (tests only, never shipped).
+**Testbed:** `cmd/vox-gateway-testbed`, the gateway plus fakefs in one process on localhost (tests only, never shipped). Its command line, its
+`VOX_TESTBED` stdout line and its SIGTERM rule are the interface P7's e2e test drives, written in §11.6 (first bullet).
 
 **Done when:**
 - every scenario in §10.10 passes under `-race`;
@@ -337,8 +338,9 @@ Covers config, protocol, devauth, registry store, admin API, sessions, limits, T
 - the generated `route()` test, the full state × event table test and the contract test are green;
 - `test/e2e.gateway.test.ts` passes against `vox-gateway-testbed` when that binary is built. It is skipped, with a message, otherwise; test-all builds it first.
 
-*(Built 2026-12-11, branch `a1/p7`.)* §11.6 lists what the build changed from §11, including the e2e test's place (`test/web/`), the
-interface `vox-gateway-testbed` must offer it (P6), and one open question for the lead: extension 112 and the default emergency list.
+*(Built 2026-12-11, branch `a1/p7`; review fixes 2026-12-12.)* §11.6 lists what the build changed from §11, including the e2e test's place
+(`test/web/`), the interface `vox-gateway-testbed` must offer it (P6), what an emergency call survives, what the gateway must accept for it
+(P5/P6), and one open item for the lead: reserving extension 112 before an app may treat 112 as an emergency number.
 
 ### P8: vox-agent changes (spec §12.4)
 
@@ -1167,7 +1169,7 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 
 `presence_watch` and `presence_unwatch`, an `onPresence` callback, and the parked list for the pickup picker.
 
-### 11.6 Built (P7, 2026-12-11): where it differs from 11.1–11.4
+### 11.6 Built (P7, 2026-12-11; review fixes 2026-12-12): where it differs from 11.1–11.4
 
 [packages/calling/README.md](../packages/calling/README.md) shows how the pieces fit. What the build settled or changed:
 
@@ -1181,43 +1183,77 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
   exists (`$VOX_GATEWAY_TESTBED` overrides the path). Until then the test is skipped, and test-all prints why.
 - **`Peer.setRemote` also takes `pranswer`.** Early media (a 183's SDP) is set as a provisional answer and the 200's SDP as the answer,
   because WebRTC takes a second remote description after a pranswer, never after an answer.
+- **`Peer.createOffer` also takes `microphone: false`** (`OfferOptions`): the peer offers to receive audio only and never asks for the
+  microphone again (it holds as `inactive`). An emergency call uses it when the microphone is refused, missing or busy. A3's peers implement
+  it too. The browser's peer stops every track of a microphone granted after its call ended (the desk phone answered while the browser's
+  prompt was up), so the microphone is never left captured.
 - **The machine:**
   - `dial()`, `pickup()` and `ring()` make calls. The `dial` and `ring` events do nothing to a call that exists (a repeated ring).
   - One more media event, `media_failed {what}`: a peer operation failed, such as a refused microphone. The call fails before it is
     answered: the outgoing call ends, and the incoming one is declined `busy` on this device, so the desk phone keeps ringing.
   - `session_resumed` carries the gateway's state for the call from `ready.calls`, or `none`. With `none`, an outgoing call whose setup was
-    never acked is sent again, and any other call ends as `lost`. A setup call the gateway says is already `active` missed its `answered`,
-    and with it the SDP, so it ends with `bye {failed}` rather than stay silent.
-  - Emergency calls never end on a sign-out, a lost session or the 30 s resume grace (their media may still flow). They wait through
-    `offline` for the next session, and do not cancel when their `call` ack is late.
-  - The table test also checks that every pair it lists does something for some event and call.
+    never acked is sent again, and any other ordinary call ends as `lost`. An ordinary setup call the gateway says is already `active`
+    missed its `answered`, and with it the SDP, so it ends with `bye {failed}` rather than stay silent.
+  - **Emergency calls end only on `bye`, the user's hangup or a media failure** (D15). Nothing the session does ends one:
+    - a sign-out, a lost session or the 30 s grace (their media may still flow);
+    - a new session that no longer holds an answered one (the gateway restarted, §10.9): the call stays up, orphaned (notice
+      `control_lost`, `CallView.controlLost`), is not listed in `resume` again, and a hangup ends it on the device alone. One still being
+      set up is dialed again with its offer;
+    - a missed `answered`: the call takes early media's SDP as its answer (FreeSWITCH's 183 and 200 carry the same SDP), or else re-offers
+      with an ICE restart, whose ack carries a fresh answer. A gateway without `hold` refuses that re-offer, and then the call ends with
+      `media_failed`: without an answer there is no audio either way, and a PSAP calls an abandoned call back;
+    - a refused, missing or busy microphone: the call is offered again without it, once (notice `no_microphone`, `CallView.noMicrophone`).
+      The PSAP still gets the call-back number and the site's address, and the caller hears the PSAP.
+  - An emergency call waiting for a session says so at once (`emergency_waiting`) and again after 10 s (`emergency_no_line`, "call 911 from
+    another phone"), and still goes if a session comes. One never sent (`offline`) hangs up at once, owing the gateway nothing.
+  - **An emergency call's bye or cancel is owed across a lost session**, because §10.4 keeps the call at the gateway until it hears one: the
+    call stays `ending`, is listed in `resume`, and the next session that holds it hears the bye again; a session that does not hold it ends
+    it. Once the client stops for good the bye is given up.
+  - The table test also checks that every pair it lists does something for some event and call. The emergency property covers every new
+    session state and `none`, and the refused microphone.
 - **The signaling client keeps no queue.** A request with no session fails `offline`, and the machine decides: an ordinary call fails at
-  once, and an emergency call waits and is sent by the next session's `session_resumed`. When the client stops for good (signed out,
-  replaced, not recognized, stopped), a call still waiting fails as `line_unavailable` with a notice. Every frame the device sends is checked
-  by the contract's guard first, and an ack's waiter is registered before its frame is written. A key that cannot sign (or a connect the
-  guard refuses) stops the client as `not_recognized`, never a wipe.
-- **The engine** never puts an emergency call on hold for call waiting. `dial()` returns `offline` when the client has stopped for good,
-  even for 911: no call can be placed, and the UI must say to use another phone. On a sign-out the `wipe` event fires once no emergency call
+  once, and an emergency call waits and is sent by the next session's `session_resumed`. A message of a feature the gateway did not announce
+  (`reoffer` needs `hold`, `pickup` needs `park`, and so on) fails `not_supported` without being sent. When the client stops (signed out,
+  replaced, not recognized, stopped), a call still waiting fails as `line_unavailable` with a notice, except an emergency call while the
+  client is only replaced or not recognized: the next `start()` still sends it. Every frame the device sends is checked by the contract's
+  guard first, and an ack's waiter is registered before its frame is written. A key that cannot sign (or a connect the guard refuses) stops
+  the client as `not_recognized`, never a wipe.
+- **The engine** never puts an emergency call on hold for call waiting. 911 dialed (or hung up with its bye owed) on a client that is
+  replaced by another tab, not recognized or never started starts it: the call takes the line back. `dial()` returns `offline` for 911
+  only when the device is signed out or the app stopped the client, and the UI must then say to use another phone. ICE failure on a gateway
+  without `hold` ends the call with `media_failed` (`ice`) rather than re-offer. On a sign-out the `wipe` event fires once no emergency call
   is left. History is this session's last 50 calls (D20).
+- **What P5/P6's gateway must accept for this**, all within the contract: a `reoffer {purpose: ice_restart}` on a call it holds as
+  `active` whose `answered` the device missed; a `call` sent again with the same `call_id` after `ready.calls` left it out; and a `bye` (or
+  `cancel`) for an emergency call sent again on a newer session that lists it in `resume`. Replaying `answered` after a resume is not needed.
+- **IndexedDB:** after another tab (a newer build) upgrades the database, the store closes for it and every later request fails with
+  `VersionError` until the page reloads; P10 should offer a reload then.
 - **route():**
-  - 911 is built in. `COMMON_EMERGENCY` (911 and 112) is the list an app passes as `RouteConfig.emergency`.
-  - Normalizing drops every Unicode space, not only U+0020, and reads decimal digits in any script (full-width, Arabic-Indic), so no form
-    of an emergency number is refused.
+  - 911 is built in. `COMMON_EMERGENCY` is the list an app passes as `RouteConfig.emergency`: **911 only**, not ARCHITECTURE §18a's "911,
+    112 and the other common ones" (see the open item below). `GSM_EMERGENCY_112` is exported for an app to add once validation allows it.
+    `test/route.test.ts` reads the extension pattern, the reserved codes and the site prefixes from `api/app/document/model.py` and
+    `validate.py` (vitest provides them as text) and fails if any extension vox-api accepts would route as an emergency call under the
+    default list, with any outside-line prefix.
+  - Normalizing drops every Unicode space (not only U+0020), every format character (zero-width space, direction marks and isolates, the
+    soft hyphen), every dash (the hyphen, the non-breaking hyphen, en and em dashes, the minus sign), the full-width `().` and a leading
+    `tel:`, and reads decimal digits in any script (full-width, Arabic-Indic), so no common form of an emergency number is refused.
   - A leading `+` does not hide an emergency number (`+911`).
   - `osSaysEmergency` adds only input that is a valid dialed number.
   - `voip911` dials **911** for every emergency number, because the locked emergency route the compiler writes matches 911 and 933 only
     (`compiler/classes.EMERGENCY`). `handoff` keeps the number as dialed (112 included), for the phone's dialer and network.
   - `route.generated.test.ts` reads every string with its own oracle, built from tokens that know what they stand for.
-- **Open for the lead: extension 112.** `validate.py` reserves N11 codes, 933 and 988 (and them after 8 or 9), but not 112, and
-  `COMMON_EMERGENCY` holds 112. On a phone with cellular service, dialing 112 in the app would hand off to emergency services instead of
-  ringing extension 112; in a browser it would dial 911. Either reserve 112 (and 8112, 9112) in validation, or drop 112 from the default
-  list. (The gateway's §10.7 rule also counts 112 as emergency, but only to exempt the call from limits; it never changes the route.)
+- **Open for the lead: extension 112.** `validate.py` reserves N11 codes, 933 and 988 (and them after 8 or 9), but not 112, so 112, 8112 and
+  9112 are valid extensions, and a desk phone rings them. With 112 in the list, the app would turn those digits into a 911 call (in a
+  browser) or a handoff to emergency services (on a phone with service). The review dropped 112 from `COMMON_EMERGENCY` (a deviation from
+  ARCHITECTURE §18a part 4). Adding it back needs validation to reserve 112, 8112 and 9112, with a check for existing extensions (the api
+  lane), and then the route test above's "112 is still one" case flips. (The gateway's §10.7 rule also counts 112 as emergency, but only to
+  exempt the call from limits; it never changes the route.)
 - **Also in the package:** SHA-256 in plain TypeScript for `key_sha256` (the core has no WebCrypto, and neither has React Native);
   `p1363FromDer` for A3's key stores that sign in DER, left-padding a short `r` or `s`; a `KeyMaker` interface beside `KeyStore` and
   `Signer`; a KeyStore contract test run on the memory store and on IndexedDB.
 - **Coverage:** `src/core/emergency/**`, `call/machine.ts`, `protocol/guard.ts` and `device/sign.ts` are held to 100% lines, branches,
   functions and statements (each file of `emergency/`). The global threshold stays at 95; at build, statements were 100% and branches
-  99.4%.
+  99.4% (99.5% after the review fixes).
 
 ---
 
