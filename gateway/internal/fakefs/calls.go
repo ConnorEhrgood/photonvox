@@ -262,9 +262,14 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	go func() {
 		leg.Notify(100, "Trying", false)
 		if r.Target == fs.ParkCode {
-			fs.park(leg.Domain)
+			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
 			leg.Notify(200, "OK", true)
 			leg.Bye()
+			fs.mu.Lock()
+			wait := fs.parkDelay
+			fs.mu.Unlock()
+			time.Sleep(wait)
+			fs.park(leg.Domain)
 			return
 		}
 		if status != 200 {

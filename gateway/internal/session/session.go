@@ -58,6 +58,8 @@ type Session struct {
 
 	attached bool // the engine was told of this session (Attach); read and written under the device's Hub.orderOf lock
 
+	afterAck []func() // what the request being handled runs once its ack is out (AfterAck); the worker's alone
+
 	mu      sync.Mutex
 	pending map[string]chan protocol.Ack
 	acks    map[string]*protocol.Ack // nil while the first copy is being handled
@@ -343,7 +345,17 @@ func (s *Session) handle(m protocol.Message) {
 	}
 	result, perr := s.answer(m, now)
 	s.ack(m.ID, result, perr)
+	then := s.afterAck
+	s.afterAck = nil
+	for _, f := range then {
+		f()
+	}
 }
+
+// AfterAck runs f on the session's worker as soon as the ack of the request being handled has gone out (or could not: f runs either way),
+// so whatever f sends reaches the device after that ack. Only Engine.Handle may call it, for the request it is answering: the calls table
+// holds back a parked call's bye this way until the park's ack, with the slot, is out (docs/A1-PLAN.md §10.6).
+func (s *Session) AfterAck(f func()) { s.afterAck = append(s.afterAck, f) }
 
 func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult, *protocol.Error) {
 	h := s.hub

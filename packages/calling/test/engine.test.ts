@@ -362,6 +362,38 @@ describe('mid-call', () => {
     expect(t.gw.last('pickup')).toEqual({ call_id: uuidN(2), slot: '5901', sdp: 'v=0 offer 1' })
   })
 
+  it("park's slot reaches the user when FreeSWITCH's bye comes before the park's ack (A1 harness finding, 2026-12-12)", async () => {
+    const t = await setup({ answer: (m) => (m.type === 'park' ? 'none' : undefined) })
+    const id = await active(t)
+    const peer = t.media.last
+    expect(t.engine.park(id)).toEqual({ ok: true })
+    await settle()
+    const park = t.gw.of('park').at(-1)
+    t.gw.send('bye', { call_id: id, reason: 'transferred' })
+    await settle()
+    // Over for the user (media stopped), but waiting for the slot.
+    expect([t.state(id), peer.closed, t.notices]).toEqual(['ending', true, []])
+    t.gw.send('ack', { ack: park?.id as string, ok: true, result: { slot: '5901' } })
+    await settle()
+    expect(t.notices).toEqual([[id, { code: 'parked', slot: '5901' }]])
+    expect(t.engine.list()).toEqual([])
+    expect(t.engine.history()[0]).toMatchObject({ id, reason: 'parked', parkedSlot: '5901' })
+    expect(t.gw.refused).toEqual([])
+  })
+
+  it("a park whose ack never comes after FreeSWITCH's bye ends as parked in a slot it cannot tell", async () => {
+    const t = await setup({ answer: (m) => (m.type === 'park' ? 'none' : undefined) })
+    const id = await active(t)
+    t.engine.park(id)
+    await settle()
+    t.gw.send('bye', { call_id: id, reason: 'transferred' })
+    await settle()
+    expect(t.state(id)).toBe('ending')
+    await t.clock.advance(10_000)
+    expect(t.notices).toEqual([[id, { code: 'parked', slot: null }]])
+    expect(t.engine.history()[0]).toMatchObject({ id, reason: 'parked', parkedSlot: null })
+  })
+
   it('ICE failure restarts ICE; a second failure during the restart ends the call clearly', async () => {
     const t = await setup()
     const id = await active(t)

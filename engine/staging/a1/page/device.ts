@@ -328,9 +328,9 @@ async function action(kind: 'hold' | 'resume' | 'transfer' | 'park' | 'hangup' |
     const bb = await waitCall(b['call'] as string, new Set(['ended']), timeoutMs)
     return { ok: a?.reason === 'transferred', a: a ? view(a) : null, b: bb ? view(bb) : null }
   }
-  // park: the gateway acks with the slot it saw appear, or null (§10.6). FreeSWITCH's BYE of the transferor can come first: the call then
-  // ends as `parked` and the ack, slot and all, reaches an ended call, which drops it (so the slot is null here; prove-apps.sh then reads
-  // valet_info on the engine).
+  // park: the gateway acks with the slot it saw appear, or null (§10.6). FreeSWITCH BYEs the transferor before the slot shows up; the gateway
+  // tells that bye only after its ack, and a call whose bye came first still waits for the ack's slot (§12.7 as built). A `note` here says
+  // the slot did not come anyway (prove-apps.sh then reads valet_info on the engine for its pickup).
   const since = notices.length
   const r = engine.park(c.id)
   if (!r.ok) return { ok: false, refused: r.reason }

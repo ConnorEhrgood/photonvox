@@ -9,7 +9,7 @@
     vox-api that verifies the pair proof, keeps its key non-extractable in IndexedDB, connects with the
     real connect signature, calls, holds, resumes, sends digits, parks, picks up and hangs up, and the
     gateway refuses a replayed connect, another key's and a wrong host's with 4401; no-ring passes only
-    for a device that stayed connected (an xfail while a park's slot never reaches the device: P6/P7)   test_against_the_testbed
+    for a device that stayed connected; a park's slot reaches the device (the gateway's ack before its bye)   test_against_the_testbed
 The testbed allows no browser origin (every browser sends one, and its hub has none listed), so the test puts a relay between Chromium and
 it: a CONNECT proxy that ends Chromium's TLS with a certificate of its own (taken by its SPKI pin, as the gateway's is on staging), drops
 the WebSocket upgrade's Origin header, and opens TLS to the testbed. Nothing here reaches a host.
@@ -339,15 +339,13 @@ def test_against_the_testbed(tmp_path, testbed):
         assert by["resume"]["state"] == "active" and by["hangup"]["ended"][0]["reason"] == "hung_up" and by["stop"]["was"] == "ready"
         assert by["status"]["state"] == "ready" and by["status"]["calls"] == []          # a new session after the stop
         assert relay.origins == [b"Origin: http://localhost:5183"] * len(relay.origins) and relay.origins
-        # Park, then pick the call up again from its slot (fakefs's valet lot, through its fake vox-agent). The gateway acks the park with
-        # the slot only after polling `live`, and fakefs (as FreeSWITCH) BYEs the transferor first, so the device's call ends as parked
-        # and the late ack is dropped: the slot is then fakefs's first, 5901 (an open item for P6/P7, docs/A1-PLAN.md §12.7 as built).
+        # Park, then pick the call up again from its slot (fakefs's valet lot, through its fake vox-agent). fakefs (as FreeSWITCH) BYEs the
+        # transferor before the slot shows up in `live`; the gateway holds that bye until its ack, with the slot, is out, so the slot reaches
+        # the device (docs/A1-PLAN.md §12.7 as built: the finding this test held as an xfail until 2026-12-12).
         rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "park")
         assert rc == 0, text
-        park_slot = lines[-1]["slot"]
-        assert lines[-1]["reason"] == "parked" and park_slot in ("5901", None)
-        slot = park_slot or "5901"
-        rc, lines, text = device(tmp_path, "tb", *common, "pickup", slot, "then", "hangup")
+        assert lines[-1]["reason"] == "parked" and lines[-1]["slot"] == "5901" and "note" not in lines[-1], text
+        rc, lines, text = device(tmp_path, "tb", *common, "pickup", lines[-1]["slot"], "then", "hangup")
         assert rc == 0 and lines[0]["state"] == "active", text
         # A blind transfer: the gateway's REFER, fakefs's NOTIFY, the transferor's call ended as transferred.
         rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "transfer", "202")
@@ -388,9 +386,6 @@ def test_against_the_testbed(tmp_path, testbed):
     finally:
         api.close()
         relay.close()
-    if park_slot is None:
-        pytest.xfail("open for P6/P7 (docs/A1-PLAN.md §12.7 as built): a park's slot never reaches the device; the gateway acks the park "
-                     "after FreeSWITCH's BYE ended the call as parked, and the device drops the late ack (everything else above passed)")
 
 
 class FakeEnroll:

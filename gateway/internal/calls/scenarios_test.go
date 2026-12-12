@@ -525,6 +525,54 @@ func TestScenario07ParkAndPickup(t *testing.T) {
 	}
 }
 
+// Scenario 7, the order (found by the A1 harness against the testbed, 2026-12-12): FreeSWITCH hangs up the parked leg as soon as the park
+// is taken, while the gateway is still looking for the slot in live. The device hears that bye only after the park's ack: told first, its
+// call ended as parked and the ack that came after, slot and all, reached an ended call and was dropped.
+func TestScenario07TheParkAckComesBeforeTheBye(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	b.fs.SetParkDelay(150 * time.Millisecond) // the slot shows up in live well after FreeSWITCH's BYE
+	id, leg := b.answered(d, "9196")
+	a, _ := d.Request(context.Background(), protocol.Park{CallID: id})
+	if res, ok := a.Result.(protocol.ParkResult); !a.OK || !ok || res.Slot == nil || *res.Slot != "5901" {
+		t.Fatalf("park %+v", a)
+	}
+	select {
+	case <-leg.Ended(): // FreeSWITCH's BYE was answered before the ack went out
+	default:
+		t.Fatal("the BYE did not come before the slot: the scenario did not happen")
+	}
+	if bye := b.next(d, "bye").Body.(protocol.Bye); bye.CallID != id || bye.Reason != "transferred" {
+		t.Fatalf("bye %+v", bye)
+	}
+	ackAt, byeAt := -1, -1
+	for i, f := range d.Frames() {
+		m, err := protocol.Decode([]byte(f), protocol.ToDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch body := m.Body.(type) {
+		case protocol.Ack:
+			if _, ok := body.Result.(protocol.ParkResult); ok {
+				ackAt = i
+			}
+		case protocol.Bye:
+			if body.CallID == id {
+				byeAt = i
+			}
+		}
+	}
+	if ackAt < 0 || byeAt < ackAt {
+		t.Fatalf("the park's ack is frame %d and the bye frame %d: the bye must come after the ack", ackAt, byeAt)
+	}
+	// The call ended at the gateway with FreeSWITCH's BYE: a request for it now is call_gone.
+	a, _ = d.Request(context.Background(), protocol.Bye{CallID: id})
+	ackErr(t, a, protocol.ErrCallGone)
+}
+
 // Scenario 8: two devices on one line both ring (two contacts, separate forks); neither can touch the other's call.
 func TestScenario08OwnershipAcrossTwoDevices(t *testing.T) {
 	b := newBed(t)

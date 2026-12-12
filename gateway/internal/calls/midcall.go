@@ -106,6 +106,10 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 // park is a blind transfer to the park code (valet's next free slot). The slot is learned by comparing vox-agent's parked list before
 // and after, for up to Timings.ParkWait: exactly one new call is the answer; none, or more than one, is null. It never transfers to a
 // named slot: a valet code that names an occupied slot retrieves that call.
+//
+// FreeSWITCH hangs up the parked leg as soon as it takes the transfer, before the slot shows up in live. The call ends then, but the
+// device hears its bye only after this ack (inDialog holds it, parkAcked sends it), so the slot reaches a call still parking: told
+// first, the device's call would have ended as parked and dropped the ack, slot and all (found by the A1 harness, 2026-12-12).
 func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (protocol.AckResult, *protocol.Error) {
 	c, dlg, perrr := e.active(s, callID)
 	if perrr != nil {
@@ -114,8 +118,9 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	domain := dlg.Domain()
 	known, before := e.parkedKeys(ctx, domain)
 	e.mu.Lock()
-	c.transferring = true
+	c.transferring, c.parking = true, true
 	e.mu.Unlock()
+	s.AfterAck(func() { e.parkAcked(c) })
 	rctx, cancel := context.WithTimeout(ctx, e.t.Request)
 	defer cancel()
 	referTo := sip.NewHeader("Refer-To", "<sip:"+sipua.EscapeUser(e.cfg.ParkCode)+"@"+domain+">")
@@ -159,6 +164,17 @@ func (e *Engine) park(ctx context.Context, s *session.Session, callID string) (p
 	}
 	e.logCall("parked", "call_parked", c, "slot", slot)
 	return result, nil
+}
+
+// parkAcked: the park's ack is out (or could not go). A bye that FreeSWITCH's BYE left held meanwhile goes to the device now, after it.
+func (e *Engine) parkAcked(c *call) {
+	e.mu.Lock()
+	bye := c.heldBye
+	c.parking, c.heldBye = false, nil
+	e.mu.Unlock()
+	if bye != nil {
+		e.tell(c, *bye)
+	}
 }
 
 // parkedKeys is the domain's parked calls by lot key (each with its slot), and whether the agent could be read.

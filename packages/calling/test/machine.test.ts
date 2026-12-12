@@ -90,6 +90,9 @@ function commonRows(s: StateName, live: string): Row[] {
   ]
 }
 
+/** A call FreeSWITCH's bye ended as parked before the park's ack came: it waits for that ack. */
+const AWAITING_SLOT: Partial<Call> = { pending: 'park', reason: 'parked' }
+
 /** An emergency call that has lost its gateway (it restarted): it stays, and says so once. */
 const ORPHANED = (live: string): string => `${live} | timer_cancel notice:control_lost`
 const RESTART_FOR_ANSWER = 'active making=ice_restart | timer_cancel tone:off peer_offer:restart notice:reconnecting_media'
@@ -292,7 +295,10 @@ const ROWS: Row[] = [
 
   // ---- parking (from held) ----
   ...commonRows('parking', 'parking pending=park'),
-  ['parking', {}, { type: 'bye', reason: 'transferred' }, ENDED('parked')],
+  // FreeSWITCH's bye of the parked leg before the park's ack: the call waits for the ack (and its slot), its media stopped.
+  ['parking', {}, { type: 'bye', reason: 'transferred' }, 'ending(parked) pending=park | tone:off peer_close timer_cancel'],
+  // After the ack (the slot is known): over at once.
+  ['parking', { pending: undefined, parkedSlot: '5901' }, { type: 'bye', reason: 'transferred' }, ENDED('parked')],
   ['parking', {}, { type: 'reoffer', sdp: SDP2 }, 'parking pending=park | answer_reoffer'],
   ['parking', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
   ['parking', {}, ok('park', { slot: '5901' }), 'parking | notice:parked'],
@@ -328,6 +334,19 @@ const ROWS: Row[] = [
   ['ending', {}, { type: 'answered', sdp: SDP2 }, 'ending(hung_up) pending=bye |'],
   ['ending', {}, { type: 'signed_out' }, ENDED('hung_up', 'wipe')],
   ['ending', { emergency: true }, { type: 'signed_out' }, 'ending(hung_up) pending=bye |'],
+  // Parked before the park's ack came: the ack's slot ends it, and anything else ends it as parked in a slot it cannot tell (never owed).
+  ['ending', AWAITING_SLOT, ok('park', { slot: '5901' }), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, ok('park', { slot: null }), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, ok('park'), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, ok('bye'), 'ending(parked) pending=park |'],
+  ['ending', AWAITING_SLOT, err('park', 'internal'), ENDED('parked', 'notice:parked')],
+  ['ending', { ...AWAITING_SLOT, emergency: true }, err('park', 'lost'), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, late('park'), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, { type: 'bye', reason: 'transferred' }, ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, { type: 'cancel', reason: 'caller_gone' }, ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, { type: 'session_lost' }, ENDED('parked', 'notice:parked')],
+  ['ending', { ...AWAITING_SLOT, emergency: true }, { type: 'session_lost' }, ENDED('parked', 'notice:parked')],
+  ['ending', { ...AWAITING_SLOT, emergency: true }, resumed('active'), 'ending(parked) pending=park |'],
 ]
 
 // ---- sample events and call variants for the sweeps ----
@@ -503,6 +522,23 @@ describe('making calls', () => {
   it('parking keeps the slot the gateway saw, or null', () => {
     expect(step(at('parking'), ok('park', { slot: '5902' })).call.parkedSlot).toBe('5902')
     expect(step(at('parking'), ok('park')).call.parkedSlot).toBeNull()
+  })
+
+  it("a park's slot reaches the user when FreeSWITCH's bye came before the park's ack (A1 harness finding, 2026-12-12)", () => {
+    const waiting = step(at('parking'), { type: 'bye', reason: 'transferred' }).call
+    expect([waiting.state, waiting.pending, waiting.reason, waiting.before, resumable(waiting)]).toEqual(['ending', 'park', 'parked', undefined, false])
+    const done = step(waiting, ok('park', { slot: '5902' }))
+    expect([done.call.state, done.call.reason, done.call.parkedSlot]).toEqual(['ended', 'parked', '5902'])
+    expect(done.effects).toContainEqual({ kind: 'notice', call: ID, notice: { code: 'parked', slot: '5902' } })
+    expect(done.effects.at(-1)).toEqual({ kind: 'ended', call: ID, reason: 'parked' })
+    // No ack (an error, a timeout, a lost session): parked all the same, in a slot the device cannot tell.
+    for (const e of [err('park', 'timeout'), late('park'), { type: 'session_lost' } as Event]) {
+      const r = step(waiting, e)
+      expect([r.call.state, r.call.reason, r.call.parkedSlot], e.type).toEqual(['ended', 'parked', null])
+      expect(r.effects).toContainEqual({ kind: 'notice', call: ID, notice: { code: 'parked', slot: null } })
+    }
+    // An emergency call's park is never owed: nothing waits for a new session.
+    expect(resumable({ ...waiting, emergency: true })).toBe(false)
   })
 
   it('resumable: the calls a new session should take over', () => {

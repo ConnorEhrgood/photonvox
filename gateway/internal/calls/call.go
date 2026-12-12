@@ -44,6 +44,10 @@ type call struct {
 	orphan       *time.Timer // the grace while no session holds it
 	transferring bool        // a REFER was accepted: FreeSWITCH's BYE is the transfer's
 	canceled     bool        // the device gave up its outgoing call
+	// parking: the device's park is being answered (from its REFER until its ack is out). FreeSWITCH's BYE still ends the call at once, but
+	// the device's bye waits in heldBye until the park's ack, which carries the slot, has gone out (midcall.go park).
+	parking bool
+	heldBye *protocol.Bye
 
 	decide chan decision // an incoming call while it rings: the device's answer or decline, or the gateway's stop
 	done   chan struct{} // closed when the call ends
@@ -188,16 +192,24 @@ func (e *Engine) inDialog(c *call) func(*sipua.Request) {
 			c.order.Lock()
 			defer c.order.Unlock()
 			e.mu.Lock()
-			reason, ended := "remote_hung_up", c.ended
+			bye, ended := protocol.Bye{CallID: c.id, Reason: "remote_hung_up"}, c.ended
 			if c.transferring {
-				reason = "transferred"
+				bye.Reason = "transferred"
+			}
+			// A park being answered: the device hears this bye once the park's ack is out (parkAcked), so the slot reaches a call that is
+			// still parking rather than one that ended. The call itself ends now, as FreeSWITCH says.
+			held := !ended && c.parking
+			if held {
+				c.heldBye = &bye
 			}
 			e.mu.Unlock()
 			if ended {
 				return
 			}
-			e.logCall("the far end hung up", "call_ended", c, "reason", reason)
-			e.tell(c, protocol.Bye{CallID: c.id, Reason: reason})
+			e.logCall("the far end hung up", "call_ended", c, "reason", bye.Reason)
+			if !held {
+				e.tell(c, bye)
+			}
 			e.end(c)
 		case "INVITE":
 			e.remoteReoffer(c, r)
