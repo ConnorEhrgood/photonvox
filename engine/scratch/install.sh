@@ -23,6 +23,10 @@ mkdir -p /etc/fusionpbx
 cp /usr/src/fusionpbx-install.sh/debian/resources/fusionpbx/config.conf /etc/fusionpbx
 sed -i /etc/fusionpbx/config.conf -e "s:{database_host}:127.0.0.1:" -e "s:{database_name}:fusionpbx:" -e "s:{database_username}:fusionpbx:" \
   -e "s:{database_password}:$password:"
+# FreeSWITCH runs during the install, as it does under the install script (started by its service before finish.sh): FusionPBX's switch
+# app reads FreeSWITCH's folders through the event socket into its settings (switch/storage, switch/voicemail, switch/scripts...); without it
+# they stay empty, voicemail has no folder and --defaults copies no scripts.
+/usr/bin/freeswitch -u www-data -g www-data -ncwait -nonat > /var/log/freeswitch/install-console.log 2>&1
 cd $FPBX && php $FPBX/core/upgrade/upgrade.php --schema > /var/log/scratch-install.log 2>&1
 domain_uuid=$(php $FPBX/resources/uuid.php)
 psql -q --host=127.0.0.1 --username=fusionpbx -d fusionpbx -c "insert into v_domains (domain_uuid, domain_name, domain_enabled) values('$domain_uuid', '$DOMAIN', 'true');"
@@ -43,8 +47,11 @@ cd $FPBX && php $FPBX/core/upgrade/upgrade.php --permissions >> /var/log/scratch
 mkdir -p /var/run/fusionpbx && chown -R www-data:www-data /var/run/fusionpbx
 cd $FPBX && php $FPBX/core/upgrade/upgrade.php --services >> /var/log/scratch-install.log 2>&1 || echo "upgrade.php --services: no systemd here (expected)"
 chmod 664 /etc/fusionpbx/config.conf
+psql -qtAX --host=127.0.0.1 --username=fusionpbx -d fusionpbx -c "select 'switch settings: ' || count(*) filter (where default_setting_value like '/%') || ' of ' || count(*) || ' set' from v_default_settings where default_setting_category = 'switch'"
 unset PGPASSWORD
 
+/usr/bin/fs_cli -x "fsctl shutdown" > /dev/null 2>&1 || true
+for i in $(seq 1 20); do pgrep -x freeswitch > /dev/null || break; sleep 1; done
 # What the services would have done at their first start: FreeSWITCH's files owned by www-data (its unit's ExecStartPre).
 chown -R www-data:www-data /var/lib/freeswitch /var/log/freeswitch /etc/freeswitch /usr/share/freeswitch /var/run/freeswitch /var/cache/fusionpbx
 pg_ctlcluster 18 main stop

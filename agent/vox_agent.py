@@ -12,7 +12,8 @@ Operations (JSON over HTTP, on the management network only):
     POST /v1/backup          {"label"}: a full dump of FusionPBX's database (pg_dump, custom format) into this agent's backups folder, before
                              PhotonVox adds a domain: {"file", "bytes", "sha256", "seconds", "tables"}; the newest VOX_AGENT_BACKUPS_KEEP kept
     POST /v1/domain/add      {"domain_name"}: a domain PhotonVox has just added to the database (docs/DEPLOY.md, "Adding a domain"): from now
-                             on one this engine lets PhotonVox manage (beside VOX_AGENT_DOMAINS), and its dial plan cache entries cleared
+                             on one this engine lets PhotonVox manage (beside VOX_AGENT_DOMAINS), its recordings folders made as FusionPBX's
+                             --defaults makes them (<recordings>/<domain> and its archive, mode 0750), its dial plan cache entries cleared
     POST /v1/domain/remove   {"domain_name"}: the undo of domain/add (never a domain the operator listed in VOX_AGENT_DOMAINS)
     POST /v1/sound           {"domain_name", "name": "photonvox-<hash>.wav", "data": base64 WAV}: a spoken greeting into the domain's recordings
     POST /v1/door-calls      {"domain_name", "extension", "since": unix seconds}: what a door station's calls logged since then (read only):
@@ -395,16 +396,29 @@ def _domain_cache(cfg: Config, domain: str) -> int:
     return cache_delete(cfg, {"keys": [f"dialplan.{domain}", f"dialplan.conf-xfer@{domain}"]})["deleted"]
 
 
+def _folders(cfg: Config, domain: str) -> List[str]:
+    """The domain's folders FusionPBX's --defaults makes (its recordings app): <recordings>/<domain> and <recordings>/<domain>/archive."""
+    top = os.path.join(cfg.recordings, domain)
+    return [top, os.path.join(top, "archive")]
+
+
 def domain_add(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
     """PhotonVox has written a new domain to the database (its rows only, docs/DEPLOY.md "Adding a domain"): this engine now lets PhotonVox
-    manage it (its checks, readings and greetings), and its dial plan cache is cleared. Again for the same domain: the same answer."""
+    manage it (its checks, readings and greetings), its recordings folders are made as FusionPBX makes them, and its dial plan cache is
+    cleared. Again for the same domain: the same answer."""
     domain = _str(body, "domain_name", DOMAIN)
     with _domains_lock:
         added = _added(cfg)
         new = domain not in cfg.domains and domain not in added
         if new:
             _write_added(cfg, added | {domain})
-    return {"domain": domain, "added": new, "cleared": _domain_cache(cfg, domain)}
+    made = 0
+    for folder in _folders(cfg, domain):
+        if not os.path.isdir(folder):
+            os.mkdir(folder, 0o750)
+            os.chmod(folder, 0o750)                 # as FusionPBX makes them, whatever the umask
+            made += 1
+    return {"domain": domain, "added": new, "folders": made, "cleared": _domain_cache(cfg, domain)}
 
 
 def domain_remove(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -416,6 +430,9 @@ def domain_remove(cfg: Config, body: Dict[str, Any]) -> Dict[str, Any]:
         added = _added(cfg)
         if domain in added:
             _write_added(cfg, added - {domain})
+    for folder in reversed(_folders(cfg, domain)):    # only while empty: a recording made meanwhile is never deleted
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
     return {"domain": domain, "removed": domain in added, "cleared": _domain_cache(cfg, domain)}
 
 

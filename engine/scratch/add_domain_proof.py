@@ -95,8 +95,9 @@ def main(engine: str, pg_port: str, agent_port: str, managed: str) -> int:
     check("  what was added: the domain, 32 dial plans, 335 details (and the managed list's claim)",
           {t: v for t, v in d["summary"].items()}, {"photonvox_managed_domain": {"added": {"this domain": 1}}, "v_dialplan_details": {"added": {"this domain": 335}},
                                                      "v_dialplans": {"added": {"this domain": 32}}, "v_domains": {"added": {"this domain": 1}}})
-    check("  no file changed on the engine but the backup and the agent's list", [f["path"] for f in d["files"]["added"] + d["files"]["changed"] + d["files"]["removed"]
-                                                                                   if not f["path"].startswith("/var/lib/vox-agent")], [])
+    check("  files: the domain's two recordings folders (0750, as --defaults makes them), nothing else (but the agent's own state)",
+          [(f["path"], f.get("mode")) for f in d["files"]["added"] + d["files"]["changed"] + d["files"]["removed"] if not f["path"].startswith("/var/lib/vox-agent")],
+          [(f"/var/lib/freeswitch/recordings/{name}", "0o750"), (f"/var/lib/freeswitch/recordings/{name}/archive", "0o750")])
     contract = subprocess.run([sys.executable, str(ROOT / "engine/scratch/defaults_contract.py"), "check", engine, new, name], capture_output=True, text=True,
                               env={"PYTHONPATH": str(ROOT / "api"), "PATH": "/usr/bin:/bin"})
     check("  read by FusionPBX's own login: the contract for 5.5.12, nothing missing or different", (contract.returncode, json.loads(contract.stdout)["differences"]), (0, []))

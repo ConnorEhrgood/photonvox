@@ -31,7 +31,7 @@ verify() {
   ok "FusionPBX's login bypasses it (a superuser)" "$(pg -c "select bool_and(rolsuper or rolbypassrls) from pg_roles where rolname = 'fusionpbx'")" t
   ok "reads every domain as before" "$(pg -c "begin" -c "set local role photonvox_rw" -c "select count(distinct domain_uuid) = (select count(*) from v_domains) from v_domains" -c "rollback" | grep -E '^[tf]$')" t
   ok "  and so does every other role (photonvox_ro here)" "$(pg -c "begin" -c "set local role photonvox_ro" -c "select (select count(*) from v_domains) = $(pg -c "select count(*) from v_domains") and (select count(*) from v_dialplans) = $(pg -c "select count(*) from v_dialplans")" -c "rollback" | grep -E '^[tf]$')" t
-  ok "may change a row of its own domain" "$(rows_as_rw "update v_extensions set description = description where domain_uuid = '$D'")" "[1-9]*"
+  ok "may change a row of its own domain" "$(rows_as_rw "update v_dialplans set dialplan_order = dialplan_order where domain_uuid = '$D'")" "[1-9]*"
   if [ -n "$other" ]; then
     ok "changes no row of another domain" "$(rows_as_rw "update v_extensions set description = description where domain_uuid = '$other'")" 0
     ok "deletes no dial plan of another domain" "$(rows_as_rw "delete from v_dialplans where domain_uuid = '$other'")" 0

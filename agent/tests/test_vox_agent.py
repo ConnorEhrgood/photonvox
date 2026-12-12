@@ -132,7 +132,9 @@ def agent(tmp_path, monkeypatch):
                      "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
                      "VOX_AGENT_ESL_CONF": str(conf), "VOX_AGENT_CACHE": str(cache), "VOX_AGENT_LOG": str(log),
                      "VOX_AGENT_FUSIONPBX": str(tmp_path), "VOX_AGENT_FUSIONPBX_CONF": str(tmp_path / "config.conf"),
-                     "VOX_AGENT_PG_DUMP": str(dump), "VOX_AGENT_PG_RESTORE": str(restore), "VOX_AGENT_STATE": str(tmp_path / "state")})
+                     "VOX_AGENT_PG_DUMP": str(dump), "VOX_AGENT_PG_RESTORE": str(restore), "VOX_AGENT_STATE": str(tmp_path / "state"),
+                     "VOX_AGENT_RECORDINGS": str(tmp_path / "recordings")})
+    (tmp_path / "recordings").mkdir()
     srv = va.serve(cfg)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield {"url": f"http://127.0.0.1:{srv.server_address[1]}", "cache": cache, "tmp": tmp_path, "cfg": cfg}
@@ -255,8 +257,10 @@ def test_an_added_domain_is_then_one_this_engine_manages_and_its_cache_is_cleare
     assert code == 400 and "not a domain PhotonVox manages" in r["error"]
     (agent["cache"] / "dialplan.new.test").write_text("stale")
     (agent["cache"] / "dialplan.conf-xfer@new.test").write_text("stale")
-    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": True, "cleared": 2})
-    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": False, "cleared": 0})    # again: the same
+    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": True, "folders": 2, "cleared": 2})
+    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": False, "folders": 0, "cleared": 0})   # again
+    rec = agent["tmp"] / "recordings" / "new.test"                      # its recordings folders, as FusionPBX's --defaults makes them
+    assert (rec / "archive").is_dir() and oct(rec.stat().st_mode & 0o777) == oct((rec / "archive").stat().st_mode & 0o777) == "0o750"
     assert (agent["tmp"] / "state" / "domains").read_text() == "new.test\n" and call(agent, "POST", "/v1/live", body)[0] == 200
     assert call(agent, "POST", "/v1/domain/add", {"domain_name": "x.test"})[1]["added"] is False     # already the operator's
     assert call(agent, "POST", "/v1/domain/add", {"domain_name": "b.test"})[1]["added"] is True
@@ -264,11 +268,15 @@ def test_an_added_domain_is_then_one_this_engine_manages_and_its_cache_is_cleare
     for bad in ("X Y", "../x", "a..b", 5):
         assert call(agent, "POST", "/v1/domain/add", {"domain_name": bad})[0] == 400
     # the undo: gone from the list (and its cache), never a domain the operator listed
+    (agent["tmp"] / "recordings" / "b.test" / "archive" / "kept.wav").write_bytes(b"RIFF")      # a recording is never deleted by an undo
     assert call(agent, "POST", "/v1/domain/remove", body) == (200, {"domain": "new.test", "removed": True, "cleared": 0})
+    assert not rec.exists()
     assert call(agent, "POST", "/v1/domain/remove", body) == (200, {"domain": "new.test", "removed": False, "cleared": 0})
     assert call(agent, "POST", "/v1/live", body)[0] == 400 and (agent["tmp"] / "state" / "domains").read_text() == "b.test\n"
     code, r = call(agent, "POST", "/v1/domain/remove", {"domain_name": "x.test"})
     assert code == 400 and "VOX_AGENT_DOMAINS" in r["error"]
+    assert call(agent, "POST", "/v1/domain/remove", {"domain_name": "b.test"})[1]["removed"] is True
+    assert (agent["tmp"] / "recordings" / "b.test" / "archive" / "kept.wav").exists()
     (agent["tmp"] / "state" / "domains").write_text("b.test\nnot a domain\n\n")      # a line that is not a domain is never taken for one
     assert va._added(agent["cfg"]) == {"b.test"}
 
@@ -860,7 +868,7 @@ def test_photonvoxs_own_client_speaks_to_this_agent(agent):
     a.reload_acl()
     allow_adding(agent, ",".join(path[4:] for _m, path in va.ROUTES))
     assert a.status()["fusionpbx"] is None and a.backup("pre-add-new.test")["tables"] == 2
-    assert a.domain_add("new.test") == {"domain": "new.test", "added": True, "cleared": 0}
+    assert a.domain_add("new.test") == {"domain": "new.test", "added": True, "folders": 2, "cleared": 0}
     assert a.domain_remove("new.test")["removed"] is True
     assert a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543210") == "reached 301" and a.status()["registrations"] == 2
     with pytest.raises(AgentError, match="400"):
