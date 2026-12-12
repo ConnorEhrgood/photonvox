@@ -8,7 +8,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_CALLABLE, NOT_LINKED, endText, noticeText, showNumber, stateText, who } from '../calling/copy'
+import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, endText, noticeText, showNumber, stateText, who } from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge, SoundButton } from '../components/LineStatus'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
@@ -44,8 +44,13 @@ function useNow(running: boolean): number {
   return running ? now : Date.now()
 }
 
-/** The other party by name: their caller ID's name, else a colleague's from the company directory, else the number. */
-const named = (c: LiveCall, names: Record<string, string>): LiveCall => (c.remote.name || !names[c.remote.number] ? c : { ...c, remote: { ...c.remote, name: names[c.remote.number] } })
+/**
+ * The other party by name: their caller ID's name, else the number. A call this person made on one of this organization's lines to one of
+ * its extensions is named from its directory. An incoming call never is: its number is the caller's claim, and an outside caller can send
+ * an extension's number (the gateway does not say which calls are internal).
+ */
+const named = (c: LiveCall, names: Record<string, string>, tid: string): LiveCall =>
+  c.remote.name || c.direction !== 'out' || !c.slot.startsWith(`${tid}:`) || !names[c.remote.number] ? c : { ...c, remote: { ...c.remote, name: names[c.remote.number] } }
 
 export function CallsPage() {
   const calling = useCalling()
@@ -59,11 +64,11 @@ export function CallsPage() {
   const people = sessions.length > 0
   const directory = useLoad(async () => (people ? api.get<{ people: DirectoryEntry[] }>(`/tenants/${tid}/me/directory`) : null), [api, tid, people])
   const names = Object.fromEntries((directory.data?.people ?? []).map((p) => [p.extension, p.name]))
-  const live = (calling?.sessions.flatMap((s) => s.calls) ?? []).map((c) => named(c, names))
+  const live = (calling?.sessions.flatMap((s) => s.calls) ?? []).map((c) => named(c, names, tid))
   const now = useNow(live.length > 0)
   if (!calling) return <><PageHeader title="Calls" /><Loading what="calls" /></>
   const load = calling.lines[tid]
-  const history = calling.sessions.flatMap((s) => s.history).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 50).map((c) => named(c, names))
+  const history = calling.sessions.flatMap((s) => s.history).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 50).map((c) => named(c, names, tid))
   const dialable = sessions.filter((s) => s.deviceId !== undefined && DIALABLE.has(s.phase))
   const lines = load?.status === 'ok' ? load.lines : []
   return (
@@ -75,6 +80,7 @@ export function CallsPage() {
         <div className="ph-banner ph-banner-error pv-emergency" role="alert"><strong>Emergency call</strong> in progress. Stay on the line.</div>
       )}
       {(!load || load.status === 'loading') && <Loading what="your line" />}
+      {load?.status === 'none' && <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : NOT_LINKED}</p></div>}
       {load?.status === 'error' && <ErrorText>{load.error}</ErrorText>}
       {load?.status === 'ok' && lines.length === 0 && <div className="ph-empty"><p>{NOT_LINKED}</p></div>}
       {load?.status === 'ok' && lines.length > 0 && sessions.length === 0 && live.length === 0 && (
@@ -87,7 +93,7 @@ export function CallsPage() {
             {live.map((c) => <CallCard key={c.id} c={c} calling={calling} now={now} directory={c.slot.startsWith(`${tid}:`) ? directory : NO_DIRECTORY} />)}
             {dialable.length > 0 && <Dialer sessions={dialable} calling={calling} />}
           </div>
-          {(dialable.length > 0 || history.length > 0) && <Recent history={history} calling={calling} dialable={dialable} />}
+          {(dialable.length > 0 || history.length > 0) && <Recent history={history} calling={calling} />}
         </div>
       )}
     </>
@@ -260,9 +266,15 @@ function TransferPicker({ c, s, calling, people, onClose }: { c: LiveCall; s: Se
   )
 }
 
-function Recent({ history, calling, dialable }: { history: LiveCall[]; calling: Calling; dialable: SessionView[] }) {
+/**
+ * Recent calls, with "Call back" from the line the call was on, while that line is available here. Never for an emergency call: 911 is
+ * placed from the dialer only, never by a click on a past call.
+ */
+function Recent({ history, calling }: { history: LiveCall[]; calling: Calling }) {
   const [error, setError] = useState<string | null>(null)
-  const from = dialable.find((s) => s.phase === 'available')
+  const back = (c: LiveCall): boolean =>
+    !c.emergency && /^\+?[0-9*#]+$/.test(c.remote.number) && !isEmergencyNumber(c.remote.number)
+    && calling.sessions.some((s) => s.slot === c.slot && s.phase === 'available')
   return (
     <section className="ph-card pv-recent" aria-label="Recent calls">
       <h2 className="pv-h">Recent calls</h2>
@@ -275,9 +287,9 @@ function Recent({ history, calling, dialable }: { history: LiveCall[]; calling: 
                 <strong>{who(c)}</strong>
                 <span className="ph-hint">{c.direction === 'in' ? 'Incoming' : 'Outgoing'} · {new Date(c.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {endText(c)}</span>
               </div>
-              {from && /^\+?[0-9*#]+$/.test(c.remote.number) && (
+              {back(c) && (
                 <button className="ph-btn ph-btn-ghost ph-btn-sm" aria-label={`Call ${who(c)} back`} onClick={() => {
-                  const d = calling.hub.dial(from.slot, c.remote.number)
+                  const d = calling.hub.dial(c.slot, c.remote.number)
                   setError(d.ok ? null : DIAL_TEXT[d.why])
                 }}>Call back</button>
               )}

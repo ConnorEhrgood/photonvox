@@ -377,14 +377,18 @@ export class FakeStore implements KeyStore<unknown> {
   }
 }
 
-/** Web Locks as another tab would see them: `elsewhere` holds a name, steal() takes one from this tab. */
+/**
+ * Web Locks as the browser's tabs see them: `elsewhere` holds a name for a tab that is not under test, steal() takes one from the tab
+ * holding it. Hubs that share one FakeLocks are tabs of one browser: a lock one holds is not available to another, as with `ifAvailable`.
+ */
 export class FakeLocks implements TabLock {
   readonly elsewhere = new Set<string>()
   private readonly held = new Map<string, () => void>()
 
   async acquire(name: string, steal = false): Promise<Held | null> {
-    if (this.elsewhere.has(name) && !steal) return null
+    if ((this.elsewhere.has(name) || this.held.has(name)) && !steal) return null
     this.elsewhere.delete(name)
+    this.held.get(name)?.() // a tab holding it now loses it
     let lose!: () => void
     const lost = new Promise<void>((r) => { lose = r })
     this.held.set(name, lose)

@@ -1,6 +1,6 @@
 import { END_REASONS, STATES, type NoticeCode } from '@photonvox/calling'
 import { describe, expect, it } from 'vitest'
-import { BADGE, ERROR_TEXT, LINE_REASON, duration, endText, micHelp, noticeText, showNumber, stateText, who } from './copy'
+import { BADGE, ERROR_TEXT, LINE_REASON, duration, endText, micHelp, noticeText, setupMore, showNumber, stateText, who } from './copy'
 import type { LiveCall } from './hub'
 
 const call = (o: Partial<LiveCall>): LiveCall => ({ id: 'c', slot: 't1:u', direction: 'out', state: 'active', remote: { number: '201' }, emergency: false, muted: false, startedAt: 0, ...o })
@@ -28,6 +28,14 @@ describe('the softphone’s words', () => {
     expect(endText(call({ reason: 'parked', notice: { code: 'parked', slot: '5902' } }))).toBe('Parked in 5902.')
     expect(endText(call({ reason: 'failed', notice: { code: 'call_failed', error: 'busy' } }))).toBe('The line is busy.')
     expect(endText(call({ reason: 'failed', notice: { code: 'hold_failed' } }))).toBe('The call couldn’t be connected.')
+    expect(endText(call({ reason: 'declined', direction: 'in', micBlocked: true }))).toBe('Missed: the microphone is blocked in this browser.')
+  })
+
+  it('setting up says where calls will ring, for each ring setting (D10)', () => {
+    expect(setupMore('everywhere')).toMatch(/^Calls to your extension ring here while this page is open, as well as on your desk phone\./)
+    expect(setupMore('app')).toMatch(/ring here while this page is open, not on a desk phone\./)
+    expect(setupMore('desk')).toMatch(/^You can make calls from here\. Calls to your extension ring only on your desk phone/)
+    for (const r of ['everywhere', 'app', 'desk'] as const) expect(setupMore(r)).toMatch(/The browser will ask to use your microphone\.$/)
   })
 
   it('every state reads in words, and an answered call shows its time', () => {

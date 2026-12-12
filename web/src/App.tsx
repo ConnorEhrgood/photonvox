@@ -4,8 +4,9 @@ import { useAuth } from './auth/AuthContext'
 import { DevTokenPage } from './auth/DevTokenPage'
 import { OrgRoute, orgPath, rememberedTenant, TenantProvider, ToCurrentOrg, useTenant } from './auth/TenantContext'
 import { isIntegrator, Layout } from './components/Layout'
-import { CallingProvider } from './calling/CallingProvider'
+import { CallingProvider, useCalling } from './calling/CallingProvider'
 import type { CallingDeps } from './calling/deps'
+import { SignInAfterCall } from './components/CallBanner'
 import { CallsPage } from './pages/Calls'
 import { MyPhonePage } from './pages/MyPhone'
 import { CustomersPage } from './pages/Customers'
@@ -29,10 +30,24 @@ import { EntryPage } from './pages/Entry'
 
 /** Everything but the auth routes needs a session. Signed out: straight to PhotonID with the deep link kept (the suite's sign-in contract, ph-auth).
  *  A 401 just after signing in, and any 403, are pages here: never another redirect. The browser softphone sits above every organization's
- *  pages, so a call survives navigation and organization switches (docs/A1-PLAN.md §13.2); `calling` replaces the browser in tests. */
+ *  pages, so a call survives navigation and organization switches (docs/A1-PLAN.md §13.2), and above the sign-in's own states, so a call
+ *  also survives the sign-in ending (a refused token renewal, a deactivated person): `calling` replaces the browser in tests. */
 function Protected({ calling }: { calling?: CallingDeps }) {
+  return (
+    <CallingProvider deps={calling}>
+      <SignedIn />
+    </CallingProvider>
+  )
+}
+
+function SignedIn() {
   const { status, error, source, signIn, signOut } = useAuth()
+  const calling = useCalling()
   const out = () => void signOut()
+  // A call in progress holds every page but the app itself: leaving for PhotonID would cut it (a 911 call above all, D15). Ringing alone
+  // holds nothing (the desk phone rings on).
+  const onCall = calling?.sessions.some((s) => s.calls.some((c) => c.state !== 'ringing_in')) ?? false
+  if (status !== 'ready' && onCall && calling) return <SignInAfterCall calling={calling} logo={logo} />
   if (status === 'loading') return <SigningIn logo={logo} title="Loading" hint="Opening PhotonVox." />
   if (status === 'signedOut') {
     if (source.supportsPaste) return <Navigate to="/login" replace /> // development builds: the paste-a-token page
@@ -44,11 +59,9 @@ function Protected({ calling }: { calling?: CallingDeps }) {
   if (status === 'signOutFailed') return <div className="ph-auth"><div className="ph-card"><h1>Sign out</h1><p className="ph-error" role="alert">Sign-out did not complete. Try again.</p><button className="ph-btn" onClick={out}>Try again</button></div></div>
   if (status === 'error') return <div className="ph-auth"><div className="ph-card"><h1>Something went wrong</h1><p className="ph-error">{error}</p><button className="ph-btn" onClick={() => location.reload()}>Try again</button></div></div>
   return (
-    <CallingProvider deps={calling}>
-      <TenantProvider>
-        <Outlet />
-      </TenantProvider>
-    </CallingProvider>
+    <TenantProvider>
+      <Outlet />
+    </TenantProvider>
   )
 }
 

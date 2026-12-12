@@ -3,7 +3,7 @@
 
 import { useState } from 'react'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { BADGE, LINE_REASON, MIC_BLOCKED, PHASE_TEXT, SETUP, SETUP_MORE, SOUND, micHelp } from '../calling/copy'
+import { BADGE, LINE_REASON, MIC_BLOCKED, PHASE_TEXT, SETUP, SOUND, micHelp, setupMore } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { ErrorText, StatusBadge } from './ui'
 
@@ -39,7 +39,7 @@ export function LineStatus({ s }: { s: SessionView }) {
       {setup ? (
         <>
           <p><strong>{SETUP}</strong></p>
-          <p className="ph-hint">{SETUP_MORE}</p>
+          <p className="ph-hint">{setupMore(s.line.ring)}</p>
           {calling.microphone === 'denied' && <MicBlocked calling={calling} />}
           <ErrorText>{s.error}</ErrorText>
           <button className="ph-btn" disabled={s.phase === 'enrolling' || busy} onClick={() => run(() => hub.enroll(s.slot))}>

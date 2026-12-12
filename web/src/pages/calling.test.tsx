@@ -3,9 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
 import type { AppDevice, Line, Links, PairingCode } from '../api/types'
-import { FAKE_URL, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
+import { FAKE_URL, FakeGateway, fakeCalling, type FakeCalling } from '../calling/fakeEngine'
 import { lockName } from '../calling/lock'
-import { meWith, OWNER, renderApp, USER } from '../test/helpers'
+import { FakeSource, meWith, OWNER, renderApp, USER } from '../test/helpers'
 
 // The browser softphone through the whole app (docs/A1-PLAN.md §13.5): the real SignalingClient and CallingEngine of @photonvox/calling
 // against the scripted gateway of src/calling/fakeEngine.ts, and vox-api's routes as P2 shapes them (fakeFetch).
@@ -15,8 +15,16 @@ const DEVICE_ID = '6a9e2f14-3b7c-4d18-a5e0-0000000000b0'
 const DIRECTORY = { people: [{ user: 'u-ada', name: 'Ada Front', extension: '100', site_name: 'Main office' }, { user: 'u-bo', name: 'Bo User', extension: '201', site_name: 'Main office' },
   { user: 'u-cy', name: 'Cy Annex', extension: '200', site_name: 'Annex' }] }
 
+/** The scripted gateways of this test: after it, each must have refused nothing the device sent (every frame passed the contract's guard). */
+let gateways: FakeGateway[] = []
+afterEach(() => {
+  for (const g of gateways) expect(g.refused).toEqual([])
+  gateways = []
+})
+
 function app(route: string, o: { f?: FakeCalling; lines?: Line[]; me?: ReturnType<typeof meWith>; routes?: Record<string, unknown>; enrolled?: boolean } = {}) {
   const f = o.f ?? fakeCalling()
+  gateways.push(f.gateway)
   if (o.enrolled !== false && !o.f) f.enrolled('t1', 'u-bo', DEVICE_ID)
   const r = renderApp(<App calling={f.deps} />, {
     route, me: o.me ?? meWith(USER), bare: true,
@@ -56,10 +64,20 @@ describe('who sees calling', () => {
     expect(nav()).not.toContain('My phone')
   })
 
-  it('partner staff hold no lines: nothing is asked for them', async () => {
-    const { calls } = app('/org/t1/calls', { me: meWith({ ...OWNER, source: 'partner' }) })
+  it('partner staff hold no lines: nothing is asked for them, and Calls and My phone say so instead of loading', async () => {
+    const partner = meWith({ ...OWNER, source: 'partner' })
+    const { calls } = app('/org/t1/calls', { me: partner })
     expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    expect(await screen.findByText('You have access to this organization through a partner, so no PhotonVox phone here is yours.')).toBeInTheDocument()
+    expect(screen.queryByText(/Loading/)).toBeNull()
     expect(calls.some((c) => c.path.endsWith('/me/lines'))).toBe(false)
+  })
+
+  it('partner staff on My phone are told the same, and see their own devices', async () => {
+    app('/org/t1/my-phone', { me: meWith({ ...OWNER, source: 'partner' }), routes: { 'GET /me/devices': { devices: [] } } })
+    expect(await screen.findByText('You have access to this organization through a partner, so no PhotonVox phone here is yours.')).toBeInTheDocument()
+    expect(screen.queryByText('Loading your phone…')).toBeNull()
+    expect(await screen.findByText('None yet.')).toBeInTheDocument()
   })
 })
 
@@ -558,7 +576,7 @@ describe('more of the softphone', () => {
   it('a development build with VITE_FAKE_CALLING loads the fake (and the page waits for it)', async () => {
     vi.stubEnv('VITE_FAKE_CALLING', '1')
     renderApp(<App />, { route: '/org/t1/calls', me: meWith(USER), bare: true, routes: { 'GET /tenants/t1/me/lines': { lines: [LINE] } } })
-    // Calls shows "Loading calls…" until the fake's module is in; then the fake, against the build's own (empty) gateway list.
+    // The fake's module loads while the sign-in does (the provider sits above it); then the fake, against the build's own (empty) gateway list.
     expect(await screen.findByText('Calling isn’t available in this build.')).toBeInTheDocument()
   })
 
@@ -583,3 +601,149 @@ describe('more of the softphone', () => {
   })
 })
 
+
+// ---- review fixes (2026-12-12) ----
+
+describe('the softphone after review', () => {
+  it('"Turn on calls" says where calls will ring, as the line’s ring setting says', async () => {
+    app('/org/t1/calls', { enrolled: false, lines: [{ ...LINE, ring: 'desk' }] })
+    expect(await screen.findByText(/Calls to your extension ring only on your desk phone/)).toBeInTheDocument()
+    expect(screen.queryByText(/as well as on your desk phone/)).toBeNull()
+  })
+
+  it('an app-only line is told it does not ring a desk phone', async () => {
+    app('/org/t1/calls', { enrolled: false, lines: [{ ...LINE, ring: 'app' }] })
+    expect(await screen.findByText(/ring here while this page is open, not on a desk phone/)).toBeInTheDocument()
+  })
+
+  it('an incoming call is never named from the directory; a call you make to an extension is', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    const id = f.gateway.ring({ number: '100' }) // an outside caller can send an extension's number
+    const card = await screen.findByRole('article', { name: 'Call with 100' }, { timeout: 3000 })
+    expect(within(card).queryByText('Ada Front')).toBeNull()
+    await userEvent.click(within(card).getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(f.gateway.received.some((m) => m.type === 'decline' && m.body.call_id === id)).toBe(true))
+    const dial = screen.getByRole('form', { name: 'Dial' })
+    await userEvent.type(within(dial).getByLabelText('Number to call'), '100')
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
+    expect(await call('Ada Front')).toBeInTheDocument()
+  })
+
+  it('a 911 call in recent calls offers no "Call back": 911 goes from the dialer only', async () => {
+    const { f } = app('/org/t1/calls')
+    await available()
+    await userEvent.type(within(screen.getByRole('form', { name: 'Dial' })).getByLabelText('Number to call'), '911')
+    await userEvent.click(screen.getByRole('button', { name: 'Call 911' }))
+    await userEvent.click(within(await call('911')).getByRole('button', { name: 'Hang up' }))
+    const id = f.gateway.ring({ number: '+17245550123' })
+    await call('(724) 555-0123')
+    f.gateway.cancel(id, 'caller_gone')
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    await within(recent).findByText(/Missed call\./)
+    await within(recent).findByText(/Outgoing · .* · You hung up\./)
+    expect(within(recent).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Call (724) 555-0123 back'])
+  })
+
+  it('a person linked in two organizations: names come from the line’s own organization, and "Call back" uses the call’s own line', async () => {
+    const f = fakeCalling()
+    const URL2 = `${FAKE_URL}2`
+    const g2 = new FakeGateway()
+    gateways.push(f.gateway, g2)
+    const deps = { ...f.deps, transport: { open: (url: string, p: string) => (url === URL2 ? g2 : f.gateway).open(url, p) } }
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    f.enrolled('t2', 'u-bo2', '6a9e2f14-3b7c-4d18-a5e0-0000000000b2', URL2)
+    const L2: Line = { ...LINE, phone_system_id: 'ps2', user: 'u-bo2', extension: '301', name: 'Bo Elsewhere', device_url: URL2 }
+    renderApp(<App calling={deps} />, { route: '/org/t2/calls', me: meWith(USER, { ...USER, id: 't2', name: 'Birch Co' }), bare: true, routes: {
+      'GET /tenants/t1/me/lines': { lines: [LINE] }, 'GET /tenants/t2/me/lines': { lines: [L2] },
+      'GET /tenants/t1/me/directory': DIRECTORY, 'GET /tenants/t2/me/directory': { people: [] },
+    } })
+    await waitFor(() => expect(g2.connected && f.gateway.connected).toBe(true), { timeout: 3000 })
+    const dial = await screen.findByRole('form', { name: 'Dial' })
+    await userEvent.type(within(dial).getByLabelText('Number to call'), '100') // Birch Co's 100, on Birch Co's line
+    await userEvent.click(within(dial).getByRole('button', { name: 'Call' }))
+    await call('100')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Customer' }), 't1')
+    await userEvent.click(await within(screen.getAllByRole('navigation')[0]).findByRole('link', { name: /Calls/ }))
+    const card = await call('100') // not Cedar Works' Ada Front
+    await userEvent.click(within(card).getByRole('button', { name: 'Hang up' }))
+    const recent = screen.getByRole('region', { name: 'Recent calls' })
+    await userEvent.click(await within(recent).findByRole('button', { name: 'Call 100 back' }))
+    await waitFor(() => expect(g2.received.filter((m) => m.type === 'call')).toHaveLength(2))
+    expect(f.gateway.received.some((m) => m.type === 'call')).toBe(false)
+  })
+
+  it('this browser cannot be signed out while any call is up on it', async () => {
+    const { f } = app('/org/t1/my-phone', { routes: { 'GET /me/devices': { devices: [dev({})] } } })
+    await available()
+    f.gateway.ring()
+    await userEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Answer' }))
+    const table = await screen.findByRole('table')
+    await waitFor(() => expect(within(table).getByRole('button', { name: 'Sign out' })).toBeDisabled())
+    expect(within(table).getByRole('button', { name: 'Sign out' })).toHaveAttribute('title', 'You can sign out after the call ends.')
+  })
+
+  it('a sign-in that ends during a 911 call keeps the call and its controls; PhotonID waits until it ends (D15)', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-bo', DEVICE_ID)
+    gateways.push(f.gateway)
+    const source = new FakeSource()
+    source.supportsPaste = false // production: signed out means straight to PhotonID
+    renderApp(<App calling={f.deps} />, { route: '/org/t1/calls', me: meWith(USER), bare: true, source, routes: {
+      'GET /tenants/t1/me/lines': { lines: [LINE] }, 'GET /tenants/t1/me/directory': DIRECTORY,
+      'GET /me/devices': () => new Response('{}', { status: 401 }), // PhotonID refused the renewal: the session ended
+    } })
+    await available()
+    await userEvent.type(within(screen.getByRole('form', { name: 'Dial' })).getByLabelText('Number to call'), '911')
+    await userEvent.click(screen.getByRole('button', { name: 'Call 911' }))
+    await call('911')
+    await userEvent.click(screen.getByRole('link', { name: 'My phone' }))
+    expect(await screen.findByRole('heading', { name: 'Emergency call in progress' })).toBeInTheDocument()
+    expect(screen.getByText(/your 911 call stays connected/)).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(source.fake.signIn).not.toHaveBeenCalled()
+    expect(f.gateway.connected).toBe(true)
+    expect(f.media.made[0].closed).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Hang up' }))
+    await waitFor(() => expect(source.fake.signIn).toHaveBeenCalledTimes(1))
+    expect(f.gateway.received.filter((m) => m.type === 'bye')).toHaveLength(1)
+    expect(f.media.made[0].closed).toBe(true)
+    await waitFor(() => expect(f.gateway.connected).toBe(false))
+  })
+
+  it('the same holds an ordinary call; ringing alone holds nothing', async () => {
+    const { f } = app('/org/t1/calls', { routes: { 'GET /me/devices': () => new Response('{}', { status: 401 }) } })
+    await available()
+    f.gateway.ring()
+    await userEvent.click(within(await call()).getByRole('button', { name: 'Answer' }))
+    await userEvent.click(screen.getByRole('link', { name: 'My phone' }))
+    expect(await screen.findByRole('heading', { name: 'You’re on a call' })).toBeInTheDocument()
+    expect(screen.getByText(/Your call stays connected/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Hang up' }))
+    expect(await screen.findByRole('heading', { name: 'Developer sign-in' })).toBeInTheDocument()
+    await waitFor(() => expect(f.gateway.connected).toBe(false))
+  })
+
+  it('Sign out waits for a 911 call; with an ordinary call it hangs up first', async () => {
+    const { f, source } = app('/org/t1/calls')
+    await available()
+    const signOut = async () => {
+      await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }))
+    }
+    await userEvent.type(within(screen.getByRole('form', { name: 'Dial' })).getByLabelText('Number to call'), '911')
+    await userEvent.click(screen.getByRole('button', { name: 'Call 911' }))
+    const emergency = await call('911')
+    await signOut()
+    expect(await screen.findByText('You can sign out after the 911 call ends. Stay on the line.')).toBeInTheDocument()
+    expect(source.signOut).not.toHaveBeenCalled()
+    await userEvent.click(within(emergency).getByRole('button', { name: 'Hang up' }))
+    await waitFor(() => expect(screen.queryByText(/You can sign out after the 911 call/)).toBeNull())
+    f.gateway.ring()
+    await userEvent.click(within(await call()).getByRole('button', { name: 'Answer' }))
+    await waitFor(() => expect(f.media.made).toHaveLength(2))
+    await signOut()
+    await waitFor(() => expect(source.signOut).toHaveBeenCalledTimes(1))
+    expect(f.gateway.received.filter((m) => m.type === 'bye')).toHaveLength(2)
+  })
+})

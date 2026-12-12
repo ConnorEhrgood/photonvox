@@ -8,6 +8,10 @@
 //     the device (Web Lock) → client.start().
 // The gateway signs a device out with 4410: the engine says `wipe` once no emergency call is left, and the key is deleted. 4401 is never a
 // wipe (it proves nothing): after 60 s the device is "not recognized" and can be set up again.
+//
+// A call is never left without its controls: a session is shut only once its ordinary calls have been ended cleanly (the gateway told, the
+// peer closed), and never while it holds an emergency call (D15). A session whose line or organization goes away, or whose page lets the hub
+// go, while a call is up stays until that call ends ("retiring").
 
 import {
   BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SignalingClient, VERSION, base64url, enrollProof, route, slotOf,
@@ -16,8 +20,9 @@ import type { ActionResult, CallView, DeviceRecord, LineState as GatewayLine, No
 import { ApiError, type Api } from '../api/client'
 import type { Enrolled, Line, TenantAccess } from '../api/types'
 import { wsOrigin } from '../config'
+import { SETTING_UP_ELSEWHERE } from './copy'
 import type { BrowserInfo, CallingDeps } from './deps'
-import { lockName, type Held } from './lock'
+import { enrollLockName, lockName, type Held } from './lock'
 
 /** Where a line stands in this browser. */
 export type Phase =
@@ -37,6 +42,8 @@ export type Phase =
 /** A call as the pages show it: the engine's view, which line it is on, its last notice, and when it started, was answered and ended. */
 export interface LiveCall extends CallView {
   slot: string
+  /** Declined busy on this device at once because the microphone is blocked here (it never rang). */
+  micBlocked?: true
   /** The call's last notice and when it came: the pages show most for a few seconds (NOTICE_MS). */
   notice?: Notice
   noticeAt?: number
@@ -63,7 +70,8 @@ export interface SessionView {
   error?: string
 }
 
-export type LinesLoad = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ok'; lines: Line[] }
+/** `none`: no lines are read in this organization (partner staff and other grants that are not direct hold none, D7). */
+export type LinesLoad = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ok'; lines: Line[] } | { status: 'none' }
 
 export interface Snapshot {
   /** Your lines, by organization id. */
@@ -95,9 +103,9 @@ export function isEmergencyNumber(typed: string): boolean {
   return a === 'voip911' || a === 'handoff'
 }
 
+const ownsLines = (t: TenantAccess): boolean => t.source === 'direct' && t.capabilities.includes('vox.self.manage')
 /** The organizations whose lines this page loads: where the person may use their own phone as a direct member. */
-export const lineTenants = (tenants: readonly TenantAccess[]): TenantAccess[] =>
-  tenants.filter((t) => t.source === 'direct' && t.capabilities.includes('vox.self.manage'))
+export const lineTenants = (tenants: readonly TenantAccess[]): TenantAccess[] => tenants.filter(ownsLines)
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 /** For a request whose failure changes nothing (a best-effort sign-out, a key store that is already gone). */
@@ -127,8 +135,14 @@ class Session {
   readonly times = new Map<string, Times>()
   /** consultation call → the held call an attended transfer would hand over */
   readonly consults = new Map<string, string>()
+  /** Incoming calls declined busy at once, never shown as ringing: the microphone is blocked, or the session is closing. */
+  readonly refused = new Map<string, 'microphone' | 'closing'>()
+  /** Devices this session let go (signed out here or by the gateway): a stored record of one of them is never taken up again. */
+  readonly dropped = new Set<string>()
   error: string | undefined
   offs: (() => void)[] = []
+  /** Its line or organization went away, or the page let the hub go, while a call was up: it closes once no call is left. */
+  retiring = false
   closed = false
 
   constructor(tenantId: string, line: Line) {
@@ -200,8 +214,12 @@ export class Hub {
 
   // ---- the person's actions ----
 
-  /** "Turn on calls in this browser": the microphone, a new key, the enrollment (POST /tenants/{tid}/me/devices), then the session. Never
-   *  while a call is still up on the line here (an emergency call outlives a sign-out, D15): setting up again would drop its session. */
+  /**
+   * "Turn on calls in this browser": the microphone, a new key, the enrollment (POST /tenants/{tid}/me/devices), then the session. Never
+   * while a call is still up on the line here (an emergency call outlives a sign-out, D15): setting up again would drop its session.
+   * One setup per line in this browser at a time (Web Lock `photonvox-enroll:<slot>`): a tab whose line another tab is setting up now is
+   * told so, and a device another tab has set up meanwhile is taken up here instead of enrolling a second one.
+   */
   async enroll(slot: string): Promise<void> {
     const s = this.sessions.get(slot)
     const api = this.api
@@ -212,6 +230,31 @@ export class Hub {
     s.fixed = 'enrolling'
     s.error = undefined
     this.changed()
+    const setup = await this.deps.locks.acquire(enrollLockName(s.slot))
+    if (setup === null || s.closed) {
+      setup?.release()
+      s.fixed = 'not_enrolled'
+      s.error = setup === null ? SETTING_UP_ELSEWHERE : undefined
+      return this.changed()
+    }
+    try {
+      await this.setUp(s, api, old)
+    } finally {
+      setup.release()
+    }
+  }
+
+  private async setUp(s: Session, api: Api, old: string | undefined): Promise<void> {
+    let stored: DeviceRecord<unknown> | undefined
+    try {
+      stored = await this.deps.store.get(s.slot)
+    } catch (e) {
+      return this.fix(s, storeFailure(e))
+    }
+    if (stored !== undefined && stored.device_id !== old && !s.dropped.has(stored.device_id)) {
+      if (!s.closed) await this.open(s, stored) // another tab of this browser set the line up meanwhile: one device, run by one tab
+      return
+    }
     let enrolled: Enrolled | undefined
     try {
       const asked = await this.deps.microphone.ask()
@@ -232,7 +275,10 @@ export class Hub {
       })
       const record: DeviceRecord<unknown> = { device_id: enrolled.device_id, gateway_url: enrolled.gateway_url, keys, created_at: new Date(this.deps.clock.now()).toISOString() }
       await this.deps.store.put(s.slot, record)
-      if (old !== undefined) void api.del(`/me/devices/${old}`).catch(ignore)
+      if (old !== undefined) {
+        s.dropped.add(old)
+        void api.del(`/me/devices/${old}`).catch(ignore)
+      }
       if (!s.closed) await this.open(s, record)
     } catch (e) {
       // Enrolled but not kept (the key store failed): sign the new device out again, so it does not count against the line's ten.
@@ -255,12 +301,15 @@ export class Hub {
     this.changed()
   }
 
-  /** Signs this browser's device out (DELETE /me/devices/{id}) and deletes its key here. Not during a 911 call (the page says so). */
+  /** Signs this browser's device out (DELETE /me/devices/{id}) and deletes its key here. Not while a call is up on it (the page says so). */
   async signOutHere(slot: string): Promise<void> {
     const s = this.sessions.get(slot)
     const id = s?.record?.device_id
-    if (s === undefined || id === undefined || this.api === undefined || s.calls.some((c) => c.emergency)) return
+    if (s === undefined || id === undefined || this.api === undefined || s.calls.length > 0) return
     await this.api.del(`/me/devices/${id}`)
+    s.dropped.add(id)
+    // A 911 call placed meanwhile keeps the session: the gateway's sign-out (4410) deletes the key once the call ends (D15).
+    if (s.calls.some((c) => c.emergency)) return
     this.shut(s)
     await this.deps.store.remove(s.slot).catch(ignore)
     s.record = undefined
@@ -340,6 +389,11 @@ export class Hub {
     this.deps.ringer.unlock()
   }
 
+  /** Ends every ordinary call cleanly, as the page is about to leave (a sign-out). An emergency call is never ended here. */
+  endCalls(): void {
+    for (const s of this.sessions.values()) this.endOrdinary(s)
+  }
+
   /** The device ids this browser holds, to mark "This browser" in a device list. */
   localDevices(): Set<string> {
     return new Set([...this.sessions.values()].flatMap((s) => (s.record ? [s.record.device_id] : [])))
@@ -355,22 +409,28 @@ export class Hub {
     this.sync()
   }
 
+  /** The page let the hub go: ordinary calls end cleanly and the sessions close; one that holds an emergency call stays until it ends (D15). */
   private detach(): void {
     this.attached = false
     for (const off of this.offs.splice(0)) off()
-    for (const s of [...this.sessions.values()]) this.close(s)
+    for (const s of [...this.sessions.values()]) {
+      if (s.calls.some((c) => c.emergency)) {
+        this.endOrdinary(s)
+        s.retiring = true
+      } else this.close(s)
+    }
     this.lines.clear()
-    this.deps.ringer.close()
+    if (this.sessions.size === 0) this.deps.ringer.close()
     this.changed()
   }
 
-  /** Loads the lines of organizations new to the list; forgets those gone from it. */
+  /** Loads the lines of organizations new to the list; forgets those gone from it (a session there that holds a call stays until it ends). */
   private sync(): void {
     const ids = new Set(lineTenants(this.tenants).map((t) => t.id))
     for (const id of [...this.lines.keys()]) {
       if (ids.has(id)) continue
       this.lines.delete(id)
-      for (const s of [...this.sessions.values()]) if (s.tenantId === id) this.close(s)
+      for (const s of [...this.sessions.values()]) if (s.tenantId === id) this.retire(s)
     }
     for (const id of ids) if (!this.lines.has(id)) void this.load(id)
     this.changed()
@@ -396,16 +456,15 @@ export class Hub {
     this.changed()
   }
 
-  /** A session for each line a device can use now; a session whose line is gone ends, unless a call is still up on it. */
+  /** A session for each line a device can use now; a session whose line is gone ends, once no call is up on it. */
   private place(tenantId: string, lines: readonly Line[]): void {
     const usable = new Map(lines.filter((l) => l.state === 'ready' && l.device_url).map((l) => [slotOf(tenantId, l.user), l]))
-    for (const s of [...this.sessions.values()]) {
-      if (s.tenantId === tenantId && !usable.has(s.slot) && s.calls.length === 0) this.close(s)
-    }
+    for (const s of [...this.sessions.values()]) if (s.tenantId === tenantId && !usable.has(s.slot)) this.retire(s)
     for (const [slot, line] of usable) {
       const s = this.sessions.get(slot)
       if (s !== undefined) {
         s.line = line
+        s.retiring = false
         continue
       }
       const fresh = new Session(tenantId, line)
@@ -539,13 +598,35 @@ export class Hub {
     // Only what the page can still show is kept: the live calls and the engine's last 50.
     const kept = new Set([...calls, ...s.history].map((c) => c.id))
     for (const m of [s.times, s.notices]) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
+    for (const id of [...s.refused.keys()]) if (!kept.has(id)) s.refused.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
     for (const [consult, original] of [...s.consults]) if (!live.has(consult) || !live.has(original)) s.consults.delete(consult)
+    if (this.mic === 'denied' || s.retiring) this.refuseRinging(s)
+    // (after the engine has finished this change: its listeners run in the middle of one)
+    if (s.retiring && calls.length === 0) {
+      queueMicrotask(() => {
+        if (!s.retiring || s.calls.length > 0 || s.closed) return
+        this.close(s)
+        this.changed()
+      })
+    }
     this.tones()
+  }
+
+  /**
+   * With the microphone blocked a call cannot be answered here (§13.3: calls stay off), and a closing session only finishes the calls it
+   * has. Each call that rings is declined busy on this device at once, so the desk phone rings on, nothing rings out loud here and no
+   * Answer is offered. (After the engine's change, as above.)
+   */
+  private refuseRinging(s: Session): void {
+    const ringing = s.calls.filter((c) => c.state === 'ringing_in' && !s.refused.has(c.id)).map((c) => c.id)
+    for (const id of ringing) s.refused.set(id, this.mic === 'denied' ? 'microphone' : 'closing')
+    if (ringing.length > 0) queueMicrotask(() => { for (const id of ringing) s.engine?.decline(id, 'busy') })
   }
 
   /** The gateway signed this device out and no emergency call is left: its key goes. */
   private async wiped(s: Session): Promise<void> {
+    if (s.record !== undefined) s.dropped.add(s.record.device_id)
     this.shut(s)
     s.record = undefined
     s.fixed = 'signed_out'
@@ -553,15 +634,33 @@ export class Hub {
     await this.deps.store.remove(s.slot).catch(ignore) // a key left behind is refused (4410) again on the next connect
   }
 
-  /** Stops the device's client and engine (calls are left as they are) and lets the tab lock go. */
+  /** Hangs up the session's ordinary calls (a call ringing here is declined busy, so the desk phone rings on). Never an emergency call. */
+  private endOrdinary(s: Session): void {
+    const e = s.engine
+    if (e === undefined) return
+    for (const c of e.list()) {
+      if (c.emergency || c.state === 'ending') continue
+      if (c.state === 'ringing_in') e.decline(c.id, 'busy')
+      else e.hangup(c.id)
+    }
+  }
+
+  /**
+   * Stops the device's client and engine and lets the tab lock go. Its ordinary calls are ended first, while the hub still hears the engine:
+   * the gateway is told (bye, cancel or decline) and each peer closes, and the client's stop settles every ack still owed. Never called on a
+   * session that holds an emergency call (D15: the callers keep those sessions).
+   */
   private shut(s: Session): void {
+    this.endOrdinary(s)
+    s.client?.stop()
     for (const off of s.offs.splice(0)) off()
     s.engine?.dispose()
-    s.client?.stop()
     s.held?.release()
     s.held = undefined
     s.client = undefined
     s.engine = undefined
+    s.calls = []
+    s.consults.clear()
     s.tone = 'off'
     this.tones()
   }
@@ -570,19 +669,32 @@ export class Hub {
     s.closed = true
     this.shut(s)
     this.sessions.delete(s.slot)
+    if (!this.attached && this.sessions.size === 0) this.deps.ringer.close()
+  }
+
+  /** A session whose line or organization is gone: it closes now, or once no call is left on it. */
+  private retire(s: Session): void {
+    if (s.calls.length === 0) return this.close(s)
+    s.retiring = true
+    this.refuseRinging(s)
   }
 
   private micChanged(p: Permission): void {
     if (p === this.mic) return
     this.mic = p
-    if (p !== 'denied') for (const s of this.sessions.values()) if (s.waitingFor === 'mic_denied') void this.activate(s)
-    this.changed()
+    if (p === 'denied') for (const s of this.sessions.values()) this.refuseRinging(s)
+    else for (const s of this.sessions.values()) if (s.waitingFor === 'mic_denied') void this.activate(s)
+    this.tones()
   }
 
-  /** One sound for the page: a ring anywhere rings (a call-waiting beep while a call is up anywhere), then ringback. */
+  /**
+   * One sound for the page: a ring anywhere rings (a call-waiting beep while a call is up anywhere), then ringback. Nothing rings with the
+   * microphone blocked (those calls are declined, above), nor once the page has let the hub go (no one could answer here; the call rings on
+   * elsewhere, or times out).
+   */
   private tones(): void {
     const all = [...this.sessions.values()]
-    const tones = all.map((s) => s.tone)
+    const tones = all.map((s) => s.tone).filter((t) => (this.mic !== 'denied' && this.attached) || t === 'ringback')
     const answered = all.some((s) => s.calls.some(isAnswered))
     const t: Tone = tones.includes('ring') ? (answered ? 'waiting' : 'ring') : tones.includes('waiting') ? 'waiting' : tones.includes('ringback') ? 'ringback' : 'off'
     this.deps.ringer.play(t)
@@ -599,6 +711,8 @@ export class Hub {
   private phase(s: Session): Phase {
     const c = s.client
     if (s.fixed !== undefined || c === undefined) return s.fixed ?? 'loading' // (no client: only between shutting one and saying why)
+    // Blocked after the session started (or a 911 call started it): calls stay off, though the client runs on so 911 still goes through.
+    if (this.mic === 'denied' && (c.state === 'ready' || c.state === 'connecting' || c.state === 'waiting')) return 'mic_denied'
     switch (c.state) {
       case 'signed_out': return 'signed_out'
       case 'not_recognized': return 'not_recognized'
@@ -616,21 +730,23 @@ export class Hub {
       const original = s.consults.get(c.id)
       return {
         ...c, slot: s.slot, ...(n ? { notice: n.notice, noticeAt: n.at } : {}), ...(original ? { consultFor: original } : {}),
-        ...(s.times.get(c.id) as Times),
+        ...(s.refused.get(c.id) === 'microphone' ? { micBlocked: true } : {}), ...(s.times.get(c.id) as Times),
       }
     }
     const c = s.client
     return {
       slot: s.slot, tenantId: s.tenantId, line: s.line, phase: this.phase(s), deviceId: s.record?.device_id, gatewayLine: c?.current?.line,
       features: { hold: c?.has('hold') ?? false, transfer: c?.has('transfer') ?? false, park: c?.has('park') ?? false },
-      calls: s.calls.map(live), history: s.history.map(live), ...(s.error ? { error: s.error } : {}),
+      calls: s.calls.filter((x) => !s.refused.has(x.id)).map(live), history: s.history.map(live), ...(s.error ? { error: s.error } : {}),
     }
   }
 
   private build(): Snapshot {
     const sessions = [...this.sessions.values()].map((s) => this.view(s))
+    // Organizations where no lines are read (a partner's or other grant that is not direct) say so, rather than loading for ever.
+    const none = this.attached ? this.tenants.filter((t) => !ownsLines(t)).map((t) => [t.id, { status: 'none' } as LinesLoad]) : []
     return {
-      lines: Object.fromEntries(this.lines), sessions, microphone: this.mic,
+      lines: { ...Object.fromEntries(none), ...Object.fromEntries(this.lines) }, sessions, microphone: this.mic,
       soundLocked: sessions.some((s) => s.phase === 'available') && this.deps.ringer.locked(),
     }
   }

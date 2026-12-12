@@ -7,7 +7,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
 import type { AppDevice, Line } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_CALLABLE, NOT_LINKED } from '../calling/copy'
+import { NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge } from '../components/LineStatus'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
@@ -29,6 +29,7 @@ export function MyPhonePage() {
       <PageHeader title="My phone" />
       {!load || load.status === 'loading' ? <Loading what="your phone" />
         : load.status === 'error' ? <ErrorText>{load.error}</ErrorText>
+        : load.status === 'none' ? <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : NOT_LINKED}</p></div>
         : load.lines.length === 0 ? <div className="ph-empty"><p>{NOT_LINKED}</p></div>
         : (
           <section aria-label="Your lines" className="pv-lines">
@@ -94,7 +95,9 @@ function MyDevices({ calling }: { calling: Calling | null }) {
             <thead><tr><th>Device</th>{orgs.size > 1 && <th>Organization</th>}<th>Added</th><th>Last used</th><th /></tr></thead>
             <tbody>
               {active.map((d) => {
-                const emergency = here(d.id)?.calls.some((c) => c.emergency) ?? false
+                // Not while a call is up on this browser's device: signing it out would end that call (and never a 911 call, D15).
+                const up = here(d.id)?.calls ?? []
+                const held = up.length === 0 ? undefined : up.some((c) => c.emergency) ? 'You can sign out after the 911 call ends.' : 'You can sign out after the call ends.'
                 return (
                   <tr key={d.id}>
                     <td data-label="Device" className="pv-who">
@@ -105,7 +108,7 @@ function MyDevices({ calling }: { calling: Calling | null }) {
                     <td data-label="Added">{new Date(d.created_at).toLocaleDateString()}</td>
                     <td data-label="Last used">{d.last_seen_at ? ago(d.last_seen_at) : '—'}</td>
                     <td data-label="">
-                      <button className="ph-btn ph-btn-secondary ph-btn-sm" disabled={busy === d.id || emergency} title={emergency ? 'You can sign out after the 911 call ends.' : undefined}
+                      <button className="ph-btn ph-btn-secondary ph-btn-sm" disabled={busy === d.id || held !== undefined} title={held}
                         onClick={() => void signOut(d)}>Sign out</button>
                     </td>
                   </tr>

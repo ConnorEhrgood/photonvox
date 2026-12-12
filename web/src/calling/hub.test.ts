@@ -29,9 +29,17 @@ function fakeApi(routes: Record<string, unknown | ((body?: unknown) => unknown)>
 }
 
 let hubs: Hub[] = []
-afterEach(() => { for (const h of hubs) (h as unknown as { detach(): void }).detach(); hubs = [] })
+let fakes: FakeCalling[] = []
+afterEach(() => {
+  for (const h of hubs) (h as unknown as { detach(): void }).detach()
+  // Every frame the device sent passed the contract's guard (the fake records any it refuses).
+  for (const f of fakes) expect(f.gateway.refused).toEqual([])
+  hubs = []
+  fakes = []
+})
 
 function start(f: FakeCalling, lines: Line[] | Error = [LINE], tenants: TenantAccess[] = [OWNER], extra: Record<string, unknown> = {}) {
+  fakes.push(f)
   const { api, calls } = fakeApi({ 'GET /tenants/t1/me/lines': lines instanceof Error ? lines : { lines }, ...extra })
   const hub = new Hub(f.deps)
   hubs.push(hub)
@@ -402,8 +410,10 @@ describe('the hub, less often', () => {
     const { hub, phase, session } = start(f, [LINE], [OWNER], {})
     await waitFor(() => expect(phase()).toBe('available'))
     ;(hub as unknown as { api: Api }).api = { get: async () => ({ lines }) } as unknown as Api
-    f.gateway.ring()
+    const id = f.gateway.ring()
     await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    hub.answer(SLOT, id)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
     lines = []
     hub.refresh('t1')
     await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
@@ -511,3 +521,212 @@ describe('a sign-out during a 911 call', () => {
   })
 })
 
+
+describe('a call is never left without its controls (review fixes, 2026-12-12)', () => {
+  const sent = (f: FakeCalling, type: string) => f.gateway.received.filter((m) => m.type === type).map((m) => m.body as { call_id: string; reason?: string })
+
+  it('this browser cannot be signed out while any call is up on it', async () => {
+    const f = fakeCalling()
+    const rec = f.enrolled('t1', 'u-ada')
+    const { hub, phase, session, calls } = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: null })
+    await waitFor(() => expect(phase()).toBe('available'))
+    const id = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('ringing_in'))
+    hub.answer(SLOT, id)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    await hub.signOutHere(SLOT)
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    expect(phase()).toBe('available')
+    expect(f.store.records.size).toBe(1)
+  })
+
+  it('a 911 call placed while the sign-out was on its way keeps the session; the gateway’s sign-out deletes the key after it (D15)', async () => {
+    const f = fakeCalling()
+    const rec = f.enrolled('t1', 'u-ada')
+    let hub: Hub | undefined
+    const t = start(f, [LINE], [OWNER], { [`DELETE /me/devices/${rec.device_id}`]: () => { hub!.dial(SLOT, '911'); return null } })
+    hub = t.hub
+    await waitFor(() => expect(t.phase()).toBe('available'))
+    await hub.signOutHere(SLOT)
+    expect(t.session()!.calls[0]?.emergency).toBe(true)
+    await waitFor(() => expect(t.session()!.calls[0]?.state).toBe('active'))
+    expect(f.gateway.connected).toBe(true)
+    expect(f.store.records.size).toBe(1)
+  })
+
+  it('a session shut with ordinary calls up ends them cleanly: bye or busy sent, peers closed, nothing left on screen', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase, session, release } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    const active = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    hub.answer(SLOT, active)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    const ringing = f.gateway.ring({ number: '+17245550123' })
+    await waitFor(() => expect(session()!.calls).toHaveLength(2))
+    release()
+    await waitFor(() => expect(hub.getSnapshot().sessions).toEqual([]))
+    expect(sent(f, 'bye')).toEqual([{ call_id: active, reason: 'hung_up' }])
+    expect(sent(f, 'decline')).toEqual([{ call_id: ringing, reason: 'busy' }])
+    expect(f.media.made.every((p) => p.closed)).toBe(true)
+    expect(f.gateway.connected).toBe(false)
+    expect(hub.hangup(SLOT, active)).toEqual({ ok: false, reason: 'unknown_call' })
+    expect(f.gateway.refused).toEqual([])
+  })
+
+  it('a hub let go during a 911 call keeps it, ends the ordinary calls, rings nothing, and closes once the 911 call ends (D15)', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase, session, release } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    const ordinary = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    hub.answer(SLOT, ordinary)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    const d = hub.dial(SLOT, '911')
+    expect(d).toMatchObject({ ok: true, emergency: true })
+    await waitFor(() => expect(session()!.calls.find((c) => c.emergency)?.state).toBe('active'))
+    release()
+    await waitFor(() => expect(session()!.calls.map((c) => c.emergency)).toEqual([true]))
+    expect(sent(f, 'bye').map((b) => b.call_id)).toEqual([ordinary])
+    expect(f.gateway.connected).toBe(true)
+    expect(f.media.made.filter((p) => !p.closed)).toHaveLength(1)
+    const late = f.gateway.ring({ number: '+17245550123' }) // no one could answer here: declined busy at once, never rings out loud
+    await waitFor(() => expect(sent(f, 'decline')).toEqual([{ call_id: late, reason: 'busy' }]))
+    expect(session()!.calls.map((c) => c.emergency)).toEqual([true])
+    expect(f.ringer.tone).toBe('off')
+    f.gateway.bye((d as { call: string }).call)
+    await waitFor(() => expect(hub.getSnapshot().sessions).toEqual([]))
+    expect(f.gateway.connected).toBe(false)
+    expect(f.media.made.every((p) => p.closed)).toBe(true)
+  })
+
+  it('an organization gone from the list keeps a session with a call up until the call ends', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, api, phase, session } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    hub.dial(SLOT, '911')
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    hub.setTenants(api, [])
+    await new Promise((r) => setTimeout(r, 10))
+    expect(session()!.calls[0].state).toBe('active')
+    expect(f.gateway.connected).toBe(true)
+    expect(f.media.made[0].closed).toBe(false)
+    hub.hangup(SLOT, session()!.calls[0].id)
+    await waitFor(() => expect(hub.getSnapshot().sessions).toEqual([]))
+    expect(sent(f, 'bye')).toHaveLength(1)
+    expect(f.gateway.connected).toBe(false)
+  })
+
+  it('a line gone from the list keeps its session while a call is up, comes back with the line, and closes once the call ends', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    let lines = [LINE]
+    const { hub, phase, session } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    ;(hub as unknown as { api: Api }).api = { get: async () => ({ lines }) } as unknown as Api
+    const id = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    hub.answer(SLOT, id)
+    await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
+    lines = []
+    hub.refresh('t1')
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
+    const late = f.gateway.ring({ number: '+17245550123' }) // a closing session only finishes its calls: a new one is declined busy
+    await waitFor(() => expect(sent(f, 'decline')).toEqual([{ call_id: late, reason: 'busy' }]))
+    lines = [LINE]
+    hub.refresh('t1') // back: it stays when the call ends
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [LINE] }))
+    lines = []
+    hub.refresh('t1')
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
+    expect(session()).toBeDefined()
+    f.gateway.bye(id)
+    await waitFor(() => expect(session()).toBeUndefined())
+    expect(f.gateway.connected).toBe(false)
+  })
+
+  it('a microphone blocked after the session is up turns calls off: nothing rings, each call is declined busy here, 911 still goes', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase, session } = start(f)
+    await waitFor(() => expect(phase()).toBe('available'))
+    const before = f.gateway.ring()
+    await waitFor(() => expect(session()!.calls).toHaveLength(1))
+    f.microphone.set('denied')
+    expect(phase()).toBe('mic_denied')
+    expect(hub.dial(SLOT, '202')).toEqual({ ok: false, why: 'not_available' })
+    const after = f.gateway.ring({ number: '+17245550123' })
+    await waitFor(() => expect(sent(f, 'decline').map((b) => [b.call_id, b.reason])).toEqual([[before, 'busy'], [after, 'busy']]))
+    expect(session()!.calls).toEqual([])
+    expect(f.ringer.tone).toBe('off')
+    await waitFor(() => expect(session()!.history).toHaveLength(2))
+    expect(session()!.history.every((c) => c.micBlocked)).toBe(true)
+    expect(f.gateway.connected).toBe(true)
+    expect(hub.dial(SLOT, '911')).toMatchObject({ ok: true, emergency: true })
+    await waitFor(() => expect(session()!.calls[0]?.noMicrophone).toBe(true))
+    hub.hangup(SLOT, session()!.calls[0].id)
+    f.microphone.set('granted')
+    await waitFor(() => expect(phase()).toBe('available'))
+  })
+
+  it('two tabs of one browser never enroll one line twice', async () => {
+    const f = fakeCalling() // one browser: the key store and the Web Locks are shared
+    let n = 0
+    const posted = vi.fn(() => ({ device_id: `6a9e2f14-3b7c-4d18-a5e0-00000000000${++n}`, gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } }))
+    const a = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
+    const b = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
+    await waitFor(() => { expect(a.phase()).toBe('not_enrolled'); expect(b.phase()).toBe('not_enrolled') })
+    // B clicks while A is still setting up: told so, and nothing is enrolled
+    const answer = deferred<void>()
+    const ask = f.microphone.ask.bind(f.microphone)
+    f.microphone.ask = async () => { await answer.promise; return ask() }
+    const setting = a.hub.enroll(SLOT)
+    await waitFor(() => expect(a.phase()).toBe('enrolling'))
+    await new Promise((r) => setTimeout(r, 0))
+    await b.hub.enroll(SLOT)
+    expect(b.phase()).toBe('not_enrolled')
+    expect(b.session()!.error).toBe('Calls are being turned on for this line in another tab. Finish there, then come back.')
+    answer.resolve()
+    await setting
+    await waitFor(() => expect(a.phase()).toBe('available'))
+    // B clicks again: A's device is taken up, not a second one made; A's tab runs it
+    await b.hub.enroll(SLOT)
+    await waitFor(() => expect(b.phase()).toBe('other_tab'))
+    expect(posted).toHaveBeenCalledTimes(1)
+    expect(b.session()!.deviceId).toBe(a.session()!.deviceId)
+    expect(f.store.records.get(SLOT)?.device_id).toBe(a.session()!.deviceId)
+  })
+
+  it('setting up again never takes up a device this tab let go, and a key store that fails then says so', async () => {
+    const f = fakeCalling()
+    const rec = f.enrolled('t1', 'u-ada')
+    const { hub, phase, calls } = start(f, [LINE], [OWNER], {
+      'POST /tenants/t1/me/devices': { device_id: '6a9e2f14-3b7c-4d18-a5e0-000000000009', gateway_url: FAKE_URL, line: { user: 'u-ada', extension: '201', name: 'Ada Park' } },
+    })
+    await waitFor(() => expect(phase()).toBe('available'))
+    const remove = f.store.remove.bind(f.store)
+    f.store.remove = async () => { throw new Error('blocked') } // the wipe could not delete the key
+    f.gateway.signOut()
+    await waitFor(() => expect(phase()).toBe('signed_out'))
+    expect(f.store.records.get(SLOT)?.device_id).toBe(rec.device_id)
+    f.store.remove = remove
+    await hub.enroll(SLOT)
+    await waitFor(() => expect(phase()).toBe('available'))
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    f.gateway.signOut()
+    await waitFor(() => expect(phase()).toBe('signed_out'))
+    f.store.fail = Object.assign(new Error('upgraded'), { name: 'VersionError' })
+    await hub.enroll(SLOT)
+    expect(phase()).toBe('store_stale')
+  })
+
+  it('an organization whose lines are not read says so instead of loading', async () => {
+    const f = fakeCalling()
+    const { hub } = start(f, [LINE], [OWNER, { ...TECH_A, id: 't2' }])
+    await waitFor(() => expect(hub.getSnapshot().lines.t1?.status).toBe('ok'))
+    expect(hub.getSnapshot().lines.t2).toEqual({ status: 'none' })
+  })
+})

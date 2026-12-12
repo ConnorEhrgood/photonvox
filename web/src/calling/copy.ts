@@ -2,13 +2,25 @@
 // code. Status is a badge with a word, never color alone.
 
 import type { EndReason, FailureCode, LineReason, Notice } from '@photonvox/calling'
+import type { Ring } from '../api/types'
 import type { BrowserInfo } from './deps'
 import type { LiveCall, Phase } from './hub'
 
 export const NOT_LINKED = 'Your PhotonVox phone isn’t set up yet. Ask your admin to link your account to your extension.'
 export const NOT_CALLABLE = 'Calling from the browser isn’t available for this line yet.'
+/** A partner's or other access that is not direct holds no line here (D7). */
+export const NO_LINES_HERE = 'You have access to this organization through a partner, so no PhotonVox phone here is yours.'
 export const SETUP = 'Make and take calls in this browser.'
-export const SETUP_MORE = 'Calls to your extension ring here while this page is open, as well as on your desk phone. The browser will ask to use your microphone.'
+/** Under "Turn on calls": where calls will ring, as the line's ring setting says (D10: desk only means the app never rings). */
+export function setupMore(ring: Ring): string {
+  const where = {
+    everywhere: 'Calls to your extension ring here while this page is open, as well as on your desk phone.',
+    app: 'Calls to your extension ring here while this page is open, not on a desk phone.',
+    desk: 'You can make calls from here. Calls to your extension ring only on your desk phone; your admin sets this.',
+  }[ring]
+  return `${where} The browser will ask to use your microphone.`
+}
+export const SETTING_UP_ELSEWHERE = 'Calls are being turned on for this line in another tab. Finish there, then come back.'
 export const NOT_IN_BUILD = 'Calling isn’t available in this build.'
 export const OTHER_TAB = 'Calls are open in another tab.'
 export const SIGNED_OUT = 'This browser was signed out of calls.'
@@ -20,6 +32,10 @@ export const STORE_FAILED = 'This browser won’t keep the key that calls need (
 export const SOUND = 'Click to turn on sound for incoming calls'
 export const MIC_BLOCKED = 'The microphone is blocked for this site, so calls are off in this browser.'
 export const MIC_MISSING_911 = 'Without a microphone, a 911 operator can’t hear you. For an emergency, use another phone if you can.'
+/** The sign-in ended (or failed) while a call is up: the call stays, and signing in waits for it (D15 for 911). */
+export const SIGN_IN_AFTER_CALL = 'PhotonVox needs you to sign in again. Your call stays connected: finish it here, and signing in goes on once it ends.'
+export const SIGN_IN_AFTER_911 = 'PhotonVox needs you to sign in again, but your 911 call stays connected. Stay on the line: you can sign in again after the call.'
+export const SIGN_OUT_AFTER_911 = 'You can sign out after the 911 call ends. Stay on the line.'
 
 /** A badge for each phase a set-up line can be in: [tone, word]. */
 export const BADGE: Record<Phase, ['ok' | 'info' | 'warning' | 'error', string]> = {
@@ -120,7 +136,8 @@ export function noticeText(n: Notice): string {
 }
 
 /** Why a call ended, in a sentence. */
-export function endText(c: Pick<LiveCall, 'reason' | 'direction' | 'notice'>): string {
+export function endText(c: Pick<LiveCall, 'reason' | 'direction' | 'notice' | 'micBlocked'>): string {
+  if (c.micBlocked) return 'Missed: the microphone is blocked in this browser.'
   const r: EndReason | undefined = c.reason
   switch (r) {
     case 'hung_up': return 'You hung up.'

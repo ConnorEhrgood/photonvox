@@ -16,6 +16,8 @@ export interface TabLock {
 }
 
 export const lockName = (deviceId: string): string => `photonvox-calling:${deviceId}`
+/** Held while a tab sets a line up, so two tabs of one browser never enroll the same line twice. */
+export const enrollLockName = (slot: string): string => `photonvox-enroll:${slot}`
 
 const never = new Promise<void>(() => undefined)
 
