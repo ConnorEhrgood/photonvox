@@ -16,6 +16,7 @@ never up to 30 seconds later.
 """
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,6 +36,7 @@ from app.routes.phone_system import VIEW
 router = APIRouter(prefix="/v1")
 CACHE_S = 30
 _cache: Dict[Tuple[str, ...], Tuple[float, Dict[str, Any]]] = {}
+_cache_lock = threading.Lock()  # the route runs in FastAPI's threadpool: answers are kept and dropped under it (tests/unit/test_route_caches.py)
 NOT_MONITORED = pane.NOT_MONITORED
 ALL = "*"                       # a site reach: every site (a whole-organization viewer, or Photon staff)
 
@@ -93,14 +95,16 @@ def _across_key(who: Who, reachable: Dict[uuid.UUID, Grant]) -> Tuple[str, ...]:
 
 
 def _cached(key: Tuple[str, ...], build) -> Dict[str, Any]:
-    hit = _cache.get(key)
+    with _cache_lock:
+        hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_S:
         return hit[1]
-    value = build()
+    value = build()                     # outside the lock: one slow answer never holds up another person's
     now = time.monotonic()
-    for k in [k for k, (t, _v) in _cache.items() if now - t > 60]:      # entries no longer fresh are dropped (audit VOX-A-12)
-        del _cache[k]
-    _cache[key] = (now, value)
+    with _cache_lock:
+        for k in [k for k, (t, _v) in _cache.items() if now - t > 60]:      # entries no longer fresh are dropped (audit VOX-A-12)
+            del _cache[k]
+        _cache[key] = (now, value)
     return value
 
 

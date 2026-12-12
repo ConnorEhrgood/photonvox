@@ -17,6 +17,7 @@ at once; the audit is not cached: it is recorded before).
 """
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -39,20 +40,23 @@ from app.routes.me import scope_json
 router = APIRouter(prefix="/monitor")
 CACHE_S = 30
 _cache: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+_cache_lock = threading.Lock()  # the route runs in FastAPI's threadpool: answers are kept and dropped under it (tests/unit/test_route_caches.py)
 ALL = summary.ALL
 CHANGE_SUBJECTS = ("endpoint", "site")       # an engine's or a gateway's change has no organization: staff's, never in a line
 UUIDS = ARRAY(PG_UUID(as_uuid=True))
 
 
 def _cached(key: Tuple[Any, ...], build) -> Dict[str, Any]:
-    hit = _cache.get(key)
+    with _cache_lock:
+        hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_S:
         return hit[1]
-    value = build()
+    value = build()                     # outside the lock: one slow answer never holds up another person's
     now = time.monotonic()
-    for k in [k for k, (t, _v) in _cache.items() if now - t > 2 * CACHE_S]:      # entries no longer fresh are dropped
-        del _cache[k]
-    _cache[key] = (now, value)
+    with _cache_lock:
+        for k in [k for k, (t, _v) in _cache.items() if now - t > 2 * CACHE_S]:      # entries no longer fresh are dropped
+            del _cache[k]
+        _cache[key] = (now, value)
     return value
 
 
