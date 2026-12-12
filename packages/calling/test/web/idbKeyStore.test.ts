@@ -46,7 +46,7 @@ describe('IdbKeyStore', () => {
     db.close()
   })
 
-  it('lets another tab upgrade the database, and opens it again after', async () => {
+  it("closes for another tab's upgrade, and then fails every request: this tab needs a reload (it cannot open a newer version)", async () => {
     const factory = new IDBFactory()
     const store = new IdbKeyStore(factory)
     await store.put(SLOT, { device_id: 'd', gateway_url: 'u', keys: await webCryptoKeys().generate(), created_at: 't' })
@@ -55,7 +55,8 @@ describe('IdbKeyStore', () => {
       r.onsuccess = () => { r.result.close(); resolve() }
       r.onerror = () => reject(r.error)
     })
-    expect(await store.get(SLOT).catch((e: unknown) => e)).toBeInstanceOf(Error)
+    const e = await store.get(SLOT).catch((x: unknown) => x)
+    expect([e instanceof Error, (e as Error).name]).toEqual([true, 'VersionError'])
   })
 
   it('a database that will not open fails the request, and the next request tries again', async () => {

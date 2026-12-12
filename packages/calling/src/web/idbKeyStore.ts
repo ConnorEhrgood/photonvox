@@ -50,6 +50,8 @@ export class IdbKeyStore implements KeyStore<CryptoKeyPair> {
       }
       r.onsuccess = () => {
         const db = r.result
+        // Another tab (a newer build) upgrades the database: close so it can. This tab cannot open the newer version (VersionError), so
+        // every later request fails until the page reloads; the app should then offer a reload.
         db.onversionchange = () => {
           db.close()
           this.opened = undefined
