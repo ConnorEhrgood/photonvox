@@ -4,7 +4,10 @@
 //
 // - watch() asks the gateway (presence_watch) once a session is up and the gateway announces `presence`, and again on every new session
 //   (the gateway forgets a watch with its session). unwatch() stops (presence_unwatch), so the gateway polls the engine only while someone
-//   looks: a page watches while it shows the list.
+//   looks: a page watches while it shows the list. A watch on the session that is still ending an earlier one (presence_unwatch not acked
+//   yet) asks once that ack is in: the gateway sends nothing of a watch after its unwatch's ack, so a change of the earlier watch is never
+//   taken for one that came before the new snapshot. A watch whose ack never came (timeout) is let go the same way before it is asked
+//   again.
 // - The watch's ack is the snapshot. A `presence` message that comes before it (the gateway may send a change between taking the snapshot
 //   and acking) is kept and applied after the snapshot, in order; later ones are applied as they come.
 // - A refused watch (the gateway's engine could not say, engine_unavailable) is asked again after its retry_after_ms, else after a backoff
@@ -59,6 +62,8 @@ export class PresenceWatcher {
   private early: Changes[] | undefined
   /** Which watch an answer belongs to: bumped whenever one is let go, so a late answer does nothing. */
   private gen = 0
+  /** The presence_unwatch on its way, settled (acked or failed) or not: the next watch on its session waits for it. */
+  private unwatching: Promise<void> | undefined
   private attempts = 0
   private retryTimer: unknown
 
@@ -99,10 +104,8 @@ export class PresenceWatcher {
   unwatch(): void {
     if (!this.watching) return
     this.watching = false
-    this.gen++
-    this.early = undefined
     this.o.clock.clearTimeout(this.retryTimer)
-    if (this.o.client.state === 'ready' && this.o.client.has('presence')) this.o.client.request({ type: 'presence_unwatch', body: {} }).catch(() => undefined)
+    this.letGo()
     this.states = {}
     this.parked = []
     this.set('off', true)
@@ -110,11 +113,27 @@ export class PresenceWatcher {
 
   // ---- the gateway's side ----
 
+  /** Lets the current watch go: a late answer does nothing, and a gateway that may hold it is told (presence_unwatch), once. */
+  private letGo(): void {
+    this.gen++
+    this.early = undefined
+    if (this.o.client.state !== 'ready' || !this.o.client.has('presence')) return
+    const sent = this.o.client.request({ type: 'presence_unwatch', body: {} }).then(() => undefined, () => undefined)
+    this.unwatching = sent
+    void sent.then(() => { if (this.unwatching === sent) this.unwatching = undefined })
+  }
+
   private ask(): void {
     this.o.clock.clearTimeout(this.retryTimer)
     if (this.o.client.state !== 'ready') return this.set('waiting') // a session's ready asks
     if (!this.o.client.has('presence')) return this.set('not_supported')
     const gen = ++this.gen
+    const ending = this.unwatching
+    if (ending !== undefined) {
+      // Every message of the watch being ended comes before its unwatch's ack: asked after it, so none is kept as this watch's.
+      void ending.then(() => { if (gen === this.gen) this.ask() })
+      return
+    }
     this.early = []
     this.o.client.request({ type: 'presence_watch', body: {} }).then(
       (r) => {
@@ -141,6 +160,7 @@ export class PresenceWatcher {
   private refused(e: RequestError): void {
     this.early = undefined
     if (e.code === 'not_supported') return this.set('not_supported')
+    if (e.code === 'timeout') this.letGo() // the gateway may hold the watch whose ack never came: it is ended before the next ask
     const backoff = Math.min(PRESENCE_RETRY_MAX_MS, PRESENCE_RETRY_MIN_MS * 2 ** this.attempts)
     this.attempts = Math.min(this.attempts + 1, 16)
     this.retryTimer = this.o.clock.setTimeout(() => this.ask(), Math.min(PRESENCE_RETRY_MAX_MS, e.retryAfterMs ?? backoff))

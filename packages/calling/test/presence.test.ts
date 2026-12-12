@@ -132,6 +132,95 @@ describe('watching', () => {
     expect(t.p.view().status).toBe('live')
   })
 
+  it('a watch again on the session waits for the unwatch\'s ack: a change of the ended watch that comes before it is not kept', async () => {
+    let ackUnwatch: (() => void) | undefined
+    const t = setup((m) => {
+      if (m.type !== 'presence_unwatch') return undefined
+      ackUnwatch = () => t.gw.send('ack', { ack: m.id, ok: true, result: {} })
+      return 'none'
+    })
+    t.client.start()
+    await settle()
+    t.p.watch()
+    await settle()
+    expect(t.p.view().status).toBe('live')
+    // The Calls page left and opened again (React StrictMode mounts do this too).
+    t.p.unwatch()
+    t.p.watch()
+    await settle()
+    expect(t.gw.of('presence_unwatch')).toHaveLength(1)
+    expect(t.gw.of('presence_watch')).toHaveLength(1) // not asked yet
+    expect(t.p.view().status).toBe('waiting')
+    // The ended watch's last change (the gateway was writing it as the unwatch came): older than the snapshot to come.
+    t.gw.send('presence', { changes: [{ extension: '202', state: 'ringing', since: T0 }] })
+    await settle()
+    ackUnwatch?.()
+    await settle()
+    expect(t.gw.of('presence_watch')).toHaveLength(2)
+    expect(t.p.view().status).toBe('live')
+    expect(states(t.p.view())).toBe('201=available 202=on_call') // the snapshot's, not the ended watch's ringing
+  })
+
+  it('a watch waits for the latest unwatch on its way, not only the first', async () => {
+    const acks: (() => void)[] = []
+    const t = setup((m) => {
+      if (m.type !== 'presence_unwatch') return undefined
+      acks.push(() => t.gw.send('ack', { ack: m.id, ok: true, result: {} }))
+      return 'none'
+    })
+    t.client.start()
+    await settle()
+    t.p.watch()
+    await settle()
+    t.p.unwatch()
+    t.p.watch()
+    t.p.unwatch()
+    t.p.watch()
+    await settle()
+    expect(t.gw.of('presence_unwatch')).toHaveLength(2)
+    acks[0]?.()
+    await settle()
+    expect(t.gw.of('presence_watch')).toHaveLength(1)
+    acks[1]?.()
+    await settle()
+    expect(t.gw.of('presence_watch')).toHaveLength(2)
+    expect(t.p.view().status).toBe('live')
+  })
+
+  it('a watch whose ack never came is let go (presence_unwatch) before it is asked again', async () => {
+    let n = 0
+    const t = setup((m) => (m.type === 'presence_watch' && n++ === 0 ? 'none' : undefined))
+    t.client.start()
+    await settle()
+    t.p.watch()
+    await settle()
+    await t.clock.advance(10_000) // the request's own timeout
+    expect(t.p.view().status).toBe('unavailable')
+    expect(t.gw.of('presence_unwatch')).toHaveLength(1)
+    await t.clock.advance(PRESENCE_RETRY_MIN_MS)
+    expect(t.gw.of('presence_watch')).toHaveLength(2)
+    expect(t.p.view().status).toBe('live')
+  })
+
+  it('a watch waiting for the unwatch\'s ack whose session drops asks on the next session', async () => {
+    const t = setup((m) => (m.type === 'presence_unwatch' ? 'none' : undefined))
+    t.client.start()
+    await settle()
+    t.p.watch()
+    await settle()
+    t.p.unwatch()
+    t.p.watch()
+    await settle()
+    expect(t.gw.of('presence_watch')).toHaveLength(1)
+    t.gw.socket?.drop(1006)
+    await settle()
+    expect(t.p.view().status).toBe('waiting')
+    await t.clock.advance(1000)
+    expect(t.client.state).toBe('ready')
+    expect(t.gw.of('presence_watch')).toHaveLength(2)
+    expect(t.p.view().status).toBe('live')
+  })
+
   it('unwatch while offline sends nothing; nor does it to a gateway without presence', async () => {
     const t = setup()
     t.p.watch()
