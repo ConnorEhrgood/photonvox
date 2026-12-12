@@ -1,10 +1,12 @@
 """Keeping each engine's vox-gateway current (docs/A1-PLAN.md D3-D5, §8.4, §8.6; app/gateway/sync.py, client.py, app/manage.py), against
 the fake gateway (tests/api/fake_gateway.py), which checks every request as the contract says the gateway does and refuses any snapshot
 vox-api should never make: an enrollment, a pairing or a sign-out reaches the gateway within the request; only lines with a device carry a
-credential, sealed on the wire; a failed push stays due and the worker sends it; revisions only go up; a bump during a push is not lost; the
-sweep reads status and last-seen times, signs out idle browsers, and pushes what a missed bump or a lost disk left behind; the operator
-commands set the gateway (proved first), turn it off (refused while a user rings only the app, unless reset), push, sweep, show status and
-make a pairing code for the harness. No SIP password ever reaches a log line or an operator's output."""
+credential, sealed on the wire; a failed push stays due and the worker sends it; revisions only go up; a bump during a push is not lost,
+and a publish or a turn-off committed while a push waited for its row is in that push; a gateway that does not answer is tried once a pass;
+the sweep reads status and last-seen times, signs out idle browsers, and pushes what a missed bump or a lost disk left behind; the operator
+commands set the gateway (proved first), turn it off (refused while a user rings only the app, unless reset, and while any version is
+queued or publishing there; a version that rings anyone elsewhere fails if the gateway went away while it published), push, sweep, show
+status and make a pairing code for the harness. No SIP password ever reaches a log line or an operator's output."""
 from __future__ import annotations
 
 import copy
@@ -22,12 +24,14 @@ from sqlalchemy import select, text
 from app import crypto, manage, worker
 from app.config import settings
 from app.db import SystemSession
+from app.engine import service
 from app.gateway import registry, sync
 from app.models import AppDevice, EngineSecret, GatewayPush, PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, utcnow
 from tests.api.conftest import auth, pull
 from tests.api.test_devices import (CY_PASSWORD, GATEWAY, GATEWAY_SECRET, Dev, audit_rows, edit_published, enroll, link, make_code, pair,   # noqa: F401
                                     ready)
 from tests.api.test_phone_system import agent, built, connect, eng, run   # noqa: F401 - fixtures
+from tests.api.test_registry_publish import publish
 
 DAY = timedelta(days=1)
 
@@ -613,6 +617,102 @@ def test_gateway_off_reset_ring_stops_at_a_phone_system_that_does_not_publish(cl
     with pytest.raises(SystemExit, match="did not publish .*the gateway is still on"):
         manage_run(gateways, connect, "set-gateway", "colo-a", "off", "reset-ring")
     assert instance(ready).gateway == GATEWAY
+
+
+@pytest.mark.parametrize("meanwhile,why", [
+    ("queued", r"^refused: version \d+ of .* is still queued; .*The gateway is still on\. Done before it: \[\{"),
+    ("rings", r"^refused: published users ring somewhere other than everywhere again \(.*u-ada-front desk\); run this again\. .*Done before it"),
+    ("off", r"^this instance has no gateway \(it was turned off meanwhile\)$"),
+])
+def test_gateway_off_checks_again_under_the_instances_lock_after_the_reset(client, world, ready, gateways, connect, eng, monkeypatch,
+                                                                            meanwhile, why):
+    """The reset publishes take time: what changed meanwhile is caught by the final transaction, which holds the instance's row."""
+    device_id = ada(client, world)
+    _app_only(world, ready)
+    real = manage._ring_reset
+
+    def reset_then(s, systems, connect_):
+        done = real(s, systems, connect_)
+        if meanwhile == "queued":
+            with SystemSession() as other:
+                ps = other.get(PhoneSystem, ready.ps_id)
+                service.queue(other, ps, ps.draft, None, "someone else", "meanwhile")
+                other.commit()
+        elif meanwhile == "rings":
+            _app_only(world, ready, "desk")                                            # the version the reset published, changed
+        else:
+            set_instance(ready, gateway={}, gateway_secret_sealed="")
+        return done
+    monkeypatch.setattr(manage, "_ring_reset", reset_then)
+    with pytest.raises(SystemExit, match=why):
+        manage_run(gateways, connect, "set-gateway", "colo-a", "off", "reset-ring")
+    assert device(device_id).revoked_at is None and audit_rows("instance.gateway_off") == []
+    assert instance(ready).gateway == ({} if meanwhile == "off" else GATEWAY)
+
+
+def ben_rings_the_app(d):
+    d["users"]["u-ben-office"]["ring"] = "app"
+
+
+def test_gateway_off_is_refused_while_any_version_is_queued_or_being_published(client, world, ready, gateways, connect, agent, eng):
+    """A version compiled while the gateway is on can finish after `off`: one that rings Ben only on the app would then be published on an
+    instance with no gateway (P4's open point, review finding 2026-12-12). So `off`, with reset-ring too, waits for every phone system there."""
+    device_id = ada(client, world)
+    publish(client, ready.base, connect)                                               # a version to put back to (the draft has no Cy)
+    d = client.get(f"{ready.base}/phone-system", headers=auth("tech")).json()["draft"]
+    ben_rings_the_app(d)
+    assert client.put(f"{ready.base}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    assert client.post(f"{ready.base}/phone-system/publish", headers=auth("tech")).status_code == 202
+    for extra in ([], ["reset-ring"]):
+        with pytest.raises(SystemExit, match=rf"^refused: version \d+ of {re.escape(ready.domain)} is still queued; .*The gateway is still on$"):
+            manage_run(gateways, connect, "set-gateway", "colo-a", "off", *extra)
+    real, refusals = agent.check, []
+
+    def off_during_the_checks(*a, **k):
+        if not refusals:
+            with pytest.raises(SystemExit) as e:
+                manage_run(gateways, connect, "set-gateway", "colo-a", "off")
+            refusals.append(str(e.value))
+        return real(*a, **k)
+    agent.check = off_during_the_checks
+    run(connect)
+    assert re.match(r"^refused: version \d+ of .* is still publishing", refusals[0])
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ready.ps_id)
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                       PhoneSystemVersion.number == ps.published_version)).scalar_one()
+        assert v.state == "ready" and v.document["users"]["u-ben-office"]["ring"] == "app"
+    assert instance(ready).gateway == GATEWAY and device(device_id).revoked_at is None and audit_rows("instance.gateway_off") == []
+    with pytest.raises(SystemExit, match="refused: published users ring"):              # and now it is published, off says so
+        manage_run(gateways, connect, "set-gateway", "colo-a", "off")
+
+
+def test_a_version_ringing_elsewhere_fails_if_the_gateway_went_off_while_it_published(client, world, ready, gateways, connect, agent, eng):
+    """The publish side of the same race: however the gateway went away after the version was compiled, the version does not complete on an
+    instance that no longer serves the app; it fails and the previous version is put back."""
+    publish(client, ready.base, connect)
+    with SystemSession() as s:
+        before = s.get(PhoneSystem, ready.ps_id).published_version
+    real = agent.check
+
+    def gone_during_the_checks(*a, **k):
+        set_instance(ready, gateway={}, gateway_secret_sealed="")
+        return real(*a, **k)
+    agent.check = gone_during_the_checks
+    publish(client, ready.base, connect, ben_rings_the_app)
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ready.ps_id)
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id)
+                      .order_by(PhoneSystemVersion.number.desc())).scalars().first()
+        assert ps.published_version == before and v.state == "failed"
+        assert v.error == ("not publishable: the app's gateway was turned off while this version was being published, so where calls ring "
+                           f"can't be changed on this phone system now; version {before} restored")
+    with eng.connect() as c:
+        assert c.execute(text("select count(*) from v_extensions where dial_string is not null")).scalar() == 0
+    agent.check = real                                                                 # Ben set back to everywhere: it publishes
+    publish(client, ready.base, connect, lambda d: d["users"]["u-ben-office"].pop("ring"))
+    with SystemSession() as s:
+        assert s.get(PhoneSystem, ready.ps_id).published_version > before
 
 
 def test_gateway_push_status_and_sweep_for_the_operator(client, world, ready, gateways, connect, caplog):

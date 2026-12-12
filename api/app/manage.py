@@ -36,7 +36,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     the gateway forgotten, then every domain deleted from it.
                                                                                     Refused while a published user rings "app only" or "desk only"
                                                                                     (their calls would reach nothing); with reset-ring, each such
-                                                                                    phone system is first published with them ringing everywhere
+                                                                                    phone system is first published with them ringing everywhere.
+                                                                                    Refused while any phone system there has a version queued or
+                                                                                    being published
     gateway-push <organization id>                                                  push the phone system's registry now (the dev stack has no worker)
     gateway-sweep                                                                   the worker's gateway sweep, once
     gateway-status <instance name>                                                  the gateway's status (signed; no secrets) and what each phone
@@ -220,9 +222,8 @@ def _rings(s, ps: PhoneSystem) -> List[Tuple[str, str]]:
 
 def _ring_reset(s, systems: List[Tuple[PhoneSystem, List[Tuple[str, str]]]], connect: service.Connect) -> List[Dict[str, Any]]:
     """Each phone system published again with those users ringing everywhere (the published document with only their `ring` removed; the
-    draft patched the same way), while the gateway is still on, so no call goes nowhere in between. Stops at the first that does not publish."""
-    for ps, _users in systems:
-        _not_busy(s, ps)
+    draft patched the same way), while the gateway is still on, so no call goes nowhere in between. Stops at the first that does not publish.
+    The caller has checked that none of them is busy (_quiet)."""
     done = []
     for ps, users in systems:
         published = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
@@ -250,24 +251,55 @@ def _ring_reset(s, systems: List[Tuple[PhoneSystem, List[Tuple[str, str]]]], con
     return done
 
 
+def _ringing(s, systems: List[PhoneSystem]) -> List[Tuple[PhoneSystem, List[Tuple[str, str]]]]:
+    return [(ps, users) for ps in systems for users in [_rings(s, ps)] if users]
+
+
+def _quiet(s, systems: List[PhoneSystem], done: List[Dict[str, Any]]) -> None:
+    """No version of any phone system on the instance queued or being published: one compiled while the gateway was on could finish after it
+    is off, leaving a user who rings only the app with calls that reach nothing (P4's open point; every phone system, not only the ringing)."""
+    for ps in systems:
+        v = service.busy(s, ps)
+        if v is not None:
+            raise SystemExit(f"refused: version {v.number} of {ps.domain_name} is still {v.state}; wait for it (or, if a stopped process left "
+                             f"it, `recover <organization id>`), then run this again. The gateway is still on"
+                             + (f". Done before it: {json.dumps(done)}" if done else ""))
+
+
 def _gateway_off(s, name: str, reset: bool, connect: service.Connect, make: gateway.Make) -> Tuple[Dict[str, Any], int]:
     """The instance's kill switch (docs/A1-PLAN.md §8.6, §16). A user who rings "app only" keeps a dial string that reaches only the `apps`
     profile, so with the gateway gone their calls would reach nothing, and a phone system with any non-default ring could not be published
     again (`ring_not_available`): refused while one exists, unless `reset-ring` first publishes them ringing everywhere (§9.6, P4's open
-    point). Then, in one transaction, every active app device on the instance is signed out (the DELETE below tells each to wipe its key) and
-    the gateway's settings are cleared, so nothing pushes to it again; then every domain is deleted from it. A domain the gateway could not
-    be reached for is listed: stop the gateway itself then (`systemctl disable --now vox-gateway`)."""
+    point), and refused while any phone system there has a version queued or being published. Then, in one transaction that holds the
+    instance's row (a publish that rings anyone elsewhere checks the gateway under that row's lock as it completes: engine/service.py), the
+    checks are made again, every active app device on the instance is signed out (the DELETE below tells each to wipe its key) and the
+    gateway's settings are cleared, so nothing pushes to it again; then every domain is deleted from it. A domain the gateway could not be
+    reached for is listed: stop the gateway itself then (`systemctl disable --now vox-gateway`). The settings are cleared before the DELETEs
+    (§8.6 has them after) so that no push can put a domain back after its DELETE; the cost is that `off` cannot be run again to retry them."""
     i = _instance(s, name)
     if not service.serves_apps(i):
         raise SystemExit("this instance has no gateway")
     systems = s.execute(select(PhoneSystem).where(PhoneSystem.instance_id == i.id).order_by(PhoneSystem.domain_name)).scalars().all()
-    ringing = [(ps, users) for ps in systems for users in [_rings(s, ps)] if users]
+    _quiet(s, systems, [])
+    ringing = _ringing(s, systems)
     if ringing and not reset:
         listed = "; ".join(f"{ps.domain_name} (organization {ps.tenant_id}): " + ", ".join(f"{k} {r}" for k, r in users) for ps, users in ringing)
         raise SystemExit(f"refused: published users ring somewhere other than everywhere, and without the gateway an app-only user's calls reach "
                          f"nothing: {listed}. `set-gateway {name} off reset-ring` publishes each of these phone systems with them ringing "
                          f"everywhere first; to stop app calling at once instead, stop the gateway (systemctl disable --now vox-gateway)")
     reset_done = _ring_reset(s, ringing, connect) if ringing else []
+    # The final transaction: the instance's row first, then everything read again (a publish or a reset may have committed since).
+    i = s.execute(select(PbxInstance).where(PbxInstance.id == i.id).with_for_update().execution_options(populate_existing=True)).scalar_one()
+    if not service.serves_apps(i):
+        raise SystemExit("this instance has no gateway (it was turned off meanwhile)")
+    systems = s.execute(select(PhoneSystem).where(PhoneSystem.instance_id == i.id).order_by(PhoneSystem.domain_name)
+                        .execution_options(populate_existing=True)).scalars().all()
+    _quiet(s, systems, reset_done)
+    late = _ringing(s, systems)
+    if late:
+        listed = "; ".join(f"{ps.domain_name}: " + ", ".join(f"{k} {r}" for k, r in users) for ps, users in late)
+        raise SystemExit(f"refused: published users ring somewhere other than everywhere again ({listed}); run this again. The gateway is "
+                         f"still on" + (f". Done before it: {json.dumps(reset_done)}" if reset_done else ""))
     try:
         client: Any = gateway.client_for(i, make)
     except GatewayError:

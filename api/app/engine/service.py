@@ -243,11 +243,15 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     if not all(r["ok"] for r in results):
         bad = [r for r in results if not r["ok"]]
         return _fail(db, ps, v, f"{len(bad)} of {len(results)} checks failed; the first: {bad[0]['kind']} {bad[0]['number']}", (eng, agent))
+    users = Document.model_validate(v.document).users
+    if any(u.ring != "everywhere" for u in users.values()) and not _still_serves_apps(db, instance):
+        return _fail(db, ps, v, "not publishable: the app's gateway was turned off while this version was being published, so where calls "
+                     "ring can't be changed on this phone system now", (eng, agent))
     for old in db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")).scalars():
         old.state = "superseded"
     v.state, v.published_at = "ready", utcnow()
     ps.published_version, ps.status, ps.drift = v.number, "ready", {}
-    _app_devices(db, ps, v, Document.model_validate(v.document).users)
+    _app_devices(db, ps, v, users)
     from app.emergency import sync_numbers     # 911 registrations follow what is published (decision 31)
     try:
         if plan.get("adopted"):
@@ -269,6 +273,16 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
 
 class _Kept(Exception):
     pass
+
+
+def _still_serves_apps(db: Session, instance: PbxInstance) -> bool:
+    """Whether the engine still serves the app as a version that rings someone only on the app or only on the desk completes (it was compiled
+    while it did). The instance's row is read afresh and held (FOR SHARE) until this publish commits; `manage set-gateway … off` locks it
+    (FOR UPDATE) before it reads what is published, so either it sees this version ready and refuses, or this sees the gateway gone and the
+    version fails, the previous one put back (docs/A1-PLAN.md P3)."""
+    fresh = db.execute(select(PbxInstance).where(PbxInstance.id == instance.id).with_for_update(read=True)
+                       .execution_options(populate_existing=True)).scalar_one()
+    return serves_apps(fresh)
 
 
 def _app_devices(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, users: Optional[Mapping[str, Any]]) -> None:
