@@ -225,7 +225,9 @@ func TestParkIsAnsweredWithinItsBudget(t *testing.T) {
 	// Queued behind a hold that FreeSWITCH answers after 900 ms: the budget is gone when the park's turn comes.
 	b.fs.SetReinviteDelay(900 * time.Millisecond)
 	held := make(chan protocol.Ack, 1)
-	go func() { held <- request(d, protocol.Reoffer{CallID: idB, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"}) }()
+	go func() {
+		held <- request(d, protocol.Reoffer{CallID: idB, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"})
+	}()
 	time.Sleep(20 * time.Millisecond)
 	sent := time.Now()
 	a := request(d, protocol.Park{CallID: idA})
