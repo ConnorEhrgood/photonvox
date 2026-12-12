@@ -62,7 +62,8 @@ func (l *lockedBuffer) Write(p []byte) (int, error) {
 func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 // TestTestbed is what P7's e2e test does, from Go: start, read VOX_TESTBED, connect with the TEST-ONLY key over TLS trusting the printed
-// CA, call the answer number, get answered, hang up; then SIGTERM (the context) stops it.
+// CA, call the answer number, get answered, have a transfer to the refuse number refused (403) with the call kept, hang up; then SIGTERM
+// (the context) stops it.
 func TestTestbed(t *testing.T) {
 	id, spki, key := testKey(t)
 	pr, pw := io.Pipe()
@@ -82,8 +83,9 @@ func TestTestbed(t *testing.T) {
 	if !ok {
 		t.Fatalf("first line %q", line)
 	}
-	var info struct{ URL, CA, Answer string }
-	if err := json.Unmarshal([]byte(payload), &info); err != nil || info.Answer != "9196" || !strings.HasPrefix(info.URL, "wss://127.0.0.1:") {
+	var info struct{ URL, CA, Answer, Refuse string }
+	if err := json.Unmarshal([]byte(payload), &info); err != nil || info.Answer != "9196" || info.Refuse != "9005550100" ||
+		!strings.HasPrefix(info.URL, "wss://127.0.0.1:") {
 		t.Fatalf("%v %+v", err, info)
 	}
 	pem, err := os.ReadFile(info.CA)
@@ -107,6 +109,10 @@ func TestTestbed(t *testing.T) {
 	}
 	if m, err := d.Next(context.Background(), "answered"); err != nil || m.Body.(protocol.Answered).CallID != callID {
 		t.Fatalf("%v %+v", err, m)
+	}
+	a, err = d.Request(context.Background(), protocol.Transfer{CallID: callID, To: info.Refuse})
+	if err != nil || a.OK || a.Error.Code != protocol.ErrNotAllowed || a.Error.SIPStatus != 403 {
+		t.Fatalf("transfer to the refuse number: %v %+v %+v", err, a, a.Error)
 	}
 	if a, err := d.Request(context.Background(), protocol.Bye{CallID: callID, Reason: "hung_up"}); err != nil || !a.OK {
 		t.Fatalf("%v %+v", err, a)

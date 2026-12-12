@@ -138,12 +138,13 @@ type FS struct {
 	lots        map[string][]Parked
 	nextSlot    int
 	parkTwice   bool
-	parkDelay   time.Duration // how long after the transferor's BYE a parked call reaches the lot
-	referDelay  time.Duration // how long a REFER waits for its answer
-	referHeld   atomic.Int64  // REFERs that came while referDelay was set
-	referStatus int           // the final sipfrag a REFER reports (200, a failure, or 0 for none)
-	referFinal  time.Duration // how long after the REFER's 202 its final NOTIFY comes
-	referBye    bool          // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
+	parkDelay   time.Duration  // how long after the transferor's BYE a parked call reaches the lot
+	referDelay  time.Duration  // how long a REFER waits for its answer
+	referHeld   atomic.Int64   // REFERs that came while referDelay was set
+	referStatus int            // the final sipfrag a REFER reports (200, a failure, or 0 for none)
+	referFor    map[string]int // the final sipfrag of a REFER to one target, in place of referStatus
+	referFinal  time.Duration  // how long after the REFER's 202 its final NOTIFY comes
+	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
 	closed      bool
 }
 
@@ -290,6 +291,16 @@ func (fs *FS) SetReferResult(status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referStatus = status
+}
+
+// SetReferResultFor sets the final status a REFER to target reports (as SetReferResult, for that target only).
+func (fs *FS) SetReferResultFor(target string, status int) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.referFor == nil {
+		fs.referFor = map[string]int{}
+	}
+	fs.referFor[target] = status
 }
 
 // SetReferFinalDelay makes a REFER's final NOTIFY come this long after its 202 (a target that rings first, confirm-blind-transfer).
@@ -689,7 +700,9 @@ func (l *Leg) notifyRequest(id uint32, status int, reason string, terminated boo
 
 // Prepare makes a request in the leg, taking its CSeq now, for Send to send later: a test sends two in the other order than they were
 // made (sipgo's goroutines may hand them to the gateway that way). body is an SDP or "".
-func (l *Leg) Prepare(method sip.RequestMethod, body string) *sip.Request { return l.request(method, body) }
+func (l *Leg) Prepare(method sip.RequestMethod, body string) *sip.Request {
+	return l.request(method, body)
+}
 
 // Send sends a request Prepare made and gives its final status. A BYE sent so does not end the leg.
 func (l *Leg) Send(req *sip.Request) (int, error) {

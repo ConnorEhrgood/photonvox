@@ -227,7 +227,9 @@ func TestTransferIsAnsweredWithinItsBudget(t *testing.T) {
 	idB, _ := b.answered(d, "9196")
 	b.fs.SetReinviteDelay(900 * time.Millisecond)
 	held := make(chan protocol.Ack, 1)
-	go func() { held <- request(d, protocol.Reoffer{CallID: idB, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"}) }()
+	go func() {
+		held <- request(d, protocol.Reoffer{CallID: idB, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"})
+	}()
 	time.Sleep(20 * time.Millisecond)
 	ackErr(t, request(d, protocol.Transfer{CallID: idA, To: "202"}), protocol.ErrTimeout)
 	if h := <-held; !h.OK {

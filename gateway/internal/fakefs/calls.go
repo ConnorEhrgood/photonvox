@@ -263,6 +263,9 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	fs.mu.Lock()
 	fs.refers = append(fs.refers, r)
 	status, finalDelay, byeFirst := fs.referStatus, fs.referFinal, fs.referBye
+	if s, ok := fs.referFor[r.Target]; ok {
+		status = s
+	}
 	fs.mu.Unlock()
 	if r.Target == "" {
 		reply(tx, req, 400, "Bad Request")

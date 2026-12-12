@@ -1,15 +1,16 @@
 // vox-gateway-testbed: vox-gateway and a fake FreeSWITCH in one process on 127.0.0.1, for @photonvox/calling's end-to-end test
 // (docs/A1-PLAN.md §11.6, P7; packages/calling/vitest.testbed.ts starts it). Tests only: it is never shipped or installed.
 //
-//	vox-gateway-testbed -device <device_id>=<SPKI base64url> [-device ...] [-answer 9196] [-log warn]
+//	vox-gateway-testbed -device <device_id>=<SPKI base64url> [-device ...] [-answer 9196] [-refuse 9005550100] [-log warn]
 //
 // It registers each device, active, on one line (extension 201 in testbed.vox.test), accepting any P-256 key, the contract's TEST-ONLY
 // device key included (a real gateway may refuse that key; the testbed must not). It listens with TLS on 127.0.0.1 (a self-signed
 // certificate for 127.0.0.1, written to a temporary PEM file), and once it accepts connects prints one line on stdout:
 //
-//	VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "9196"}
+//	VOX_TESTBED {"url": "wss://127.0.0.1:<port>/v1/device", "ca": "<PEM path>", "answer": "9196", "refuse": "9005550100"}
 //
-// fakefs answers every number dialed (the answer number among them) with canned SDP. SIGTERM or SIGINT stops it and removes its files.
+// fakefs answers every number dialed (the answer number among them) with canned SDP, and reports 200 for a transfer to any number but
+// the refuse number, which it reports refused (403, as FreeSWITCH reports a transfer its dial plan refuses with confirm-blind-transfer). SIGTERM or SIGINT stops it and removes its files.
 // The gateway's own log lines go to stderr.
 package main
 
@@ -83,13 +84,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var devs devices
 	fl.Var(&devs, "device", "a device to register, as <device_id>=<SPKI base64url> (repeatable; at least one)")
 	answer := fl.String("answer", "9196", "the number the device is told fakefs answers")
+	refuse := fl.String("refuse", "9005550100", "the number fakefs reports a transfer to as refused (403)")
 	level := fl.String("log", "warn", "the gateway's log level on stderr: debug, info, warn or error")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
 	lv, err := logx.ParseLevel(*level)
 	if err != nil || len(devs) == 0 || fl.NArg() > 0 {
-		fmt.Fprintln(stderr, "vox-gateway-testbed: usage: -device <device_id>=<SPKI base64url> [-device ...] [-answer 9196] [-log warn]")
+		fmt.Fprintln(stderr, "vox-gateway-testbed: usage: -device <device_id>=<SPKI base64url> [-device ...] [-answer 9196] [-refuse 9005550100] [-log warn]")
 		return 2
 	}
 	keys := map[string]string{}
@@ -101,13 +103,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		keys[id] = spki
 	}
-	tb, err := start(keys, logx.New(stderr, lv))
+	tb, err := start(keys, *refuse, logx.New(stderr, lv))
 	if err != nil {
 		fmt.Fprintf(stderr, "vox-gateway-testbed: %v\n", err)
 		return 1
 	}
 	defer tb.close()
-	line, _ := json.Marshal(map[string]string{"url": tb.url, "ca": tb.ca, "answer": *answer})
+	line, _ := json.Marshal(map[string]string{"url": tb.url, "ca": tb.ca, "answer": *answer, "refuse": *refuse})
 	fmt.Fprintf(stdout, "VOX_TESTBED %s\n", line)
 	<-ctx.Done()
 	return 0
@@ -131,7 +133,7 @@ func secret() string {
 }
 
 // start runs fakefs, its fake vox-agent and the gateway, with the devices registered, and returns once the gateway accepts connects.
-func start(keys map[string]string, log *slog.Logger) (*testbed, error) {
+func start(keys map[string]string, refuse string, log *slog.Logger) (*testbed, error) {
 	dir, err := os.MkdirTemp("", "vox-gateway-testbed-")
 	if err != nil {
 		return nil, err
@@ -148,6 +150,7 @@ func start(keys map[string]string, log *slog.Logger) (*testbed, error) {
 		return nil, err
 	}
 	tb.fs.AddUser(domain, extension, credential)
+	tb.fs.SetReferResultFor(refuse, 403)
 	agentLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
