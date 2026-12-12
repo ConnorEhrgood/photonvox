@@ -426,6 +426,20 @@ As built, P8 also covers `agent/install.sh --gateway` and `--gateway-off`, and `
 - the rendered coturn config denies every peer but the media address;
 - the installer never writes a secret to stdout.
 
+**P9a built (2026-12-12, branch `a1/p9a`): the engine side.** `engine/apps-profile.sql.tmpl` with `engine/apps_profile.py` (the read
+query, the render, the review diff and the checks) and `engine/staging/apps-profile.sh`; `engine/staging/webrtc.sh`;
+`engine/coturn/turnserver.conf.tmpl` and `engine/coturn/install.sh`; `engine/staging/a1-firewall.sh`; the event guard's loopback allow; the
+A1 checks in `scripts/staging-check.sh`; `engine/tests/test_a1_scripts.py`, a step of `scripts/test-all.sh`. They are installed nowhere:
+the lead runs them in L1 (§14). Where the build differs from §12, the subsection says so under "As built (P9a)". P9b (`gateway/install.sh`,
+the unit, the seed and the harness) follows P5–P7.
+- **The tests run the scripts against a fake engine.** Their ssh runs each command on the runner, with the engine's `/etc`, `/var/cache`,
+  `/root` and `/usr/sbin/policy-rc.d` moved under the test's folder. `engine/tests/fake_engine.py` plays FreeSWITCH, `ss`, `systemctl`,
+  `iptables`, fail2ban, nft and apt. The SQL runs on a **real** PostgreSQL 15 that the tests start (socket only), holding FusionPBX 5.5.12's
+  columns and staging's internal profile as SPIKES §2e read it; the SQL tests skip on a machine without PostgreSQL's server. The fake
+  `fs_cli` builds the `apps` profile from those rows, and refuses to start it while FusionPBX's stale sofia cache is there, as FreeSWITCH would.
+- **The output formats the scripts parse come from mod_sofia's source** (`sofia status`, `sofia status profile`: every key printed, empty
+  when unset, `Ext-RTP-IP` spelled so). L1 still confirms them on CT 610.
+
 ### L1, L2, L3: staging (spec §14)
 
 ### P10: the browser softphone (spec §13)
@@ -1332,6 +1346,36 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
 
 If `start` fails, the script stops and prints the FreeSWITCH restart that would be needed. That restart happens only in a window Connor has OK'd. Never `sofia profile … restart`.
 
+**As built (P9a, 2026-12-12):**
+- **Rendered on the runner from what the engine holds.** `apps-profile.sh` reads internal's enabled settings in one query (password-like
+  values masked), and `engine/apps_profile.py` writes them as literal rows into the template. `check` saves the SQL in
+  `engine/staging/.state/apps-profile.sql` for review. Production (P12, GATE A1a) renders the same template with `--target production`:
+  only the candidate ACL differs (`wan.auto`).
+- **What the clone leaves out:** every `apply-*` setting, not only the four in the table (the overrides set `apply-candidate-acl` again),
+  `ws-binding`, `wss-binding`, `tls` and every `tls-*`. Only enabled settings are copied. A setting whose name looks secret (`pass`,
+  `secret`, `key`) and is not left out stops the render. On staging that gives 57 settings: 44 as internal, 13 from the table.
+- **The transaction stops unless** internal is the one enabled profile for the host, and its settings are unchanged since the read (an md5
+  that PostgreSQL computes in the read and again in the write). It also stops if an `apps` profile exists, if another enabled profile
+  uses 5090 or 5091, or if `photonvox-local` exists and differs from what it writes. It checks what it wrote before the commit. The ids
+  are uuid5s from a fixed namespace.
+- **The event guard's allow (SPIKES §2e) is in the same transaction:** access control `photonvox-local`, default deny, one allow node
+  127.0.0.1/32. The event guard reads allow nodes from the database on every failure, so nothing restarts. No profile may apply the list:
+  `verify` and `staging-check.sh` fail when any profile setting or global setting names it. `undo` removes it only after the profile has
+  stopped.
+- **`apply`** clears `/var/cache/fusionpbx/<FreeSWITCH's hostname>.configuration.sofia.conf`, then runs `reloadxml` and
+  `sofia profile apps start` (which reloads the XML itself too). It waits up to `WAIT` seconds (default 20) for RUNNING.
+  - If the profile does not come up, it stops and names `apply --restart`. With `--restart` it runs `systemctl restart freeswitch`, and
+    only after a failed start.
+  - It never restarts a profile and never touches internal.
+  - A rerun writes nothing when the rows are already as rendered, so `apply --restart` after a failed `apply` is the restart path.
+  - The read answer is backed up first, in `/root/photonvox-a1/apps-profile.bak-a1-<ts>.json` on the engine.
+- **`verify`** checks the rows, then FreeSWITCH: RUNNING, URL 127.0.0.1:5090, `WS-BIND-URL` 127.0.0.1:5091, empty `WSS-BIND-URL` and
+  `TLS-BIND-URL`, Opus first in `CODECS IN` and `CODECS OUT`, internal running, and (`ss`) every socket on 5090 and 5091 on 127.0.0.1.
+  `apply` also fails if the engine's registration count fell, and prints the calls before and after.
+- **For L1 (§12.8 item 1):** a client on 127.0.0.1 is outside `localnet.auto`, so FreeSWITCH's SDP to the gateway carries `ext-rtp-ip`,
+  which is cloned from internal. On CT 600 that is the public address, which remote devices need. On staging, `check` prints what internal
+  advertises.
+
 ### 12.2 `engine/staging/webrtc.sh check|apply|restore-spike`
 
 - `apply` scripts what spike 2a did by hand: `mod_opus` loaded and persisted (the `v_modules` row and `modules.conf.xml`, with backups), idempotent. `global_codec_prefs` stays as it is: the `apps` profile has its own lists.
@@ -1339,6 +1383,19 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
   - puts `internal`'s `apply-candidate-acl` back (`rescan`, no restart);
   - removes `spike.vox.test` and extensions 9001–9010;
   - marks `wss-binding 7443` for removal at the next FreeSWITCH restart window.
+
+**As built (P9a, 2026-12-12):**
+- **`restore-spike` keeps `spike.vox.test`** (a deviation). The domain is the write-path spike's reference (ENGINE.md, SPIKES §1), and
+  `prove-publish.sh` counts its dial plans. The script removes extensions 9001–9010, every row of a base table keyed by their
+  `extension_uuid`, and their voicemail boxes. SIP passwords and PINs are left out of the backup.
+- **The candidate ACL is set to `none`, rescanned, then deleted.** A rescan only appends the candidate lists it reads; in mod_sofia's
+  parser only the value `none` empties them. Deleting the row and rescanning would therefore leave `rfc1918.auto` live. The script clears
+  the cache before the rescan, and the deleted row is FusionPBX's stock.
+- **`wss-binding` is switched off in the database**, as FusionPBX ships it. The cache is cleared and nothing is rescanned. The change is
+  listed in `/root/photonvox-a1/next-restart.txt` on the engine, and port 7443 closes at the next FreeSWITCH restart.
+- **`apply`:** enables the `v_modules` row (inserting it if missing), puts the load line before `</modules>` (a commented line is left
+  alone), runs `load mod_opus` if needed, and checks that `show codec` lists OPUS. Backups are `*.bak-a1-<ts>`, and
+  `/root/photonvox-a1/webrtc-<command>.bak-a1-<ts>.json` for rows.
 
 ### 12.3 coturn
 
@@ -1356,6 +1413,22 @@ If `start` fails, the script stops and prints the FreeSWITCH restart that would 
 - **`denied-peer-ip=0.0.0.0-255.255.255.255`** and `::-ffff:…`, with **`allowed-peer-ip=<FreeSWITCH media address>`** only, so coturn is never a relay into 10.10.0.0/16.
 
 On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is removed after L2 (SPIKES §2c).
+
+**As built (P9a, 2026-12-12):**
+- **The package never runs its stock configuration**, which relays for anyone. A temporary `/usr/sbin/policy-rc.d` (`exit 101`) holds back
+  the package's own start during `apt-get install --no-install-recommends -o Dpkg::Options::=--force-confold`. The script stops if a
+  policy-rc.d is already there. Then `apt-mark hold coturn`.
+- **Relay ports 49152–49407**, checked on the engine against `switch.conf.xml`'s RTP range (16384–32768 when unset).
+- **The secret** is the first line of ssh's input. It is written as `static-auth-secret` and as
+  `/etc/vox-gateway/credentials/turn-secret` (0600, in a 0700 folder). **P9b:** `gateway/install.sh` must keep that file, or write it from
+  the same runner file.
+- **Added to the list above:** `relay-ip`, `no-tcp-relay`, `no-software-attribute`, `no-rfc5780`, `no-stun-backward-compatibility`,
+  `response-origin-only-with-rfc5780`, `stale-nonce=600` and `syslog`. Quotas are 12 per credential and 1200 in all; the realm is `photonvox`.
+- **`--print-config <listen ip> <media ip>`** prints the configuration without the secret, for review.
+- **The certificate:** `--test-cert` makes a self-signed P-256 certificate for the listen address when `/etc/coturn/tls/turn.crt` is
+  missing. Without the flag, the script stops unless a certificate is there.
+- **For L1 and L2:** Debian 12's coturn is 4.6.1, and the option names are 4.6's. Whether coturn accepts its own host as the allowed peer
+  (relay-ip equals the media address) is L2 #11's question.
 
 ### 12.4 vox-agent (P8)
 
@@ -1430,6 +1503,25 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 - 8782 does not answer from anything but 10.10.0.80;
 - coturn denies every peer but the media address;
 - no new public SIP has appeared.
+
+**As built (P9a, 2026-12-12):**
+- **`a1-firewall.sh` writes five lines** with comments `photonvox-a1-*`, in the form `iptables -S` prints:
+  - tcp 8782 from 10.10.0.80;
+  - tcp 8443, 3478 and 5349, and udp 3478, from 10.10.0.80 and from `RUNNER_IP` (default 10.10.0.11).
+- **Where they go:** right after the last anchor (the mgmtnet line when present), both live and in rules.v4. For rules.v4, every A1 line is
+  taken out and put back after the anchor. The file is written only when it differs, after a backup and `iptables-restore --test`.
+- **No relay-range line (a deviation).** coturn's only peer is FreeSWITCH on the same host, which reaches the relay ports over `lo`. udp
+  5349 (DTLS) is not opened either.
+- **`staging-check.sh` also checks that:**
+  - only FusionPBX's four profiles and `apps` run, and FreeSWITCH's off-loopback SIP ports are only 5060, 5080 and spike 2a's 7443;
+  - 127.0.0.1 is in neither event-guard chain;
+  - `photonvox-local` is applied by nothing, and allows 127.0.0.1 whenever the `apps` rows exist;
+  - fail2ban bans 127.0.0.1 in no jail, and while the `apps` rows exist every jail ignores it (`ignoreself` or `ignoreip`);
+  - every INPUT accept that could take TCP 8782 names 10.10.0.80/32, the runner gets no answer on 8782, and nothing listens on 8782 on
+    every address;
+  - coturn's peer and auth lines are right (read one by one, because the file holds the secret) and coturn listens on `MEDIA_IP` only
+    (default: the staging host).
+- Each check passes while its piece is not installed.
 
 ### 12.7 Seed and harness
 
