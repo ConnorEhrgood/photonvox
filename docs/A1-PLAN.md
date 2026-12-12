@@ -436,9 +436,9 @@ As built, P8 also covers `agent/install.sh --gateway` and `--gateway-off`, and `
 - `scripts/smoke-stack.sh` shows the built web image sending `microphone=(self)` and the gateway origin in `connect-src`, and the production bundle contains no fake-engine code (a grep in the smoke step).
 
 *(Built 2026-12-12, branch `a1/p10`.)* §13.7 lists what the build settled or changed, the shapes of P2's routes it was written against (P2 was
-not merged), and what is left open. The done-when results: tsc clean; vitest 374 tests, statements 98.73% (was 98.04%), branches 91.41%
+not merged), and what is left open. The done-when results: tsc clean; vitest 375 tests, statements 98.73% (was 98.04%), branches 91.41%
 (was 90.74%), functions 98.27%, lines 99.44%, no threshold or exclude touched; every §13.6 row (and `calls-banner`) shot at the three sizes
-with no horizontal scroll, and looked at; `smoke-stack.sh` (project `photonvox-test-p10`) passed with `microphone=(self)`, the gateway in
+with no horizontal scroll, and looked at; `smoke-stack.sh` (project `photonvox-test-p10`, at the final head) passed with `microphone=(self)`, the gateway in
 `connect-src`, the calling code in the bundle and no file holding the fake's mark; the vendored shell check passes.
 
 ### P11: presence (spec §10.1 `internal/presence`, §11.5, §13.3)
