@@ -7,11 +7,16 @@
 #                                           backed up as modules.conf.xml.bak-a1-<ts> first), then `load mod_opus` if FreeSWITCH lacks it.
 #                                           A second run changes nothing. global_codec_prefs stays as it is: the apps profile lists its own.
 #   engine/staging/webrtc.sh restore-spike  after L2: internal's apply-candidate-acl rfc1918.auto removed and `sofia profile internal rescan`
-#                                           (no restart); extensions 9001–9010 removed from spike.vox.test (the domain itself stays: it is
-#                                           the write-path spike's reference, docs/ENGINE.md); internal's wss-binding (:7443) switched off in
-#                                           the database, as FusionPBX ships it, and listed in /root/photonvox-a1/next-restart.txt: port 7443
-#                                           closes at the next FreeSWITCH restart window, never by a profile restart (SPIKES §2a).
-# Rows changed are saved first in /root/photonvox-a1/webrtc-<command>.bak-a1-<ts>.json on the engine (SIP passwords and PINs left out).
+#                                           (no restart); extensions 9001–9010 removed from spike.vox.test with what FusionPBX's own
+#                                           extension delete removes with them (extension users and settings, follow me and its
+#                                           destinations, ring group destinations to those numbers, the voicemail boxes 9001–9010 with
+#                                           their options, messages, destinations and greetings). Call records (v_xml_cdr*) and call blocks
+#                                           stay, as FusionPBX leaves them, and so do the boxes' files on disk. The domain itself stays: it
+#                                           is the write-path spike's reference (docs/ENGINE.md). internal's wss-binding (:7443) switched off
+#                                           in the database, as FusionPBX ships it, and listed in /root/photonvox-a1/next-restart.txt: port
+#                                           7443 closes at the next FreeSWITCH restart window, never by a profile restart (SPIKES §2a).
+# Every row apply or restore-spike changes or deletes is saved first in /root/photonvox-a1/webrtc-<command>.bak-a1-<ts>.json on the
+# engine, apart from SIP passwords, voicemail PINs and extension settings whose names look secret (their values are left out).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 STAGING="${STAGING:-root@10.10.0.60}"
@@ -32,7 +37,10 @@ H=$(fs_cli -x hostname | tr -d '\r' | head -n 1)
 [[ "$H" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "STOP: FreeSWITCH's hostname is not a plain host name" >&2; exit 1; }
 CACHE=/var/cache/fusionpbx/$H.configuration.sofia.conf
 INTERNAL="select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'internal' and (sip_profile_hostname = '$H' or coalesce(sip_profile_hostname, '') = '')"
-SPIKE_EXT="domain_uuid = (select domain_uuid from v_domains where domain_name = 'spike.vox.test') and extension ~ '^(900[1-9]|9010)\$'"
+SPIKE_DOMAIN="(select domain_uuid from v_domains where domain_name = 'spike.vox.test')"
+SPIKE_NUM="'^(900[1-9]|9010)\$'"
+SPIKE_EXT="domain_uuid = $SPIKE_DOMAIN and extension ~ $SPIKE_NUM"
+SPIKE_VM="domain_uuid = $SPIKE_DOMAIN and voicemail_id ~ $SPIKE_NUM"
 loaded() { fs_cli -x 'module_exists mod_opus' | tr -d '\r\n'; }
 in_file() { grep -Eq '^[[:space:]]*<load module="mod_opus"[[:space:]]*/>' "$MODS"; }
 save() { umask 077; mkdir -p $B; cat > "$B/webrtc-$CMD.bak-a1-$TS.json"; echo "backup: $B/webrtc-$CMD.bak-a1-$TS.json"; }
@@ -78,10 +86,25 @@ case $CMD in
     fs_cli -x 'show codec' | grep -i ',opus,' > /dev/null && echo "ok    FreeSWITCH lists the OPUS codec" || { echo "FAIL  FreeSWITCH does not list OPUS" >&2; exit 1; }
     ;;
   restore-spike)
-    { echo '{"candidate_acl":'; q -c "select coalesce(json_agg(s), '[]') from v_sip_profile_settings s where sip_profile_uuid in ($INTERNAL) and sip_profile_setting_name in ('apply-candidate-acl', 'wss-binding')"
-      echo ',"extensions":'; q -c "select coalesce(json_agg(to_jsonb(e) - 'password'), '[]') from v_extensions e where $SPIKE_EXT"
-      echo ',"voicemails":'; q -c "select coalesce(json_agg(to_jsonb(v) - 'voicemail_password'), '[]') from v_voicemails v where domain_uuid = (select domain_uuid from v_domains where domain_name = 'spike.vox.test') and voicemail_id ~ '^(900[1-9]|9010)\$'"
-      echo '}'; } | save
+    # Every row the steps below change or delete, in one read (the tables are FusionPBX 5.5's; a missing one stops the script here,
+    # before anything changes).
+    EXT="select extension_uuid from v_extensions where $SPIKE_EXT"
+    FM="select follow_me_uuid from v_extensions where $SPIKE_EXT and follow_me_uuid is not null"
+    VM="select voicemail_uuid from v_voicemails where $SPIKE_VM"
+    rows() { echo "'$1', (select coalesce(json_agg($2), '[]') from $3 x where $4)"; }
+    q -c "select json_build_object(
+      $(rows candidate_acl x v_sip_profile_settings "sip_profile_uuid in ($INTERNAL) and sip_profile_setting_name in ('apply-candidate-acl', 'wss-binding')"),
+      $(rows extensions "to_jsonb(x) - 'password'" v_extensions "$SPIKE_EXT"),
+      $(rows extension_users x v_extension_users "extension_uuid in ($EXT)"),
+      $(rows extension_settings "case when x.extension_setting_name ~* '(pass|secret|key|pin)' then to_jsonb(x) - 'extension_setting_value' else to_jsonb(x) end" v_extension_settings "extension_uuid in ($EXT)"),
+      $(rows follow_me x v_follow_me "follow_me_uuid in ($FM)"),
+      $(rows follow_me_destinations x v_follow_me_destinations "follow_me_uuid in ($FM)"),
+      $(rows ring_group_destinations x v_ring_group_destinations "domain_uuid = $SPIKE_DOMAIN and destination_number ~ $SPIKE_NUM"),
+      $(rows voicemails "to_jsonb(x) - 'voicemail_password'" v_voicemails "$SPIKE_VM"),
+      $(rows voicemail_options x v_voicemail_options "voicemail_uuid in ($VM)"),
+      $(rows voicemail_messages x v_voicemail_messages "voicemail_uuid in ($VM)"),
+      $(rows voicemail_destinations x v_voicemail_destinations "voicemail_uuid in ($VM) or voicemail_uuid_copy in ($VM)"),
+      $(rows voicemail_greetings x v_voicemail_greetings "$SPIKE_VM"))" | save
     # 1. The candidate ACL spike 2a added to internal, taken back without a restart (SPIKES §2a). A rescan only appends the candidate
     #    lists it reads (sofia.c: only the value "none" empties them), so the row is first set to none and rescanned, which empties the
     #    running profile's list (FreeSWITCH's default, wan.auto, applies again), then deleted, which is FusionPBX's stock: no row.
@@ -93,21 +116,24 @@ case $CMD in
       rm -f "$CACHE"
       echo "internal: apply-candidate-acl rfc1918.auto taken back ($n row: set to none and rescanned, so the running profile drops it, then deleted)"
     else echo "internal: no apply-candidate-acl rfc1918.auto row"; fi
-    # 2. The spike's browser extensions, and every row that hangs off them; the domain stays.
+    # 2. The spike's browser extensions, with what FusionPBX's own extension delete removes (app/extensions/resources/classes/extension.php
+    #    delete(), and voicemail.php voicemail_delete() for the boxes), all in one transaction. Call records and call blocks keep their
+    #    rows, as FusionPBX leaves them; the boxes' files on disk are left alone. The domain stays.
     q <<SQL
 begin;
-do \$\$
-declare ids uuid[]; t text;
-begin
-  select array_agg(extension_uuid) into ids from v_extensions where $SPIKE_EXT;
-  if ids is null then return; end if;
-  for t in select c.table_name from information_schema.columns c join information_schema.tables b on b.table_schema = c.table_schema and b.table_name = c.table_name
-            where c.table_schema = 'public' and c.column_name = 'extension_uuid' and b.table_type = 'BASE TABLE' and c.table_name <> 'v_extensions' loop
-    execute format('delete from %I where extension_uuid = any(\$1)', t) using ids;
-  end loop;
-  delete from v_voicemails where domain_uuid = (select domain_uuid from v_domains where domain_name = 'spike.vox.test') and voicemail_id ~ '^(900[1-9]|9010)\$';
-  delete from v_extensions where extension_uuid = any(ids);
-end \$\$;
+create temp table a1_ext on commit drop as select extension_uuid, follow_me_uuid from v_extensions where $SPIKE_EXT;
+create temp table a1_vm on commit drop as select voicemail_uuid from v_voicemails where $SPIKE_VM;
+delete from v_extension_users where extension_uuid in (select extension_uuid from a1_ext);
+delete from v_extension_settings where extension_uuid in (select extension_uuid from a1_ext);
+delete from v_follow_me_destinations where follow_me_uuid in (select follow_me_uuid from a1_ext where follow_me_uuid is not null);
+delete from v_follow_me where follow_me_uuid in (select follow_me_uuid from a1_ext where follow_me_uuid is not null);
+delete from v_ring_group_destinations where domain_uuid = $SPIKE_DOMAIN and destination_number ~ $SPIKE_NUM;
+delete from v_voicemail_options where voicemail_uuid in (select voicemail_uuid from a1_vm);
+delete from v_voicemail_messages where voicemail_uuid in (select voicemail_uuid from a1_vm);
+delete from v_voicemail_destinations where voicemail_uuid in (select voicemail_uuid from a1_vm) or voicemail_uuid_copy in (select voicemail_uuid from a1_vm);
+delete from v_voicemail_greetings where $SPIKE_VM;
+delete from v_voicemails where voicemail_uuid in (select voicemail_uuid from a1_vm);
+delete from v_extensions where extension_uuid in (select extension_uuid from a1_ext);
 commit;
 SQL
     for e in 9001 9002 9003 9004 9005 9006 9007 9008 9009 9010; do rm -f "/var/cache/fusionpbx/directory.$e@spike.vox.test"; done

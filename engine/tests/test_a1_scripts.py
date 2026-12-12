@@ -463,8 +463,21 @@ def test_webrtc_restore_spike_takes_back_spike_2a_and_never_restarts(engine):
     assert engine.db(f"select sip_profile_setting_enabled from v_sip_profile_settings where sip_profile_uuid = {internal} and sip_profile_setting_name = 'wss-binding'") == [(False,)]
     assert engine.db("select extension from v_extensions e join v_domains d using (domain_uuid) order by domain_name, extension") == \
         [("9001",), ("1001",), ("9011",)]                         # adapter.vox.test's 9001 and the spike's others stay
-    assert engine.db("select count(*) from v_extension_users u left join v_extensions e using (extension_uuid) where e.extension_uuid is null") == [(0,)]
+    # What FusionPBX's own extension delete removes went with them, nothing is left dangling, and the three that stay keep all theirs.
+    from conftest import DEPENDENTS, KEPT
+    rows = {t: engine.db(f"select count(*) from {t}")[0][0] for t in DEPENDENTS + KEPT}
+    # 3 extensions are left (the spike's 9011 and 1001, adapter.vox.test's 9001), each with one row per table (two settings); box 1001's
+    # copy to 9001 went with 9001's box.
+    assert {t: rows[t] for t in DEPENDENTS} == {t: 6 if t == "v_extension_settings" else 3 for t in DEPENDENTS}
+    for orphan in ("select count(*) from v_extension_users u left join v_extensions e using (extension_uuid) where e.extension_uuid is null",
+                   "select count(*) from v_extension_settings u left join v_extensions e using (extension_uuid) where e.extension_uuid is null",
+                   "select count(*) from v_follow_me f left join v_extensions e using (follow_me_uuid) where e.extension_uuid is null",
+                   "select count(*) from v_voicemail_options o left join v_voicemails v using (voicemail_uuid) where v.voicemail_uuid is null",
+                   "select count(*) from v_voicemail_messages o left join v_voicemails v using (voicemail_uuid) where v.voicemail_uuid is null"):
+        assert engine.db(orphan) == [(0,)], orphan
     assert engine.db("select count(*) from v_voicemails where voicemail_id ~ '^90(0[1-9]|10)$'") == [(1,)]
+    # Call records and call blocks stay, as FusionPBX leaves them: the spike's calls are still in the history.
+    assert {t: rows[t] for t in KEPT} == {t: 13 for t in KEPT}
     assert engine.db("select count(*) from v_domains where domain_name = 'spike.vox.test'") == [(1,)]
     fs = [c.split(" ", 1)[1] for c in engine.calls("fs_cli")]
     assert fs.count("sofia profile internal rescan") == 1 and not [c for c in fs if "restart" in c] and not engine.calls("systemctl")
@@ -473,7 +486,14 @@ def test_webrtc_restore_spike_takes_back_spike_2a_and_never_restarts(engine):
     nxt = (engine.root / "root/photonvox-a1/next-restart.txt").read_text()
     assert nxt.count("internal wss-binding (spike 2a") == 1
     backup = next((engine.root / "root/photonvox-a1").glob("webrtc-restore-spike.bak-a1-*.json")).read_text()
-    assert "canary" not in backup and len(json.loads(backup)["extensions"]) == 10
+    saved = json.loads(backup)
+    assert "canary" not in backup and len(saved["extensions"]) == 10                 # SIP passwords, PINs and secret-looking settings left out
+    assert {k: len(v) for k, v in saved.items()} == {
+        "candidate_acl": 2, "extensions": 10, "extension_users": 10, "extension_settings": 20, "follow_me": 10, "follow_me_destinations": 10,
+        "ring_group_destinations": 10, "voicemails": 10, "voicemail_options": 10, "voicemail_messages": 10, "voicemail_destinations": 11,
+        "voicemail_greetings": 10}                                                    # every row deleted or changed was saved first
+    settings = {x["extension_setting_name"]: x for x in saved["extension_settings"]}
+    assert "extension_setting_value" not in settings["record_pin"] and settings["hold_music"]["extension_setting_value"]
     r = engine.run("engine/staging/webrtc.sh", "restore-spike")
     assert r.returncode == 0 and "already off" in r.stdout and "no apply-candidate-acl" in r.stdout
     assert (engine.root / "root/photonvox-a1/next-restart.txt").read_text() == nxt

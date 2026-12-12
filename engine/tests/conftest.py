@@ -132,11 +132,29 @@ create table v_modules (module_uuid uuid primary key, module_label text, module_
   update_date timestamptz, update_user uuid);
 create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, proxy text);
 create table v_domains (domain_uuid uuid primary key, domain_name text, domain_enabled boolean);
-create table v_extensions (extension_uuid uuid primary key, domain_uuid uuid, extension text, password text, user_context text);
+create table v_extensions (extension_uuid uuid primary key, domain_uuid uuid, extension text, password text, user_context text,
+  number_alias text, follow_me_uuid uuid);
 create table v_extension_users (extension_user_uuid uuid primary key, domain_uuid uuid, extension_uuid uuid, user_uuid uuid);
+create table v_extension_settings (extension_setting_uuid uuid primary key, domain_uuid uuid, extension_uuid uuid, extension_setting_type text,
+  extension_setting_name text, extension_setting_value text, extension_setting_enabled boolean);
+create table v_follow_me (follow_me_uuid uuid primary key, domain_uuid uuid, follow_me_enabled text);
+create table v_follow_me_destinations (follow_me_destination_uuid uuid primary key, domain_uuid uuid, follow_me_uuid uuid, follow_me_destination text);
+create table v_ring_group_destinations (ring_group_destination_uuid uuid primary key, domain_uuid uuid, ring_group_uuid uuid, destination_number text);
 create table v_voicemails (voicemail_uuid uuid primary key, domain_uuid uuid, voicemail_id text, voicemail_password text);
+create table v_voicemail_options (voicemail_option_uuid uuid primary key, domain_uuid uuid, voicemail_uuid uuid, voicemail_option_digits text);
+create table v_voicemail_messages (voicemail_message_uuid uuid primary key, domain_uuid uuid, voicemail_uuid uuid, caller_id_number text);
+create table v_voicemail_destinations (voicemail_destination_uuid uuid primary key, domain_uuid uuid, voicemail_uuid uuid, voicemail_uuid_copy uuid);
+create table v_voicemail_greetings (voicemail_greeting_uuid uuid primary key, domain_uuid uuid, voicemail_id text, greeting_id numeric);
+create table v_xml_cdr (xml_cdr_uuid uuid primary key, domain_uuid uuid, extension_uuid uuid, caller_id_number text);
+create table v_xml_cdr_extensions (xml_cdr_extension_uuid uuid primary key, xml_cdr_uuid uuid, extension_uuid uuid);
+create table v_call_block (call_block_uuid uuid primary key, domain_uuid uuid, extension_uuid uuid, call_block_number text);
 create view v_extension_view as select extension_uuid, extension from v_extensions;
 """
+# What hangs off each seeded extension, in FusionPBX 5.5's tables: what its extension delete removes with the extension (users, settings,
+# follow me, ring group destinations, the voicemail box and its rows) and what it leaves (call records, call blocks).
+DEPENDENTS = ("v_extension_users", "v_extension_settings", "v_follow_me", "v_follow_me_destinations", "v_ring_group_destinations",
+              "v_voicemails", "v_voicemail_options", "v_voicemail_messages", "v_voicemail_destinations", "v_voicemail_greetings")
+KEPT = ("v_xml_cdr", "v_xml_cdr_extensions", "v_call_block")
 GATEWAY = "895b6ff4-0000-4000-8000-000000000001"
 SPIKE_DOMAIN, OTHER_DOMAIN = "5b1d0000-0000-4000-8000-000000000001", "5b1d0000-0000-4000-8000-000000000002"
 
@@ -168,10 +186,26 @@ def _seed(c) -> None:
     c.execute("insert into v_gateways values (%s, null, 'sipp-upstream', '10.10.0.80:5070')", (GATEWAY,))
     c.execute("insert into v_domains values (%s, 'spike.vox.test', true), (%s, 'adapter.vox.test', true)", (SPIKE_DOMAIN, OTHER_DOMAIN))
     for dom, ext in [(SPIKE_DOMAIN, e) for e in list(range(9001, 9012)) + [1001]] + [(OTHER_DOMAIN, 9001)]:
-        x = str(uuid.uuid4())
-        c.execute("insert into v_extensions values (%s, %s, %s, %s, 'ctx')", (x, dom, str(ext), f"canary-sip-{ext}"))
+        x, fm, vm, cdr = (str(uuid.uuid4()) for _ in range(4))
+        c.execute("insert into v_extensions values (%s, %s, %s, %s, 'ctx', null, %s)", (x, dom, str(ext), f"canary-sip-{ext}", fm))
         c.execute("insert into v_extension_users values (gen_random_uuid(), %s, %s, gen_random_uuid())", (dom, x))
-        c.execute("insert into v_voicemails values (gen_random_uuid(), %s, %s, %s)", (dom, str(ext), f"canary-pin-{ext}"))
+        c.execute("insert into v_extension_settings values (gen_random_uuid(), %s, %s, 'var', 'record_pin', %s, true), "
+                  "(gen_random_uuid(), %s, %s, 'var', 'hold_music', 'local_stream://default', true)", (dom, x, f"canary-setting-{ext}", dom, x))
+        c.execute("insert into v_follow_me values (%s, %s, 'false')", (fm, dom))
+        c.execute("insert into v_follow_me_destinations values (gen_random_uuid(), %s, %s, '5551234')", (dom, fm))
+        c.execute("insert into v_ring_group_destinations values (gen_random_uuid(), %s, gen_random_uuid(), %s)", (dom, str(ext)))
+        c.execute("insert into v_voicemails values (%s, %s, %s, %s)", (vm, dom, str(ext), f"canary-pin-{ext}"))
+        c.execute("insert into v_voicemail_options values (gen_random_uuid(), %s, %s, '1')", (dom, vm))
+        c.execute("insert into v_voicemail_messages values (gen_random_uuid(), %s, %s, '2155550100')", (dom, vm))
+        c.execute("insert into v_voicemail_destinations values (gen_random_uuid(), %s, %s, gen_random_uuid())", (dom, vm))
+        c.execute("insert into v_voicemail_greetings values (gen_random_uuid(), %s, %s, 1)", (dom, str(ext)))
+        c.execute("insert into v_xml_cdr values (%s, %s, %s, '2155550100')", (cdr, dom, x))
+        c.execute("insert into v_xml_cdr_extensions values (gen_random_uuid(), %s, %s)", (cdr, x))
+        c.execute("insert into v_call_block values (gen_random_uuid(), %s, %s, '2155550199')", (dom, x))
+    # Box 1001 copies its messages to the spike's box 9001: FusionPBX's box delete removes that row too (voicemail_uuid_copy).
+    c.execute("insert into v_voicemail_destinations select gen_random_uuid(), a.domain_uuid, a.voicemail_uuid, b.voicemail_uuid "
+              "from v_voicemails a join v_voicemails b using (domain_uuid) where a.domain_uuid = %s and a.voicemail_id = '1001' "
+              "and b.voicemail_id = '9001'", (SPIKE_DOMAIN,))
 
 
 @pytest.fixture(scope="session")
