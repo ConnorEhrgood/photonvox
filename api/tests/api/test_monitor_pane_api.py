@@ -338,6 +338,28 @@ def test_an_acknowledgement_shows_who_made_it(pane_rig):
     assert t["acknowledged"] == {"at": "2026-12-14T15:01:30Z", "by": "A Admin", "note": "Pat is on vacation"}
 
 
+def test_the_dashboards_shared_answer_carries_each_persons_own_actions(pane_rig, fake):
+    """The ten-second cache is shared by everyone who sees the same sites; what each may do about a problem is not (WP7): a whole-organization
+    admin may acknowledge the engine's problem, an admin limited to both sites may not, whichever of them asked first."""
+    from tests.api.conftest import pull
+    o = pane_rig
+    w = o.world
+    fake.grant(fake.add_person("a-admin-both", name="Both Sites"), w.a, "admin", [w.a1, w.a2])
+    assert pull(fake).ok
+    o.run(0, 45)
+    with SystemSession() as s:
+        s.add(MonitorProblem(id=uuid.uuid4(), kind="engine_down", subject=f"engine:{o.i1.id}:{w.a}", audience="customer", whose="photon",
+                             severity="error", words="Photon's phone engine isn't working right. Photon is on it.", tenant_id=uuid.UUID(w.a),
+                             instance_id=o.i1.id, since=o.clock.t))
+        s.commit()
+    for first, second in (("a-admin", "a-admin-both"), ("a-admin-both", "a-admin")):
+        fresh()
+        answers = {who: o.client.get(f"/tenants/{w.a}/dashboard", headers=auth(who)).json()["problems"] for who in (first, second)}
+        assert [t["actions"] for t in answers["a-admin"]] == [["acknowledge"]], first
+        assert [t["actions"] for t in answers["a-admin-both"]] == [[]], first
+        assert badge(o, "a-admin-both")["problems"][0]["actions"] == []
+
+
 def test_the_snapshot_routes_never_read_the_engine(pane_rig):
     """§3.12: an answer built from snapshots never reads the engine (the Dashboard's "Right now" is the one request-time read)."""
     o = pane_rig
