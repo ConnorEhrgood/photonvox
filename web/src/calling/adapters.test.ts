@@ -1,6 +1,12 @@
+import { waitFor } from '@testing-library/react'
+import type { Socket } from '@photonvox/calling'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Api } from '../api/client'
 import { config } from '../config'
+import { OWNER } from '../test/helpers'
 import { browserDeps, browserInfo, browserMicrophone, browserSupport } from './deps'
+import { FAKE_ORIGIN, FAKE_URL, FakeGateway, fakeUuid } from './fakeEngine'
+import { Hub } from './hub'
 import { everyTab, lockName, webLocks } from './lock'
 import { CADENCE, webRinger, type Timers } from './ringtone'
 
@@ -218,5 +224,95 @@ describe('the browser', () => {
     expect(d.support()).toBe('insecure')
     expect(d.uuid()).toMatch(/^[0-9a-f-]{36}$/)
     expect(d.ringer.locked()).toBe(false)
+  })
+})
+
+// ---- the real wiring (A1-PLAN §13.7: the pages' tests inject CallingDeps; this one drives a Hub through browserDeps()) ----
+
+/** Just enough IndexedDB for IdbKeyStore: open, its one store, get, put and delete, each in a transaction. Values are kept as given. */
+function fakeIndexedDb(): IDBFactory {
+  const data = new Map<unknown, unknown>()
+  type Req = { result?: unknown; onsuccess?: () => void; onerror?: () => void; onupgradeneeded?: () => void }
+  const answer = (r: Req, result: () => unknown): Req => {
+    setTimeout(() => { r.result = result(); r.onsuccess?.() }, 0)
+    return r
+  }
+  const db = {
+    objectStoreNames: { contains: () => true },
+    close: () => undefined,
+    transaction: () => {
+      const tx: { oncomplete?: () => void; objectStore?: unknown } = {}
+      const op = (f: () => unknown): Req => {
+        const r = answer({}, f)
+        setTimeout(() => tx.oncomplete?.(), 0)
+        return r
+      }
+      tx.objectStore = () => ({
+        get: (k: unknown) => op(() => data.get(k)),
+        put: (v: unknown, k: unknown) => op(() => { data.set(k, v); return k }),
+        delete: (k: unknown) => op(() => { data.delete(k) }),
+      })
+      return tx
+    },
+  }
+  return { open: () => answer({}, () => db) } as unknown as IDBFactory
+}
+
+/** The browser's WebSocket over the scripted gateway: what wsTransport opens, speaking the subprotocol it asks for. */
+function bridgeWebSocket(gateway: FakeGateway) {
+  return class {
+    protocol: string
+    onopen: (() => void) | undefined
+    onmessage: ((e: { data: string }) => void) | undefined
+    onclose: ((e: { code: number; reason: string }) => void) | undefined
+    private socket: Socket | undefined
+    constructor(url: string, protocol: string) {
+      this.protocol = protocol
+      void gateway.open(url).then((s) => {
+        this.socket = s
+        s.onMessage((data) => this.onmessage?.({ data }))
+        s.onClose((code, reason) => this.onclose?.({ code, reason }))
+        this.onopen?.()
+      })
+    }
+    send(text: string): void { this.socket?.send(text) }
+    close(): void { this.socket?.close(1000) }
+  }
+}
+
+describe('browserDeps() runs the softphone', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    for (const k of ['isSecureContext', 'RTCPeerConnection']) delete (window as unknown as Record<string, unknown>)[k]
+    for (const k of ['locks', 'mediaDevices']) delete (navigator as unknown as Record<string, unknown>)[k]
+  })
+
+  it('a device kept in IndexedDB signs with WebCrypto and connects over a WebSocket, holding its Web Lock', async () => {
+    const gateway = new FakeGateway()
+    const { manager, holders } = fakeLockManager()
+    vi.stubGlobal('indexedDB', fakeIndexedDb())
+    vi.stubGlobal('WebSocket', bridgeWebSocket(gateway))
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    Object.defineProperty(window, 'RTCPeerConnection', { value: function RTCPeerConnection() {}, configurable: true })
+    Object.defineProperty(navigator, 'locks', { value: manager, configurable: true })
+    Object.defineProperty(navigator, 'mediaDevices', { value: {}, configurable: true })
+    // The build's gateway list is empty under test: only that is replaced.
+    const deps = { ...browserDeps(), origins: [FAKE_ORIGIN] }
+    expect(deps.support()).toBe('ok')
+    const id = fakeUuid(0xbee)
+    await deps.store.put('t1:u-ada', { device_id: id, gateway_url: FAKE_URL, keys: await deps.keys.generate(), created_at: '2026-12-12T09:00:00.000Z' })
+    const hub = new Hub(deps)
+    const api = { get: async () => ({ lines: [{ phone_system_id: 'ps1', user: 'u-ada', extension: '201', name: 'Ada Park', site_id: 's1', ring: 'everywhere', state: 'ready', device_url: FAKE_URL }] }) } as unknown as Api
+    hub.setTenants(api, [OWNER])
+    const release = hub.retain()
+    await waitFor(() => expect(hub.getSnapshot().sessions[0]?.phase).toBe('available'))
+    const connect = gateway.received.find((m) => m.type === 'connect')?.body as { device_id: string; sig: string; platform: string }
+    expect(connect).toMatchObject({ device_id: id, platform: 'browser' })
+    expect(connect.sig).toMatch(/^[A-Za-z0-9_-]{86}$/) // a P1363 signature from the stored, non-extractable key
+    expect(holders.has(lockName(id))).toBe(true)
+    expect(gateway.refused).toEqual([])
+    release()
+    await waitFor(() => expect(gateway.connected).toBe(false))
+    await waitFor(() => expect(holders.has(lockName(id))).toBe(false))
   })
 })
