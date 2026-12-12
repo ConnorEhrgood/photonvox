@@ -23,7 +23,7 @@ export type { Proof } from './device/sign'
 export { sha256 } from './device/sha256'
 
 // The platform's side (§11.2).
-export type { Clock, Direction as MediaDirection, MediaAdapter, Peer, PeerFactory, PeerState, Permission } from './media/adapter'
+export type { Clock, Direction as MediaDirection, MediaAdapter, OfferOptions, Peer, PeerFactory, PeerState, Permission } from './media/adapter'
 export type { Socket, Transport } from './signaling/transport'
 
 // The session with the gateway.
@@ -33,7 +33,7 @@ export {
 export type { CallMessage, ClientEvents, ClientOptions, ClientState, Served } from './signaling/client'
 
 // Calls: the state machine (§11.3) and the engine.
-export { END_REASONS, EVENTS, RESUME_GRACE_MS, STATES, TRANSITIONS, dial, pickup, resumable, ring, step } from './call/machine'
+export { EMERGENCY_WAIT_MS, END_REASONS, EVENTS, RESUME_GRACE_MS, STATES, TRANSITIONS, dial, pickup, resumable, ring, step } from './call/machine'
 export type { Call, Effect, EndReason, Event, EventType, Notice, NoticeCode, Op, ResumedState, StateName, Step } from './call/machine'
 export { CallingEngine, GATHER_MS, HISTORY } from './call/engine'
 export type { ActionResult, CallView, DialResult, EngineEvents, EngineOptions, Refusal, Tone } from './call/engine'

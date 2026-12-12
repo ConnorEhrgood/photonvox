@@ -464,6 +464,32 @@ describe('sessions', () => {
     expect(t.wipes()).toBe(1)
   })
 
+  it('signed out while a 911 bye is owed: the call ends, and the wipe follows', async () => {
+    const t = await setup({ answer: (m) => (m.type === 'bye' ? 'none' : undefined) })
+    const e = await active(t, '911')
+    t.engine.hangup(e)
+    await settle()
+    t.gw.socket?.drop(1006)
+    await settle()
+    expect(t.state(e)).toBe('ending')
+    t.gw.script.onConnect = () => CLOSE.signedOut
+    await t.clock.advance(1000)
+    expect([t.engine.list(), t.engine.history()[0]?.reason, t.wipes()]).toEqual([[], 'hung_up', 1])
+  })
+
+  it('a 911 bye owed to a gateway that stops recognizing the device is given up once the client stops', async () => {
+    const t = await setup({ answer: (m) => (m.type === 'bye' ? 'none' : undefined) })
+    const e = await active(t, '911')
+    t.engine.hangup(e)
+    await settle()
+    t.gw.script.onConnect = () => CLOSE.unauthorized
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(30_000)
+    expect([t.client.state, t.state(e)]).toEqual(['waiting', 'ending'])
+    await t.clock.advance(60_000)
+    expect([t.client.state, t.engine.list(), t.engine.history()[0]?.reason]).toEqual(['not_recognized', [], 'hung_up'])
+  })
+
   it('911 waiting for a session fails, with a notice, when the device turns out to be signed out', async () => {
     const t = await setup()
     t.transport.plan = ['refuse']
@@ -500,6 +526,200 @@ describe('sessions', () => {
     const t = await setup()
     for (let i = 0; i < 3; i++) await dialed(t, `20${i}`)
     expect(t.engine.pickup('5901')).toEqual({ ok: false, reason: 'too_many' })
+  })
+})
+
+describe('emergency calls (D15: nothing PhotonVox does may block 911)', () => {
+  const holds = (state: 'active' | 'ringing') => (c: { resume?: string[] }) => (c.resume ?? []).map((call_id) => ({ call_id, state }))
+
+  it('911 with the microphone refused, missing or busy still goes out, receiving only, with a notice; an ordinary call fails', async () => {
+    const t = await setup()
+    t.media.prepare = (p) => { p.fail.microphone = Object.assign(new Error('NotAllowedError'), { what: 'microphone' }) }
+    expect(t.engine.dial('911')).toEqual({ ok: true, call: uuidN(1), kind: 'emergency' })
+    await settle()
+    expect(t.gw.of('call').map((f) => f.body.to)).toEqual(['911'])
+    expect(t.media.last.log.slice(0, 3)).toEqual(['offer', 'offer:no_microphone', 'gathered:2500'])
+    expect(t.notices).toEqual([[uuidN(1), { code: 'no_microphone' }]])
+    expect(t.engine.list()[0]).toMatchObject({ state: 'ringing_out', emergency: true, noMicrophone: true })
+    t.engine.dial('202')
+    await settle()
+    expect(t.notices.at(-1)).toEqual([uuidN(2), { code: 'media_failed', what: 'microphone' }])
+    expect(t.gw.of('call')).toHaveLength(1)
+  })
+
+  it('a gateway that restarted without the 911 call: the call stays up without control, is not resumed, and hangs up here', async () => {
+    const t = await setup()
+    const a = await active(t, '202')
+    const e = await active(t, '911')
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(1000) // a new session, whose ready holds neither call
+    expect(t.engine.list()).toEqual([expect.objectContaining({ id: e, state: 'active', controlLost: true })])
+    expect(t.engine.history()[0]).toMatchObject({ id: a, reason: 'lost' })
+    expect(t.media.made[1]?.closed).toBe(false)
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(2000)
+    expect(t.gw.of('connect').at(-1)?.body.resume).toEqual([])
+    expect(t.notices.filter(([, n]) => n.code === 'control_lost')).toEqual([[e, { code: 'control_lost' }]])
+    t.engine.hangup(e)
+    await settle()
+    expect(t.gw.of('bye')).toHaveLength(0)
+    expect([t.engine.list(), t.engine.history()[0]?.reason, t.media.made[1]?.closed]).toEqual([[], 'hung_up', true])
+  })
+
+  it('911 answered while the link was down is never hung up: an ICE restart asks the gateway for the answer again', async () => {
+    const t = await setup({ calls: holds('active') })
+    const o = await dialed(t, '202')
+    const e = await dialed(t, '911')
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(1000)
+    expect(t.gw.of('connect').at(-1)?.body.resume).toEqual([o, e])
+    expect(t.gw.of('bye').map((f) => f.body)).toEqual([{ call_id: o, reason: 'failed' }]) // the ordinary call cannot get its SDP back
+    expect(t.gw.last('reoffer')).toMatchObject({ call_id: e, purpose: 'ice_restart' })
+    expect(t.state(e)).toBe('active')
+    expect(t.media.made[1]?.log.slice(-3)).toEqual(['offer:restart', 'gathered:2500', 'remote:answer:v=0 gateway answer'])
+  })
+
+  it('911 answered after early media while the link was down takes the early SDP as its answer', async () => {
+    const t = await setup({ calls: holds('active') })
+    const e = await dialed(t, '911')
+    t.gw.send('progress', { call_id: e, state: 'early', sdp: 'v=0 early' })
+    await settle()
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(1000)
+    expect([t.state(e), t.gw.of('reoffer').length, t.gw.of('bye').length]).toEqual(['active', 0, 0])
+    expect(t.media.last.log.slice(-2)).toEqual(['remote:pranswer:v=0 early', 'remote:answer:v=0 early'])
+  })
+
+  it('911 being set up that a restarted gateway no longer holds is dialed again', async () => {
+    const t = await setup()
+    const e = await dialed(t, '911')
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(1000)
+    expect(t.gw.of('call').map((f) => [f.body.call_id, f.body.to])).toEqual([[e, '911'], [e, '911']])
+    expect(t.state(e)).toBe('ringing_out')
+  })
+
+  it("911 hung up as the link drops: its bye is sent again on the next session that holds the call, and dropped by one that does not", async () => {
+    let byes = 0
+    const held = new Set<string>()
+    const t = await setup({
+      calls: (c) => (c.resume ?? []).filter((x) => held.has(x)).map((call_id) => ({ call_id, state: 'active' as const })),
+      answer: (m) => (m.type === 'bye' && byes++ < 2 ? 'none' : undefined),
+    })
+    const e = await active(t, '911')
+    const f = await active(t, '9-911')
+    held.add(e)
+    t.engine.hangup(e)
+    t.engine.hangup(f)
+    await settle()
+    expect(t.gw.of('bye')).toHaveLength(2)
+    t.gw.socket?.drop(1006)
+    await settle()
+    expect(t.engine.list().map((c) => c.state)).toEqual(['ending', 'ending'])
+    await t.clock.advance(1000)
+    expect(t.gw.of('connect').at(-1)?.body.resume).toEqual([e, f])
+    expect(t.gw.of('bye').map((x) => x.body.call_id)).toEqual([e, f, e])
+    expect(t.engine.list()).toEqual([])
+    expect(t.engine.history().map((c) => [c.id, c.reason])).toEqual([[e, 'hung_up'], [f, 'hung_up']])
+  })
+
+  it('911 on a device another tab took over: hanging up takes the line back to send the bye', async () => {
+    const t = await setup({ calls: holds('active') })
+    const e = await active(t, '911')
+    t.gw.socket?.drop(CLOSE.replaced)
+    await settle()
+    expect([t.client.state, t.state(e)]).toEqual(['replaced', 'active'])
+    t.engine.hangup(e)
+    await settle()
+    expect(t.client.state).toBe('ready')
+    expect(t.gw.of('connect').at(-1)?.body.resume).toEqual([e])
+    expect(t.gw.of('bye').map((x) => x.body)).toEqual([{ call_id: e, reason: 'hung_up' }])
+    expect(t.engine.history()[0]).toMatchObject({ id: e, reason: 'hung_up' })
+  })
+
+  it('911 dialed on a device another tab took over, or that the gateway did not recognize, takes the line back; signed out, it cannot', async () => {
+    const t = await setup()
+    t.gw.socket?.drop(CLOSE.replaced)
+    await settle()
+    expect(t.engine.dial('202')).toEqual({ ok: false, reason: 'offline' })
+    expect(t.engine.dial('911')).toMatchObject({ ok: true, kind: 'emergency' })
+    await settle()
+    expect([t.client.state, t.gw.last('call')?.['to']]).toEqual(['ready', '911'])
+
+    const u = await setup({ onConnect: () => CLOSE.unauthorized })
+    await u.clock.advance(70_000)
+    expect(u.client.state).toBe('not_recognized')
+    u.gw.script.onConnect = undefined
+    expect(u.engine.dial('911')).toMatchObject({ ok: true, kind: 'emergency' })
+    await settle()
+    expect([u.client.state, u.gw.last('call')?.['to']]).toEqual(['ready', '911'])
+
+    const v = await setup({}, {}, false)
+    expect(v.engine.dial('911')).toMatchObject({ ok: true, kind: 'emergency' }) // a client never started starts too
+    await settle()
+    expect([v.client.state, v.gw.last('call')?.['to']]).toEqual(['ready', '911'])
+
+    const w = await setup({ onConnect: () => CLOSE.signedOut })
+    expect(w.engine.dial('911')).toEqual({ ok: false, reason: 'offline' })
+  })
+
+  it('911 waiting when another tab takes over keeps waiting (and says so), and goes with the next start()', async () => {
+    const t = await setup({ answer: (m) => (m.type === 'call' ? 'none' : undefined) })
+    const e = await dialed(t, '911')
+    t.gw.socket?.drop(CLOSE.replaced)
+    await t.clock.advance(10_000)
+    expect([t.client.state, t.state(e)]).toEqual(['replaced', 'dialing'])
+    expect(t.notices.map(([, n]) => n.code)).toEqual(['emergency_waiting', 'emergency_no_line'])
+    t.gw.script.answer = undefined
+    t.client.start()
+    await settle()
+    expect(t.gw.of('call').map((f) => f.body.to)).toEqual(['911', '911'])
+    expect(t.state(e)).toBe('ringing_out')
+  })
+
+  it('911 with no gateway to reach says so at once, says to use another phone after 10 s, and still goes when a session comes', async () => {
+    const t = await setup()
+    t.transport.plan = Array<'refuse'>(8).fill('refuse')
+    t.gw.socket?.drop(1006)
+    await settle()
+    const r = t.engine.dial('911')
+    if (!r.ok || !('call' in r)) throw new Error('not dialed')
+    await settle()
+    expect(t.notices).toEqual([[r.call, { code: 'emergency_waiting' }]])
+    await t.clock.advance(9_999)
+    expect(t.notices).toHaveLength(1)
+    await t.clock.advance(1)
+    expect(t.notices.at(-1)).toEqual([r.call, { code: 'emergency_no_line' }])
+    expect([t.client.state, t.state(r.call)]).toEqual(['waiting', 'dialing'])
+    await t.clock.advance(5 * 60_000)
+    expect(t.gw.last('call')).toMatchObject({ call_id: r.call, to: '911' })
+    expect(t.state(r.call)).toBe('ringing_out')
+    expect(t.notices).toHaveLength(2)
+  })
+
+  it('911 that never reached a gateway hangs up at once, owing it nothing', async () => {
+    const t = await setup()
+    t.transport.plan = ['refuse', 'refuse']
+    t.gw.socket?.drop(1006)
+    await settle()
+    const r = t.engine.dial('911')
+    if (!r.ok || !('call' in r)) throw new Error('not dialed')
+    await settle()
+    t.engine.hangup(r.call)
+    expect([t.engine.list(), t.engine.history()[0]?.reason]).toEqual([[], 'hung_up'])
+    await t.clock.advance(10_000)
+    expect([t.client.state, t.gw.of('call').length, t.gw.of('cancel').length]).toEqual(['ready', 0, 0])
+  })
+
+  it('ICE failure on a gateway without hold ends the call clearly, with no re-offer it may not send', async () => {
+    const t = await setup({ features: [] })
+    const id = await active(t)
+    t.media.last.emit('failed')
+    await settle()
+    expect(t.gw.of('reoffer')).toHaveLength(0)
+    expect(t.media.last.log).not.toContain('offer:restart')
+    expect(t.gw.last('bye')).toEqual({ call_id: id, reason: 'failed' })
+    expect(t.notices).toEqual([[id, { code: 'media_failed', what: 'ice' }]])
   })
 })
 

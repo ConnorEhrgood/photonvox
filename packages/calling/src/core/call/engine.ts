@@ -5,10 +5,13 @@
 // Rules:
 // - every dialed number goes through route() first (§11.4): refuse, hand off to the phone's dialer, or call (voip911 marks an emergency
 //   call, which bypasses the call limit and is never ended by a sign-out or a lost session, D15);
+// - an emergency call that needs a session the client gave up on (replaced by another tab, not recognized, or never started) starts it
+//   again: dialing 911, or hanging up a 911 call whose bye is owed, takes the line back;
 // - answering a call, dialing or resuming one holds the call that is active (call waiting), never an emergency call;
 // - an attended transfer needs two calls on this device;
 // - mute is local;
-// - when ICE fails during an active call the machine re-offers with an ICE restart, and the call ends clearly if that fails;
+// - when ICE fails during an active call the machine re-offers with an ICE restart (where the gateway announced `hold`, which re-offers
+//   need), and the call ends clearly if that fails or cannot be tried;
 // - on a sign-out the key is wiped only once no emergency call is left.
 
 import { route } from '../emergency/route'
@@ -50,6 +53,10 @@ export interface CallView {
   muted: boolean
   reason?: EndReason
   parkedSlot?: string | null
+  /** An emergency call that went on without the microphone: the PSAP cannot hear the caller (notice `no_microphone`). */
+  noMicrophone?: true
+  /** An emergency call the gateway no longer holds (notice `control_lost`): hold, transfer and park cannot work; hanging up ends it here. */
+  controlLost?: true
 }
 
 export type Tone = 'ring' | 'waiting' | 'ringback' | 'off'
@@ -79,6 +86,8 @@ interface Media {
 }
 
 const ANSWERED: ReadonlySet<StateName> = new Set(['active', 'holding', 'held', 'resuming', 'transferring', 'parking'])
+/** Client states an emergency call starts the client from: it stopped, but a start() can take the line back. */
+const RESTARTABLE: ReadonlySet<string> = new Set(['idle', 'replaced', 'not_recognized'])
 const OK: ActionResult = { ok: true }
 const no = (reason: Refusal): { ok: false; reason: Refusal } => ({ ok: false, reason })
 
@@ -142,7 +151,10 @@ export class CallingEngine {
     if (r.action === 'refuse') return no('invalid')
     if (r.action === 'handoff') return { ok: true, handoff: r.number, kind: r.kind }
     const emergency = r.action === 'voip911'
-    if (this.o.client.halted) return no('offline')
+    // 911 takes the line back from another tab, or tries again where the gateway did not recognize the device; signed out or stopped, no
+    // call can be placed, and the UI must say to call 911 from another phone.
+    if (emergency && RESTARTABLE.has(this.o.client.state)) this.o.client.start()
+    else if (this.o.client.halted) return no('offline')
     if (!emergency && this.calls.size >= this.limit()) return no('too_many')
     this.holdActive()
     const id = this.o.uuid()
@@ -261,11 +273,17 @@ export class CallingEngine {
     this.maybeWipe()
   }
 
-  /** The client stopped for good: a call still waiting to be sent never will be, so it fails (the UI says to use another phone). */
+  /**
+   * The client stopped. A call still waiting to be sent fails (the UI says to use another phone), except an emergency call while the client
+   * is only replaced or not recognized: the next start() can still send it, and its own 10 s wait tells the UI meanwhile. A bye or cancel
+   * an emergency call still owes is given up (it ends here): the start() that hanging it up made has not found a session either.
+   */
   private halted(): void {
     if (!this.o.client.halted) return
+    const restartable = RESTARTABLE.has(this.o.client.state)
     for (const c of [...this.calls.values()]) {
-      if (c.state === 'dialing' && c.pending !== undefined) this.dispatch(c.id, { type: 'ack_error', op: c.pending, code: 'line_unavailable' })
+      if (c.pending === undefined || !(c.state === 'ending' || (c.state === 'dialing' && !(c.emergency && restartable)))) continue
+      this.dispatch(c.id, { type: 'ack_error', op: c.pending, code: 'line_unavailable' })
     }
   }
 
@@ -305,8 +323,13 @@ export class CallingEngine {
           (result) => void this.dispatch(e.call, { type: 'ack_ok', op: e.op, result }),
           (err: unknown) => {
             const r = err instanceof RequestError ? err : new RequestError('internal', 'The request failed.')
-            // No session, and none will come (signed out, replaced, stopped): nothing to wait for, even for an emergency call.
-            const code = r.code === 'offline' && this.o.client.halted ? 'line_unavailable' : r.code
+            let code = r.code
+            if (code === 'offline' && this.o.client.halted) {
+              // An emergency call takes the line back (another tab, or a device not recognized for 60 s) and waits for the session. Otherwise
+              // no session will come (signed out, stopped), so there is nothing to wait for.
+              if (this.calls.get(e.call)?.emergency === true && RESTARTABLE.has(this.o.client.state)) this.o.client.start()
+              else code = 'line_unavailable'
+            }
             this.dispatch(e.call, r.code === 'timeout' ? { type: 'ack_timeout', op: e.op } : { type: 'ack_error', op: e.op, code, sip_status: r.sipStatus })
           },
         )
@@ -321,7 +344,7 @@ export class CallingEngine {
         })
       case 'peer_offer':
         return this.peer(e.call, 'offer', async (_m, p) => {
-          await p.createOffer({ iceRestart: e.iceRestart })
+          await p.createOffer({ iceRestart: e.iceRestart, ...(e.microphone === false ? { microphone: false } : {}) })
           this.dispatch(e.call, { type: 'offer_ready', sdp: await p.gathered(this.o.gatherMs ?? GATHER_MS) })
         })
       case 'peer_answer':
@@ -402,7 +425,8 @@ export class CallingEngine {
 
   private peerState(id: string, s: PeerState): void {
     if (s === 'connected') this.dispatch(id, { type: 'ice_connected' })
-    else if (s === 'failed') this.dispatch(id, { type: 'ice_failed' })
+    // An ICE restart is a re-offer, which a device sends only to a gateway that announced `hold` (§6.1): without it the media is gone.
+    else if (s === 'failed') this.dispatch(id, this.o.client.has('hold') ? { type: 'ice_failed' } : { type: 'media_failed', what: 'ice' })
   }
 
   private finish(id: string): void {
@@ -447,6 +471,8 @@ function view(c: Call): CallView {
     id: c.id, direction: c.direction, state: c.state, remote: { ...c.remote }, emergency: c.emergency, muted: c.muted,
     ...(c.reason !== undefined && c.state === 'ended' ? { reason: c.reason } : {}),
     ...(c.parkedSlot !== undefined ? { parkedSlot: c.parkedSlot } : {}),
+    ...(c.microphone === false ? { noMicrophone: true } : {}),
+    ...(c.orphan === true ? { controlLost: true } : {}),
   }
 }
 

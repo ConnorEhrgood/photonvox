@@ -5,8 +5,11 @@
 // Properties:
 // - `ended` never transitions again;
 // - every effect names this call, and every message it sends carries this call's id;
-// - `signed_out` ends every call and requests the wipe, except an emergency call, which ends only on `bye` or the user's hangup (D15); a
-//   lost session never ends one either, because its media may still be flowing.
+// - `signed_out` ends every call and requests the wipe, except an emergency call, which ends only on `bye`, the user's hangup or a media
+//   failure (D15). Nothing about the session ends one either: not a lost session, the 30 s grace, a new session that no longer holds it
+//   (the gateway restarted: its media may still flow, §10.9), one that missed its `answered`, nor a refused microphone.
+// - An emergency call the user hangs up still owes the gateway its bye (or cancel) across a lost session: the gateway keeps the call until it
+//   hears one (§10.4), so the next session that holds it hears it again.
 //
 // A call's requests: `making` is the request whose SDP the peer is still making; `pending` is the request sent and waiting for its ack.
 // When a session drops, the gateway keeps the device's calls 30 s for a resume (§10.4); the new session's ready lists the calls it holds,
@@ -33,6 +36,8 @@ type Making = 'call' | 'pickup' | 'answer' | 'hold' | 'resume' | 'ice_restart'
 
 /** How long a call waits for a new session before it ends as lost: the gateway's grace (§10.4). */
 export const RESUME_GRACE_MS = 30_000
+/** How long an emergency call waits for a session before the UI is told to say "call 911 from another phone" (it still goes if one comes). */
+export const EMERGENCY_WAIT_MS = 10_000
 
 export interface Call {
   readonly id: string
@@ -54,6 +59,14 @@ export interface Call {
   readonly restart: boolean
   /** Parking: the slot the gateway saw the call go to (null: it could not tell). */
   readonly parkedSlot?: string | null
+  /** Early media's SDP (a 183's), which is FreeSWITCH's answer too: an emergency call whose `answered` was lost takes it as the answer. */
+  readonly early?: string
+  /** An emergency call that went on without the microphone: it receives audio only. */
+  readonly microphone?: false
+  /** An emergency call the gateway no longer holds (it restarted): media may still flow, but nothing can be asked of the gateway for it. */
+  readonly orphan?: true
+  /** An emergency call whose setup found no session: the gateway never heard it, so a hangup owes it nothing (the next session sends it). */
+  readonly unsent?: true
   /** Why it ended, or will end once its bye, cancel or decline is acked. */
   readonly reason?: EndReason
 }
@@ -107,12 +120,17 @@ export const EVENTS = Object.keys(EVENT_TYPES) as readonly EventType[]
 
 export type NoticeCode =
   | 'call_failed' | 'media_failed' | 'reconnecting_media' | 'hold_failed' | 'resume_failed' | 'transfer_failed' | 'park_failed' | 'parked'
+  // emergency calls only, which these never end:
+  | 'no_microphone' // the call goes on without the microphone: the PSAP cannot hear the caller, but has the call-back number and address
+  | 'emergency_waiting' // the call waits for a session with the gateway, and is sent when one comes
+  | 'emergency_no_line' // still no session after EMERGENCY_WAIT_MS: tell the caller to call 911 from another phone (it still goes if one comes)
+  | 'control_lost' // the gateway no longer holds the call (it restarted): the media may still flow, but hold, transfer and park cannot work
 export interface Notice { code: NoticeCode; error?: FailureCode; sip_status?: number; slot?: string | null; what?: string }
 
 export type Effect =
   | { kind: 'send'; call: string; op: Op; message: Outgoing }
   | { kind: 'peer_create'; call: string; ice?: IceConfig }
-  | { kind: 'peer_offer'; call: string; iceRestart: boolean }
+  | { kind: 'peer_offer'; call: string; iceRestart: boolean; microphone?: false }
   | { kind: 'peer_answer'; call: string }
   | { kind: 'peer_remote'; call: string; type: 'offer' | 'pranswer' | 'answer'; sdp: string }
   | { kind: 'peer_direction'; call: string; direction: Direction }
@@ -122,6 +140,7 @@ export type Effect =
   /** The gateway's re-offer: set it, answer it, and ack with the answer. */
   | { kind: 'answer_reoffer'; call: string; sdp: string }
   | { kind: 'ringtone'; call: string; tone: 'ring' | 'ringback' | 'off' }
+  /** The call waits for a session: the gateway's 30 s grace, or the 10 s an emergency call waits before the UI says to use another phone. */
   | { kind: 'timer'; call: string; timer: 'resume'; ms: number }
   | { kind: 'timer_cancel'; call: string; timer: 'resume' }
   | { kind: 'notice'; call: string; notice: Notice }
@@ -188,8 +207,9 @@ function leave(c: Call, op: 'bye' | 'cancel' | 'decline', message: Outgoing, rea
     effects: [...first, send(c, op, message), tone(c, 'off'), { kind: 'peer_close', call: c.id }, cancelTimer(c)],
   }
 }
+/** Hanging up. An orphaned emergency call ends here at once: its gateway no longer holds it, so there is no one to tell. */
 const bye = (c: Call, reason: 'hung_up' | 'failed', ...first: Effect[]): Step =>
-  leave(c, 'bye', { type: 'bye', body: { call_id: c.id, reason } }, reason, ...first)
+  c.orphan ? end(c, reason, ...first) : leave(c, 'bye', { type: 'bye', body: { call_id: c.id, reason } }, reason, ...first)
 const cancel = (c: Call, reason: EndReason, ...first: Effect[]): Step => leave(c, 'cancel', { type: 'cancel', body: { call_id: c.id } }, reason, ...first)
 const decline = (c: Call, why: 'busy' | 'decline', reason: EndReason, ...first: Effect[]): Step =>
   leave(c, 'decline', { type: 'decline', body: { call_id: c.id, reason: why } }, reason, ...first)
@@ -222,20 +242,57 @@ const common: Handlers = {
   bye: (c, e) => end(c, byeReason(c, e), ...(e.reason === 'failed' ? [notice(c, { code: 'call_failed', sip_status: e.sip_status })] : [])),
 }
 
-/** A new session's ready: the gateway holds no such call (none: it ended), or holds it (listed). */
-const resumedThen = (listed: (c: Call, s: Exclude<ResumedState, 'none'>) => Step) => (c: Call, e: Of<'session_resumed'>): Step => {
-  if (e.state === 'none') return end(c, 'lost')
+/**
+ * An emergency call the gateway no longer holds while it is answered (it restarted or crashed, §10.9): its media may still flow between
+ * the device and FreeSWITCH, so it stays up, without in-call control, until the user hangs up or the media fails. Said once.
+ */
+const orphaned = (c: Call): Step =>
+  c.orphan
+    ? stay(c)
+    : to(c, { orphan: true, ...(c.before === undefined ? {} : { state: c.before, before: undefined, pending: undefined }) }, cancelTimer(c), notice(c, { code: 'control_lost' }))
+
+/** The gateway holds no such call: an ordinary call ended while the device was away; an emergency call goes on. */
+const gone = (c: Call): Step => (c.emergency ? orphaned(c) : end(c, 'lost'))
+
+/** The setup message (call or pickup) sent again with the same offer, to a gateway that never heard it or no longer holds it. */
+function sendAgain(c: Call, patch: Partial<Call>, ...first: Effect[]): Step {
+  const s = setup(c, c.local as string)
+  return to(c, { ...patch, pending: s.op, unsent: undefined }, ...first, send(c, s.op, s.message))
+}
+
+/** An emergency call being set up that the gateway no longer holds (it restarted, or the call failed while the device was away): dialed again. */
+const redial = (c: Call): Step => (c.emergency ? sendAgain(c, { state: 'dialing', early: undefined }, cancelTimer(c)) : end(c, 'lost'))
+
+/** A new session's ready: the gateway holds no such call (none), or holds it (listed, and the call's resume timer stops). */
+const resumedThen = (listed: (c: Call, s: Exclude<ResumedState, 'none'>) => Step, none: (c: Call) => Step = gone) => (c: Call, e: Of<'session_resumed'>): Step => {
+  if (e.state === 'none') return none(c)
   const s = listed(c, e.state)
   return { call: s.call, effects: [cancelTimer(c), ...s.effects] }
 }
 
-/** A call being set up whose answer a lost session may have carried: without its SDP there is no audio, so it ends clearly. */
-const missedAnswer = (c: Call): Step => bye(c, 'failed', notice(c, { code: 'call_failed', error: 'lost' }))
+/**
+ * A call being set up that the gateway answered while the device was away: the `answered`, and its SDP, went with the session. An ordinary
+ * call would stay silent, so it ends clearly. An emergency call is never hung up by the device: early media's SDP is FreeSWITCH's answer
+ * (its 183 and 200 carry the same SDP), and without one an ICE restart's re-offer asks the gateway for a fresh answer.
+ */
+function missedAnswer(c: Call): Step {
+  if (!c.emergency) return bye(c, 'failed', notice(c, { code: 'call_failed', error: 'lost' }))
+  const answered = { state: 'active', pending: undefined, early: undefined } as const
+  if (c.early !== undefined) return to(c, answered, tone(c, 'off'), remote(c, 'answer', c.early))
+  return to(c, { ...answered, making: 'ice_restart', restart: false }, tone(c, 'off'), { kind: 'peer_offer', call: c.id, iceRestart: true }, notice(c, { code: 'reconnecting_media' }))
+}
+
+/**
+ * An emergency call whose setup found no session (`offline`: never sent) or lost it (`lost`: the gateway may hold it): it waits for the next
+ * session, and the UI is told at once, then again after EMERGENCY_WAIT_MS (resume_timeout) to say "call 911 from another phone".
+ */
+const waiting = (c: Call, unsent: boolean): Step =>
+  to(c, unsent ? { unsent: true } : {}, notice(c, { code: 'emergency_waiting' }), { kind: 'timer', call: c.id, timer: 'resume', ms: EMERGENCY_WAIT_MS })
 
 const answeredCall = (c: Call, e: Of<'answered'>): Step => to(c, { state: 'active', pending: undefined }, tone(c, 'off'), remote(c, 'answer', e.sdp))
 
 function earlyMedia(c: Call, sdp: string | undefined): Step {
-  return sdp === undefined ? to(c, { state: 'early', pending: undefined }, tone(c, 'ringback')) : to(c, { state: 'early', pending: undefined }, tone(c, 'off'), remote(c, 'pranswer', sdp))
+  return sdp === undefined ? to(c, { state: 'early', pending: undefined }, tone(c, 'ringback')) : to(c, { state: 'early', pending: undefined, early: sdp }, tone(c, 'off'), remote(c, 'pranswer', sdp))
 }
 
 /** Transfer and park: allowed while active or held, with nothing else in flight. */
@@ -271,21 +328,28 @@ export const TRANSITIONS: { readonly [S in StateName]: Handlers } = {
     },
     ack_ok: forPending((c) => to(c, { state: 'ringing_out', pending: undefined })),
     ack_error: forPending((c, e) =>
-      // `lost`: the gateway may hold the call; the next session says. An emergency call also waits through `offline`.
-      e.code === 'lost' || (e.code === 'offline' && c.emergency) ? stay(c) : end(c, 'failed', notice(c, { code: 'call_failed', error: e.code, sip_status: e.sip_status }))),
+      // `lost`: the gateway may hold the call; the next session says. An emergency call also waits through `offline`, and the UI is told.
+      c.emergency && (e.code === 'lost' || e.code === 'offline') ? waiting(c, e.code === 'offline')
+        : e.code === 'lost' ? stay(c) : end(c, 'failed', notice(c, { code: 'call_failed', error: e.code, sip_status: e.sip_status }))),
     ack_timeout: forPending((c) => (c.emergency ? stay(c) : cancel(c, 'failed', notice(c, { code: 'call_failed', error: 'timeout' })))),
+    resume_timeout: (c) => (c.emergency ? to(c, {}, notice(c, { code: 'emergency_no_line' })) : end(c, 'lost')),
     progress: (c, e) => (e.state === 'early' ? earlyMedia(c, e.sdp) : to(c, { state: 'ringing_out', pending: undefined }, ...(e.state === 'ringing' ? [tone(c, 'ringback')] : []))),
     answered: answeredCall,
-    hangup: (c) => (c.pending === undefined ? end(c, 'hung_up') : cancel(c, 'hung_up')),
-    media_failed: (c, e) => end(c, 'failed', notice(c, { code: 'media_failed', what: e.what })),
+    // Nothing sent yet, or an emergency call the gateway never heard: nothing to cancel.
+    hangup: (c) => (c.pending === undefined || c.unsent === true ? end(c, 'hung_up') : cancel(c, 'hung_up')),
+    // An emergency call goes on without a microphone it cannot have (refused, missing or busy): it is offered again, to receive audio only.
+    media_failed: (c, e) =>
+      c.emergency && e.what === 'microphone' && c.microphone === undefined
+        ? to(c, { microphone: false }, notice(c, { code: 'no_microphone' }), { kind: 'peer_offer', call: c.id, iceRestart: false, microphone: false })
+        : end(c, 'failed', notice(c, { code: 'media_failed', what: e.what })),
     session_resumed: (c, e) => {
       if (c.pending === undefined) return to(c, {}, cancelTimer(c)) // nothing sent yet: the offer goes to the new session
-      if (e.state === 'none') {
-        // The gateway never got the call (or it was lost on the way): send it again on this session.
-        const s = setup(c, c.local as string)
-        return to(c, { pending: s.op }, cancelTimer(c), send(c, s.op, s.message))
+      // The gateway never got the call (or it was lost on the way): send it again on this session.
+      if (e.state === 'none') return sendAgain(c, {}, cancelTimer(c))
+      if (e.state === 'active') {
+        const s = missedAnswer(c)
+        return { call: s.call, effects: [cancelTimer(c), ...s.effects] }
       }
-      if (e.state === 'active') return missedAnswer(c)
       return to(c, { state: 'ringing_out', pending: undefined }, cancelTimer(c), ...(e.state === 'ringing' ? [tone(c, 'ringback')] : []))
     },
   },
@@ -294,15 +358,15 @@ export const TRANSITIONS: { readonly [S in StateName]: Handlers } = {
     progress: (c, e) => (e.state === 'early' ? earlyMedia(c, e.sdp) : e.state === 'ringing' ? to(c, {}, tone(c, 'ringback')) : stay(c)),
     answered: answeredCall,
     hangup: (c) => cancel(c, 'hung_up'),
-    session_resumed: resumedThen((c, s) => (s === 'active' ? missedAnswer(c) : stay(c))),
+    session_resumed: resumedThen((c, s) => (s === 'active' ? missedAnswer(c) : stay(c)), redial),
   },
   early: {
     ...common,
-    progress: (c, e) => (e.state === 'early' && e.sdp !== undefined ? to(c, {}, remote(c, 'pranswer', e.sdp)) : stay(c)),
+    progress: (c, e) => (e.state === 'early' && e.sdp !== undefined ? to(c, { early: e.sdp }, remote(c, 'pranswer', e.sdp)) : stay(c)),
     answered: answeredCall,
     hangup: (c) => cancel(c, 'hung_up'),
     dtmf: (c, e) => to(c, {}, { kind: 'peer_dtmf', call: c.id, digits: e.digits }),
-    session_resumed: resumedThen((c, s) => (s === 'active' ? missedAnswer(c) : stay(c))),
+    session_resumed: resumedThen((c, s) => (s === 'active' ? missedAnswer(c) : stay(c)), redial),
   },
   ringing_in: {
     ...common,
@@ -414,16 +478,24 @@ export const TRANSITIONS: { readonly [S in StateName]: Handlers } = {
   },
   ending: {
     ack_ok: forPending((c) => end(c, c.reason as EndReason)),
-    ack_error: forPending((c) => end(c, c.reason as EndReason)),
+    // An emergency call's bye or cancel that found no session is owed: the next session that holds the call hears it again.
+    ack_error: forPending((c, e) => (c.emergency && (e.code === 'lost' || e.code === 'offline') ? stay(c) : end(c, c.reason as EndReason))),
     ack_timeout: forPending((c) => end(c, c.reason as EndReason)),
     bye: (c) => end(c, c.reason as EndReason),
     cancel: (c) => end(c, c.reason as EndReason),
-    session_lost: (c) => end(c, c.reason as EndReason),
+    session_lost: (c) => (c.emergency ? stay(c) : end(c, c.reason as EndReason)),
+    session_resumed: (c, e) => (!c.emergency ? stay(c) : e.state === 'none' ? end(c, c.reason as EndReason) : owed(c, e.state)),
     // The device canceled, and the far end answered anyway: hang it up.
     answered: (c) => (c.pending === 'cancel' ? to(c, { pending: 'bye' }, send(c, 'bye', { type: 'bye', body: { call_id: c.id, reason: 'hung_up' } })) : stay(c)),
     signed_out: (c) => (c.emergency ? stay(c) : end(c, c.reason as EndReason, { kind: 'wipe', call: c.id })),
   },
   ended: {},
+}
+
+/** The bye or cancel an emergency call still owes, sent again to a session that holds the call (a cancel becomes a bye once it is answered). */
+function owed(c: Call, s: Exclude<ResumedState, 'none'>): Step {
+  if (c.pending === 'cancel' && s !== 'active') return to(c, {}, send(c, 'cancel', { type: 'cancel', body: { call_id: c.id } }))
+  return to(c, { pending: 'bye' }, send(c, 'bye', { type: 'bye', body: { call_id: c.id, reason: c.reason === 'failed' ? 'failed' : 'hung_up' } }))
 }
 
 function holdFailed(c: Call, n: Omit<Notice, 'code'>): Step {
@@ -440,5 +512,9 @@ export function step(c: Call, e: Event): Step {
   return h === undefined ? stay(c) : h(c, e)
 }
 
-/** A call the gateway knows about, for connect.resume: not over, not being ended, and not an outgoing call whose setup was never sent. */
-export const resumable = (c: Call): boolean => c.state !== 'ended' && c.state !== 'ending' && !(c.state === 'dialing' && c.pending === undefined)
+/**
+ * A call the gateway knows about, for connect.resume: not over, not being ended (except an emergency call whose bye or cancel is owed), not
+ * an outgoing call whose setup was never sent, and not an orphaned emergency call.
+ */
+export const resumable = (c: Call): boolean =>
+  c.state !== 'ended' && (c.state !== 'ending' || c.emergency) && c.orphan !== true && !(c.state === 'dialing' && c.pending === undefined)

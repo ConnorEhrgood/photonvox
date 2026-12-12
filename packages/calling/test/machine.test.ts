@@ -2,7 +2,7 @@
 // giving the next state and the effects, every pair it does not list leaves the call as it is with no effects (for every sample event and
 // every variant of the call), and the machine's properties hold on every pair.
 import { describe, expect, it } from 'vitest'
-import { EVENTS, RESUME_GRACE_MS, STATES, TRANSITIONS, dial, pickup, resumable, ring, step } from '../src/core/call/machine'
+import { EMERGENCY_WAIT_MS, EVENTS, RESUME_GRACE_MS, STATES, TRANSITIONS, dial, pickup, resumable, ring, step } from '../src/core/call/machine'
 import type { Call, Effect, Event, EventType, Op, StateName, Step } from '../src/core/call/machine'
 import type { FailureCode } from '../src/core/protocol/envelope'
 
@@ -48,7 +48,7 @@ function effect(e: Effect): string {
           : e.message.type === 'transfer' ? ('replaces' in b ? '.replaces' : '.to') : ''
       return `send:${e.message.type}${detail}`
     }
-    case 'peer_offer': return e.iceRestart ? 'peer_offer:restart' : 'peer_offer'
+    case 'peer_offer': return e.iceRestart ? 'peer_offer:restart' : e.microphone === false ? 'peer_offer:no_microphone' : 'peer_offer'
     case 'peer_remote': return `peer_remote:${e.type}`
     case 'peer_direction': return `peer_direction:${e.direction}`
     case 'peer_mute': return `peer_mute:${String(e.muted)}`
@@ -90,9 +90,15 @@ function commonRows(s: StateName, live: string): Row[] {
   ]
 }
 
+/** An emergency call that has lost its gateway (it restarted): it stays, and says so once. */
+const ORPHANED = (live: string): string => `${live} | timer_cancel notice:control_lost`
+const RESTART_FOR_ANSWER = 'active making=ice_restart | timer_cancel tone:off peer_offer:restart notice:reconnecting_media'
+
 const ROWS: Row[] = [
   // ---- dialing: making the offer (making=call), then waiting for the call's ack (pending=call) ----
-  ...commonRows('dialing', 'dialing making=call'),
+  // An emergency call's resume timer is its wait for a session (below), not the grace.
+  ...commonRows('dialing', 'dialing making=call').filter(([, p, e]) => !(e.type === 'resume_timeout' && p.emergency === true)),
+  ['dialing', { emergency: true }, { type: 'resume_timeout' }, 'dialing making=call | notice:emergency_no_line'],
   ['dialing', {}, { type: 'offer_ready', sdp: SDP }, 'dialing pending=call | send:call'],
   ['dialing', { target: { slot: '5901' }, making: 'pickup' }, { type: 'offer_ready', sdp: SDP }, 'dialing pending=pickup | send:pickup'],
   ['dialing', { making: undefined, pending: 'call' }, { type: 'offer_ready', sdp: SDP }, 'dialing pending=call |'],
@@ -101,7 +107,9 @@ const ROWS: Row[] = [
   ['dialing', { making: undefined, pending: 'call' }, err('call', 'not_allowed', 403), ENDED('failed', 'notice:call_failed')],
   ['dialing', { making: undefined, pending: 'call' }, err('call', 'lost'), 'dialing pending=call |'],
   ['dialing', { making: undefined, pending: 'call' }, err('call', 'offline'), ENDED('failed', 'notice:call_failed')],
-  ['dialing', { making: undefined, pending: 'call', emergency: true }, err('call', 'offline'), 'dialing pending=call |'],
+  ['dialing', { making: undefined, pending: 'call', emergency: true }, err('call', 'offline'), 'dialing pending=call | notice:emergency_waiting timer'],
+  ['dialing', { making: undefined, pending: 'call', emergency: true, unsent: true }, { type: 'hangup' }, ENDED('hung_up')],
+  ['dialing', { making: undefined, pending: 'call', emergency: true }, err('call', 'lost'), 'dialing pending=call | notice:emergency_waiting timer'],
   ['dialing', { making: undefined, pending: 'call', emergency: true }, err('call', 'engine_unavailable'), ENDED('failed', 'notice:call_failed')],
   ['dialing', { making: undefined, pending: 'call' }, late('call'), LEAVING('failed', 'send:cancel', 'notice:call_failed', ' pending=cancel')],
   ['dialing', { making: undefined, pending: 'call', emergency: true }, late('call'), 'dialing pending=call |'],
@@ -114,12 +122,18 @@ const ROWS: Row[] = [
   ['dialing', {}, { type: 'hangup' }, ENDED('hung_up')],
   ['dialing', { making: undefined, pending: 'call' }, { type: 'hangup' }, LEAVING('hung_up', 'send:cancel', '', ' pending=cancel')],
   ['dialing', {}, { type: 'media_failed', what: 'microphone' }, ENDED('failed', 'notice:media_failed')],
+  // An emergency call goes on without the microphone (offered again, receiving only); once only, and never without a peer.
+  ['dialing', { emergency: true }, { type: 'media_failed', what: 'microphone' }, 'dialing making=call | notice:no_microphone peer_offer:no_microphone'],
+  ['dialing', { emergency: true, microphone: false }, { type: 'media_failed', what: 'microphone' }, ENDED('failed', 'notice:media_failed')],
+  ['dialing', { emergency: true }, { type: 'media_failed', what: 'webrtc' }, ENDED('failed', 'notice:media_failed')],
   ['dialing', {}, resumed('none'), 'dialing making=call | timer_cancel'],
   ['dialing', { making: undefined, pending: 'call', local: SDP }, resumed('none'), 'dialing pending=call | timer_cancel send:call'],
   ['dialing', { making: undefined, pending: 'pickup', local: SDP, target: { slot: '5901' } }, resumed('none'), 'dialing pending=pickup | timer_cancel send:pickup'],
   ['dialing', { making: undefined, pending: 'call' }, resumed('setup'), 'ringing_out | timer_cancel'],
   ['dialing', { making: undefined, pending: 'call' }, resumed('ringing'), 'ringing_out | timer_cancel tone:ringback'],
-  ['dialing', { making: undefined, pending: 'call' }, resumed('active'), LEAVING('failed', 'send:bye.failed', 'notice:call_failed', ' pending=bye')],
+  ['dialing', { making: undefined, pending: 'call' }, resumed('active'), LEAVING('failed', 'send:bye.failed', 'timer_cancel notice:call_failed', ' pending=bye')],
+  // An emergency call answered while the device was away is never hung up: an ICE restart's re-offer gets a fresh answer.
+  ['dialing', { making: undefined, pending: 'call', emergency: true }, resumed('active'), RESTART_FOR_ANSWER],
 
   // ---- ringing_out: the far end is being reached ----
   ...commonRows('ringing_out', 'ringing_out'),
@@ -129,8 +143,10 @@ const ROWS: Row[] = [
   ['ringing_out', {}, { type: 'answered', sdp: SDP2 }, 'active | tone:off peer_remote:answer'],
   ['ringing_out', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:cancel', '', ' pending=cancel')],
   ['ringing_out', {}, resumed('none'), ENDED('lost')],
+  ['ringing_out', { emergency: true }, resumed('none'), 'dialing pending=call | timer_cancel send:call'],
   ['ringing_out', {}, resumed('ringing'), 'ringing_out | timer_cancel'],
   ['ringing_out', {}, resumed('active'), LEAVING('failed', 'send:bye.failed', 'timer_cancel notice:call_failed', ' pending=bye')],
+  ['ringing_out', { emergency: true }, resumed('active'), RESTART_FOR_ANSWER],
 
   // ---- early: early media ----
   ...commonRows('early', 'early'),
@@ -141,8 +157,12 @@ const ROWS: Row[] = [
   ['early', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:cancel', '', ' pending=cancel')],
   ['early', {}, { type: 'dtmf', digits: '1' }, 'early | peer_dtmf'],
   ['early', {}, resumed('none'), ENDED('lost')],
+  ['early', { emergency: true, early: SDP2 }, resumed('none'), 'dialing pending=call | timer_cancel send:call'],
   ['early', {}, resumed('setup'), 'early | timer_cancel'],
   ['early', {}, resumed('active'), LEAVING('failed', 'send:bye.failed', 'timer_cancel notice:call_failed', ' pending=bye')],
+  // The 183's SDP is FreeSWITCH's answer too.
+  ['early', { emergency: true, early: SDP2 }, resumed('active'), 'active | timer_cancel tone:off peer_remote:answer'],
+  ['early', { emergency: true }, resumed('active'), RESTART_FOR_ANSWER],
 
   // ---- ringing_in: an incoming call rings here ----
   ...commonRows('ringing_in', 'ringing_in'),
@@ -202,6 +222,10 @@ const ROWS: Row[] = [
   ['active', { pending: 'ice_restart' }, late('ice_restart'), LEAVING('failed', 'send:bye.failed', 'notice:media_failed', ' pending=bye')],
   ['active', { making: 'ice_restart' }, { type: 'media_failed', what: 'offer' }, LEAVING('failed', 'send:bye.failed', 'notice:media_failed', ' pending=bye')],
   ['active', {}, resumed('none'), ENDED('lost')],
+  ['active', { emergency: true }, resumed('none'), ORPHANED('active')],
+  ['active', { emergency: true, orphan: true }, resumed('none'), 'active |'],
+  ['active', { emergency: true, orphan: true }, { type: 'hangup' }, ENDED('hung_up')],
+  ['active', { emergency: true, orphan: true, pending: 'ice_restart' }, { type: 'ice_failed' }, ENDED('failed', 'notice:media_failed')],
   ['active', {}, resumed('active'), 'active | timer_cancel'],
   ['active', { restart: true }, resumed('active'), 'active making=ice_restart | timer_cancel peer_offer:restart notice:reconnecting_media'],
   ['active', { restart: true, making: 'ice_restart' }, resumed('active'), 'active making=ice_restart | timer_cancel'],
@@ -219,6 +243,7 @@ const ROWS: Row[] = [
   ['holding', {}, { type: 'media_failed', what: 'offer' }, 'active | peer_direction:sendrecv notice:hold_failed'],
   ['holding', {}, { type: 'ice_failed' }, 'holding making=hold |'],
   ['holding', {}, resumed('none'), ENDED('lost')],
+  ['holding', { emergency: true }, resumed('none'), ORPHANED('holding making=hold')],
   ['holding', {}, resumed('active'), 'holding making=hold | timer_cancel'],
 
   // ---- held ----
@@ -232,6 +257,7 @@ const ROWS: Row[] = [
   ['held', { restart: true }, { type: 'resume' }, 'resuming making=resume | peer_direction:sendrecv peer_offer:restart'],
   ['held', {}, { type: 'ice_failed' }, 'held |'],
   ['held', {}, resumed('none'), ENDED('lost')],
+  ['held', { emergency: true }, resumed('none'), ORPHANED('held')],
   ['held', {}, resumed('active'), 'held | timer_cancel'],
 
   // ---- resuming ----
@@ -246,6 +272,7 @@ const ROWS: Row[] = [
   ['resuming', {}, { type: 'media_failed', what: 'offer' }, 'held | peer_direction:sendonly notice:resume_failed'],
   ['resuming', {}, { type: 'ice_failed' }, 'resuming making=resume |'],
   ['resuming', {}, resumed('none'), ENDED('lost')],
+  ['resuming', { emergency: true }, resumed('none'), ORPHANED('resuming making=resume')],
   ['resuming', {}, resumed('active'), 'resuming making=resume | timer_cancel'],
 
   // ---- transferring (from active) ----
@@ -259,6 +286,7 @@ const ROWS: Row[] = [
   ['transferring', { pending: undefined }, { type: 'transfer_progress', status: 'failed', sip_status: 486 }, 'active | notice:transfer_failed'],
   ['transferring', { pending: undefined }, { type: 'transfer_progress', status: 'done' }, 'transferring |'],
   ['transferring', {}, resumed('none'), ENDED('lost')],
+  ['transferring', { emergency: true }, resumed('none'), ORPHANED('active')],
   ['transferring', {}, resumed('active'), 'active | timer_cancel notice:transfer_failed'],
   ['transferring', { pending: undefined }, resumed('active'), 'transferring | timer_cancel'],
 
@@ -273,6 +301,7 @@ const ROWS: Row[] = [
   ['parking', {}, err('park', 'not_supported'), 'held | notice:park_failed'],
   ['parking', { before: 'active' }, late('park'), 'active | notice:park_failed'],
   ['parking', {}, resumed('none'), ENDED('lost')],
+  ['parking', { emergency: true }, resumed('none'), ORPHANED('held')],
   ['parking', {}, resumed('active'), 'held | timer_cancel notice:park_failed'],
   ['parking', { pending: undefined }, resumed('active'), 'parking | timer_cancel'],
 
@@ -284,6 +313,17 @@ const ROWS: Row[] = [
   ['ending', {}, { type: 'bye' }, ENDED('hung_up')],
   ['ending', { pending: 'decline', reason: 'declined' }, { type: 'cancel', reason: 'caller_gone' }, ENDED('declined')],
   ['ending', {}, { type: 'session_lost' }, ENDED('hung_up')],
+  // An emergency call's bye or cancel is owed across a lost session, and heard again by the next session that holds the call (§10.4).
+  ['ending', { emergency: true }, { type: 'session_lost' }, 'ending(hung_up) pending=bye |'],
+  ['ending', { emergency: true }, err('bye', 'lost'), 'ending(hung_up) pending=bye |'],
+  ['ending', { emergency: true }, err('bye', 'offline'), 'ending(hung_up) pending=bye |'],
+  ['ending', { emergency: true }, err('bye', 'line_unavailable'), ENDED('hung_up')],
+  ['ending', {}, resumed('active'), 'ending(hung_up) pending=bye |'],
+  ['ending', { emergency: true }, resumed('none'), ENDED('hung_up')],
+  ['ending', { emergency: true }, resumed('active'), 'ending(hung_up) pending=bye | send:bye.hung_up'],
+  ['ending', { emergency: true, reason: 'failed' }, resumed('active'), 'ending(failed) pending=bye | send:bye.failed'],
+  ['ending', { emergency: true, pending: 'cancel' }, resumed('ringing'), 'ending(hung_up) pending=cancel | send:cancel'],
+  ['ending', { emergency: true, pending: 'cancel' }, resumed('active'), 'ending(hung_up) pending=bye | send:bye.hung_up'],
   ['ending', { pending: 'cancel' }, { type: 'answered', sdp: SDP2 }, 'ending(hung_up) pending=bye | send:bye.hung_up'],
   ['ending', {}, { type: 'answered', sdp: SDP2 }, 'ending(hung_up) pending=bye |'],
   ['ending', {}, { type: 'signed_out' }, ENDED('hung_up', 'wipe')],
@@ -306,7 +346,7 @@ const SAMPLES: Event[] = [
   { type: 'transfer_progress', status: 'trying' }, { type: 'transfer_progress', status: 'done' }, { type: 'transfer_progress', status: 'failed' },
   { type: 'session_lost' }, resumed('setup'), resumed('ringing'), resumed('active'), resumed('none'), { type: 'signed_out' },
   { type: 'offer_ready', sdp: SDP }, { type: 'answer_ready', sdp: SDP }, { type: 'ice_connected' }, { type: 'ice_failed' },
-  { type: 'media_failed', what: 'x' }, { type: 'resume_timeout' },
+  { type: 'media_failed', what: 'x' }, { type: 'media_failed', what: 'microphone' }, { type: 'resume_timeout' },
 ]
 
 function variants(s: StateName): Call[] {
@@ -318,6 +358,7 @@ function variants(s: StateName): Call[] {
     { ...base, making: undefined, pending: undefined },
     { ...base, making: s === 'active' ? 'ice_restart' : base.making },
     { ...base, target: { slot: '5901' } },
+    { ...base, early: SDP2 }, { ...base, microphone: false }, { ...base, emergency: true, orphan: true },
   ]
 }
 
@@ -390,12 +431,29 @@ describe('properties, on every state, call variant and event', () => {
     }
   })
 
-  it('an emergency call ends only on bye, a hangup, or a failure the gateway reports, never on a lost session or a sign-out', () => {
-    const gentle: Event[] = [{ type: 'signed_out' }, { type: 'session_lost' }, { type: 'resume_timeout' }, err('call', 'offline'), err('call', 'lost'), late('call')]
+  it('an emergency call ends only on bye, a hangup, or a failure, never on anything the session does, nor a refused microphone', () => {
+    // A sign-out, a lost session and its grace, a send with no session, a new session that holds the call in any state or no longer holds
+    // it (the gateway restarted), and an answer that went with a lost session.
+    const gentle: Event[] = [
+      { type: 'signed_out' }, { type: 'session_lost' }, { type: 'resume_timeout' }, err('call', 'offline'), err('call', 'lost'), late('call'),
+      resumed('none'), resumed('setup'), resumed('ringing'), resumed('active'),
+    ]
     for (const s of STATES.filter((x) => x !== 'ended' && x !== 'ending')) {
       for (const c of variants(s).map((v) => ({ ...v, emergency: true }))) {
         for (const e of gentle) expect(step(c, e).call.state, `${s} ${JSON.stringify(c)} + ${JSON.stringify(e)}`).not.toMatch(/^end/u)
       }
+    }
+    for (const c of variants('dialing').filter((v) => v.microphone === undefined).map((v) => ({ ...v, emergency: true }))) {
+      expect(step(c, { type: 'media_failed', what: 'microphone' }).call.state, JSON.stringify(c)).toBe('dialing')
+    }
+  })
+
+  it("an emergency call's bye or cancel outlives a lost session, and only the gateway's word that it no longer holds the call drops it", () => {
+    for (const c of variants('ending').map((v) => ({ ...v, emergency: true }))) {
+      for (const e of [{ type: 'session_lost' }, { type: 'signed_out' }, err(c.pending as Op, 'lost'), err(c.pending as Op, 'offline')] as Event[]) {
+        expect(step(c, e).call.state, `${JSON.stringify(c)} + ${JSON.stringify(e)}`).toBe('ending')
+      }
+      expect(step(c, resumed('none')).call.state).toBe('ended')
     }
   })
 
@@ -450,6 +508,31 @@ describe('making calls', () => {
   it('resumable: the calls a new session should take over', () => {
     expect(STATES.map((s) => resumable(at(s)))).toEqual(STATES.map((s) => !['dialing', 'ending', 'ended'].includes(s)))
     expect(resumable(at('dialing', { making: undefined, pending: 'call' }))).toBe(true)
+    expect(resumable(at('ending', { emergency: true }))).toBe(true) // its bye is owed
+    expect(resumable(at('ended', { emergency: true }))).toBe(false)
+    expect(resumable(at('active', { emergency: true, orphan: true }))).toBe(false) // the gateway no longer holds it
+  })
+
+  it('early media keeps its SDP, the latest one', () => {
+    const early = step(at('ringing_out'), { type: 'progress', state: 'early', sdp: SDP2 }).call
+    expect([early.state, early.early]).toEqual(['early', SDP2])
+    expect(step(early, { type: 'progress', state: 'early', sdp: 'v=0 later' }).call.early).toBe('v=0 later')
+    expect(step(at('dialing', { making: undefined, pending: 'call' }), { type: 'progress', state: 'early' }).call.early).toBeUndefined()
+  })
+
+  it('an emergency call waits EMERGENCY_WAIT_MS for a session before the UI is told to use another phone', () => {
+    const r = step(at('dialing', { making: undefined, pending: 'call', emergency: true }), err('call', 'offline'))
+    expect(r.effects).toContainEqual({ kind: 'timer', call: ID, timer: 'resume', ms: EMERGENCY_WAIT_MS })
+    expect(EMERGENCY_WAIT_MS).toBe(10_000)
+    // Never sent (offline): a hangup owes the gateway nothing, until the next session sends it. Lost on the way: the gateway may hold it.
+    expect(r.call.unsent).toBe(true)
+    expect(step(r.call, resumed('none')).call.unsent).toBeUndefined()
+    expect(step(at('dialing', { making: undefined, pending: 'call', emergency: true }), err('call', 'lost')).call.unsent).toBeUndefined()
+  })
+
+  it('an orphaned call in transfer or park goes back to where it was', () => {
+    const c = step(at('parking', { emergency: true, pending: undefined, before: 'held' }), resumed('none')).call
+    expect([c.state, c.before, c.pending, c.orphan]).toEqual(['held', undefined, undefined, true])
   })
 })
 

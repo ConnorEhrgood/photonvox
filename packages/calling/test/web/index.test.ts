@@ -27,7 +27,7 @@ describe('@photonvox/calling/web', () => {
 
 describe('@photonvox/calling', () => {
   it('exports the engine, the client, route() and the machine', () => {
-    for (const name of ['CallingEngine', 'SignalingClient', 'route', 'step', 'TRANSITIONS', 'signConnect', 'decodeFrame', 'BROWSER_DEVICE', 'COMMON_EMERGENCY']) {
+    for (const name of ['CallingEngine', 'SignalingClient', 'route', 'step', 'TRANSITIONS', 'signConnect', 'decodeFrame', 'BROWSER_DEVICE', 'COMMON_EMERGENCY', 'GSM_EMERGENCY_112', 'EMERGENCY_WAIT_MS']) {
       expect(core).toHaveProperty(name)
     }
   })
