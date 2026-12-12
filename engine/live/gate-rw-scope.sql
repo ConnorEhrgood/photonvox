@@ -11,6 +11,14 @@
 --   * add a domain: list a domain_uuid that is not on the engine yet as "created" (the only rows it may add to that list), then insert that
 --     domain's v_domains row (5 columns, a name no domain has), then its rows; delete a v_domains row only of a domain it created (the
 --     add-domain undo). It may never update a v_domains row, delete one it did not create, or list an existing domain.
+--   * and since FusionPBX picks dial plans by context and by number, not by domain (dialplan.lua: a domain's calls run every dial plan in
+--     its context, 'global' and '${domain_name}'; in 'single' mode a public call runs the dial plan of whichever v_destinations row has the
+--     number, in any domain), insert or update (revised 2026-12-12, review of huepc/managed-911-features):
+--       - a dial plan only in its domain's own context, 'public' (and then one no other domain's number points to), or its own
+--         'conf-xfer@<domain>' context: never 'global', '${domain_name}' or another domain's context;
+--       - a dial plan detail, a menu option or a ring group member only under a parent row of the same domain;
+--       - a number (v_destinations) only when no other domain holds the same last ten digits, and pointing only to a dial plan of the same
+--         domain (or none).
 -- Every other role reads and writes exactly as before: one permissive policy for everyone on each table, and the restrictive ones name
 -- photonvox_rw alone. FusionPBX's own login (fusionpbx) is a superuser, which row-level security never applies to.
 -- Undo: engine/live/gate-rw-scope.sh undo (the policies, row-level security, the two grants on v_domains and the list, all gone).
@@ -56,4 +64,48 @@ begin
                    'using (domain_uuid in (select m.domain_uuid from photonvox_managed_domain m))', t);
   end loop;
 end $$;
+
+-- What runs where (insert and update; another set of restrictive policies, so both must hold).
+create policy photonvox_rw_scope_insert on v_dialplans as restrictive for insert to photonvox_rw
+  with check (dialplan_context in ((select d.domain_name from v_domains d where d.domain_uuid = v_dialplans.domain_uuid), 'public',
+                                   'conf-xfer@' || (select d.domain_name from v_domains d where d.domain_uuid = v_dialplans.domain_uuid))
+              and not exists (select 1 from v_destinations o where o.dialplan_uuid = v_dialplans.dialplan_uuid
+                              and o.domain_uuid is distinct from v_dialplans.domain_uuid));
+create policy photonvox_rw_scope_update on v_dialplans as restrictive for update to photonvox_rw
+  using (true)
+  with check (dialplan_context in ((select d.domain_name from v_domains d where d.domain_uuid = v_dialplans.domain_uuid), 'public',
+                                   'conf-xfer@' || (select d.domain_name from v_domains d where d.domain_uuid = v_dialplans.domain_uuid))
+              and not exists (select 1 from v_destinations o where o.dialplan_uuid = v_dialplans.dialplan_uuid
+                              and o.domain_uuid is distinct from v_dialplans.domain_uuid));
+do $$
+declare t text; parent text; col text;
+begin
+  foreach t in array array['v_dialplan_details:v_dialplans:dialplan_uuid', 'v_ivr_menu_options:v_ivr_menus:ivr_menu_uuid',
+                           'v_ring_group_destinations:v_ring_groups:ring_group_uuid'] loop
+    parent := split_part(t, ':', 2); col := split_part(t, ':', 3); t := split_part(t, ':', 1);
+    execute format('create policy photonvox_rw_scope_insert on %1$I as restrictive for insert to photonvox_rw '
+                   'with check (exists (select 1 from %2$I p where p.%3$I = %1$I.%3$I and p.domain_uuid = %1$I.domain_uuid))', t, parent, col);
+    execute format('create policy photonvox_rw_scope_update on %1$I as restrictive for update to photonvox_rw using (true) '
+                   'with check (exists (select 1 from %2$I p where p.%3$I = %1$I.%3$I and p.domain_uuid = %1$I.domain_uuid))', t, parent, col);
+  end loop;
+end $$;
+create function photonvox_ten(prefix text, area text, num text) returns text language sql immutable
+  as $f$ select right(regexp_replace(coalesce(prefix, '') || coalesce(area, '') || coalesce(num, ''), '[^0-9]', '', 'g'), 10) $f$;
+create policy photonvox_rw_scope_insert on v_destinations as restrictive for insert to photonvox_rw
+  with check ((dialplan_uuid is null or exists (select 1 from v_dialplans p where p.dialplan_uuid = v_destinations.dialplan_uuid
+                                                and p.domain_uuid = v_destinations.domain_uuid))
+              and not exists (select 1 from v_destinations o where o.domain_uuid is distinct from v_destinations.domain_uuid
+                              and photonvox_ten(o.destination_prefix, o.destination_area_code, o.destination_number) <> ''
+                              and photonvox_ten(o.destination_prefix, o.destination_area_code, o.destination_number)
+                                  = photonvox_ten(v_destinations.destination_prefix, v_destinations.destination_area_code,
+                                                  v_destinations.destination_number)));
+create policy photonvox_rw_scope_update on v_destinations as restrictive for update to photonvox_rw
+  using (true)
+  with check ((dialplan_uuid is null or exists (select 1 from v_dialplans p where p.dialplan_uuid = v_destinations.dialplan_uuid
+                                                and p.domain_uuid = v_destinations.domain_uuid))
+              and not exists (select 1 from v_destinations o where o.domain_uuid is distinct from v_destinations.domain_uuid
+                              and photonvox_ten(o.destination_prefix, o.destination_area_code, o.destination_number) <> ''
+                              and photonvox_ten(o.destination_prefix, o.destination_area_code, o.destination_number)
+                                  = photonvox_ten(v_destinations.destination_prefix, v_destinations.destination_area_code,
+                                                  v_destinations.destination_number)));
 commit;

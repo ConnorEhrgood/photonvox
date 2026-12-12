@@ -300,6 +300,28 @@ def test_an_emergency_route_that_would_not_take_911_first_fails_the_read():
     assert not any(r["ok"] for r in fusionpbx.emergency_read(p, t))
 
 
+def test_a_kept_dial_plan_that_takes_an_emergency_number_before_the_emergency_route_fails_the_read():
+    """HUEPC's Emergency-911 (order 5, ^9?911$) carries 911 and 9911 on a transfer within the domain (the merge review, 2026-12-12): kept
+    as PhotonVox's, every publish's read fails until Connor decides. Off, ordered after the route, or taking no emergency number: no
+    hazard. An unreadable one is taken to take every number."""
+    def kept(n, order, xml, enabled=True):
+        return {f"v_dialplans:{n}": {"dialplan_uuid": n, "dialplan_name": f"kept {n}", "dialplan_order": order, "dialplan_enabled": enabled,
+                                     "dialplan_xml": xml}}
+    e911 = ('<extension name="Emergency-911" continue=""><condition field="${user_exists}" expression="false"/>'
+            '<condition field="destination_number" expression="^9?911$"><action application="bridge" data="sofia/gateway/x/911"/></condition></extension>')
+    rows = {**kept("a", 5, e911), **kept("b", 5, e911, enabled="false"), **kept("c", "150", e911), **kept("d", 6, e911.replace("9?911", "4000")),
+            **kept("e", 7, "<extension"), "v_dialplan_details:f": {"dialplan_uuid": "a"}}
+    adoption = fusionpbx.Adoption({}, {}, {}, {}, kept=rows)
+    read = fusionpbx.emergency_read(plan(), Target(PS, DOMAIN, GW, adoption=adoption))
+    assert [(r["number"], r["ok"]) for r in read][:4] == [("911", True), ("933", True), ("9911", True), ("9933", True)]
+    assert [(r["number"], r["got"], r["ok"]) for r in read[4:]] == [
+        ("911", "kept dial plan kept a (order 5) before it, on a transfer", False), ("9911", "kept dial plan kept a (order 5) before it, on a transfer", False)] + [
+        (n, "kept dial plan kept e (order 7) before it, on a transfer", False) for n in ("911", "933", "9911", "9933")]
+    assert fusionpbx.emergency_numbers({"outside_prefixes": ["8", "9"]}) == ["911", "933", "9911", "9933", "8911", "8933"]
+    assert fusionpbx.answers(e911, "9911") and not fusionpbx.answers(e911.replace('continue=""', 'continue="true"'), "911")
+    assert fusionpbx.answers(e911.replace("^9?911$", "^\\Q*97\\E$"), "911")              # PCRE Python cannot read: taken to match
+
+
 def test_with_premium_let_through_by_staff_the_check_does_not_expect_a_block():
     from app.compiler.compile import Context, compile_plan
     from app.document.model import PhoneSystem as Doc

@@ -867,3 +867,107 @@ Four findings of the review of the s4/enroll + engine/domain-add merge (2da12ab)
   republish brings none back. Test: `test_unpublish_takes_the_domain_off_the_gateway_and_ends_the_app_lines_with_it` (gateway up and down).
 - **ARCHITECTURE.md** no longer says a new domain is seeded by `upgrade.php --defaults`: PhotonVox adds it itself (`domains.add`).
 - **Tests:** API full suite on LXC 800 (`photonvox-test-fix`), all passed (7 skipped), coverage 99%, every critical module at 100%.
+
+## 2026-12-12 — HUEPC: the 911 route managed, the standard features without listen-in (branch `huepc/managed-911-features`; not merged, nothing run on live-a)
+
+Connor approved both changes for Hickory Church ("Please do", "Please add them"). Built from `main` at 2da12ab, proved on the restored
+copy of live-a (scratch engine `vox-scratch-huepc` on LXC 800, from the day's real backup, internal network, HTC gateway off). CT 600,
+production's PhotonVox, staging (CT 610) and DNS were not read or changed. Production steps: docs/DEPLOY.md, "HUEPC: the 911 route managed,
+and the standard features" (H0-H6); what they do and what was proved: docs/ENGINE.md, "HUEPC: the 911 route and the standard features".
+
+- **Found first: the hand-built Emergency-911 (order 5) never takes a call** (**corrected by the review below: it is skipped on a first
+  hunt but takes 911 and 9911 on any transfer within the domain**). It tests `${user_exists}`, set by FusionPBX's global
+  `user_exists` dial plan at order 10, after it. FreeSWITCH's own dial plan log on the copy, for a loopback call and for a SIPp phone's
+  INVITE: 911 and 933 go to PhotonVox's `photonvox.emergency` (the emergency caller ID), **9911 to nothing (480)**. Since the protections
+  (2026-11-14) PhotonVox's route has carried HUEPC's 911. The drill's `route_read.py` and PhotonVox's `compare.outbound` read the dial plans
+  as if `${user_exists}` were known from the start; `compare.outbound` now models the order (`USER_EXISTS_ORDER = 10`). Not fixed on the
+  engine: the options for 9911 are Connor's (ENGINE.md).
+- **Change 1 (code):** hand-built dial plans kept exactly as they are (`fusionpbx.Adoption.kept`; `manage import-routes`,
+  `import-routes-apply`, `import-routes-undo`). Kept in the adoption, not a version's document, so every version's build carries them and no
+  undo ever deletes them; a publish puts a changed or removed one back; drift compares them as PhotonVox's own. Emergency-911 is represented
+  as it is (not swapped onto the generated route, which differs: order, numbers, the number sent, the caller ID; table in ENGINE.md).
+- **Change 2 (code):** `app/engine/features.py` (critical, 100% branch): FusionPBX's standard dial plans a domain lacks, from the reviewed
+  contract, through PhotonVox's writer, guarded like add-domain (agent `backup` + `cache/delete`, conflicts refused before any write, a
+  backup, one transaction fingerprinting every other domain and the domain's own rows, read back against the contract, undone on failure);
+  `remove` is its undo. `defaults.EXCLUDED` (9 of 32, explicit, reviewed by name in a test that also scans every dial plan for eavesdrop,
+  intercept, conference, recording and digit-binding applications): eavesdrop, intercept-ext, group-intercept; and, not sure so out:
+  user_record, record_all, nway_conference, conf-xfer, bind_digit_action, provision. HUEPC gets 22 (it had `recordings`).
+- **New domains changed (for Connor):** add-domain writes the same 23 (it wrote all 32, eavesdrop and both intercepts **on** until the
+  first publish switched them off). The document's eavesdrop/intercept switches then have nothing to switch on a new domain.
+  `remove-domain` still takes all 32 off a domain added before. The drift check now lists a listen-in dial plan found in a domain (added by
+  hand or by `--defaults`) unless the document manages it.
+- **Proved on the restored copy** (`engine/scratch/huepc_proof.py`, PhotonVox's record of HUEPC made again from the engine and proved exact:
+  its build is the engine's 127 rows): Change 1: 0 rows written with the route kept (all 119 tables identical); deleted by hand → drift
+  `missing` 13 → publish inserted 13 → drift 0; edited by hand → `changed` 2 → publish updated 2 → drift 0; only FusionPBX's dates differ.
+  Change 2: exactly 22 dial plans and 178 details added in HUEPC and nothing else changed in any table; the new rows are the contract minus
+  the excluded and `recordings` (read as photonvox_ro); drift 0; rerun "already added"; removed → every row of every table as before. Both
+  again under the scoped write role (`gate-rw-scope.sql` applied to the copy, then undone). Calls (SIPp phones, FreeSWITCH's log): 101 and
+  102 call each other; voicemail answers and a message is stored; `*97`, `*925`, `*8102`, `*75` answer; park `*5900` → `*5901` picked up
+  from the other phone; `*33102`, `**102`, `*8` reach no dial plan; 911 and 933 attempted only on the copy and only after a guard
+  (`emergency-attempt.sh`, kept out of git on the runner in `~/vox-huepc/lxc800-scripts/`: internal network, no gateway loaded or on,
+  only the two SIP profiles) selected
+  `photonvox.emergency` and failed inside FreeSWITCH (INVALID_GATEWAY), the same caller ID before and after; the post-publish check through
+  vox-agent 0.4.0: 7 of 7.
+- **Not changed, for Connor:** live-a's global `intercept-ext-polycom` (`*97<ext>`) and `nb-conference` (`*30<digits>`) are enabled and
+  reach every domain (the review below: so the standard features were not "without listen-in" for HUEPC; Connor's command is DEPLOY.md G1). FusionPBX's own quirks in what HUEPC gets: `*800<ext>` is shadowed by page-extension; wake-up says
+  `time_zone_offset=-7`; four features ask for a random PIN nobody has been told.
+- **Tests:** API full suite on LXC 800 (`photonvox-test-huepc`) with coverage 99%, critical modules at 100% (`features.py` added); API unit,
+  agent, simulator and engine scripts pass.
+- **The restored copy afterwards** (left running, FreeSWITCH up on 172.31.64.10): every row of all 119 tables as at the start (a full
+  snapshot diff: none; Emergency-911's FusionPBX dates put back by hand after the put-back tests; the test voicemail message and its file,
+  and the 37 call-record files of the test calls, removed; the drill's own message in box 105 left as it was and kept out of every
+  comparison). The proof's vox-agent copy, its backups and log, the snapshots and the scoped role's files removed; the scoped role itself
+  undone (no policy, no managed list, no `v_domains` grant). Different from the restore: FusionPBX's regenerable cache files (12 entries
+  made by the calls, the domain's dial plan entry cleared), FreeSWITCH's log and its runtime databases (registrations, which expire).
+
+## 2026-12-12 — HUEPC branch: the review's findings fixed (branch `huepc/managed-911-features`; not merged, nothing run on live-a)
+
+A review of this branch and of the s4/enroll + engine/domain-add merge found 16 things; the merge's four are fixed on `main` (`fix/post-merge`,
+its own entry). These are fixed here and re-proved on the restored copy of live-a (`vox-scratch-huepc`, internal network, no gateway
+loaded or switched on). CT 600, production's PhotonVox, staging (CT 610), PhotonID and DNS were not read or changed.
+
+- **Emergency-911 carries 911 on a transfer (the earlier "never takes a call" was wrong).** On a first hunt `${user_exists}` is still empty
+  before FusionPBX's order 10; on a re-hunt within the context it holds `false` from the hunt before. Proved on the copy with loopback calls
+  as 101 and FreeSWITCH's dial plan log (`transfer-attempt.sh`, guarded like `emergency-attempt.sh`; INVALID_GATEWAY, nothing sent): 911 →
+  `photonvox.emergency`; then `*870` (redial) → transfer 911 → **Emergency-911**; `*67911` → **Emergency-911**; `*679911` → Emergency-911
+  (sent as 911); 9911 → nothing. Fixed: `compare.outbound` reports both hunts and includes the engine's global dial plans;
+  `fusionpbx.emergency_read` fails a publish whose kept dial plan takes 911/933/9911 before the emergency route; `import-routes` refuses
+  such a dial plan (so H1-H3 are replaced by Connor's decision, DEPLOY.md E1-E3); retiring is now additive (`protect-apply` of one more
+  dial plan used to replace the list, so the next publish would have deleted November's five), and `protect-unretire` is its undo. The
+  recommended option proved on the copy: retired → the publish updated 1 row (127 unchanged), the post-publish check 7 of 7, drift 0, and
+  911, `*870` after 911, `*67911` all took `photonvox.emergency`; unretired → watched again, nothing written, drift `hand_built_changed` 1
+  until the one-line switch-on, then 0. ENGINE.md, DEPLOY.md and the entry above corrected.
+- **Listen-in through the engine's global dial plans:** live-a's `intercept-ext-polycom` (`*97<ext>`, no PIN) and `nb-conference` (`*30<n>`)
+  reach every domain. Proved on the copy: `*97102` ran `intercept.lua 102`, `*3012` joined conference 12. `intercept.lua` also intercepts
+  any call whose uuid an INVITE's `X-intercept_uuid` header names (read from the source; not exercised). DEPLOY.md G1 is Connor's command to
+  switch both off; run on the copy: afterwards `*97102` and `*3012` reach no dial plan, `*97` still reaches voicemail. The drift check lists
+  enabled global listen-in dial plans (`engine_listen_in`, from `defaults.REACH_IN`), and `watch-outside` now covers every dial plan in
+  context `global` or `${domain_name}` (G2 takes its baseline after G1). `huepc_proof.py reach-in` reads which dial plan takes each
+  listen-in code (it agreed with the calls before and after); `ab_calls.py` probes `*97302` and `*3012` (not rerun: it needs the `ab` engines).
+- **Drift and the standard dial plans:** they are in no build, so nothing compared them (call-limit switched on by hand would make 911
+  busy). `service.standard_drift` compares each standard dial plan under PhotonVox's ids with the contract (not the PINs), a difference
+  marks the phone system changed. Copy: call-limit on + a default_caller_id detail edited → `standard_changed` 2; removed and added → 0.
+  Drift also lists all nine EXCLUDED dial plans when found in a domain (it listed only the three listen-in ones).
+- **The write role's policies check what runs where** (`gate-rw-scope.sql`): a dial plan only in its domain's context, `public` or its own
+  `conf-xfer@` context; details, menu options and group members only under a parent of the same domain; a number never another domain
+  holds (last ten digits) and pointing only to its own domain's dial plan. The writer checks the same before writing (`writer._scoped`),
+  and `kept_rows` checks the context. On the copy: `gate-rw-scope.sh apply` → 31 `ok` (11 new), a second apply refused, `undo` clean
+  (`function 0` too); the publish (0 written, 140 unchanged) and add/remove of the standard features ran under it.
+- **Kept rows:** never a dial plan changed since the takeover (its hash and its details' hashes must match the watched ones: on the copy an
+  edited Emergency-911 was refused so), never one holding a PIN or password (`recordings` refused on the copy), never another context.
+- **The undo's outcomes:** `features._undo` and `domains.undo` now say "undone" when the delete committed and only the cache clear or the
+  agent call failed afterwards (naming the cache entry, or that vox-agent was not told); "stuck" only when the delete failed, and DEPLOY.md
+  H6 no longer offers the whole-database restore first.
+- **Races:** every publish and the operator's adoption-changing commands (`import-routes*`, `protect-apply`, `protect-unretire`, `readopt`,
+  `watch-outside`) take the phone system's row lock (`service.lock`, `FOR NO KEY UPDATE`); a test shows a publish waiting for an
+  import-routes-undo and building from what it committed. `remove-standard-features` refuses a domain add-domain made. The feature
+  conflict check includes the engine's global dial plans (a new one ordered before a global that would take its code) and is read again
+  inside the write's transaction; on the copy HUEPC still has no conflict (22 to add, 178 details).
+- **Tests:** API full suite on LXC 800 (`photonvox-test-fix`): 1954 passed, 8 skipped, coverage 99%, every critical module at 100%; API
+  unit 1447 passed (local); engine scripts 130 passed, 4 skipped. Not rerun: `ab_calls.py` (its `ab` engines are not up) and the drill.
+- **The restored copy and the unsealed backup removed** (the review: DEPLOY.md P9 says an unsealed one-off is deleted after; it held HUEPC's
+  real SIP passwords, CT 600's WireGuard key and the live vox-agent secret): `scratch.sh down huepc`, the `vox-scratch-huepc` network,
+  LXC 800's `/root/vox-drill-real` (dump and file tar), and on the runner `~/vox-drill/engine-fusionpbx-20261212T041524Z` (dump, tar,
+  MANIFEST) and `huepc-export-drill.json` (its dial plan XML held a production PIN), `~/vox-huepc/state*.json`, `diff-pre-f-post-f.json`,
+  the proof's agent secret and parameters, and `~/huepc-proof/recon.json`. Kept (secret-free, mode 600 in 700 folders): the drill's
+  timings, hashes and coverage text, and the proof scripts. A new restored copy needs P9's sealed backup and its key, or Connor's go.

@@ -135,6 +135,12 @@ class Adoption:
     # `protected`, from the document), and back on exactly as they were in one without, so an undo is a real undo. Never deleted.
     retire: Sequence[str] = ()                                           # v_dialplans ids
     retired_rows: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)   # "table:id" -> the row as it was (the dial plans and their details)
+    # Hand-built dial plans PhotonVox manages exactly as they are (`manage import-routes-apply`; HUEPC's Emergency-911 since 2026-12-12): each
+    # dial plan and its details, every column as read from the engine then. Emitted in every build, whatever the version (an undo to an
+    # earlier version never drops, so never deletes, them), so a publish puts back a row that was changed or removed, and the drift check
+    # compares them like any row PhotonVox writes. Never generated, never checked against PhotonVox's own dial plan rules (check_xml):
+    # they are the engine's own rows, kept byte for byte.
+    kept: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # "table:id" -> the row
 
 
 @dataclass
@@ -187,10 +193,61 @@ def checks(plan: Mapping[str, Any], target: Target) -> List[Dict[str, Any]]:
     return out
 
 
+def answers(xml: str, number: str) -> bool:
+    """Whether a dial plan would take a call to `number`, from its destination conditions alone: every one that must hold does (or, with
+    only break="on-true" ones, one of them does). Any other condition is taken to hold, so this errs toward taking the call. A dial plan
+    that continues, or has no destination condition, takes no call."""
+    ext = ET.fromstring(xml)
+    if ext.get("continue") in ("true", "1"):
+        return False
+    conds = [c for c in ext.findall("condition") if c.get("field") == "destination_number"]
+    must = [c for c in conds if c.get("break", "on-false") == "on-false"]
+    if must:
+        return all(_matches(c.get("expression") or "", number) for c in must)
+    return any(_matches(c.get("expression") or "", number) for c in conds)
+
+
+def _matches(expression: str, number: str) -> bool:
+    """re.search, but an expression Python cannot read (PCRE's \\Q…\\E, which FreeSWITCH reads) is taken to match: errs toward taking."""
+    try:
+        return re.search(expression, number) is not None
+    except re.error:
+        return True
+
+
+def emergency_numbers(plan: Mapping[str, Any]) -> List[str]:
+    """911 and 933 with and without each outside-line prefix, and with 9 (the usual one, whether or not the site uses it)."""
+    out: List[str] = []
+    for p in ["", "9"] + list(plan["outside_prefixes"]):
+        out += [p + code for code in ("911", "933") if p + code not in out]
+    return out
+
+
+def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequence[str]) -> List[Tuple[str, Any, str]]:
+    """Kept hand-built dial plans (Adoption.kept) that are enabled, ordered before the emergency route, and take one of these numbers by
+    their destination conditions: (name, order, number). One of them takes that call on any transfer within the domain (redial *870, *67,
+    a speed dial, a blind transfer), whatever it tests besides: on the first hunt FusionPBX's ${user_exists} is still empty before order
+    10, on a re-hunt it holds the last number's value (docs/ENGINE.md, "What actually carries 911 on HUEPC")."""
+    out: List[Tuple[str, Any, str]] = []
+    for k, r in sorted(kept.items()):
+        if not k.startswith("v_dialplans:") or str(r.get("dialplan_enabled")).lower() not in ("true", "t", "1"):
+            continue
+        if int(r.get("dialplan_order") or 0) >= ORDER["emergency"]:
+            continue
+        try:
+            took = [n for n in numbers if answers(r.get("dialplan_xml") or "", n)]
+        except ET.ParseError:
+            took = list(numbers)                    # unreadable: taken to take them (errs toward flagging)
+        out += [(str(r.get("dialplan_name")), r.get("dialplan_order"), n) for n in took]
+    return out
+
+
 def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, Any]]:
     """The emergency route, verified by reading the plan as built, never by calling: 911 and 933, with and without each outside-line prefix,
     are matched first by the emergency route (it is ordered before every other route), which sends the number dialed through the instance's
-    911 upstream; and no blocked category matches them. One result per number, in the checks' shape (kind "emergency, read")."""
+    911 upstream; and no blocked category matches them. One result per number, in the checks' shape (kind "emergency, read"). And a kept
+    hand-built dial plan ordered before the emergency route that takes an emergency number (with or without 9) is a failed result of its
+    own: it carries that call on a transfer within the domain, with its own caller ID (kept_before_emergency)."""
     routes = plan["outbound_routes"]
     emergency = next(r for r in routes if r["key"] == "emergency")
     gws = [target.gateways.get(g) for g in emergency["gateways"]]
@@ -204,6 +261,10 @@ def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, An
                   and not any(re.search(b, p + code) for b in blocked))
             out.append({"kind": "emergency, read", "number": p + code, "expect": [f"emergency {','.join(map(str, gws))} {code}"],
                         "got": f"emergency {','.join(map(str, gws))} {m.group(1)}" if m else None, "ok": ok})
+    kept = target.adoption.kept if target.adoption else {}
+    for name, order, n in kept_before_emergency(kept, emergency_numbers(plan)):
+        out.append({"kind": "emergency, read", "number": n, "expect": ["only the emergency route"],
+                    "got": f"kept dial plan {name} (order {order}) before it, on a transfer", "ok": False})
     return out
 
 
@@ -362,6 +423,10 @@ class _Builder:
             row = {**self.a.retired_rows[f"v_dialplans:{uid}"]}
             row["dialplan_enabled"] = False if self.p.get("protected") else row.get("dialplan_enabled")
             self.b.rows["v_dialplans"].append(row)
+        for k in sorted(self.a.kept):              # managed exactly as they are, in every version; a put-back clears the domain's dial plans
+            table, uid = k.split(":", 1)
+            self.b.rows[table].append({c: v for c, v in self.a.kept[k].items() if c not in AUDIT})
+            self.b.row_cache[(table, uid)] = [f"dialplan.{self.domain}"]
         domain_wide = changed or self.p.get("protected") or self.a.retire
         self.b.cache = sorted(set(keep) | ({f"dialplan.{self.domain}"} if domain_wide else set()))
         for table in TABLES:
