@@ -10,7 +10,9 @@ offline. Before that, the line says "phones not monitored yet"; while the monito
 
 Who sees what: a person who may view the phone system (vox.phone_system.view) gets the monitored line for the sites they may view it at (a
 person limited to some sites hears only of theirs); anyone else with access to the organization gets the phone system's own state alone.
-Cached 30 seconds per organization and site reach (and per person for the line across organizations).
+Cached 30 seconds per organization and site reach, and the line across organizations per person and what they may see now (each
+organization and their reach there, as /monitor/customers keys its answer): a grant revoked, narrowed or lowered is the next answer's,
+never up to 30 seconds later.
 """
 from __future__ import annotations
 
@@ -84,6 +86,12 @@ def _org(ps: PhoneSystem, stored: pane.Stored, sites: List[Tuple[str, str]], rea
     return pane.org_line((st, words), published, reach is not None, stored, keep, reads.clock())
 
 
+def _across_key(who: Who, reachable: Dict[uuid.UUID, Grant]) -> Tuple[str, ...]:
+    """The line across organizations: the person and what they may see now (each organization they reach and where they may view its
+    phone system there), so an answer cached before a grant ended, narrowed or was lowered is never given after it."""
+    return ("person", str(who.id), *sorted(f"{t}={_reach(g)}" for t, g in reachable.items()))
+
+
 def _cached(key: Tuple[str, ...], build) -> Dict[str, Any]:
     hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_S:
@@ -135,4 +143,4 @@ def summary(response: Response, organization: Optional[uuid.UUID] = Query(None),
         lines = [_org(ps, stored, sites[t], _reach(reachable[t])) for t, (ps, stored) in found.items()]
         st, line = pane.across(lines, len(found), len(counted))
         return {"product": "vox", "organization_id": None, "as_of": utcnow().isoformat(), "state": st, "summary": line, "sites": []}
-    return _cached(("person", str(who.id)), across)
+    return _cached(_across_key(who, reachable), across)
