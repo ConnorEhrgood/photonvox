@@ -302,8 +302,9 @@ func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
 		}
 	}()
 	h := &handler{}
-	tm := Timings{BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond}
-	ua, err := New(Config{FSWS: "ws://" + ln.Addr().String(), Timings: tm}, h)
+	tm := Timings{BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond, Ping: 200 * time.Millisecond}
+	logs := &syncBuffer{}
+	ua, err := New(Config{FSWS: "ws://" + ln.Addr().String(), Timings: tm, Log: logx.New(logs, slog.LevelDebug)}, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +327,10 @@ func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.links) != 0 {
 		t.Fatalf("LinkChanged %v", h.links)
+	}
+	// The supervisor says so (P6b): FreeSWITCH did not answer in time.
+	if !strings.Contains(logs.String(), `"event":"fs_unreachable"`) || !strings.Contains(logs.String(), `"reason":"timeout"`) {
+		t.Fatalf("logs:\n%s", logs.String())
 	}
 }
 

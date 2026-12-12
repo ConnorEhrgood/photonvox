@@ -15,12 +15,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/emiago/sipgo"
@@ -54,6 +56,8 @@ type Timings struct {
 	Request    time.Duration // a request's wait for its final response (10 s)
 	Pace       time.Duration // registrations start at least this far apart across the instance (20 ms: 50 a second; see pace)
 	ACK        time.Duration // how long a 2xx is sent again while no ACK comes, and a re-INVITE's transaction runs at most (64 × T1 = 32 s)
+	Ping       time.Duration // how long the supervisor's OPTIONS waits for FreeSWITCH's answer (5 s)
+	LogEvery   time.Duration // a link that keeps failing is logged at most this often (1 min; the first failure at once)
 }
 
 func (t Timings) withDefaults() Timings {
@@ -71,6 +75,8 @@ func (t Timings) withDefaults() Timings {
 	def(&t.Request, 10*time.Second)
 	def(&t.Pace, 20*time.Millisecond)
 	def(&t.ACK, 64*sip.T1)
+	def(&t.Ping, 5*time.Second)
+	def(&t.LogEvery, time.Minute)
 	return t
 }
 
@@ -112,6 +118,11 @@ type UA struct {
 	connCtx    context.Context // canceled when the connection that is up now is lost (linkCtx)
 	connCancel context.CancelFunc
 	dialogs    map[string]*Dialog
+
+	// The supervisor's failed attempts since the link was last up (linkFailed): how many, since when, and when one was last logged.
+	fails     int
+	failSince time.Time
+	failLog   time.Time
 
 	regMu   sync.Mutex
 	regs    map[string]*reg
@@ -214,8 +225,15 @@ func (u *UA) up() bool {
 	}
 	u.link, u.since = true, time.Now()
 	u.connCtx, u.connCancel = context.WithCancel(u.ctx)
+	fails, since := u.fails, u.failSince
+	u.fails, u.failSince, u.failLog = 0, time.Time{}, time.Time{}
 	u.mu.Unlock()
-	u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", u.fsAddr)
+	if fails > 0 {
+		u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", u.fsAddr, "after_failures", fails,
+			"down_s", int(time.Since(since).Seconds()))
+	} else {
+		u.log.Info("connected to FreeSWITCH", "event", "fs_connected", "fs", u.fsAddr)
+	}
 	go u.h.LinkChanged(true)
 	return true
 }
@@ -290,6 +308,7 @@ func (u *UA) supervise() {
 		u.mu.Unlock()
 		if !up {
 			if err := u.ping(); err != nil {
+				u.linkFailed(err)
 				select {
 				case <-u.ctx.Done():
 					return
@@ -323,7 +342,7 @@ func (u *UA) ping() error {
 	if u.ctx.Err() != nil {
 		return u.ctx.Err()
 	}
-	ctx, cancel := context.WithTimeout(u.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(u.ctx, u.t.Ping)
 	defer cancel()
 	req := u.newRequest(sip.OPTIONS, sip.Uri{Scheme: "sip", Host: u.fsHost, Port: u.fsPort})
 	req.AppendHeader(&sip.FromHeader{Address: sip.Uri{Scheme: "sip", User: "vox-gateway", Host: ContactHost}, Params: tagParams(newTag())})
@@ -335,6 +354,54 @@ func (u *UA) ping() error {
 		return errNotUp
 	}
 	return nil
+}
+
+// linkFailed logs the supervisor's failed attempt to reach FreeSWITCH: the first at once, then at most one line per Timings.LogEvery, each
+// with the attempts failed since the link was last up. Without it a link that never came up was silent: on CT 610 the staging guard
+// dropped the gateway's packets to 127.0.0.1:5091 and nothing said so (SPIKES §2f). The line names FreeSWITCH's address, a short reason
+// and the error's text: an OPTIONS carries no credential, and the text goes through logx's redaction all the same.
+func (u *UA) linkFailed(err error) {
+	if u.ctx.Err() != nil { // closing: the gateway let it go
+		return
+	}
+	now := time.Now()
+	u.mu.Lock()
+	u.fails++
+	if u.failSince.IsZero() {
+		u.failSince = now
+	}
+	due := u.failLog.IsZero() || now.Sub(u.failLog) >= u.t.LogEvery
+	if due {
+		u.failLog = now
+	}
+	fails, since := u.fails, u.failSince
+	u.mu.Unlock()
+	if !due {
+		return
+	}
+	text := err.Error()
+	if len(text) > 200 {
+		text = text[:200]
+	}
+	u.log.Warn("FreeSWITCH cannot be reached", "event", "fs_unreachable", "fs", u.fsAddr, "reason", failReason(err), "error", text,
+		"failures", fails, "down_s", int(now.Sub(since).Seconds()))
+}
+
+// failReason is why an attempt to reach FreeSWITCH failed, in a word: refused (nothing listens there), timeout (no answer: a firewall
+// that drops the packets, a hung sofia), reset (the connection was cut), lost (cut as FreeSWITCH answered), or error.
+func failReason(err error) string {
+	var ne net.Error
+	switch {
+	case errors.Is(err, errNotUp):
+		return "lost"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed):
+		return "reset"
+	}
+	return "error"
 }
 
 // newRequest is a request towards FreeSWITCH with what every one carries.
@@ -476,7 +543,10 @@ func (u *UA) inDialog(req *sip.Request, tx sip.ServerTransaction) {
 		respond(tx, req, 481, "Call/Transaction Does Not Exist")
 		return
 	}
-	if !d.inOrder(req.CSeq().SeqNo) {
+	// sipgo hands each request its own goroutine, so two that FreeSWITCH sent back to back may be handled in either order, such as a
+	// transfer's last NOTIFY and its BYE of the transferor (P6b). Only a re-INVITE older than the newest request is refused (RFC 3261
+	// §12.2.2's 500), since it would undo a newer offer; any other request is taken whatever its order, and never lowers the CSeq kept.
+	if !d.inOrder(req.CSeq().SeqNo) && req.Method == sip.INVITE {
 		respond(tx, req, 500, "Server Internal Error")
 		return
 	}

@@ -262,18 +262,19 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	fs.mu.Lock()
 	fs.refers = append(fs.refers, r)
-	status := fs.referStatus
+	status, finalDelay, byeFirst := fs.referStatus, fs.referFinal, fs.referBye
 	fs.mu.Unlock()
 	if r.Target == "" {
 		reply(tx, req, 400, "Bad Request")
 		return
 	}
 	reply(tx, req, 202, "Accepted")
+	id := req.CSeq().SeqNo // the implicit subscription's id: FreeSWITCH's NOTIFYs say Event: refer;id=<the REFER's CSeq>
 	go func() {
-		leg.Notify(100, "Trying", false)
+		leg.notify(id, 100, "Trying", false)
 		if r.Target == fs.ParkCode {
 			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
-			leg.Notify(200, "OK", true)
+			leg.notify(id, 200, "OK", true)
 			leg.Bye()
 			fs.mu.Lock()
 			wait := fs.parkDelay
@@ -282,13 +283,30 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 			fs.park(leg.Domain, leg.CallID)
 			return
 		}
+		if status == 200 {
+			leg.notify(id, 180, "Ringing", false)
+		}
+		time.Sleep(finalDelay)
+		var final *sip.Request
+		if status != 0 {
+			reason := "OK"
+			if status != 200 {
+				reason = "Failed"
+			}
+			final = leg.notifyRequest(id, status, reason, true)
+		}
+		if byeFirst {
+			leg.Bye()
+		}
+		if final != nil {
+			leg.do(context.Background(), final)
+		}
 		if status != 200 {
-			leg.Notify(status, "Failed", true)
 			return
 		}
-		leg.Notify(180, "Ringing", false)
-		leg.Notify(200, "OK", true)
-		leg.Bye()
+		if !byeFirst {
+			leg.Bye()
+		}
 		if r.Replaces != "" {
 			callID, _, _ := strings.Cut(r.Replaces, ";")
 			if other := fs.Leg(callID); other != nil {

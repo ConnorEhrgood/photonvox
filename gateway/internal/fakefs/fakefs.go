@@ -141,13 +141,18 @@ type FS struct {
 	parkDelay   time.Duration // how long after the transferor's BYE a parked call reaches the lot
 	referDelay  time.Duration // how long a REFER waits for its answer
 	referHeld   atomic.Int64  // REFERs that came while referDelay was set
-	referStatus int           // the final sipfrag a REFER reports (200, or a failure)
+	referStatus int           // the final sipfrag a REFER reports (200, a failure, or 0 for none)
+	referFinal  time.Duration // how long after the REFER's 202 its final NOTIFY comes
+	referBye    bool          // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
 	closed      bool
 }
 
 // New starts fakefs on a loopback port.
-func New() (*FS, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func New() (*FS, error) { return NewAt("127.0.0.1:0") }
+
+// NewAt starts fakefs on addr (a test of a gateway that dialed that address before anything listened there).
+func NewAt(addr string) (*FS, error) {
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -274,11 +279,33 @@ func (fs *FS) SetReferDelay(d time.Duration) {
 // ReferHeld is how many REFERs came while a SetReferDelay was set (each is waiting, or was).
 func (fs *FS) ReferHeld() int { return int(fs.referHeld.Load()) }
 
-// SetReferResult sets the final status a REFER reports in its last NOTIFY (200 by default).
+// SetReferResult sets the final status a REFER reports in its last NOTIFY (200 by default). With 0 no final NOTIFY is sent at all.
+//
+// FreeSWITCH's own blind transfer (sofia.c, sofia_handle_sip_i_refer) reports 200 the moment it hands the transferee to the dial plan,
+// before the dial plan runs, then hangs up the transferor; only with the `confirm-blind-transfer` profile setting (or the channel variable
+// confirm_blind_transfer) does it report what came of the transfer (200 once the target answers, else 403 or the target's failure), and
+// then it gives a failed transfer back to the transferor. A failure here models that, or FreeSWITCH's 403 for a transfer it refuses
+// outright (a call with one leg, deny_refer_requests).
 func (fs *FS) SetReferResult(status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referStatus = status
+}
+
+// SetReferFinalDelay makes a REFER's final NOTIFY come this long after its 202 (a target that rings first, confirm-blind-transfer).
+func (fs *FS) SetReferFinalDelay(d time.Duration) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referFinal = d
+}
+
+// SetReferByeFirst makes fakefs hang up the transferor before it sends a REFER's final NOTIFY, whatever that says. The NOTIFY is made
+// first, so its CSeq is the older: the gateway gets them in the order sipgo's goroutines happen to take FreeSWITCH's back-to-back NOTIFY
+// and BYE.
+func (fs *FS) SetReferByeFirst(on bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referBye = on
 }
 
 // Bindings are the contacts registered to ext@domain now.
@@ -639,10 +666,17 @@ func (l *Leg) Reinvite(sdp string) (int, string, error) {
 	return res.StatusCode, string(res.Body()), nil
 }
 
-// Notify sends a NOTIFY with a sipfrag (for tests of a transfer's progress).
-func (l *Leg) Notify(status int, reason string, terminated bool) error {
+// notify sends a NOTIFY of the REFER whose CSeq is id, with a sipfrag (a transfer's progress or result).
+func (l *Leg) notify(id uint32, status int, reason string, terminated bool) error {
+	_, err := l.do(context.Background(), l.notifyRequest(id, status, reason, terminated))
+	return err
+}
+
+// notifyRequest is a NOTIFY of the REFER whose CSeq is id, as FreeSWITCH writes one: Event: refer;id=<id>, a sipfrag body, and
+// Subscription-State terminated on the last. Its CSeq is taken when it is made.
+func (l *Leg) notifyRequest(id uint32, status int, reason string, terminated bool) *sip.Request {
 	req := l.request(sip.NOTIFY, "")
-	req.AppendHeader(sip.NewHeader("Event", "refer"))
+	req.AppendHeader(sip.NewHeader("Event", "refer;id="+strconv.FormatUint(uint64(id), 10)))
 	state := "active;expires=60"
 	if terminated {
 		state = "terminated;reason=noresource"
@@ -650,8 +684,20 @@ func (l *Leg) Notify(status int, reason string, terminated bool) error {
 	req.AppendHeader(sip.NewHeader("Subscription-State", state))
 	req.AppendHeader(sip.NewHeader("Content-Type", "message/sipfrag;version=2.0"))
 	req.SetBody([]byte("SIP/2.0 " + strconv.Itoa(status) + " " + reason + "\r\n"))
-	_, err := l.do(context.Background(), req)
-	return err
+	return req
+}
+
+// Prepare makes a request in the leg, taking its CSeq now, for Send to send later: a test sends two in the other order than they were
+// made (sipgo's goroutines may hand them to the gateway that way). body is an SDP or "".
+func (l *Leg) Prepare(method sip.RequestMethod, body string) *sip.Request { return l.request(method, body) }
+
+// Send sends a request Prepare made and gives its final status. A BYE sent so does not end the leg.
+func (l *Leg) Send(req *sip.Request) (int, error) {
+	res, err := l.do(context.Background(), req)
+	if err != nil {
+		return 0, err
+	}
+	return res.StatusCode, nil
 }
 
 // LocalTag is fakefs's own tag in the leg's dialog.

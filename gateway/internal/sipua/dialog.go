@@ -64,7 +64,7 @@ func (d *Dialog) matches(req *sip.Request) bool {
 	return to == d.localTag && from == d.remoteTag && d.remoteTag != ""
 }
 
-// inOrder records FreeSWITCH's CSeq; an older one than the last is refused.
+// inOrder records FreeSWITCH's CSeq and says whether seq is not older than the newest so far (an older one is not recorded).
 func (d *Dialog) inOrder(seq uint32) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
