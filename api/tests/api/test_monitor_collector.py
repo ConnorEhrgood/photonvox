@@ -5,7 +5,8 @@ that cannot read what GATE 1c withholds). It proves WP5's done-when:
 2. three phones dropping together give one site_offline problem and no phone problems;
 3. an engine that reports itself broken gives engine_down (staff at once, customers after the grace) and no site problems;
 4. a silent agent makes everything unknown and opens only monitoring_blind, no customer problem;
-5. one failing engine does not stop the others from being collected;
+5. one failing engine does not stop the others from being collected, also when it fails only after every wait (a dark or a hung engine
+   with many phone systems);
 6. one failing `live` read turns only that phone system unknown;
 7. a second monitor is refused by the lock;
 8. at most one engine connection is held per instance, and the agent is never read inside one;
@@ -13,11 +14,13 @@ that cannot read what GATE 1c withholds). It proves WP5's done-when:
 10. stale data reads unknown (a monitor stopped, then started again from what it stored);
 11. demo and simulated instances are collected;
 12. the usage figures are stored per timezone (their SQL against hand-worked values is tests/api/test_monitor_usage_sql.py);
-13. the watchdog sends its email.
-And 911 and 933 calls, outside calls failing, the expectation setting, the engine's versions and the clean-up of old state changes.
+13. the watchdog sends its email, also when the monitor runs but every round fails.
+And 911 and 933 calls (a long one told once), outside calls failing, the expectation setting, the engine's versions, the usage figures'
+order and the clean-up of old state changes.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import uuid
@@ -28,6 +31,7 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 from sqlalchemy import event, select, text, update
+from sqlalchemy.exc import OperationalError
 
 from app import crypto, worker
 from app.config import settings
@@ -36,7 +40,7 @@ from app.engine import service
 from app.engine.agent import AgentError, AgentTimeout
 from app.models import (EndpointSetting, EndpointStatus, InstanceHealth, MonitorProblem, MonitorState, PbxInstance, PhoneSystem,
                         PhoneSystemVersion, Site, StatusEvent, SystemStatus, Tenant)
-from app.monitor import collector, rules, watchdog
+from app.monitor import collector, rules, usage, watchdog
 from tests.api import fpbx
 
 T0 = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)
@@ -399,6 +403,110 @@ def test_one_failing_engine_does_not_stop_the_others(rig, caplog):
         assert s.get(MonitorState, 1).last_cycle_at == at(90)
 
 
+class SlowAgent(FakeAgent):
+    """An agent that fails only once its wait is over: every read takes `took` seconds on the monitor's clock, then raises `error`."""
+
+    def __init__(self, counted, clock, took, error):
+        super().__init__(counted)
+        self.clock, self.took, self.error = clock, took, error
+
+    def _give(self, what, v):
+        self.clock.t += timedelta(seconds=self.took)
+        return super()._give(what, self.error)
+
+
+class TimedAgent(FakeAgent):
+    """A well agent that notes when each `live` read was made."""
+
+    def __init__(self, counted, clock):
+        super().__init__(counted)
+        self.clock, self.live_at = clock, []
+
+    def live(self, domain):
+        self.live_at.append(self.clock.t)
+        return super().live(domain)
+
+
+class SlowDatabase:
+    """An engine database that fails only once its wait is over: each connect takes `took` seconds, then fails."""
+
+    def __init__(self, clock, took):
+        self.clock, self.took, self.tried = clock, took, 0
+
+    def connect(self):
+        self.tried += 1
+        self.clock.t += timedelta(seconds=self.took)
+        raise OperationalError("connect", {}, Exception("timeout expired"))
+
+
+def drive(rig, until_s):
+    """The monitor's own loop (collector.main): a pass, then the wait it asked for, on the fake clock."""
+    while rig.clock.t < at(until_s):
+        wait = rig.mon.run_once()
+        rig.clock.t += timedelta(seconds=max(0.5, wait))
+
+
+def organization(name):
+    """Another organization with one site and one phone, published on whatever instance it is given."""
+    tenant, site = uuid.uuid4(), uuid.uuid4()
+    with SystemSession() as s:
+        s.add(Tenant(id=tenant, name=name, slug=name.lower().replace(" ", "-"), status="active", products=["vox"]))
+        s.add(Site(id=site, tenant_id=tenant, slug=f"{name.lower().replace(' ', '-')}-main", name="Main", timezone="America/New_York"))
+        s.commit()
+    return str(tenant), doc([str(site)], [("desk", "401", "Desk", str(site))])
+
+
+@pytest.mark.parametrize("how, took, error, db_took, round_max", [
+    ("dark: nothing answers a connect", 5, httpx.ConnectTimeout("timed out"), 5, 10),
+    ("hung: connections taken, nothing answered", 10, AgentTimeout("vox-agent: no answer within 10 s"), 15, 35),
+])
+def test_an_engine_that_fails_slowly_never_holds_the_others_up_whatever_its_phone_systems(rig, how, took, error, db_took, round_max):
+    """Review: instances are read one after another, so a failing engine's round must stop early. Five phone systems on an engine whose
+    agent and database fail only after their waits (scaled 1:1 on the fake clock): its round costs at most `round_max` seconds whatever
+    their number, the other engine's `live` reads stay well inside STALE_AFTER_S and its phones never read unknown."""
+    w = rig.world
+    dark = rig.instance("a-dark")
+    rig.agents[dark.agent["url"]] = slow = SlowAgent(rig.counted, rig.clock, took, error)
+    good = rig.instance("c-good", reader=2)
+    rig.agents[good.agent["url"]] = timed = TimedAgent(rig.counted, rig.clock)
+    timed.iid = str(good.id)
+    placed = []
+    for n in range(5):
+        tenant, document = organization(f"Dark {n}")
+        placed.append(rig.publish(tenant, dark, document, f"dark{n}.vox.test"))
+    b = rig.publish(w.b, good, doc_b(w), "birch.vox.test")
+    timed.lives["birch.vox.test"] = live(*everyone_b())
+    database = SlowDatabase(rig.clock, db_took)
+    real_connect, real_collect, rounds = rig.mon.connect, rig.mon.collect, []
+
+    @contextlib.contextmanager
+    def connect(inst):
+        with real_connect(inst) as (eng, agent):
+            yield (database if inst.id == dark.id else eng), agent
+
+    def collect(inst):
+        start = rig.clock.t
+        try:
+            return real_collect(inst)
+        finally:
+            if inst.id == dark.id and rig.clock.t > start:
+                rounds.append((rig.clock.t - start).total_seconds())
+    rig.mon.connect, rig.mon.collect = connect, collect
+    drive(rig, 390)                                                        # two usage rounds, 911's every minute, `live` all along
+    assert rounds and max(rounds) <= round_max, (how, max(rounds))
+    assert len(slow.asked) <= collector.AGENT_SLOW_MAX * len(rounds) and database.tried <= len(rounds)
+    gaps = [(y - x).total_seconds() for x, y in zip(timed.live_at, timed.live_at[1:])]
+    assert max(gaps) < rules.STALE_AFTER_S - 10, (how, max(gaps))
+    with SystemSession() as s:
+        held = s.execute(select(StatusEvent.to_state).where(StatusEvent.subject_id.in_([eid(b, "shop"), eid(b, "desk")]),
+                                                            StatusEvent.to_state != "working")).scalars().all()
+    assert held == [] and {e.state for e in endpoints(b).values()} == {"working"}
+    # every phone system of the dark engine is read as failed, with the failure that ended the round
+    name = collector.error_name(error)
+    assert {(system(ps).live_ok, system(ps).live_error, system(ps).usage_error) for ps in placed} == {(False, name, "OperationalError")}
+    assert health(dark).state == "blind" and [p.kind for p in problems(instance_id=dark.id)] == ["monitoring_blind"]
+
+
 def test_one_failing_live_read_turns_only_that_phone_system_unknown(office):
     o = office
     b = o.publish(o.world.b, o.i1, doc_b(o.world), "birch.vox.test")
@@ -747,3 +855,83 @@ def test_a_lock_that_cannot_reach_the_database_is_not_held():
     lock = collector.Lock(url="postgresql+psycopg://nobody:nothing@127.0.0.1:1/none")
     assert not lock.held()
     lock.release()
+
+
+# ---- review: the heartbeat, an engine whose rounds keep failing, the usage order, a long 911 call ----
+
+def test_a_monitor_whose_every_round_fails_is_told_to_staff(office, monkeypatch):
+    """Review: the passes between failed rounds have nothing due (each read is marked done before it is made), so they must not write the
+    heartbeat while an instance's latest round failed: else the watchdog never fires."""
+    o = office
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    sent: List[tuple] = []
+    state: Dict[str, Any] = {}
+    with SystemSession() as db:
+        assert watchdog.check(db, state, T0, lambda *a: sent.append(a)) is None
+    drive(o, 60)
+    with SystemSession() as s:
+        last = s.get(MonitorState, 1).last_cycle_at
+    assert at(45) <= last <= at(60)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("a write the database refused")
+    o.mon._store_round = boom                                                # every round fails from now on, after its reads
+    told = []
+    for minute in range(2, 9):
+        drive(o, minute * 60)
+        with SystemSession() as db:
+            told.append(watchdog.check(db, state, o.clock.t, lambda *a: sent.append(a)))
+    with SystemSession() as s:
+        assert s.get(MonitorState, 1).last_cycle_at == last                     # no pass collected anything since
+    assert told == [None, None, None, None, "stopped", None, None]           # 5 minutes after its last pass
+    assert [x[1] for x in sent] == [watchdog.STOPPED] and len(o.i1.fake.asked) > 30   # it kept reading all along
+    del o.mon._store_round
+    drive(o, 600)
+    with SystemSession() as db:
+        assert watchdog.check(db, state, o.clock.t, lambda *a: sent.append(a)) == "resumed"
+
+
+def test_the_usage_figures_go_on_after_a_failure_and_one_that_always_fails_never_keeps_the_others_from_theirs(office, monkeypatch):
+    """A failure of the engine's database ends the round's usage reads (each phone system's is stored as that failure); the phone systems
+    read longest ago go first, so a big domain that always runs past the engine's statement limit does not starve the others."""
+    o = office
+    b = o.publish(o.world.b, o.i1, doc_b(o.world), "birch.vox.test")
+    o.i1.fake.lives["birch.vox.test"] = live(*everyone_b())
+    first, second = sorted([o.a, b], key=lambda ps: str(ps.id))
+    real = usage.figures
+
+    def figures(c, domain_uuid, *a, **k):
+        if domain_uuid == str(first.domain_uuid):
+            raise OperationalError("select", {}, Exception("canceling statement due to statement timeout"))
+        return real(c, domain_uuid, *a, **k)
+    monkeypatch.setattr(usage, "figures", figures)
+    o.run(0, 0)
+    assert [(system(ps).usage_at, system(ps).usage_error) for ps in (first, second)] == [(None, "OperationalError"), (None, "OperationalError")]
+    o.run(300, 300)
+    assert [(system(ps).usage_at, system(ps).usage_error) for ps in (first, second)] == [(None, "OperationalError"), (at(300), None)]
+    o.run(600, 600)
+    assert system(second).usage_at == at(600)
+
+
+def test_a_911_call_longer_than_the_problems_memory_is_told_once(office, engine_db):
+    """Review: records used to be matched against 911 problems opened in the last 30 minutes, so the record of a call that lasted longer
+    opened a second problem (a second 911 email in WP7). It is matched against problems open, or closed in the last 30 minutes."""
+    o = office
+    owner, _ = engine_db
+    call = str(uuid.uuid4())
+    end = 20 + 40 * 60                                                   # 40 minutes on the phone
+
+    def script(s):
+        legs = emergency_legs(call, created=epoch(20)) if 30 <= s < end else []
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(), channels=legs)
+    o.run(0, 30, script)
+    o.run(90, end - 50, script, step=60)
+    [p] = problems(kind="emergency_call")
+    assert (p.opened_at, p.since) == (at(30), at(20))
+    o.run(end + 10, end + 10, script)
+    [p] = problems(kind="emergency_call", open_only=False)
+    assert (p.closed_at, p.close_reason) == (at(end + 10), "call ended")
+    record(owner, o.a, "101", "911", 20, end, uid=call)                  # its record: the same id
+    record(owner, o.a, "101", "911", 21, end + 1)                        # and one with another id, the same extension and start
+    o.run(end + 25, end + 25 + 11 * 60, script, step=60)                 # read for as long as the records are looked at
+    assert len(problems(kind="emergency_call", open_only=False)) == 1

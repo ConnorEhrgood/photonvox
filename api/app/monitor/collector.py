@@ -16,17 +16,24 @@ What it never does: write to an engine (its database sessions are read only, and
 agent inside an engine connection; hold more than one connection to an engine's database at a time (service.connect_monitor); store a
 raw channel, a caller's number, an address, a secret, or an error's message (a failure is stored as its type name). One engine failing (its
 agent silent, its database refusing) never stops the others: each instance's round is its own, every wait is bounded (10 s for an agent
-read, 5 s to connect to a database, 15 s for a database connection whole), and an instance whose round fails is logged and skipped.
+read, 5 s to connect to a database, 15 s for a database connection whole), and an instance whose round fails is logged and skipped (the
+worker's watchdog tells staff once it lasts). Instances wait their turn, so a failing engine's round stops early, whatever its number of
+phone systems: once its agent cannot be reached or two reads in a row failed slowly (RoundAgent), and once its database could not be
+connected to or lost its connection (RoundEngine), the round's other reads of it fail at once as the last one did. A dark engine (nothing
+answers a connect) costs its round at most 10 s (one agent connect, one database connect), a hung one (connections taken, nothing answered)
+at most 35 s (two agent reads, one database connection), so one such engine keeps every other engine's reads inside STALE_AFTER_S.
 
 One monitor at a time (decision 1): a Postgres advisory lock (`Lock`), held on a connection of its own for as long as the process runs. A
 second one (a deploy's overlap, a container started twice) stands by until the lock is free. Everything the next round needs is in the
-database, so a restart, a deploy or the lock's handover loses nothing. After each pass that collected, it writes
-`monitor_state.last_cycle_at`; the worker emails staff when that goes stale (app/monitor/watchdog.py). Its heartbeat file
+database, so a restart, a deploy or the lock's handover loses nothing. After each pass in which a round stored what the rules decided,
+and while nothing is due but no instance's latest round failed, it writes `monitor_state.last_cycle_at`; the worker emails staff when that goes stale, and when
+one engine's `instance_health.collected_at` does (app/monitor/watchdog.py). Its heartbeat file
 (MONITOR_HEARTBEAT_FILE) feeds the container's healthcheck. Demo organizations and simulated instances are collected like any other: only
 external mail (WP7) leaves them out.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -36,12 +43,14 @@ import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import create_engine, delete, select, text, update
+import httpx
+from sqlalchemy import create_engine, delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -50,7 +59,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
-from app.engine.agent import AgentError, ReadAgent, engine_failure
+from app.engine.agent import AgentError, NoAgentError, ReadAgent, engine_failure
 from app.models import (EndpointSetting, EndpointStatus, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance, PhoneSystem,
                         PhoneSystemVersion, Site, StatusEvent, SystemStatus, utcnow)
 from app.monitor import rules, store, usage
@@ -69,11 +78,16 @@ RETENTION_EVERY = timedelta(days=1)
 TIMEZONES_MAX = 5              # usage figures for at most this many of an organization's site timezones
 EMERGENCY_LOOKBACK = timedelta(minutes=10)    # 911 records that arrived (the call ended) this recently are looked at
 EMERGENCY_SAME_CALL_S = 60     # until a live channel's id is proven to be its record's id (STEP5-PLAN §5): same extension, start this close
-EMERGENCY_REMEMBER = timedelta(minutes=30)    # 911 problems this recent are what a record is matched against (EMERGENCY_LOOKBACK and more)
+EMERGENCY_REMEMBER = timedelta(minutes=30)    # a record is matched against 911 problems open, or closed this recently (EMERGENCY_LOOKBACK
+                                              # and more: a record is read for 10 minutes after its call ended, however long the call was)
 OUTBOUND_LOOKBACK = timedelta(hours=1)        # the last 3 outbound calls are judged within this, as dashboard._trunk does
 CDR_ROWS_MAX = 200
 CALL_ENDED = "call ended"
 HEARTBEAT_FILE = os.environ.get("MONITOR_HEARTBEAT_FILE", "/tmp/monitor.ok")   # the container healthcheck reads its age
+AGENT_SLOW_S = 5.0             # an agent read that failed after this long failed slowly (no answer; its 500 after a hung engine's wait)
+AGENT_SLOW_MAX = 2             # this many slow failures in a row end the round's reads of the agent
+UNREACHABLE = (httpx.ConnectError, httpx.ConnectTimeout, NoAgentError)   # the agent could not be reached at all: one is enough
+NEVER = datetime.min.replace(tzinfo=timezone.utc)
 
 Connector = Callable[[PbxInstance], ContextManager[Tuple[Engine, ReadAgent]]]
 Clock = Callable[[], datetime]
@@ -84,6 +98,67 @@ def error_name(e: BaseException) -> str:
     HTTP status when it answered ("AgentError 404": an operation or a domain this engine does not allow)."""
     code = e.code if isinstance(e, AgentError) else None
     return (f"{type(e).__name__} {code}" if isinstance(code, int) else type(e).__name__)[:80]
+
+
+class RoundAgent:
+    """An instance's agent for one round. Instances are read one after another, so a failing agent must not cost a wait for every phone
+    system: once it cannot be reached (its connection refused or not made within 5 s, or no agent), or once AGENT_SLOW_MAX reads in a row
+    failed slowly (each after AGENT_SLOW_S or more: no answer within the 10 s deadline, or the agent's own 500 after a hung FreeSWITCH's
+    7 s wait), the round's other reads are not made and fail at once as the last one did. An answer, or a failure quicker than that, starts
+    the count again, so an agent that answers `live` but not `status` is still read (STEP5-PLAN WP1, an agent that answers half)."""
+
+    def __init__(self, agent: ReadAgent, clock: Callable[[], datetime]) -> None:
+        self.agent, self.clock = agent, clock
+        self.gone: Optional[BaseException] = None
+        self.slow = 0
+
+    def status(self) -> Dict[str, Any]:
+        return self._ask(self.agent.status)
+
+    def live(self, domain_name: str) -> Dict[str, Any]:
+        return self._ask(lambda: self.agent.live(domain_name))
+
+    def _ask(self, read: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+        if self.gone is not None:
+            raise self.gone
+        started = self.clock()
+        try:
+            answer = read()
+        except UNREACHABLE as e:
+            self.gone = e
+            raise
+        except Exception as e:  # noqa: BLE001 - the caller makes it a failed read
+            self.slow = self.slow + 1 if _age(self.clock(), started) >= AGENT_SLOW_S else 0
+            if self.slow >= AGENT_SLOW_MAX:
+                self.gone = e
+            raise
+        self.slow = 0
+        return answer
+
+
+class RoundEngine:
+    """An instance's engine database for one round, as `Engine.connect()`: once a connection could not be opened (refused, timed out, or
+    the monitor's one connection to it still held: service.EngineBusy), or was lost, cut or ran past the engine's statement limit
+    (OperationalError), the round's other reads of it are not made and fail at once as that one did. A failure inside a connection that
+    leaves it working (a query that one domain's data breaks) ends only that read."""
+
+    def __init__(self, eng: Engine) -> None:
+        self.eng = eng
+        self.gone: Optional[BaseException] = None
+
+    @contextlib.contextmanager
+    def connect(self) -> Iterator[Connection]:
+        if self.gone is not None:
+            raise self.gone
+        opened = False
+        try:
+            with self.eng.connect() as c:
+                opened = True
+                yield c
+        except Exception as e:  # noqa: BLE001 - noted, then the caller's
+            if not opened or isinstance(e, OperationalError):
+                self.gone = e
+            raise
 
 
 def _iso(t: Optional[datetime]) -> Optional[str]:
@@ -263,7 +338,7 @@ class Round:
     placed: List[Placed]
     snapshot: rules.Snapshot
     gateways: Dict[str, str]                  # key -> gateway id
-    recent_emergency: List[MonitorProblem]    # emergency_call problems of the last EMERGENCY_REMEMBER, open or closed
+    recent_emergency: List[MonitorProblem]    # emergency_call problems open, or closed within EMERGENCY_REMEMBER
     agent_sends_profiles: bool
 
 
@@ -275,6 +350,8 @@ class Due:
     calls: Optional[datetime] = None
     usage: Optional[datetime] = None
     outbound_failing: Dict[str, Optional[bool]] = field(default_factory=dict)   # phone system -> from the last call records read
+    usage_last: Dict[str, Tuple[bool, datetime]] = field(default_factory=dict)   # phone system -> its last usage read: (failed, when)
+    failing: bool = False                     # its latest round raised (cleared by one that completes): no idle heartbeat meanwhile
 
 
 def _is_due(last: Optional[datetime], every: float, now: datetime) -> bool:
@@ -322,17 +399,26 @@ class Collector:
         something is due again (at most TICK_MAX_S)."""
         with self.sessions() as db:
             instances = db.execute(select(PbxInstance).where(PbxInstance.role.in_(ACTIVE_ROLES)).order_by(PbxInstance.name)).scalars().all()
-        ran = failed = 0
+        ran = 0
         for inst in instances:
+            d = self.due.setdefault(str(inst.id), Due())
             try:
-                ran += self.collect(inst)
+                done = self.collect(inst)
             except Exception:  # noqa: BLE001 - one instance's failure never stops the others
-                failed += 1
+                d.failing = True
                 log.exception("monitor: the round of instance %s failed", inst.name)
+                continue
+            if done:
+                ran += 1
+                d.failing = False
         now = self.clock()
-        # The heartbeat says the monitor is collecting: after a pass in which a round completed, or, with nothing due (or no instance at
-        # all), every BEAT_EVERY_S. A pass whose every round failed writes nothing, so the worker's watchdog tells staff if it lasts.
-        if ran or (not failed and (self.beat_at is None or _age(now, self.beat_at) >= BEAT_EVERY_S)):
+        # The heartbeat says the monitor is collecting: after a pass in which a round stored what the rules decided, or, with nothing due
+        # (or no instance at all), every BEAT_EVERY_S, but only while no instance's latest such round failed. So a monitor whose every
+        # round fails writes nothing (its reads are marked done before they are made, so the passes between failed rounds are idle ones,
+        # and a round of the usage figures alone proves nothing), and the worker's watchdog tells staff once it lasts; one instance failing
+        # beside others that complete is the watchdog's per-engine look (collected_at).
+        failing = any(self.due[str(i.id)].failing for i in instances)
+        if ran or (not failing and (self.beat_at is None or _age(now, self.beat_at) >= BEAT_EVERY_S)):
             self._beat(now)
         if self.retention_at is None or now - self.retention_at >= RETENTION_EVERY:
             self.retention_at = now
@@ -345,7 +431,8 @@ class Collector:
         return min(waits)
 
     def collect(self, inst: PbxInstance) -> int:
-        """One instance's round: whatever reads are due. Returns 1 when anything was read, else 0."""
+        """One instance's round: whatever reads are due. Returns 1 when it stored a round of the rules or the call records, else 0 (nothing
+        was due, or only the usage figures, which say nothing of whether phones and problems are being kept: the heartbeat's test)."""
         now = self.clock()
         iid = str(inst.id)
         d = self.due.setdefault(iid, Due())
@@ -361,8 +448,10 @@ class Collector:
                 setattr(d, name, now)
         with self.sessions() as db:
             r = self._load(db, inst, settings_, now)
-        with self.connect(inst) as (eng, agent):
-            # The agent first, then the engine's database: never the agent inside a database connection.
+        with self.connect(inst) as (engine, agent_):
+            # The agent first, then the engine's database: never the agent inside a database connection. Each stops early for the round
+            # once it is failing (RoundAgent, RoundEngine), so a dark engine never holds the other instances up for each phone system.
+            agent, eng = RoundAgent(agent_, self.clock), RoundEngine(engine)
             status = read_status(agent, now) if want_status else None
             lives = {p.system.id: read_live(agent, p.domain_name, now) for p in r.placed} if want_live else {}
             calls = self._read_calls(eng, r, now) if want_calls else None
@@ -377,11 +466,12 @@ class Collector:
                 emergency = g.get(inst.emergency_upstream or "")
                 cycle = store.with_problem_ids(rules.cycle(r.snapshot, systems, now, settings_, status, lives,
                                                            {gid: key for key, gid in g.items()}, emergency))
-            if cycle is not None or calls is not None:
+            stored = cycle is not None or calls is not None
+            if stored:
                 self._store_round(r, cycle, status, lives, calls, now)
             if want_usage:
-                self._usage(eng, r, now)
-        return 1
+                self._usage(eng, r, d, now)
+        return 1 if stored else 0
 
     # ---- reading PhotonVox's own database ----
 
@@ -423,14 +513,17 @@ class Collector:
                                                             EndpointStatus.state != "removed")).scalars().all() if ids else []
         problems = db.execute(select(MonitorProblem).where(MonitorProblem.instance_id == inst.id,
                                                            MonitorProblem.closed_at.is_(None))).scalars().all()
-        recent = db.execute(select(MonitorProblem).where(MonitorProblem.instance_id == inst.id, MonitorProblem.kind == "emergency_call",
-                                                         MonitorProblem.opened_at >= now - EMERGENCY_REMEMBER)).scalars().all()
+        # Open, or closed recently: a call's record is read until 10 minutes after the call ended, and a call seen in `live` closes its
+        # problem when it ends, however long ago that problem opened (a 40-minute call to 911 is told once).
+        recent = db.execute(select(MonitorProblem).where(
+            MonitorProblem.instance_id == inst.id, MonitorProblem.kind == "emergency_call",
+            or_(MonitorProblem.closed_at.is_(None), MonitorProblem.closed_at >= now - EMERGENCY_REMEMBER))).scalars().all()
         snap = store.load(iid, health.rules_state if health is not None else None, systems, endpoints, problems)
         return Round(inst, settings_, placed, snap, g, list(recent), health is not None and health.operations is not None)
 
     # ---- reading the engine's database (a few short reads per connection, never the agent inside one) ----
 
-    def _read_calls(self, eng: Engine, r: Round, now: datetime) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+    def _read_calls(self, eng: RoundEngine, r: Round, now: datetime) -> Optional[Dict[str, List[Dict[str, Any]]]]:
         """The outbound a-legs of the last hour, and those that ended in the last 10 minutes, per phone system (dashboard.records: not the
         publisher's check calls, a page as the internal call it is). None when the engine's database could not be read."""
         if not r.placed:
@@ -452,17 +545,25 @@ class Collector:
             return None
         return out
 
-    def _usage(self, eng: Engine, r: Round, now: datetime) -> None:
-        """The usage figures of each phone system on the instance, one connection each (a few short reads), stored as they come."""
+    def _usage(self, eng: RoundEngine, r: Round, d: Due, now: datetime) -> None:
+        """The usage figures of each phone system on the instance, one connection each (a few short reads), stored as they come. Once the
+        engine's database fails for the round (RoundEngine), the rest are stored as that failure without a read. Those whose last read
+        failed go last, and the longest unread first, so one whose read always fails (a big domain past the engine's statement limit)
+        never keeps the others from theirs."""
         trunks = [usage.Trunk(k, gid) for k, gid in sorted(r.gateways.items())]
-        for p in r.placed:
+        d.usage_last = {k: v for k, v in d.usage_last.items() if k in {p.system.id for p in r.placed}}
+        for p in sorted(r.placed, key=lambda p: (d.usage_last.get(p.system.id, (False, NEVER)), p.system.id)):
+            read = eng.gone is None
             try:
                 with eng.connect() as c:
                     figures = usage.figures(c, p.domain_uuid, now, p.timezones, trunks, p.held)
                 cols: Dict[str, Any] = {"usage": figures, "usage_at": now, "usage_error": None}
             except Exception as e:  # noqa: BLE001 - kept: the figures read last time, with this failure beside them
-                log.warning("monitor: the usage figures of %s were not read: %s", p.domain_name, error_name(e))
+                if read:
+                    log.warning("monitor: the usage figures of %s were not read: %s", p.domain_name, error_name(e))
                 cols = {"usage_error": error_name(e)}
+            if read:
+                d.usage_last[p.system.id] = ("usage_at" not in cols, now)
             with self.sessions() as db:
                 self._upsert(db, SystemStatus, {"phone_system_id": uuid.UUID(p.system.id), "tenant_id": uuid.UUID(p.system.tenant_id), **cols},
                              "phone_system_id")

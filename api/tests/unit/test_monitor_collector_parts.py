@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app import dashboard
 from app.config import settings
@@ -82,6 +84,112 @@ def test_a_live_read_keeps_only_objects_and_its_three_lists():
     failed = collector.read_live(Agent(live=AgentError("HTTP 404", 404, "domain not allowed")), "x", NOW)
     assert (failed.answer, failed.error) == (None, "AgentError 404")
     assert collector.read_live(Agent(live=[1]), "x", NOW).error == "AgentError 200"
+
+
+class Slow:
+    """An agent whose every read takes `took` seconds on the round's clock, then gives what it was scripted with (in turn, the last one
+    again and again). A scripted (value, seconds) takes its own time."""
+
+    def __init__(self, clock, took, *script):
+        self.clock, self.took, self.script, self.asked = clock, took, list(script), 0
+
+    def _read(self):
+        self.asked += 1
+        v = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        v, took = v if isinstance(v, tuple) else (v, self.took)
+        self.clock[0] += timedelta(seconds=took)
+        if isinstance(v, BaseException):
+            raise v
+        return v
+
+    def status(self):
+        return self._read()
+
+    def live(self, domain):
+        return self._read()
+
+
+def ask_all(agent, n):
+    """A round as collect makes it: status, then `live` for each of n phone systems."""
+    return [collector.read_status(agent, NOW)] + [collector.read_live(agent, f"d{i}.vox.test", NOW) for i in range(n)]
+
+
+def test_an_agent_that_cannot_be_reached_is_asked_once_a_round():
+    for e, name in ((httpx.ConnectTimeout("timed out"), "ConnectTimeout"), (httpx.ConnectError("refused"), "ConnectError"),
+                    (NoAgentError("no agent"), "NoAgentError")):
+        t = [NOW]
+        slow = Slow(t, 5, e)
+        reads = ask_all(collector.RoundAgent(slow, lambda: t[0]), 6)
+        assert slow.asked == 1 and t[0] == NOW + timedelta(seconds=5), name
+        assert [r.error for r in reads] == [name] * 7 and not reads[0].answered
+
+
+def test_two_slow_failures_in_a_row_end_the_rounds_reads_of_the_agent():
+    t = [NOW]
+    silent = Slow(t, 10, AgentTimeout("no answer within 10 s"))
+    reads = ask_all(collector.RoundAgent(silent, lambda: t[0]), 6)
+    assert silent.asked == 2 and t[0] == NOW + timedelta(seconds=20)
+    assert [r.error for r in reads] == ["AgentTimeout"] * 7
+    # a hung FreeSWITCH: the agent answers its own 500 after its 7 s wait, which is the engine's word, kept as it is
+    t = [NOW]
+    hung = Slow(t, 7, AgentError("vox-agent /v1/status: HTTP 500 TimeoutError", 500, "TimeoutError"))
+    reads = ask_all(collector.RoundAgent(hung, lambda: t[0]), 6)
+    assert hung.asked == 2 and (reads[0].answered, reads[0].error) == (True, "TimeoutError")
+    assert {r.error for r in reads[1:]} == {"AgentError 500"}
+
+
+def test_an_answer_or_a_quick_failure_starts_the_count_again():
+    t = [NOW]
+    answer = {"registrations": [], "channels": [], "gateways": []}
+    timeout = AgentTimeout("no answer within 10 s")
+    # status silent, then `live` answers (an agent that answers half): every phone system is still read
+    half = Slow(t, 10, timeout, answer, timeout, answer, timeout, answer)
+    reads = ask_all(collector.RoundAgent(half, lambda: t[0]), 5)
+    assert half.asked == 6 and [r.error for r in reads] == ["AgentTimeout", None, "AgentTimeout", None, "AgentTimeout", None]
+    # a quick failure (a refusal) between slow ones starts the count again
+    t = [NOW]
+    refusal = (AgentError("HTTP 404", 404, "no such domain"), 0.2)
+    mixed = Slow(t, 10, timeout, refusal, timeout, refusal)
+    assert [r.error for r in ask_all(collector.RoundAgent(mixed, lambda: t[0]), 3)] == ["AgentTimeout", "AgentError 404", "AgentTimeout",
+                                                                                         "AgentError 404"]
+    assert mixed.asked == 4
+    t = [NOW]
+    quick = Slow(t, 4, AgentTimeout("earlier reads are still running past their deadline"))
+    ask_all(collector.RoundAgent(quick, lambda: t[0]), 4)
+    assert quick.asked == 5
+
+
+class NoConnect:
+    """An engine whose database cannot be connected to."""
+
+    def __init__(self):
+        self.tried = 0
+
+    def connect(self):
+        self.tried += 1
+        raise OperationalError("connect", {}, Exception("timeout expired"))
+
+
+def test_an_engine_database_that_fails_its_connection_is_not_tried_again_in_the_round():
+    dark = NoConnect()
+    eng = collector.RoundEngine(dark)
+    for _ in range(3):
+        with pytest.raises(OperationalError):
+            with eng.connect():
+                pass                                                               # pragma: no cover - never reached
+    assert dark.tried == 1 and isinstance(eng.gone, OperationalError)
+    # a statement cut by the engine's limit (OperationalError) ends the round's reads; a query one domain's data breaks ends only its own
+    for e, gone in ((OperationalError("select", {}, Exception("canceling statement due to statement timeout")), True),
+                    (ProgrammingError("select", {}, Exception("no such column")), False)):
+        eng = collector.RoundEngine(create_engine("sqlite://"))
+        with pytest.raises(type(e)):
+            with eng.connect() as c:
+                assert c.execute(text("select 1")).scalar() == 1
+                raise e
+        assert (eng.gone is e) is gone
+        if not gone:
+            with eng.connect() as c:
+                assert c.execute(text("select 2")).scalar() == 2
 
 
 def test_the_instances_gateways_by_key_as_the_publisher_names_them():
@@ -318,3 +426,4 @@ def test_without_a_staff_address_the_watchdog_only_logs(monkeypatch, caplog):
     state = {"monitor_watch_since": NOW}
     assert watchdog.check(DB(NOW - timedelta(hours=2)), state, NOW, lambda *a: sent.append(a)) == "stopped"
     assert sent == [] and any("OPS_ALERT_EMAIL is not set" in r.message for r in caplog.records)
+
