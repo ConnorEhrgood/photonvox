@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,9 +62,48 @@ func TestLiveReadsParkedCalls(t *testing.T) {
 		live.Parked[1].Since != nil || live.Parked[2].Slot != "5904" || live.Parked[2].Since != nil {
 		t.Fatalf("%+v", live.Parked)
 	}
+	if len(live.Registrations) != 0 || len(live.Channels) != 0 {
+		t.Fatalf("none in the answer, none read: %+v", live)
+	}
 	// Two requests in the same second are two nonces, never a replay.
 	if _, err := c.Live(context.Background(), "a1.vox.test"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// What presence reads (P11): each registration's extension and profile, each channel's direction, call state, presence (and whether its
+// host is the domain: vox-agent 0.5.0; an older agent does not say), whether it is on a trunk and when it started, as vox-agent's `live` sends them (agent/vox_agent.py _live; agent/tests pins the keys). The rest is left
+// out, and a field longer than MaxField is cut.
+func TestLiveReadsRegistrationsAndChannels(t *testing.T) {
+	long := strings.Repeat("9", MaxField+10)
+	srv := agent(t, func(w http.ResponseWriter, _ string) {
+		w.Write([]byte(`{"registrations": [
+			{"extension": "201", "agent": "Yealink SIP-T54W", "expires_s": 290, "reachable": true, "ping": "reachable", "profile": "internal"},
+			{"extension": "202", "agent": "PhotonVox-gateway/x", "expires_s": null, "reachable": true, "ping": "other", "profile": "apps"},
+			{"extension": "` + long + `", "profile": "internal"}],
+		"channels": [
+			{"uuid": "9b7c1d2e-0000-4000-8000-000000000001", "call": "c1", "direction": "outbound", "gateway": false, "profile": "internal",
+			 "cid_num": "202", "dest": "201", "callee_num": "201", "callstate": "RINGING", "presence": "201", "presence_in_domain": true,
+			 "created": 1765800000},
+			{"uuid": "9b7c1d2e-0000-4000-8000-000000000002", "direction": "inbound", "gateway": true, "callstate": "ACTIVE", "presence": "",
+			 "presence_in_domain": false, "created": null},
+			{"direction": "inbound", "callstate": "ACTIVE", "presence": "203", "created": "soon"},
+			{"direction": "inbound", "gateway": false, "profile": "htc", "callstate": "RINGING", "presence": "4410", "presence_in_domain": false}],
+		"gateways": [], "parked": []}`))
+	})
+	live, err := (&Client{URL: srv.URL, Secret: secret}).Live(context.Background(), "a1.vox.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Registration{{Extension: "201", Profile: "internal"}, {Extension: "202", Profile: "apps"}, {Extension: long[:MaxField], Profile: "internal"}}
+	if fmt.Sprint(live.Registrations) != fmt.Sprint(want) {
+		t.Fatalf("registrations: %+v", live.Registrations)
+	}
+	c := live.Channels
+	if len(c) != 4 || c[0].Direction != "outbound" || c[0].CallState != "RINGING" || c[0].Presence != "201" || c[0].Gateway || *c[0].Created != 1765800000 ||
+		c[0].PresenceElsewhere || !c[1].Gateway || c[1].Created != nil || !c[1].PresenceElsewhere || c[2].Presence != "203" || c[2].Created != nil ||
+		c[2].PresenceElsewhere || c[3].Presence != "4410" || c[3].Gateway || !c[3].PresenceElsewhere {
+		t.Fatalf("channels: %+v", c)
 	}
 }
 

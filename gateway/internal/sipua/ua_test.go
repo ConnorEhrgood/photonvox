@@ -207,6 +207,10 @@ func TestIncomingAnswered(t *testing.T) {
 			in.Respond(404, "Not Found")
 			return
 		}
+		// FreeSWITCH addresses a registered contact: the Request-URI and To are both the contact, on 127.0.0.1, never the domain.
+		if in.req.Recipient.Host != ContactHost || in.req.To().Address.Host != ContactHost || in.req.To().Address.User != in.User() {
+			t.Errorf("INVITE to %s, To %s", in.req.Recipient.String(), in.req.To().Address.String())
+		}
 		in.Respond(180, "Ringing")
 		_, confirmed, err := in.Answer([]byte("v=0\r\n"), func(r *Request) { r.Respond(200, "OK") })
 		if err != nil {
@@ -298,8 +302,9 @@ func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
 		}
 	}()
 	h := &handler{}
-	tm := Timings{BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond}
-	ua, err := New(Config{FSWS: "ws://" + ln.Addr().String(), Timings: tm}, h)
+	tm := Timings{BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond, Ping: 200 * time.Millisecond}
+	logs := &syncBuffer{}
+	ua, err := New(Config{FSWS: "ws://" + ln.Addr().String(), Timings: tm, Log: logx.New(logs, slog.LevelDebug)}, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +327,10 @@ func TestALinkThatNeverAnswersIsNeverUp(t *testing.T) {
 	defer h.mu.Unlock()
 	if len(h.links) != 0 {
 		t.Fatalf("LinkChanged %v", h.links)
+	}
+	// The supervisor says so (P6b): FreeSWITCH did not answer in time.
+	if !strings.Contains(logs.String(), `"event":"fs_unreachable"`) || !strings.Contains(logs.String(), `"reason":"timeout"`) {
+		t.Fatalf("logs:\n%s", logs.String())
 	}
 }
 

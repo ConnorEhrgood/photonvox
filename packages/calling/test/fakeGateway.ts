@@ -18,7 +18,7 @@ export const VECTOR = (() => {
 export const LINE: LineState = { user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'ready' }
 export const ICE = { servers: [{ urls: ['stun:10.10.0.60:3478'] }, { urls: ['turn:10.10.0.60:3478?transport=udp'], username: '1765900000:0a1b2c3d', credential: 'Y3JlZGVudGlhbA==' }], ttl_s: 14400 }
 
-type Answer = AckResult | { error: ErrorCode; sip_status?: number } | 'none'
+type Answer = AckResult | { error: ErrorCode; sip_status?: number; retry_after_ms?: number } | 'none'
 
 export interface GatewayScript {
   features?: string[]
@@ -90,8 +90,9 @@ export class FakeGateway {
   }
 
   private reply(id: string, a: Exclude<Answer, 'none'>): void {
-    if ('error' in a) this.send('ack', { ack: id, ok: false, error: { code: a.error, detail: 'Refused by the fake gateway.', ...(a.sip_status ? { sip_status: a.sip_status } : {}) } })
-    else this.send('ack', { ack: id, ok: true, result: a })
+    if (!('error' in a)) return void this.send('ack', { ack: id, ok: true, result: a })
+    const extra = { ...(a.sip_status ? { sip_status: a.sip_status } : {}), ...(a.retry_after_ms ? { retry_after_ms: a.retry_after_ms } : {}) }
+    this.send('ack', { ack: id, ok: false, error: { code: a.error, detail: 'Refused by the fake gateway.', ...extra } })
   }
 
   /** Sends one gateway message; its id. */

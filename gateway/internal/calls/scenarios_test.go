@@ -459,10 +459,16 @@ func TestScenario06Transfer(t *testing.T) {
 		t.Fatalf("byes %v", got)
 	}
 
-	// A refused transfer: the far end's failure reaches the device; the call stays.
+	// A refused transfer: the far end's failure reaches the device, and is the ack (P6b: the ack is the transfer's result, not the 202);
+	// the call stays (transfer_test.go holds the rest). FreeSWITCH reports a blind transfer's failure only with confirm-blind-transfer.
+	b.fs.SetConfirmBlindTransfer(true)
 	b.fs.SetReferResult(486)
 	id, _ = b.answered(d, "9196")
-	d.Request(context.Background(), protocol.Transfer{CallID: id, To: "203"})
+	a, _ = d.Request(context.Background(), protocol.Transfer{CallID: id, To: "203"})
+	ackErr(t, a, protocol.ErrBusy)
+	if a.Error.SIPStatus != 486 {
+		t.Fatalf("ack %+v", a.Error)
+	}
 	for {
 		tp := b.next(d, "transfer_progress").Body.(protocol.TransferProgress)
 		if tp.Status == "failed" {

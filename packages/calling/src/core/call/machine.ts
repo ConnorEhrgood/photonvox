@@ -14,6 +14,9 @@
 // - A park's slot reaches the user: FreeSWITCH's bye (`transferred`) comes before the park's ack, and the call waits in `ending` for the
 //   ack, its media stopped, then ends as parked with the ack's slot (null when the ack fails or never comes). A hangup while the park is
 //   out waits for the park's answer the same way, and sends its bye only if the park did not take the call.
+// - A transfer's ack is its result (the gateway acks only once FreeSWITCH reports it, §10.6 as built): a failure takes the call back to
+//   where it was; a bye other than `transferred` while the result is awaited means the transfer failed and the call is gone, and the user
+//   is told both (`transfer_failed` with `call_gone`).
 //
 // A call's requests: `making` is the request whose SDP the peer is still making; `pending` is the request sent and waiting for its ack.
 // When a session drops, the gateway keeps the device's calls 30 s for a resume (§10.4); the new session's ready lists the calls it holds,
@@ -344,6 +347,16 @@ const handOffs: Handlers = {
   reoffer: (c, e) => to(c, {}, { kind: 'answer_reoffer', call: c.id, sdp: e.sdp }),
 }
 
+/**
+ * The gateway's bye while a transfer's result is awaited: `transferred`, the transfer took the call; any other, the call is gone without
+ * the transfer (the gateway holds FreeSWITCH's bye until the result, so this bye is the failure's): it ends for its reason, and the
+ * notice says the transfer failed with the call already gone.
+ */
+const transferBye = (c: Call, e: Of<'bye'>): Step =>
+  c.pending !== 'transfer' || e.reason === 'transferred'
+    ? byeFromGateway(c, e)
+    : end(c, byeReason(c, e), notice(c, { code: 'transfer_failed', error: 'call_gone', sip_status: e.sip_status }))
+
 /** A handed-off call's request failed: back where it was. */
 const back = (c: Call, code: 'transfer_failed' | 'park_failed', extra: Omit<Notice, 'code'> = {}): Step =>
   to(c, { state: c.before as 'active' | 'held', pending: undefined, before: undefined }, notice(c, { code, ...extra }))
@@ -491,12 +504,15 @@ export const TRANSITIONS: { readonly [S in StateName]: Handlers } = {
   },
   transferring: {
     ...common,
+    bye: transferBye,
     reoffer: handOffs.reoffer,
     hangup: (c) => bye(c, 'hung_up'),
     ack_ok: forPending((c) => to(c, { pending: undefined })),
     ack_error: forPending((c, e) => back(c, 'transfer_failed', { error: e.code, sip_status: e.sip_status })),
     ack_timeout: forPending((c) => back(c, 'transfer_failed', { error: 'timeout' })),
-    transfer_progress: (c, e) => (e.status === 'failed' ? back(c, 'transfer_failed', { sip_status: e.sip_status }) : stay(c)),
+    // A failure's progress: while the ack is awaited it brings the result (and a bye that comes first says the call is gone), so the call
+    // waits for it; after an ack (a gateway that acked the REFER's 202), the progress is the result.
+    transfer_progress: (c, e) => (e.status === 'failed' && c.pending === undefined ? back(c, 'transfer_failed', { sip_status: e.sip_status }) : stay(c)),
     // Still held there: the transfer did not happen, or its outcome was lost with the session. Back, so the user can try again.
     session_resumed: resumedThen((c) => (c.pending === undefined ? stay(c) : back(c, 'transfer_failed', { error: 'lost' }))),
   },

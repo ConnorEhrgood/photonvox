@@ -4,15 +4,23 @@
 // It is a sipgo server on a loopback WebSocket, as FreeSWITCH's `ws-binding` is. It:
 //   - digest-challenges REGISTER (401) and INVITE (407) against each user's password (a per-test canary), and keeps contacts by Call-ID, so
 //     a re-register with the same Call-ID replaces its binding;
-//   - forks a call (Originate) to every contact of a user, and cancels the losers with Reason: SIP;cause=200 when one answers;
+//   - forks a call (Originate) to every contact of a user, and cancels the losers with Reason: SIP;cause=200 when one answers; each INVITE is
+//     addressed as FreeSWITCH addresses a registered contact, Request-URI and To both the contact, on its host (127.0.0.1), never the
+//     domain;
 //   - answers the gateway's INVITEs with canned WebRTC SDP (holding canaries for a=fingerprint, a=candidate and a=ice-pwd), puts a UDP
 //     Contact in its responses and requests (the gateway must pin, spike 2b), and sends the 200 again until it is ACKed;
-//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag, then hangs up the transferor; parks a call referred to the park
-//     code in a valet-like lot that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee
-//     reaches valet_park only then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
+//   - takes REFER with and without Replaces and reports with NOTIFY sipfrag as FreeSWITCH does: a blind transfer 200 at once whatever comes
+//     of it, then the transferor hung up (its default), or what came of it with the transferor kept (SetConfirmBlindTransfer); it acts on
+//     Refer-To's user only, in the call's own domain (never Refer-To's host); parks a call referred to the park code in a valet-like lot
+//     that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee reaches valet_park only
+//     then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
 //   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too), hang up as soon as its 200 is
-//     ACKed, or report two parked calls at once; it records whose call each slot holds.
+//     ACKed, or report two parked calls at once; it records whose call each slot holds;
+//   - has its fake vox-agent report in `live` what presence reads (P11): the gateway's registrations (profile apps), a leg for each of its
+//     calls (as FreeSWITCH names them: the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until
+//     answered), desk phones a test sets (SetPhones), registered on internal, idle, ringing or on a call, and outside calls ringing in on
+//     a carrier's own profile (SetCarrierCalls), whose presence names the caller ID on another host (vox-agent 0.5.0's presence_in_domain).
 //
 // An ACK is matched by CSeq and fakefs's To tag, never by Call-ID alone, and a fork records every status it got.
 //
@@ -87,7 +95,8 @@ type Invite struct {
 type Refer struct {
 	CallID, ReferTo, ReferredBy string
 	Replaces                    string // the Replaces in Refer-To, unescaped, or ""
-	Target                      string // Refer-To's user
+	Target                      string // Refer-To's user: all that fakefs acts on, as FreeSWITCH
+	Host                        string // Refer-To's host: recorded for tests, never acted on
 }
 
 // Info is an INFO from the gateway.
@@ -132,23 +141,34 @@ type FS struct {
 	conns       map[net.Conn]bool
 	legs        map[string]*Leg // dialogs with the gateway, by Call-ID
 	lots        map[string][]Parked
+	phones      map[string][]Phone  // desk phones its agent reports, by domain (SetPhones)
+	carrier     map[string][]string // outside calls ringing in that its agent reports, by domain: their caller IDs (SetCarrierCalls)
+	ringing     map[*Fork][2]string // forks whose INVITE is out and unanswered: their domain and extension (its agent reports them ringing)
 	nextSlot    int
 	parkTwice   bool
-	parkDelay   time.Duration // how long after the transferor's BYE a parked call reaches the lot
-	referDelay  time.Duration // how long a REFER waits for its answer
-	referHeld   atomic.Int64  // REFERs that came while referDelay was set
-	referStatus int           // the final sipfrag a REFER reports (200, or a failure)
+	parkDelay   time.Duration  // how long after the transferor's BYE a parked call reaches the lot
+	referDelay  time.Duration  // how long a REFER waits for its answer
+	referHeld   atomic.Int64   // REFERs that came while referDelay was set
+	referStatus int            // what comes of a transfer: 200, a failure, or 0 for no outcome (what FreeSWITCH reports of it: onRefer)
+	referFor    map[string]int // what comes of a transfer to one target, in place of referStatus
+	referFinal  time.Duration  // how long after the REFER's 202 its final NOTIFY comes
+	referBye    bool           // hang up the transferor before the final NOTIFY (which goes out after, its CSeq the older)
+	confirm     bool           // blind transfers act as with the profile's confirm-blind-transfer (SetConfirmBlindTransfer)
 	closed      bool
 }
 
 // New starts fakefs on a loopback port.
-func New() (*FS, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func New() (*FS, error) { return NewAt("127.0.0.1:0") }
+
+// NewAt starts fakefs on addr (a test of a gateway that dialed that address before anything listened there).
+func NewAt(addr string) (*FS, error) {
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	fs := &FS{Addr: ln.Addr().String(), ParkCode: "*5900", users: map[string]string{}, nonces: map[string]bool{}, bindings: map[string]*Binding{},
-		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, nextSlot: 5901,
+		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, phones: map[string][]Phone{},
+		carrier: map[string][]string{}, ringing: map[*Fork][2]string{}, nextSlot: 5901,
 		referStatus: 200}
 	fs.URL = "ws://" + fs.Addr
 	fs.ln = &tracking{Listener: ln, fs: fs}
@@ -270,11 +290,56 @@ func (fs *FS) SetReferDelay(d time.Duration) {
 // ReferHeld is how many REFERs came while a SetReferDelay was set (each is waiting, or was).
 func (fs *FS) ReferHeld() int { return int(fs.referHeld.Load()) }
 
-// SetReferResult sets the final status a REFER reports in its last NOTIFY (200 by default).
+// SetReferResult sets what comes of a transfer (200 by default): 200 the target answers, a failure status (403 the dial plan refuses
+// it, 486 busy...), or 0 no outcome at all (a dial plan that ends in hangup, as the locked block route does). What fakefs reports of it is
+// FreeSWITCH's:
+//   - an attended transfer (Refer-To with Replaces): this status in the final NOTIFY (FreeSWITCH reports its own 200, or 403 when it
+//     refuses the replace), then, after a 200, both calls hung up; 0 sends no final NOTIFY;
+//   - a blind transfer, by default as FreeSWITCH's default (sofia.c, sofia_handle_sip_i_refer): 200 the moment the transferee is handed to
+//     the dial plan, before the dial plan runs, then the transferor hung up, whatever this says: a target the engine refuses still reads
+//     as done (L2's proof 13);
+//   - a blind transfer under SetConfirmBlindTransfer: this status, or no final NOTIFY for 0, and the transferor never hung up.
 func (fs *FS) SetReferResult(status int) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.referStatus = status
+}
+
+// SetConfirmBlindTransfer makes blind transfers act as FreeSWITCH's do with the profile setting confirm-blind-transfer (or the channel
+// variable confirm_blind_transfer), which the `apps` profile does not set (docs/A1-PLAN.md §12.8 item 19): the final NOTIFY reports what
+// came of the transfer (SetReferResult; none when the dial plan ends in hangup), and the transferor is parked (park_timeout 600 s, which
+// fakefs does not model), never hung up, whatever the result: after a 200 RFC 5589 §6.1 has the transferor hang up, and after a failure
+// FreeSWITCH gives it the transferee back.
+func (fs *FS) SetConfirmBlindTransfer(on bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.confirm = on
+}
+
+// SetReferResultFor sets what comes of a transfer to target (as SetReferResult, for that target only).
+func (fs *FS) SetReferResultFor(target string, status int) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.referFor == nil {
+		fs.referFor = map[string]int{}
+	}
+	fs.referFor[target] = status
+}
+
+// SetReferFinalDelay makes a REFER's final NOTIFY come this long after its 202 (a target that rings first, confirm-blind-transfer).
+func (fs *FS) SetReferFinalDelay(d time.Duration) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referFinal = d
+}
+
+// SetReferByeFirst makes fakefs hang up the transferor before it sends a REFER's final NOTIFY, whatever that says. The NOTIFY is made
+// first, so its CSeq is the older: the gateway gets them in the order sipgo's goroutines happen to take FreeSWITCH's back-to-back NOTIFY
+// and BYE.
+func (fs *FS) SetReferByeFirst(on bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referBye = on
 }
 
 // Bindings are the contacts registered to ext@domain now.
@@ -635,10 +700,17 @@ func (l *Leg) Reinvite(sdp string) (int, string, error) {
 	return res.StatusCode, string(res.Body()), nil
 }
 
-// Notify sends a NOTIFY with a sipfrag (for tests of a transfer's progress).
-func (l *Leg) Notify(status int, reason string, terminated bool) error {
+// notify sends a NOTIFY of the REFER whose CSeq is id, with a sipfrag (a transfer's progress or result).
+func (l *Leg) notify(id uint32, status int, reason string, terminated bool) error {
+	_, err := l.do(context.Background(), l.notifyRequest(id, status, reason, terminated))
+	return err
+}
+
+// notifyRequest is a NOTIFY of the REFER whose CSeq is id, as FreeSWITCH writes one: Event: refer;id=<id>, a sipfrag body, and
+// Subscription-State terminated on the last. Its CSeq is taken when it is made.
+func (l *Leg) notifyRequest(id uint32, status int, reason string, terminated bool) *sip.Request {
 	req := l.request(sip.NOTIFY, "")
-	req.AppendHeader(sip.NewHeader("Event", "refer"))
+	req.AppendHeader(sip.NewHeader("Event", "refer;id="+strconv.FormatUint(uint64(id), 10)))
 	state := "active;expires=60"
 	if terminated {
 		state = "terminated;reason=noresource"
@@ -646,8 +718,22 @@ func (l *Leg) Notify(status int, reason string, terminated bool) error {
 	req.AppendHeader(sip.NewHeader("Subscription-State", state))
 	req.AppendHeader(sip.NewHeader("Content-Type", "message/sipfrag;version=2.0"))
 	req.SetBody([]byte("SIP/2.0 " + strconv.Itoa(status) + " " + reason + "\r\n"))
-	_, err := l.do(context.Background(), req)
-	return err
+	return req
+}
+
+// Prepare makes a request in the leg, taking its CSeq now, for Send to send later: a test sends two in the other order than they were
+// made (sipgo's goroutines may hand them to the gateway that way). body is an SDP or "".
+func (l *Leg) Prepare(method sip.RequestMethod, body string) *sip.Request {
+	return l.request(method, body)
+}
+
+// Send sends a request Prepare made and gives its final status. A BYE sent so does not end the leg.
+func (l *Leg) Send(req *sip.Request) (int, error) {
+	res, err := l.do(context.Background(), req)
+	if err != nil {
+		return 0, err
+	}
+	return res.StatusCode, nil
 }
 
 // LocalTag is fakefs's own tag in the leg's dialog.

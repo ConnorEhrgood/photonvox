@@ -12,11 +12,16 @@
 // A call is never left without its controls: a session is shut only once its ordinary calls have been ended cleanly (the gateway told, the
 // peer closed), and never while it holds an emergency call (D15). A session whose line or organization goes away, or whose page lets the hub
 // go, while a call is up stays until that call ends ("retiring").
+//
+// Presence (P11): each session's PresenceWatcher watches its phone system's colleagues while a page asks for them (watchPresence, the Calls
+// page's People list), so the gateway polls the engine only while someone looks.
 
 import {
-  BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, SignalingClient, VERSION, base64url, enrollProof, route, slotOf,
+  BROWSER_DEVICE, COMMON_EMERGENCY, CallingEngine, PresenceWatcher, SignalingClient, VERSION, base64url, enrollProof, route, slotOf,
 } from '@photonvox/calling'
-import type { ActionResult, CallView, DeviceRecord, LineState as GatewayLine, Notice, Permission, RouteConfig, Tone } from '@photonvox/calling'
+import type {
+  ActionResult, CallView, DeviceRecord, LineState as GatewayLine, Notice, Permission, PresenceView, RouteConfig, Tone,
+} from '@photonvox/calling'
 import { ApiError, ignoreNotFound, type Api } from '../api/client'
 import type { EnrollBody, Enrolled, EnrollRefusal, Line, TenantAccess } from '../api/types'
 import { wsOrigin } from '../config'
@@ -63,7 +68,9 @@ export interface SessionView {
   deviceId?: string
   /** The line as the gateway last said it, while connected. */
   gatewayLine?: GatewayLine
-  features: { hold: boolean; transfer: boolean; park: boolean }
+  features: { hold: boolean; transfer: boolean; park: boolean; presence: boolean }
+  /** Colleagues' states and the parked calls on this line's phone system, while a page watches them (watchPresence). */
+  presence?: PresenceView
   calls: LiveCall[]
   /** This session's ended calls, newest first (D20: no server history in A1). */
   history: LiveCall[]
@@ -145,6 +152,7 @@ class Session {
   record: DeviceRecord<unknown> | undefined
   client: SignalingClient | undefined
   engine: CallingEngine | undefined
+  presence: PresenceWatcher | undefined
   held: Held | undefined
   acquiring: Promise<void> | undefined
   everReady = false
@@ -183,6 +191,8 @@ export class Hub {
   /** Organizations whose lines are being read now. */
   private readonly reading = new Set<string>()
   private readonly sessions = new Map<string, Session>()
+  /** How many pages watch each organization's presence now (watchPresence). */
+  private readonly watching = new Map<string, number>()
   private mic: Permission = 'prompt'
   private readonly listeners = new Set<() => void>()
   private snap: Snapshot
@@ -379,6 +389,37 @@ export class Hub {
   attend = (slot: string, id: string, consult: string): ActionResult => this.on(slot, (e) => e.attend(id, consult))
   park = (slot: string, id: string): ActionResult => this.on(slot, (e) => e.park(id))
 
+  /** Picks up a parked call (the People list's parked calls), from a line that is available. */
+  pickup(slot: string, parked: string): DialOutcome {
+    const s = this.sessions.get(slot)
+    if (s?.engine === undefined || this.phase(s) !== 'available') return { ok: false, why: 'not_available' }
+    this.deps.ringer.unlock()
+    const d = s.engine.pickup(parked)
+    return d.ok ? { ok: true, call: (d as { call: string }).call, emergency: false } : { ok: false, why: d.reason }
+  }
+
+  /**
+   * Watches the colleagues of an organization's lines while the returned function is not called (a page that shows them: the Calls page's
+   * People list). Pages count: the last to let go stops the watch, and the gateway stops polling the engine for it.
+   */
+  watchPresence(tenantId: string): () => void {
+    this.watching.set(tenantId, (this.watching.get(tenantId) ?? 0) + 1)
+    for (const s of this.sessions.values()) if (s.tenantId === tenantId) s.presence?.watch()
+    this.changed()
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      const n = (this.watching.get(tenantId) as number) - 1
+      if (n > 0) this.watching.set(tenantId, n)
+      else {
+        this.watching.delete(tenantId)
+        for (const s of this.sessions.values()) if (s.tenantId === tenantId) s.presence?.unwatch()
+      }
+      this.changed()
+    }
+  }
+
   /** "Talk first": a call to the transfer target (holding `original`), to hand `original` over to once they agree. */
   consult(slot: string, original: string, typed: string): DialOutcome {
     const d = this.dial(slot, typed)
@@ -563,8 +604,10 @@ export class Hub {
     const d = this.deps
     const client = new SignalingClient({ transport: d.transport, url: record.gateway_url, deviceId: record.device_id, signer, platform: 'browser', appVersion: VERSION, clock: d.clock })
     const engine = new CallingEngine({ client, media: d.media, clock: d.clock, uuid: d.uuid, device: BROWSER_DEVICE, route: ROUTE })
+    const presence = new PresenceWatcher({ client, clock: d.clock })
     s.client = client
     s.engine = engine
+    s.presence = presence
     s.fixed = undefined
     s.everReady = false
     s.offs.push(client.on({
@@ -586,6 +629,8 @@ export class Hub {
       },
       wipe: () => void this.wiped(s),
     }))
+    s.offs.push(presence.on({ presence: () => this.changed() }))
+    if (this.watching.has(s.tenantId)) presence.watch()
     await this.activate(s)
   }
 
@@ -704,6 +749,8 @@ export class Hub {
     s.client?.stop()
     for (const off of s.offs.splice(0)) off()
     s.engine?.dispose()
+    s.presence?.dispose()
+    s.presence = undefined
     s.held?.release()
     s.held = undefined
     s.client = undefined
@@ -785,7 +832,8 @@ export class Hub {
     const c = s.client
     return {
       slot: s.slot, tenantId: s.tenantId, line: s.line, phase: this.phase(s), deviceId: s.record?.device_id, gatewayLine: c?.current?.line,
-      features: { hold: c?.has('hold') ?? false, transfer: c?.has('transfer') ?? false, park: c?.has('park') ?? false },
+      features: { hold: c?.has('hold') ?? false, transfer: c?.has('transfer') ?? false, park: c?.has('park') ?? false, presence: c?.has('presence') ?? false },
+      ...(s.presence !== undefined && this.watching.has(s.tenantId) ? { presence: s.presence.view() } : {}),
       calls: s.calls.filter((x) => !s.refused.has(x.id)).map(live), history: s.history.map(live), ...(s.error ? { error: s.error } : {}),
     }
   }

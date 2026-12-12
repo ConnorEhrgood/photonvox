@@ -132,6 +132,31 @@ describe('the development fake (VITE_FAKE_CALLING)', () => {
     } finally { release() }
   })
 
+  it('a scenario’s presence (P11): colleagues’ states and parked calls, so many minutes ago; parked calls may be left out', async () => {
+    const deps = devFake(JSON.stringify({ enrolled: [['t1', 'u-bo', '6a9e2f14-3b7c-4d18-a5e0-000000000001']],
+      presence: { states: [['100', 'on_call', 4], ['200', 'available', 30]], parked: [['5901', 2]] } }))
+    const hub = new Hub({ ...deps, origins: [FAKE_ORIGIN] })
+    hub.setTenants(api, [OWNER])
+    const release = hub.retain()
+    const watch = hub.watchPresence('t1')
+    try {
+      await waitFor(() => expect(hub.getSnapshot().sessions[0]?.presence?.status).toBe('live'), { timeout: 3000 })
+      const p = hub.getSnapshot().sessions[0].presence!
+      expect(p.states['100']?.state).toBe('on_call')
+      expect(Date.now() - Date.parse(p.states['100']!.since)).toBeGreaterThanOrEqual(4 * 60_000)
+      expect(p.parked.map((x) => x.slot)).toEqual(['5901'])
+    } finally { watch(); release() }
+    const plain = devFake(JSON.stringify({ presence: { states: [['100', 'available', 0]] } }))
+    expect(plain).toBeDefined()
+  })
+
+  it('a presence change while nobody watches is kept for the next watch, not sent', async () => {
+    const g = new FakeGateway()
+    g.presenceChange([{ extension: '100', state: 'ringing', since: '2026-12-15T14:00:00.000Z' }])
+    g.presenceChange([{ extension: '100', state: 'on_call', since: '2026-12-15T14:01:00.000Z' }], [{ slot: '5902', since: '2026-12-15T14:01:00.000Z' }])
+    expect(g.presence).toEqual({ states: [{ extension: '100', state: 'on_call', since: '2026-12-15T14:01:00.000Z' }], parked: [{ slot: '5902', since: '2026-12-15T14:01:00.000Z' }] })
+  })
+
   it('a scenario without a name rings with the number alone; no scenario, or a broken one, is a plain fake', async () => {
     const deps = devFake(JSON.stringify({ enrolled: [['t1', 'u-bo', '6a9e2f14-3b7c-4d18-a5e0-000000000001']], microphone: 'denied', ring: { number: '201' } }))
     expect(await deps.microphone.state()).toBe('denied')

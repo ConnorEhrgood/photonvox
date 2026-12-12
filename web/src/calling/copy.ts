@@ -1,8 +1,9 @@
 // The browser softphone's words (docs/A1-PLAN.md §13.3; the notices @photonvox/calling's README lists): one plain sentence each, never a
 // code. Status is a badge with a word, never color alone.
 
-import type { EndReason, FailureCode, LineReason, Notice } from '@photonvox/calling'
+import type { EndReason, FailureCode, LineReason, Notice, PresenceState } from '@photonvox/calling'
 import type { LineState, Ring } from '../api/types'
+import type { IconName } from '../shell/icons'
 import type { BrowserInfo } from './deps'
 import type { LiveCall, Phase } from './hub'
 
@@ -160,9 +161,13 @@ export function noticeText(n: Notice): string {
   }
 }
 
-/** Why a call ended, in a sentence. */
+/**
+ * Why a call ended, in a sentence. A transfer that failed because the call had already ended (`transfer_failed` with `call_gone`, which
+ * ends the call at once) says so: the call is only in Recent calls by then, where this is all that shows (P6b review, 2026-12-12).
+ */
 export function endText(c: Pick<LiveCall, 'reason' | 'direction' | 'notice' | 'micBlocked'>): string {
   if (c.micBlocked) return 'Missed: the microphone is blocked in this browser.'
+  if (c.notice?.code === 'transfer_failed' && c.notice.error === 'call_gone') return noticeText(c.notice)
   const r: EndReason | undefined = c.reason
   switch (r) {
     case 'hung_up': return 'You hung up.'
@@ -214,4 +219,23 @@ export function stateText(c: LiveCall, now: number): string {
     case 'ended': return endText(c)
     default: return duration(now - (c.answeredAt ?? now))
   }
+}
+
+/** A colleague's state on the People list (P11, §13.3): its word, its icon and its badge's tone (none: the plain badge). Never color alone. */
+export const PRESENCE: Record<PresenceState['state'], { text: string; icon: IconName; tone?: 'ok' | 'info' | 'warning' }> = {
+  available: { text: 'Available', icon: 'phone', tone: 'ok' },
+  ringing: { text: 'Ringing', icon: 'events', tone: 'info' },
+  on_call: { text: 'On a call', icon: 'calls', tone: 'warning' },
+  offline: { text: 'Offline', icon: 'phone' },
+}
+/** The People list while the gateway's first answer is on its way. */
+export const PRESENCE_WAITING = 'Checking who’s available…'
+/** The People list while the gateway cannot say who is available (its engine), or the connection is down. */
+export const PRESENCE_UNAVAILABLE = 'Who’s available can’t be shown right now. You can still call and transfer.'
+
+/** How long ago `since` was, in words: "just now", "4 min ago", "2 hr ago". */
+export function ago(since: string, now: number): string {
+  const min = Math.floor((now - Date.parse(since)) / 60_000)
+  if (!(min >= 1)) return 'just now'
+  return min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} hr ago`
 }

@@ -38,6 +38,10 @@ export type { Call, Effect, EndReason, Event, EventType, Notice, NoticeCode, Op,
 export { CallingEngine, GATHER_MS, HISTORY } from './call/engine'
 export type { ActionResult, CallView, DialResult, EngineEvents, EngineOptions, Refusal, Tone } from './call/engine'
 
+// Presence (§11.5, P11): colleagues' states and the parked calls, for a People list and the pickup picker.
+export { PRESENCE_RETRY_MAX_MS, PRESENCE_RETRY_MIN_MS, PresenceWatcher } from './presence/watch'
+export type { PresenceEvents, PresenceOptions, PresenceStatus, PresenceView } from './presence/watch'
+
 // What a dialed number does (§11.4; ARCHITECTURE §18a part 4, layer 1).
 export { ADDRESS_TEST_933, COMMON_EMERGENCY, EMERGENCY_911, GSM_EMERGENCY_112, normalize } from './emergency/numbers'
 export type { Dialed } from './emergency/numbers'

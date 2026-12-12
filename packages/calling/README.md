@@ -8,7 +8,7 @@ apps (A3, React Native). **No runtime dependencies.**
 
 | Entry | What | Types |
 |---|---|---|
-| `@photonvox/calling` (`src/core`) | the protocol guard, device signing, the signaling client, the call state machine and engine, `route()` | ES2022 only: no DOM, no Node |
+| `@photonvox/calling` (`src/core`) | the protocol guard, device signing, the signaling client, the call state machine and engine, presence, `route()` | ES2022 only: no DOM, no Node |
 | `@photonvox/calling/web` (`src/web`) | the browser's adapters: WebCrypto keys, IndexedDB, WebSocket, RTCPeerConnection, the clock | with the DOM |
 
 The web app reads both from source through aliases (D17; `web/vite.config.ts`, `web/vitest.config.ts`, `web/tsconfig.app.json`).
@@ -22,7 +22,8 @@ CallingEngine ── step(call, event) → {call, effects}      call/machine.ts:
    │      │
    │      └── MediaAdapter / Peer                          web: browserMedia (RTCPeerConnection, getUserMedia, RTCDTMFSender)
    └── SignalingClient ── Transport / Socket                web: wsTransport (WebSocket, subprotocol photonvox.calling.v1)
-          └── Signer (connect signature)                   web: webCryptoKeys / webSigner (P-256, never extractable)
+          ├── Signer (connect signature)                   web: webCryptoKeys / webSigner (P-256, never extractable)
+          └── PresenceWatcher                              presence/watch.ts: colleagues' states and parked calls (P11)
 KeyStore {device_id, gateway_url, keys, created_at}        web: IdbKeyStore (photonvox-calling / devices / <tenant_id>:<user_key>)
 ```
 
@@ -61,7 +62,7 @@ engine.dial('9-911')  // { ok: true, call, kind: 'emergency' }: a browser always
 | engine `wipe` | The gateway signed this device out (4410 or `signed_out`). Remove the key now: `store.remove(slot)`. It waits for any emergency call to end first. |
 | client `state: not_recognized` | 4401 for 60 s. **Never a wipe** (4401 proves nothing). Offer to sign in again; `client.start()` retries. Dialing 911 retries too. |
 | client `state: replaced` | A newer session of this device (another tab) took over (4409). Offer "use here", which calls `client.start()`. Dialing 911, or hanging up a 911 call, takes the line back by itself. |
-| engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed`, `park_failed`, `parked` (with `slot`, `null` when the gateway could not tell; once for each parked call: the call waits in `ending` for the park's ack, which comes after the parked leg's `bye`, and a hangup while the park is out waits for it too). `park()`, `transfer()` and `attend()` answer `not_allowed` for an emergency call. For emergency calls, which these never end: `emergency_waiting` (no session yet; it goes when one comes), `emergency_no_line` (still none after 10 s: say to call 911 from another phone, while the call keeps waiting), `no_microphone` (the call goes on without it: the PSAP cannot hear the caller but has the call-back number and address), `control_lost` (the gateway restarted: the media may still flow, but hold, transfer and park cannot work). |
+| engine `notice` | `call_failed`, `media_failed` (with `what`, e.g. `microphone`), `reconnecting_media`, `hold_failed`, `resume_failed`, `transfer_failed` (the gateway acks a transfer with its result, so this carries the gateway's error and SIP status; `error: call_gone` when the transfer failed and FreeSWITCH had already hung up the call, which then ends), `park_failed`, `parked` (with `slot`, `null` when the gateway could not tell; once for each parked call: the call waits in `ending` for the park's ack, which comes after the parked leg's `bye`, and a hangup while the park is out waits for it too). `park()`, `transfer()` and `attend()` answer `not_allowed` for an emergency call. For emergency calls, which these never end: `emergency_waiting` (no session yet; it goes when one comes), `emergency_no_line` (still none after 10 s: say to call 911 from another phone, while the call keeps waiting), `no_microphone` (the call goes on without it: the PSAP cannot hear the caller but has the call-back number and address), `control_lost` (the gateway restarted: the media may still flow, but hold, transfer and park cannot work). |
 | engine `tone` | `ring`, `waiting` (a call rings while another is up), `ringback`, `off`. |
 | engine `calls` | Each `CallView` also carries `noMicrophone` and `controlLost` for an emergency call in those states. |
 
@@ -69,6 +70,29 @@ Offer ordinary calls only while `client.state` is `ready`: one dialed with no se
 dialed while the client reconnects waits for the session and is sent by it, with the two notices above. 911 dialed on a client that is
 replaced, not recognized or not yet started starts it. `dial()` returns `offline` for 911 only when the device is signed out or the app
 stopped the client: the UI must then say to call 911 from another phone.
+
+**Presence (P11, §11.5).** A `PresenceWatcher` beside the engine, on the same client, watches the colleagues of the device's own phone
+system and the calls parked there:
+
+```ts
+const presence = new PresenceWatcher({ client, clock: systemClock })
+presence.on({ presence: (v) => renderPeople(v) })   // v: {status, states: {[extension]: {extension, state, since}}, parked: [{slot, since}]}
+presence.watch()      // while the People list shows: the gateway polls the engine only while someone watches
+engine.pickup(v.parked[0].slot)
+presence.unwatch()    // when it no longer shows
+```
+
+| `status` | Meaning |
+|---|---|
+| `off` | not watching (`states` empty) |
+| `waiting` | watching, but no session yet or it dropped (the last `states` kept), or the watch is on its way |
+| `live` | the gateway sends each change as it comes |
+| `unavailable` | the gateway could not say (its engine); asked again after its `retry_after_ms`, else 2 s doubling to 60 s |
+| `not_supported` | the gateway does not announce `presence`; a new session that does is asked |
+
+A state is `available`, `ringing`, `on_call` or `offline`; an extension the gateway never named is offline (nothing is registered for it).
+Every new session is asked again (the gateway forgets a watch with its session), and a change that comes before the watch's ack is applied
+after the snapshot, in order.
 
 If another tab (a newer build) upgrades the key store's IndexedDB database, `IdbKeyStore` closes it for that tab, and every later request
 fails with `VersionError` until the page reloads: offer a reload.
@@ -88,7 +112,7 @@ fails with `VersionError` until the page reloads: offer a reload.
 ## Tests
 
 `make test-calling` (from the repo root): both type checks, `scripts/check-typed.sh`, then vitest with coverage. `src/core/emergency/**`,
-`call/machine.ts`, `protocol/guard.ts` and `device/sign.ts` are held to 100%; the rest to 95% (a ratchet).
+`call/machine.ts`, `protocol/guard.ts`, `device/sign.ts` and `presence/watch.ts` are held to 100%; the rest to 95% (a ratchet).
 
 | Test | What |
 |---|---|
@@ -96,6 +120,7 @@ fails with `VersionError` until the page reloads: offer a reload.
 | `test/machine.test.ts` | the full state × event table, and the machine's properties on every pair |
 | `test/client.test.ts` | the handshake (the contract vector's signature), acks, keepalive, reconnect, every close code |
 | `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |
+| `test/presence.test.ts` | presence: the snapshot and changes, changes before the ack, a new session, refusals and their retries, unwatch |
 | `test/sign.test.ts`, `test/web/webcrypto.test.ts` | the contract's vectors byte for byte; real WebCrypto signatures that verify |
 | `test/web/idbKeyStore.test.ts`, `wsTransport.test.ts`, `browserMedia.test.ts` | the browser adapters, on fake-indexeddb and fakes of WebSocket and RTCPeerConnection |
-| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing |
+| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing. Presence (P11) runs with a `-colleague 202` desk phone |

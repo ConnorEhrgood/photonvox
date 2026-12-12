@@ -13,7 +13,7 @@ import (
 )
 
 // Handle answers one of a device's call messages (session.Engine). It runs on the session's worker, one request at a time; it may wait on
-// FreeSWITCH (a re-INVITE's answer, a REFER's 202, park's slot), never on the device.
+// FreeSWITCH (a re-INVITE's answer, a transfer's result, park's slot), never on the device.
 func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
 	switch b := m.Body.(type) {
 	case protocol.Call:

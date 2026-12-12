@@ -64,7 +64,7 @@ func (d *Dialog) matches(req *sip.Request) bool {
 	return to == d.localTag && from == d.remoteTag && d.remoteTag != ""
 }
 
-// inOrder records FreeSWITCH's CSeq; an older one than the last is refused.
+// inOrder records FreeSWITCH's CSeq and says whether seq is not older than the newest so far (an older one is not recorded).
 func (d *Dialog) inOrder(seq uint32) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -106,11 +106,8 @@ func (d *Dialog) Replaces() string {
 // RemoteUser is the user part of FreeSWITCH's side of the dialog (the number dialed, or the caller).
 func (d *Dialog) RemoteUser() string { return d.remote.User }
 
-// LocalUser is the user part of the gateway's side of the dialog (the line's extension, or the device's contact for a call it took).
-func (d *Dialog) LocalUser() string { return d.local.User }
-
-// Domain is the dialog's domain (the device's own).
-func (d *Dialog) Domain() string { return d.local.Host }
+// The dialog names no domain a caller may use: on a call FreeSWITCH sent to a device, the gateway's side is the device's contact, on
+// 127.0.0.1 (Request-URI and To, as FreeSWITCH addresses a registered contact; L2 on CT 610). A call's domain is its line's.
 
 // End forgets the dialog: later requests in it get 481.
 func (d *Dialog) End() { d.u.forget(d) }

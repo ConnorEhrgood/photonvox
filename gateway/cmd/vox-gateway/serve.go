@@ -16,6 +16,8 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/calls"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/config"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
@@ -33,7 +35,8 @@ var (
 
 // serve runs the gateway on the two listeners until ctx ends, then drains (§10.9): new sockets get 503 and idle sessions going_away; it
 // waits for calls up to DRAIN_MAX, keeping the admin API up so a revocation still lands, unregisters every device, then closes both
-// listeners. The SIP side (internal/calls over internal/sipua, P6) dials FreeSWITCH's apps profile from the start.
+// listeners. The SIP side (internal/calls over internal/sipua, P6) dials FreeSWITCH's apps profile from the start; presence
+// (internal/presence, P11) polls vox-agent only while a device watches.
 func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, log *slog.Logger, adminLn, publicLn net.Listener) error {
 	started := time.Now()
 	store, err := registry.Load(registry.Config{Dir: cfg.StateDir, InstanceID: cfg.InstanceID, Secrets: cfg.Secrets(), MaxSilence: cfg.MaxSilence})
@@ -46,17 +49,22 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	minter := &turn.Minter{Secret: cfg.TURNSecret.Reveal(), TTL: cfg.TURNTTL, STUN: cfg.STUNURLs, TURN: cfg.TURNURLs, Random: rand.Reader,
 		Issued: func() { counters.TURNIssued.Add(time.Now()) }}
 	callLimits := limits.NewCallLimits(limits.NewEmergency(cfg.Emergency))
+	agent := &agentclient.Client{URL: cfg.AgentURL, Secret: cfg.AgentSecret.Reveal()}
 	engine, err := calls.New(calls.Config{ParkCode: cfg.ParkCode, PickupTemplate: cfg.PickupCode,
 		SIP: sipua.Config{FSWS: cfg.FSWS, UserAgent: "PhotonVox-gateway/" + config.Version, Log: log}},
-		calls.Deps{Store: store, Limits: callLimits, ICE: minter.ICE, Agent: &agentclient.Client{URL: cfg.AgentURL, Secret: cfg.AgentSecret.Reveal()},
-			Pusher: push.NoPush{}, Log: log, Now: time.Now})
+		calls.Deps{Store: store, Limits: callLimits, ICE: minter.ICE, Agent: agent, Pusher: push.NoPush{}, Log: log, Now: time.Now})
 	if err != nil {
 		adminLn.Close()
 		publicLn.Close()
 		return err
 	}
-	hub := session.NewHub(session.Config{Names: cfg.PublicNames, Origins: cfg.Origins, MaxSessions: cfg.MaxSessions, Features: calls.Features()},
-		session.Deps{Store: store, Engine: engine, ICE: minter.ICE, Log: log, Counters: counters, Now: time.Now, Random: rand.Reader})
+	// Presence (P11): colleagues' states from the same agent, polled only while a device watches; the hub hands it presence_watch and
+	// presence_unwatch, and the call engine everything else.
+	pres := presence.New(presence.Config{}, presence.Deps{Agent: agent, Log: log, Now: time.Now})
+	defer pres.Close()
+	hub := session.NewHub(session.Config{Names: cfg.PublicNames, Origins: cfg.Origins, MaxSessions: cfg.MaxSessions, Features: Features()},
+		session.Deps{Store: store, Engine: presence.Engine{Engine: engine, Presence: pres}, ICE: minter.ICE, Log: log, Counters: counters,
+			Now: time.Now, Random: rand.Reader})
 	engine.SetHub(hub)
 	statusNow := func() status.Status {
 		now := time.Now()
@@ -67,7 +75,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 			Registry: status.Registry{Domains: domains, Devices: devices, Lines: lines, Stale: store.Stale(now), LastAdminContact: status.Time(store.LastContact())},
 			FS:       fs, Calls: callCounts,
 			Sessions: hub.Sessions(), Security: counters.Security(now), TURN: status.TURN{Issued5m: counters.TURNIssued.Count(now)},
-			TLS: status.TLS{NotAfter: cert.NotAfter().UTC().Format(status.TimeLayout)},
+			TLS: status.TLS{NotAfter: cert.NotAfter().UTC().Format(status.TimeLayout)}, Presence: pres.Status(),
 		}
 	}
 	adminSrv := &http.Server{
@@ -139,6 +147,9 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	}
 	return nil
 }
+
+// Features are what the gateway announces in hello: the call engine's (hold, dtmf, transfer, park) and presence (P11).
+func Features() []string { return append(calls.Features(), protocol.FeaturePresence) }
 
 // http1Only is HTTP/1.1 alone, for both listeners.
 func http1Only() *http.Protocols {

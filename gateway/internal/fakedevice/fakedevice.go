@@ -72,6 +72,7 @@ type Device struct {
 	mu      sync.Mutex
 	pending map[string]chan protocol.Ack
 	frames  []string
+	sent    []protocol.Message // the requests Request sent, in order
 	inbox   chan protocol.Message
 	done    chan struct{}
 	code    websocket.StatusCode
@@ -270,6 +271,7 @@ func (d *Device) Request(ctx context.Context, body protocol.Body) (protocol.Ack,
 	ch := make(chan protocol.Ack, 1)
 	d.mu.Lock()
 	d.pending[id] = ch
+	d.sent = append(d.sent, protocol.Message{ID: id, Type: body.MessageType(), Body: body})
 	d.mu.Unlock()
 	if err := d.write(id, body); err != nil {
 		return protocol.Ack{}, err
@@ -285,6 +287,13 @@ func (d *Device) Request(ctx context.Context, body protocol.Body) (protocol.Ack,
 	case <-ctx.Done():
 		return protocol.Ack{}, ctx.Err()
 	}
+}
+
+// Sent is every request Request sent, in order (a test matches the gateway's acks to them by id).
+func (d *Device) Sent() []protocol.Message {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]protocol.Message(nil), d.sent...)
 }
 
 // Raw writes a frame as it is (a test of what the gateway refuses).

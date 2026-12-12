@@ -6,6 +6,7 @@
 // It lives in test/web/ rather than test/ (as §11.1 drew it) because it uses the browser's WebSocket, a DOM type.
 import { describe, expect, inject, it } from 'vitest'
 import { CallingEngine } from '../../src/core/call/engine'
+import { PresenceWatcher } from '../../src/core/presence/watch'
 import type { Notice } from '../../src/core/call/machine'
 import { COMMON_EMERGENCY } from '../../src/core/emergency/numbers'
 import { BROWSER_DEVICE } from '../../src/core/emergency/route'
@@ -60,6 +61,34 @@ describe('against vox-gateway-testbed', () => {
     }
   }, 30_000)
 
+  // P6b (2026-12-12): the gateway acks a transfer with its result, so one the engine refuses keeps the call and says why (L2 on CT 610 found
+  // the device told ok on the REFER's 202). The testbed's fakefs reports 403 for a transfer to its refuse number, and 200 for any other, as
+  // FreeSWITCH does only with confirm-blind-transfer (§12.8 item 19); with its default, the refused number would read as transferred.
+  it('transfers a call; a transfer the engine refuses keeps the call and says so', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    if (tb.refuse === undefined) return ctx.skip('this testbed names no number it refuses a transfer to')
+    const { client, engine } = await device(tb.url, tb.deviceId)
+    const notices: [string, Notice][] = []
+    engine.on({ notice: (c, n) => notices.push([c, n]) })
+    try {
+      client.start()
+      await until('ready', () => client.state === 'ready')
+      const r = engine.dial(tb.answer)
+      const id = (r as { call: string }).call
+      await until('answered', () => engine.list().some((c) => c.id === id && c.state === 'active'))
+      expect(engine.transfer(id, tb.refuse)).toEqual({ ok: true })
+      await until('refused', () => notices.some(([c, n]) => c === id && n.code === 'transfer_failed'))
+      expect(notices).toContainEqual([id, { code: 'transfer_failed', error: 'not_allowed', sip_status: 403 }])
+      expect(engine.list().find((c) => c.id === id)?.state).toBe('active')
+      expect(engine.transfer(id, '202')).toEqual({ ok: true })
+      await until('transferred', () => engine.history().some((c) => c.id === id))
+      expect(engine.history()[0]).toMatchObject({ id, reason: 'transferred' })
+    } finally {
+      engine.dispose()
+      client.stop()
+    }
+  }, 30_000)
+
   // The A1 harness's finding (2026-12-12): FreeSWITCH (fakefs too) hangs up the parked leg before the gateway has found the slot. The gateway
   // tells the device that bye at once and the slot in the park's ack after it; the call waits for the ack in `ending` (§11.6).
   it('parks a call: the slot reaches the device, and a pickup takes the call back', async (ctx) => {
@@ -93,6 +122,40 @@ describe('against vox-gateway-testbed', () => {
       await until('ended', () => engine.history().some((c) => c.id === pid))
       expect(engine.history()[0]).toMatchObject({ id: pid, reason: 'hung_up' })
     } finally {
+      engine.dispose()
+      client.stop()
+    }
+  }, 30_000)
+
+  // P11: presence through the gateway's internal/presence and the testbed's vox-agent. The device's own extension (its registration, then
+  // its call, as FreeSWITCH would list them) and a colleague's desk phone; parking a call puts it in the parked list for the pickup picker.
+  it('watches presence: colleagues, its own line on a call, and a parked call', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    if (tb.extension === undefined || tb.colleagues === undefined) return ctx.skip('this testbed was built before presence (P11)')
+    const own = tb.extension
+    const { client, engine } = await device(tb.url, tb.deviceId)
+    const presence = new PresenceWatcher({ client, clock: systemClock })
+    const state = (ext: string): string | undefined => presence.view().states[ext]?.state
+    try {
+      presence.watch()
+      client.start()
+      await until('live with the line registered', () => presence.view().status === 'live' && state(own) === 'available')
+      for (const ext of tb.colleagues) expect(state(ext)).toBe('available')
+      const r = engine.dial(tb.answer)
+      const id = (r as { call: string }).call
+      await until('own line on a call', () => state(own) === 'on_call')
+      expect(engine.park(id)).toEqual({ ok: true })
+      await until('the parked call listed', () => presence.view().parked.length === 1)
+      const slot = presence.view().parked[0]?.slot as string
+      await until('own line free again', () => state(own) === 'available')
+      const p = engine.pickup(slot)
+      const pid = (p as { call: string }).call
+      await until('the lot empty after the pickup', () => presence.view().parked.length === 0 && state(own) === 'on_call')
+      engine.hangup(pid)
+      presence.unwatch()
+      expect(presence.view().status).toBe('off')
+    } finally {
+      presence.dispose()
       engine.dispose()
       client.stop()
     }

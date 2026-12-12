@@ -247,10 +247,13 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	raw := header(req, "Refer-To")
 	r := Refer{CallID: leg.CallID, ReferTo: raw, ReferredBy: header(req, "Referred-By")}
+	// As FreeSWITCH (sofia.c, sofia_handle_sip_i_refer): only Refer-To's user is the extension; the transfer, or the park, runs in the
+	// call's own domain (leg.Domain, FreeSWITCH's ${domain_name}), never Refer-To's host, which FreeSWITCH only logs ("Process REFER to
+	// [*5900@127.0.0.1]" on CT 610). Tests read the host from the record.
 	inner := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "<"), ">")
 	uri, headers, _ := strings.Cut(inner, "?")
-	if user, _, ok := strings.Cut(strings.TrimPrefix(uri, "sip:"), "@"); ok {
-		r.Target = user
+	if user, host, ok := strings.Cut(strings.TrimPrefix(uri, "sip:"), "@"); ok {
+		r.Target, r.Host = user, host
 	}
 	for _, h := range strings.Split(headers, "&") {
 		if v, ok := strings.CutPrefix(h, "Replaces="); ok {
@@ -259,18 +262,36 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	fs.mu.Lock()
 	fs.refers = append(fs.refers, r)
-	status := fs.referStatus
+	outcome, finalDelay, byeFirst, confirm := fs.referStatus, fs.referFinal, fs.referBye, fs.confirm
+	if s, ok := fs.referFor[r.Target]; ok {
+		outcome = s
+	}
 	fs.mu.Unlock()
 	if r.Target == "" {
 		reply(tx, req, 400, "Bad Request")
 		return
 	}
 	reply(tx, req, 202, "Accepted")
+	id := req.CSeq().SeqNo // the implicit subscription's id: FreeSWITCH's NOTIFYs say Event: refer;id=<the REFER's CSeq>
+	// What FreeSWITCH reports, and whether it then hangs up the transferor (sofia.c sofia_handle_sip_i_refer; mod_sofia.c's
+	// BLIND_TRANSFER_RESPONSE): an attended transfer, its own result (200, or 403 refused), the transferor hung up after a 200; a blind
+	// transfer by default, 200 at once, before the dial plan runs, whatever the target then does, and the transferor hung up; with
+	// confirm-blind-transfer, the target's outcome (none for a dial plan that ends in hangup), and the transferor parked, never hung up.
+	report, hangup := outcome, outcome == 200
+	switch {
+	case r.Replaces != "":
+	case !confirm:
+		report, hangup = 200, true
+	default:
+		hangup = false
+	}
 	go func() {
-		leg.Notify(100, "Trying", false)
+		// sofia-sip's own NOTIFY once the 202 is sent (not read on CT 610: docs/A1-PLAN.md §12.8 item 19 reads them). FreeSWITCH sends no
+		// 180 sipfrag for a target that rings.
+		leg.notify(id, 100, "Trying", false)
 		if r.Target == fs.ParkCode {
 			// As FreeSWITCH: the transferor is hung up once the transfer is taken, and the transferee reaches valet_park (the lot) after.
-			leg.Notify(200, "OK", true)
+			leg.notify(id, 200, "OK", true)
 			leg.Bye()
 			fs.mu.Lock()
 			wait := fs.parkDelay
@@ -279,13 +300,27 @@ func (fs *FS) onRefer(req *sip.Request, tx sip.ServerTransaction) {
 			fs.park(leg.Domain, leg.CallID)
 			return
 		}
-		if status != 200 {
-			leg.Notify(status, "Failed", true)
+		time.Sleep(finalDelay)
+		var final *sip.Request
+		if report != 0 {
+			reason := "OK"
+			if report != 200 {
+				reason = "Failed"
+			}
+			final = leg.notifyRequest(id, report, reason, true)
+		}
+		if byeFirst {
+			leg.Bye()
+		}
+		if final != nil {
+			leg.do(context.Background(), final)
+		}
+		if report != 200 {
 			return
 		}
-		leg.Notify(180, "Ringing", false)
-		leg.Notify(200, "OK", true)
-		leg.Bye()
+		if !byeFirst && hangup {
+			leg.Bye()
+		}
 		if r.Replaces != "" {
 			callID, _, _ := strings.Cut(r.Replaces, ";")
 			if other := fs.Leg(callID); other != nil {
@@ -460,7 +495,10 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 		from = `"` + *opt.FromName + `" ` + from
 	}
 	req.AppendHeader(sip.NewHeader("From", from))
-	to := sip.Uri{Scheme: "sip", User: ext, Host: domain}
+	// As FreeSWITCH sends a call to a registered contact (the dial string's sofia_contact): the Request-URI and To are both the contact, on
+	// its host, which for the gateway's contacts is 127.0.0.1, never <ext>@<domain> (L2 on CT 610). So the dialog's local URI names no
+	// domain, and the gateway must take a call's domain from its line (park and transfer did not, before commit b405461).
+	to := *b.Contact.Clone()
 	req.AppendHeader(&sip.ToHeader{Address: to})
 	cid := sip.CallIDHeader(f.CallID)
 	req.AppendHeader(&cid)
@@ -490,6 +528,14 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 	f.mu.Lock()
 	f.inviteR, f.tx = req, tx
 	f.mu.Unlock()
+	fs.mu.Lock()
+	fs.ringing[f] = [2]string{domain, ext}
+	fs.mu.Unlock()
+	defer func() {
+		fs.mu.Lock()
+		delete(fs.ringing, f)
+		fs.mu.Unlock()
+	}()
 	close(f.sent)
 	defer tx.Terminate()
 	for {

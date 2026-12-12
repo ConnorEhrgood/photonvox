@@ -6,8 +6,8 @@
 
 import { decodeFrame, isoMs } from '@photonvox/calling'
 import type {
-  AckResult, DeviceRecord, IceConfig, KeyMaker, KeyStore, LineState, MediaAdapter, OfferOptions, Peer, PeerFactory, PeerState, Permission, Signer, Socket,
-  Tone, ToGateway, Transport,
+  AckResult, DeviceRecord, IceConfig, KeyMaker, KeyStore, LineState, MediaAdapter, OfferOptions, ParkedCall, Peer, PeerFactory, PeerState, Permission,
+  PresenceSnapshot, PresenceState, Signer, Socket, Tone, ToGateway, Transport,
 } from '@photonvox/calling'
 import { systemClock } from '@photonvox/calling/web'
 import { config } from '../config'
@@ -83,6 +83,8 @@ export interface FakeGatewayOptions {
   features?: string[]
   /** Outgoing calls are answered at once (the default); otherwise they ring until answer(). */
   answers?: boolean
+  /** What presence_watch answers (P11): colleagues' states and the parked calls. Default: none of either. */
+  presence?: PresenceSnapshot
 }
 
 /**
@@ -98,6 +100,18 @@ export class FakeGateway implements Transport {
   refuse: number | undefined
   /** The slot a park answers with. */
   slot = '5901'
+  /**
+   * What a transfer comes to. The gateway acks a transfer with its result, after its progress and any bye (P6b): `done`, the call ends as
+   * transferred; `refused`, FreeSWITCH refused it (403) and the call stays; `gone`, it failed and FreeSWITCH had hung up the call (the bye
+   * comes first, then `call_gone`).
+   */
+  transferResult: 'done' | 'refused' | 'gone' = 'done'
+  /** What presence_watch answers (P11); presenceChange() changes it and tells a device that watches. */
+  presence: PresenceSnapshot
+  /** presence_watch is refused engine_unavailable (the gateway's engine could not say). */
+  presenceDown = false
+  /** A device watches presence now (presence_watch acked, no presence_unwatch since). */
+  watching = false
   /** Runs after each ready, as a screenshot's scenario needs. */
   onReady: (() => void) | undefined
   /** Every frame the device sent, decoded; and any it sent that the contract refuses (a test asserts there are none). */
@@ -109,9 +123,10 @@ export class FakeGateway implements Transport {
   private calls = 0
 
   constructor(o: FakeGatewayOptions = {}) {
-    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park']
+    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park', 'presence']
     this.line = { user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'ready', ...o.line } as LineState
     this.answers = o.answers ?? true
+    this.presence = o.presence ?? { states: [], parked: [] }
   }
 
   /** A device's session is up on the open socket. */
@@ -121,6 +136,7 @@ export class FakeGateway implements Transport {
 
   open(url: string): Promise<Socket> {
     this.urls.push(url)
+    this.watching = false // a watch ends with its session
     const s = new FakeSocket(this)
     this.socket = s
     this.to('hello', { protocol: 1, nonce: NONCE, server_time: isoMs(Date.now()), expires_in_s: 30, features: this.features })
@@ -153,16 +169,31 @@ export class FakeGateway implements Transport {
         if (this.answers) this.to('answered', { call_id: m.body.call_id, sdp: FAKE_SDP }, s)
         return
       case 'reoffer': return ack({ sdp: FAKE_SDP })
-      case 'transfer':
-        ack({})
-        this.to('transfer_progress', { call_id: m.body.call_id, status: 'done' }, s)
-        this.to('bye', { call_id: m.body.call_id, reason: 'transferred' }, s)
+      case 'transfer': {
+        const id = m.body.call_id
+        if (this.transferResult !== 'done') {
+          const gone = this.transferResult === 'gone'
+          this.to('transfer_progress', { call_id: id, status: 'failed', sip_status: 403 }, s)
+          if (gone) this.to('bye', { call_id: id, reason: 'remote_hung_up', sip_status: 403 }, s)
+          const error = gone ? { code: 'call_gone', detail: 'The transfer failed, and the call has ended.' } : { code: 'not_allowed', detail: 'FreeSWITCH refused the transfer.' }
+          return this.to('ack', { ack: m.id, ok: false, error: { ...error, sip_status: 403 } }, s)
+        }
+        this.to('transfer_progress', { call_id: id, status: 'done' }, s)
+        this.to('bye', { call_id: id, reason: 'transferred' }, s)
         if ('replaces' in m.body) this.to('bye', { call_id: m.body.replaces, reason: 'transferred' }, s)
-        return
+        return ack({})
+      }
       case 'park':
         ack({ slot: this.slot })
         return this.to('bye', { call_id: m.body.call_id, reason: 'transferred' }, s)
-      default: return ack({}) // answer, decline, cancel, bye, dtmf, presence
+      case 'presence_watch':
+        if (this.presenceDown) return this.to('ack', { ack: m.id, ok: false, error: { code: 'engine_unavailable', detail: 'Colleagues\' status is not available right now.', retry_after_ms: 2000 } }, s)
+        this.watching = true
+        return ack(this.presence)
+      case 'presence_unwatch':
+        this.watching = false
+        return ack({})
+      default: return ack({}) // answer, decline, cancel, bye, dtmf
     }
   }
 
@@ -186,6 +217,14 @@ export class FakeGateway implements Transport {
 
   bye(callId: string, reason?: 'remote_hung_up' | 'failed' | 'shutdown'): void {
     this.to('bye', reason === undefined ? { call_id: callId } : { call_id: callId, reason })
+  }
+
+  /** Colleagues' states change (and the parked calls, when given): kept for the next watch, and sent to a device that watches now. */
+  presenceChange(changes: PresenceState[], parked?: ParkedCall[]): void {
+    const states = new Map(this.presence.states.map((x) => [x.extension, x]))
+    for (const c of changes) states.set(c.extension, c)
+    this.presence = { states: [...states.values()], parked: parked ?? this.presence.parked }
+    if (this.watching) this.to('presence', parked === undefined ? { changes } : { changes, parked })
   }
 
   sendLine(line: LineState): void {
@@ -490,6 +529,8 @@ export interface Scenario {
   /** A call rings in once the session is up; `missed`: the caller gives up again. */
   ring?: { number: string; name?: string; missed?: boolean }
   soundLocked?: boolean
+  /** What presence_watch answers (P11): [extension, state, minutes since] and [slot, minutes since]. */
+  presence?: { states: [string, PresenceState['state'], number][]; parked?: [string, number][] }
 }
 
 /** VITE_FAKE_CALLING in development: the fake, set up as the scenario says, against the build's own gateway list. */
@@ -498,6 +539,13 @@ export function devFake(raw: string | null = globalThis.sessionStorage?.getItem(
   try { sc = raw ? (JSON.parse(raw) as Scenario) : {} } catch { /* no scenario */ }
   const f = fakeCalling({ origins: config.gatewayOrigins })
   for (const [tenant, user, device] of sc.enrolled ?? []) f.enrolled(tenant, user, device)
+  const ago = (min: number): string => isoMs(Date.now() - min * 60_000)
+  if (sc.presence) {
+    f.gateway.presence = {
+      states: sc.presence.states.map(([extension, state, min]) => ({ extension, state, since: ago(min) })),
+      parked: (sc.presence.parked ?? []).map(([slot, min]) => ({ slot, since: ago(min) })),
+    }
+  }
   if (sc.microphone) f.microphone.permission = sc.microphone
   f.ringer.isLocked = sc.soundLocked === true
   const ring = sc.ring

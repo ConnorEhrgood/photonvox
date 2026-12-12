@@ -1,11 +1,12 @@
 // Package agentclient is vox-gateway's client for vox-agent's `live` operation on its own engine (docs/A1-PLAN.md D19, §12.4): the
 // gateway's own agent secret, limited at the agent to `live`, signs each request exactly as vox-api signs for vox-agent
 // (X-PhotonVox-Signature, agent/vox_agent.py sign/verify). P6 reads the domain's parked calls from it (park learns its slot, pickup its lot
-// key); P11's presence reads the rest.
+// key); P11's presence (internal/presence) reads the registrations, the channels and the parked calls.
 //
 // The agent reports the engine's facts and the calling contract is stricter (§12.4 "What the gateway must convert"): a parked call whose
 // slot is not 1–4 digits is dropped here, and `since` is kept as the agent gave it (unix seconds, or none) for the caller to turn into the
-// contract's timestamp.
+// contract's timestamp. Registrations and channels are passed on as the agent read them (only what presence uses, each field cut to
+// MaxField characters); which of them name an extension is presence's to decide.
 package agentclient
 
 import (
@@ -25,8 +26,14 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/admin"
 )
 
-// MaxAnswer is the most of an answer read: vox-agent's own MAX_SMALL.
-const MaxAnswer = 256 << 10
+// MaxAnswer is the most of an answer read. `live` grows with its domain: about 150 bytes a registration and 300 a channel, so a domain at
+// the calling contract's 2,000 extensions answers well over vox-agent's own MAX_SMALL (256 KiB, its request bodies), which this was until
+// P11 polled `live` for presence.
+const MaxAnswer = 1 << 20
+
+// MaxField is the most characters kept of a registration's or a channel's field (an extension, a profile, a call state): longer ones are
+// cut, never trusted to be short.
+const MaxField = 64
 
 // Timeout is one request's limit.
 const Timeout = 3 * time.Second
@@ -40,9 +47,29 @@ type Parked struct {
 	Since  *int64 // unix seconds, when the agent could tell
 }
 
+// Registration is a phone registered for one of the domain's users, on any SIP profile (a desk phone on internal, an app device on apps).
+type Registration struct {
+	Extension string // the user part of the registration's user: an extension, or whatever the phone registered as
+	Profile   string
+}
+
+// Channel is one leg of a call in the domain.
+type Channel struct {
+	Direction string // FreeSWITCH's: inbound (the phone placed this leg) or outbound (FreeSWITCH calls the phone)
+	CallState string // FreeSWITCH's callstate: DOWN, RINGING, EARLY, ACTIVE, HELD, HANGUP…
+	Presence  string // the user part of the leg's presence_id: the extension the leg belongs to, or ""
+	// PresenceElsewhere: the agent says the presence_id's host is not the domain (vox-agent 0.5.0's presence_in_domain false), as on a
+	// carrier's leg that FreeSWITCH gave <From user>@<From host>. An older agent does not say: false.
+	PresenceElsewhere bool
+	Gateway           bool   // a trunk leg (sofia/gateway/… or sofia/external/…)
+	Created           *int64 // unix seconds, when the agent could tell
+}
+
 // Live is the part of `live` the gateway reads.
 type Live struct {
-	Parked []Parked
+	Registrations []Registration
+	Channels      []Channel
+	Parked        []Parked
 }
 
 // Client calls one vox-agent.
@@ -60,6 +87,18 @@ var ErrRefused = errors.New("agentclient: the agent refused the request")
 func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 	body, _ := json.Marshal(map[string]string{"domain_name": domain})
 	var raw struct {
+		Registrations []struct {
+			Extension string `json:"extension"`
+			Profile   string `json:"profile"`
+		} `json:"registrations"`
+		Channels []struct {
+			Direction string          `json:"direction"`
+			CallState string          `json:"callstate"`
+			Presence  string          `json:"presence"`
+			InDomain  *bool           `json:"presence_in_domain"`
+			Gateway   bool            `json:"gateway"`
+			Created   json.RawMessage `json:"created"`
+		} `json:"channels"`
 		Parked []struct {
 			Slot   string          `json:"slot"`
 			LotKey string          `json:"lot_key"`
@@ -69,19 +108,40 @@ func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 	if err := c.post(ctx, "/v1/live", body, &raw); err != nil {
 		return Live{}, err
 	}
-	out := Live{Parked: []Parked{}}
+	out := Live{Registrations: []Registration{}, Channels: []Channel{}, Parked: []Parked{}}
+	for _, r := range raw.Registrations {
+		out.Registrations = append(out.Registrations, Registration{Extension: cut(r.Extension), Profile: cut(r.Profile)})
+	}
+	for _, ch := range raw.Channels {
+		e := Channel{Direction: cut(ch.Direction), CallState: cut(ch.CallState), Presence: cut(ch.Presence), Gateway: ch.Gateway,
+			PresenceElsewhere: ch.InDomain != nil && !*ch.InDomain}
+		e.Created = unix(ch.Created)
+		out.Channels = append(out.Channels, e)
+	}
 	for _, p := range raw.Parked {
 		if !reSlot.MatchString(p.Slot) || p.LotKey == "" || len(p.LotKey) > 11 {
 			continue
 		}
-		e := Parked{Slot: p.Slot, LotKey: p.LotKey}
-		var since int64
-		if json.Unmarshal(p.Since, &since) == nil && since > 0 {
-			e.Since = &since
-		}
-		out.Parked = append(out.Parked, e)
+		out.Parked = append(out.Parked, Parked{Slot: p.Slot, LotKey: p.LotKey, Since: unix(p.Since)})
 	}
 	return out, nil
+}
+
+// cut keeps at most MaxField characters of s.
+func cut(s string) string {
+	if r := []rune(s); len(r) > MaxField {
+		return string(r[:MaxField])
+	}
+	return s
+}
+
+// unix is a positive whole number of unix seconds, or nil (null, missing, not a number).
+func unix(raw json.RawMessage) *int64 {
+	var t int64
+	if json.Unmarshal(raw, &t) != nil || t <= 0 {
+		return nil
+	}
+	return &t
 }
 
 func (c *Client) post(ctx context.Context, path string, body []byte, into any) error {

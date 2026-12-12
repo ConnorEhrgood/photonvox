@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -267,6 +269,15 @@ func TestServeEndToEnd(t *testing.T) {
 	if ready.Line.Extension != "201" || ready.Line.Reason != "engine_unavailable" || len(ready.ICE.Servers) != 2 {
 		t.Fatalf("ready %+v", ready)
 	}
+	// Presence is announced (P11) and reaches internal/presence: no vox-agent answers here, so the watch is refused with a retry.
+	if !slices.Contains(ready.Features, protocol.FeaturePresence) || !slices.Equal(ready.Features, Features()) {
+		t.Fatalf("features %v", ready.Features)
+	}
+	watch, _ := protocol.Encode(protocol.Message{ID: "m-2", TS: protocol.Timestamp(time.Now()), Body: protocol.PresenceWatch{}}, protocol.ToGateway)
+	conn.Write(context.Background(), websocket.MessageText, watch)
+	if a := read(conn).Body.(protocol.Ack); a.OK || a.Error.Code != protocol.ErrEngineUnavailable || a.Error.RetryAfterMS != 2000 {
+		t.Fatalf("presence_watch %+v", a)
+	}
 
 	// The device port speaks HTTP/1.1 only: a client that offers HTTP/2 first still gets HTTP/1.1.
 	h2 := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: g.pool}, ForceAttemptHTTP2: true}}
@@ -276,7 +287,8 @@ func TestServeEndToEnd(t *testing.T) {
 
 	code, st := call("GET", "/v1/status", nil)
 	if code != 200 || st["sessions"] != float64(1) || st["registry"].(map[string]any)["devices"] != float64(1) ||
-		st["turn"].(map[string]any)["issued_5m"] != float64(1) || st["registry"].(map[string]any)["stale"] != false {
+		st["turn"].(map[string]any)["issued_5m"] != float64(1) || st["registry"].(map[string]any)["stale"] != false ||
+		fmt.Sprint(st["presence"]) != "map[last_poll_ok:<nil> watchers:0]" {
 		t.Fatalf("status %d %v", code, st)
 	}
 	if code, seen := call("GET", "/v1/devices/seen", nil); code != 200 || seen[device] == nil {

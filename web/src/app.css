@@ -135,11 +135,12 @@
 }
 
 /* The browser softphone (pages/Calls.tsx, pages/MyPhone.tsx, components/CallBanner.tsx; docs/A1-PLAN.md §13). The calls and the dialer
-   on the left, this session's recent calls on the right; one column on a tablet in portrait and on a phone. */
+   on the left; the parked calls, the People list (P11) and this session's recent calls on the right; one column on a tablet in portrait and
+   on a phone. */
 .pv-h { font-size: var(--fs-lg); margin: 0 0 0.5rem; }
 .pv-h3 { font-size: var(--fs-md); margin: 0 0 0.5rem; }
 .pv-calls { display: grid; gap: 1rem; grid-template-columns: minmax(0, 26rem) minmax(0, 1fr); align-items: start; }
-.pv-calls-main { display: grid; gap: 1rem; min-width: 0; }
+.pv-calls-main, .pv-calls-side { display: grid; gap: 1rem; min-width: 0; }
 @media (max-width: 760px) { .pv-calls { grid-template-columns: minmax(0, 1fr); } }
 .pv-lines { display: grid; gap: 1rem; margin-bottom: 1.5rem; }
 .pv-line p { margin: 0.5rem 0 0; }
@@ -174,6 +175,19 @@
 .pv-pick-item { display: flex; justify-content: space-between; gap: 0.75rem; width: 100%; text-align: left; padding: 0.5rem 0.75rem; background: none;
   color: inherit; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font: inherit; }
 .pv-pick-item:hover, .pv-pick-item.pv-picked { border-color: var(--accent); background: var(--accent-soft); }
+.pv-pick-item:has(.pv-pick-meta) { flex-wrap: wrap; row-gap: 0.25rem; }
+.pv-pick-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.25rem 0.5rem; margin-left: auto; text-align: right; }
+
+/* People (P11): each colleague's name, extension and state (a badge with its word and icon), and Call or Transfer; the parked calls the same
+   way. The state and the button stay together, at the right; on a narrow row they move under the name together. */
+.pv-people-find { margin-bottom: 0.5rem; }
+.pv-people-list { list-style: none; padding: 0; margin: 0; }
+.pv-people-list li { display: flex; align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; padding: 0.5rem 0; border-top: 1px solid var(--border); }
+.pv-people-who { display: grid; gap: 0.1rem; min-width: 0; flex: 1 1 7rem; overflow-wrap: anywhere; }
+.pv-people-act { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; flex: none; }
+.pv-presence svg { flex: none; }
+.pv-people .ph-hint, .pv-parked .ph-hint { margin: 0 0 0.5rem; }
+.pv-people-who .ph-hint { margin: 0; }
 
 /* This session's recent calls. */
 .pv-recent p { margin: 0 0 0.75rem; }

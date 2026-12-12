@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -62,7 +63,8 @@ func (l *lockedBuffer) Write(p []byte) (int, error) {
 func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 // TestTestbed is what P7's e2e test does, from Go: start, read VOX_TESTBED, connect with the TEST-ONLY key over TLS trusting the printed
-// CA, call the answer number, get answered, hang up; then SIGTERM (the context) stops it.
+// CA, call the answer number, get answered, have a transfer to the refuse number refused (403) with the call kept, hang up; then SIGTERM
+// (the context) stops it.
 func TestTestbed(t *testing.T) {
 	id, spki, key := testKey(t)
 	pr, pw := io.Pipe()
@@ -70,7 +72,7 @@ func TestTestbed(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() {
-		done <- run(ctx, []string{"-device", id + "=" + spki}, pw, stderr)
+		done <- run(ctx, []string{"-device", id + "=" + spki, "-colleague", "202", "-colleague", "203=on_call"}, pw, stderr)
 		pw.Close()
 	}()
 	line, err := bufio.NewReader(pr).ReadString('\n')
@@ -82,8 +84,12 @@ func TestTestbed(t *testing.T) {
 	if !ok {
 		t.Fatalf("first line %q", line)
 	}
-	var info struct{ URL, CA, Answer string }
-	if err := json.Unmarshal([]byte(payload), &info); err != nil || info.Answer != "9196" || !strings.HasPrefix(info.URL, "wss://127.0.0.1:") {
+	var info struct {
+		URL, CA, Answer, Refuse, Extension string
+		Colleagues                         []string
+	}
+	if err := json.Unmarshal([]byte(payload), &info); err != nil || info.Answer != "9196" || info.Refuse != "9005550100" ||
+		!strings.HasPrefix(info.URL, "wss://127.0.0.1:") || info.Extension != "201" || strings.Join(info.Colleagues, ",") != "202,203" {
 		t.Fatalf("%v %+v", err, info)
 	}
 	pem, err := os.ReadFile(info.CA)
@@ -100,6 +106,26 @@ func TestTestbed(t *testing.T) {
 	if d.Ready.Line.State != "ready" || d.Ready.Line.Extension != "201" {
 		t.Fatalf("line %+v", d.Ready.Line)
 	}
+	// Presence: the device's own line once registered, and the colleagues' desk phones.
+	var snap protocol.PresenceSnapshot
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		a, err := d.Request(context.Background(), protocol.PresenceWatch{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.OK {
+			snap = a.Result.(protocol.PresenceSnapshot)
+			if len(snap.States) == 3 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("presence_watch: %+v %+v", a, snap)
+		}
+	}
+	if fmt.Sprintf("%s %s %s %s", snap.States[0].Extension, snap.States[0].State, snap.States[1].State, snap.States[2].State) != "201 available available on_call" {
+		t.Fatalf("snapshot %+v", snap)
+	}
 	callID := "0b6c2a1e-5d3f-4e8a-9b7c-1d2e3f4a5b6c"
 	a, err := d.Request(context.Background(), protocol.Call{CallID: callID, To: info.Answer, SDP: fakedevice.SDP("")})
 	if err != nil || !a.OK {
@@ -107,6 +133,15 @@ func TestTestbed(t *testing.T) {
 	}
 	if m, err := d.Next(context.Background(), "answered"); err != nil || m.Body.(protocol.Answered).CallID != callID {
 		t.Fatalf("%v %+v", err, m)
+	}
+	// The device's own extension is on a call now (fakefs's agent lists the gateway's call as FreeSWITCH would).
+	if m, err := d.Next(context.Background(), "presence"); err != nil || fmt.Sprint(m.Body.(protocol.Presence).Changes[0].Extension,
+		m.Body.(protocol.Presence).Changes[0].State) != "201on_call" {
+		t.Fatalf("%v %+v", err, m)
+	}
+	a, err = d.Request(context.Background(), protocol.Transfer{CallID: callID, To: info.Refuse})
+	if err != nil || a.OK || a.Error.Code != protocol.ErrNotAllowed || a.Error.SIPStatus != 403 {
+		t.Fatalf("transfer to the refuse number: %v %+v %+v", err, a, a.Error)
 	}
 	if a, err := d.Request(context.Background(), protocol.Bye{CallID: callID, Reason: "hung_up"}); err != nil || !a.OK {
 		t.Fatalf("%v %+v", err, a)
@@ -127,8 +162,10 @@ func TestTestbed(t *testing.T) {
 }
 
 func TestTestbedRefusesBadArguments(t *testing.T) {
+	id, spki, _ := testKey(t)
+	dev := id + "=" + spki
 	for _, args := range [][]string{nil, {"-device", "nope"}, {"-device", "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36=AAAA"}, {"-log", "loud"},
-		{"-nope"}} {
+		{"-nope"}, {"-device", dev, "-colleague", "201"}, {"-device", dev, "-colleague", "9001x"}, {"-device", dev, "-colleague", "202=busy"}} {
 		var out, errOut bytes.Buffer
 		if code := run(context.Background(), args, &out, &errOut); code != 2 || out.Len() > 0 {
 			t.Fatalf("%v: %d %q", args, code, out.String())

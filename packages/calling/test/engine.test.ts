@@ -347,6 +347,25 @@ describe('mid-call', () => {
     expect(t.engine.attend(IN, c)).toEqual({ ok: false, reason: 'unknown_call' })
   })
 
+  it("a transfer the engine refuses: the call stays, or, when FreeSWITCH had hung it up, the user is told both (P6b, 2026-12-12)", async () => {
+    // The gateway acks a transfer with its result: refused (the transferor's call class), the call is the user's again.
+    const t = await setup({ answer: (m) => (m.type === 'transfer' ? { error: 'not_allowed', sip_status: 403 } : undefined) })
+    const a = await active(t, '202')
+    expect(t.engine.transfer(a, '9005550100')).toEqual({ ok: true })
+    await settle()
+    expect(t.state(a)).toBe('active')
+    expect(t.notices).toEqual([[a, { code: 'transfer_failed', error: 'not_allowed', sip_status: 403 }]])
+    // The call was gone: the gateway's bye (held until the result) comes before the ack, which then says call_gone.
+    const u = await setup({ answer: (m) => (m.type === 'transfer' ? 'none' : undefined) })
+    const b = await active(u, '202')
+    u.engine.transfer(b, '9005550100')
+    await settle()
+    u.gw.send('bye', { call_id: b, reason: 'remote_hung_up', sip_status: 403 })
+    await settle()
+    expect(u.engine.history()[0]).toMatchObject({ id: b, reason: 'remote_hung_up' })
+    expect(u.notices).toEqual([[b, { code: 'transfer_failed', error: 'call_gone', sip_status: 403 }]])
+  })
+
   it('park learns its slot; pickup dials it', async () => {
     const t = await setup({ answer: (m) => (m.type === 'park' ? { slot: '5901' } : undefined) })
     const id = await active(t)
