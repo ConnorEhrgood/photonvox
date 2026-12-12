@@ -122,9 +122,9 @@ export function CallsPage() {
   )
 }
 
-/** A colleague's state: its word beside its icon in a badge (never color alone). */
-/** A colleague's state: its word and icon in a badge. `lastKnown` (the gateway's states are stale, P6c): plain, with no tone, since a
- * color would say it is current, and "last known" for a screen reader (the list's note says it for everyone). */
+/** A colleague's state: its word beside its icon in a badge (never color alone). `lastKnown` (the gateway's states are stale, P6c):
+ * plain, with no tone, since a color would say it is current, and "last known" for a screen reader (the list's note says it for
+ * everyone). */
 function PresenceBadge({ state, lastKnown = false }: { state: PresenceState['state']; lastKnown?: boolean }) {
   const p = PRESENCE[state]
   if (lastKnown) {
