@@ -21,12 +21,6 @@ export const AuditPage = () => (
   </NotYet>
 )
 
-export const InstancesPage = () => (
-  <NotYet as="h2" title="Instances" arrives="Step 1: instances and the live engine">
-    <p>Photon’s FusionPBX instances: health, load, versions, drift, and the phone systems each one holds.</p>
-  </NotYet>
-)
-
 export const UpstreamsPage = () => (
   <NotYet as="h2" title="Upstreams" arrives="Step 3: the builder">
     <p>PhotonVox Trunking’s upstreams (Hickory Telephone first), their order per call class, and their state on each instance.</p>

@@ -299,3 +299,24 @@
 @media (max-width: 520px) {
   .pv-ext-history li { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* The all-customers level and Platform (pages/Customers.tsx, pages/Platform.tsx, pages/Instances.tsx; docs/STEP5-PLAN.md §3.12, WP9):
+   a customer's line in cells, the totals above them, and each engine as a card. */
+.pv-totals { margin: 0 0 0.75rem; }
+.pv-customers td { vertical-align: top; }
+.pv-customers .pv-line-words { display: block; margin-top: 0.25rem; }
+.pv-problem-error { color: var(--sev-error); }
+.pv-problem-warning { color: var(--sev-warning); }
+.pv-platform-card { margin-bottom: 1rem; }
+.pv-platform-card .ph-kv { margin-bottom: 0.75rem; }
+.pv-sub { font-size: var(--fs-md); margin: 1rem 0 0.5rem; }
+.pv-mono { font-family: var(--font-mono); font-size: 0.75rem; overflow-wrap: anywhere; }
+.pv-maintenance { margin-top: 1rem; align-items: center; flex-wrap: wrap; }
+.pv-maintenance .ph-input { width: auto; }
+@media (max-width: 520px) {
+  .pv-platform-card .ph-kv { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .pv-platform-card .ph-kv dd { margin-bottom: 0.4rem; }
+}
+.pv-customers .ph-btn { white-space: nowrap; }
+.pv-cell-line { display: block; }
+.pv-customers td[data-label="Phones"] { white-space: nowrap; }

@@ -373,3 +373,146 @@ export interface Expectation {
   words: string
   choices: Expect[]
 }
+
+// ---- the all-customers level and Platform (STEP5-PLAN §3.12, WP9: api/app/monitor/customers.py, api/app/routes/monitor.py and
+// api/app/routes/platform.py) ----
+
+/** An engine's state as the monitor judged it (rules.INSTANCE_STATES). */
+export type InstanceState = 'ok' | 'engine_down' | 'blind' | 'unknown'
+
+/** One open problem in a customer's line, the most urgent first (the Dashboard's words). */
+export interface CustomerProblem {
+  id: string
+  kind: string
+  severity: 'error' | 'warning'
+  whose: Whose
+  words: string
+  since: string | null
+  site_name: string | null
+  cleared_at: string | null
+}
+
+/** One organization's line (GET /monitor/customers), for the sites the person may view the phone system at. `phones`' counts are null (not
+ *  known), never 0, while the snapshot can't be shown; `phones` is null before the phone system is published. `calling`: outside calls as
+ *  customers are told of them. `instance` and `carrier` are Photon staff's only (`?all=true`): absent for everyone else. */
+export interface CustomerLine {
+  id: string
+  name: string
+  slug: string | null
+  status: string
+  demo: boolean
+  access: { role: 'user' | 'admin' | 'owner'; source: 'direct' | 'partner'; scope: { all: true } | { sites: string[] } } | null
+  state: LineState
+  summary: string
+  view: MonitorView | null
+  phone_system: { status: string; version: number | null } | null
+  phones: { online: number | null; offline: number | null; unknown: number | null; total: number; no_phone: number } | null
+  calling: 'ok' | 'down' | 'unknown' | null
+  problems: CustomerProblem[]
+  open: number
+  sites: { id: string; name: string; state: LineState; summary: string }[]
+  last_change: { at: string; words: string } | null
+  instance?: { id: string; name: string; state: InstanceState } | null
+  carrier?: { state: 'up' | 'some_down' | 'down'; since: string | null } | null
+}
+
+/** GET /monitor/customers: every line, problems first, and the totals (the demo organization left out of them). */
+export interface CustomerLines {
+  as_of: string
+  customers: CustomerLine[]
+  totals: {
+    organizations: number
+    phone_systems: number
+    down: number
+    attention: number
+    problems: number
+    online: number | null
+    total: number | null
+    demo: number
+    state: LineState
+    summary: string
+  }
+}
+
+/** What the monitor last read of an engine. `lag_s`: how long ago (the collector's lag for it). */
+export interface InstanceHealth {
+  state: InstanceState
+  since: string | null
+  collected_at: string | null
+  lag_s: number
+  agent_ok: boolean
+  error: string | null
+  agent_version: string | null
+  operations: string[] | null
+  freeswitch: string | null
+  uptime_s: number | null
+  registrations: number | null
+  calls: number | null
+  profiles: { name: string; state: string }[]
+}
+
+/** A carrier gateway of the engine (`key`: PhotonVox's upstream or the engine's own gateway), or another gateway the engine reported (no
+ *  key). `down`: the rules' verdict after two reads. `stock`: numbers Photon holds in stock from that carrier. */
+export interface InstanceGateway {
+  key: string | null
+  gateway: string
+  profile: string | null
+  state: string | null
+  status: string | null
+  down: boolean | null
+  since: string | null
+  stock: number | null
+}
+
+/** One of Photon staff's open problems on an engine (an engine broken or restarted, an upstream down, PhotonVox unable to see it). */
+export interface StaffProblem {
+  id: string
+  kind: string
+  severity: 'error' | 'warning'
+  whose: Whose
+  words: string
+  since: string | null
+  cleared_at: string | null
+  told_at: string | null
+}
+
+/** GET /platform/instances: one engine. */
+export interface PlatformInstance {
+  id: string
+  name: string
+  region: string
+  role: 'active' | 'standby' | 'draining'
+  hostname: string
+  agent_kind: string | null
+  simulated: boolean
+  versions: Record<string, string>
+  maintenance_until: string | null
+  health: InstanceHealth | null
+  monitor: { pinging_profiles: string[]; trunk_profiles: Record<string, string>; app_profiles: string[]; required_profiles: string[]; live_every_s: number; own_login: boolean }
+  gateways: InstanceGateway[]
+  phone_systems: { total: number; published: number }
+  problems: StaffProblem[]
+}
+
+/** An alert email that failed (after its tries), from the last day. */
+export interface FailedMail {
+  id: string
+  created_at: string
+  audience: 'partner' | 'staff'
+  event: 'start' | 'recovery' | 'digest'
+  organization: string | null
+  to: string
+  subject: string
+  reason: string | null
+  tries: number
+  exempt: boolean
+}
+
+/** GET /platform/monitor: the monitor's own health, the alerts' mode, the emails that failed, the number stock, the fraud breaker. */
+export interface PlatformMonitor {
+  monitor: { state: 'running' | 'stopped' | 'never'; last_cycle_at: string | null; last_usage_at: string | null; host: string; lag_s: number | null; stale_after_s: number }
+  alerts: { mode: AlertMode; ops_email: boolean }
+  failed_mails: FailedMail[]
+  stock: { total: number; by_carrier: Record<string, number> }
+  fraud_breaker: { state: 'not_built'; words: string }
+}
