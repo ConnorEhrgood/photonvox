@@ -33,8 +33,7 @@ from app import audit, crypto
 from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
-from app.engine import defaults, domains, fusionpbx, instance as instance_settings, publish, upstreams, writer
-from app.engine import compare as rows_compare       # (this module has its own `compare`)
+from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
 from app.engine.compare import norm
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
@@ -370,14 +369,7 @@ def run_checks(agent: Agent, plan: Mapping[str, Any], t: fusionpbx.Target) -> Li
     return out
 
 
-def emergency_live(eng: Engine, plan: Mapping[str, Any], t: fusionpbx.Target) -> List[Dict[str, Any]]:
-    """911 and 933 as the engine's own dial plans take them, read back after a publish of an adopted domain (compare.emergency_live): the
-    hand-built dial plans and the engine's global ones are in the engine's rows, which the plan alone cannot show. Imported late: takeover
-    imports this module."""
-    from app.engine import takeover
-    with eng.connect() as conn:
-        export = takeover.read_domain(conn, plan["domain"])
-    return rows_compare.emergency_live(rows_compare.live_rows(export), t.domain_uuid, plan["domain"], plan, t.gateways)
+emergency_live = live911.read          # (a name of this module's own: the publish calls it, and the tests replace it for a history that predates it)
 
 
 def _write(db: Session, ps: PhoneSystem, instance: PbxInstance, plan: Optional[Mapping[str, Any]], eng: Engine, agent: Agent) -> writer.Result:
@@ -449,14 +441,31 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     except CompileError as e:
         return _fail(db, ps, v, f"not publishable: {e}", None)
     eng, agent = connect(instance)
+    guarded = bool(plan.get("adopted") and plan.get("protected"))
+    if guarded:
+        # The read of the engine's own dial plans, before anything is written: on the rows the write would leave there. A version that would
+        # leave 911 with a dial plan other than PhotonVox's emergency route (Emergency-911 still on, a hand-built dial plan ahead of it) is
+        # refused with the engine untouched: no write, no cache clear, nothing to put back.
+        try:
+            t = target(ps, instance, get_speech() is not None)
+            early = emergency_live(eng, plan, t, live911.written(plan, t, manifest(db, ps)))
+        except Exception as e:  # noqa: BLE001 - the engine could not be read: nothing has been written
+            db.rollback()
+            log.warning("the 911 read before publishing %s version %s failed: %s: %s", ps.id, v.number, type(e).__name__, e)
+            return _fail(db, ps, v, _plain(e), None)
+        if not all(r["ok"] for r in early):
+            bad = [r for r in early if not r["ok"]]
+            v.check = {"results": early, "at": utcnow().isoformat()}
+            return _fail(db, ps, v, f"{len(bad)} of {len(early)} checks failed; the first: {bad[0]['kind']} {bad[0]['number']}; "
+                         "refused before anything was written to the engine", None)
     try:
         _write(db, ps, instance, plan, eng, agent)
         db.commit()
         # An adopted domain has none of PhotonVox's check gates (decision 32): its first publish is proven by the compare and by test calls.
         t = target(ps, instance, get_speech() is not None)
         results = [] if plan.get("adopted") and not plan.get("protected") else run_checks(agent, plan, t) + fusionpbx.emergency_read(plan, t)
-        if plan.get("adopted") and plan.get("protected"):
-            results += emergency_live(eng, plan, t)         # its hand-built dial plans are in the engine's rows, not in the plan
+        if guarded:
+            results += emergency_live(eng, plan, t)         # read again from the engine as written: the proof is what the engine holds
     except Exception as e:  # noqa: BLE001 - the engine refused or failed: record it, put the previous version back
         db.rollback()
         # The details (SQL, addresses) go to the log for Photon staff; integrators read a sentence (security review L4).

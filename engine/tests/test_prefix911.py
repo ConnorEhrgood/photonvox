@@ -76,6 +76,7 @@ def test_two_runs_are_compared_form_by_form_and_only_the_forms_the_change_is_for
     v = p.verdict(before, after)
     assert v["forms"] == 3 and v["same"] == 1 and set(v["differ"]) == {"9911", "*870 after 911"}
     assert v["unexpected_changes"] == [] and v["no_prefix_forms_identical"] and v["nine_forms_still_unrouted"] == []
+    assert v["nine_forms_changed"] == ["9911"] and v["nine_forms_off_route"] == ["9911"]       # (no "911" among these forms to compare it with)
     assert v["differ"]["9911"] == {"what": "9 + 911", "before": "no dial plan | SIP 480 NORMAL_CLEARING",
                                    "after": "photonvox.emergency: bridge <gateway>/911 | SIP 484 INVALID_GATEWAY"}
     after["2125550123"] = run("2125550123", "photonvox.block", "hangup CALL_REJECTED", 603, "CALL_REJECTED", "ten digits")
@@ -83,6 +84,36 @@ def test_two_runs_are_compared_form_by_form_and_only_the_forms_the_change_is_for
     assert bad["unexpected_changes"] == ["2125550123"] and not bad["no_prefix_forms_identical"]
     assert p.verdict(before, before)["nine_forms_still_unrouted"] == ["9911"]
     assert p.compare_runs(before, before) == {"forms": 3, "same": 3, "differ": {}}
+
+
+def nine_world():
+    """The forms around a 9, as FreeSWITCH's log gave them: before the change and after it."""
+    plain = {"911": run("911", "photonvox.emergency", "bridge <gateway>/911", what="911"),
+             "2125550123": run("2125550123", "photonvox.national", "bridge <gateway>/2125550123", what="ten digits"),
+             "9100": run("9100", None, None, 480, "NORMAL_CLEARING", "9 + extension 100"),
+             "100": run("100", "local_extension", "bridge user/100", what="extension 100")}
+    before = {**plain, "9911": run("9911", None, None, 480, "NORMAL_CLEARING", "9 + 911"),
+              "92125550123": run("92125550123", None, None, 480, "NORMAL_CLEARING", "9 + ten digits")}
+    after = {**plain, "9911": run("9911", "photonvox.emergency", "bridge <gateway>/911", what="9 + 911"),
+             "92125550123": run("92125550123", "photonvox.national", "bridge <gateway>/2125550123", what="9 + ten digits"),
+             "9100": run("9100", None, None, 480, "NORMAL_CLEARING", "9 + extension 100")}
+    return before, after
+
+
+def test_a_9_form_that_changed_must_go_where_the_number_without_the_9_goes_and_one_that_did_not_must_be_a_documented_one():
+    """Review finding: any form labeled "9 ..." was an expected change, so a wrong route for 9100 or 9411 passed the verdict."""
+    before, after = nine_world()
+    v = p.verdict(before, after)
+    assert v["unexpected_changes"] == [] and set(v["nine_forms_changed"]) == {"9911", "92125550123"} and v["nine_forms_off_route"] == []
+    assert v["nine_forms_still_unrouted"] == ["9100"]
+    wrong = {**after, "9100": run("9100", "local_extension", "bridge user/100", what="9 + extension 100")}              # 9100 rings 100: expected by its label
+    v = p.verdict(before, wrong)
+    assert v["unexpected_changes"] == [] and v["nine_forms_off_route"] == [] and v["nine_forms_still_unrouted"] == []       # 9100 is no longer unrouted
+    off = {**after, "92125550123": run("92125550123", "photonvox.toll_free", "bridge <gateway>/2125550123", what="9 + ten digits")}
+    assert p.verdict(before, off)["nine_forms_off_route"] == ["92125550123"]                                       # another route than 2125550123's
+    digits = {**after, "9911": run("9911", "photonvox.emergency", "bridge <gateway>/933", what="9 + 911")}
+    assert p.verdict(before, digits)["nine_forms_off_route"] == ["9911"]                                           # other digits sent than 911's
+    assert p.NINE_UNROUTED == {"9100", "9900", "9411", "95550123", "99911", "91911"}
 
 
 def test_a_form_dialed_with_a_9_is_told_from_one_that_only_starts_with_it():
@@ -157,12 +188,48 @@ def test_the_rows_a_dry_run_named_are_compared_with_the_rows_the_publish_changed
     assert not got["match"] and len(got["written_not_named"]) == 2 and len(got["named_not_written"]) == 1
 
 
-def test_a_run_is_judged_by_what_it_has_to_show():
-    good = {"dry_run_wrote": {}, "dry_run_vs_publish": {"match": True}, "before_after": {"unexpected_changes": [], "forms": 1},
+def good_run():
+    return {"dry_run_wrote": {}, "dry_run_vs_publish": {"match": True},
+            "before_after": {"unexpected_changes": [], "forms": 1, "nine_forms_still_unrouted": sorted(p.NINE_UNROUTED), "nine_forms_changed": ["9911"],
+                             "nine_forms_off_route": []},
             "second_publish_wrote": {}, "undo_left_different": {}, "undo_vs_before": {"differ": {}}, "refused_publish_left_different": {},
-            "refused_vs_undone": {"differ": {}}, "redo_left_different_from_first": {}, "redo_vs_after": {"differ": {}}, "test_exit_code": "0"}
-    assert all(ok for _w, ok in p.assess(good)) and len(p.assess(good)) == 11
+            "refused_vs_undone": {"differ": {}},
+            "failed_e3_left_different": {"v_dialplans": [{"kind": "changed", "what": "Emergency-911", "columns": ["dialplan_enabled"]}]},
+            "failed_e3_vs_undone": {"differ": {"*870 after 911": {}, "*67911": {}}},
+            "redo_left_different_from_first": {}, "redo_vs_after": {"differ": {}}, "test_exit_code": "0"}
+
+
+def test_a_run_is_judged_by_what_it_has_to_show():
+    good = good_run()
+    assert all(ok for _w, ok in p.assess(good)) and len(p.assess(good)) == 15
     for key, bad in (("dry_run_wrote", {"v_dialplans": [1]}), ("dry_run_vs_publish", {"match": False}), ("before_after", {"unexpected_changes": ["911"]}),
-                     ("undo_vs_before", {"differ": {"9911": 1}}), ("test_exit_code", "1")):
+                     ("undo_vs_before", {"differ": {"9911": 1}}), ("test_exit_code", "1"),
+                     ("failed_e3_left_different", {}), ("failed_e3_left_different", {"v_dialplans": [{"kind": "changed", "what": "photonvox.national",
+                                                                                                         "columns": ["dialplan_xml"]}]}),
+                     ("failed_e3_vs_undone", {"differ": {"2125550123": {}, "*870 after 911": {}}}), ("failed_e3_vs_undone", {"differ": {}})):
         assert not all(ok for _w, ok in p.assess({**good, key: bad})), key
+    ba = good["before_after"]
+    for bad in ({**ba, "nine_forms_still_unrouted": ["9100", "9900"]}, {**ba, "nine_forms_still_unrouted": sorted(p.NINE_UNROUTED) + ["9988"]},
+                {**ba, "nine_forms_off_route": ["9911"]}, {**ba, "nine_forms_changed": []}):
+        assert not all(ok for _w, ok in p.assess({**good, "before_after": bad})), bad
     assert not any(ok for _w, ok in p.assess({}))              # nothing shown, nothing passed
+
+
+def test_what_the_runbook_quotes_is_read_from_the_files_the_run_kept(tmp_path):
+    import json
+    check = lambda kind, n, ok=True: {"kind": kind, "number": n, "ok": ok}          # noqa: E731
+    first = [check("inbound", str(i)) for i in range(5)] + [check(k, n) for k in ("emergency, read", "emergency, live read") for n in ("911", "933", "9911", "9933")]
+    drift = {k: [] for k in ("changed", "missing", "extra", "hand_built_changed", "standard_changed")}
+    dry = {"new_rows": 0, "changed_rows": 10, "would_write": [{}] * 10, "forms": {"forms": 55, "changed": {str(i): {} for i in range(13)}, "unchanged": {str(i): {} for i in range(42)}},
+           "emergency": [{"ok": True}] * 8}
+    files = {"change-dry-run": dry, "change-publish": {"state": "ready", "checks": first},
+             "refused-publish": {"state": "failed", "error": "2 of 4 checks failed", "checks": [check("emergency, live read", n, n in ("933", "9933")) for n in ("911", "933", "9911", "9933")]},
+             "failed-e3-publish": {"state": "failed", "error": "x; version 7 restored"}, "change-drift": drift, "undo-drift": drift}
+    for name, body in files.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(body))
+    got = p.facts(tmp_path)
+    assert got["change_dry_run"] == {"new_rows": 0, "changed_rows": 10, "would_write": 10, "forms": 55, "forms_changed": 13, "forms_unchanged": 42,
+                                     "emergency_results": 8, "emergency_all_ok": True}
+    assert got["change_publish"] == {"state": "ready", "checks": 13, "by_kind": {"inbound": 5, "emergency, read": 4, "emergency, live read": 4}, "all_ok": True}
+    assert got["refused_publish"]["failed"] == ["emergency, live read 911", "emergency, live read 9911"] and got["refused_publish"]["checks"] == 4
+    assert got["failed_e3_publish"]["error"].endswith("restored") and all(v == [] for v in got["drift_after_change"].values()) and len(got["drift_after_undo"]) == 5

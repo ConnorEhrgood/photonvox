@@ -75,7 +75,11 @@ folder holding `vox-db.dump.enc`; and `ssh prod "$VOX exec -T api python -m app.
 phones, enrollments) and the Phones pages, Step 5 (migrations 0015 and 0016, the new `monitor` service with alerts recorded and not sent,
 the pane, the PhotonConsole feed: "Step 5's checkpoints" below; this deploy is checkpoint A), add-domain (refused on live-a until step 26),
 the HUEPC branch (`import-routes`, `protect-unretire`, `standard-features`, the wider drift check, the publish's emergency read and row
-lock). It writes nothing on CT 600. From a clean checkout beside `photon-ui` (deploy.sh needs `../photon-ui`; the main working tree had
+lock). It writes nothing on CT 600. **From this deploy until step 13, every publish of HUEPC is refused** (this includes the customer API's
+publish and restore for HUEPC's admins): the new read of the engine's own dial plans finds Emergency-911 taking 911 on a transfer. It is
+refused before anything is written (the version is `failed`, its error ends "refused before anything was written to the engine"; the engine,
+its cache and PhotonVox's record of it are untouched), but HUEPC cannot change a greeting or a user in the meantime. So deploy this when step 13
+is scheduled, or tell Hickory's admins; and nobody should publish HUEPC in between by hand. From a clean checkout beside `photon-ui` (deploy.sh needs `../photon-ui`; the main working tree had
 another session's uncommitted edit on 2026-12-12):
 
 ```bash
@@ -154,8 +158,9 @@ the engine's own dial plans, from every extension, on a first hunt and on a tran
 differs from the one proved (an international country allowed, say), the dry run says so: more routes in the 10 rows. (If Connor chose "leave
 it", there is no publish; step 4's drift is the check.)
 Undo: block E3's undo (`protect-unretire`, the version before published again, one command on CT 600); drift `hand_built_changed` `[]` again.
-**Until this step is done, a publish of HUEPC fails its post-publish read** (the live read finds Emergency-911 taking 911 on a transfer), and
-the earlier version is put back: nobody publishes HUEPC between step 3 (the deploy) and this step; after the undo, the same holds.
+**Until this step is done, a publish of HUEPC is refused** (the live read finds Emergency-911 taking 911 on a transfer), before anything is
+written: nothing is put back because nothing was changed. **The undo is not a full return to the state before step 3**: it switches
+Emergency-911 on again, and the refusal applies again, so a publish of HUEPC (and step 16) waits for step 13 to be done again.
 
 **14. G1 + G2: the engine's global listen-in codes off** [quiet hour; both domains]. `*97<ext>` (intercept another extension's call, no
 PIN) and `*30<n>` (join conference n) are global dial plans reaching every domain, so HUEPC's features are not "without listen-in" until
@@ -167,7 +172,8 @@ drift `engine_listen_in` `[]`; `*97` alone still reaches voicemail. Undo: G1's (
 follows soon, run block P7 instead (step 26): it adds `backup`, `domain/add` and `domain/remove` in one go. Expected: `active`, the
 operations line. Undo: H4's (the `.bak-features-20261212` copy).
 
-**16. Change 2: the standard features without listen-in** [quiet hour; HUEPC's feature codes change]:
+**16. Change 2: the standard features without listen-in** [quiet hour; HUEPC's feature codes change; after step 13: with Emergency-911 still on,
+speed dial `*0` is one more transfer path into it, and every later publish of HUEPC is refused]:
 `ssh prod "$VOX exec -T api python -m app.manage add-standard-features $HUEPC"; echo "exit $?"`
 Expected: `exit 0`, `"outcome": "added"`, a backup (`<stamp>-pre-features-huepc…dump`, about 4.3 MB), `written` 22 dial plans and 178
 details, `cache cleared`, `"changed_elsewhere": []`; then drift all `[]` (`standard_changed` included). Exit 1 (`refused`/`undone`): nothing
@@ -540,7 +546,8 @@ publish: stop and look first. Undo: none (a read).
 Emergency-911** (every 911, dialed or transferred, then takes PhotonVox's emergency route with the 911 caller ID) **and set the site's
 outside-line digit to 9**: a 9 before a number is accepted, never needed (nothing dialed without it changes), and 9911 and 9933 reach the
 emergency route. Keeping Emergency-911 under PhotonVox's management is not offered: `import-routes` refuses it, and a publish with it kept
-fails its emergency read. Leaving it as it is means skipping E2-E3, and then every publish of HUEPC fails its read of the engine's own dial plans.
+fails its emergency read. Leaving it as it is means skipping E2-E3, and then every publish of HUEPC is refused by its read of the engine's own
+dial plans (before anything is written), for good, until the check itself is changed.
 
 **E2 dry run, then apply** (one change: retire Emergency-911, and the 9). Reads only; the document and the engine are not changed:
 
@@ -572,9 +579,10 @@ Then apply, in the draft only (no engine write):
 one: retiring is additive). Run again: the same, `"was": "9"` (nothing changes). Undo before E3: `protect-unretire $HUEPC Emergency-911`, and
 `protect-apply $HUEPC --outside-prefix none` (the draft's prefix cleared; nothing else needed).
 
-**E3 publish it, with the domain's checksums around it:**
+**E3 publish it, with the domain's checksums around it** (the first line records the version published now, which the undo needs):
 
 ```bash
+ssh prod "$VOX exec -T api python -m app.manage show $HUEPC" > ~/vox-takeover/data/show-pre-e3.json
 ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-pre-e3.txt
 ssh prod "$VOX exec -T api python -m app.manage publish $HUEPC '911 with a 9; Emergency-911 retired'"
 ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-post-e3.txt
@@ -586,22 +594,39 @@ Expected: `"state": "ready"`, 13 checks all `"ok": true` (4 numbers and a premiu
 (`engine_listen_in` still lists the two global codes until G1). Run the publish again: `ready`, and a checksum diff of nothing. On the restored
 copy: exactly those 10 rows changed in a snapshot of all 119 tables, the second publish changed none, drift 0; then every form as the
 dry run said (docs/ENGINE.md has the table), 911, `*870` after 911 and `*67911` all took `photonvox.emergency`, 9911 and 9933 too.
-If the publish says `"state": "failed"`: the read refused it and the version before is back on the engine (its checks are in the report): read
-the first failed check, then the drift; nothing needs undoing.
+
+**If the publish says `"state": "failed"`, do not stop at "nothing needs undoing": that is true of the first case only.** Read the version's
+`error` (`manage show $HUEPC`, the last of `versions`), then the drift, then decide:
+1. The error ends **"refused before anything was written to the engine"**: the read of the engine's own dial plans refused it (it names the form
+   and the dial plan). The engine, its cache and PhotonVox's record are as before the attempt: the checksum diff is empty. The retirement and
+   the prefix stay staged (protect-apply put them in the draft and the adoption, and a failed publish does not take them out): fix the cause
+   and run `publish` again, or take them out with E2's undo (`protect-unretire`, `protect-apply --outside-prefix none`).
+2. The error ends **"version N restored"** (N is the version before, as in `show-pre-e3.json`): the engine took E3's rows, something after the
+   write failed (the cache clear, one of the checks), and PhotonVox wrote version N back **from the adoption as it is now**. That adoption already
+   retires Emergency-911, so the engine now holds the old routes (no 9) and **Emergency-911 switched off**: neither the state before E3 nor E3.
+   911 itself is carried by `photonvox.emergency` (on a transfer too: `*870` after 911, `*67911`); 9911 and 9933 are still at 480, and 9911 on
+   a transfer now reaches nothing either (Emergency-911 took it before). On the restored copy exactly this was the result: one row different from
+   before the attempt (Emergency-911's `dialplan_enabled`), four re-entering forms different. `drift` shows it clean. Either run `publish` again once the cause is
+   gone (it writes E3 whole), or run the full undo below.
+3. The error says **"putting the previous version back failed too"**: the engine may hold E3's rows or the old ones, and FreeSWITCH's cache of
+   the dial plans may be stale. Do not retry blind: look at `drift` (`changed`, `missing`) and the checksum diff, then run `publish` again (it
+   writes everything and clears the cache) or the full undo below, and read the checksums again after.
 Check (Connor, optional, with Hickory's okay; **never 911, 933 or 988**): from a desk phone, your own mobile with a 9 first and again without it:
 both ring it, showing the church's number.
 
-**Undo of E2-E3, in this order** (a publish with Emergency-911 on fails its read, so the undo switches it on last):
+**Undo of E2-E3, in this order** (a publish with Emergency-911 on is refused, so the undo switches it on last):
 ```bash
 ssh prod "$VOX exec -T api python -m app.manage protect-unretire $HUEPC Emergency-911"
-ssh prod "$VOX exec -T api python -m app.manage republish $HUEPC <the version published before E3> 'undo: 911 with a 9'"
+V=$(python3 -c "import json,os; print(json.load(open(os.path.expanduser('~/vox-takeover/data/show-pre-e3.json')))['published_version'])")
+ssh prod "$VOX exec -T api python -m app.manage republish $HUEPC $V 'undo: 911 with a 9'"
 ssh py 'pct exec 600 -- bash -c "runuser -u postgres -- psql -d fusionpbx -v ON_ERROR_STOP=1 -qtAX -c \"update v_dialplans set dialplan_enabled = true, update_date = now() where dialplan_name = '\''Emergency-911'\'' and domain_uuid = (select domain_uuid from v_domains where domain_name = '\''huepc.pbx-pa.photoninfra.xyz'\'') and not dialplan_enabled returning dialplan_name\"; rm -f /var/cache/fusionpbx/dialplan.huepc.pbx-pa.photoninfra.xyz"'
 ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
 ```
-The version before E3 is `published_version` in `manage show $HUEPC` (note it before E3: production's number, not the copy's). Expected: `unretired`/`switch_on` with
-Emergency-911's id; `"state": "ready"` (9 checks); `Emergency-911`; drift all `[]` with `hand_built_changed` `[]`. On the restored copy: every row
-of every table as before E2, but for FusionPBX's dates (0 rows differ), every form as before (9911 and 9933 at 480 again). Until HUEPC is
-retired again, a publish of it fails its read (E1).
+`$V` is the version recorded by E3's first line, never a guess: a failed or retried E3 attempt takes version numbers of its own, and `republish`
+refuses a version that was not published (a failed or queued one: "version N is failed, not one that was published"). Expected:
+`unretired`/`switch_on` with Emergency-911's id; `"state": "ready"` (9 checks); `Emergency-911`; drift all `[]` with `hand_built_changed` `[]`.
+On the restored copy: every row of every table as before E2, but for FusionPBX's dates (0 rows differ), every form as before (9911 and 9933 at
+480 again). Until HUEPC is retired again, a publish of it is refused (E1). **This is not a full return to the state before step 3** (step 13).
 
 **G1 The engine's global listen-in codes switched off** (both domains: these are every domain's; FusionPBX's upgrade may switch them back
 on, which G2's baseline then reports). First read: `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select dialplan_name, dialplan_order, dialplan_enabled from v_dialplans where domain_uuid is null and dialplan_name in ('\''intercept-ext-polycom'\'', '\''nb-conference'\'')"'`

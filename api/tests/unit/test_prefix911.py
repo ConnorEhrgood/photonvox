@@ -182,7 +182,11 @@ def test_a_hand_built_dial_plan_ahead_of_it_fails_911_on_a_transfer_and_9911_whe
     # a global dial plan before it does the same
     assert not live(engine(good, row(60, "redial", HAND, domain=None, context="global")))[0]["ok"]
     # an extension's toll classes never change what 911 does: every enabled extension of the domain is read, the disabled and other domains' never
-    assert live(engine(good, row(5, "Emergency-911", HAND), extensions=()))[0]["ok"]            # no extension to read from: nothing to fail
+    # a domain with no enabled extension: no caller was read, which is not a pass (review finding): each declared form fails, the habit forms say nothing
+    none = live(engine(good, row(5, "Emergency-911", HAND), extensions=()))
+    assert [(r["number"], r["ok"]) for r in none] == [("911", False), ("933", False), ("9911", False), ("9933", False)]
+    assert all(r["got"] == "no enabled extension in the domain: no caller was read" for r in none)
+    assert [r["number"] for r in live(engine(good, extensions=()), None)] == ["911", "933"]
 
 
 def test_911_to_a_wrong_gateway_or_a_wrong_number_or_nowhere_fails_the_live_read():
@@ -202,6 +206,71 @@ def test_a_habit_form_the_site_does_not_declare_must_reach_no_other_dial_plan():
     got = live(engine(row(100, "photonvox.emergency", emergency_xml(GW["htc"])), hand), None)
     assert [(r["number"], r["ok"]) for r in got] == [("911", True), ("933", True), ("8911", False)]
     assert got[2]["got"] == "extension 100, on a transfer: Eight (order 5): bridge gateway/…/911"
+
+
+def gated(order, condition, name="Gated", extra="", continue_="false"):
+    """A hand-added dial plan that takes 911 (or 9911) when `condition` (a <condition .../> element's attributes) holds."""
+    return row(order, name, f'<extension name="{name}" continue="{continue_}"><condition field="destination_number" expression="^9?911$"/>'
+                            f'<condition {condition}><action application="bridge" data="sofia/gateway/0b5e8c1a-0000-4000-8000-0000000000b1/911"/>{extra}</condition></extension>')
+
+
+def test_a_condition_the_read_cannot_value_counts_as_holding_and_the_failure_says_which():
+    """Review finding: an unmodeled field read as empty, so a plan gated on one (a SIP header, a variable set before it) was read as not taking
+    the call and the read passed. The emergency read errs toward taking, as fusionpbx.answers() does."""
+    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
+    header = gated(5, 'field="${sip_h_X-Line}" expression="^church$"')
+    got = live(engine(good, header))
+    assert [(r["number"], r["ok"]) for r in got] == [("911", False), ("933", True), ("9911", False), ("9933", True)]
+    assert got[0]["got"] == ("extension 100: Gated (order 5): bridge gateway/…/911 (read as taking the call, on conditions this read cannot value: "
+                             "Gated (order 5): ${sip_h_X-Line})")
+    assert [(r["number"], r["ok"]) for r in live(engine(good, header), None)] == [("911", False), ("933", True), ("9911", False)]     # (9911: a habit form)
+    # the outbound reading the dry run prints is unchanged: it still says what it can value
+    plans = compare._plans(engine(good, header), D, NAME)
+    assert compare.takes(plans, "9911", "100", "national", False)[0] == "photonvox.emergency"
+    assert compare.takes(plans, "9911", "100", "national", False, assumed=[])[0] == "Gated"
+    # a condition on a field it can value is still evaluated, by its value
+    assert all(r["ok"] for r in live(engine(good, gated(5, 'field="${toll_allow}" expression="^never$"'))))
+    assert not live(engine(good, gated(5, 'field="${toll_allow}" expression="national"')))[0]["ok"]
+
+
+CALL_FORWARD = ('<extension name="call-forward-all" continue=""><condition field="${forward_all_enabled}" expression="true"/>'
+                '<condition field="${call_direction}" expression="^local$" break="on-true"><action application="set" data="x=1" inline="true"/>'
+                '<action application="transfer" data="${forward_all_destination} XML ${domain_name}"/></condition></extension>')
+
+
+def test_a_dial_plan_about_every_number_is_not_read_as_taking_911_on_a_condition_the_model_cannot_value():
+    """Found on the copy of live-a (2026-12-12): FusionPBX's standard call-forward-all gates on what was set for the called user and names no number,
+    so reading its unmodeled conditions as holding refused every publish, 8911 included. Only a dial plan about this number is read that way."""
+    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
+    assert all(r["ok"] for r in live(engine(good, row(515, "call-forward-all", CALL_FORWARD))))
+    generic = row(5, "Generic", '<extension name="Generic"><condition field="destination_number" expression="^(\\d+)$"/>'
+                                '<condition field="${sip_h_X-Line}" expression="x"><action application="bridge" data="sofia/gateway/g/${destination_number}"/>'
+                                '</condition></extension>')
+    assert all(r["ok"] for r in live(engine(good, generic)))                     # it names no number: it matches 2125550123 as it does 911
+    named = row(5, "Named", generic["dialplan_xml"].replace("^(\\d+)$", "^(?:9)?911$"))
+    assert not live(engine(good, named))[0]["ok"]
+    assert compare._names(__import__("xml.etree.ElementTree", fromlist=["x"]).fromstring('<extension><condition field="destination_number" expression="("/></extension>'), "911") is False
+
+
+def test_call_direction_is_empty_before_the_dial_plan_that_sets_it_and_unknown_after():
+    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
+    cond = 'field="${call_direction}" expression="^outbound$"'
+    assert all(r["ok"] for r in live(engine(good, gated(10, cond))))                # FreeSWITCH has set nothing yet: it does not take the call
+    assert all(r["ok"] for r in live(engine(good, gated(compare.CALL_DIRECTION_ORDER, cond))))
+    after = live(engine(good, gated(compare.CALL_DIRECTION_ORDER + 1, cond)))
+    assert [r["ok"] for r in after] == [False, True, False, True] and "${call_direction}" in after[0]["got"]
+    assert [compare._modeled(f, 30) for f in ("destination_number", "caller_id_number", "${user_exists}", "${toll_allow}", "${call_direction}", "${x}")] == [
+        True, True, True, True, False, False]
+
+
+def test_a_dial_plan_that_continues_but_carries_the_call_is_read_for_911():
+    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
+    sets_only = row(5, "sets", '<extension name="sets" continue="true"><condition field="destination_number" expression="^9?911$">'
+                                 '<action application="set" data="x=1"/></condition></extension>')
+    assert all(r["ok"] for r in live(engine(good, sets_only)))
+    carries = gated(5, 'field="${sip_h_X-Line}" expression="x"', name="Carries", continue_="true")
+    assert not live(engine(good, carries))[0]["ok"]
+    assert compare.takes(compare._plans(engine(good, carries), D, NAME), "911", "100", "", False)[0] == "photonvox.emergency"     # `outbound` skips it
 
 
 # ---- the dry run's words ----
@@ -306,6 +375,95 @@ def test_protect_apply_sets_the_prefix_in_the_draft_and_refuses_one_an_extension
     assert ps.draft == before                                     # nothing changed
     assert takeover.protect_apply(ps, export, [], "9")["outside_prefix"]["now"] == "9"
     assert takeover.protect_apply(ps, export, []) == {"protections": True, "retire": []}
+
+
+def test_a_dial_plan_switched_off_on_the_engine_is_not_retired_as_it_is():
+    """Review finding: a row read while switched off (the undo's switch-on not yet run) was kept as the copy a version without protections
+    switches back on, so it stayed off and its hash was wrong."""
+    export = hand_built_with_911()
+    proof = adoption_of(export)
+    ps = PS(proof["adoption"], proof["document"])
+    off = copy.deepcopy(export)
+    for r in off["tables"]["v_dialplans"]:
+        if r["dialplan_name"] == "Emergency-911":
+            r["dialplan_enabled"] = False
+    before = copy.deepcopy(ps.adoption)
+    with pytest.raises(takeover.TakeoverError, match="Emergency-911: switched off on the engine and not retired by PhotonVox: switch it on first"):
+        takeover.protect_apply(ps, off, ["Emergency-911"])
+    assert ps.adoption == before and not ps.draft.get("protections")                       # nothing changed
+    for spelled in ("true", "t", True):                                                  # however the engine's column was read
+        on = copy.deepcopy(export)
+        for r in on["tables"]["v_dialplans"]:
+            if r["dialplan_name"] == "Emergency-911":
+                r["dialplan_enabled"] = spelled
+        assert takeover.protect_apply(PS(copy.deepcopy(proof["adoption"]), copy.deepcopy(proof["document"])), on, ["Emergency-911"])["retire"] == ["Emergency-911"]
+
+
+def test_a_readoption_carries_the_protections_and_each_prefix_into_the_fresh_document():
+    export = hand_built_with_911()
+    fresh = adoption_of(export)["document"]
+    site = next(iter(fresh["sites"]))
+    assert not fresh.get("protections") and fresh["sites"][site].get("outside_prefix") is None            # what the importer finds
+    old = {**fresh, "protections": True, "sites": {site: {**fresh["sites"][site], "outside_prefix": "9"}}}
+    doc = takeover.with_draft_settings(old, fresh)
+    assert doc["protections"] is True and doc["sites"][site]["outside_prefix"] == "9" and fresh["sites"][site].get("outside_prefix") is None
+    assert {k: v for k, v in doc.items() if k not in ("protections", "sites")} == {k: v for k, v in fresh.items() if k not in ("protections", "sites")}
+    plain = takeover.with_draft_settings(fresh, fresh)                                                     # nothing set: nothing carried
+    assert not plain.get("protections") and plain["sites"][site].get("outside_prefix") is None
+    assert takeover.with_draft_settings(None, fresh)["sites"] == plain["sites"]
+    with pytest.raises(takeover.TakeoverError, match="the draft's site 'gone' sets the outside-line prefix '9'"):
+        takeover.with_draft_settings({"sites": {"gone": {"outside_prefix": "9"}}}, fresh)
+    ext = next(iter(fresh["users"]))
+    clash = copy.deepcopy(fresh)
+    clash["users"][ext]["extension"] = "850"
+    with pytest.raises(takeover.TakeoverError, match="starts an outside call, so no extension may start with it.*nothing changed"):
+        takeover.with_draft_settings({"sites": {site: {"outside_prefix": "8"}}}, clash)
+
+
+def test_what_a_publish_would_write_is_the_build_over_the_engines_rows_and_what_it_deletes():
+    from app.engine import live911
+    plan = plan_with("9")
+    built, gone = live911.written(plan, TARGET, [])
+    assert gone == set() and any(r["dialplan_name"] == "photonvox.emergency" for r in built.rows["v_dialplans"])
+    old = {"table": "v_dialplans", "uuid": "0b5e8c1a-0000-4000-8000-0000000000ff", "hash": "x"}
+    kept = {"table": "v_dialplans", "uuid": built.rows["v_dialplans"][0]["dialplan_uuid"], "hash": "y"}
+    assert live911.written(plan, TARGET, [old, kept])[1] == {("v_dialplans", old["uuid"])}
+
+
+def test_the_rows_after_a_write_are_the_engines_with_the_build_over_them(monkeypatch):
+    """`live911.read` with `after`: the build's rows win column by column, the deleted rows are gone, the rest of the engine's rows stay."""
+    from app.engine import live911, takeover as tk
+    plan = plan_with("9")
+    built, _gone = live911.written(plan, TARGET, [])
+    emergency = next(r for r in built.rows["v_dialplans"] if r["dialplan_name"] == "photonvox.emergency")
+    engine_rows = {"tables": {"v_dialplans": [
+        {**emergency, "dialplan_enabled": False, "dialplan_xml": "old"},                     # the build's row of the same id: replaced
+        {**HAND_ROW, "dialplan_name": "Emergency-911"},                                       # a hand-built one: stays
+        {**HAND_ROW, "dialplan_uuid": "gone", "dialplan_name": "Deleted by the write"}], "v_extensions": []}}
+    seen = {}
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Eng:
+        def connect(self):
+            return Conn()
+    monkeypatch.setattr(tk, "read_domain", lambda conn, domain: engine_rows)
+    monkeypatch.setattr(compare, "emergency_live", lambda rows, d, n, p, g: seen.update(rows=rows, d=d, n=n) or ["result"])
+    assert live911.read(Eng(), plan, TARGET, (built, {("v_dialplans", "gone")})) == ["result"]
+    names = {r["dialplan_name"] for k, r in seen["rows"].items() if k.startswith("v_dialplans:")}
+    assert "Emergency-911" in names and "Deleted by the write" not in names and seen["rows"][f"v_dialplans:{emergency['dialplan_uuid']}"]["dialplan_xml"] == emergency["dialplan_xml"]
+    assert seen["rows"][f"v_dialplans:{emergency['dialplan_uuid']}"]["dialplan_enabled"] == emergency["dialplan_enabled"] and seen["d"] == TARGET.domain_uuid
+    live911.read(Eng(), plan, TARGET)                                                           # now: the engine's rows as they are
+    assert "Deleted by the write" in {r["dialplan_name"] for k, r in seen["rows"].items() if k.startswith("v_dialplans:")}
+
+
+HAND_ROW = {"dialplan_uuid": "0b5e8c1a-0000-4000-8000-0000000000aa", "domain_uuid": D, "dialplan_context": NAME, "dialplan_name": "x", "dialplan_order": 5,
+            "dialplan_xml": HAND, "dialplan_enabled": True}
 
 
 def test_the_rows_a_publish_would_write_are_named_one_by_one():

@@ -1033,12 +1033,14 @@ before/after table of every form: docs/ENGINE.md, "HUEPC: 911 with a 9"; product
 - **A new post-publish read of the engine's own dial plans** (`emergency, live read`; adopted and protected domains): 911 and 933 and each
   declared form, from every enabled extension, on a first hunt and on a transfer, must be taken by `photonvox.emergency` alone, sending exactly
   911 or 933. It refuses a publish that leaves Emergency-911 on (the plan's own read passes it): proved on the copy. **Consequence for Connor:**
-  from the deploy until E2-E3 is done (and again after an undo), a publish of HUEPC fails and the version before is put back; nothing publishes it.
+  from the deploy until E2-E3 is done (and again after an undo), a publish of HUEPC is refused; nothing publishes it. (Revised the same night after
+  the review: the read now runs before the write, so the refusal writes nothing; see "Review fixes" below.)
 - **Proved, closed network, FreeSWITCH's dial plan log, SIPp phones registered:** before/after for 57 forms (all without a 9 identical; the 9
   forms where the rest goes; 911 by transfer now `photonvox.emergency`); the dry run wrote nothing (119 tables identical) and named 10 rows,
   the rows the publish then changed (checked by the script); apply, publish and the drift check run twice without change; undo (unretire,
   republish, the one command): every table as before but for dates, every form as before; the prefix without the retirement refused by the
-  live read (2 of 13 checks), nothing changed; the change again after the undo: the same.
+  live read (this run: "2 of 13 checks"; since the review fixes the read refuses before the write: "2 of 4"), nothing changed; the change again
+  after the undo: the same.
 - **Not changed, found:** no seven-digit route (before or after; 724 needs ten digits), 211/511/811/411/611 not routed (decision 33), 9 before an
   extension or the menu is not routed.
 - **Tests:** `tests/unit/test_prefix911.py` (the optional-prefix property, the read, the commands, the rows named), `engine/tests/test_prefix911.py`
@@ -1047,3 +1049,42 @@ before/after table of every form: docs/ENGINE.md, "HUEPC: 911 with a 9"; product
 - **Cleaned up:** the engine, its network, the dump copy, the snapshots (with SIP passwords), the test database and image on LXC 800; the
   customer data copies on the runner stay only in `~/backups` and `~/vox-takeover` where they were. Kept: the scripts, the results (no secrets).
 
+### 2026-12-12 (night) — HUEPC 911 with a 9: the review's nine findings (same branch, `hickory/prefix-911`)
+
+An independent review of the branch upheld nine findings; all are fixed or answered here, and what touched routing was proved again on a scratch
+engine (a fresh `vox-scratch-p911`, the same 2026-11-13 dump, closed network, nothing dialed; 15 of 15 held; the results are kept in
+`~/vox-p911/results/`). CT 600, production's PhotonVox, CT 610 (A1's Step 5 verification) and DNS were not touched; the one read of CT 610 was a
+list of its domains, dial plan names and gateway names (read only), to see whether its HUEPC copy could stand in for the dump: it could not (it
+already holds PhotonVox's routes).
+
+- **readopt dropped the protections flag and the prefix (medium):** `takeover.with_draft_settings` carries the flag and each site's prefix from the
+  draft into the importer's fresh document (refused when an extension now starts with the prefix), and a retired dial plan is no longer listed
+  as a watched extra after a readoption. Tests: `test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired` (publish after it: the
+  emergency reads run, Emergency-911 and the earlier five stay off) and the unit tests. Not done: the finding's last idea, failing a protected
+  publish when the draft was protected and is published unprotected: `republish` of the takeover's version (an undo) is exactly that.
+- **The emergency read could pass without evaluating a plan (low):** for a dial plan about the number, a condition on a field the read cannot value
+  now counts as holding and the failure names it, a dial plan that continues is read like any other, and a domain with no enabled extension fails.
+  **The run found the finding's literal fix wrong**: applied to every dial plan it refused the real copy's publish at 8911 (FusionPBX's standard
+  `call-forward-all` gates on `${forward_all_enabled}` and names no number), so it applies to dial plans about the number only (`compare._names`).
+- **The scratch verdict accepted any wrong "9 ..." route (low):** the script now requires the six unrouted 9-forms to be exactly the documented list
+  and each changed 9-form to go where the number without the 9 goes. Tests in `engine/tests/test_prefix911.py`.
+- **A failed E3 did not put the version before back in full (medium):** true, and not new code to fix: the restore writes the version before from the
+  adoption as it now is, which already retires Emergency-911. DEPLOY.md's E3 says so now (three cases, by the error's last words, with what each
+  leaves), and a proof retires Emergency-911 and then fails the publish after its write (the cache clear): the copy ends with Emergency-911 off and
+  the old routes, one row different, four re-entering forms different (docs/ENGINE.md, "Proofs"). Also in `tests/api/test_takeover.py`.
+- **The live read made every HUEPC publish a write, fail, restore (medium):** the read now runs first, on the rows the write would leave
+  (`app/engine/live911.py`); a refusal writes nothing and clears nothing, and the second read after the write stays as the proof of what the engine
+  holds. The runbook says what remains true: from the deploy until step 13, and again after an undo, HUEPC's publishes are refused (the undo is not a full
+  return to before step 3); step 16 follows step 13. Whether to soften that is Connor's decision (below).
+- **protect-apply after an undo recorded the off row (low):** `protect` and `protect-apply` refuse a dial plan that is switched off on the engine and
+  not already retired, saying to switch it on first. Test: `test_protect_apply_after_an_undo_waits_for_the_switch_on`.
+- **The undo needed the pre-E3 version, never recorded (low):** E3's first line is `manage show`, the undo reads `published_version` from that file,
+  and `manage republish` refuses a version that is not `ready` or `superseded`.
+- **Docs cited numbers no log held (medium):** the run kept its files; `facts` in `results.json` and the test's assertions now cover 13 checks and
+  their kinds, the refusal's error, the drift's five lists, 119 tables, 55 forms (13 changed, 42 unchanged), 57 placed (16 differ, 41 same). The "2 of 13"
+  of the first run is "2 of 4" now (the read is made on its own, before the write). ENGINE.md says which run holds which number.
+- **The 911-deciding evaluator was outside the CRITICAL list (low):** `app/engine/compare.py` and the new `app/engine/live911.py` (the read's rows,
+  moved out of `service.py` so the list can hold it) are on `check_critical.py`'s list, and BUILD-GUIDE §7 names them.
+- **Tests:** unit (`test_prefix911.py`, 8 new), API (`test_takeover.py`, 7 new), the proof's test and the script's tests. With the readoption,
+  the switched-off check, the refusal before the write, the republish check, the assumption and the empty-domain rules taken out together, the new
+  tests for them failed (the failed-E3 one pins what happens and passes either way).

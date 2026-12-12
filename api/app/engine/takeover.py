@@ -141,12 +141,40 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
         raise TakeoverError("the phone system has no site, or the instance no upstream")
     proof = prove(export, str(ps.id), site, upstream)
     kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows", "outside", "kept")}
-    # A hand-built dial plan PhotonVox keeps (import-routes-apply) is managed, not a watched extra, whatever the importer finds.
-    extras = {k: v for k, v in proof["adoption"]["extras"].items() if k not in (kept.get("kept") or {})}
-    ps.adoption, ps.draft = {**proof["adoption"], "extras": extras, **kept}, proof["document"]
+    # A hand-built dial plan PhotonVox keeps (import-routes-apply) is managed, not a watched extra, whatever the importer finds; one it
+    # retired (protect-apply) is managed too, off while protected and on again by a version without protections.
+    managed = set(kept.get("kept") or {}) | {f"v_dialplans:{u}" for u in kept.get("retire") or []}
+    extras = {k: v for k, v in proof["adoption"]["extras"].items() if k not in managed}
+    document = with_draft_settings(ps.draft, proof["document"])
+    ps.adoption, ps.draft = {**proof["adoption"], "extras": extras, **kept}, document
     db.flush()
     return {"objects": proof["objects"], "rows": proof["rows"], "extras": proof["extras"], "understanding": proof["understanding"],
             "report": proof["report"]}
+
+
+def with_draft_settings(old: Optional[Mapping[str, Any]], fresh: Mapping[str, Any]) -> Dict[str, Any]:
+    """The importer's fresh document with what the operator set on the draft that the engine cannot show it: the protections flag and each
+    site's outside-line prefix. Without them a readoption would quietly turn a protected draft back into an unprotected one: the retired dial
+    plans go back to the state stored for them, the routes PhotonVox generates are no longer generated, and 9-911 is gone, while the next
+    publish still ends `ready` (an unprotected adopted publish runs no emergency read). Refused when a prefix would now start an extension
+    (the engine has one since)."""
+    old = old or {}
+    out: Dict[str, Any] = dict(fresh)
+    if old.get("protections"):
+        out["protections"] = True
+    sites = {k: dict(v) for k, v in (out.get("sites") or {}).items()}
+    for key, was in (old.get("sites") or {}).items():
+        if not was.get("outside_prefix"):
+            continue
+        if key not in sites:
+            raise TakeoverError(f"the draft's site {key!r} sets the outside-line prefix {was['outside_prefix']!r}, and the engine's domain no longer "
+                                "gives a site of that name: nothing changed")
+        sites[key]["outside_prefix"] = was["outside_prefix"]
+    out["sites"] = sites
+    clash = [p for p in document_problems(Document.model_validate(out)) if p.code == "extension_prefix"]
+    if clash:
+        raise TakeoverError(f"{clash[0].message} ({clash[0].path}); nothing changed")
+    return out
 
 
 def retire_ids(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) -> List[str]:
@@ -270,6 +298,12 @@ def _retiring(adoption: Mapping[str, Any], export: Mapping[str, Any], ids: List[
     already = set(adoption.get("retire") or [])          # kept as they were when retired (switched on): the row on the engine now is switched off
     rows = {f"v_dialplans:{r['dialplan_uuid']}": r for r in export["tables"].get("v_dialplans") or []
             if r["dialplan_uuid"] in ids and r["dialplan_uuid"] not in already}
+    off = sorted(r["dialplan_name"] for r in rows.values() if r.get("dialplan_enabled") not in (True, "true", "t"))
+    if off:
+        # The copy kept here is what a version without protections switches back on: a row read while switched off (the undo's first two
+        # commands done, its switch-on not yet) would be kept as off, and stay off for good, with a wrong hash for the drift check.
+        raise TakeoverError(f"{', '.join(off)}: switched off on the engine and not retired by PhotonVox: switch it on first (docs/DEPLOY.md, the "
+                            "undo's last command), then retire it; nothing changed")
     extras = {k: v for k, v in (adoption.get("extras") or {}).items() if k.split(":", 1)[1] not in ids}
     retire = list(dict.fromkeys(list(adoption.get("retire") or []) + list(ids)))
     return {**adoption, "retire": retire, "retired_rows": {**(adoption.get("retired_rows") or {}), **rows}, "extras": extras}

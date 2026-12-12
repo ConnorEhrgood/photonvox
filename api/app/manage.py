@@ -712,6 +712,9 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                                                              PhoneSystemVersion.number == int(number))).scalar_one_or_none()
             if old is None:
                 raise SystemExit(f"this phone system has no version {number}")
+            if old.state not in ("ready", "superseded"):
+                # As the API's restore route: only a version that was published and went live is an undo's target (a failed one never did).
+                raise SystemExit(f"version {number} is {old.state}, not one that was published: nothing changed")
             _not_busy(s, ps)
             ps.draft = old.document                 # the draft too: the next publish does not bring back what was undone
             v = service.queue(s, ps, old.document, None, OPERATOR, note)

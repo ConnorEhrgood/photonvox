@@ -493,7 +493,8 @@ R3 adds texting and chat to the app (one conversation model with the web app).
   in phase A, device enrollment and sign-out, the gateway's device authentication, the app's emergency `route()` function and its 911
   location rules; in Step 5, the monitor's rules (what customers and staff are told), its classification of registrations and its stored
   state, the pane, the phone level and the all-customers level, alerts (who is emailed what, when), integration tokens and the PhotonConsole
-  feed. The list in force is `api/tests/check_critical.py`'s.
+  feed; and, since the 911-with-a-9 review, the read of the engine's own dial plans that decides whether a version leaves 911 with
+  PhotonVox's emergency route (`app/engine/compare.py`, `app/engine/live911.py`). The list in force is `api/tests/check_critical.py`'s.
 - Every API route has a tenant-isolation test and a site-scope test where scopes apply.
 - **Calls are tested with calls:** each outcome and each routing rule has a SIPp scenario on the staging instance; "911 still passes while
   blocked" and the fraud scenarios are permanent tests.

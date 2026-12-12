@@ -335,6 +335,9 @@ def compare_runs(a: Dict[str, Dict[str, Any]], b: Dict[str, Dict[str, Any]]) -> 
 # The forms the change is meant to change: a 9 before a number (the label says so), and a call that re-enters the dial plans with 911 or 9911
 # (redial, hide caller ID: Emergency-911 took it, photonvox.emergency does). Every other form must route exactly as before.
 REENTER = {"*67911", "*679911", "*870 after 911", "*870 after 9911"}
+# A 9 before something that never routed stays unrouted (docs/ENGINE.md): an extension, the main menu, 411, seven digits, and the two that are
+# no form (9 9 + 911, 9 1 + 911). Named here, so a run that routes one of them, or stops listing one, fails.
+NINE_UNROUTED = {"9100", "9900", "9411", "95550123", "99911", "91911"}
 
 
 def expected(a: Dict[str, Dict[str, Any]], n: str) -> Optional[str]:
@@ -347,11 +350,16 @@ def expected(a: Dict[str, Dict[str, Any]], n: str) -> Optional[str]:
 
 def verdict(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Before against after: every form that differs is one the change is meant to change (expected), and every other form is the same.
-    `nine_forms_still_unrouted`: a 9 before something that never routed (an extension, 411, seven digits) stays unrouted."""
+    `nine_forms_still_unrouted`: the forms with a leading 9 that did not change. `nine_forms_changed`: those that did, and
+    `nine_forms_off_route`: of those, the ones that do not go where the same number without the 9 goes after the change (the same dial plan
+    running the same action, the same answer): a wrong route for 9100 or 99911, say, is expected by its label but is listed here."""
     c = compare_runs(before, after)
     unexpected = [n for n in c["differ"] if expected(before, n) is None]
-    left = [n for n in before if expected(before, n) == "dialed with a leading 9" and n not in c["differ"]]
-    return {**c, "unexpected_changes": unexpected, "nine_forms_still_unrouted": left,
+    nine = [n for n in before if expected(before, n) == "dialed with a leading 9"]
+    left = [n for n in nine if n not in c["differ"]]
+    changed = [n for n in nine if n in c["differ"]]
+    off = [n for n in changed if n[1:] not in after or key(after[n]) != key(after[n[1:]])]
+    return {**c, "unexpected_changes": unexpected, "nine_forms_still_unrouted": left, "nine_forms_changed": changed, "nine_forms_off_route": off,
             "no_prefix_forms_identical": not unexpected}
 
 
@@ -368,19 +376,52 @@ def report(res: Dict[str, Any], out: Path) -> None:
 def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
     """What the run has to show, each as a yes or a no."""
     ba = res.get("before_after", {})
+    failed_rows = res.get("failed_e3_left_different")
     return [
         ("the dry run wrote nothing (every table the same before and after it)", res.get("dry_run_wrote") == {}),
         ("the rows the dry run named are the rows the publish changed", bool(res.get("dry_run_vs_publish", {}).get("match"))),
         ("every form that changed is one the change is for (a 9 before a number, 911 by a transfer)", ba.get("unexpected_changes") == [] and bool(ba)),
+        ("a 9 before an extension, the menu, 411, seven digits (and 99911, 91911) still routes nowhere: exactly those six",
+         ba.get("nine_forms_still_unrouted") is not None and set(ba["nine_forms_still_unrouted"]) == NINE_UNROUTED),
+        ("every form with a 9 that changed goes where the number without the 9 goes (the same dial plan, the same action)",
+         bool(ba.get("nine_forms_changed")) and ba.get("nine_forms_off_route") == []),
         ("a second publish wrote nothing", res.get("second_publish_wrote") == {}),
         ("the undo left every table as before (dates excepted)", res.get("undo_left_different") == {}),
         ("the undo left every form as before", res.get("undo_vs_before", {}).get("differ") == {}),
         ("the refused publish left every table as before", res.get("refused_publish_left_different") == {}),
         ("the refused publish left every form as before", res.get("refused_vs_undone", {}).get("differ") == {}),
+        ("a publish that failed after its write (the cache clear), with Emergency-911 retired, put the version before back with Emergency-911 "
+         "off and nothing else different from before it",
+         failed_rows == {"v_dialplans": [{"kind": "changed", "what": "Emergency-911", "columns": ["dialplan_enabled"]}]}),
+        ("after that, only the calls that re-enter the dial plans with 911 differ (Emergency-911 is off), and 911 by a transfer takes the emergency route",
+         bool(res.get("failed_e3_vs_undone")) and set(res["failed_e3_vs_undone"]["differ"]) <= REENTER
+         and "*870 after 911" in res["failed_e3_vs_undone"]["differ"]),
         ("the change again gave the same tables as the first time", res.get("redo_left_different_from_first") == {}),
         ("the change again gave the same forms as the first time", res.get("redo_vs_after", {}).get("differ") == {}),
         ("the test's own assertions all held", res.get("test_exit_code") == "0"),
     ]
+
+
+def facts(out: Path) -> Dict[str, Any]:
+    """The numbers docs/DEPLOY.md and docs/ENGINE.md quote, read from the files this run kept beside its results (the test's own dumps), so what
+    the docs say can be checked against a file that is still there."""
+    def load(name: str) -> Any:
+        return json.loads((out / f"{name}.json").read_text())
+    first, refused, failed = load("change-publish"), load("refused-publish"), load("failed-e3-publish")
+    dry = load("change-dry-run")
+    forms_ = dry["forms"]
+    count: Dict[str, int] = {}
+    for c in first["checks"]:
+        count[c["kind"]] = count.get(c["kind"], 0) + 1
+    bad = [f"{c['kind']} {c['number']}" for c in refused["checks"] if not c["ok"]]
+    keys = ("changed", "missing", "extra", "hand_built_changed", "standard_changed")
+    return {"change_dry_run": {"new_rows": dry["new_rows"], "changed_rows": dry["changed_rows"], "would_write": len(dry["would_write"]),
+                               "forms": forms_["forms"], "forms_changed": len(forms_["changed"]), "forms_unchanged": len(forms_["unchanged"]),
+                               "emergency_results": len(dry["emergency"]), "emergency_all_ok": all(e["ok"] for e in dry["emergency"])},
+            "change_publish": {"state": first["state"], "checks": len(first["checks"]), "by_kind": count, "all_ok": all(c["ok"] for c in first["checks"])},
+            "refused_publish": {"state": refused["state"], "error": refused["error"], "checks": len(refused["checks"]), "failed": bad},
+            "failed_e3_publish": {"state": failed["state"], "error": failed["error"]},
+            "drift_after_change": {k: load("change-drift")[k] for k in keys}, "drift_after_undo": {k: load("undo-drift")[k] for k in keys}}
 
 
 def run(out_dir: str) -> int:
@@ -418,7 +459,7 @@ def run(out_dir: str) -> int:
 
     snaps: List[str] = []
     try:
-        for name in ("s0", "s1", "s2", "s3", "d1", "s4", "f1", "s6"):
+        for name in ("s0", "s1", "s2", "s3", "d1", "s4", "f1", "f2", "s6"):
             wait(name)
             t0 = time.time()
             print(f"== {name}")
@@ -435,6 +476,7 @@ def run(out_dir: str) -> int:
                 snap(name)
                 snaps.append(name)
             if name == "s0":
+                res["tables_in_a_snapshot"] = int(sql("select count(*) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'"))
                 res["before"] = run_forms("before")
             elif name in ("s2", "s4", "s6"):
                 res["after" if name == "s2" else "undone" if name == "s4" else "again"] = run_forms(name)
@@ -457,6 +499,10 @@ def run(out_dir: str) -> int:
                 res["refused_publish_left_different"] = snapdiff("s4", "f1")
                 res["refused_forms"] = run_forms("f1")
                 res["refused_vs_undone"] = compare_runs(res["undone"], res["refused_forms"])
+            elif name == "f2":
+                res["failed_e3_left_different"] = snapdiff("s4", "f2")
+                res["failed_e3_forms"] = run_forms("f2")
+                res["failed_e3_vs_undone"] = compare_runs(res["undone"], res["failed_e3_forms"])
             elif name == "s6":
                 res["redo_left_different_from_first"] = snapdiff("s2", "s6")
             report(res, out)
@@ -471,13 +517,14 @@ def run(out_dir: str) -> int:
         for f in lxc(f"ls {DIR}/out").split():
             (out / f).write_text(lxc(f"cat {DIR}/out/{f}"))
         res["test_exit_code"] = code
+        res["facts"] = facts(out)
         res["assessment"] = [{"what": w, "ok": ok} for w, ok in assess(res)]
         report(res, out)
         for w, ok in assess(res):
             print(f"{'ok  ' if ok else 'FAIL'} {w}")
         return 0 if all(ok for _w, ok in assess(res)) else 1
     except BaseException as e:
-        for n in ("s0", "s1", "s2", "s3", "d1", "s4", "f1", "s6"):
+        for n in ("s0", "s1", "s2", "s3", "d1", "s4", "f1", "f2", "s6"):
             lxc(f"test -f {DIR}/sync/{n}.ready && ! test -f {DIR}/sync/{n}.go && echo 'failed: {type(e).__name__}' > {DIR}/sync/{n}.go", check=False)
         report(res, out)
         raise
