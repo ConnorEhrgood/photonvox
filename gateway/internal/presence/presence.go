@@ -311,7 +311,7 @@ func (h *Hub) activateLocked(d *domain, w Watcher, tellStale bool) (protocol.Pre
 	states := d.list()
 	snap := protocol.PresenceSnapshot{States: states[:min(len(states), SnapshotMax)], Parked: slices.Clone(d.parked)}
 	if len(states) > SnapshotMax {
-		wt.queue(states[SnapshotMax:], nil, false)
+		wt.queue(states[SnapshotMax:], nil, false, nil)
 	}
 	go h.send(wt)
 	h.log.Info("presence watched", "event", "presence_watch", "device", logx.Device(w.Device()), "org_id", w.Org(), "states", len(states),
@@ -404,8 +404,9 @@ func (h *Hub) poll(d *domain) {
 		if stale {
 			h.log.Warn("presence: the states are out of date; watchers are told they are the last known", "event", "presence_stale",
 				"domain", d.name, "watchers", len(targets), "last_ok_s", int(now.Sub(d.okAt)/time.Second))
+			yes := true
 			for _, wt := range targets {
-				wt.queueStale(true)
+				wt.queue(nil, nil, false, &yes)
 			}
 		}
 		return
@@ -426,15 +427,14 @@ func (h *Hub) poll(d *domain) {
 		h.log.Warn("presence: more extensions than presence holds; the rest are left out", "event", "presence_too_many", "domain", d.name,
 			"max", MaxStates)
 	}
+	var current *bool // current again: told with this poll's changes, in one message
 	if wasStale {
-		for _, wt := range targets {
-			wt.queueStale(false) // with this poll's changes, queued next: one message
-		}
+		current = new(bool)
 	} else if len(changes) == 0 && !moved {
 		return
 	}
 	for _, wt := range targets {
-		wt.queue(changes, parked, moved)
+		wt.queue(changes, parked, moved, current)
 	}
 }
 
@@ -559,8 +559,10 @@ type watcher struct {
 	told      bool
 }
 
-// queue merges changes (and the parked list, when withParked) into what wt has not sent yet, and wakes its sender.
-func (wt *watcher) queue(changes []protocol.PresenceState, parked []protocol.ParkedCall, withParked bool) {
+// queue merges changes (and the parked list, when withParked) into what wt has not sent yet, with whether its states are the last known
+// (stale, when not nil: told only to a watch that asked for it), and wakes its sender. One call is one message, unless the sender takes the
+// queue between two calls.
+func (wt *watcher) queue(changes []protocol.PresenceState, parked []protocol.ParkedCall, withParked bool, stale *bool) {
 	wt.mu.Lock()
 	for _, c := range changes {
 		wt.changes[c.Extension] = c
@@ -568,20 +570,9 @@ func (wt *watcher) queue(changes []protocol.PresenceState, parked []protocol.Par
 	if withParked {
 		wt.parked, wt.parkedSet = parked, true
 	}
-	wt.mu.Unlock()
-	select {
-	case wt.wake <- struct{}{}:
-	default:
+	if stale != nil && wt.tellStale {
+		wt.stale, wt.staleSet = *stale, true
 	}
-}
-
-// queueStale tells a watch that asked for it whether its states are the last known (stale) or current again, and wakes its sender.
-func (wt *watcher) queueStale(stale bool) {
-	if !wt.tellStale {
-		return
-	}
-	wt.mu.Lock()
-	wt.stale, wt.staleSet = stale, true
 	wt.mu.Unlock()
 	select {
 	case wt.wake <- struct{}{}:
@@ -600,8 +591,8 @@ func (wt *watcher) take() []protocol.Presence {
 	parked, withParked := wt.parked, wt.parkedSet
 	var stale *bool
 	if wt.staleSet && wt.stale != wt.told {
-		stale = &wt.stale
-		wt.told = wt.stale
+		v := wt.stale // a copy: the message is written after the lock is let go
+		stale, wt.told = &v, v
 	}
 	wt.changes, wt.parked, wt.parkedSet, wt.staleSet = map[string]protocol.PresenceState{}, nil, false, false
 	wt.mu.Unlock()
