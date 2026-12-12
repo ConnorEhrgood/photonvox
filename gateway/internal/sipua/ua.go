@@ -53,7 +53,7 @@ type Timings struct {
 	BackoffMax time.Duration // doubling up to 10 s
 	Request    time.Duration // a request's wait for its final response (10 s)
 	Pace       time.Duration // REGISTERs start at least this far apart across the instance (20 ms: 50 a second)
-	ACK        time.Duration // how long a 2xx is sent again while no ACK comes (64 × T1 = 32 s)
+	ACK        time.Duration // how long a 2xx is sent again while no ACK comes, and a re-INVITE's transaction runs at most (64 × T1 = 32 s)
 }
 
 func (t Timings) withDefaults() Timings {

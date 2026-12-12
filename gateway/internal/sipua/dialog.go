@@ -141,7 +141,11 @@ func (d *Dialog) request(method sip.RequestMethod, ackSeq uint32) *sip.Request {
 	return req
 }
 
-// Do sends a request inside the dialog and waits for its final answer. A re-INVITE's 2xx is ACKed here.
+// Do sends a request inside the dialog and waits for its final answer, for as long as ctx and Timings.Request allow.
+//
+// A re-INVITE's transaction is the user agent's, not the caller's: when the caller stops waiting (its device's session closed, or its
+// time is up), the transaction still runs to its end and a 2xx that comes later is ACKed. Left without its ACK, FreeSWITCH would end the
+// call (RFC 3261 §13.3.1.4), an emergency call too.
 func (d *Dialog) Do(ctx context.Context, method sip.RequestMethod, body []byte, contentType string, headers ...sip.Header) (*sip.Response, error) {
 	req := d.request(method, 0)
 	for _, h := range headers {
@@ -153,13 +157,31 @@ func (d *Dialog) Do(ctx context.Context, method sip.RequestMethod, body []byte, 
 	setBody(req, body, contentType)
 	ctx, cancel := context.WithTimeout(ctx, d.u.t.Request)
 	defer cancel()
-	res, err := d.u.final(ctx, req)
-	if err == nil && method == sip.INVITE && res.IsSuccess() {
-		ack := d.request(sip.ACK, req.CSeq().SeqNo)
-		ack.SetBody(nil)
-		err = d.u.cli.WriteRequest(ack, sipgo.ClientRequestAddVia)
+	if method != sip.INVITE {
+		return d.u.final(ctx, req)
 	}
-	return res, err
+	type answer struct {
+		res *sip.Response
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		tctx, tcancel := context.WithTimeout(d.u.ctx, max(d.u.t.Request, d.u.t.ACK))
+		defer tcancel()
+		res, err := d.u.final(tctx, req)
+		if err == nil && res.IsSuccess() {
+			ack := d.request(sip.ACK, req.CSeq().SeqNo)
+			ack.SetBody(nil)
+			err = d.u.cli.WriteRequest(ack, sipgo.ClientRequestAddVia)
+		}
+		done <- answer{res, err}
+	}()
+	select {
+	case a := <-done:
+		return a.res, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Bye ends the dialog with BYE (its answer is not waited for beyond the request time) and forgets it.
