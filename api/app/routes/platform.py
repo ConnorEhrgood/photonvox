@@ -28,8 +28,11 @@ _inside = inside           # the agent URL's rule (audit VOX-A-10), shared with 
 
 @router.get("/organizations")
 def organizations(who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    """PhotonVox's view of every organization entitled to it. Platform staff see that they exist, not their phone systems or people: to look inside
-    a customer they need a grant there like anyone else (as partner "Photon"), and that is audited (suite §5)."""
+    """PhotonVox's view of every organization entitled to it: its name, plan, region and products. Not its phone system or people: to open a
+    customer, staff need a grant there like anyone else (as partner "Photon"), and that is audited (suite §5). The same Platform tab also shows
+    each organization's monitoring line (its phones, outside calls, open problems and last change, which can name a person: STEP5-PLAN §3.12,
+    WP9) through GET /monitor/customers?all=true, and every organization it shows staff more of than their own grant there would is recorded
+    in its audit log as `staff.viewed_monitor`."""
     return [{"id": str(t.id), "name": t.name, "status": t.status, "plan_key": t.plan_key, "home_region": t.home_region, "products": list(t.products or []),
              "partner_id": str(t.partner_id) if t.partner_id else None}
             for t in db.execute(select(Tenant).order_by(Tenant.name)).scalars()]
