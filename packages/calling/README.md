@@ -8,7 +8,7 @@ apps (A3, React Native). **No runtime dependencies.**
 
 | Entry | What | Types |
 |---|---|---|
-| `@photonvox/calling` (`src/core`) | the protocol guard, device signing, the signaling client, the call state machine and engine, `route()` | ES2022 only: no DOM, no Node |
+| `@photonvox/calling` (`src/core`) | the protocol guard, device signing, the signaling client, the call state machine and engine, presence, `route()` | ES2022 only: no DOM, no Node |
 | `@photonvox/calling/web` (`src/web`) | the browser's adapters: WebCrypto keys, IndexedDB, WebSocket, RTCPeerConnection, the clock | with the DOM |
 
 The web app reads both from source through aliases (D17; `web/vite.config.ts`, `web/vitest.config.ts`, `web/tsconfig.app.json`).
@@ -22,7 +22,8 @@ CallingEngine ── step(call, event) → {call, effects}      call/machine.ts:
    │      │
    │      └── MediaAdapter / Peer                          web: browserMedia (RTCPeerConnection, getUserMedia, RTCDTMFSender)
    └── SignalingClient ── Transport / Socket                web: wsTransport (WebSocket, subprotocol photonvox.calling.v1)
-          └── Signer (connect signature)                   web: webCryptoKeys / webSigner (P-256, never extractable)
+          ├── Signer (connect signature)                   web: webCryptoKeys / webSigner (P-256, never extractable)
+          └── PresenceWatcher                              presence/watch.ts: colleagues' states and parked calls (P11)
 KeyStore {device_id, gateway_url, keys, created_at}        web: IdbKeyStore (photonvox-calling / devices / <tenant_id>:<user_key>)
 ```
 
@@ -70,6 +71,29 @@ dialed while the client reconnects waits for the session and is sent by it, with
 replaced, not recognized or not yet started starts it. `dial()` returns `offline` for 911 only when the device is signed out or the app
 stopped the client: the UI must then say to call 911 from another phone.
 
+**Presence (P11, §11.5).** A `PresenceWatcher` beside the engine, on the same client, watches the colleagues of the device's own phone
+system and the calls parked there:
+
+```ts
+const presence = new PresenceWatcher({ client, clock: systemClock })
+presence.on({ presence: (v) => renderPeople(v) })   // v: {status, states: {[extension]: {extension, state, since}}, parked: [{slot, since}]}
+presence.watch()      // while the People list shows: the gateway polls the engine only while someone watches
+engine.pickup(v.parked[0].slot)
+presence.unwatch()    // when it no longer shows
+```
+
+| `status` | Meaning |
+|---|---|
+| `off` | not watching (`states` empty) |
+| `waiting` | watching, but no session yet or it dropped (the last `states` kept), or the watch is on its way |
+| `live` | the gateway sends each change as it comes |
+| `unavailable` | the gateway could not say (its engine); asked again after its `retry_after_ms`, else 2 s doubling to 60 s |
+| `not_supported` | the gateway does not announce `presence`; a new session that does is asked |
+
+A state is `available`, `ringing`, `on_call` or `offline`; an extension the gateway never named is offline (nothing is registered for it).
+Every new session is asked again (the gateway forgets a watch with its session), and a change that comes before the watch's ack is applied
+after the snapshot, in order.
+
 If another tab (a newer build) upgrades the key store's IndexedDB database, `IdbKeyStore` closes it for that tab, and every later request
 fails with `VersionError` until the page reloads: offer a reload.
 
@@ -88,7 +112,7 @@ fails with `VersionError` until the page reloads: offer a reload.
 ## Tests
 
 `make test-calling` (from the repo root): both type checks, `scripts/check-typed.sh`, then vitest with coverage. `src/core/emergency/**`,
-`call/machine.ts`, `protocol/guard.ts` and `device/sign.ts` are held to 100%; the rest to 95% (a ratchet).
+`call/machine.ts`, `protocol/guard.ts`, `device/sign.ts` and `presence/watch.ts` are held to 100%; the rest to 95% (a ratchet).
 
 | Test | What |
 |---|---|
@@ -96,6 +120,7 @@ fails with `VersionError` until the page reloads: offer a reload.
 | `test/machine.test.ts` | the full state × event table, and the machine's properties on every pair |
 | `test/client.test.ts` | the handshake (the contract vector's signature), acks, keepalive, reconnect, every close code |
 | `test/engine.test.ts` | calls end to end inside the package, against the scripted `FakeGateway` with `FakePeer`s |
+| `test/presence.test.ts` | presence: the snapshot and changes, changes before the ack, a new session, refusals and their retries, unwatch |
 | `test/sign.test.ts`, `test/web/webcrypto.test.ts` | the contract's vectors byte for byte; real WebCrypto signatures that verify |
 | `test/web/idbKeyStore.test.ts`, `wsTransport.test.ts`, `browserMedia.test.ts` | the browser adapters, on fake-indexeddb and fakes of WebSocket and RTCPeerConnection |
-| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing |
+| `test/web/e2e.gateway.test.ts` | against `vox-gateway-testbed` (P6: the gateway and a fake FreeSWITCH in one process), which `make test-calling` builds first; skipped, saying why, when the binary is missing. Presence (P11) runs with a `-colleague 202` desk phone |

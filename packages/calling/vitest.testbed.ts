@@ -10,6 +10,8 @@
 //     `ca` may be left out if the certificate is already trusted; `answer` defaults to 9196. `refuse` (P6b) is the number a transfer to
 //     is reported refused (403), as FreeSWITCH reports one only with confirm-blind-transfer (the testbed's fakefs acts so; the `apps`
 //     profile does not set it yet, docs/A1-PLAN.md §12.8 item 19); left out, the test of a refused transfer is skipped. SIGTERM stops it.
+//   -colleague 202 (P11) adds a desk phone the testbed's vox-agent reports registered, for presence; the line names the device's own
+//     `extension` and its `colleagues`. A testbed without them (built before P11) leaves them out, and the presence test is skipped.
 // The binary is $VOX_GATEWAY_TESTBED, else .testbed/vox-gateway-testbed (make test-calling builds it there once
 // gateway/cmd/vox-gateway-testbed exists). When it is not there, the e2e test is skipped and says why.
 
@@ -23,7 +25,8 @@ const DEFAULT = fileURLToPath(new URL('./.testbed/vox-gateway-testbed', import.m
 const VECTORS = fileURLToPath(new URL('../../contract/calling/v1/vectors.json', import.meta.url))
 const STARTUP_MS = 20_000
 
-export type Testbed = { url: string; answer: string; refuse?: string; deviceId: string } | { skip: string }
+export type Testbed = { url: string; answer: string; refuse?: string; extension?: string; colleagues?: string[]; deviceId: string } | { skip: string }
+type Info = { url: string; ca?: string; answer?: string; refuse?: string; extension?: string; colleagues?: string[] }
 
 export default async function setup(project: TestProject): Promise<() => void> {
   const bin = process.env['VOX_GATEWAY_TESTBED'] || DEFAULT
@@ -35,21 +38,24 @@ export default async function setup(project: TestProject): Promise<() => void> {
   }
   const v = JSON.parse(readFileSync(VECTORS, 'utf8')) as { keys: { device: { spki: string } }; signatures: { fields: { device_id: string } }[] }
   const deviceId = v.signatures[0]?.fields.device_id as string
-  const child = spawn(bin, ['-device', `${deviceId}=${v.keys.device.spki}`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn(bin, ['-device', `${deviceId}=${v.keys.device.spki}`, '-colleague', '202'], { stdio: ['ignore', 'pipe', 'inherit'] })
   const stop = (): void => void child.kill('SIGTERM')
   try {
-    const info = await new Promise<{ url: string; ca?: string; answer?: string; refuse?: string }>((resolve, reject) => {
+    const info = await new Promise<Info>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`vox-gateway-testbed did not say VOX_TESTBED within ${STARTUP_MS} ms`)), STARTUP_MS)
       child.once('exit', (code) => reject(new Error(`vox-gateway-testbed exited (${code}) before it was ready`)))
       createInterface({ input: child.stdout }).on('line', (line) => {
         if (!line.startsWith('VOX_TESTBED ')) return
         clearTimeout(timer)
-        resolve(JSON.parse(line.slice('VOX_TESTBED '.length)) as { url: string; ca?: string; answer?: string; refuse?: string })
+        resolve(JSON.parse(line.slice('VOX_TESTBED '.length)) as Info)
       })
     })
     // The workers start after this and read NODE_EXTRA_CA_CERTS when they do, so they trust the testbed's certificate.
     if (info.ca !== undefined) process.env['NODE_EXTRA_CA_CERTS'] = info.ca
-    project.provide('testbed', { url: info.url, answer: info.answer ?? '9196', ...(info.refuse === undefined ? {} : { refuse: info.refuse }), deviceId })
+    project.provide('testbed', {
+      url: info.url, answer: info.answer ?? '9196', ...(info.refuse === undefined ? {} : { refuse: info.refuse }),
+      ...(info.extension === undefined ? {} : { extension: info.extension, colleagues: info.colleagues ?? [] }), deviceId,
+    })
   } catch (e) {
     stop()
     throw e

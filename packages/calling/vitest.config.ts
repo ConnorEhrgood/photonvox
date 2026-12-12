@@ -37,7 +37,7 @@ export default defineConfig({
       api: { model: readFileSync(join(API_DOCUMENT, 'model.py'), 'utf8'), validate: readFileSync(join(API_DOCUMENT, 'validate.py'), 'utf8') },
     },
     // Coverage is a ratchet: raise these, never lower them to pass a change. The CRITICAL modules (docs/A1-PLAN.md P7) are held to 100%
-    // each: the emergency route, the call machine, the protocol guard and device signing.
+    // each: the emergency route, the call machine, the protocol guard and device signing. Presence (P11) is held there too.
     coverage: {
       provider: 'v8',
       include: ['src/**'],
@@ -47,6 +47,7 @@ export default defineConfig({
         'src/core/call/machine.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/protocol/guard.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/device/sign.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
+        'src/core/presence/watch.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
       },
     },
   },

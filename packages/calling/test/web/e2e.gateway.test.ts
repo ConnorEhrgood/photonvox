@@ -6,6 +6,7 @@
 // It lives in test/web/ rather than test/ (as §11.1 drew it) because it uses the browser's WebSocket, a DOM type.
 import { describe, expect, inject, it } from 'vitest'
 import { CallingEngine } from '../../src/core/call/engine'
+import { PresenceWatcher } from '../../src/core/presence/watch'
 import type { Notice } from '../../src/core/call/machine'
 import { COMMON_EMERGENCY } from '../../src/core/emergency/numbers'
 import { BROWSER_DEVICE } from '../../src/core/emergency/route'
@@ -121,6 +122,40 @@ describe('against vox-gateway-testbed', () => {
       await until('ended', () => engine.history().some((c) => c.id === pid))
       expect(engine.history()[0]).toMatchObject({ id: pid, reason: 'hung_up' })
     } finally {
+      engine.dispose()
+      client.stop()
+    }
+  }, 30_000)
+
+  // P11: presence through the gateway's internal/presence and the testbed's vox-agent. The device's own extension (its registration, then
+  // its call, as FreeSWITCH would list them) and a colleague's desk phone; parking a call puts it in the parked list for the pickup picker.
+  it('watches presence: colleagues, its own line on a call, and a parked call', async (ctx) => {
+    if ('skip' in tb) return ctx.skip(tb.skip)
+    if (tb.extension === undefined || tb.colleagues === undefined) return ctx.skip('this testbed was built before presence (P11)')
+    const own = tb.extension
+    const { client, engine } = await device(tb.url, tb.deviceId)
+    const presence = new PresenceWatcher({ client, clock: systemClock })
+    const state = (ext: string): string | undefined => presence.view().states[ext]?.state
+    try {
+      presence.watch()
+      client.start()
+      await until('live with the line registered', () => presence.view().status === 'live' && state(own) === 'available')
+      for (const ext of tb.colleagues) expect(state(ext)).toBe('available')
+      const r = engine.dial(tb.answer)
+      const id = (r as { call: string }).call
+      await until('own line on a call', () => state(own) === 'on_call')
+      expect(engine.park(id)).toEqual({ ok: true })
+      await until('the parked call listed', () => presence.view().parked.length === 1)
+      const slot = presence.view().parked[0]?.slot as string
+      await until('own line free again', () => state(own) === 'available')
+      const p = engine.pickup(slot)
+      const pid = (p as { call: string }).call
+      await until('the lot empty after the pickup', () => presence.view().parked.length === 0 && state(own) === 'on_call')
+      engine.hangup(pid)
+      presence.unwatch()
+      expect(presence.view().status).toBe('off')
+    } finally {
+      presence.dispose()
       engine.dispose()
       client.stop()
     }
