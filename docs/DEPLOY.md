@@ -49,7 +49,8 @@ Where a step says "run block X", the exact commands are in that block further do
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
 
 GATE A1a (the PhotonVox app's calling on live-a) is not in this runbook: it waits for Connor's decisions and has its own section, "Proposed
-for GATE A1a", below.
+for GATE A1a", below. Nor are Step 5's checkpoints B and C (alerts by email, the PhotonConsole feed's token): "Step 5's checkpoints A, B and
+C" below; checkpoint A is step 3 (with step 1 before it).
 
 **0. (read) Nothing left on CT 600 or `py` from the 2026-12-12 drill** [tonight]. The drill's backup of live-a was streamed (`pg_dump -Fc`
 and the file tar to standard output through `pct exec`; the scripts write nothing on the engine), restored on LXC 800 and then deleted
@@ -71,7 +72,8 @@ Undo: `ssh prod 'cd /opt/photon/vox && cp -p .env.bak-20261212 .env'`.
 folder holding `vox-db.dump.enc`; and `ssh prod "$VOX exec -T api python -m app.manage busy"` → `0`. Undo: none.
 
 **3. P1: deploy `main`** [tonight]. Ships everything merged since the last deploy: A1's packages and migration 0011, Step 4's 0017 (GDMS,
-phones, enrollments) and the Phones pages, Step 5's 0015 and the `monitor` service, add-domain (refused on live-a until step 26),
+phones, enrollments) and the Phones pages, Step 5 (migrations 0015 and 0016, the new `monitor` service with alerts recorded and not sent,
+the pane, the PhotonConsole feed: "Step 5's checkpoints" below; this deploy is checkpoint A), add-domain (refused on live-a until step 26),
 the HUEPC branch (`import-routes`, `protect-unretire`, `standard-features`, the wider drift check, the publish's emergency read and row
 lock). It writes nothing on CT 600. From a clean checkout beside `photon-ui` (deploy.sh needs `../photon-ui`; the main working tree had
 another session's uncommitted edit on 2026-12-12):
@@ -83,7 +85,7 @@ cd ~/projects/photonvox-deploy && git log -1 --oneline && scripts/deploy.sh
 ```
 Expected: the build, the migrate service's upgrades, `monitor running healthy`, `api 200`, `web 200`, board/account/console `200`, no
 `OPS_ALERT_EMAIL` warning, `deployed <sha>`. Then `ssh prod "$VOX exec -T api python -m app.manage show $HUEPC"` → state `ready`.
-Undo: **not a plain redeploy of the old commit.** The database is then at a migration (0015) the old code does not know, so the old
+Undo: **not a plain redeploy of the old commit.** The database is then at migrations (0015, 0016) the old code does not know, so the old
 commit's `migrate` service fails and `deploy.sh` stops there (the containers running when it stops are kept). The undo is a fix forward;
 if the app must go back anyway: deploy the old commit, then `ssh prod "$VOX up -d --no-deps api worker web"` to start its images without
 `migrate` (not rehearsed). Never `alembic downgrade` (step 5 of Step 4's list below explains what it drops). Remove the checkout after
@@ -109,8 +111,9 @@ Expected: 31 lines `ok`, no `FAIL`. Then step 4's drift (all `[]`) and PhotonCon
 Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-rw-scope.sh undo'` → `removed: row security on 0 of the ten tables, policies 0, list 0, function 0`.
 
 **9. P6: vox-agent 0.4.0 on CT 600, its operations unchanged** [tonight; a restart does not drop calls]: run block P6.
-Expected: `active`, then `'agent': '0.4.0'`, `'operations': ['cache/delete', 'check', 'live', 'status']`, `'domains_limited': True`.
-Undo: P6's (the `.bak-20261212` copies).
+Expected: `active`, then `'agent'` the repository's version (`agent/vox_agent.py`'s `VERSION`: 0.4.0 at e69aea2, **0.5.0 once Step 5's
+`lead` is merged**, which carries A1 P11's read-only `presence_in_domain` too), `'operations': ['cache/delete', 'check', 'live',
+'status']`, `'domains_limited': True`. Undo: P6's (the `.bak-20261212` copies).
 
 **10. P9: one sealed engine backup by hand, then to the NAS** [tonight; reads FusionPBX at low priority]: run block P9 (the suite's
 backup certificate onto CT 600, `backup_engine.sh` into `/root/engine-backups`). Expected: the MANIFEST (FusionPBX 5.5.12, 2 domains, the
@@ -215,6 +218,72 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
   Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
   (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
 
+## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; NOTHING in it has been run). Connor's go for each
+
+Step 5 (the monitoring pane, alerts, the PhotonConsole feed) is merged on `lead` and ships with the next deploy of `main`. Its three
+checkpoints (STEP5-PLAN §4 and §9 #1) are therefore one deploy and two later switches. The runbook's shell (`VOX`, `HUEPC`) applies, plus
+`DB() { ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -tAc \"$1\""; }` for the reads below.
+
+**What the next production deploy changes (Step 5's part):**
+- **Migrations 0015 and 0016** (expand only: new tables, and new columns with defaults). The chain is 0010 → 0011 (A1) → 0017 (Step 4) →
+  0015 → 0016. Never `alembic downgrade` to undo a step (the runbook's step 3).
+- **A new service, `monitor`** (the API's image, `python -m app.monitor`; 128 MB ceiling in `docker-compose.prod.yml`, about 60 MB used;
+  `deploy.sh` waits up to two minutes for it to be healthy, and fails otherwise). It reads every active engine: live-a (CT 600) through
+  vox-agent (`status` every 30 s, `live` for HUEPC's domain every 15 s: both already allowed there) and its database as `photonvox_rw` (one
+  connection at most, read only, cut at 15 s; 911 records every 60 s, usage figures every 300 s), and the demo's engine (CT 610) the same
+  way. **Nothing is written to any engine** and no agent operation is added.
+- **Settings:** `OPS_ALERT_EMAIL` (set before the deploy: the runbook's step 1; without it `deploy.sh` warns and staff are told nothing),
+  `MONITOR_ALERTS` **default `off`**: every alert email is recorded in `alert_mail` as not sent, with its words, and none goes out. Defaults
+  that need no line: `ALERT_MAIL_STREAM=outbound`, `ALERT_PHONE_OR_SITE=false`, `WEB_URL=https://vox.photonind.com`. `MAIL_SINK` must stay
+  unset (production refuses it).
+- **What people see:** the Dashboard's Phones card and problems from the monitor (Hickory's reads "7 of 7 phones online · 3 extensions
+  without a phone" unless those users have phones: STEP5-PLAN §9 #8; and "this engine doesn't ping phones…" until live-a's pinging is
+  recorded: §9 #2-#3), the trunk card's "Photon is checking." (alerts off), the Customers list, Platform → Organizations and Instances
+  (each engine's health, gateways and stock, the monitor's health, failed alert emails, maintenance windows), the Phones page's extensions
+  and an extension's page (Check now reads vox-agent's `live` once), Settings → Alerts and Settings → PhotonConsole connection.
+
+**Checkpoint A: the monitor and the pane** (the runbook's step 3, with step 1 before it). After the deploy, read only:
+```bash
+ssh prod "$VOX ps --format '{{.Service}} {{.State}} {{.Health}}' monitor worker"     # monitor running healthy; worker running healthy
+DB "select now() - last_cycle_at, host from monitor_state"                         # under 30 s
+DB "select i.name, h.state, h.agent_version, h.registrations, now() - h.collected_at from instance_health h join pbx_instance i on i.id = h.instance_id"
+DB "select status, count(*) from alert_mail group by 1"                            # only skipped, or no rows
+ssh prod "$VOX exec -T api python -m app.manage set-monitor live-a"                # shows the defaults: no pinging, no trunk profiles
+ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"                      # all [] (the monitor writes nothing to the engine)
+```
+Expected: live-a `ok` with its agent's version and about 7 registrations, read within a minute; the demo's engine `ok`. Then look at
+Hickory's Dashboard (Connor, or staff, audited). **Settings that wait for Connor's answers:** `manage set-monitor live-a pinging=internal`
+only once CT 600 is known to ping (§9 #2, #3); `manage set-monitor live-a trunk=htc:htc` once vox-agent 0.3.0 or later runs there (the
+runbook's step 9, P6); `manage set-monitor-db live-a` with `photonvox_ro` optionally (§9 #5). **Way back:** the monitor alone:
+`ssh prod "$VOX stop monitor"` (the pane, the suite's home line and the feed say the status isn't available; the worker emails
+"monitoring stopped" to `OPS_ALERT_EMAIL`, then hourly) and `ssh prod "$VOX up -d monitor"` to start it again; the code: the runbook's
+step 3 undo (0015's and 0016's tables stay, unused).
+
+**Checkpoint B: alerts by email.** Needs Connor first: who receives HUEPC's alerts (§9 #6), the email decisions (§9 7a, 7b) and WP1's
+departure (2) (a registration collapse reaches customers as each site's own problem, in neutral words), and a Postmark token on the
+host. B1, **the shadow week** (`staff`: every email to `OPS_ALERT_EMAIL` only; partners' as copies saying who they were for):
+```bash
+ssh prod 'grep -c "^POSTMARK_TOKEN=." /opt/photon/vox/.env; grep -c "^MONITOR_ALERTS=" /opt/photon/vox/.env'    # 1 and 0
+ssh prod 'cd /opt/photon/vox && cp -p .env .env.bak-step5b && echo "MONITOR_ALERTS=staff" >> .env'
+ssh prod "$VOX up -d monitor worker"                                               # both recreated with the setting
+ssh prod "$VOX exec -T monitor python -c 'from app.config import settings; print(settings.monitor_alerts)'"   # staff
+```
+Expected: Platform → Instances shows the mode `staff`; the next problems are mailed to `OPS_ALERT_EMAIL` only. B2, **on** (after the week,
+Connor's go): `ssh prod "cd /opt/photon/vox && sed -i 's/^MONITOR_ALERTS=staff$/MONITOR_ALERTS=on/' .env"`, the same `up -d monitor
+worker` and check (`on`). Without `POSTMARK_TOKEN` both refuse to start on `on` (`deploy.sh`'s health wait and `ps` show it). Problems
+already open when alerts are switched on are not mailed (their notices were recorded while off). Optional: `ALERT_MAIL_STREAM=alerts` once
+Photon's Postmark account has that stream. **Way back:** `ssh prod 'cd /opt/photon/vox && cp -p .env.bak-step5b .env'` (or
+`MONITOR_ALERTS=off`) and `up -d monitor worker`: what is queued is not sent (the sender goes by the mode when it sends).
+
+**Checkpoint C: the PhotonConsole feed** (deployed with A: no migration, no service; PhotonConsole itself is unchanged until GATE 5).
+C1: an owner or admin of HUEPC (`vox.console.manage`) makes the token under Settings → PhotonConsole connection; it is shown once and is
+given to PhotonConsole only at GATE 5 (`contract/console-feed/PHOTONCONSOLE-PROPOSAL.md` §2, C3: kept encrypted there). To look at one
+answer first (it holds HUEPC's extensions; delete it after): put `Authorization: Bearer <the token>` in a 0600 file on the runner, then
+`curl -sS -H @<that file> https://api.vox.photonind.com/integrations/console/v1/phone-systems > /tmp/huepc-feed.json` and check it with the
+contract README's "Checking one answer by hand". C2: GATE 5, PhotonConsole's change, its comparison week, the conversion in place and the
+retirement of `photon_ro` and the shim (the proposal; STEP5-PLAN §8, §9 #9; each CT 600 command its own go). **Way back:** revoke the token
+on the same page (the next poll gets 401); PhotonConsole's old poller keeps working until the conversion.
+
 ## The live engine (FusionPBX on CT 600, 10.10.0.21), since 2026-11-14
 
 Updated 2026-11-21 (audit VOX-B-19). PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
@@ -312,13 +381,13 @@ Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and record
 (superuser)`, `photon_ro`, `photonvox_ro`, `photonvox_rw`, `postgres (superuser)`. Undo: none.
 
 **P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011, Step 4's 0017 and, since
-Step 5's WP5 merged, 0015 after it (expand only: new tables, and new columns with defaults), and the monitor service starts beside the worker
-(STEP5-PLAN WP5); this is also Step 4's step 5 below). After it a new phone
+Step 5 merged, 0015 and 0016 after it (expand only: new tables, and new columns with defaults), and the monitor service starts beside the
+worker (Step 5's checkpoint A, below); this is also Step 4's step 5 below). After it a new phone
 system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P7 (the switch); HUEPC is not
 touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
 (the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
-takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`, but its `migrate` service fails on a database at a migration
-the old code does not know (0015): see the runbook's step 3.
+takeover, to look at). Undo: the previous commit with `scripts/deploy.sh`, but its `migrate` service fails on a database at migrations
+the old code does not know (0015, 0016): see the runbook's step 3.
 
 **P2 The scripts onto CT 600** (`/root/photon-changes`, where the takeover's are):
 
@@ -381,7 +450,8 @@ with SystemSession() as s:
     st = HttpAgent(i.agent[\"url\"], crypto.unseal(i.agent_secret_sealed)).status()
 print({k: st.get(k) for k in (\"agent\", \"fusionpbx\", \"operations\", \"domains_limited\", \"registrations\")})"'
 ```
-Expected: `active`; then `{'agent': '0.4.0', 'fusionpbx': '5.5.12', 'operations': ['cache/delete', 'check', 'live', 'status'],
+Expected: `active`; then `{'agent': '0.4.0' (0.5.0 once Step 5's `lead` is merged: the repository's VERSION), 'fusionpbx': '5.5.12',
+'operations': ['cache/delete', 'check', 'live', 'status'],
 'domains_limited': True, 'registrations': <about 7>}` (no secret printed). A call in progress is not dropped by the restart (2026-12-10).
 Undo: `ssh py 'pct exec 600 -- cp -p /opt/vox-agent/vox_agent.py.bak-20261212 /opt/vox-agent/vox_agent.py; pct exec 600 -- cp -p
 /etc/systemd/system/vox-agent.service.bak-20261212 /etc/systemd/system/vox-agent.service; pct exec 600 -- systemctl daemon-reload;
@@ -586,7 +656,7 @@ per command). Order matters.
    2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.4.0 in the repository; A1's
    migration 0011 and Step 5's 0015/0016 if merged by then), Step 4's migration 0017 (new tables only), the Phones pages and nginx's
    `camera=(self)`, and add-domain (refused on live-a until P7, the switch at the end of step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused (its `migrate` fails on the newer database: the runbook's step 3).
-   **Never `alembic downgrade` to undo one step:** the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 (Step 5), so A1's former database
+   **Never `alembic downgrade` to undo one step:** the chain is 0010 → 0011 (A1) → 0017 (Step 4) → 0015 → 0016 (Step 5), so A1's former database
    switch `downgrade 0010` also drops the GDMS connection, sites, SIP servers and accounts PhotonVox made, its phones and enrollments
    (the objects stay in GDMS with nothing tracking them) and Step 5's monitoring. A1 is switched off without a downgrade (A1-PLAN §16).
 6. **Agent: GDMS connected:** `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage gdms set'`
