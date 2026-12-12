@@ -8,6 +8,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -242,6 +243,10 @@ class Engine:
 
     def __init__(self, tmp: Path, db):
         self.tmp, self.db = tmp, db
+        # The engine's address as the scripts see it: a loopback address of its own (all of 127/8 is this machine), so the runner-side
+        # probe of 8782 in staging-check.sh reaches nothing here, and test runs side by side never answer each other's probes.
+        rnd = random.Random(str(tmp))
+        self.host = f"127.{rnd.randint(1, 254)}.{rnd.randint(1, 254)}.{rnd.randint(2, 254)}"
         self.root, self.home = tmp / "engine", tmp / "home"
         self.state_file, self.log_file = tmp / "state.json", tmp / "calls.log"
         for d in ("etc/iptables", "etc/freeswitch/autoload_configs", "var/cache/fusionpbx", "root", "usr/sbin", "etc/coturn"):
@@ -292,7 +297,7 @@ if [[ $cmd == "bash -s"* ]]; then rw | bash -c "$cmd"; else bash -c "$cmd"; fi
             self._tool(self.rbin / name, SH + "exit 0\n")
         self.env = {**os.environ, **db.env, "PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(self.home),
                     "FAKE_ROOT": str(self.root), "FAKE_RBIN": str(self.rbin), "FAKE_STATE": str(self.state_file),
-                    "FAKE_LOG": str(self.log_file), "STAGING": "root@127.0.0.1", "KEY": str(tmp / "key"), "WAIT": "1",
+                    "FAKE_LOG": str(self.log_file), "STAGING": f"root@{self.host}", "KEY": str(tmp / "key"), "WAIT": "1",
                     "MEDIA_IP": "10.10.0.60", "STATE_DIR": str(tmp / "state-dir")}
 
     @staticmethod

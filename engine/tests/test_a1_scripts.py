@@ -527,10 +527,10 @@ def test_firewall_refuses_without_its_anchors_or_a_good_file(engine):
 
 # ---------------------------------------------------------------------------------------------------------------- staging-check.sh
 
-def _port_free(port: int) -> bool:
+def _port_free(host: str, port: int) -> bool:
     with socket.socket() as s:
         try:
-            s.bind(("127.0.0.1", port))
+            s.bind((host, port))
             return True
         except OSError:
             return False
@@ -544,8 +544,8 @@ def _check(engine) -> tuple[int, list[str], list[str]]:
 
 
 def test_staging_check_passes_before_and_after_a1_is_installed(engine):
-    if not _port_free(8782):
-        pytest.skip("something on this machine holds 127.0.0.1:8782")
+    if not _port_free(engine.host, 8782):
+        pytest.skip(f"something on this machine holds {engine.host}:8782")
     rc, oks, fails = _check(engine)
     assert rc == 0 and not fails, fails
     assert "apps profile: not running (nothing to check)" in oks and "coturn: not installed (nothing to check)" in oks
@@ -615,13 +615,13 @@ def test_staging_check_fails_on_each_thing_a1_must_never_open(engine, breakage, 
 
 
 def test_staging_check_fails_when_8782_answers_this_runner(engine):
-    if not _port_free(8782):
-        pytest.skip("something on this machine holds 127.0.0.1:8782")
+    if not _port_free(engine.host, 8782):
+        pytest.skip(f"something on this machine holds {engine.host}:8782")
     with socket.socket() as srv:
-        srv.bind(("127.0.0.1", 8782))
+        srv.bind((engine.host, 8782))
         srv.listen(1)
         rc, oks, fails = _check(engine)
-    assert rc == 1 and "127.0.0.1:8782 answers this runner, which is not 10.10.0.80" in fails
+    assert rc == 1 and f"{engine.host}:8782 answers this runner, which is not 10.10.0.80" in fails
 
 
 # ---------------------------------------------------------------------------------------------------------------- every script
