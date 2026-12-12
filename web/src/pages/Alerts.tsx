@@ -17,7 +17,7 @@ export const FIXED: { what: string; when: string; who: string }[] = [
   { what: 'Outside calls are not getting through', when: 'After 5 minutes', who: 'Your contacts and Photon' },
   { what: '911 calls cannot go through', when: 'At once, always', who: 'Your contacts and Photon' },
   { what: 'Someone called 911', when: 'At once, always', who: 'Your contacts and Photon' },
-  { what: 'A 911 address was rejected', when: 'At once', who: 'Your contacts and Photon' },
+  { what: 'A 911 address was rejected', when: 'At once, always', who: 'Your contacts and Photon' },
   { what: 'Back to normal', when: 'After 5 minutes back, if the start was emailed', who: 'Whoever was told it started' },
 ]
 
@@ -114,7 +114,7 @@ export function AlertsPage() {
             {recent.data.mails.map((m) => (
               <li key={m.id} className="ph-card pv-alerts-mail">
                 <StatusBadge tone={STATUS[m.status].tone}>{STATUS[m.status].label}</StatusBadge>
-                <span className="pv-alerts-mail-subject">{m.subject || '(no email: nobody to tell)'}</span>
+                <span className="pv-alerts-mail-subject">{m.subject || '(no email)'}</span>
                 <span className="ph-hint">{m.to ?? 'nobody'} · {whenIn(m.sent_at ?? m.created_at, tz)}{m.reason ? ` · ${m.reason}` : ''}</span>
               </li>
             ))}

@@ -5,11 +5,12 @@ controls that make "never cries wolf" workable (decision 13), each audited:
   5-1440 minutes, optionally in the site's open hours only); the organization's extra addresses (at most 5, the whole organization's
   admins only); "email me" (the person's own opt-out). A person limited to some sites sees and changes only theirs.
 - GET /tenants/{id}/alerts: the problems of the last week at the person's sites with what was emailed of each (sent, held back and why,
-  not sent and why, waiting), and the organization's recent emails (a person limited to some sites: only those to themselves).
+  not sent and why, waiting), and the organization's recent emails (a person limited to some sites: only those to themselves): its
+  contacts' email only, never Photon staff's; a partner's staff named "Partner support", someone whose access has gone never by name.
 - POST/DELETE /tenants/{id}/problems/{pid}/acknowledge: an acknowledgement with a note ("ISP ticket 123"). It holds the problem's email to
   the organization's contacts (never Photon staff's, never 911's), and a problem of the same kind coming back within the hour after it
-  closed is not announced again. Anyone who may acknowledge may take one over or withdraw it, as themselves (migration 0015's policy); the
-  audit says which.
+  closed is not announced to them again. Anyone who may acknowledge may take one over or withdraw it, as themselves (migration 0015's
+  policy); the audit says which.
 - POST /tenants/{id}/sites/{sid}/snooze: holds the site's alerts to its contacts until a time (at most a week; null ends it). Never Photon
   staff's, never 911.
 
@@ -45,6 +46,7 @@ router = APIRouter(prefix="/tenants/{tenant_id}")
 ALERTS = "vox.phone_system.build"      # STEP5-PLAN §9 7e, as proposed: change it here (and in the web's ALERTS) if Connor decides otherwise
 RECENT = timedelta(days=7)
 SNOOZABLE = frozenset({"site_offline", "phone_offline"})
+FORMER = "Someone who no longer has access"
 _ADDRESS = re.compile(r"^[^@\s,;<>\"'()\[\]\\:]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}$")
 
 
@@ -343,25 +345,27 @@ def recent(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(
                  "cleared_at": _iso(p.cleared_at), "closed_at": _iso(p.closed_at), "close_reason": p.close_reason,
                  "acknowledged": p.acknowledged_at is not None,
                  "start": told(p, "start", p.notified_at), "recovery": told(p, "recovery", p.recovery_notified_at)} for p in rows]
-    q = select(AlertMail).where(AlertMail.tenant_id == ctx.tenant_id, AlertMail.created_at >= now - RECENT)
+    # the organization's own email only: Photon staff's is staff's (alerts.mails records it with no organization; this keeps it so)
+    q = select(AlertMail).where(AlertMail.tenant_id == ctx.tenant_id, AlertMail.audience == "partner", AlertMail.created_at >= now - RECENT)
     if not ctx.can_everywhere(VIEW):
         q = q.where(AlertMail.to_person_id == ctx.who.id)
     mails = db.execute(q.order_by(AlertMail.created_at.desc()).limit(50)).scalars().all()
     names = _names(db, ctx, {m.to_person_id for m in mails if m.to_person_id})
     return {"mode": settings.monitor_alerts, "problems": problems,
             "mails": [{"id": str(m.id), "event": m.event, "subject": m.subject, "status": m.status, "reason": m.reason,
-                       "to": names.get(m.to_person_id) if m.to_person_id else m.to_address or None,
+                       "to": names.get(m.to_person_id, FORMER) if m.to_person_id else m.to_address or None,
                        "created_at": _iso(m.created_at), "sent_at": _iso(m.sent_at)} for m in mails]}
 
 
 def _names(db: Session, ctx: Ctx, ids: set) -> Dict[uuid.UUID, str]:
-    """Who an email went to, as the organization's people list says it: a partner's staff as "Partner support"."""
+    """Who an email went to, as the organization's people list says it: a partner's staff as "Partner support", and someone whose access
+    has gone (the directory removes the row; it may have been a partner's) never by name or address."""
     if not ids:
         return {}
     with SystemSession() as s:
         rows = s.execute(select(Person, Access.source).outerjoin(Access, (Access.person_id == Person.id) & (Access.tenant_id == ctx.tenant_id))
                          .where(Person.id.in_(ids))).all()
-    return {p.id: PARTNER_LABEL if source == "partner" else (p.name or p.email or "someone") for p, source in rows}
+    return {p.id: PARTNER_LABEL if source == "partner" else FORMER if source is None else (p.name or p.email or "someone") for p, source in rows}
 
 
 def trunk_told(tenant_id: uuid.UUID) -> Optional[datetime]:

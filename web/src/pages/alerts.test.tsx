@@ -202,7 +202,7 @@ describe('Settings → Alerts', () => {
     expect(list).toHaveTextContent('acknowledged')
     const mails = screen.getByRole('heading', { name: 'Recent alert email' }).nextElementSibling as HTMLElement
     expect(mails).toHaveTextContent('SentPhotonVox: Cedar Works: a site’s phones are offlinePartner support · 1:07 PM')
-    expect(mails).toHaveTextContent('Not sent(no email: nobody to tell)nobody · 1:07 PM · Nobody to tell.')
+    expect(mails).toHaveTextContent('Not sent(no email)nobody · 1:07 PM · Nobody to tell.')
   })
 
   it('says when nothing happened this week, and when the settings or the list cannot be read', async () => {

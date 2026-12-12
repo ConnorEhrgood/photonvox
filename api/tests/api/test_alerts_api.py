@@ -8,13 +8,14 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from app import alerts
 from app.config import settings
 from app.db import SystemSession
-from app.models import AlertMail, AlertSetting, AuditLog, MonitorProblem, PbxInstance, PhoneSystem, utcnow
+from app.models import Access, AlertMail, AlertSetting, AuditLog, MonitorProblem, PbxInstance, PhoneSystem, utcnow
+from app.routes import alerts as alert_routes
 from tests.api.conftest import as_person, auth
 
 
@@ -236,6 +237,25 @@ def test_the_recent_alerts_say_what_was_emailed_of_each_problem_and_list_the_org
     assert {p["kind"] for p in limited["problems"]} == {"site_offline", "engine_down"} and limited["mails"] == []
     assert client.get(org.url("/alerts"), headers=auth("a-user")).status_code == 403
     assert client.get(org.url("/alerts", org=w.b), headers=auth("a-admin")).status_code == 404
+
+
+def test_the_recent_email_is_the_organizations_own_and_never_names_someone_whose_access_has_gone(client, org):
+    """Photon staff's email is never in the organization's list, even a row that names the organization (an older outbox's); a partner's
+    technician whose access row the directory removed is not shown by name."""
+    w = org.w
+    now = utcnow().replace(microsecond=0)
+    with SystemSession() as s:
+        s.add(AlertMail(tenant_id=uuid.UUID(w.a), audience="partner", event="start", problem_ids=[org.p["site"]], to_person_id=w.pid("tech"),
+                        to_address="tech@example.com", subject="PhotonVox: Cedar Works: a site's phones are offline", status="sent", created_at=now))
+        s.add(AlertMail(tenant_id=uuid.UUID(w.a), audience="staff", event="recovery", problem_ids=[org.p["engine"]], status="skipped",
+                        reason=alerts.NOT_STARTED, created_at=now))
+        s.commit()
+    assert [(m["to"], m["event"]) for m in client.get(org.url("/alerts"), headers=auth("a-admin")).json()["mails"]] == [
+        ("Partner support", "start")]
+    with SystemSession() as s:                                            # what the directory's projection does when access ends
+        s.execute(delete(Access).where(Access.person_id == w.pid("tech"), Access.tenant_id == uuid.UUID(w.a)))
+        s.commit()
+    assert [m["to"] for m in client.get(org.url("/alerts"), headers=auth("a-admin")).json()["mails"]] == [alert_routes.FORMER]
 
 
 # ---- the platform's maintenance window ----
