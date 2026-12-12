@@ -22,6 +22,7 @@ import (
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/devauth"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 )
 
 func TestBeforeTheUpgrade(t *testing.T) {
@@ -767,5 +768,30 @@ func TestASessionReplacedBeforeItAttachesNeverAttaches(t *testing.T) {
 	}
 	if !newer.ackFor(newer.send(protocol.ICERequest{})).OK {
 		t.Fatal("the newer session serves")
+	}
+}
+
+// TestSeenIsNowWhileConnected: a device connected without a break is seen now, not when it connected (P3's sweep signs out browser
+// devices unseen for 30 days); a device no longer connected was last seen when its session ended.
+func TestSeenIsNowWhileConnected(t *testing.T) {
+	b := newBed(t)
+	ada, cy := b.add("u-ada"), b.add("u-cy")
+	b.push(domain)
+	c, _ := b.connect(ada)
+	other, _ := b.connect(cy)
+	b.clock.advance(time.Hour)
+	left := b.clock.now()
+	other.conn.Close(websocket.StatusNormalClosure, "")
+	eventually(t, "cy disconnected", func() bool { return b.hub.Session(cy.id) == nil })
+	b.clock.advance(31 * 24 * time.Hour)
+	if !c.ackFor(c.send(protocol.ICERequest{})).OK {
+		t.Fatal("ada is still connected")
+	}
+	seen := b.hub.Seen()
+	if want := b.clock.now().UTC().Format(registry.TimeLayout); seen[ada.id] != want {
+		t.Fatalf("ada, connected: %q, want %q", seen[ada.id], want)
+	}
+	if want := left.UTC().Format(registry.TimeLayout); seen[cy.id] != want {
+		t.Fatalf("cy, gone an hour after connecting: %q, want %q", seen[cy.id], want)
 	}
 }

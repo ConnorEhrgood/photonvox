@@ -115,7 +115,7 @@ type Hub struct {
 	mu       sync.Mutex
 	sessions map[string]*Session   // connected sessions, by device
 	sockets  map[*Session]struct{} // every socket, connected or not
-	seen     map[string]time.Time  // each device's last connect
+	seen     map[string]time.Time  // when each device not connected now was last connected (its session's end, or its connect)
 
 	// order serializes what the engine is told of one device (Attach, Detach, Revoke), striped by device id: see orderOf.
 	order [64]sync.Mutex
@@ -301,7 +301,7 @@ func (h *Hub) register(s *Session) {
 	}
 }
 
-// unregister forgets s if it is still its device's session, and says whether it was.
+// unregister forgets s if it is still its device's session, and says whether it was. The device was last seen now.
 func (h *Hub) unregister(s *Session) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -309,6 +309,7 @@ func (h *Hub) unregister(s *Session) bool {
 		return false
 	}
 	delete(h.sessions, s.device)
+	h.seen[s.device] = h.now()
 	return true
 }
 
@@ -336,16 +337,20 @@ func (h *Hub) Sessions() int {
 	return len(h.sessions)
 }
 
-// Seen is each device's last connect (GET /v1/devices/seen), for the devices the registry still knows.
+// Seen is when each device the registry still knows was last connected (GET /v1/devices/seen): now while it is connected, else when its
+// last session ended. A device connected without a break is never seen as idle (P3's sweep signs out browser devices unseen for 30 days).
 func (h *Hub) Seen() map[string]string {
+	now := h.now()
 	h.mu.Lock()
-	seen := make(map[string]time.Time, len(h.seen))
+	seen := make(map[string]time.Time, len(h.seen)+len(h.sessions))
 	for d, t := range h.seen {
 		seen[d] = t
 	}
+	for d := range h.sessions {
+		seen[d] = now
+	}
 	h.mu.Unlock()
 	out := map[string]string{}
-	now := h.now()
 	for d, t := range seen {
 		if _, st := h.store.Lookup(d, now); st != registry.Unknown {
 			out[d] = t.UTC().Format(registry.TimeLayout)
