@@ -92,6 +92,8 @@ function commonRows(s: StateName, live: string): Row[] {
 
 /** A call FreeSWITCH's bye ended as parked before the park's ack came: it waits for that ack. */
 const AWAITING_SLOT: Partial<Call> = { pending: 'park', reason: 'parked' }
+/** A call the user hung up while its park was out: it waits for the park's answer before it sends its bye. */
+const HUNG_UP_PARKING: Partial<Call> = { pending: 'park', reason: 'hung_up' }
 
 /** An emergency call that has lost its gateway (it restarted): it stays, and says so once. */
 const ORPHANED = (live: string): string => `${live} | timer_cancel notice:control_lost`
@@ -204,6 +206,9 @@ const ROWS: Row[] = [
   ['active', {}, { type: 'park' }, 'parking pending=park | send:park'],
   ['active', { making: 'ice_restart' }, { type: 'transfer', to: '202' }, 'active making=ice_restart |'],
   ['active', { pending: 'ice_restart' }, { type: 'park' }, 'active pending=ice_restart |'],
+  // An emergency call is never parked nor transferred (review, 2026-12-12): engine.park() and transfer() answer not_allowed.
+  ['active', { emergency: true }, { type: 'park' }, 'active |'],
+  ['active', { emergency: true }, { type: 'transfer', to: '202' }, 'active |'],
   ['active', {}, { type: 'reoffer', sdp: SDP2 }, 'active | answer_reoffer'],
   ['active', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
   ['active', {}, { type: 'hold' }, 'holding making=hold | peer_direction:sendonly peer_offer'],
@@ -254,6 +259,8 @@ const ROWS: Row[] = [
   ['held', {}, { type: 'transfer', to: '202' }, 'transferring pending=transfer | send:transfer.to'],
   ['held', {}, { type: 'attend', replaces: OTHER }, 'transferring pending=transfer | send:transfer.replaces'],
   ['held', {}, { type: 'park' }, 'parking pending=park | send:park'],
+  ['held', { emergency: true }, { type: 'attend', replaces: OTHER }, 'held |'],
+  ['held', { emergency: true }, { type: 'park' }, 'held |'],
   ['held', {}, { type: 'reoffer', sdp: SDP2 }, 'held | answer_reoffer'],
   ['held', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
   ['held', {}, { type: 'resume' }, 'resuming making=resume | peer_direction:sendrecv peer_offer'],
@@ -300,7 +307,10 @@ const ROWS: Row[] = [
   // After the ack (the slot is known): over at once.
   ['parking', { pending: undefined, parkedSlot: '5901' }, { type: 'bye', reason: 'transferred' }, ENDED('parked')],
   ['parking', {}, { type: 'reoffer', sdp: SDP2 }, 'parking pending=park | answer_reoffer'],
-  ['parking', {}, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
+  // Hung up while the park is out: the bye waits for the park's answer (review, 2026-12-12: hung up before FreeSWITCH's bye, the call
+  // ended as hung_up and the ack with the slot was dropped, though the caller was in the lot).
+  ['parking', {}, { type: 'hangup' }, 'ending(hung_up) pending=park | tone:off peer_close timer_cancel'],
+  ['parking', { pending: undefined, parkedSlot: '5901' }, { type: 'hangup' }, LEAVING('hung_up', 'send:bye.hung_up', '', ' pending=bye')],
   ['parking', {}, ok('park', { slot: '5901' }), 'parking | notice:parked'],
   ['parking', {}, ok('park', { slot: null }), 'parking | notice:parked'],
   ['parking', {}, ok('park'), 'parking | notice:parked'],
@@ -308,6 +318,9 @@ const ROWS: Row[] = [
   ['parking', { before: 'active' }, late('park'), 'active | notice:park_failed'],
   ['parking', {}, resumed('none'), ENDED('lost')],
   ['parking', { emergency: true }, resumed('none'), ORPHANED('held')],
+  // The park was acked (its slot told) and its bye went with the session: the call went to the lot.
+  ['parking', { pending: undefined, parkedSlot: '5901' }, resumed('none'), ENDED('parked')],
+  ['parking', { pending: undefined, emergency: true }, resumed('none'), ORPHANED('held')],
   ['parking', {}, resumed('active'), 'held | timer_cancel notice:park_failed'],
   ['parking', { pending: undefined }, resumed('active'), 'parking | timer_cancel'],
 
@@ -340,13 +353,23 @@ const ROWS: Row[] = [
   ['ending', AWAITING_SLOT, ok('park'), ENDED('parked', 'notice:parked')],
   ['ending', AWAITING_SLOT, ok('bye'), 'ending(parked) pending=park |'],
   ['ending', AWAITING_SLOT, err('park', 'internal'), ENDED('parked', 'notice:parked')],
-  ['ending', { ...AWAITING_SLOT, emergency: true }, err('park', 'lost'), ENDED('parked', 'notice:parked')],
+  ['ending', AWAITING_SLOT, err('park', 'lost'), ENDED('parked', 'notice:parked')],
   ['ending', AWAITING_SLOT, late('park'), ENDED('parked', 'notice:parked')],
   ['ending', AWAITING_SLOT, { type: 'bye', reason: 'transferred' }, ENDED('parked', 'notice:parked')],
   ['ending', AWAITING_SLOT, { type: 'cancel', reason: 'caller_gone' }, ENDED('parked', 'notice:parked')],
   ['ending', AWAITING_SLOT, { type: 'session_lost' }, ENDED('parked', 'notice:parked')],
-  ['ending', { ...AWAITING_SLOT, emergency: true }, { type: 'session_lost' }, ENDED('parked', 'notice:parked')],
-  ['ending', { ...AWAITING_SLOT, emergency: true }, resumed('active'), 'ending(parked) pending=park |'],
+  ['ending', AWAITING_SLOT, resumed('active'), 'ending(parked) pending=park |'],
+  // Hung up while the park was out: a park that took the call brings its slot; one that did not lets the bye go.
+  ['ending', HUNG_UP_PARKING, ok('park', { slot: '5901' }), 'ending(parked) pending=bye | notice:parked send:bye.hung_up'],
+  ['ending', HUNG_UP_PARKING, ok('park', { slot: null }), 'ending(parked) pending=bye | notice:parked send:bye.hung_up'],
+  ['ending', HUNG_UP_PARKING, err('park', 'call_gone', 481), 'ending(hung_up) pending=bye | send:bye.hung_up'],
+  ['ending', HUNG_UP_PARKING, err('park', 'lost'), 'ending(hung_up) pending=bye | send:bye.hung_up'],
+  ['ending', HUNG_UP_PARKING, late('park'), 'ending(hung_up) pending=bye | send:bye.hung_up'],
+  ['ending', HUNG_UP_PARKING, { type: 'bye', reason: 'transferred' }, 'ending(parked) pending=park |'],
+  ['ending', HUNG_UP_PARKING, { type: 'bye', reason: 'remote_hung_up' }, ENDED('hung_up')],
+  ['ending', HUNG_UP_PARKING, { type: 'session_lost' }, ENDED('hung_up')],
+  ['ending', { pending: 'bye', reason: 'parked', parkedSlot: '5901' }, ok('bye'), ENDED('parked')],
+  ['ending', { pending: 'bye', reason: 'parked', parkedSlot: '5901' }, err('bye', 'call_gone'), ENDED('parked')],
 ]
 
 // ---- sample events and call variants for the sweeps ----
@@ -537,8 +560,26 @@ describe('making calls', () => {
       expect([r.call.state, r.call.reason, r.call.parkedSlot], e.type).toEqual(['ended', 'parked', null])
       expect(r.effects).toContainEqual({ kind: 'notice', call: ID, notice: { code: 'parked', slot: null } })
     }
-    // An emergency call's park is never owed: nothing waits for a new session.
-    expect(resumable({ ...waiting, emergency: true })).toBe(false)
+  })
+
+  it('a hangup while the park is out waits for its answer: parked with the slot, or the bye goes (review, 2026-12-12)', () => {
+    const hung = step(at('active'), { type: 'park' }).call
+    const waiting = step(hung, { type: 'hangup' })
+    expect([waiting.call.state, waiting.call.pending, waiting.call.reason, resumable(waiting.call)]).toEqual(['ending', 'park', 'hung_up', false])
+    expect(waiting.effects.map(effect)).toEqual(['tone:off', 'peer_close', 'timer_cancel']) // no bye while the park may take the call
+    // The gateway's order: FreeSWITCH's bye at once, then the ack with the slot. Parked in 5901, nothing more sent.
+    const byeFirst = step(waiting.call, { type: 'bye', reason: 'transferred' })
+    const done = step(byeFirst.call, ok('park', { slot: '5901' }))
+    expect([done.call.state, done.call.reason, done.call.parkedSlot]).toEqual(['ended', 'parked', '5901'])
+    expect(done.effects.filter((x) => x.kind === 'send')).toEqual([])
+    // The ack first (the slot unknown, FreeSWITCH not yet done): parked, and the bye makes sure the call ends; its ack ends it as parked.
+    const ackFirst = step(waiting.call, ok('park', { slot: null }))
+    const acked = step(ackFirst.call, ok('bye'))
+    expect([acked.call.state, acked.call.reason, acked.call.parkedSlot]).toEqual(['ended', 'parked', null])
+    // The park failed (the far end hung up as it began): the bye goes, and the call ends as hung up.
+    const failed = step(waiting.call, err('park', 'call_gone', 481))
+    expect(failed.effects.map(effect)).toEqual(['send:bye.hung_up'])
+    expect(step(failed.call, err('bye', 'call_gone')).call.reason).toBe('hung_up')
   })
 
   it('resumable: the calls a new session should take over', () => {

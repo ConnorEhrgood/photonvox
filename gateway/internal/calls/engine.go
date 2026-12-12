@@ -48,8 +48,9 @@ type Timings struct {
 	Grace        time.Duration // a call no session holds ends after this, unless a newer session resumes it (30 s); never an emergency call
 	Registration time.Duration // a device stays registered this long after its session ends (60 s, D12)
 	Ring         time.Duration // the gateway gives up ringing with 408 (120 s; FreeSWITCH's call_timeout normally ends it first)
-	ParkWait     time.Duration // how long park looks for its new slot (3 s)
+	ParkWait     time.Duration // how long park looks for its new slot after the REFER's answer (3 s)
 	ParkPoll     time.Duration // how often it looks (250 ms)
+	ParkBudget   time.Duration // a park's ack goes out within this of the request's arrival (6 s, inside the device's 10 s wait)
 	Request      time.Duration // a SIP request made for a device's request (8 s, inside the device's 10 s ack)
 	Reoffer      time.Duration // how long FreeSWITCH's re-INVITE waits for the device's answer (8 s)
 }
@@ -65,6 +66,7 @@ func (t Timings) withDefaults() Timings {
 	def(&t.Ring, 120*time.Second)
 	def(&t.ParkWait, 3*time.Second)
 	def(&t.ParkPoll, 250*time.Millisecond)
+	def(&t.ParkBudget, 6*time.Second)
 	def(&t.Request, 8*time.Second)
 	def(&t.Reoffer, 8*time.Second)
 	return t
@@ -101,6 +103,7 @@ type Engine struct {
 
 	mu      sync.Mutex
 	devices map[string]*device
+	lots    map[string]*lot // by domain (midcall.go park)
 
 	answered, failed, canceled atomic.Int64
 }
@@ -132,7 +135,8 @@ func New(cfg Config, d Deps) (*Engine, error) {
 	if cfg.SIP.Log == nil {
 		cfg.SIP.Log = d.Log
 	}
-	e := &Engine{cfg: cfg, t: cfg.Timings.withDefaults(), d: d, log: d.Log, devices: map[string]*device{}, started: d.Now()}
+	e := &Engine{cfg: cfg, t: cfg.Timings.withDefaults(), d: d, log: d.Log, devices: map[string]*device{}, lots: map[string]*lot{},
+		started: d.Now()}
 	ua, err := sipua.New(cfg.SIP, e)
 	if err != nil {
 		return nil, err

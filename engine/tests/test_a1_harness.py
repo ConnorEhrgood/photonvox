@@ -9,7 +9,7 @@
     vox-api that verifies the pair proof, keeps its key non-extractable in IndexedDB, connects with the
     real connect signature, calls, holds, resumes, sends digits, parks, picks up and hangs up, and the
     gateway refuses a replayed connect, another key's and a wrong host's with 4401; no-ring passes only
-    for a device that stayed connected; a park's slot reaches the device (the gateway's ack before its bye)   test_against_the_testbed
+    for a device that stayed connected; a park's slot reaches the device (in the ack after its bye)       test_against_the_testbed
 The testbed allows no browser origin (every browser sends one, and its hub has none listed), so the test puts a relay between Chromium and
 it: a CONNECT proxy that ends Chromium's TLS with a certificate of its own (taken by its SPKI pin, as the gateway's is on staging), drops
 the WebSocket upgrade's Origin header, and opens TLS to the testbed. Nothing here reaches a host.
@@ -340,8 +340,8 @@ def test_against_the_testbed(tmp_path, testbed):
         assert by["status"]["state"] == "ready" and by["status"]["calls"] == []          # a new session after the stop
         assert relay.origins == [b"Origin: http://localhost:5183"] * len(relay.origins) and relay.origins
         # Park, then pick the call up again from its slot (fakefs's valet lot, through its fake vox-agent). fakefs (as FreeSWITCH) BYEs the
-        # transferor before the slot shows up in `live`; the gateway holds that bye until its ack, with the slot, is out, so the slot reaches
-        # the device (docs/A1-PLAN.md §12.7 as built: the finding this test held as an xfail until 2026-12-12).
+        # transferor before the slot shows up in `live`; the gateway tells that bye at once and the slot in the park's ack after it, and the
+        # device's call waits for the ack (docs/A1-PLAN.md §12.7 as built: the finding this test held as an xfail until 2026-12-12).
         rc, lines, text = device(tmp_path, "tb", *common, "call", api.info["answer"], "then", "park")
         assert rc == 0, text
         assert lines[-1]["reason"] == "parked" and lines[-1]["slot"] == "5901" and "note" not in lines[-1], text

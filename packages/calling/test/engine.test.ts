@@ -394,6 +394,45 @@ describe('mid-call', () => {
     expect(t.engine.history()[0]).toMatchObject({ id, reason: 'parked', parkedSlot: null })
   })
 
+  it('a hangup while the park is out waits for its answer: the slot still reaches the user, and no bye goes (review, 2026-12-12)', async () => {
+    const t = await setup({ answer: (m) => (m.type === 'park' ? 'none' : undefined) })
+    const id = await active(t)
+    const peer = t.media.last
+    t.engine.park(id)
+    await settle()
+    expect(t.engine.hangup(id)).toEqual({ ok: true })
+    await settle()
+    expect([t.state(id), peer.closed, t.gw.of('bye')]).toEqual(['ending', true, []])
+    // The gateway's order: FreeSWITCH's bye at once, then the park's ack with the slot.
+    t.gw.send('bye', { call_id: id, reason: 'transferred' })
+    t.gw.send('ack', { ack: t.gw.of('park').at(-1)?.id as string, ok: true, result: { slot: '5901' } })
+    await settle()
+    expect(t.notices).toEqual([[id, { code: 'parked', slot: '5901' }]])
+    expect(t.engine.history()[0]).toMatchObject({ id, reason: 'parked', parkedSlot: '5901' })
+    expect(t.gw.of('bye')).toEqual([])
+    // A park that failed (the far end hung up as it began): the bye goes, and the call ends as hung up.
+    const u = await setup({ answer: (m) => (m.type === 'park' ? { error: 'call_gone', sip_status: 481 } : m.type === 'bye' ? { error: 'call_gone' } : undefined) })
+    const id2 = await active(u)
+    u.engine.park(id2)
+    u.engine.hangup(id2)
+    await settle()
+    expect(u.gw.of('bye').map((m) => m.body)).toEqual([{ call_id: id2, reason: 'hung_up' }])
+    expect([u.notices, u.engine.history()[0]?.reason]).toEqual([[], 'hung_up'])
+  })
+
+  it('park and transfer are refused for an emergency call, and an attended transfer of one, either way (review, 2026-12-12)', async () => {
+    const t = await setup()
+    const e = await active(t, '911')
+    const o = await active(t, '202')
+    expect(t.engine.park(e)).toEqual({ ok: false, reason: 'not_allowed' })
+    expect(t.engine.transfer(e, '203')).toEqual({ ok: false, reason: 'not_allowed' })
+    expect(t.engine.attend(e, o)).toEqual({ ok: false, reason: 'not_allowed' })
+    expect(t.engine.attend(o, e)).toEqual({ ok: false, reason: 'not_allowed' })
+    await settle()
+    expect([t.gw.of('park'), t.gw.of('transfer')]).toEqual([[], []])
+    expect(t.engine.list().find((c) => c.id === e)?.state).toBe('active')
+  })
+
   it('ICE failure restarts ICE; a second failure during the restart ends the call clearly', async () => {
     const t = await setup()
     const id = await active(t)
@@ -435,6 +474,18 @@ describe('sessions', () => {
     expect(t.gw.of('connect').at(-1)?.body.resume).toEqual([a, b])
     expect(t.engine.list().map((c) => [c.id, c.state])).toEqual([[b, 'active']])
     expect(t.engine.history()[0]).toMatchObject({ id: a, reason: 'lost' })
+  })
+
+  it("a park acked before its bye, then the session drops: the new session no longer holds the call, which went to the lot", async () => {
+    const t = await setup({ answer: (m) => (m.type === 'park' ? { slot: null } : undefined), calls: () => [] })
+    const id = await active(t)
+    t.engine.park(id)
+    await settle()
+    expect([t.state(id), t.notices]).toEqual(['parking', [[id, { code: 'parked', slot: null }]]])
+    t.gw.socket?.drop(1006)
+    await t.clock.advance(1000)
+    expect(t.engine.list()).toEqual([])
+    expect(t.engine.history()[0]).toMatchObject({ id, reason: 'parked', parkedSlot: null })
   })
 
   it('without a session for 30 s, an ordinary call ends as lost and an emergency call goes on', async () => {

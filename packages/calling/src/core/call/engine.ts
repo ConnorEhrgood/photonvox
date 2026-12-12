@@ -8,7 +8,8 @@
 // - an emergency call that needs a session the client gave up on (replaced by another tab, not recognized, or never started) starts it
 //   again: dialing 911, or hanging up a 911 call whose bye is owed, takes the line back;
 // - answering a call, dialing or resuming one holds the call that is active (call waiting), never an emergency call;
-// - an attended transfer needs two calls on this device;
+// - an attended transfer needs two calls on this device; an emergency call is never transferred nor parked (park() and transfer() answer
+//   not_allowed);
 // - mute is local;
 // - when ICE fails during an active call the machine re-offers with an ICE restart (where the gateway announced `hold`, which re-offers
 //   need), and the call ends clearly if that fails or cannot be tried;
@@ -218,10 +219,11 @@ export class CallingEngine {
     return this.act(id, () => ({ type: 'transfer', to: n.text }), 'transfer')
   }
 
-  /** An attended transfer: `id` is sent to the far end of `other`, both calls on this device. */
+  /** An attended transfer: `id` is sent to the far end of `other`, both calls on this device. Never an emergency call, either way: the
+   *  PSAP would be handed to another phone (and the gateway refuses it too). */
   attend(id: string, other: string): ActionResult {
     const b = this.calls.get(other)
-    if (other === id || b === undefined || !ANSWERED.has(b.state)) return no('not_allowed')
+    if (other === id || b === undefined || !ANSWERED.has(b.state) || b.emergency) return no('not_allowed')
     return this.act(id, () => ({ type: 'attend', replaces: other }), 'transfer')
   }
 

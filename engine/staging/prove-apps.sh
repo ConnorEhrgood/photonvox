@@ -307,8 +307,9 @@ if want 6; then
     note "the gateway gave no slot; valet_info says ${slot:-none} (used for the pickup only)"
   fi
   check "Ada parks an outside call: parked, and one slot found (the gateway's or valet_info's)" "$(field "$p" reason)/$([ -n "$slot" ] && echo slot)" parked/slot
-  # L2 #6's "slot reported" is the gateway's slot reaching the device: the gateway holds FreeSWITCH's bye of the parked leg until its
-  # ack, with the slot, is out (docs/A1-PLAN.md §12.7 as built). Were it red, the pickup below would still run, from valet_info.
+  # L2 #6's "slot reported" is the gateway's slot reaching the device: it tells FreeSWITCH's bye of the parked leg at once and the slot in
+  # the park's ack after it, and the device's call waits for the ack (docs/A1-PLAN.md §12.7 as built). Were it red, the pickup below would
+  # still run, from valet_info.
   check "  the gateway reported the slot to the device (L2 #6)" "$([ -n "$gslot" ] && echo reported)" reported
   if [ -n "$slot" ]; then
     r=$(ask cy pickup "$slot"); m=$(ask cy measure 4); ask cy hangup > /dev/null

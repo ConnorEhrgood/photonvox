@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -323,47 +324,44 @@ func TestRequests(t *testing.T) {
 	}
 }
 
-// AfterAck: what the engine hands it while answering a request runs once that request's ack is out, in order, after an error ack too. So
-// a message it sends reaches the device after the ack: the calls table holds a parked call's bye this way (docs/A1-PLAN.md §10.6).
-func TestAfterAckRunsOnceTheAckIsOut(t *testing.T) {
+// Queued: how long the request being handled waited for the worker, behind the device's earlier requests. The device's wait for its ack
+// started when it sent the request, so park counts the queue against its own time (docs/A1-PLAN.md §10.6, review 2026-12-12: a park behind
+// a hold that FreeSWITCH answered after 7 s was acked after 10 s).
+func TestQueuedIsTheWaitBehindEarlierRequests(t *testing.T) {
 	b := newBed(t, func(c *Config) { c.Features = []string{protocol.FeaturePark} })
 	ada := b.add("u-ada")
 	b.push(domain)
 	c, _ := b.connect(ada)
 	call := "4f1c2b7e-9a3d-4e51-8b62-0d7f3a9c1e24"
+	stuck, release := make(chan *Session, 1), make(chan struct{})
+	var mu sync.Mutex
+	var queued []time.Duration
 	b.engine.setHandle(func(s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error) {
-		s.AfterAck(func() { s.Send(protocol.Bye{CallID: call, Reason: "transferred"}) })
-		s.AfterAck(func() { s.Send(protocol.Bye{CallID: call, Reason: "lost"}) })
-		time.Sleep(20 * time.Millisecond) // nothing goes out before the ack, however long the answer takes
-		if _, isBye := m.Body.(protocol.Bye); isBye {
-			return nil, &protocol.Error{Code: protocol.ErrCallGone, Detail: "The call ended before the request."}
+		mu.Lock()
+		queued = append(queued, s.Queued())
+		first := len(queued) == 1
+		mu.Unlock()
+		if first {
+			stuck <- s
+			<-release
 		}
 		return protocol.ParkResult{}, nil
 	})
-	for _, body := range []protocol.Body{protocol.Park{CallID: call}, protocol.Bye{CallID: call}} {
-		id := c.send(body)
-		var got []string
-		for len(got) < 3 {
-			switch m := c.recv(); b := m.Body.(type) {
-			case protocol.Ack:
-				got = append(got, fmt.Sprintf("ack %v %v", b.Ack == id, b.OK))
-			case protocol.Bye:
-				got = append(got, "bye "+b.Reason)
-			}
-		}
-		if want := fmt.Sprintf("[ack true %v bye transferred bye lost]", body.MessageType() == "park"); fmt.Sprint(got) != want {
-			t.Fatalf("%s: %v, want %s", body.MessageType(), got, want)
+	first := c.send(protocol.Park{CallID: call})
+	s := <-stuck
+	second := c.send(protocol.Park{CallID: call})
+	eventually(t, "the second request waits for the worker", func() bool { return len(s.inbox) == 1 })
+	b.clock.advance(7 * time.Second) // the first request's answer takes 7 s
+	close(release)
+	for _, id := range []string{first, second} {
+		if a := c.ackFor(id); !a.OK {
+			t.Fatal(a)
 		}
 	}
-	// The next request runs nothing of the last one's.
-	b.engine.setHandle(nil)
-	id := c.send(protocol.Park{CallID: call})
-	if a := c.ackFor(id); !a.OK {
-		t.Fatal(a)
-	}
-	pid := c.send(protocol.ICERequest{})
-	if m := c.recv(); m.Type != "ack" || m.Body.(protocol.Ack).Ack != pid {
-		t.Fatalf("after the ack: %+v", m)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queued) != 2 || queued[0] != 0 || queued[1] != 7*time.Second {
+		t.Fatalf("queued %v, want [0s 7s]", queued)
 	}
 }
 

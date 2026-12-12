@@ -11,8 +11,8 @@
 //     code in a valet-like lot that its fake vox-agent (Agent) reports in `live` (after the transferor's BYE, as FreeSWITCH's transferee
 //     reaches valet_park only then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
-//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs too), hang up as soon as its 200 is ACKed, or
-//     report two parked calls at once.
+//   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too), hang up as soon as its 200 is
+//     ACKed, or report two parked calls at once; it records whose call each slot holds.
 //
 // An ACK is matched by CSeq and fakefs's To tag, never by Call-ID alone, and a fork records every status it got.
 //
@@ -28,6 +28,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emiago/sipgo"
@@ -134,6 +135,8 @@ type FS struct {
 	nextSlot    int
 	parkTwice   bool
 	parkDelay   time.Duration // how long after the transferor's BYE a parked call reaches the lot
+	referDelay  time.Duration // how long a REFER waits for its answer
+	referHeld   atomic.Int64  // REFERs that came while referDelay was set
 	referStatus int           // the final sipfrag a REFER reports (200, or a failure)
 	closed      bool
 }
@@ -256,6 +259,16 @@ func (fs *FS) SetParkDelay(d time.Duration) {
 	defer fs.mu.Unlock()
 	fs.parkDelay = d
 }
+
+// SetReferDelay makes each REFER wait this long before fakefs looks for its dialog and answers (481 when a BYE ended it meanwhile).
+func (fs *FS) SetReferDelay(d time.Duration) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.referDelay = d
+}
+
+// ReferHeld is how many REFERs came while a SetReferDelay was set (each is waiting, or was).
+func (fs *FS) ReferHeld() int { return int(fs.referHeld.Load()) }
 
 // SetReferResult sets the final status a REFER reports in its last NOTIFY (200 by default).
 func (fs *FS) SetReferResult(status int) {

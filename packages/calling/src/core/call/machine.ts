@@ -10,8 +10,10 @@
 //   (the gateway restarted: its media may still flow, §10.9), one that missed its `answered`, nor a refused microphone.
 // - An emergency call the user hangs up still owes the gateway its bye (or cancel) across a lost session: the gateway keeps the call until it
 //   hears one (§10.4), so the next session that holds it hears it again.
-// - A park's slot reaches the user even when FreeSWITCH's bye (`transferred`) comes before the park's ack: the call waits in `ending` for
-//   the ack, its media stopped, and ends as parked with the ack's slot (null when the ack fails or never comes).
+// - An emergency call is never transferred nor parked: the PSAP is never handed to another phone or the lot.
+// - A park's slot reaches the user: FreeSWITCH's bye (`transferred`) comes before the park's ack, and the call waits in `ending` for the
+//   ack, its media stopped, then ends as parked with the ack's slot (null when the ack fails or never comes). A hangup while the park is
+//   out waits for the park's answer the same way, and sends its bye only if the park did not take the call.
 //
 // A call's requests: `making` is the request whose SDP the peer is still making; `pending` is the request sent and waiting for its ack.
 // When a session drops, the gateway keeps the device's calls 30 s for a resume (§10.4); the new session's ready lists the calls it holds,
@@ -69,7 +71,7 @@ export interface Call {
   readonly orphan?: true
   /** An emergency call whose setup found no session: the gateway never heard it, so a hangup owes it nothing (the next session sends it). */
   readonly unsent?: true
-  /** Why it ended, or will end once its bye, cancel or decline is acked (or, parked before its park's ack came, once that ack comes). */
+  /** Why it ended, or will end once its bye, cancel or decline is acked (or, waiting in `ending` for its park's ack, once that ack comes). */
   readonly reason?: EndReason
 }
 
@@ -231,18 +233,29 @@ const byeFromGateway = (c: Call, e: Of<'bye'>): Step =>
 const parked = (c: Call, slot: string | null): Step => end({ ...c, parkedSlot: slot }, 'parked', notice(c, { code: 'parked', slot }))
 
 /**
- * Parked before the park's ack came: FreeSWITCH hangs up the parked leg as soon as it takes the park, and a gateway that tells that bye
- * before its ack (any gateway before 2026-12-12's) would leave the slot in an ack that reaches an ended call. The call waits in `ending`
- * for the ack instead, its media stopped, and ends as parked with the slot the ack carries.
+ * The call waits in `ending` for its park's answer, its media stopped (`pending: park`), because:
+ * - `parked`: FreeSWITCH hung up the parked leg as soon as it took the park, before the gateway found the slot, which the ack brings
+ *   (the gateway tells that bye at once, §10.6); or
+ * - `hung_up`: the user hung up while the park was out. The answer says whether the park took the call (it is parked, slot and all) or
+ *   the bye must still go.
  */
-const parkedBeforeTheAck = (c: Call): Step =>
-  to(c, { state: 'ending', reason: 'parked', before: undefined }, tone(c, 'off'), { kind: 'peer_close', call: c.id }, cancelTimer(c))
+const awaitPark = (c: Call, reason: 'parked' | 'hung_up'): Step =>
+  to(c, { state: 'ending', reason, before: undefined }, tone(c, 'off'), { kind: 'peer_close', call: c.id }, cancelTimer(c))
 
-/** An emergency call's bye or cancel the gateway may not have heard: owed across a lost session. A park's answer is never owed. */
-const owes = (c: Call): boolean => c.emergency && c.pending !== 'park'
+/** The device's bye of a call it already left (its media stopped). */
+const hangUp = (c: Call): Effect => send(c, 'bye', { type: 'bye', body: { call_id: c.id, reason: 'hung_up' } })
 
-/** An ending call is over: parked, when it waited for its park's ack (whose slot is then unknown), else for its reason. */
-const over = (c: Call): Step => (c.pending === 'park' ? parked(c, null) : end(c, c.reason as EndReason))
+/** The park's ack, while the call waits for it in `ending`: parked in `slot`. A user who hung up meanwhile still sends the bye, in case
+ *  FreeSWITCH has not hung up the parked leg yet; the call ends as parked once it is acked. */
+const parkAnswered = (c: Call, slot: string | null): Step =>
+  c.reason === 'parked' ? parked(c, slot) : to(c, { pending: 'bye', reason: 'parked', parkedSlot: slot }, notice(c, { code: 'parked', slot }), hangUp(c))
+
+/** No park's answer (an error, a timeout, a lost session): parked in a slot it cannot tell, or, hung up, the bye goes now. */
+const parkUnanswered = (c: Call): Step => (c.reason === 'parked' ? parked(c, null) : to(c, { pending: 'bye' }, hangUp(c)))
+
+/** An ending call is over: parked, when FreeSWITCH's bye came while it waited for its park's ack (whose slot is then unknown), else for
+ *  its reason. */
+const over = (c: Call): Step => (c.pending === 'park' && c.reason === 'parked' ? parked(c, null) : end(c, c.reason as EndReason))
 
 /** The outgoing call's own message (call or pickup) with its SDP. */
 function setup(c: Call, sdp: string): { op: 'call' | 'pickup'; message: Outgoing } {
@@ -318,9 +331,9 @@ function earlyMedia(c: Call, sdp: string | undefined): Step {
   return sdp === undefined ? to(c, { state: 'early', pending: undefined }, tone(c, 'ringback')) : to(c, { state: 'early', pending: undefined, early: sdp }, tone(c, 'off'), remote(c, 'pranswer', sdp))
 }
 
-/** Transfer and park: allowed while active or held, with nothing else in flight. */
+/** Transfer and park: allowed while active or held, with nothing else in flight. Never an emergency call (D15: the PSAP stays with it). */
 const handOff = (c: Call, state: 'transferring' | 'parking', op: 'transfer' | 'park', message: Outgoing): Step =>
-  c.making !== undefined || c.pending !== undefined
+  c.emergency || c.making !== undefined || c.pending !== undefined
     ? stay(c)
     : to(c, { state, pending: op, before: c.state as 'active' | 'held', parkedSlot: undefined }, send(c, op, message))
 
@@ -490,29 +503,35 @@ export const TRANSITIONS: { readonly [S in StateName]: Handlers } = {
   parking: {
     ...common,
     // The bye of a park whose ack has not come yet: wait for the ack and its slot (once it came, the call ends as parked at once).
-    bye: (c, e) => (e.reason === 'transferred' && c.pending === 'park' ? parkedBeforeTheAck(c) : byeFromGateway(c, e)),
+    bye: (c, e) => (e.reason === 'transferred' && c.pending === 'park' ? awaitPark(c, 'parked') : byeFromGateway(c, e)),
     reoffer: handOffs.reoffer,
-    hangup: (c) => bye(c, 'hung_up'),
+    hangup: (c) => (c.pending === 'park' ? awaitPark(c, 'hung_up') : bye(c, 'hung_up')),
     ack_ok: forPending((c, e) => {
       const slot = 'slot' in e.result ? e.result.slot : null
       return to(c, { pending: undefined, parkedSlot: slot }, notice(c, { code: 'parked', slot }))
     }),
     ack_error: forPending((c, e) => back(c, 'park_failed', { error: e.code, sip_status: e.sip_status })),
     ack_timeout: forPending((c) => back(c, 'park_failed', { error: 'timeout' })),
-    session_resumed: resumedThen((c) => (c.pending === undefined ? stay(c) : back(c, 'park_failed', { error: 'lost' }))),
+    // A park the gateway acked whose bye was lost with the session: the call went to the lot.
+    session_resumed: resumedThen(
+      (c) => (c.pending === undefined ? stay(c) : back(c, 'park_failed', { error: 'lost' })),
+      (c) => (c.pending === undefined && !c.emergency ? end(c, 'parked') : gone(c)),
+    ),
   },
   ending: {
     // A park's ack carries the slot the call went to (null: the gateway could not tell).
-    ack_ok: forPending((c, e) => (c.pending === 'park' ? parked(c, 'slot' in e.result ? e.result.slot : null) : end(c, c.reason as EndReason))),
+    ack_ok: forPending((c, e) => (c.pending === 'park' ? parkAnswered(c, 'slot' in e.result ? e.result.slot : null) : end(c, c.reason as EndReason))),
     // An emergency call's bye or cancel that found no session is owed: the next session that holds the call hears it again.
-    ack_error: forPending((c, e) => (owes(c) && (e.code === 'lost' || e.code === 'offline') ? stay(c) : over(c))),
-    ack_timeout: forPending(over),
-    bye: over,
+    ack_error: forPending((c, e) =>
+      c.pending === 'park' ? parkUnanswered(c) : c.emergency && (e.code === 'lost' || e.code === 'offline') ? stay(c) : end(c, c.reason as EndReason)),
+    ack_timeout: forPending((c) => (c.pending === 'park' ? parkUnanswered(c) : end(c, c.reason as EndReason))),
+    // FreeSWITCH's bye (transferred) of a call hung up while its park was out: the park took it; its ack brings the slot.
+    bye: (c, e) => (c.pending === 'park' && c.reason === 'hung_up' && e.reason === 'transferred' ? to(c, { reason: 'parked' }) : over(c)),
     cancel: over,
-    session_lost: (c) => (owes(c) ? stay(c) : over(c)),
-    session_resumed: (c, e) => (!owes(c) ? stay(c) : e.state === 'none' ? over(c) : owed(c, e.state)),
+    session_lost: (c) => (c.emergency ? stay(c) : over(c)),
+    session_resumed: (c, e) => (!c.emergency ? stay(c) : e.state === 'none' ? over(c) : owed(c, e.state)),
     // The device canceled, and the far end answered anyway: hang it up.
-    answered: (c) => (c.pending === 'cancel' ? to(c, { pending: 'bye' }, send(c, 'bye', { type: 'bye', body: { call_id: c.id, reason: 'hung_up' } })) : stay(c)),
+    answered: (c) => (c.pending === 'cancel' ? to(c, { pending: 'bye' }, hangUp(c)) : stay(c)),
     signed_out: (c) => (c.emergency ? stay(c) : end(c, c.reason as EndReason, { kind: 'wipe', call: c.id })),
   },
   ended: {},
@@ -543,4 +562,4 @@ export function step(c: Call, e: Event): Step {
  * an outgoing call whose setup was never sent, and not an orphaned emergency call.
  */
 export const resumable = (c: Call): boolean =>
-  c.state !== 'ended' && (c.state !== 'ending' || owes(c)) && c.orphan !== true && !(c.state === 'dialing' && c.pending === undefined)
+  c.state !== 'ended' && (c.state !== 'ending' || c.emergency) && c.orphan !== true && !(c.state === 'dialing' && c.pending === undefined)

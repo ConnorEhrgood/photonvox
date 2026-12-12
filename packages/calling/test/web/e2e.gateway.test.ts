@@ -61,8 +61,8 @@ describe('against vox-gateway-testbed', () => {
   }, 30_000)
 
   // The A1 harness's finding (2026-12-12): FreeSWITCH (fakefs too) hangs up the parked leg before the gateway has found the slot. The gateway
-  // tells the device that bye only after the park's ack, so the slot reaches a call that is still parking.
-  it('parks a call: the slot reaches the device before the call ends, and a pickup takes the call back', async (ctx) => {
+  // tells the device that bye at once and the slot in the park's ack after it; the call waits for the ack in `ending` (§11.6).
+  it('parks a call: the slot reaches the device, and a pickup takes the call back', async (ctx) => {
     if ('skip' in tb) return ctx.skip(tb.skip)
     const { client, engine } = await device(tb.url, tb.deviceId)
     const notices: [string, Notice][] = []
@@ -84,7 +84,8 @@ describe('against vox-gateway-testbed', () => {
       const slot = parked?.parkedSlot as string
       expect(slot).toMatch(/^59[0-9]{2}$/u)
       expect(notices).toContainEqual([id, { code: 'parked', slot }])
-      expect(states.get(id)).not.toContain('ending') // the ack came first: the call never waited for its slot
+      expect(notices.filter(([c, n]) => c === id && n.code === 'parked')).toHaveLength(1)
+      expect(states.get(id)).toContain('parking')
       const p = engine.pickup(slot)
       const pid = (p as { call: string }).call
       await until('picked up', () => engine.list().some((c) => c.id === pid && c.state === 'active'))

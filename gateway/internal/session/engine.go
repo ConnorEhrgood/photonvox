@@ -26,8 +26,8 @@ type Engine interface {
 	Calls(device string) []protocol.ResumedCall
 	// Handle answers one call message: call, answer, decline, cancel, bye, reoffer, dtmf, transfer, park, pickup, and presence_watch and
 	// presence_unwatch once P11 announces presence. It must not wait on the device (the session reads its acks meanwhile, so
-	// Session.Request is safe from here). While s.Revoked(), it refuses new calls and serves only the calls the device holds (D15). What
-	// must reach the device only after this message's ack, it hands to s.AfterAck.
+	// Session.Request is safe from here). While s.Revoked(), it refuses new calls and serves only the calls the device holds (D15).
+	// s.Queued() says how long m waited behind the device's earlier messages.
 	Handle(ctx context.Context, s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error)
 	// Revoke ends a signed-out device's calls except an emergency call in progress (D15), and unregisters it. It reports whether an
 	// emergency call is still up; the engine then calls Hub.CallsEnded when it ends.

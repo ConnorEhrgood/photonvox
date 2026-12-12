@@ -623,10 +623,29 @@ or changed §10.5–10.6 and §10.10:
 - **Park and pickup.** Park compares `live.parked` by lot key before and after its REFER; the slot is null when the agent cannot be read,
   or when no new call or more than one appears. Pickup dials the slot's own lot key when `live` lists one that starts with `*`, else the
   pickup template (§12.4: the lot key's form is L1's to settle).
-  (Branch `a1/park`, 2026-12-12, the §12.7 finding: FreeSWITCH BYEs the parked leg as soon as it takes the park, before the slot shows up
-  in `live`. The BYE still ends the call at once, but the device's `bye {transferred}` waits until the park's ack, slot and all, is out:
-  the session runs what the engine hands `Session.AfterAck` right after the ack it is writing. Scenario 7 holds the order, with fakefs
-  putting the call in the lot after its BYE, as FreeSWITCH's transferee reaches `valet_park`, and `SetParkDelay` making it later still.)
+  (Branch `a1/park`, 2026-12-12, the §12.7 finding and its review: FreeSWITCH BYEs the parked leg as soon as it takes the park, before the
+  slot shows up in `live`. The device hears that `bye {transferred}` at once and the slot in the park's ack after it, and
+  `@photonvox/calling` waits for the ack in `ending` (§11.6). A first fix held the bye until the ack; the review found the call then sat
+  silent for the whole look, and a session that dropped meanwhile never heard the bye, so the bye is held only while the REFER is
+  unanswered (below). fakefs puts a parked call in the lot after its BYE, as FreeSWITCH's transferee reaches `valet_park` only then
+  (`SetParkDelay` makes it later still), records whose call each slot holds, and can answer a REFER slowly (`SetReferDelay`).
+  `internal/calls/park_test.go` holds each case.)
+- **Parks in a domain take turns** (review, 2026-12-12). Two parks that looked at the lot at once each took the one new key for their own,
+  so a device could be shown, and pick up, another device's caller. A park now holds its domain's turn from its look before the REFER to
+  its answer, and answers null when one new key appears while the call of an earlier park that gave up may still arrive (for `ParkWait`
+  after it gave up). **Open for L1:** `live` names no call, so a desk phone's park in the same moment can still be taken for the app's.
+  Tying a lot entry to the gateway's dialog (vox-agent reporting what of the parked channel names its transferor, matched against
+  FreeSWITCH's channel for the gateway's Call-ID) needs FreeSWITCH's facts, §12.8 item 18.
+- **A park's budget** (review, 2026-12-12). A park's ack goes out within `ParkBudget` (6 s) of the request's arrival, counting the time it
+  waited behind the device's earlier requests (`Session.Queued`): a park behind a hold FreeSWITCH answered after 7 s was acked after 10 s,
+  past the device's wait. The look at the lot is cut short to fit, and a park that cannot have its turn with a third of the budget left is
+  refused (`timeout`) without a REFER.
+- **A BYE while a REFER is out** (review, 2026-12-12). When the far end hangs up as a transfer or park begins, FreeSWITCH's BYE comes while
+  the REFER is unanswered, and the REFER then fails (481). The BYE still ends the call at once, but the device's bye waits for the REFER's
+  answer, which says what it was: `transferred` when it was accepted, else `remote_hung_up`. Before, it was told `transferred`, so the call
+  ended as parked or transferred.
+- **An emergency call is never parked nor transferred** (review, 2026-12-12), blind or attended, either call of the pair: `not_allowed`,
+  and no REFER. Only the web page hid the buttons before; `@photonvox/calling` refuses them too (§11.6).
 - **Emergency calls** are never ended by the gateway: not by revocation, the grace, a `resume` that leaves them out, nor a drain. Which
   calls count is narrower than the limits' match (review, 2026-12-12): only what FreeSWITCH's locked emergency route takes, 911 or 933
   after an optional 8 or 9 and an optional feature code of `*` and two digits, plus `VOX_GATEWAY_EMERGENCY` (`limits.Emergency.Kept`).
@@ -1388,9 +1407,9 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 | `reoffer` from the device (hold, resume, ICE restart) | in-dialog INVITE; the 200's SDP is the ack result |
 | re-INVITE from FreeSWITCH | `reoffer {purpose: remote}`; the ack's SDP goes in the 200. A body-less re-INVITE is answered with the device's last SDP. |
 | `dtmf` | INFO `application/dtmf-relay` |
-| blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). |
+| blind `transfer` | REFER `Refer-To: <sip:<to>@<domain>>`; NOTIFY sipfrag gives `transfer_progress`; FreeSWITCH's BYE gives `bye {reason: transferred}`. Transfer targets are validated like dialed numbers, and FreeSWITCH applies the transferor's call class (L2 proves it). (As built, 2026-12-12: never an emergency call, `not_allowed`; a BYE before the REFER's answer is told after it, `remote_hung_up` when the REFER failed.) |
 | attended `transfer` | REFER on call A with `Replaces=<B's Call-ID;to-tag;from-tag>` taken from the gateway's own dialog B |
-| `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). |
+| `park` | blind transfer to `PARK_CODE` (the auto slot). The gateway compares `live.parked` before and after, up to 3 s; exactly one new slot is answered as `{slot}`, otherwise `null`. **It never transfers to a specific slot**, because a valet code that names an occupied slot retrieves that call (to confirm in L0). (As built, 2026-12-12: parks in a domain take turns; the ack goes out within 6 s of the request's arrival; FreeSWITCH's BYE of the parked leg is told at once, before the ack; never an emergency call. P6's notes.) |
 | `pickup` | INVITE to `PICKUP_TEMPLATE` with the slot, like `call` |
 
 **Ownership:** the call table is keyed by (device, call_id). A request naming any other call gets `unknown_call`, even on the same line.
@@ -1478,7 +1497,8 @@ The unit sets `TimeoutStopSec = DRAIN_MAX + 60 s` and `KillMode=mixed`.
 4. outgoing with 407, answered and canceled; a `to` containing `@` is refused and no INVITE is sent;
 5. hold, resume, and a remote re-offer;
 6. blind and attended transfer (the exact `Refer-To` and `Replaces` asserted);
-7. park (slot learned, and slot null when two appear; the park's ack reaches the device before the parked leg's `bye`) and pickup;
+7. park (slot learned, and slot null when two appear) and pickup; `park_test.go`: the parked leg's `bye` before the ack, two parks at once,
+   a park after one that gave up, the budget, emergency calls, and a BYE, a hangup or a drop while the REFER is out;
 8. call ownership across two devices on one line;
 9. revocation mid-ring and mid-call;
 10. revocation during a call to `911` (fake only): the call stays until BYE, then `signed_out`;
@@ -1653,8 +1673,16 @@ In A1 the browser always gets `voip911`, which goes through the gateway to FreeS
     it. Once the client stops for good the bye is given up.
   - **A park's ack after its `bye {transferred}`** (branch `a1/park`, 2026-12-12, the §12.7 finding): the call waits in `ending` (media
     stopped, `pending: park`) and ends as `parked` with the ack's slot and the `parked` notice. A failed or missing ack, a lost session or
-    another `bye` ends it as parked with slot `null`. A park's answer is never owed, so an emergency call waiting for one is not listed in
-    `resume`. The gateway sends the ack first (§10.6 as built), so this covers only a gateway that does not.
+    another `bye` ends it as parked with slot `null`. The gateway tells FreeSWITCH's bye at once and the slot in the ack after it (§10.6 as
+    built), so this is the usual order.
+  - **A hangup while the park is out** (review, 2026-12-12) waits the same way, with no bye: told `transferred`, then the ack, the call
+    ends as parked with its slot. An ack with no bye yet gives the slot and sends the bye (in case FreeSWITCH has not hung up the leg),
+    and the call ends as parked once that is acked; a failed or missing answer sends the bye, and the call ends as hung up. Before, the
+    bye went at once and the slot was dropped though the caller was in the lot (a desk phone's "park, then hang up").
+  - **A park acked whose bye went with a lost session** ends as `parked` when the new session no longer holds the call (before, it ended
+    as `lost`).
+  - **Transfer and park are refused for an emergency call** (`not_allowed`, nothing sent), and `attend()` with an emergency call as the
+    other call too (review, 2026-12-12; D15). The web page already hid the buttons; the gateway refuses them as well (§10.6 as built).
   - The table test also checks that every pair it lists does something for some event and call. The emergency property covers every new
     session state and `none`, and the refused microphone.
 - **The signaling client keeps no queue.** A request with no session fails `offline`, and the machine decides: an ordinary call fails at
@@ -2109,9 +2137,11 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
   `prove-apps.sh`'s "the gateway reported the slot to the device" fails (L2 #6 stays red), its pickup reads the slot from `valet_info` on
   the engine, and the harness's test against the testbed ends as an explicit xfail naming this item. Still so against main's testbed after
   P6's merge (2026-12-12).
-  **The fix changes both sides, within the contract:** the gateway holds the device's `bye` for a call whose park is being answered until
-  the park's ack is out (§10.6 as built, P6's "Park and pickup"), and the machine takes a park's ack that comes after `bye {transferred}`
-  (§11.6). `test_against_the_testbed` now passes and asserts slot 5901 with no `note`; `prove-apps.sh`'s L2 #6 check stays as it was.
+  **The fix changes both sides, within the contract:** the machine takes a park's ack that comes after `bye {transferred}` (§11.6), and
+  the gateway tells FreeSWITCH's bye at once and acks with the slot after it (§10.6 as built, P6's "Park and pickup"; its review moved
+  the gateway off holding the bye until the ack, and added turns per domain, a budget, the emergency refusal and the REFER's answer for a
+  BYE that crosses it). `test_against_the_testbed` now passes and asserts slot 5901 with no `note`; `prove-apps.sh`'s L2 #6 check stays
+  as it was.
 - **Open for P6: the testbed lists no browser origin.** Its hub has no `Origins`, so a browser, which always sends one, gets 403. The test
   runs Chromium through a relay that ends its TLS (pinned) and drops the upgrade's `Origin`; a `-origin` flag on the testbed would make
   the relay unneeded.
@@ -2138,6 +2168,10 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 16. A page with auto-answer does not reach apps.
 17. A number with `#` (the gateway sends it as `%23` in the Request-URI, as RFC 3261 requires) reaches the dial plan as `#`: a feature
     code ending in `#` works from the app as from a desk phone (P6 review, 2026-12-12).
+18. A park from the app: the order of FreeSWITCH's NOTIFY, its BYE of the transferor and the transferee's entry in `valet_info`; and what
+    of the parked channel names the transferor (a channel variable such as `transfer_source`, `refer_uuid` or `sip_refer_*`, compared
+    with the transferor's `sip_call_id`), so a lot entry can be tied to the gateway's dialog and a desk phone's park in the same moment is
+    never taken for the app's (P6's "Parks in a domain take turns", a1/park review, 2026-12-12).
 
 ---
 

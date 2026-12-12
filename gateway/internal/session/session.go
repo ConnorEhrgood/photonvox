@@ -54,11 +54,11 @@ type Session struct {
 	seq      atomic.Uint64
 	lastRead atomic.Int64 // wall clock, unix ns
 	bucket   limits.Bucket
-	inbox    chan protocol.Message
+	inbox    chan inbound
 
 	attached bool // the engine was told of this session (Attach); read and written under the device's Hub.orderOf lock
 
-	afterAck []func() // what the request being handled runs once its ack is out (AfterAck); the worker's alone
+	queued time.Duration // how long the request being handled waited for the worker (Queued); the worker's alone
 
 	mu      sync.Mutex
 	pending map[string]chan protocol.Ack
@@ -69,9 +69,15 @@ type Session struct {
 	revoked string
 }
 
+// inbound is a device's request waiting for the session's worker, with when it was read.
+type inbound struct {
+	m  protocol.Message
+	at time.Time
+}
+
 func newSession(h *Hub, conn *websocket.Conn, ip netip.Addr) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{hub: h, conn: conn, ip: ip, ctx: ctx, cancel: cancel, done: make(chan struct{}), inbox: make(chan protocol.Message, InboxSize),
+	s := &Session{hub: h, conn: conn, ip: ip, ctx: ctx, cancel: cancel, done: make(chan struct{}), inbox: make(chan inbound, InboxSize),
 		pending: map[string]chan protocol.Ack{}, acks: map[string]*protocol.Ack{}}
 	s.lastRead.Store(time.Now().UnixNano())
 	return s
@@ -312,7 +318,7 @@ func (s *Session) readLoop() {
 			continue
 		}
 		select {
-		case s.inbox <- m:
+		case s.inbox <- inbound{m: m, at: h.now()}:
 		default:
 			h.counters.RateLimited.Add(h.now())
 			s.close(protocol.CloseTooMany, "too many messages")
@@ -327,16 +333,17 @@ func (s *Session) worker() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case m := <-s.inbox:
-			s.handle(m)
+		case in := <-s.inbox:
+			s.handle(in)
 		}
 	}
 }
 
 // handle answers one request. The device's state is checked first, every time, so a revocation applies to an open session at once.
-func (s *Session) handle(m protocol.Message) {
+func (s *Session) handle(in inbound) {
 	h := s.hub
-	now := h.now()
+	m, now := in.m, h.now()
+	s.queued = max(now.Sub(in.at), 0)
 	if v, st := h.store.Lookup(s.device, now); st != registry.Active || v.Domain != s.domain {
 		h.revoke(s, reasonFor(st))
 		if s.ctx.Err() != nil {
@@ -345,17 +352,12 @@ func (s *Session) handle(m protocol.Message) {
 	}
 	result, perr := s.answer(m, now)
 	s.ack(m.ID, result, perr)
-	then := s.afterAck
-	s.afterAck = nil
-	for _, f := range then {
-		f()
-	}
 }
 
-// AfterAck runs f on the session's worker as soon as the ack of the request being handled has gone out (or could not: f runs either way),
-// so whatever f sends reaches the device after that ack. Only Engine.Handle may call it, for the request it is answering: the calls table
-// holds back a parked call's bye this way until the park's ack, with the slot, is out (docs/A1-PLAN.md §10.6).
-func (s *Session) AfterAck(f func()) { s.afterAck = append(s.afterAck, f) }
+// Queued is how long the request being handled waited for the session's worker, behind the device's earlier requests (a hold's re-INVITE
+// may take FreeSWITCH seconds). Only Engine.Handle may call it, for the request it is answering: the device's wait for that request's ack
+// started when it was sent, so park counts it against the time it may take (docs/A1-PLAN.md §10.6).
+func (s *Session) Queued() time.Duration { return s.queued }
 
 func (s *Session) answer(m protocol.Message, now time.Time) (protocol.AckResult, *protocol.Error) {
 	h := s.hub
