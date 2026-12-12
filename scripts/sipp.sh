@@ -5,6 +5,7 @@
 #   scripts/sipp.sh start <name> <sipp args>  run in the background (the upstream, an answering phone)
 #   scripts/sipp.sh run <name> <sipp args>    run to the end and return SIPp's exit code (0 = every call succeeded)
 #   scripts/sipp.sh log <name>                its message trace (-trace_msg writes to /logs/<name>.log)
+#   scripts/sipp.sh running                   the names of ours still running, one a line (a SIPp that refused its arguments has exited)
 #   scripts/sipp.sh stop <name> | clean       stop one | stop all of ours and remove the logs (clean --image also removes the image)
 #   scripts/sipp.sh mailpit start|messages|stop   an SMTP sink for voicemail to email (Mailpit, already on LXC 800)
 set -euo pipefail
@@ -26,6 +27,7 @@ case "${1:-}" in
   start) name="$2"; shift 2; ssh "$HOST" "rm -f $DIR/logs/$name.log $DIR/logs/$name.err"; docker_run "$name" -d "$@" > /dev/null ;;
   run)   name="$2"; shift 2; ssh "$HOST" "rm -f $DIR/logs/$name.log $DIR/logs/$name.err"; docker_run "$name" "" "$@" > /dev/null ;;
   log)   ssh "$HOST" "cat $DIR/logs/$2.log 2>/dev/null; cat $DIR/logs/$2.err 2>/dev/null" ;;
+  running) ssh "$HOST" "docker ps --filter label=$LABEL --filter name=vox-sipp- --format '{{.Names}}'" | sed -n 's/^vox-sipp-//p' ;;
   stop)  ssh "$HOST" "docker stop vox-sipp-$2 >/dev/null 2>&1 || true" ;;
   clean) ssh "$HOST" "ids=\$(docker ps -aq --filter label=$LABEL --filter name=vox-sipp-); [ -z \"\$ids\" ] || docker rm -f \$ids >/dev/null; rm -rf $DIR/logs"
          [ "${2:-}" = --image ] && ssh "$HOST" "docker rmi $IMAGE >/dev/null 2>&1 || true; rm -rf $DIR" || true ;;
@@ -36,5 +38,5 @@ case "${1:-}" in
       messages) ssh "$HOST" "curl -s localhost:8026/api/v1/messages" ;;
       stop) ssh "$HOST" "docker stop vox-mailpit > /dev/null 2>&1 || true" ;;
     esac ;;
-  *) sed -n 2,9p "$0"; exit 2 ;;
+  *) sed -n 2,10p "$0"; exit 2 ;;
 esac

@@ -1,6 +1,7 @@
 # Shared by the staging call proofs (prove-publish.sh, build-test.sh): source it after setting DOMAIN, PHONES ("<extension>:<port> ..."), and a
 # function pw <extension> that prints that extension's SIP password. Calls come from SIPp on LXC 800 (scripts/sipp.sh); the upstream answers
-# on 10.10.0.80:5071.
+# on 10.10.0.80:5071. The answering phones get no -set: SIPp refuses to start on a -set for a variable its scenario lacks, and LXC 800's
+# image holds the scenarios it was built with (sipp/Dockerfile), so these phones run with an image from before or after a scenario change.
 SIPP=scripts/sipp.sh
 PY="${PHOTONVOX_VENV:-$HOME/.venvs/photonvox}/bin/python"
 S() { ssh -i ~/.ssh/vox_staging root@10.10.0.60 "$@"; }
@@ -13,9 +14,19 @@ fresh() {   # restart the answering phones and the upstream, so each check count
   local p
   for p in $PHONES; do $SIPP stop ph${p%:*}; done
   $SIPP stop up
-  for p in $PHONES; do $SIPP start ph${p%:*} -sf /scenarios/phone-answer.xml -set answer_delay 0 -i 10.10.0.80 -p ${p#*:} -mi 10.10.0.80; done
+  for p in $PHONES; do $SIPP start ph${p%:*} -sf /scenarios/phone-answer.xml -i 10.10.0.80 -p ${p#*:} -mi 10.10.0.80; done
   $SIPP start up -sf /scenarios/upstream-uas.xml -i 10.10.0.80 -p 5071 -mi 10.10.0.80
   sleep 1
+  alive $(for p in $PHONES; do printf 'ph%s ' "${p%:*}"; done) up || true
+}
+alive() {   # alive <name> ...: each SIPp started in the background still runs. scripts/sipp.sh start shows nothing of a SIPp that exits at once
+            # (a scenario or flag it refuses), and a phone that is not there would make every "stays silent" check pass untested.
+  local up n gone=''
+  up=" $($SIPP running | tr '\n' ' ') "
+  for n; do [[ $up == *" $n "* ]] || gone+=" $n"; done
+  [ -z "$gone" ] && return 0
+  echo "FAIL  SIPp stopped at once:$gone (scripts/sipp.sh log <name> says why; an image older than sipp/scenarios/ needs scripts/sipp.sh build)"
+  fail=$((fail+1)); return 1
 }
 out() {     # <name> <extension> <digits>: SIPp's exit code (0 = answered)
   $SIPP run "$1" -sf /scenarios/call.xml -s "$3" -set from "$2" -set domain $DOMAIN -au "$2" -ap "$(pw $2)" -i 10.10.0.80 -p 5094 \
