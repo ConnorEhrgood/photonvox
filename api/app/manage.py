@@ -18,6 +18,12 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     by a read first, then sealed; never printed
     set-monitor-db <instance name> off                                              the monitor uses the instance's normal login again
     adopt <instance name> <organization id> <site id> <domain>                      read, import, prove a no-op, keep (writes nothing to the engine)
+    add-domain <organization id>                                                    the phone system's FusionPBX domain put on its engine, guarded
+                                                                                    (app/engine/domains.py; docs/DEPLOY.md "Adding a domain"): a
+                                                                                    backup, the domain with FusionPBX's standard rows for it only,
+                                                                                    proved to change no other domain, undone if anything fails.
+                                                                                    Again: "already added". Exit 0 added, 1 refused or undone,
+                                                                                    3 stuck (a person must look). A first publish does the same
     publish <organization id> <note>                                                queue the draft and publish it now (the worker's own code)
     republish <organization id> <version number> <note>                             an earlier version again (the undo), as the draft too
     drift <organization id>                                                         compare the engine with what is published
@@ -72,7 +78,7 @@ from sqlalchemy import delete, select
 from app import audit, crypto, demo, devices
 from app.config import settings
 from app.db import SystemSession
-from app.engine import service, takeover
+from app.engine import domains, service, takeover
 from app.engine.agent import HttpAgent
 from app.gateway import registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
@@ -523,6 +529,24 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_type="phone_system", target_id=res["phone_system_id"], instance=str(i.id), objects=res["objects"], extras=res["extras"])
             s.commit()
             json.dump(res, out, indent=1)
+        elif cmd == "add-domain" and len(args) == 1:
+            ps = _ps(s, args[0])
+            if ps.adoption is not None:
+                raise SystemExit("this phone system was taken over in place: its domain is the engine's own, never added")
+            _not_busy(s, ps)
+            i = s.get(PbxInstance, ps.instance_id)
+            eng, agent_ = connect(i)
+            try:
+                res = domains.add(eng, agent_, str(ps.domain_uuid), ps.domain_name).as_dict()
+            except domains.AddError as e:
+                res, rc = e.report.as_dict(), 3 if isinstance(e, domains.Stuck) else 1
+            finally:
+                eng.dispose()
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.domain_add", tenant_id=ps.tenant_id,
+                         target_type="phone_system", target_id=ps.id, instance=i.name, domain=ps.domain_name, outcome=res["outcome"],
+                         reason=res["reason"][:300], backup=(res["backup"] or {}).get("file"), changed_elsewhere=len(res["changed_elsewhere"]))
+            s.commit()
+            json.dump(res, out, indent=1, default=str)
         elif cmd == "publish":
             tenant, note = args
             ps = _ps(s, tenant)

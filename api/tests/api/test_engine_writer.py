@@ -39,16 +39,6 @@ def write(e, d=None, previous=()):
         return writer.write(c, fusionpbx.build(plan(d), TARGET), DOMAIN, previous)
 
 
-# ---- the domain ----
-
-def test_a_missing_domain_is_created_and_an_existing_one_is_left_alone(eng):
-    with eng.begin() as c:
-        assert writer.ensure_domain(c, DOMAIN, "a.example") is True
-        assert writer.ensure_domain(c, DOMAIN, "a.example") is False
-        with pytest.raises(ValueError, match="not 'b.example'"):
-            writer.ensure_domain(c, DOMAIN, "b.example")
-
-
 # ---- writing ----
 
 def test_the_first_publish_inserts_everything_with_new_secrets(eng):
@@ -203,11 +193,20 @@ def test_upstreams_need_the_providers_list(eng):
 # ---- publishing ----
 
 class FakeAgent:
+    """vox-agent 0.4.0 as far as publishing needs it, adding the domain included (app/engine/domains.py)."""
+
     def __init__(self):
         self.calls = []
 
-    def seed_domain(self):
-        self.calls.append("seed")
+    def status(self):
+        return {"agent": "0.4.0", "fusionpbx": "5.5.12", "operations": ["status", "cache/delete", "backup", "domain/add", "domain/remove"]}
+
+    def backup(self, label):
+        self.calls.append("backup")
+        return {"file": f"x-{label}.dump", "bytes": 1}
+
+    def domain_add(self, name):
+        self.calls.append("add")
 
     def clear_cache(self, keys):
         self.calls.append(("cache", len(keys)))
@@ -219,10 +218,13 @@ class FakeAgent:
         self.calls.append("acl")
 
 
-def test_publish_creates_and_seeds_the_domain_once_then_writes_and_clears_the_cache(eng):
+def test_publish_adds_the_domain_once_then_writes_and_clears_the_cache(eng):
     agent = FakeAgent()
     first = publish.publish(eng, agent, plan(), TARGET)
-    assert agent.calls[0] == "seed" and agent.calls[1] == ("cache", len(first.cache))
+    assert agent.calls[:3] == ["backup", "add", ("cache", len(first.cache))]
+    with eng.connect() as c:          # FusionPBX's standard dial plans for this domain only, then PhotonVox's
+        assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and app_uuid = 'e944af7e-8fcc-429b-a32f-0dcdce1585d8' "
+                              "and dialplan_enabled = false"), {"d": DOMAIN}).scalar() == 1      # eavesdrop: there, and switched off
     agent.calls.clear()
     publish.publish(eng, agent, plan(), TARGET, first.manifest)
     assert agent.calls == [("cache", len(first.cache))]

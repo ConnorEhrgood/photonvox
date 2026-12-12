@@ -32,7 +32,7 @@ from app import audit, crypto
 from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
-from app.engine import fusionpbx, instance as instance_settings, publish, upstreams, writer
+from app.engine import domains, fusionpbx, instance as instance_settings, publish, upstreams, writer
 from app.engine.compare import norm
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
@@ -531,6 +531,8 @@ def _plain(e: Exception) -> str:
     text_ = str(e)
     if isinstance(e, ValueError) and "already answered by another phone system" in text_:
         return "publish failed: a number is already in use on the engine by another organization (Photon has been told)"
+    if isinstance(e, domains.AddError):
+        return "publish failed: the phone system's domain could not be added to the engine (Photon has been told)"
     return "publish failed: the engine did not take the change (Photon has been told)"
 
 

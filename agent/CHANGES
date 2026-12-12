@@ -1,6 +1,27 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
+0.4.0 (2026-12-12, branch engine/domain-add; not installed anywhere yet)
+Adding a domain without FusionPBX's global command (docs/DEPLOY.md, "Adding a domain"; docs/ENGINE.md, "What --defaults does").
+- `seed-domain` is gone. It ran FusionPBX's `upgrade.php --defaults`, which runs every application's defaults for every domain on the
+  engine: on a copy of HUEPC it added 31 dial plans to it (eavesdrop and intercept among them) and changed 38 of its rows. PhotonVox now
+  writes a new domain's standard rows itself, for that domain only (api/app/engine/defaults.py).
+- Three operations an engine allows **only when VOX_AGENT_OPERATIONS names them** (OPT_IN; the default list leaves them out, so an engine
+  whose file has no operations line does not get them): `backup` (a full pg_dump of FusionPBX's database with FusionPBX's own login from
+  /etc/fusionpbx/config.conf, given to pg_dump in its environment and never returned; custom format, mode 600, in VOX_AGENT_STATE/backups,
+  read back with `pg_restore --list`, the newest VOX_AGENT_BACKUPS_KEEP kept), `domain/add` (a domain PhotonVox has just written: the agent
+  manages it from then on beside VOX_AGENT_DOMAINS, kept in VOX_AGENT_STATE/domains, and its dial plan cache entries are cleared) and
+  `domain/remove` (its undo; never a domain in VOX_AGENT_DOMAINS). Never reachable with vox-gateway's secret.
+- `status` gains `fusionpbx`: FusionPBX's version as its code says it (core/software/resources/classes/software.php), or null. PhotonVox
+  picks the new-domain contract by it.
+- vox-agent.service: `StateDirectory=vox-agent` (/var/lib/vox-agent, www-data's); the paths only `seed-domain` needed (FreeSWITCH's
+  configuration, scripts and storage) are no longer writable; FreeSWITCH's recordings stay writable for `sound`. The live engine's drop-in
+  (engine/live/vox-agent-live.conf) is unchanged: it allows the cache only, and the state directory systemd makes itself.
+- New environment lines, all optional: VOX_AGENT_STATE, VOX_AGENT_FUSIONPBX_CONF, VOX_AGENT_PG_DUMP, VOX_AGENT_PG_RESTORE,
+  VOX_AGENT_BACKUPS_KEEP (1-100, default 10; anything else refuses to start). VOX_AGENT_PHP is no longer read.
+- Its number: the next after 0.3.0 in merge order (STEP5-PLAN, "vox-agent"; A1-PLAN §12.4). If another change reaches main first with
+  0.4.0, this one takes the next number when it merges.
+
 0.3.0 (2026-12-11, Step 5 WP3; not installed anywhere yet)
 Read-only facts for PhotonVox's monitor (docs/STEP5-PLAN.md §3.10). Every field 0.2.0 sent is still sent, with the same meaning; nothing new
 is written to the engine, and no operation, setting or environment line is added (an engine's /etc/vox-agent.env needs no change).

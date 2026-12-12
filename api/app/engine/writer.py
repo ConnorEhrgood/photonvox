@@ -48,19 +48,6 @@ class Result:
     cache: List[str] = field(default_factory=list)
 
 
-def ensure_domain(conn: Connection, domain_uuid: str, name: str) -> bool:
-    """Create the FusionPBX domain if it is not there. True when created: the caller then has vox-agent seed its standard dial plans
-    (`upgrade.php --defaults`, SPIKES §1c) before writing the phone system."""
-    found = conn.execute(text("select domain_name from v_domains where domain_uuid = :d"), {"d": domain_uuid}).scalar()
-    if found is not None:
-        if found != name:
-            raise ValueError(f"domain {domain_uuid} is {found!r} on the engine, not {name!r}")
-        return False
-    conn.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled, domain_description, insert_date) "
-                      "values (:d, :n, true, 'PhotonVox', now())"), {"d": domain_uuid, "n": name})
-    return True
-
-
 def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mapping[str, str]] = (),
           generate: Callable[[str], str] = new_secret) -> Result:
     for table in TABLES:

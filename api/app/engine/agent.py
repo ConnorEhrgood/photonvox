@@ -2,7 +2,7 @@
 Fixed operations only; every request signed with the instance's agent secret (`X-PhotonVox-Signature: t=…,n=…,v1=…`), which vox-agent
 checks for age and for a nonce seen before. Reached over the management network.
 
-Two clients: `HttpAgent`, for publishing (a domain's seeding may take minutes, so its read waits up to 310 s), and `MonitorAgent`, for the
+Two clients: `HttpAgent`, for publishing (a backup before a domain is added may take minutes, so its read waits up to 310 s), and `MonitorAgent`, for the
 monitor (docs/STEP5-PLAN.md §3.2): `status` and `live` only, each answered within MONITOR_TIMEOUT_S or failed, whatever the agent or the
 network does."""
 from __future__ import annotations
@@ -27,10 +27,19 @@ class Agent(Protocol):
     def status(self) -> Dict[str, Any]:
         """The engine as a whole (read only; vox-agent's /v1/status): {"agent", "freeswitch", "uptime_s", "profiles": [{"name", "state"}],
         "gateways": [{"profile", "gateway", "state"}], "registrations"}; from agent 0.3.0 also "operations" (the names this engine allows
-        PhotonVox), "domains_limited" (a bool, never the list) and "calls" (`show calls count`). Older agents leave those out."""
+        PhotonVox), "domains_limited" (a bool, never the list) and "calls" (`show calls count`); from 0.4.0 "fusionpbx" (its version, or
+        None). Older agents leave those out."""
 
-    def seed_domain(self) -> None:
-        """Run FusionPBX's own `upgrade.php --defaults`, which gives a new domain its standard dial plans (SPIKES §1c)."""
+    def backup(self, label: str) -> Dict[str, Any]:
+        """A full dump of the engine's FusionPBX database, kept on the engine (agent 0.4.0, opt-in): {"file", "bytes", "sha256", "seconds",
+        "tables"}. Before a domain is added (app/engine/domains.py)."""
+
+    def domain_add(self, domain_name: str) -> Dict[str, Any]:
+        """A domain PhotonVox has just added to the database: the engine's agent manages it from now on, its dial plan cache cleared
+        (agent 0.4.0, opt-in): {"domain", "added", "cleared"}."""
+
+    def domain_remove(self, domain_name: str) -> Dict[str, Any]:
+        """The undo of domain_add (agent 0.4.0, opt-in): {"domain", "removed", "cleared"}."""
 
     def clear_cache(self, keys: Sequence[str]) -> None:
         """Delete these entries from FusionPBX's cache (file names under /var/cache/fusionpbx)."""
@@ -105,7 +114,7 @@ class HttpAgent:
 
     def __init__(self, url: str, secret: str, client: Optional[httpx.Client] = None) -> None:
         self.url, self.secret = url.rstrip("/"), secret
-        # Seeding a domain can take minutes on a busy engine (the read); an agent that cannot be reached fails in seconds (audit VOX-B-12).
+        # A backup can take minutes on a busy engine (the read); an agent that cannot be reached fails in seconds (audit VOX-B-12).
         self.client = client or httpx.Client(timeout=httpx.Timeout(310, connect=10))
 
     def call(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -120,8 +129,14 @@ class HttpAgent:
     def status(self) -> Dict[str, Any]:
         return self.call("GET", "/v1/status")
 
-    def seed_domain(self) -> None:
-        self.call("POST", "/v1/seed-domain", {})
+    def backup(self, label: str) -> Dict[str, Any]:
+        return self.call("POST", "/v1/backup", {"label": label})
+
+    def domain_add(self, domain_name: str) -> Dict[str, Any]:
+        return self.call("POST", "/v1/domain/add", {"domain_name": domain_name})
+
+    def domain_remove(self, domain_name: str) -> Dict[str, Any]:
+        return self.call("POST", "/v1/domain/remove", {"domain_name": domain_name})
 
     def clear_cache(self, keys: Sequence[str]) -> None:
         if keys:

@@ -110,16 +110,29 @@ def agent(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     cache.mkdir()
     (cache / "dialplan.x.test").write_text("cached")
-    php = tmp_path / "php"
-    php.write_text("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/php.ran\"\n")
-    php.chmod(0o755)
+    # FusionPBX's database login (config.conf) and stand-ins for pg_dump and pg_restore (`backup`, 0.4.0): the dump records its arguments
+    # and whether it was given a password in its environment (never the value); a file named fail-dump or fail-list beside them fails them.
+    (tmp_path / "config.conf").write_text("#database system settings\ndatabase.0.type = pgsql\ndatabase.0.host = 127.0.0.1\n"
+                                          "database.0.port = 5432\ndatabase.0.name = fusionpbx\ndatabase.0.username = fusionpbx\n"
+                                          "database.0.password = Db5ecret\ndatabase.1.type = sqlite\n")
+    dump = tmp_path / "pg_dump"
+    dump.write_text("#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/fail-dump\" ] || exit 1\n"
+                    "echo \"$@ password=${PGPASSWORD:+given}\" > \"$d/pg_dump.ran\"\n"
+                    "while [ $# -gt 0 ]; do [ \"$1\" = -f ] && printf 'PGDMP fake' > \"$2\"; shift; done\n")
+    restore = tmp_path / "pg_restore"
+    restore.write_text("#!/bin/sh\nd=$(dirname \"$0\")\n[ ! -e \"$d/fail-list\" ] || exit 1\n[ -e \"$d/empty-list\" ] && exit 0\n"
+                       "echo '; Archive created'\necho '3801; 0 16390 TABLE DATA public v_domains fusionpbx'\n"
+                       "echo '3802; 0 16391 TABLE DATA public v_dialplans fusionpbx'\n")
+    for f in (dump, restore):
+        f.chmod(0o755)
     monkeypatch.setenv("FAKE_LOG", str(log))
     conf = tmp_path / "event_socket.conf.xml"
     conf.write_text('<configuration><settings><param name="password" value="ClueCon"/></settings></configuration>')
     cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_GATEWAY_SECRET": GATEWAY, "VOX_AGENT_BIND": "127.0.0.1:0",
                      "VOX_AGENT_ESL": f"127.0.0.1:{esl.server_address[1]}",
                      "VOX_AGENT_ESL_CONF": str(conf), "VOX_AGENT_CACHE": str(cache), "VOX_AGENT_LOG": str(log),
-                     "VOX_AGENT_FUSIONPBX": str(tmp_path), "VOX_AGENT_PHP": str(php)})
+                     "VOX_AGENT_FUSIONPBX": str(tmp_path), "VOX_AGENT_FUSIONPBX_CONF": str(tmp_path / "config.conf"),
+                     "VOX_AGENT_PG_DUMP": str(dump), "VOX_AGENT_PG_RESTORE": str(restore), "VOX_AGENT_STATE": str(tmp_path / "state")})
     srv = va.serve(cfg)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield {"url": f"http://127.0.0.1:{srv.server_address[1]}", "cache": cache, "tmp": tmp_path, "cfg": cfg}
@@ -145,7 +158,9 @@ def test_status_reports_freeswitch_profiles_gateways_and_registrations(agent):
     assert s["profiles"] == [{"name": "external", "state": "RUNNING"}, {"name": "internal", "state": "RUNNING"}]
     assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG"}] and s["registrations"] == 2
     # 0.3.0 (STEP5-PLAN §3.10): the engine's load, and what this agent allows (every operation here; domains not limited)
-    assert s["calls"] == 1 and s["operations"] == sorted(path[4:] for _m, path in va.ROUTES) and s["domains_limited"] is False
+    assert s["calls"] == 1 and s["domains_limited"] is False
+    # 0.4.0: everything but adding domains, which an engine allows only when its operations list names it (off by default)
+    assert s["operations"] == sorted(path[4:] for _m, path in va.ROUTES if path[4:] not in va.OPT_IN) and s["fusionpbx"] is None
     assert FakeESL.connections == 1                                     # every command over one event socket connection
 
 
@@ -164,15 +179,107 @@ def test_rescan_kills_removed_gateways_then_rescans(agent):
     assert call(agent, "POST", "/v1/rescan", {"profiles": ["external"], "kill": ["not-a-uuid"]})[0] == 400
 
 
-def test_reloadacl_and_seeding_run_their_fixed_commands(agent):
+def test_reloadacl_runs_its_fixed_command_and_seeding_is_gone(agent):
     assert call(agent, "POST", "/v1/reloadacl", {}) == (200, {"result": "+OK acl reloaded"})
-    assert call(agent, "POST", "/v1/seed-domain", {}) == (200, {"seeded": True})
-    assert (agent["tmp"] / "php.ran").read_text().strip() == "core/upgrade/upgrade.php --defaults"
+    # 0.4.0: FusionPBX's upgrade.php --defaults changes every domain on the engine; PhotonVox writes a new domain's rows itself instead
+    assert call(agent, "POST", "/v1/seed-domain", {}) == (404, {"error": "no such operation"})
 
 
-def test_a_failed_seed_says_what_kind_of_failure_only(agent):
-    (agent["tmp"] / "php").write_text("#!/bin/sh\nexit 3\n")
-    assert call(agent, "POST", "/v1/seed-domain", {}) == (500, {"error": "RuntimeError"})
+# ---- adding a domain (0.4.0; docs/DEPLOY.md "Adding a domain") ----
+
+def allow_adding(agent, ops="status,cache/delete,check,live,backup,domain/add,domain/remove"):
+    agent["cfg"].operations = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_OPERATIONS": ops}).operations
+
+
+def test_adding_domains_is_off_unless_the_engine_names_it(agent):
+    for path, body in (("/v1/backup", {}), ("/v1/domain/add", {"domain_name": "new.test"}), ("/v1/domain/remove", {"domain_name": "new.test"})):
+        assert call(agent, "POST", path, body) == (404, {"error": "no such operation"})
+    assert not (agent["tmp"] / "pg_dump.ran").exists() and not (agent["tmp"] / "state").exists()
+    allow_adding(agent)
+    assert sorted(call(agent, "GET", "/v1/status")[1]["operations"]) == ["backup", "cache/delete", "check", "domain/add", "domain/remove", "live",
+                                                                         "status"]
+    for path, body in (("/v1/backup", {}), ("/v1/domain/add", {"domain_name": "new.test"})):     # never to vox-gateway's secret
+        assert call(agent, "POST", path, body, secret=GATEWAY) == (404, {"error": "no such operation"})
+
+
+def test_a_backup_is_a_full_dump_made_with_fusionpbxs_login_and_read_back(agent):
+    allow_adding(agent)
+    code, r = call(agent, "POST", "/v1/backup", {"label": "pre-add-new.test"})
+    assert code == 200 and r["file"].endswith("-pre-add-new.test.dump") and va.BACKUP.fullmatch(r["file"]) and r["tables"] == 2
+    path = agent["tmp"] / "state" / "backups" / r["file"]
+    assert r["bytes"] == path.stat().st_size == 10 and r["sha256"] == __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and oct((agent["tmp"] / "state" / "backups").stat().st_mode & 0o777) == "0o700"
+    ran = (agent["tmp"] / "pg_dump.ran").read_text()
+    assert ran.startswith("-Fc -h 127.0.0.1 -p 5432 -U fusionpbx -d fusionpbx -f ") and ran.strip().endswith("password=given")
+    assert "Db5ecret" not in ran and "Db5ecret" not in json.dumps(r)           # the login is given in pg_dump's environment, never returned
+    assert not list((agent["tmp"] / "state" / "backups").glob("*.part"))
+    assert call(agent, "POST", "/v1/backup", {})[1]["file"].endswith("-photonvox.dump")
+    for bad in ("../x", "Upper", "", 7, "a" * 81):
+        code, r = call(agent, "POST", "/v1/backup", {"label": bad})
+        assert code == 400 and "label" in r["error"]
+
+
+def test_a_backup_that_fails_or_does_not_read_back_leaves_nothing(agent):
+    allow_adding(agent)
+    folder = agent["tmp"] / "state" / "backups"
+    for flag in ("fail-dump", "fail-list", "empty-list"):
+        (agent["tmp"] / flag).write_text("")
+        assert call(agent, "POST", "/v1/backup", {}) == (500, {"error": "RuntimeError"})
+        (agent["tmp"] / flag).unlink()
+        assert not list(folder.iterdir())                                 # no dump and no partial file
+    (agent["tmp"] / "config.conf").write_text("database.0.host = 127.0.0.1\ndatabase.0.username = fusionpbx\n")
+    assert call(agent, "POST", "/v1/backup", {}) == (500, {"error": "RuntimeError"})          # no complete login
+    with pytest.raises(RuntimeError, match="no complete database.0 login"):
+        va.fusionpbx_login(str(agent["tmp"] / "config.conf"))
+
+
+def test_only_the_newest_backups_are_kept_and_nothing_else_is_touched(agent):
+    allow_adding(agent)
+    agent["cfg"].backups_keep = 2
+    folder = agent["tmp"] / "state" / "backups"
+    folder.mkdir(parents=True)
+    for n in ("20261101T000000Z-photonvox.dump", "20261102T000000Z-photonvox.dump", "notes.txt", "fusionpbx-by-hand.dump"):
+        (folder / n).write_text("x")
+    newest = call(agent, "POST", "/v1/backup", {})[1]["file"]
+    assert sorted(p.name for p in folder.iterdir()) == sorted(["20261102T000000Z-photonvox.dump", newest, "notes.txt", "fusionpbx-by-hand.dump"])
+    for bad in ("0", "101", "x"):
+        with pytest.raises(SystemExit, match="VOX_AGENT_BACKUPS_KEEP"):
+            va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_BACKUPS_KEEP": bad})
+
+
+def test_an_added_domain_is_then_one_this_engine_manages_and_its_cache_is_cleared(agent):
+    allow_adding(agent)
+    agent["cfg"].domains = frozenset({"x.test"})                        # the operator's list (VOX_AGENT_DOMAINS)
+    body = {"domain_name": "new.test"}
+    code, r = call(agent, "POST", "/v1/live", body)
+    assert code == 400 and "not a domain PhotonVox manages" in r["error"]
+    (agent["cache"] / "dialplan.new.test").write_text("stale")
+    (agent["cache"] / "dialplan.conf-xfer@new.test").write_text("stale")
+    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": True, "cleared": 2})
+    assert call(agent, "POST", "/v1/domain/add", body) == (200, {"domain": "new.test", "added": False, "cleared": 0})    # again: the same
+    assert (agent["tmp"] / "state" / "domains").read_text() == "new.test\n" and call(agent, "POST", "/v1/live", body)[0] == 200
+    assert call(agent, "POST", "/v1/domain/add", {"domain_name": "x.test"})[1]["added"] is False     # already the operator's
+    assert call(agent, "POST", "/v1/domain/add", {"domain_name": "b.test"})[1]["added"] is True
+    assert (agent["tmp"] / "state" / "domains").read_text() == "b.test\nnew.test\n"
+    for bad in ("X Y", "../x", "a..b", 5):
+        assert call(agent, "POST", "/v1/domain/add", {"domain_name": bad})[0] == 400
+    # the undo: gone from the list (and its cache), never a domain the operator listed
+    assert call(agent, "POST", "/v1/domain/remove", body) == (200, {"domain": "new.test", "removed": True, "cleared": 0})
+    assert call(agent, "POST", "/v1/domain/remove", body) == (200, {"domain": "new.test", "removed": False, "cleared": 0})
+    assert call(agent, "POST", "/v1/live", body)[0] == 400 and (agent["tmp"] / "state" / "domains").read_text() == "b.test\n"
+    code, r = call(agent, "POST", "/v1/domain/remove", {"domain_name": "x.test"})
+    assert code == 400 and "VOX_AGENT_DOMAINS" in r["error"]
+    (agent["tmp"] / "state" / "domains").write_text("b.test\nnot a domain\n\n")      # a line that is not a domain is never taken for one
+    assert va._added(agent["cfg"]) == {"b.test"}
+
+
+def test_the_fusionpbx_version_is_read_from_its_code(agent):
+    sw = agent["tmp"] / "core/software/resources/classes"
+    sw.mkdir(parents=True)
+    (sw / "software.php").write_text("<?php\nclass software {\n\tpublic static function version() {\n\t\treturn '5.5.12';\n\t}\n}\n")
+    assert call(agent, "GET", "/v1/status")[1]["fusionpbx"] == "5.5.12"
+    (sw / "software.php").write_text("<?php // no version here\n")
+    assert va.fusionpbx_version(agent["cfg"]) is None
 
 
 def test_a_synthetic_call_reports_what_it_found(agent):
@@ -253,14 +360,14 @@ def test_an_adopted_engine_allows_only_status_the_cache_and_checks(agent):
                                          "VOX_AGENT_OPERATIONS": "status, cache/delete,check"}).operations
     assert call(agent, "GET", "/v1/status")[0] == 200
     assert call(agent, "POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]})[0] == 200
-    for path, body in (("/v1/seed-domain", {}), ("/v1/rescan", {"profiles": ["external"], "kill": []}), ("/v1/reloadacl", {}),
-                       ("/v1/sound", {"domain_name": "x.test", "name": "a.wav", "data": ""})):
+    for path, body in (("/v1/rescan", {"profiles": ["external"], "kill": []}), ("/v1/reloadacl", {}), ("/v1/backup", {}),
+                       ("/v1/sound", {"domain_name": "x.test", "name": "a.wav", "data": ""}), ("/v1/domain/add", {"domain_name": "n.test"})):
         assert call(agent, "POST", path, body) == (404, {"error": "no such operation"})
-    assert not (agent["tmp"] / "php.ran").exists()
+    assert not (agent["tmp"] / "pg_dump.ran").exists()
     for bad in ("status,reboot", " , "):
         with pytest.raises(SystemExit, match="VOX_AGENT_OPERATIONS"):
             va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_OPERATIONS": bad})
-    assert len(va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"}).operations) == len(va.ROUTES)
+    assert len(va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"}).operations) == len(va.ROUTES) - len(va.OPT_IN)
 
 
 def test_a_door_stations_calls_are_read_from_its_own_log_lines(agent, tmp_path):
@@ -387,11 +494,12 @@ def test_status_says_which_operations_are_allowed_and_whether_domains_are_limite
 
 
 def test_every_field_an_older_client_reads_is_still_sent(agent):
-    """Backward compatible (STEP5-PLAN §3.10): 0.3.0 only adds. These are the fields 0.1.0 and 0.2.0 sent, and the API's dashboard, the
-    operator's `set-agent` and vox-gateway read."""
+    """Backward compatible (STEP5-PLAN §3.10): 0.3.0 and 0.4.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's dashboard,
+    the operator's `set-agent` and vox-gateway read."""
     s = call(agent, "GET", "/v1/status")[1]
     assert {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} <= set(s)
-    assert set(s) - {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} == {"operations", "domains_limited", "calls"}
+    assert set(s) - {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} == {"operations", "domains_limited", "calls",
+                                                                                                    "fusionpbx"}
     r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
     assert set(r) == {"registrations", "channels", "gateways", "parked"}
     assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping"}
@@ -559,12 +667,12 @@ def test_the_gateways_secret_reads_live_and_nothing_else(agent):
     check = {"kind": "route", "number": "19005550100", "domain_name": "x.sip.test", "domain_uuid": UUID1, "token": "0123456789abcdef"}
     for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]}),
                                ("POST", "/v1/rescan", {"profiles": ["external"], "kill": [UUID1]}), ("POST", "/v1/reloadacl", {}),
-                               ("POST", "/v1/seed-domain", {}), ("POST", "/v1/check", check),
+                               ("POST", "/v1/backup", {}), ("POST", "/v1/check", check),
                                ("POST", "/v1/door-calls", {"domain_name": "x.test", "extension": "701", "since": 0}),
                                ("POST", "/v1/sound", {"domain_name": "x.test", "name": "photonvox-" + "e" * 32 + ".wav", "data": ""})):
         assert call(agent, method, path, body, secret=GATEWAY) == (404, {"error": "no such operation"}), path
     assert FakeESL.commands == before                                  # nothing reached FreeSWITCH
-    assert (agent["cache"] / "dialplan.x.test").exists() and not (agent["tmp"] / "php.ran").exists()
+    assert (agent["cache"] / "dialplan.x.test").exists() and not (agent["tmp"] / "pg_dump.ran").exists()
     assert call(agent, "GET", "/v1/status")[0] == 200                  # the API's secret still reaches everything
 
 
@@ -750,7 +858,10 @@ def test_photonvoxs_own_client_speaks_to_this_agent(agent):
     a.clear_cache(["dialplan.x.test"])
     a.rescan(["external"], [UUID1])
     a.reload_acl()
-    a.seed_domain()
+    allow_adding(agent, ",".join(path[4:] for _m, path in va.ROUTES))
+    assert a.status()["fusionpbx"] is None and a.backup("pre-add-new.test")["tables"] == 2
+    assert a.domain_add("new.test") == {"domain": "new.test", "added": True, "cleared": 0}
+    assert a.domain_remove("new.test")["removed"] is True
     assert a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543210") == "reached 301" and a.status()["registrations"] == 2
     with pytest.raises(AgentError, match="400"):
         a.check("route", "911", "x.sip.test", UUID1, "fedcba9876543211")
@@ -766,7 +877,7 @@ def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
     a = HttpAgent(agent["url"], GATEWAY)
     r = a.live("x.test")
     assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
-    for refused in (a.status, a.reload_acl, a.seed_domain, lambda: a.clear_cache(["dialplan.x.test"]),
+    for refused in (a.status, a.reload_acl, lambda: a.backup("x"), lambda: a.clear_cache(["dialplan.x.test"]),
                     lambda: a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543212"),
                     lambda: a.door_calls("x.test", "701", 0)):
         with pytest.raises(AgentError, match="404"):
@@ -1058,3 +1169,35 @@ def test_the_installers_gateway_options_are_checked_before_anything_is_touched(t
     assert envfile.read_text() == "VOX_AGENT_SECRET=" + "k" * 64 + "\n"
     assert not (tmp_path / "home" / ".config").exists()
     assert not (tmp_path / "engine" / "opt").exists()
+
+
+# ---- the last few branches (every line of the agent is covered: docs/BUILD-GUIDE §7) ----
+
+def test_a_session_with_no_time_left_fails_before_connecting():
+    cfg = va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw", "VOX_AGENT_ESL": "127.0.0.1:9"})
+    with pytest.raises(TimeoutError, match="no answer within"):
+        with va.esl_session(cfg, within=-1):
+            pass
+
+
+def test_unreadable_answers_in_live_are_left_out():
+    replies = {"sofia status": "  internal  profile  sip:mod_sofia@10.10.0.60:5060  RUNNING (0)\n",
+               "sofia xmlstatus profile internal reg": "<profile><registrations", "show channels as json": "not json",
+               "valet_info park@x.test": "", "sofia xmlstatus gateway": "<gateways><gateway><name>g</name><pingtime>x</pingtime></gateway></gateways>"}
+    r = va._live(lambda cmd: replies[cmd], "x.test")
+    assert r["registrations"] == [] and r["channels"] == [] and r["parked"] == [] and r["gateways"][0]["pingtime"] is None
+    assert va._num(int, "seven") is None and va._num(str, None) == ""
+
+
+def test_a_request_the_server_cannot_hand_to_a_thread_gives_its_slot_back(monkeypatch):
+    srv = va.Server(("127.0.0.1", 0), va.make_handler(va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"}), va.Replay()))
+    try:
+        def boom(self, request, client_address):
+            raise RuntimeError("no thread")
+        monkeypatch.setattr(va.ThreadingHTTPServer, "process_request", boom)
+        before = srv.slots._value
+        with pytest.raises(RuntimeError, match="no thread"):
+            srv.process_request(None, ("127.0.0.1", 1))
+        assert srv.slots._value == before
+    finally:
+        srv.server_close()
