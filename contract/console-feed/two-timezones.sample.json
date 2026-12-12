@@ -15,7 +15,7 @@
     "totals": {"cdrCount7d": 8, "enabledExtensions": 6, "totalExtensions": 6, "registeredExtensions": 3, "activeCalls": 0, "concurrentCallsPeakMonth": 2},
     "extensions": [
       {"extension": "100", "siteId": "66666666-6666-4666-8666-666666666666", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 1, "soft": 0, "app": 0}, "monitored": true, "verdict": "working", "since": "2026-12-07T13:00:00Z"},
-      {"extension": "101", "siteId": "66666666-6666-4666-8666-666666666666", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 0, "soft": 1, "app": 0}, "monitored": false, "verdict": "no_phone", "since": null},
+      {"extension": "101", "siteId": "66666666-6666-4666-8666-666666666666", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 0, "soft": 1, "app": 0}, "monitored": false, "verdict": "app_only", "since": null},
       {"extension": "102", "siteId": "66666666-6666-4666-8666-666666666666", "kind": "user", "enabled": true, "registered": true, "registrations": {"fixed": 0, "soft": 0, "app": 1}, "monitored": false, "verdict": "app_only", "since": "2026-12-11T13:45:10Z"},
       {"extension": "300", "siteId": "77777777-7777-4777-8777-777777777777", "kind": "user", "enabled": true, "registered": false, "registrations": {"fixed": 0, "soft": 0, "app": 0}, "monitored": true, "verdict": "site_offline", "since": "2026-12-11T14:02:00Z"},
       {"extension": "301", "siteId": "77777777-7777-4777-8777-777777777777", "kind": "user", "enabled": true, "registered": false, "registrations": {"fixed": 0, "soft": 0, "app": 0}, "monitored": true, "verdict": "site_offline", "since": "2026-12-11T14:02:31Z"},
