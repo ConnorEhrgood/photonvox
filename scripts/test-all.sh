@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every suite, in order, stopping at the first failure:  scripts/test-all.sh [--no-api] [--smoke]
-#   the API's pure-logic tests here, the agent's and the simulator's, vox-gateway (Go 1.27.4 checked first; vet, race tests, the 100% gate),
+#   the API's pure-logic tests here, the agent's and the simulator's, vox-gateway (Go 1.27.5 checked first; vet, race tests, the 100% gate),
 #   @photonvox/calling (types, tests with coverage), the web (types, tests with the coverage ratchet), then the full API suite on LXC 800 with
 #   coverage and the critical-module check (scripts/remote-test.sh). VOX_TEST_DIR and VOX_TEST_PROJECT pass through to the LXC 800 scripts.
 #   --no-api   skip the API suite (it needs LXC 800)
@@ -16,7 +16,7 @@ step "inventory: parsers"; scripts/inventory/tests/test_parsers.sh
 step "scripts: the LXC 800 guards (no host reached)"; scripts/tests/test_lxc800_guards.sh
 step "api: pure-logic tests (no database)"; (cd api && "$PY" -m pytest tests/unit -p no:warnings -p no:cacheprovider -q 2>&1 | tail -3)
 step "agent and simulator"; (cd agent && "$PY" -m pytest tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1); "$PY" -m pytest sim/tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1
-step "gateway: Go 1.27.4, vet, race tests, coverage gate"; make -s test-gateway
+step "gateway: Go 1.27.5, vet, race tests, coverage gate"; make -s test-gateway
 step "calling: the testbed if P6 built it, types (core, web), tests with coverage"; make -s test-calling 2>&1 | grep -E "Tests |Statements|Branches|error|ERROR|check-typed|not type-checked|^  (src|test)/|^e2e:"
 step "web: vendored shell, sign-in and styles (photon-ui beside this repo)"; node ../photon-ui/scripts/sync-vendored.mjs web/src --css --base --auth --check
 step "web: types"; (cd web && npx tsc --noEmit -p tsconfig.app.json)

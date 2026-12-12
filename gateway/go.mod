@@ -1,10 +1,10 @@
 module github.com/ConnorEhrgood/photonvox/gateway
 
-// Built with the suite's pinned Go 1.27.4 at ~/.local/go (docs/A1-PLAN.md D18); `make test-gateway` checks it and sets GOTOOLCHAIN=local.
+// Built with Go 1.27.5 at ~/.local/go1.27.5 (docs/A1-PLAN.md D18, raised 2026-12-12 for GO-2026-7052 and GO-2026-7038); `make test-gateway` checks it and sets GOTOOLCHAIN=local.
 go 1.27
 
-// The versions spike 2b proved (docs/SPIKES.md §2b). Required ahead of use: nothing imports them until P5 and P6, so `go mod tidy` drops them
-// until then.
+// The versions spike 2b proved (docs/SPIKES.md §2b). coder/websocket serves the devices (internal/session, P5). sipgo is required ahead
+// of use for P6's internal/sipua: nothing imports it yet, so `go mod tidy` would drop it; do not run tidy before P6.
 require (
 	github.com/coder/websocket v1.8.16
 	github.com/emiago/sipgo v1.7.5

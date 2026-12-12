@@ -1,7 +1,7 @@
 .PHONY: test test-unit test-web test-api test-gateway test-calling smoke screenshots
 # The gateway builds with the suite's pinned Go (docs/A1-PLAN.md D18), never a newer one fetched on the fly (GOTOOLCHAIN=local).
-GO ?= $(HOME)/.local/go/bin/go
-GO_VERSION := go1.27.4
+GO ?= $(HOME)/.local/go1.27.5/bin/go
+GO_VERSION := go1.27.5
 
 test: ; scripts/test-all.sh
 test-unit: ; cd api && $(HOME)/.venvs/photonvox/bin/python -m pytest tests/unit -q
