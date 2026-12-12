@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""The `apps` sofia profile (docs/A1-PLAN.md §12.1): the read query, the render, the review diff and the checks behind
+engine/staging/apps-profile.sh. Pure and stdlib only: the shell script runs SQL and fs_cli on the engine and hands the answers here.
+
+  apps_profile.py read-sql --hostname H                     the read query; psql on the engine answers one line of JSON
+  apps_profile.py render --target staging|production        the SQL that apply runs, from that JSON on stdin
+  apps_profile.py diff   --target …                         the rendered settings against internal's, for review
+  apps_profile.py same   --target …                         exit 0 when the engine's apps rows are the render's, 1 when they differ
+  apps_profile.py verify-db --target …                      ok/FAIL lines from the JSON (exit 1 on a FAIL)
+  apps_profile.py verify-fs                                 ok/FAIL lines from `sofia status`, `sofia status profile apps` and `ss`
+
+What the profile is: internal's enabled settings, minus every apply-* ACL, the WS and WSS bindings and TLS, plus fixed overrides (OVERRIDES).
+It binds SIP and WS on 127.0.0.1 only (5090, 5091: free on staging, SPIKES §2e), and lists codecs literally with Opus first. The candidate
+ACL is the only difference between the targets: rfc1918.auto on staging (all private addresses), wan.auto in production (SPIKES §2a).
+
+The event guard's loopback allow (SPIKES §2e "FusionPBX's event guard") is in the same render: an access control `photonvox-local` with one
+allow node 127.0.0.1/32. FusionPBX's event guard blocks an address after one register failure unless an allow node of ANY access control
+covers it, so this stops a gateway's first wrong password from blocking localhost. No profile may ever apply the list: verify-db fails if
+any profile setting or global setting names it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import uuid
+
+SIP_PORT, WS_PORT = 5090, 5091
+LOOPBACK = "127.0.0.1"
+CODECS = "OPUS,G722,PCMU,PCMA"
+TARGETS = {"staging": "rfc1918.auto", "production": "wan.auto"}
+GUARD_LIST, GUARD_CIDR = "photonvox-local", "127.0.0.1/32"
+NS = uuid.uuid5(uuid.NAMESPACE_DNS, "apps-profile.a1.photonvox")
+SECRETISH = re.compile(r"pass|secret|key", re.I)
+HOSTNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
+
+
+def overrides(target: str) -> list[tuple[str, str]]:
+    """What the apps profile sets whatever internal holds (A1-PLAN §12.1's table)."""
+    return [
+        ("sip-ip", LOOPBACK), ("sip-port", str(SIP_PORT)), ("ws-binding", f"{LOOPBACK}:{WS_PORT}"),
+        ("inbound-codec-prefs", CODECS), ("outbound-codec-prefs", CODECS),
+        ("apply-candidate-acl", TARGETS[target]),
+        ("auth-calls", "true"), ("accept-blind-reg", "false"), ("accept-blind-auth", "false"),
+        ("inbound-reg-force-matching-username", "true"),
+        ("multiple-registrations", "contact"), ("dtmf-type", "rfc2833"), ("rfc2833-pt", "101"),
+    ]
+
+
+def removed(name: str) -> bool:
+    """internal's settings the clone leaves out: every ACL a request could use to skip digest (the SPIKES §1c providers trap), the WSS
+    and WS bindings (apps has its own WS on 127.0.0.1 only) and TLS. apply-candidate-acl is set again by the overrides."""
+    return name.startswith("apply-") or name in ("ws-binding", "wss-binding") or name == "tls" or name.startswith("tls-")
+
+
+def forbidden(name: str) -> bool:
+    """A setting the apps profile must never hold, enabled or not (verify-db)."""
+    return (name.startswith("apply-") and name != "apply-candidate-acl") or name == "wss-binding" or name == "tls" or name.startswith("tls-")
+
+
+INTERNAL_FROM = ("v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'internal' "
+                 "and p.sip_profile_enabled is true and (p.sip_profile_hostname = '{h}' or coalesce(p.sip_profile_hostname, '') = '') "
+                 "and s.sip_profile_setting_enabled is true")
+# One expression, in the read query and in the rendered SQL's guard: apply stops if internal changed between the read and the write.
+FINGERPRINT = ("(select md5(coalesce(string_agg(s.sip_profile_setting_name || '=' || coalesce(s.sip_profile_setting_value, ''), E'\\n' "
+               "order by s.sip_profile_setting_name collate \"C\", s.sip_profile_setting_value collate \"C\"), '')) from " + INTERNAL_FROM + ")")
+
+
+def read_sql(hostname: str) -> str:
+    h = check_hostname(hostname)
+    apps = "v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'apps'"
+    return f"""select json_build_object(
+  'hostname', '{h}',
+  'internal_profiles', (select count(*) from v_sip_profiles p where p.sip_profile_name = 'internal' and p.sip_profile_enabled is true
+                        and (p.sip_profile_hostname = '{h}' or coalesce(p.sip_profile_hostname, '') = '')),
+  'internal', (select coalesce(json_agg(json_build_array(n, v) order by n collate "C", v collate "C"), '[]') from (
+                 select s.sip_profile_setting_name n,
+                        case when s.sip_profile_setting_name ~* '(pass|secret|key)' then '(hidden)' else coalesce(s.sip_profile_setting_value, '') end v
+                   from {INTERNAL_FROM.format(h=h)}) x),
+  'fingerprint', {FINGERPRINT.format(h=h)},
+  'apps_profiles', (select coalesce(json_agg(json_build_object('uuid', sip_profile_uuid, 'hostname', sip_profile_hostname,
+                    'enabled', sip_profile_enabled, 'description', sip_profile_description) order by sip_profile_uuid), '[]')
+                    from v_sip_profiles where sip_profile_name = 'apps'),
+  'apps', (select coalesce(json_agg(json_build_array(n, v, e) order by n collate "C", v collate "C"), '[]') from (
+             select s.sip_profile_setting_name n, coalesce(s.sip_profile_setting_value, '') v, coalesce(s.sip_profile_setting_enabled, false) e
+               from {apps}) x),
+  'apps_domains', (select coalesce(json_agg(json_build_array(d.sip_profile_domain_name, d.sip_profile_domain_alias, d.sip_profile_domain_parse)), '[]')
+                   from v_sip_profile_domains d join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'apps'),
+  'port_users', (select coalesce(json_agg(json_build_array(p.sip_profile_name, s.sip_profile_setting_name, s.sip_profile_setting_value)), '[]')
+                 from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid)
+                 where p.sip_profile_name <> 'apps' and p.sip_profile_enabled is true and s.sip_profile_setting_enabled is true
+                   and ((s.sip_profile_setting_name in ('sip-port', 'tls-sip-port') and s.sip_profile_setting_value in ('{SIP_PORT}', '{WS_PORT}'))
+                     or (s.sip_profile_setting_name in ('ws-binding', 'wss-binding') and s.sip_profile_setting_value ~ ':({SIP_PORT}|{WS_PORT})$'))),
+  'guard', (select coalesce(json_agg(json_build_array(c.access_control_name, c.access_control_default, n.node_type, n.node_cidr)
+                                     order by n.node_cidr), '[]')
+              from v_access_controls c left join v_access_control_nodes n using (access_control_uuid) where c.access_control_name = '{GUARD_LIST}'),
+  'guard_refs', (select coalesce(json_agg(json_build_array(p.sip_profile_name, s.sip_profile_setting_name, s.sip_profile_setting_enabled)), '[]')
+                 from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where s.sip_profile_setting_value ~* '{GUARD_LIST}'),
+  'guard_global_refs', (select count(*) from v_sofia_global_settings where global_setting_value ~* '{GUARD_LIST}')
+);
+"""
+
+
+def check_hostname(h: str) -> str:
+    if not HOSTNAME.match(h or ""):
+        raise Stop(f"FreeSWITCH's hostname {h!r} is not a plain host name")
+    return h
+
+
+class Stop(Exception):
+    """A refusal: nothing is written."""
+
+
+def plan(state: dict, target: str) -> list[tuple[str, str]]:
+    """The apps profile's settings, in order: internal's enabled ones the clone keeps, then the overrides."""
+    if target not in TARGETS:
+        raise Stop(f"unknown target {target!r} (staging or production)")
+    if state.get("internal_profiles") != 1:
+        raise Stop(f"{state.get('internal_profiles')} enabled internal profiles for this host, wanted exactly 1")
+    internal = [(n, v) for n, v in state["internal"]]
+    if not internal:
+        raise Stop("internal has no enabled settings")
+    over = overrides(target)
+    names = {n for n, _ in over}
+    hidden = sorted({n for n, v in internal if SECRETISH.search(n) and not removed(n)})
+    if hidden:
+        raise Stop(f"internal holds settings whose names look secret ({', '.join(hidden)}): the apps profile does not copy them blind; "
+                   "decide by hand")
+    keep = [(n, v) for n, v in internal if not removed(n) and n not in names]
+    rows = keep + over
+    for n, v in rows:
+        if "\n" in v or "\r" in v or "\0" in v or "\n" in n:
+            raise Stop(f"setting {n!r} holds a line break or NUL: refused")
+    _invariants(rows, target)
+    return rows
+
+
+def _invariants(rows: list[tuple[str, str]], target: str) -> None:
+    """The render itself refuses anything that would bind SIP off the host or let a request skip digest (belt and braces with verify-db)."""
+    got = {}
+    for n, v in rows:
+        got.setdefault(n, []).append(v)
+    bad = [n for n in got if forbidden(n)]
+    assert not bad, f"forbidden settings in the render: {bad}"
+    assert got.get("sip-ip") == [LOOPBACK] and got.get("ws-binding") == [f"{LOOPBACK}:{WS_PORT}"], "SIP binds off loopback"
+    assert got.get("sip-port") == [str(SIP_PORT)]
+    assert got.get("inbound-codec-prefs") == [CODECS] and got.get("outbound-codec-prefs") == [CODECS]
+    assert got.get("apply-candidate-acl") == [TARGETS[target]]
+    assert got.get("auth-calls") == ["true"] and got.get("accept-blind-reg") == ["false"] and got.get("accept-blind-auth") == ["false"]
+
+
+def _q(v: str) -> str:
+    return "'" + v.replace("'", "''") + "'"
+
+
+def ids(hostname: str, rows: list[tuple[str, str]]) -> dict:
+    """Name-based uuid5s (fixed namespace): a rerun of the same render writes the same ids."""
+    return {
+        "profile": str(uuid.uuid5(NS, f"profile:{hostname}")),
+        "domain": str(uuid.uuid5(NS, f"domain:{hostname}:all")),
+        "settings": [str(uuid.uuid5(NS, f"setting:{hostname}:{i}:{n}")) for i, (n, _) in enumerate(rows)],
+        "guard": str(uuid.uuid5(NS, f"access-control:{GUARD_LIST}")),
+        "guard_node": str(uuid.uuid5(NS, f"access-control-node:{GUARD_LIST}:{GUARD_CIDR}")),
+    }
+
+
+def render(state: dict, target: str, template: str) -> str:
+    h = check_hostname(state.get("hostname", ""))
+    rows = plan(state, target)
+    i = ids(h, rows)
+    why = {n for n, _ in overrides(target)}
+    values = ",\n".join(
+        f"  ({_q(u)}, {_q(i['profile'])}, {_q(n)}, {_q(v)}, true, {_q('PhotonVox A1' if n in why else 'as internal')}, now())"
+        for u, (n, v) in zip(i["settings"], rows))
+    fill = {
+        "HOSTNAME": h, "TARGET": target, "PROFILE_UUID": i["profile"], "DOMAIN_UUID": i["domain"], "SETTINGS": values,
+        "SETTING_COUNT": str(len(rows)), "FINGERPRINT_EXPR": FINGERPRINT.format(h=h), "FINGERPRINT": state["fingerprint"],
+        "GUARD_UUID": i["guard"], "GUARD_NODE_UUID": i["guard_node"], "GUARD_LIST": GUARD_LIST, "GUARD_CIDR": GUARD_CIDR,
+        "SIP_PORT": str(SIP_PORT), "WS_PORT": str(WS_PORT),
+    }
+    if not re.fullmatch(r"[0-9a-f]{32}", fill["FINGERPRINT"] or ""):
+        raise Stop("the read answer has no fingerprint of internal's settings")
+    out = template
+    for k, v in fill.items():
+        out = out.replace("{{" + k + "}}", v)
+    left = re.findall(r"\{\{[A-Z_]+\}\}", out)
+    assert not left, f"template placeholders left: {left}"
+    return out
+
+
+def diff(state: dict, target: str) -> str:
+    rows = plan(state, target)
+    internal = [(n, v) for n, v in state["internal"]]
+    over = dict(overrides(target))
+    inter: dict[str, list[str]] = {}
+    for n, v in internal:
+        inter.setdefault(n, []).append(v)
+    lines = [f"apps profile for FreeSWITCH host {state['hostname']} ({target}), from internal's {len(internal)} enabled settings:"]
+    kept = [f"{n}={v}" for n, v in rows if n not in over]
+    for n in sorted(over):
+        if inter.get(n) == [over[n]]:
+            lines.append(f"  set      {n} = {over[n]} (internal's value too)")
+        elif n in inter:
+            lines.append(f"  changed  {n}: {' | '.join(inter[n])}  ->  {over[n]}")
+        else:
+            lines.append(f"  added    {n} = {over[n]}")
+    for n in sorted({n for n, _ in internal if removed(n) and n not in over}):
+        lines.append(f"  removed  {n} ({' | '.join(inter[n])})")
+    lines.append(f"  kept     {len(kept)} as internal: " + ", ".join(kept))
+    lines.append("  domains  all (alias false, parse false)")
+    lines.append(f"  in all   {len(rows)} settings; SIP {LOOPBACK}:{SIP_PORT}, WS {LOOPBACK}:{WS_PORT}, no WSS, no TLS, codecs {CODECS}")
+    g = state.get("guard") or []
+    if g == [[GUARD_LIST, "deny", "allow", GUARD_CIDR]]:
+        lines.append(f"event guard: access control {GUARD_LIST} already allows {GUARD_CIDR} (kept)")
+    elif not g:
+        lines.append(f"event guard: adds access control {GUARD_LIST} (default deny) with one allow node {GUARD_CIDR}; no profile applies it")
+    else:
+        lines.append(f"event guard: access control {GUARD_LIST} exists but is not exactly one allow node {GUARD_CIDR}: apply will stop")
+    return "\n".join(lines)
+
+
+def same(state: dict, target: str) -> bool:
+    """The engine's apps rows (enabled, in any order) are exactly the render's."""
+    want = sorted(plan(state, target))
+    have = sorted((n, v) for n, v, e in state.get("apps", []) if e)
+    off = [n for n, v, e in state.get("apps", []) if not e]
+    return want == have and not off and len(state.get("apps_profiles", [])) == 1
+
+
+def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    ok = lambda cond, what: out.append((bool(cond), what))   # noqa: E731
+    profiles = state.get("apps_profiles", [])
+    ok(len(profiles) == 1 and profiles[0].get("enabled") is True, f"one enabled apps profile in the database (found {len(profiles)})")
+    ok(all(p.get("hostname") == state.get("hostname") for p in profiles), f"its hostname is FreeSWITCH's ({state.get('hostname')})")
+    rows = state.get("apps", [])
+    on: dict[str, list[str]] = {}
+    for n, v, e in rows:
+        if e:
+            on.setdefault(n, []).append(v)
+    ok(on.get("sip-ip") == [LOOPBACK], f"sip-ip is {LOOPBACK} only (found {on.get('sip-ip')})")
+    ok(on.get("sip-port") == [str(SIP_PORT)], f"sip-port is {SIP_PORT} (found {on.get('sip-port')})")
+    ok(on.get("ws-binding") == [f"{LOOPBACK}:{WS_PORT}"], f"ws-binding is {LOOPBACK}:{WS_PORT} only (found {on.get('ws-binding')})")
+    bad = sorted({n for n, _, _ in rows if forbidden(n)})
+    ok(not bad, "no wss-binding, TLS or ACL but the candidate ACL, enabled or not" + (f" (found {', '.join(bad)})" if bad else ""))
+    ok(on.get("inbound-codec-prefs") == [CODECS] and on.get("outbound-codec-prefs") == [CODECS], f"codec lists are literally {CODECS}")
+    ok(on.get("apply-candidate-acl") == [TARGETS.get(target)], f"candidate ACL is {TARGETS.get(target)} (found {on.get('apply-candidate-acl')})")
+    ok(on.get("auth-calls") == ["true"] and on.get("accept-blind-reg") == ["false"] and on.get("accept-blind-auth") == ["false"]
+       and on.get("inbound-reg-force-matching-username") == ["true"], "digest on every call and registration, no blind registration")
+    ok(state.get("apps_domains") == [["all", "false", "false"]], f"one domain row, all (found {state.get('apps_domains')})")
+    g = state.get("guard") or []
+    ok(g == [[GUARD_LIST, "deny", "allow", GUARD_CIDR]], f"event guard: {GUARD_LIST} holds exactly one allow node {GUARD_CIDR} (found {g})")
+    refs = state.get("guard_refs") or []
+    ok(not refs and not state.get("guard_global_refs"),
+       f"no profile or global setting applies {GUARD_LIST}" + (f" (found {refs}, {state.get('guard_global_refs')} global)" if refs or
+                                                                state.get("guard_global_refs") else ""))
+    return out
+
+
+def _ss_local(line: str) -> tuple[str, str, str, int] | None:
+    """(netid, address, process, port) from one `ss -H -lntup` line."""
+    f = line.split()
+    if len(f) < 5:
+        return None
+    addr, _, port = f[4].rpartition(":")
+    addr = re.sub(r"%[^\]]*$", "", addr.strip("[]")).rstrip("]").lstrip("[")
+    proc = re.search(r'users:\(\("([^"]+)"', line)
+    try:
+        return f[0], addr, proc.group(1) if proc else "", int(port)
+    except ValueError:
+        return None
+
+
+def sofia_profiles(status: str) -> dict[str, list[tuple[str, str]]]:
+    """`sofia status`: profile name -> [(data, state)] (a profile may print more than one row)."""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for line in status.splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[1] == "profile":
+            out.setdefault(f[0], []).append((f[2], " ".join(f[3:])))
+    return out
+
+
+def profile_detail(text: str) -> dict[str, str]:
+    """`sofia status profile <name>`: key -> value (empty when the profile is not running)."""
+    out = {}
+    for line in text.splitlines():
+        if "\t" in line:
+            k, _, v = line.partition("\t")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _host_port(url: str) -> tuple[str, int] | None:
+    m = re.search(r"@\[?([0-9A-Za-z.:]+?)\]?:(\d+)", url or "")
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def verify_fs(status: str, detail: str, ss: str) -> list[tuple[bool, str]]:
+    out: list[tuple[bool, str]] = []
+    ok = lambda cond, what: out.append((bool(cond), what))   # noqa: E731
+    profiles = sofia_profiles(status)
+    rows = profiles.get("apps", [])
+    ok(rows and all(s.startswith("RUNNING") for _, s in rows), f"FreeSWITCH runs the apps profile ({rows or 'not listed'})")
+    ok(all(_host_port(d) == (LOOPBACK, SIP_PORT) for d, _ in rows), f"its SIP URL is {LOOPBACK}:{SIP_PORT}")
+    d = profile_detail(detail)
+    ok(_host_port(d.get("WS-BIND-URL")) == (LOOPBACK, WS_PORT), f"WS bound on {LOOPBACK}:{WS_PORT} (found {d.get('WS-BIND-URL')})")
+    ok(not d.get("WSS-BIND-URL") and not d.get("TLS-BIND-URL"), "no WSS and no TLS binding")
+    ok((d.get("CODECS IN", "").split(",") or [""])[0].upper() == "OPUS" and (d.get("CODECS OUT", "").split(",") or [""])[0].upper() == "OPUS",
+       f"Opus first both ways (in {d.get('CODECS IN')}, out {d.get('CODECS OUT')})")
+    ok(any(s.startswith("RUNNING") for _, s in profiles.get("internal", [])), "internal still runs")
+    socks = [x for x in map(_ss_local, ss.splitlines()) if x and x[3] in (SIP_PORT, WS_PORT)]
+    off = [f"{n} {a}:{p} ({pr})" for n, a, pr, p in socks if a != LOOPBACK]
+    ok(socks and not off, f"every socket on {SIP_PORT} and {WS_PORT} is on {LOOPBACK}" + (f" (off loopback: {', '.join(off)})" if off else
+                                                                                          "" if socks else " (none listening)"))
+    return out
+
+
+def _print(results: list[tuple[bool, str]]) -> int:
+    for good, what in results:
+        print(("ok    " if good else "FAIL  ") + what)
+    return 0 if all(g for g, _ in results) else 1
+
+
+def _sections(text: str) -> dict[str, str]:
+    out, key = {}, None
+    for line in text.splitlines():
+        if line.startswith("== "):
+            key = line[3:].strip()
+            out[key] = ""
+        elif key is not None:
+            out[key] += line + "\n"
+    return out
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("command", choices=["read-sql", "render", "diff", "same", "verify-db", "verify-fs"])
+    ap.add_argument("--hostname", default="")
+    ap.add_argument("--target", default="staging", choices=sorted(TARGETS))
+    ap.add_argument("--template", default=None)
+    a = ap.parse_args(argv)
+    try:
+        if a.command == "read-sql":
+            sys.stdout.write(read_sql(a.hostname))
+            return 0
+        if a.command == "verify-fs":
+            s = _sections(sys.stdin.read())
+            return _print(verify_fs(s.get("sofia status", ""), s.get("sofia status profile apps", ""), s.get("ss", "")))
+        state = json.loads(sys.stdin.read())
+        if a.command == "render":
+            import os
+            path = a.template or os.path.join(os.path.dirname(os.path.abspath(__file__)), "apps-profile.sql.tmpl")
+            with open(path) as f:
+                sys.stdout.write(render(state, a.target, f.read()))
+            return 0
+        if a.command == "diff":
+            print(diff(state, a.target))
+            return 0
+        if a.command == "same":
+            return 0 if same(state, a.target) else 1
+        return _print(verify_db(state, a.target))
+    except Stop as e:
+        print(f"STOP: {e}; nothing was written", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
