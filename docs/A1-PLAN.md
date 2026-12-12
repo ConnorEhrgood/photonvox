@@ -1419,7 +1419,8 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 **As built (P9a, 2026-12-12):**
 - **The package never runs its stock configuration**, which relays for anyone. A temporary `/usr/sbin/policy-rc.d` (`exit 101`) holds back
   the package's own start during `apt-get install --no-install-recommends -o Dpkg::Options::=--force-confold`. The script stops if a
-  policy-rc.d is already there. Then `apt-mark hold coturn`.
+  policy-rc.d is already there. The unit stays disabled until the configuration is written, so a reboot in between cannot start it. Then
+  `apt-mark hold coturn`.
 - **Relay ports 49152–49407**, checked on the engine against `switch.conf.xml`'s RTP range (16384–32768 when unset).
 - **The secret** is the first line of ssh's input. It is written as `static-auth-secret` and as
   `/etc/vox-gateway/credentials/turn-secret` (0600, in a 0700 folder). **P9b:** `gateway/install.sh` must keep that file, or write it from

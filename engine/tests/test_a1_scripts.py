@@ -427,7 +427,8 @@ def test_coturn_install_holds_the_package_back_writes_the_secret_unseen_and_chec
     assert stat.S_IMODE(cred.parent.stat().st_mode) == 0o700
     assert (engine.root / "etc/coturn/tls/turn.crt").read_text().startswith("-----BEGIN CERTIFICATE-----")
     assert "ok    coturn listens on 10.10.0.60 only" in r.stdout and "ok    use-auth-secret" in r.stdout
-    assert "systemctl restart coturn" in engine.calls("systemctl")
+    sysd = engine.calls("systemctl")
+    assert sysd.index("systemctl disable coturn") < sysd.index("systemctl enable coturn") < sysd.index("systemctl restart coturn")
     # Again: the same secret, the package not installed again, the configuration backed up.
     engine.clear_log()
     r = engine.run("engine/coturn/install.sh", "root@10.10.0.60", str(engine.tmp / "key"), "10.10.0.60", "10.10.0.60")

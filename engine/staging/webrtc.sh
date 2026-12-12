@@ -44,7 +44,7 @@ case $CMD in
     echo "global_codec_prefs: $(fs_cli -x 'global_getvar global_codec_prefs' | tr -d '\r')"
     echo "internal, from spike 2a (enabled settings):"
     q -c "select '  ' || sip_profile_setting_name || ' = ' || sip_profile_setting_value || case when sip_profile_setting_enabled then '' else ' (off)' end from v_sip_profile_settings where sip_profile_uuid in ($INTERNAL) and sip_profile_setting_name in ('wss-binding', 'apply-candidate-acl') order by 1"
-    echo "spike.vox.test extensions 9001-9010: $(q -c "select count(*) from v_extensions where $SPIKE_EXT") rows, $(fs_cli -x 'show registrations' | grep -c '@spike\.vox\.test' || true) registrations on the engine"
+    echo "spike.vox.test extensions 9001-9010: $(q -c "select count(*) from v_extensions where $SPIKE_EXT") rows, $(fs_cli -x 'show registrations' | grep -c 'spike\.vox\.test' || true) registrations on the engine"
     echo "spike 2a's backups: $(ls /etc/freeswitch/*.bak-webrtc-* /etc/freeswitch/autoload_configs/*.bak-webrtc-* 2>/dev/null | tr '\n' ' ' || true)"
     [ ! -s $B/next-restart.txt ] || { echo "waiting for the next FreeSWITCH restart window:"; sed 's/^/  /' $B/next-restart.txt; }
     ;;

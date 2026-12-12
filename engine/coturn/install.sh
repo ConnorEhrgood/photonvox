@@ -76,7 +76,9 @@ if ! dpkg-query -W -f='${Status}' coturn 2>/dev/null | grep 'install ok installe
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold coturn > /dev/null
   rm -f /usr/sbin/policy-rc.d; trap - EXIT
-  echo "coturn installed (not started with the stock configuration)" >&2
+  # Enabled by the package, so a reboot before the configuration below would run the stock one: off until step 3 enables it.
+  systemctl disable coturn > /dev/null 2>&1 || true
+  echo "coturn installed (not started, and not enabled, with the stock configuration)" >&2
 fi
 apt-mark hold coturn > /dev/null
 echo "$start-$end"
