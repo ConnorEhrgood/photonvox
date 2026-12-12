@@ -25,6 +25,7 @@ from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
 from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion
 from app.monitor import pane, reads
+from app.routes import alerts as alert_routes
 from app.routes.phone_system import VIEW, _instance
 from app.routes.phones import _connected as _gdms_connected
 from app.routes.platform import get_connect
@@ -107,9 +108,9 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
         finally:
             eng.dispose()
     now, raw = _gathered(str(ctx.tenant_id), fetch)
-    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier)
+    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier, alert_routes.trunk_told(ctx.tenant_id))
     out.update({"published": True, "phone_system": {"status": ps.status, "version": ps.published_version}})
-    out.update(_monitored(db, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])]))
+    out.update(_monitored(db, ctx, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])]))
     with _lock:
         _cache[key] = (time.monotonic(), out)
         for k in [k for k, (t, _v) in _cache.items() if time.monotonic() - t > 60]:
@@ -128,7 +129,7 @@ def get_dashboard_phones(site: Optional[str] = Query(None, max_length=80), ctx: 
         return {"published": False, "site": chosen}
     tz = next((s["timezone"] for s in sites if s["id"] == chosen), sites[0]["timezone"] if sites else "America/New_York")
     return {"published": True, "site": chosen, "timezone": tz,
-            **_monitored(db, ps, _published(db, ps), [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])])}
+            **_monitored(db, ctx, ps, _published(db, ps), [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])])}
 
 
 def _gdms() -> Dict[str, Any]:
@@ -137,7 +138,7 @@ def _gdms() -> Dict[str, Any]:
     return {"state": "connected" if _gdms_connected() else "not_connected", "as_of": None}
 
 
-def _monitored(db: Session, ps: PhoneSystem, doc: Document, sites: List[Tuple[str, str]]) -> Dict[str, Any]:
+def _monitored(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Document, sites: List[Tuple[str, str]]) -> Dict[str, Any]:
     """The Phones card, the open problems and the sources, from the monitor's snapshot of the person's sites (the chosen one, or all)."""
     st = reads.stored(db, ps)
     card = pane.phones(st, sites, reads.clock())
@@ -146,7 +147,8 @@ def _monitored(db: Session, ps: PhoneSystem, doc: Document, sites: List[Tuple[st
     apps = {e.extension: e.site_id for e in st.endpoints if e.kind == "user" and e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
     meanwhile = pane.meanwhile(st.problems, {k: s.unreachable for k, s in doc.sites.items()},
                                {u.extension: u.voicemail for u in doc.users.values()}, apps)
-    return {"phones": card, "problems": pane.troubles(st, sites, reads.people(p.acknowledged_by for p in st.problems), meanwhile),
+    troubles = pane.troubles(st, sites, reads.people(p.acknowledged_by for p in st.problems), meanwhile)
+    return {"phones": card, "problems": alert_routes.decorate(db, ctx, troubles),
             "sources": {"engine": {"state": card["state"], "since": card["since"], "as_of": card["as_of"]}, "gdms": _gdms()}}
 
 
@@ -160,4 +162,4 @@ def get_problems(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = De
         return {"problems": [], "open": 0}
     st = reads.problems(db, ps)
     rows = pane.troubles(st, [(str(s.id), s.name) for s in visible_sites(db, ctx, VIEW)], reads.people(p.acknowledged_by for p in st.problems))
-    return {"problems": rows, "open": sum(1 for r in rows if r["cleared_at"] is None)}
+    return {"problems": alert_routes.decorate(db, ctx, rows), "open": sum(1 for r in rows if r["cleared_at"] is None)}

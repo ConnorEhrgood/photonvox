@@ -13,7 +13,8 @@ def tenant_get_routes():
 
 
 def test_there_are_tenant_routes_to_check():
-    assert tenant_get_routes() == ["/tenants/{tenant_id}", "/tenants/{tenant_id}/dashboard", "/tenants/{tenant_id}/dashboard/phones",
+    assert tenant_get_routes() == ["/tenants/{tenant_id}", "/tenants/{tenant_id}/alert-settings", "/tenants/{tenant_id}/alerts",
+                                   "/tenants/{tenant_id}/dashboard", "/tenants/{tenant_id}/dashboard/phones",
                                    "/tenants/{tenant_id}/devices", "/tenants/{tenant_id}/emergency",
                                    "/tenants/{tenant_id}/integrations/entry-tokens", "/tenants/{tenant_id}/me/directory", "/tenants/{tenant_id}/me/lines",
                                    "/tenants/{tenant_id}/members", "/tenants/{tenant_id}/numbers",

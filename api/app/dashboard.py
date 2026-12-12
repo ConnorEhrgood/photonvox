@@ -196,8 +196,9 @@ def records(doc: Document, rows: Iterable[Mapping[str, Any]]) -> List[Mapping[st
 # ---- the page ----
 
 def compute(doc: Document, sites: Sequence[Mapping[str, Any]], site: Optional[str], raw: Raw, now: datetime,
-            emergency_address: Mapping[str, str], carrier_gateways: Set[str]) -> Dict[str, Any]:
-    """`sites`: the organization's sites the person may see ({id, slug, name, timezone}); `site`: one of their ids, or None for all of them."""
+            emergency_address: Mapping[str, str], carrier_gateways: Set[str], told: Optional[datetime] = None) -> Dict[str, Any]:
+    """`sites`: the organization's sites the person may see ({id, slug, name, timezone}); `site`: one of their ids, or None for all of them.
+    `told`: when Photon staff's email about the organization's outside calls went out (its open trunk_trouble problem's, WP7), if one did."""
     sh = shape(doc)
     visible = {str(s["id"]) for s in sites}
     chosen = {site} if site else visible
@@ -244,7 +245,7 @@ def compute(doc: Document, sites: Sequence[Mapping[str, Any]], site: Optional[st
         t["minutes"] = round((sum(_int(r.get("billsec")) for r in today) + sum(c["seconds"] for c in out["now"]["calls"] if c["state"] == "talking")) / 60)
         t["in_progress"] = out["now"]["count"]
         t["peak_lines"] = max(t["peak_lines"], out["now"]["lines"])
-    out["trunk"] = _trunk(raw.live, rows, carrier_gateways, now)
+    out["trunk"] = _trunk(raw.live, rows, carrier_gateways, now, told)
     out["voicemail"] = _voicemail(raw.voicemail, sh, mine) if raw.voicemail is not None else None
     out["numbers"] = _numbers(doc, by_id, chosen, today)
     return out
@@ -369,8 +370,10 @@ def _now(live: Mapping[str, Any], sh: Shape, mine: Any, carrier: Set[str], now: 
     return {"calls": rows, "count": len(rows), "lines": lines}
 
 
-def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], carrier: Set[str], now: datetime) -> Dict[str, Any]:
-    """Outside calling in plain words: the carrier's gateways as FreeSWITCH sees them, and how the last outside calls went."""
+def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]], carrier: Set[str], now: datetime,
+           told: Optional[datetime] = None) -> Dict[str, Any]:
+    """Outside calling in plain words: the carrier's gateways as FreeSWITCH sees them, and how the last outside calls went. In trouble, it
+    says "Photon was told at …" only once Photon staff's email about it went out (`told`, STEP5-PLAN §3.7), and "Photon is checking." before."""
     gws = [g for g in (live or {}).get("gateways") or [] if not carrier or g.get("gateway") in carrier]
     down = [g for g in gws if (g.get("status") or "").upper() == "DOWN" or (g.get("state") or "").upper() in ("FAIL_WAIT", "FAILED", "UNREGED")]
     hour_ago = int((now - timedelta(hours=1)).timestamp())
@@ -386,12 +389,14 @@ def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
     elif down or failing:
         since = _int(last3[0].get("start_epoch")) if failing else 0
         state = "trouble"
-        words = "Outside calls are not getting through" + (f" since {iso(since)}" if since else "") + ". Photon has been told."
+        words = ("Outside calls are not getting through" + (f" since {iso(since)}" if since else "") + ". "
+                 + (f"Photon was told at {told.strftime('%Y-%m-%dT%H:%M:%SZ')}." if told else "Photon is checking."))
     elif live is None:
         state, words = "unknown", "Calls in and out worked at the last call; the live view of the lines isn't available yet."
     else:
         state, words = "ok", "Calls in and out are working."
-    return {"state": state, "words": words, "gateways": len(gws), "last_in": iso(last_in), "last_out": iso(last_out)}
+    return {"state": state, "words": words, "gateways": len(gws), "last_in": iso(last_in), "last_out": iso(last_out),
+            "told": told.strftime("%Y-%m-%dT%H:%M:%SZ") if told and state == "trouble" else None}
 
 
 def _voicemail(rows: List[Mapping[str, Any]], sh: Shape, mine: Any) -> Dict[str, Any]:
