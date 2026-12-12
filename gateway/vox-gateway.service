@@ -1,0 +1,76 @@
+# vox-gateway: the PhotonVox app's calling gateway beside FreeSWITCH (docs/A1-PLAN.md §10, §12.5). Installed by gateway/install.sh, which
+# also writes /etc/vox-gateway.env (settings, never a secret) and /etc/vox-gateway/credentials/ (root, 0700; each file 0600).
+#
+# Its own user (DynamicUser: a transient uid, no shell, nothing on disk it does not own), no capabilities (every port is above 1024),
+# credentials only through LoadCredential= (systemd copies them into $CREDENTIALS_DIRECTORY, readable by this service alone, at each start),
+# the registry in StateDirectory (0700) and the status heartbeat in RuntimeDirectory. Everything else is read-only or hidden.
+# A credential file changed on disk is read at the next start: the TLS pair too (systemd copies it at start, so the gateway's 60 s mtime
+# reload never sees a renewal through LoadCredential=; a renewed certificate takes `gateway/install.sh … --when-idle`, docs/A1-PLAN.md §12.5).
+# previous-secret (a rotation, optional) is loaded by the drop-in vox-gateway.service.d/previous-secret.conf, which install.sh writes only
+# while that file exists: a LoadCredential= line naming a missing file would stop the unit from starting.
+#
+# Stopping drains (§10.9): SIGTERM to the gateway alone (KillMode=mixed), up to VOX_GATEWAY_DRAIN_MAX (300 s) for calls to end, then
+# 60 s more before SIGKILL. The options beyond vox-agent's own (agent/vox-agent.service, proven on CT 600 and CT 610) are DynamicUser,
+# LoadCredential, the State and Runtime directories, and the seccomp ones (SystemCallFilter, MemoryDenyWriteExecute, RestrictNamespaces,
+# RestrictRealtime, ProtectClock, ProtectHostname, ProtectKernelLogs); L1 sees them start on CT 610 (an LXC container) first.
+[Unit]
+Description=PhotonVox calling gateway (vox-gateway)
+After=network-online.target freeswitch.service
+Wants=network-online.target
+# A configuration the gateway refuses fails at once; five failed starts in five minutes stop the retries.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/opt/vox-gateway/vox-gateway
+EnvironmentFile=/etc/vox-gateway.env
+# Go's heap target, under MemoryMax, so the collector works harder before the kernel's OOM killer would.
+Environment=GOMEMLIMIT=200MiB
+LoadCredential=secret:/etc/vox-gateway/credentials/secret
+LoadCredential=turn-secret:/etc/vox-gateway/credentials/turn-secret
+LoadCredential=agent-secret:/etc/vox-gateway/credentials/agent-secret
+LoadCredential=tls.crt:/etc/vox-gateway/credentials/tls.crt
+LoadCredential=tls.key:/etc/vox-gateway/credentials/tls.key
+DynamicUser=yes
+StateDirectory=vox-gateway
+StateDirectoryMode=0700
+RuntimeDirectory=vox-gateway
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=360
+LimitNOFILE=65536
+MemoryMax=256M
+TasksMax=512
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

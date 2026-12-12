@@ -28,7 +28,10 @@ sys.path.insert(0, str(REPO / "engine"))
 import apps_profile as ap  # noqa: E402
 
 TEMPLATE = (REPO / "engine/apps-profile.sql.tmpl").read_text()
-SCRIPTS = sorted(str(p.relative_to(REPO)) for p in [*(REPO / "engine").rglob("*.sh"), REPO / "scripts/staging-check.sh"])
+# Every A1 script: the engine's (P9a; prove-apps.sh and the harness's, P9b), vox-gateway's installer, staging-check.sh and dev-stack.sh (seed-a1).
+SCRIPTS = sorted(str(p.relative_to(REPO)) for p in [*(REPO / "engine").rglob("*.sh"), *(REPO / "gateway").glob("*.sh"),
+                                                     *(REPO / "gateway/scripts").glob("*.sh"), REPO / "scripts/staging-check.sh",
+                                                     REPO / "scripts/dev-stack.sh"])
 FORBIDDEN_NAMES = {"wss-binding", "apply-inbound-acl", "apply-register-acl", "apply-proxy-acl", "apply-nat-acl"}
 
 
@@ -868,7 +871,8 @@ def test_every_script_parses(script):
 
 
 def test_the_new_scripts_are_listed_and_executable():
-    for s in ("engine/staging/apps-profile.sh", "engine/staging/webrtc.sh", "engine/staging/a1-firewall.sh", "engine/coturn/install.sh"):
+    for s in ("engine/staging/apps-profile.sh", "engine/staging/webrtc.sh", "engine/staging/a1-firewall.sh", "engine/coturn/install.sh",
+              "gateway/install.sh", "scripts/dev-stack.sh"):
         assert s in SCRIPTS and (REPO / s).stat().st_mode & 0o111, s
 
 
