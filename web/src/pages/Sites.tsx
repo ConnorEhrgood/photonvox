@@ -66,10 +66,10 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
       {setup && draft && (
         <SiteSetup site={setup} draft={draft} known={e911.data?.locations.find((l) => l.site_id === setup.id) ?? null} saving={saving} error={error}
           onClose={() => setSetup(null)}
-          onSave={async (key, address, emergency, caller, hours) => {
+          onSave={async (key, address, emergency, caller, hours, unreachable) => {
             if (address) await api.post(`${base}/sites/${setup.id}/emergency-locations`, { key, ...address })
             const ok = await change((d) => ({ ...d, sites: { ...d.sites, [setup.id]: { ...d.sites?.[setup.id], emergency_location: key,
-              emergency_number: emergency, caller_id: caller, hours: hours || null } } }))
+              emergency_number: emergency, caller_id: caller, hours: hours || null, unreachable } } }))
             if (ok) { setSetup(null); await e911.reload() }
           }} />
       )}
@@ -77,9 +77,11 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
   )
 }
 
+type Unreachable = 'voicemail' | 'none'
+
 function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   site: Site; draft: Draft; known: { key: string } | null; saving: boolean; error: string | null; onClose: () => void
-  onSave: (key: string, address: typeof EMPTY | null, emergency: string, caller: string, hours: string) => Promise<void>
+  onSave: (key: string, address: typeof EMPTY | null, emergency: string, caller: string, hours: string, unreachable: Unreachable) => Promise<void>
 }) {
   const was = draft.sites?.[site.id]
   const numbers = Object.keys(draft.numbers ?? {}).sort()
@@ -87,13 +89,14 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   const [emergency, setEmergency] = useState(was?.emergency_number ?? numbers[0] ?? '')
   const [caller, setCaller] = useState(was?.caller_id ?? numbers[0] ?? '')
   const [hours, setHours] = useState(was?.hours ?? '')
+  const [unreachable, setUnreachable] = useState<Unreachable>(was?.unreachable ?? 'voicemail')
   const [failed, setFailed] = useState<string | null>(null)
   const needAddress = !known
   const filled = !needAddress || (address.street && address.city && /^[A-Z]{2}$/.test(address.state) && /^[0-9]{5}$/.test(address.zip))
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement>) => setAddress({ ...address, [k]: k === 'state' ? e.target.value.toUpperCase() : e.target.value })
   const save = async () => {
     setFailed(null)
-    try { await onSave(known?.key ?? 'main', needAddress ? address : null, emergency, caller, hours) } catch (e) { setFailed(e instanceof Error ? e.message : String(e)) }
+    try { await onSave(known?.key ?? 'main', needAddress ? address : null, emergency, caller, hours, unreachable) } catch (e) { setFailed(e instanceof Error ? e.message : String(e)) }
   }
   return (
     <Modal title={`${site.name}: phones`} onClose={onClose}>
@@ -122,6 +125,11 @@ function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
       <div className="ph-field"><label htmlFor="pv-s-hours">Office hours</label>
         <select id="pv-s-hours" className="ph-input" value={hours} onChange={(e) => setHours(e.target.value)}>
           <option value="">none</option>{Object.keys(draft.hours ?? {}).map((h) => <option key={h}>{h}</option>)}
+        </select></div>
+      {/* Where calls go while a user's phones are offline (the Phones page links here: STEP5-PLAN §3.12) */}
+      <div className="ph-field"><label htmlFor="pv-s-unreachable">While a user’s phones are offline, calls to them</label>
+        <select id="pv-s-unreachable" className="ph-input" value={unreachable} onChange={(e) => setUnreachable(e.target.value as Unreachable)}>
+          <option value="voicemail">go to their voicemail</option><option value="none">go unanswered</option>
         </select></div>
       <ErrorText>{failed ?? error}</ErrorText>
       <div className="ph-modal-footer"><button className="ph-btn" disabled={saving || !filled || !emergency} onClick={() => void save()}>Save</button></div>

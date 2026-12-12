@@ -16,6 +16,8 @@ const SETUP = (o: Partial<PhonesSetup> = {}): PhonesSetup => ({
   site: 's1', users: [{ key: 'u-ada', name: 'Ada Front', extension: '100', has_phone: false }, { key: 'u-ben', name: 'Ben Office', extension: '101', has_phone: true }],
   next_extension: '102', ...o })
 const refuse = (status: number, detail: string) => new Response(JSON.stringify({ detail: { code: 'x', detail } }), { status })
+/** The extensions above Step 4's list (STEP5-PLAN WP8; pages/phonelevel.test.tsx tests them): before the phone system runs. */
+const NO_EXTENSIONS = { [`GET ${B}/phones/ext`]: { published: false, site: null, sites: [] } }
 
 function fakeScan(texts: string[][], over: Partial<ScanDeps> = {}) {
   const stop = vi.fn()
@@ -32,7 +34,7 @@ describe('the phones list', () => {
       card({ id: 'p4', mac: '00:0B:82:00:00:04', adopted: true, user: { key: 'u-pat', name: 'Pat Pastor', extension: '102' } }),
       card({ id: 'p3', model: '', user: { key: 'u-cy', name: 'Cy New', extension: '102' }, state: 'enrolling', enrollment: { state: 'queued', steps: [], waiting_for_publish: true, retrying: false } })]
     const routes = {
-      [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'UTC' }],
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'UTC' }],
       [`DELETE ${B}/phones/p1`]: () => { phones = phones.filter((p) => p.id !== 'p1'); return card({ state: 'removing' }) },
       [`POST ${B}/phones/p2/retry`]: () => { phones = phones.map((p) => (p.id === 'p2' ? { ...p, state: 'ready' as const, error: '' } : p)); return phones[1] },
     }
@@ -54,15 +56,19 @@ describe('the phones list', () => {
     await waitFor(() => expect(screen.queryByText('The serial number does not match this MAC.')).toBeNull())
   })
 
-  it('says when there are none, and offers adding only to those who may', async () => {
-    renderApp(<PhonesPage />, { me: meWith(USER), routes: { [`GET ${B}/phones`]: [], [`GET ${B}/sites`]: [] } })
-    expect(await screen.findByText(/No phones yet/)).toBeInTheDocument()
+  it('says when there are none, and offers adding only to those who may; a user is told the page isn’t theirs', async () => {
+    const viewer = { ...OWNER, role: 'admin' as const, capabilities: ['vox.phone_system.view'] }
+    const { unmount } = renderApp(<PhonesPage />, { me: meWith(viewer), routes: { ...NO_EXTENSIONS, [`GET ${B}/phones`]: [], [`GET ${B}/sites`]: [] } })
+    expect(await screen.findByText('No phones added yet.')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Add phones' })).toBeNull()
+    unmount()
+    renderApp(<PhonesPage />, { me: meWith(USER), routes: {} })
+    expect(await screen.findByText('Your role doesn’t include this page.')).toBeInTheDocument()
   })
 
   it('shows a failed action plainly', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones`]: [card()], [`GET ${B}/sites`]: [],
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: { ...NO_EXTENSIONS, [`GET ${B}/phones`]: [card()], [`GET ${B}/sites`]: [],
       [`DELETE ${B}/phones/p1`]: () => refuse(409, 'This phone is still being added or removed.') } })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     expect(await screen.findByText('This phone is still being added or removed.')).toBeInTheDocument()

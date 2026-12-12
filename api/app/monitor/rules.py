@@ -791,8 +791,10 @@ ACTIONS = (
     ("factory_reset", "Factory reset", "vox.phone.control"),
     ("move", "Move to another user", "vox.phone.enroll"),
 )
-NEEDS_GDMS = "Needs Grandstream GDMS (arrives with Step 4)."
-NEEDS_ENROLLMENT = "Arrives with phone enrollment (Step 4)."
+# Why the phone's own controls are listed disabled: what is missing, not a step (Step 4's GDMS client adds and removes phones and reads their
+# status, but cannot reboot, re-provision, reset or move one yet).
+NEEDS_GDMS = "Not available yet: PhotonVox can't reboot, re-provision or reset a phone through Grandstream GDMS."
+NEEDS_ENROLLMENT = "Not available yet: moving a phone to another user isn't built."
 NO_PROBLEM = "There is no open problem to acknowledge."
 
 

@@ -13,13 +13,15 @@ def tenant_get_routes():
 
 
 def test_there_are_tenant_routes_to_check():
-    assert tenant_get_routes() == ["/tenants/{tenant_id}", "/tenants/{tenant_id}/dashboard", "/tenants/{tenant_id}/dashboard/phones",
+    assert tenant_get_routes() == ["/tenants/{tenant_id}", "/tenants/{tenant_id}/alert-settings", "/tenants/{tenant_id}/alerts",
+                                   "/tenants/{tenant_id}/dashboard", "/tenants/{tenant_id}/dashboard/phones",
                                    "/tenants/{tenant_id}/devices", "/tenants/{tenant_id}/emergency",
                                    "/tenants/{tenant_id}/integrations/entry-tokens", "/tenants/{tenant_id}/me/directory", "/tenants/{tenant_id}/me/lines",
                                    "/tenants/{tenant_id}/members", "/tenants/{tenant_id}/numbers",
                                    "/tenants/{tenant_id}/phone-system", "/tenants/{tenant_id}/phone-system/links",
                                    "/tenants/{tenant_id}/phone-system/pairing-codes", "/tenants/{tenant_id}/phone-system/templates",
-                                   "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/setup",
+                                   "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/ext",
+                                   "/tenants/{tenant_id}/phones/ext/{extension}", "/tenants/{tenant_id}/phones/setup",
                                    "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/problems",
                                    "/tenants/{tenant_id}/sites"]
 
@@ -27,14 +29,14 @@ def test_there_are_tenant_routes_to_check():
 @pytest.mark.parametrize("path", tenant_get_routes())
 def test_every_tenant_route_is_404_for_another_organization_and_for_strangers(client, world, path):
     for who in ("b-owner", "stranger"):
-        r = client.get(path.format(tenant_id=world.a, phone_id=uuid.uuid4()), headers=auth(who))
+        r = client.get(path.format(tenant_id=world.a, phone_id=uuid.uuid4(), extension="101"), headers=auth(who))
         assert r.status_code == 404, (who, path)
-    assert client.get(path.format(tenant_id=uuid.uuid4(), phone_id=uuid.uuid4()), headers=auth("a-owner")).status_code == 404     # an id that does not exist looks the same
+    assert client.get(path.format(tenant_id=uuid.uuid4(), phone_id=uuid.uuid4(), extension="101"), headers=auth("a-owner")).status_code == 404     # an id that does not exist looks the same
 
 
 @pytest.mark.parametrize("path", tenant_get_routes())
 def test_every_tenant_route_needs_a_token(client, world, path):
-    assert client.get(path.format(tenant_id=world.a, phone_id=uuid.uuid4())).status_code == 401
+    assert client.get(path.format(tenant_id=world.a, phone_id=uuid.uuid4(), extension="101")).status_code == 401
 
 
 def test_the_organization_says_your_role_and_what_you_can_do(client, world):

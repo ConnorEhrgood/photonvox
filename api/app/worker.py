@@ -97,6 +97,9 @@ def check_config() -> None:
     problem = settings.production_safe()
     if problem:
         raise RuntimeError(f"Unsafe production configuration: {problem}")
+    problem = settings.alerts_problem()          # MONITOR_ALERTS=on with no Postmark token, in any environment
+    if problem:
+        raise RuntimeError(f"Unsafe alert configuration: {problem}")
 
 
 def main() -> None:

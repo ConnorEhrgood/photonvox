@@ -1371,6 +1371,171 @@ WP7–WP10:
 - The rule functions are at 100%.
 - The `settings-alerts` screenshot is taken at three sizes.
 
+**As built (branch `s5/wp7`, on `lead` with WP1–WP6).** Where the build departs from §3.7, §3.9, §3.12 and the list above, the code is the
+spec for WP8–WP11:
+- **Two modules, as the rules and the pane are split.** `app/alerts.py` is pure and CRITICAL (100% line and branch from
+  `tests/unit/test_alerts.py` alone): `due()`, `recipients()`, `held_until()`, `ceiling()`, `mails()` (the emails of one sweep with their
+  status), `compose()` (the words), `is_open()` (open hours), `summary()` and `digest_due()` (the staff daily summary), `retry_wait()`.
+  `app/monitor/outbox.py` does the I/O: the sweep, the outbox's sender, the rejected-address problem and the daily summary. §3.7's "the
+  sweep in alerts.py" is the outbox's.
+- **Migration 0016** follows 0015 (`lead`'s chain: 0011 → 0017 → 0015 → 0016; `test_migrations.py`: 0016 out of `HELD_ELSEWHERE`, into
+  `ADDED` and `MERGED`, and its downgrade test). Beyond §3.9:
+  - `problem.staff_notified_at` and `staff_recovery_notified_at`: Photon staff's notices beside the organization's (`notified_at`,
+    `recovery_notified_at` are the partners'), since each audience has its own timing (engine and carrier problems reach staff at once and
+    partners after 5 minutes). All four are recorded whatever was sent (alerts off, nobody to tell, the demo), so switching alerts on never
+    mails a problem that was already open.
+  - `alert_mail` is one row per email: `audience` (partner | staff), `event` (start when it tells of any start, else recovery; digest for
+    the daily summary), `problem_ids`, `to_person_id`/`to_address`, its `subject` and `body` (recorded before it is sent, so a restart sends
+    the same email), `exempt` (it tells of 911: no ceiling), `status`, `reason`, `reference` (Postmark's id), `tries`, `next_at`. Its
+    `tenant_id` is the organization it is about (partners' email only), null for every row of Photon staff's, the ones never sent
+    included, and for one email covering several organizations (row-level security then keeps it staff's; the organization's
+    recent-alerts list counts it without showing it). The app role only reads it; nothing in the API writes it.
+  - `alert_setting` as §3.9 (`sites` holds `snoozed_until` too); the app role writes only in its own name (`updated_by`), never deletes.
+  - `system_status.registrations` (WP5 as built): `collector.registrations()` fills it from each `live` read, `{extension: {registered,
+    fixed, soft, app}}` by PhotonConsole's rule (registered when some registration answers pings; a unit test holds it equal to
+    `contract/console-feed/figures.py`'s `registration` on every class), null when the read failed. WP10 serves it.
+  - `monitor_state` is unchanged: the daily summary's "once a day" is its own `alert_mail` row.
+- **When** (`due`). Every hold runs from the problem's own start (`since`), not from when its row opened. So the organization's
+  `engine_down` rows, which open once the trouble has lasted `ENGINE_GRACE_S`, reach partners at once on opening (`NOTIFY_AFTER` from the
+  trouble's start, as §3.7 means), and `monitoring_blind` (opened after `BLIND_AFTER_S` of silence) reaches staff on opening. Staff are copied
+  on the customer kinds `engine_down`, `trunk_trouble`, `emergency_route_down`, `emergency_call` and `emergency_address_invalid` at once,
+  and told of their own kinds at once; never of a site or a phone. A problem back to normal before its hold (a blip) is never mailed. The
+  per-phone alert counts from the phone's `since`, also for a phone given its own problem after its site's outage closed (WP1 as built).
+- **Recovery** goes only to an audience whose start email went out (queued, sent or failed; in the shadow week, its shadow copy), and only
+  for a problem closed as `recovered`: never one folded into the site's or the engine's problem, removed, renumbered or no longer
+  monitored, nor a 911 call (it ended) or a rejected address (entered again). A recovery whose start was never sent (alerts were off, nobody
+  to tell, a ceiling) is recorded as not sent ("Its start was not emailed, so its end is not either.").
+- **Re-announcement** (photonboard's rule), **for each audience by its own notices**: a problem of the same kind and subject coming back
+  within `REANNOUNCE_AFTER` of that audience's recovery email (one that went out: queued, sent or failed, or its shadow copy; not one
+  recorded as not sent), or for partners of an acknowledged one closing, waits until that hour has passed for that audience, and is mailed
+  then if it is still open. So "within 1 h, not announced again" never hides a problem that lasts, an audience never told of the earlier
+  problem is not held by it (Photon staff's recovery email of a blip the partners never heard of holds nothing of theirs), and an
+  acknowledgement never holds Photon staff's email (`alerts.held_until`, keyed by audience, kind and subject).
+- **Holds for partners only**: an acknowledgement (§3.7's "stops re-announcements": it holds the problem's own start email too, and the
+  next one's for an hour after it closes), the site's snooze (at most 7 days, `alerts.SNOOZE_MAX`), the engine's maintenance window (at
+  most 2 days ahead, `PUT /platform/instances/{id}/maintenance`), and for the per-phone alert the site's open hours (`is_open`: the
+  document's site hours, US federal holidays as the engine's time conditions say them; a site without hours is always open). A snooze or
+  window holds the start; a recovery of a start already sent still goes. Staff email is never held by these. **911 is exempt from all of
+  it** (`alerts.EXEMPT_KINDS`): `emergency_call` (also once the call has ended: the sweep reads 911 calls closed in the last hour and not
+  told; 933 is never mailed), `emergency_route_down` and `emergency_address_invalid` (a rejected 911 address: the Alerts page says "911
+  alerts are never held back", and a site's snooze, offered on a site outage, must not silence it), to partners and staff at once, from
+  every hold, snooze, acknowledgement, maintenance window, re-announcement rule and ceiling.
+- **Recipients** (`recipients`): the organization's partner people (`Access.source = partner`) who hold `vox.phone_system.view` at the
+  problem's site (today the owners and admins), else its own owners and admins, then the extra addresses (each once, never one a person
+  already gets), minus personal opt-outs; for a problem with no site (the engine, outside calls), anyone who holds it somewhere, a
+  technician limited to some sites included. Opt-outs come before the fallback: a partner who opted out lets the organization's own people
+  be told. An organization the directory removed is told nothing. Worked out at each sweep from the directory copy, and the sender checks
+  again that a person still has access before sending (a retry an hour later never reaches someone who left: "Not sent: the person no
+  longer has access to PhotonVox."), to every organization the email is about: one email covering two organizations is not sent once
+  the person's access to either ended, since it tells of both (the other's problems still show in its pane).
+- **Ceilings are counted from the outbox** (photonboard keeps them in memory, so a restart reset them): what was queued or sent, not exempt,
+  in the last hour and day, per person (or extra address) and for the installation. Photon staff's address has the installation's ceiling
+  only. An email over a ceiling is recorded as not sent with the reason; the last one before a person's ceiling says so (`alerts.LAST`).
+- **Modes** (`MONITOR_ALERTS`, default `off`): `off` records every email as not sent with its words (so the recent-alerts list shows what
+  would have gone); `staff` records the partners' emails as not sent and sends Photon staff one shadow copy of each distinct email, headed
+  with who it would have gone to (one email per person per sweep holds for partners; the staff address gets its own email plus one shadow
+  per distinct email); `on` sends. The demo organization and a simulated engine are recorded as never mailed (staff's too), and an
+  organization with nobody to tell, and a missing `OPS_ALERT_EMAIL`, are recorded with their reasons. **The sender goes by the mode when
+  it sends**, not when the email was queued: switched to `off` (the way back), nothing queued goes, the retries waiting included
+  (recorded as not sent, `alerts.OFF`); switched to `staff`, the partners' queued email does not (`outbox.SHADOWED`) and Photon staff's
+  does.
+- **One email per person per sweep** across organizations: a partner's technician of ten customers on one failed engine gets one email
+  listing every customer (tested with two organizations on one broken engine).
+- **The sweep** runs after each monitor pass, at most every 5 s, and only records (one transaction: the emails and the notices); a failure
+  is logged and tried next pass, never stopping the collection. **The sender** is a thread of the monitor process that sends only while
+  this monitor holds the advisory lock, one email at a time with no transaction open while Postmark is waited on, each committed as sent
+  at once; a failure waits 60 s, then 120, 240, 480 (`retry_wait`, doubling to an hour), and the fifth makes it `failed` (listed in the next
+  daily summary). **Departure:** §3.7 says a failed email "is shown on Platform"; WP7 lists failed emails in the staff daily summary only,
+  and WP9 shows them on Platform (handed over in WP9's list). No Postmark token: "Not sent: no Postmark token on this server." Tested with a sender that hangs: the monitor read on for
+  four minutes meanwhile.
+- **A rejected 911 address** (`emergency_address_invalid`, which no cycle owned) is opened by the sweep, once a minute, from
+  `EmergencyLocation.status = 'rejected'` **where an active site uses it**: its key is the site's `emergency_location` in the published
+  document (what 911 calls use) or in the draft (an address being moved to, or entered before the first publish); an address left under a
+  key nothing uses, or a removed site's, is nobody's to enter again. Subject `location:<id>`, at its site, words "Photon could not validate
+  Main office's 911 address: <staff's note>. Enter it again in PhotonVox (Sites)."; it clears when the address is no longer rejected (or
+  no longer used) and closes after `RECOVER_AFTER`.
+- **The staff daily summary** after 08:00 New York time: unconfirmed 911 numbers (ARCHITECTURE §11a), the User-Agents no table recognizes
+  with how many phones send them (the top 20), and the alert emails that failed in the last day; demo organizations left out. With nothing
+  to report it is recorded and not sent.
+- **Email** through `app/mail.py`: `mail.send` takes the Postmark message stream; `mail.alert` sends on `ALERT_MAIL_STREAM` (default
+  `outbound`; photonguard's pattern: give alerts their own `alerts` stream once Photon's Postmark account has it, so alerts never cost
+  invitations or voicemail their reputation), with open and link tracking off and the subject on one line. The watchdog's emails use it
+  too. `MAIL_SINK=file:<folder>` writes every email to a file (development, staging's S5). `production_safe()` refuses `MAIL_SINK` and
+  `MONITOR_ALERTS=on` without `POSTMARK_TOKEN`; `alerts_problem()` refuses the latter in every environment, and the monitor and the worker
+  refuse to start on it. `WEB_URL` (default `https://vox.photonind.com`) makes the email's link to the organization's dashboard.
+- **The words** (`compose`): the subject names the organization (or "N organizations") and the most urgent kind ("PhotonVox: Cedar Works:
+  a site's phones are offline", "… 911 was called", "… back to normal"; staff's "PhotonVox (staff): …"); each problem says where, the
+  rules' own words, since when in the site's timezone, whose problem it is, what callers get meanwhile (`pane.meanwhile`, as the Dashboard
+  says it), what to do (by kind, and for a phone by its cause), then a link. Any run of seven digits or more shows its last four. A 911 email
+  says only that the call was made; never a Kari's Law notification.
+- **Routes** (`app/routes/alerts.py`), each audited and in `test_site_scope.SITE_AWARE`; the two GETs in `test_tenants.py`'s walk:
+  - `GET`/`PUT /tenants/{id}/alert-settings`: the mode, each site the person may view (with `can_change`), the extra addresses (null unless
+    whole-organization), "email me", who is told now (counts: partner people are "Partner support" to customers), the ranges. A site the
+    person cannot see is 404; one they see only as a user is 403 `not_your_site`; the extra addresses need the whole organization
+    (`whole_organization`). Audited `alerts.settings_changed`.
+  - `GET /tenants/{id}/alerts`: the last week's customer problems at the person's sites with what was emailed of each start and end, and
+    the organization's recent emails (a person limited to some sites: only those to themselves): the partners' email only (`audience =
+    partner`), never a row of Photon staff's. A recipient is named as the organization's people list names them: a partner's staff
+    "Partner support", and someone whose access row is gone (the directory removes it; it may have been a partner's) "Someone who no
+    longer has access" (`routes/alerts.FORMER`), never by name or address. An email with no words (never written: nobody to tell, the
+    demo, its start not emailed) reads "(no email)" with its reason.
+  - `POST`/`DELETE /tenants/{id}/problems/{pid}/acknowledge` (a note of up to 500 characters): an open customer problem the person sees; one
+    with no site needs the whole organization. Audited `problem.acknowledged` (with `took_over`) and `problem.acknowledgement_withdrawn`.
+  - `POST /tenants/{id}/sites/{sid}/snooze` (`until`, at most 7 days; null ends it). Audited `alerts.snoozed`, `alerts.snooze_ended`.
+  - `PUT /platform/instances/{id}/maintenance` (staff). Audited `instance.maintenance_set`, `instance.maintenance_ended`;
+    `/platform/instances` shows `maintenance_until`.
+  - The Dashboard's problems and the nav badge's carry `actions` (acknowledge, withdraw, snooze: only what the person may do) and their
+    site's `snoozed_until`. The Dashboard's ten-second cache holds the answer without them (it is shared by everyone who sees the same
+    sites) and adds each person's on every request (`dashboard._personal`). An acknowledgement or a snooze clears that cache for the
+    organization.
+  - **The capability** is one constant, `routes/alerts.ALERTS = "vox.phone_system.build"` (§9 7e as proposed), mirrored by the web's
+    `ALERTS`; reading needs `vox.phone_system.view`.
+- **The trunk card** (`dashboard._trunk`) says "Photon was told at <time>." once Photon staff's email about the organization's open
+  `trunk_trouble` went out (`routes/alerts.trunk_told`, from the outbox), "Photon is checking." before (and always while alerts are off).
+- **Web.** `<Problems>` shows Acknowledge (a note, then Acknowledge), Withdraw acknowledgement, Snooze this site's alerts (1, 4 or 24 hours)
+  and End the snooze, only as the server offers, and reads the Dashboard again after each. `pages/Alerts.tsx` replaces `Soon.AlertsPage`
+  (and `shared.test.tsx`'s row): the mode, the fixed set of alerts with when and to whom, who is told, each site's confirm time, per-phone
+  alert and open hours only (disabled where the site has no hours), its snooze with End the snooze, the extra addresses, "Email me these
+  alerts", Save, the last week's problems with what was emailed, and the recent emails.
+- **Tests.** `tests/unit/test_alerts.py` (43 after the review: every row of the done-when's unit tables, the words, open hours and holidays, the daily
+  summary, the mail stream and sink, the registration figures against the contract, the migration's vocabularies; `alerts.py` at 100% line
+  and branch from it alone) and `tests/unit/test_config.py` (the production and alert refusals). On LXC 800 (`VOX_TEST_PROJECT=photonvox-test-wp7`,
+  `VOX_TEST_DIR=/root/vox-test/wp7`): `tests/api/test_alerts_sweep.py` (25 after the review, the real monitor with a capturing sender: a site outage mailed
+  once after its confirm time and its recovery once closed; one email for two organizations on one broken engine; a restart sends once; a
+  failing sender's waits 60/120/240/480 s then failed; a hanging sender while the monitor reads on; 911 and the 911 route at once through a
+  snooze and a ceiling, 933 never; the demo on a simulated engine never; access ended before sending; maintenance, snooze and
+  acknowledgement holding partners only and an acknowledged problem coming back not re-announced; off, staff (with the recovery's shadow)
+  and a recovery after alerts were switched on; the ceilings from the outbox; a rejected address; the daily summary; the registration
+  figures; a failing sweep; open hours only; and after the review: a partner not held by staff's recovery email of a blip, an
+  acknowledged outside-calls problem coming back reaching staff at once, a rejected address only while a site uses it and through a snooze
+  and a ceiling, a two-organization email stopped when access to one ended, switching off or to the shadow week stopping what is queued)
+  and `tests/api/test_alerts_api.py` (21: the routes, who may do what, the recent email the organization's own and never naming a former
+  member, and 0016's row-level security); `tests/api/test_monitor_pane_api.py` adds the Dashboard's shared answer with each person's
+  actions. The full suite with `COVERAGE=1` (after the review): 2340 passed, 7 skipped; every critical module (29) at 100%, `alerts.py`
+  included; `outbox.py` 95%, `routes/alerts.py` 95%, 99% in all. API unit tests on the runner: 1675 passed, 3 skipped.
+  `scripts/smoke-stack.sh` in the same project: every check passed, the monitor healthy with its sender thread (alerts off), 61 MiB of
+  its 128. Web: `make test-web`
+  (tsc, then 551 tests) and `npx vitest run --coverage` at 98.9 / 92.91 / 98.42 / 99.45 (statements, branches, functions, lines) against
+  98 / 88 / 85 / 98, nothing lowered. Screenshots (`SHOT_PORT=5197 node scripts/screenshots.mjs dashboard`, then `settings-alerts`):
+  `dashboard-acknowledge`, `dashboard-snooze`, `dashboard-acknowledged`, `settings-alerts` and the WP6 dashboards with their new buttons, at
+  1440×900, 820×1180 and 390×844, no horizontal scroll, looked at; the buttons' spacing and the snooze choices' label changed after
+  looking. After the review `settings-alerts` was taken again at the three sizes (`SHOT_PORT=5211`: 5199 is another project's dev
+  server) and looked at; the web's figures are unchanged (551 tests; 98.9 / 92.91 / 98.42 / 99.45).
+- **After the review (2026-12-12).** Fixed, each with a test that fails on the code before it: the re-announcement hold keyed by
+  audience (it held Photon staff after a customer's acknowledgement, and partners after staff's recovery email of a blip they never
+  heard of); a rejected 911 address exempt like 911 and a problem only while a site uses it; the sender's access check across every
+  organization an email covers, and the mode at sending; Photon staff's rows out of the organization's recent email, and former members
+  never named; the Dashboard's cached answer decorated per person. Failed alert emails on Platform went to WP9's list (above).
+- **Departure (2) of WP1 is still the lead's or Connor's**: a registration collapse reaches customers as site problems with `cause: wide`,
+  which these rules mail on the site's confirm time like any site outage. With `MONITOR_ALERTS=off` (the default) nothing is mailed until
+  that is decided.
+- **Open decisions, built as settings with safe defaults:** (§9) 6, who receives HUEPC's alerts (built as §3.7 says: partner contacts,
+  else the organization's owners and admins, plus extra addresses; no setting); 1, `OPS_ALERT_EMAIL` (empty: staff email is recorded as not
+  sent); 7a/WP1, whether a phone that dropped alone at its site (`phone_or_site`) is mailed on the site's confirm time
+  (`ALERT_PHONE_OR_SITE`, default off: only by the per-phone alert, as §3.7 says); 7e, the capability (`vox.phone_system.build`, one
+  constant); 7b, quiet hours (none for urgent alerts; "open hours only" for the per-phone alert). And `MONITOR_ALERTS` itself: off until
+  checkpoint B's shadow week (`staff`), then `on`.
+
 ### WP8: the extension and phone level
 - The phone routes of §3.12, with `actions[]`, Check now and the expectation setting.
 - `pages/Phones.tsx` and `pages/Phone.tsx`; `shared.test.tsx`'s list of Soon pages is updated.
@@ -1385,8 +1550,114 @@ WP7–WP10:
   - NotForYou for a user.
 - The `phones` and `phone-detail` screenshots are taken at three sizes.
 
+**As built (branch `s5/wp8`, on `s5/wp7`; `lead` has Step 4's phones).** Where the build departs from §3.12, §3.13 and the list above, the
+code is the spec for WP9–WP11:
+- **Two modules, as the pane is split.** `app/monitor/phone_level.py` is pure and CRITICAL (100% line and branch from
+  `tests/unit/test_monitor_phone_level.py` alone): each extension's verdict, its two columns, its devices, its page, Check now's answer.
+  `app/routes/extensions.py` reads the rows and is CRITICAL too (100% from the API tests): it decides which extensions a person reaches.
+- **Where the routes live.** §3.12's `GET /tenants/{id}/phones?site=` is Step 4's list on `lead` (the phones added through GDMS, per MAC,
+  with their progress), so the extensions are at **`GET /tenants/{id}/phones/ext?site=`**, as the web's addresses are (`phones`,
+  `phones/ext/:extension`); then `GET …/phones/ext/{extension}`, `POST …/check` and `PUT …/expect` (`{expect: auto | yes | no}`).
+  `app/main.py` mounts this router before Step 4's, whose `/phones/{phone_id}` would otherwise take `/phones/ext` (a 422); a test holds
+  it. All four are `require(…, sites=True)`, in `test_site_scope.SITE_AWARE`, and the two GETs in `test_tenants.py`'s walk. An
+  extension is found in the published document (`rules.expected_endpoints`, so one published since the monitor's last read is listed,
+  "Live phone status isn't available yet."), at a site where the person holds the route's capability; anywhere else is 404
+  `no_extension`, another organization's 404, a plain user 403.
+- **Two sources** (§3.6). The verdict is `rules.phone_verdict`'s, given GDMS's word for the extension's phones: Step 4's `phone` rows on
+  the user at the extension's own site (by the user's key, which a renumbering keeps; Step 4 adds a phone on a user at the same site, so
+  one left at another site after its user moved is on neither the Phones page's row nor the extension's page; a door station is never
+  one), counted when Photon's GDMS account is connected (`gdms_connection`), the phone is `ready`, GDMS was read within `GDMS_STALE_S`
+  (900 s, three of Step 4's reads of a settled phone) **and the read came at least `GDMS_SETTLE_S` (600 s, two such reads) after the
+  engine last saw a phone come or go on the extension** (`settled_after`: its endpoint's `state_since`; none for an extension no phone
+  has ever used, whose state changed only on paper); the best of online, abnormal and offline (one phone online is enough for calls).
+  Otherwise the engine's alone. The settle time exists because GDMS notices a phone go or come by its own heartbeat: without it, a read
+  taken before a pulled cable made every cable pull, and every site outage, a "setup problem" for up to 15 minutes while the Dashboard
+  said offline, and a phone that had just booted read "Grandstream's cloud can't reach it". 600 s is an estimate until GDMS's own
+  detection time is measured (§5). **A site in outage stays the site's** whatever GDMS says (§3.1: one outage, never a setup problem per
+  phone, even when GDMS still reads the phones online long after, as when the route to the engine breaks but not the internet); a
+  `phone_or_site` drop does not, since a GDMS "online" read after the drop settled is what tells the phone from the site. The
+  Grandstream column says `not_connected` ("Not connected yet", neutral gray), `no_phone`, `adding`, `removing`, `failed`, `online`,
+  `abnormal`, `offline`, `missing` (not in GDMS), `unknown`, `earlier` ("Not checked since the change", with when it was read) or `stale`
+  (with when it was last read); each of Step 4's phones on the page says the same. The Dashboard's card stays the engine's alone (WP6: its
+  `sources.gdms` "connected" says each phone's status is on the Phones page). **`providers.DeskProvider` still gives nothing**: the
+  feed's `phones[]` stays door stations only (§3.11), and whether Step 4's records join it is WP10's and Step 4's to decide; the phone
+  level joins them itself.
+- **The verdict while the snapshot can't be shown** is the pane's one sentence (`pane.view`: not read yet, stale, the engine down,
+  PhotonVox blind), and an expected extension no phone has used reads `pane.NEVER_WORDS` when its verdict is offline, as on the
+  Dashboard (GDMS reading its phone online keeps the setup problem's own words); one expected and then set back to not monitored reads
+  "no phone yet" (the rules keep it `offline`). **An extension set to "not monitored"** that is not working is neutral, never red: it
+  never raises a problem, and the line counts it as not monitored. Rows are the worst first (offline and site offline, a setup problem,
+  being checked, working by tone, then the not-monitored ones that are not working, the app only, no phone yet), then by extension, so
+  the red rows at the top are the line's offline count. The page's line is the Dashboard card's counts (`pane.phones`), so the two
+  pages agree.
+- **Devices.** Every device the engine listed at the monitor's last read, by class: desk phone, door station, softphone, the PhotonVox
+  app (listed beside the desk phone, never counted as one), an unrecognized device (named by its scrubbed User-Agent, the only device
+  whose User-Agent leaves the API); a class the web does not know yet is a generic "Device" row. Each has its model, firmware, profile,
+  when it must register again, and its pings in words: "Registered (this engine doesn't ping it)" where its profile is not one of the
+  instance's `pinging_profiles` (decision 4; read as the system, only the names), else the three-way `ping` or vox-agent 0.1.0's flag.
+- **An extension's page** has its problems as the Dashboard says them (its own and its site's outage, with each person's actions from
+  WP7's `alerts.decorate`: Acknowledge and Snooze are those buttons, so `actions_for`'s `acknowledge` is not drawn twice), its last 50
+  state changes in words (`status_event`, read as the person), Step 4's phones on it, the expectation with who set it, and where calls go
+  while it is offline (`offline_calls`: `pane.meanwhile`'s rules, said whether or not it is offline; a unit test holds the two level).
+  **Departure:** §3.12's "a link to the site's `unreachable` setting" had nothing to link to (no page set it), so a site's setup (Sites,
+  "Set up <site> for phones") now sets it ("While a user's phones are offline, calls to them go to their voicemail / go unanswered"),
+  saved in the draft like the site's hours; the link goes to the site's home.
+- **Actions.** `rules.actions_for` with the capabilities the person holds at the extension's site. Available without GDMS: Check now,
+  the expectation, acknowledging, where calls go. Reboot, Re-provision and Factory reset are listed disabled with "Not available yet:
+  PhotonVox can't reboot, re-provision or reset a phone through Grandstream GDMS." and Move with "Not available yet: moving a phone to
+  another user isn't built." (§3.12's "arrives with Step 4" read wrong beside Step 4's own list and "Add phones": the reasons say what is
+  missing). Step 4's GDMS client on `lead` adds, removes and reads phones but cannot reboot, re-provision, reset or move one, so
+  `actions_for(gdms=False, enrollment=False)` stays right until those are built (then it passes `True` and the web needs the handler).
+  The page says a shared reason once, under the buttons it explains.
+- **Check now** asks the instance's vox-agent once through `service.connect_monitor` (the monitor's `MonitorAgent`, 10 s at most; its
+  engine database is never connected to), after ending the request's transaction, and answers the extension's devices classed as the
+  monitor classes them, whether a phone is connected, and nothing stored changes (tested: no `status_event`, the endpoint's row unchanged,
+  no engine connection, the pane the same until the monitor's next read). A failed read answers `ok: false` with the failure's type name
+  only. Throttled to `CHECKS_PER_MINUTE` (6) per organization, counted in the API process's memory (`app.throttle.Throttle`; one API
+  process today); "not found" comes before the throttle, so another site's extension costs nothing. In a suspended organization it is
+  refused like any POST (`tenant_ctx`'s read-only rule), though it changes nothing.
+- **The expectation** (`PUT …/expect`) needs `vox.phone_system.build` at the extension's site (404 where the person does not hold it, as
+  Step 4's phone routes; with today's roles viewing and building go together), 409 `not_listed_yet` until the monitor has listed the
+  endpoint (0015's policy would refuse it), is written as the person under the phone system and the endpoint together (WP4), and is
+  audited `endpoint.expect_set` with the extension, its kind, before and after. The monitor applies it at its next round (tested:
+  "expected" opens the phone's "is expected, but no phone has connected to it yet" problem; "not monitored" closes it as not monitored).
+  So §9 #8 (Hickory's "3 extensions without a phone") can be answered from each extension's page.
+- **Web.** `components/Extensions.tsx` (the list: site tabs from `?site=`, the status said once when it can't be shown, the line, a row
+  per extension with its verdict, "Phone system" and "Grandstream"), `pages/Phone.tsx` (`phones/ext/:extension`), `pages/Phones.tsx`
+  (the extensions above Step 4's list, now "Added through Grandstream GDMS" and kept to the same site), the types in `api/monitor.ts`
+  (`ExtensionRow`, `ExtensionDetail`, `CheckResult`, …). A plain user is told the pages aren't theirs and the API is asked nothing.
+  The expectation's select says "Automatically", "Expected: a phone belongs here" and "Not monitored" (short enough to read closed at
+  390 px; the hint under it says what the choice means for this extension).
+  `Soon.MonitorPage` is gone (nothing routed to it since WP6), and `shared.test.tsx`'s list follows. `App.tsx` changes by two lines.
+- **Tests.** `tests/unit/test_monitor_phone_level.py` (57: both sources and every Grandstream state, a GDMS reading from before the
+  change (a cable pull, a boot, a site outage, and the outage with GDMS still online after it settled), an expected extension GDMS reads
+  online, the not-monitored rows against the line, a phone at another site than its user's, the verdicts, every device class and ping,
+  the rows' order, the page, the actions, the history's words against the rules' states and reasons, Check now's answers) and
+  `tests/api/test_monitor_phones_api.py` (17, the real monitor with a scripted agent: before the first read, a cable pull first in the
+  list, one site, the app beside the desk phone and an app-only extension, GDMS as the second source (a read from before a boot and
+  before a cable pull, each the engine's word as on the Dashboard; a setup problem once the drop settled; stale; being added), a site
+  outage of three phones with GDMS read before it and still online after it settled (the site's on every row, as the Dashboard), a phone
+  at another site on neither page, an extension's page, who sees what and no staff row, the last 50 changes, a phone system not
+  published, Check now (nothing stored, the throttle, a failed read), the expectation applied by the monitor (and "not monitored" then
+  reading "no phone yet"), who may set it, the routes' order, nothing but Check now reading the engine). Web:
+  `src/pages/phonelevel.test.tsx` (23: an app-device fixture, an unknown kind, disabled GDMS actions with their reason said once, a
+  reading from before the change, a gray not-monitored row, Check now throttled, NotForYou for a user on both pages, …);
+  `phones.test.tsx` and `flows.test.tsx` follow the page and the site setup.
+- **The review** (2026-12-12) found the docs uncommitted, a GDMS reading from before the drop deciding the verdict (a pulled cable or a
+  site outage read as a setup problem per phone while the Dashboard said offline), the two routes joining Step 4's phones differently,
+  `NEVER_WORDS` hiding GDMS's setup problem, a not-monitored extension shown red at the top, reasons naming Step 4 as still to come, and
+  the expectation's select cut off at 390 px; all are fixed as above. The `phones` and `phone-detail` screenshots were retaken at the
+  three sizes and looked at.
+- **Full run** (after the review, 2026-12-12): `VOX_TEST_DIR=/root/vox-test/wp8 VOX_TEST_PROJECT=photonvox-test-wp8 scripts/test-all.sh`
+  all green: the API's pure tests 1732 passed (3 skipped), the agent 127, the simulator 17, A1's engine scripts 136, vox-gateway with its
+  coverage gate, `@photonvox/calling` 1046 (statements 100%), the web's types and 573 tests within the coverage ratchet, and the API on
+  LXC 800 2418 passed, 7 skipped, with every CRITICAL module at 100% line and branch (`app/monitor/phone_level.py` and
+  `app/routes/extensions.py` among them). Before the review, the reviewer's run of the same code gave 2411 passed, 7 skipped.
+
 ### WP9: all customers and Platform
 - `GET /monitor/customers`; `/platform/instances` with health, gateways, maintenance and the stock count.
+- The alert emails that failed (§3.7 Sending, step 4: "shown on Platform"; WP7 lists them only in the staff daily summary): `alert_mail`
+  rows with `status = 'failed'` from the last day, with their reason, on Platform.
 - `Customers.tsx`, `Platform.tsx` and `InstancesPage`.
 
 **Done when:**
@@ -1453,6 +1724,7 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
 | A live channel's `uuid` equals the call record's `xml_cdr_uuid` for the a-leg (used to deduplicate the 911 alert; until then it falls back to extension plus a 60 s start window) | staging S1, from an ordinary demo call |
 | "Within a minute" | staging S5 and S6, measured |
 | The feed's figures equal a direct query | staging S8; then the comparison week in Console (GATE 5) |
+| How long GDMS takes to notice a phone go or come (WP8's `GDMS_SETTLE_S`, 600 s, is an estimate: two of Step 4's reads of a settled phone) | once Photon's GDMS account is connected: pull a test phone's cable and time GDMS's `device/list` status |
 
 ---
 

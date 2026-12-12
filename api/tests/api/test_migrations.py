@@ -1,9 +1,11 @@
-"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4; Step 4's 0017): from head, downgrading to the
-revision before 0015 leaves the schema it made (migration 0015 expands only), to the revision before 0017 the schema that made (0017 expands
-only: new tables), `downgrade 0010` the schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns,
-functions, grants and policies. These prove each migration's downgrade exact; they are not production's rollback path for one step once a
-later migration is applied: `downgrade 0010` now also drops 0017's and 0015's tables, so A1's way back is its non-schema switches (A1-PLAN
-§16, "Kill switches"). Step 5's monitoring can go back by a downgrade to the revision before 0015 (0017) only while 0015 is the head.
+"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4 and WP7; Step 4's 0017): from head, downgrading
+to the revision before 0016 leaves the schema 0015 made (0016 expands only: new tables and nullable columns), to the revision before 0015 the
+schema it made (0015 expands only), to the revision before 0017 the schema that made (0017 expands only: new tables), `downgrade 0010` the
+schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns, functions, grants and policies. These prove
+each migration's downgrade exact; they are not production's rollback path for one step once a later migration is applied: `downgrade 0010`
+now also drops 0017's, 0015's and 0016's tables, so A1's way back is its non-schema switches (A1-PLAN §16, "Kill switches"). Step 5's
+alerts go back by a downgrade to 0015 while 0016 is the head (or by MONITOR_ALERTS=off, which sends nothing), and its monitoring by a
+downgrade to the revision before 0015 (0017) once 0016 is undone.
 
 And the chain itself: one head, each revision after the one before it, files named after their revisions, and every number up to the
 highest either in the chain or held by work on another branch. The numbers are reserved, not an order: branches each chain their migration
@@ -31,13 +33,15 @@ ADDED = {
     "0015": ({"instance_health", "system_status", "endpoint_status", "endpoint_setting", "status_event", "problem", "monitor_state"},
              {("pbx_instance", "monitor"), ("pbx_instance", "monitor_database_url_sealed"), ("pbx_instance", "maintenance_until")},
              {"vx_my_endpoint"}),
+    "0016": ({"alert_setting", "alert_mail"},
+             {("problem", "staff_notified_at"), ("problem", "staff_recovery_notified_at"), ("system_status", "registrations")}, set()),
 }
-# Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014, Step 5's alerts 0016 (Step 4's 0017 has merged).
-# Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
-HELD_ELSEWHERE = {"0012", "0013", "0014", "0016"}
+# Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
+# merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
+HELD_ELSEWHERE = {"0012", "0013", "0014"}
 # Every revision merged on main, and the one it follows: never changed again. A merge adds its own line.
 MERGED = {"0002": "0001", "0003": "0002", "0004": "0003", "0005": "0004", "0006": "0005", "0007": "0006", "0008": "0007", "0009": "0008",
-          "0010": "0009", "0011": "0010", "0017": "0011", "0015": "0017"}
+          "0010": "0009", "0011": "0010", "0017": "0011", "0015": "0017", "0016": "0015"}
 
 
 def _cfg() -> Config:
@@ -120,7 +124,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite

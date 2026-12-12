@@ -14,6 +14,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { dashboardFixtures } from './fixtures/dashboard.mjs'
+import { alertFixtures } from './fixtures/alerts.mjs'
+import { phoneFixtures } from './fixtures/phones.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
@@ -96,7 +98,7 @@ const answers = (who) => ({
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
-  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME],
+  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(),
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
 
@@ -140,6 +142,13 @@ const PAGES = [
   // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
   ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),
   ['switcher-open', '/org/cedar-works/site/cw-annex/', 'owner', 'Switch app'],
+  // Alerts (STEP5-PLAN WP7): Acknowledge and Snooze opened on the outage, and Settings → Alerts.
+  ['dashboard-acknowledge', '/org/cedar-works/', 'owner', ['Acknowledge'], {}, shown('dashboard-site-outage')],
+  ['dashboard-snooze', '/org/cedar-works/', 'owner', ['Snooze this site’s alerts'], {}, shown('dashboard-site-outage')],
+  ['settings-alerts', '/org/cedar-works/settings/alerts', 'owner', [], {}, alertFixtures()],
+  // The extension and phone level (STEP5-PLAN WP8): the Phones page's extensions, one site's, and an extension's page (Check now asked).
+  ['phones', '/org/cedar-works/phones', 'owner'], ['phones-annex', '/org/cedar-works/phones?site=cw-annex', 'owner'],
+  ['phone-detail', '/org/cedar-works/phones/ext/102', 'owner'], ['phone-detail-checked', '/org/cedar-works/phones/ext/102', 'owner', 'Check now'],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].

@@ -30,6 +30,10 @@ and while nothing is due but no instance's latest round failed, it writes `monit
 one engine's `instance_health.collected_at` does (app/monitor/watchdog.py). Its heartbeat file
 (MONITOR_HEARTBEAT_FILE) feeds the container's healthcheck. Demo organizations and simulated instances are collected like any other: only
 external mail (WP7) leaves them out.
+
+After each pass the alerts' sweep runs (app/monitor/outbox.py, WP7, at most every 5 s): it records what is due to be mailed, from what the
+rounds stored, and sends nothing itself; the outbox's own thread sends, only while this monitor holds the lock, so a slow or failing mail
+service never delays a round.
 """
 from __future__ import annotations
 
@@ -62,7 +66,7 @@ from app.engine import service, upstreams
 from app.engine.agent import AgentError, NoAgentError, ReadAgent, engine_failure
 from app.models import (EndpointSetting, EndpointStatus, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance, PhoneSystem,
                         PhoneSystemVersion, Site, StatusEvent, SystemStatus, utcnow)
-from app.monitor import rules, store, usage
+from app.monitor import classify, rules, store, usage
 from app.monitor.classify import MonitorSettings
 from app.monitor.rules import EMERGENCY_EVERY_S, EVENT_RETENTION_DAYS, STATUS_EVERY_S, USAGE_EVERY_S
 
@@ -220,6 +224,25 @@ def trunk_channels(answer: Mapping[str, Any], settings_: MonitorSettings, agent_
         key = trunks.get(c.get("profile") or "")
         if key:
             out[key] += 1
+    return out
+
+
+def registrations(answer: Mapping[str, Any], settings_: MonitorSettings, system: rules.System) -> Dict[str, Dict[str, Any]]:
+    """The PhotonConsole feed's per-extension registration figures from one `live` read (`system_status.registrations`, WP10's source):
+    {extension: {registered, fixed, soft, app}} for every extension with a registration, by PhotonConsole's rule
+    (contract/console-feed/figures.py `registration`): registered when some registration, of any class, answers FreeSWITCH's pings
+    (vox-agent lists registered contacts only, and `reachable` is the raw ping-status "Reachable"), with the counts by class (fixed: desk,
+    door and unrecognized User-Agents, decision 6)."""
+    doors = {x.extension for x in system.endpoints if x.kind == "door"}
+    out: Dict[str, Dict[str, Any]] = {}
+    for reg in answer.get("registrations") or []:
+        ext = str(reg.get("extension") or "")
+        if not ext:
+            continue
+        cls = classify.classify_registration(reg, settings_, doors)
+        row = out.setdefault(ext, {"registered": False, "fixed": 0, "soft": 0, "app": 0})
+        row["registered"] = row["registered"] or reg.get("reachable") is True
+        row[cls if cls in ("soft", "app") else "fixed"] += 1
     return out
 
 
@@ -384,8 +407,9 @@ class Collector:
     system; `connect` reaches an engine as the monitor does (service.connect_monitor); `clock` gives the time (a fake one in tests)."""
 
     def __init__(self, sessions: Callable[[], Session] = SystemSession, connect: Connector = service.connect_monitor,
-                 clock: Clock = utcnow) -> None:
+                 clock: Clock = utcnow, outbox: Optional[Any] = None) -> None:
         self.sessions, self.connect, self.clock = sessions, connect, clock
+        self.outbox = outbox            # app/monitor/outbox.Outbox: the alerts' sweep after each pass (WP7); None: no alerts
         self.due: Dict[str, Due] = {}
         self.docs: Dict[Tuple[str, int], Document] = {}
         self.beat_at: Optional[datetime] = None
@@ -423,6 +447,9 @@ class Collector:
         if self.retention_at is None or now - self.retention_at >= RETENTION_EVERY:
             self.retention_at = now
             self._retention(now)
+        if self.outbox is not None:
+            # The alerts' sweep: it records what is due and never sends (the outbox's own thread does), so mail never delays collection.
+            self.outbox.maybe_sweep(now)
         waits = [TICK_MAX_S]
         for inst in instances:
             d = self.due.get(str(inst.id), Due())
@@ -601,7 +628,8 @@ class Collector:
                         ok = lr.answer is not None
                         cols.update(live_at=now, live_ok=ok, live_error=lr.error,
                                     active_calls=active_calls(lr.answer) if ok else None,
-                                    trunk_channels=trunk_channels(lr.answer, r.settings, r.agent_sends_profiles) if ok else None)
+                                    trunk_channels=trunk_channels(lr.answer, r.settings, r.agent_sends_profiles) if ok else None,
+                                    registrations=registrations(lr.answer, r.settings, p.system) if ok else None)
                     self._upsert(db, SystemStatus, cols, "phone_system_id")
                 if snap.endpoints:
                     rows = [{**store.endpoint_columns(e), "updated_at": now} for e in snap.endpoints.values()]
@@ -729,27 +757,40 @@ class Lock:
 
 def step(lock: Lock, collector: Collector, state: Dict[str, Any], now: Callable[[], float] = time.monotonic) -> float:
     """One turn of the loop: collect when this monitor holds the lock, else stand by. Returns the seconds to wait."""
+    outbox = getattr(collector, "outbox", None)
     if not lock.held():
+        if outbox is not None:
+            outbox.active.clear()                    # only the monitor that holds the lock sends the email
         if now() - state.get("told", float("-inf")) >= 60:
             state["told"] = now()
             log.info("monitor: another monitor holds the lock: standing by")
         return LOCK_RETRY_S
     if state.pop("told", None) is not None:
         log.info("monitor: the lock is ours: collecting")
+    if outbox is not None:
+        outbox.active.set()
     return collector.run_once()
 
 
 def check_config() -> None:
-    """The monitor refuses to start on an unsafe production configuration, as the API and the worker do."""
+    """The monitor refuses to start on an unsafe production configuration, as the API and the worker do, and in any environment on alert
+    settings that cannot work (MONITOR_ALERTS=on with no Postmark token)."""
     problem = settings.production_safe()
     if problem:
         raise RuntimeError(f"Unsafe production configuration: {problem}")
+    problem = settings.alerts_problem()
+    if problem:
+        raise RuntimeError(f"Unsafe alert configuration: {problem}")
 
 
 def main() -> None:  # pragma: no cover - the loop around step(); tests drive step() and Collector.run_once()
+    from app.monitor.outbox import Outbox
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     check_config()
-    lock, collector, state = Lock(), Collector(), {}
+    outbox = Outbox()
+    outbox.start()                    # the sender's thread: it sends only while this monitor holds the lock (step)
+    log.info("monitor: alerts %s", settings.monitor_alerts)
+    lock, collector, state = Lock(), Collector(outbox=outbox), {}
     while True:
         wait = step(lock, collector, state)
         try:

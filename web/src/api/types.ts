@@ -187,7 +187,8 @@ export interface Dashboard {
   /** The open problems at the person's sites, the most urgent first (the monitor's). */
   problems?: Trouble[]
   sources?: Sources
-  trunk?: { state: 'ok' | 'trouble' | 'unknown'; words: string; gateways: number; last_in: string | null; last_out: string | null }
+  // `told`: when Photon staff's email about outside calls went out (the words say "Photon was told at …" then, "Photon is checking." before)
+  trunk?: { state: 'ok' | 'trouble' | 'unknown'; words: string; gateways: number; last_in: string | null; last_out: string | null; told?: string | null }
   today?: (HourMix & { calls: number; minutes: number; answered: number; missed: number; to_voicemail: number; by_hour: HourMix[]; peak_lines: number; in_progress?: number }) | null
   typical?: { days: number; weekday: string; by_hour: number[]; calls_so_far: number | null; minutes_so_far: number | null; missed_so_far: number | null } | null
   busiest?: { grid: number[][]; top: { weekday: number; hour: number; calls: number } | null } | null

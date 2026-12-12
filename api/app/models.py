@@ -19,6 +19,7 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, Float, In
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.alerts import MAIL_AUDIENCES, MAIL_EVENTS, MAIL_STATUSES
 from app.monitor.rules import (AUDIENCES, ENDPOINT_STATES, EXPECT, INSTANCE_STATES, KINDS, REASONS, SEVERITIES, SUBJECT_TYPES,
                                WHOSE)
 
@@ -599,6 +600,9 @@ class SystemStatus(Base):
     # {timezone: {dayStart, monthStart, cdrCount7d, enabledExtensions, totalExtensions, concurrentCallsPeakMonth, extensions, trunks}}
     usage: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     rules_state: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # The latest `live` read's registrations by extension, PhotonConsole's rule (0016; the feed's `extensions[].registered`, WP10):
+    # {extension: {registered, fixed, soft, app}}; null when that read failed or before the first.
+    registrations: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB(none_as_null=True))
 
 
 class EndpointStatus(Base):
@@ -703,8 +707,12 @@ class MonitorProblem(Base):
     cleared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     close_reason: Mapped[Optional[str]] = mapped_column(String(60))
+    # The notices (app/alerts.py, written by the monitor's sweep as the system, 0016): the organization's contacts' start and recovery
+    # notices, and Photon staff's own (each audience has its own timing). Recorded whatever was sent (alerts off, nobody to tell, demo).
     notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     recovery_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    staff_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    staff_recovery_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     acknowledged_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
     note: Mapped[Optional[str]] = mapped_column(String(500))
@@ -730,3 +738,51 @@ class MonitorState(Base):
     last_usage_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     host: Mapped[str] = mapped_column(String(120), default="")
     __table_args__ = (CheckConstraint("id = 1", name="ck_monitor_state_single"),)
+
+
+# ---- alerts (docs/STEP5-PLAN.md §3.7, WP7; migration 0016) ----
+
+class AlertSetting(Base):
+    """An organization's alert settings (app/alerts.py): per site its confirm time, the per-phone alert (off by default), open hours only and
+    a snooze; up to EXTRA_EMAILS_MAX extra addresses; the people who opted out of alert email. Its admins' and owners', changed in their own
+    name; a person limited to some sites changes only theirs (the route's check)."""
+    __tablename__ = "alert_setting"
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    sites: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)         # {site id: {confirm_min, phone_offline_min, open_hours_only, snoozed_until}}
+    extra_emails: Mapped[List[str]] = mapped_column(JSONB, default=list)
+    optouts: Mapped[List[str]] = mapped_column(JSONB, default=list)            # person ids
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AlertMail(Base):
+    """One alert email (the outbox and the recent-alerts list): recorded, with its words, before it is sent, so a monitor stopped while
+    sending sends it after its restart, once. `tenant_id` is the organization it is about (null for Photon staff's, and for one email covering
+    several organizations: staff's to read). `exempt`: it tells of 911 (a call, or the emergency route down), so no ceiling holds it."""
+    __tablename__ = "alert_mail"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    audience: Mapped[str] = mapped_column(String(10))                          # partner | staff
+    event: Mapped[str] = mapped_column(String(10))                             # start | recovery | digest
+    problem_ids: Mapped[List[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)), default=list)
+    to_person_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    to_address: Mapped[str] = mapped_column(String(320), default="")
+    subject: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    exempt: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(10))                            # queued | sent | skipped | failed
+    reason: Mapped[Optional[str]] = mapped_column(String(200))
+    reference: Mapped[Optional[str]] = mapped_column(String(200))              # Postmark's message id
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint(_one_of("audience", MAIL_AUDIENCES), name="ck_alert_mail_audience"),
+        CheckConstraint(_one_of("event", MAIL_EVENTS), name="ck_alert_mail_event"),
+        CheckConstraint(_one_of("status", MAIL_STATUSES), name="ck_alert_mail_status"),
+        Index("ix_alert_mail_tenant_id", "tenant_id", "created_at"),
+        Index("ix_alert_mail_queued", "created_at", postgresql_where=text("status = 'queued'")),
+        Index("ix_alert_mail_created_at", "created_at"),
+        Index("ix_alert_mail_problem_ids", "problem_ids", postgresql_using="gin"),
+    )

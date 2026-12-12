@@ -30,6 +30,14 @@ SITE_AWARE = {
     ("GET", T + "/dashboard"): "only the sites where they may view",
     ("GET", T + "/dashboard/phones"): "the Dashboard's Phones card and problems alone: only the sites where they may view",
     ("GET", T + "/problems"): "only problems at the sites where they may view (and those with no site); row-level security too",
+    # Alerts (STEP5-PLAN §3.7, WP7)
+    ("GET", T + "/alert-settings"): "only the sites where they may view; the extra addresses only for the whole organization's",
+    ("PUT", T + "/alert-settings"): "403 for a site where they may not change alerts, and for the extra addresses unless whole-organization",
+    ("GET", T + "/alerts"): "only problems at their sites (and those with no site); only email to themselves when site-limited",
+    ("POST", T + "/sites/{site_id}/snooze"): "404 for a site they may not view, 403 where they may not change alerts",
+    ("POST", T + "/problems/{problem_id}/acknowledge"): "404 for a problem at another site (row-level security too); 403 for one with no "
+                                                        "site unless whole-organization",
+    ("DELETE", T + "/problems/{problem_id}/acknowledge"): "as acknowledging",
     # The PhotonVox app (docs/A1-PLAN.md §8.3): your own lines, and admins' devices, links and codes, each kept to the user's site.
     ("GET", T + "/me/lines"): "only your linked users at sites your access reaches",
     ("GET", T + "/me/directory"): "only the published users at sites your access reaches",
@@ -48,6 +56,12 @@ SITE_AWARE = {
     ("POST", T + "/phones"): "the capability at the named site (rules.site_refusal), and build there for a new user",
     ("POST", T + "/phones/{phone_id}/retry"): "not found unless the phone's site is one where they may enroll",
     ("DELETE", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may enroll",
+    # The extension and phone level (STEP5-PLAN §3.12, WP8): each extension is at its site in the published document.
+    ("GET", T + "/phones/ext"): "only extensions at the sites where they may view (row-level security too); ?site= 404 unless theirs",
+    ("GET", T + "/phones/ext/{extension}"): "not found unless the extension's site is one where they may view",
+    ("POST", T + "/phones/ext/{extension}/check"): "not found unless the extension's site is one where they may view",
+    ("PUT", T + "/phones/ext/{extension}/expect"): "not found unless the extension's site is one where they may build (row-level "
+                                                   "security: only an endpoint the monitor listed at their sites)",
 }
 
 

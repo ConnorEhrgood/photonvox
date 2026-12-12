@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import type { Assign, PhoneCard, PhonesSetup, Site } from '../api/types'
+import { Extensions } from '../components/Extensions'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
 import { formatMac, type Label, parsePasted, readLabel } from '../phones/label'
 import { beep, type Camera, type Detector, openCamera, pickDetector, scanLoop } from '../phones/scanner'
+import { NotForYou } from './Hubs'
 
 const ENROLL = 'vox.phone.enroll'
 const POLL_MS = 3000
@@ -75,51 +77,65 @@ function useCardActions(onChanged: (card: PhoneCard) => void) {
   return { busy, error, remove, retry }
 }
 
-/** The organization's phones, per site, with each one's progress; "Add phones" opens the scanner. */
+/** The organization's phones (docs/STEP5-PLAN.md §3.12, WP8; ARCHITECTURE §13): every extension with its status from the phone system
+ *  and Grandstream, worst first (components/Extensions.tsx), then the phones added through Grandstream GDMS with their progress; "Add
+ *  phones" opens the scanner. The admins' and owners' (a user is told it isn't theirs, and nothing is asked of the API). */
 export function PhonesPage() {
+  const { can } = useTenant()
+  return can('vox.phone_system.view') ? <AllPhones /> : <NotForYou />
+}
+
+function AllPhones() {
   const { api } = useAuth()
   const { current, can } = useTenant()
+  const [params] = useSearchParams()
   const base = `/tenants/${current!.id}`
   const phones = useLoad(() => api.get<PhoneCard[]>(`${base}/phones`), [api, base])
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
+  const chosen = (sites.data ?? []).find((s) => [s.slug, s.id].includes(params.get('site') ?? ''))?.id
+  const shown = (phones.data ?? []).filter((p) => !chosen || p.site_id === chosen)
   const actions = useCardActions(() => void phones.reload())
   return (
     <>
       <PageHeader title="Phones">
         {can(ENROLL) && <Link className="ph-btn" to="add">Add phones</Link>}
       </PageHeader>
-      <ErrorText>{phones.error ?? actions.error}</ErrorText>
-      {phones.loading && !phones.data && <Loading what="phones" />}
-      {phones.data && phones.data.length === 0 && (
-        <div className="ph-empty"><p>No phones yet. {can(ENROLL) ? 'Add one by scanning the barcode on its box, or type its MAC and serial.' : ''}</p></div>
-      )}
-      {phones.data && phones.data.length > 0 && (
-        <div className="ph-table-wrap">
-          <table className="ph-table pv-table">
-            <thead><tr><th>Phone</th><th>User</th><th>Site</th><th>Status</th>{can(ENROLL) && <th><span className="ph-sr-only">Actions</span></th>}</tr></thead>
-            <tbody>
-              {phones.data.map((p) => (
-                <tr key={p.id}>
-                  <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{p.adopted && <> <StatusBadge tone="info">Adopted</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
-                  <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
-                  <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
-                  <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
-                  {can(ENROLL) && (
-                    <td data-label="">
-                      {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
-                      {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
-                      {(p.state === 'ready' || p.state === 'failed') && (
-                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={actions.busy} onClick={() => actions.remove(p)}>Remove</button>)}
-                      </>}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <Extensions />
+      <section className="pv-added" aria-labelledby="added">
+        <h2 id="added" className="pv-h">Added through Grandstream GDMS</h2>
+        <ErrorText>{phones.error ?? actions.error}</ErrorText>
+        {phones.loading && !phones.data && <Loading what="phones" />}
+        {phones.data && shown.length === 0 && (
+          <div className="ph-empty"><p>No phones added yet. {can(ENROLL) ? 'Add one by scanning the barcode on its box, or type its MAC and serial.' : ''}</p></div>
+        )}
+        {shown.length > 0 && (
+          <div className="ph-table-wrap">
+            <table className="ph-table pv-table">
+              <thead><tr><th>Phone</th><th>User</th><th>Site</th><th>Status</th>{can(ENROLL) && <th><span className="ph-sr-only">Actions</span></th>}</tr></thead>
+              <tbody>
+                {shown.map((p) => (
+                  <tr key={p.id}>
+                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{p.adopted && <> <StatusBadge tone="info">Adopted</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
+                    <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
+                    <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
+                    <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
+                    {can(ENROLL) && (
+                      <td data-label="">
+                        {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
+                        {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
+                        {(p.state === 'ready' || p.state === 'failed') && (
+                          <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={actions.busy} onClick={() => actions.remove(p)}>Remove</button>)}
+                        </>}
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </>
   )
 }

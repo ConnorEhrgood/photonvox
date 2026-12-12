@@ -1,6 +1,7 @@
 """The customer dashboard's data (app/dashboard.py): GET /tenants/{id}/dashboard?site=<slug>. For anyone who may view the phone system; a
 person limited to some sites sees only those (and the whole organization means their sites). Cached ten seconds per organization and site
-choice, so a wall of open dashboards asks the engine once.
+choice, so a wall of open dashboards asks the engine once; what each person may do about a problem is added to the shared answer on each
+request.
 
 The monitoring pane's customer level (docs/STEP5-PLAN.md §3.12, WP6): the Phones card, the open problems and where the phone status comes
 from are read from what the monitor stored (app/monitor/reads.py, app/monitor/pane.py), so the pane, the alerts and the PhotonConsole feed
@@ -25,6 +26,7 @@ from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
 from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion
 from app.monitor import pane, reads
+from app.routes import alerts as alert_routes
 from app.routes.phone_system import VIEW, _instance
 from app.routes.phones import _connected as _gdms_connected
 from app.routes.platform import get_connect
@@ -91,7 +93,7 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
     with _lock:
         hit = _cache.get(key)
         if hit and time.monotonic() - hit[0] < CACHE_S:
-            return hit[1]
+            return _personal(db, ctx, hit[1])
     doc = _published(db, ps)
     instance = _instance(ps)
     carrier = {upstreams.gateway_uuid(str(instance.id), u["key"]) for u in instance.upstreams} | set((instance.own_gateways or {}).values())
@@ -107,14 +109,20 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
         finally:
             eng.dispose()
     now, raw = _gathered(str(ctx.tenant_id), fetch)
-    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier)
+    out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier, alert_routes.trunk_told(ctx.tenant_id))
     out.update({"published": True, "phone_system": {"status": ps.status, "version": ps.published_version}})
-    out.update(_monitored(db, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])]))
+    out.update(_monitored(db, ctx, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])], actions=False))
     with _lock:
         _cache[key] = (time.monotonic(), out)
         for k in [k for k, (t, _v) in _cache.items() if time.monotonic() - t > 60]:
             del _cache[k]
-    return out
+    return _personal(db, ctx, out)
+
+
+def _personal(db: Session, ctx: Ctx, out: Dict[str, Any]) -> Dict[str, Any]:
+    """The cached answer with what this person may do about each problem: everyone who sees the same sites shares the answer, but not what
+    they may do (a whole-organization admin may acknowledge the engine's problem, an admin limited to those same sites may not)."""
+    return {**out, "problems": alert_routes.decorate(db, ctx, [dict(t) for t in out["problems"]])}
 
 
 @router.get("/dashboard/phones")
@@ -128,7 +136,7 @@ def get_dashboard_phones(site: Optional[str] = Query(None, max_length=80), ctx: 
         return {"published": False, "site": chosen}
     tz = next((s["timezone"] for s in sites if s["id"] == chosen), sites[0]["timezone"] if sites else "America/New_York")
     return {"published": True, "site": chosen, "timezone": tz,
-            **_monitored(db, ps, _published(db, ps), [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])])}
+            **_monitored(db, ctx, ps, _published(db, ps), [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])])}
 
 
 def _gdms() -> Dict[str, Any]:
@@ -137,8 +145,9 @@ def _gdms() -> Dict[str, Any]:
     return {"state": "connected" if _gdms_connected() else "not_connected", "as_of": None}
 
 
-def _monitored(db: Session, ps: PhoneSystem, doc: Document, sites: List[Tuple[str, str]]) -> Dict[str, Any]:
-    """The Phones card, the open problems and the sources, from the monitor's snapshot of the person's sites (the chosen one, or all)."""
+def _monitored(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Document, sites: List[Tuple[str, str]], actions: bool = True) -> Dict[str, Any]:
+    """The Phones card, the open problems and the sources, from the monitor's snapshot of the person's sites (the chosen one, or all);
+    `actions`: with what the person may do about each problem (the Dashboard's cached answer adds them on each request)."""
     st = reads.stored(db, ps)
     card = pane.phones(st, sites, reads.clock())
     ring = {u.extension: u.ring for u in doc.users.values()}
@@ -146,7 +155,8 @@ def _monitored(db: Session, ps: PhoneSystem, doc: Document, sites: List[Tuple[st
     apps = {e.extension: e.site_id for e in st.endpoints if e.kind == "user" and e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
     meanwhile = pane.meanwhile(st.problems, {k: s.unreachable for k, s in doc.sites.items()},
                                {u.extension: u.voicemail for u in doc.users.values()}, apps)
-    return {"phones": card, "problems": pane.troubles(st, sites, reads.people(p.acknowledged_by for p in st.problems), meanwhile),
+    troubles = pane.troubles(st, sites, reads.people(p.acknowledged_by for p in st.problems), meanwhile)
+    return {"phones": card, "problems": alert_routes.decorate(db, ctx, troubles) if actions else troubles,
             "sources": {"engine": {"state": card["state"], "since": card["since"], "as_of": card["as_of"]}, "gdms": _gdms()}}
 
 
@@ -160,4 +170,4 @@ def get_problems(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = De
         return {"problems": [], "open": 0}
     st = reads.problems(db, ps)
     rows = pane.troubles(st, [(str(s.id), s.name) for s in visible_sites(db, ctx, VIEW)], reads.people(p.acknowledged_by for p in st.problems))
-    return {"problems": rows, "open": sum(1 for r in rows if r["cleared_at"] is None)}
+    return {"problems": alert_routes.decorate(db, ctx, rows), "open": sum(1 for r in rows if r["cleared_at"] is None)}

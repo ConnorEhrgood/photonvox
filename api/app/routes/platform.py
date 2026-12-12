@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -80,7 +81,8 @@ class InstanceIn(BaseModel):
 def _instance_json(i: PbxInstance) -> Dict[str, Any]:
     return {"id": str(i.id), "name": i.name, "region": i.region, "role": i.role, "hostname": i.hostname, "agent_kind": (i.agent or {}).get("kind"),
             "upstreams": i.upstreams, "own_gateways": i.own_gateways or {}, "simulated": bool(i.simulated), "routing": i.routing, "emergency_upstream": i.emergency_upstream, "versions": i.versions,
-            "email": {k: v for k, v in (i.email or {}).items()}, "email_password_set": bool(i.email_password_sealed)}
+            "email": {k: v for k, v in (i.email or {}).items()}, "email_password_set": bool(i.email_password_sealed),
+            "maintenance_until": i.maintenance_until.strftime("%Y-%m-%dT%H:%M:%SZ") if i.maintenance_until else None}
 
 
 @router.get("/instances")
@@ -210,6 +212,31 @@ def set_email(instance_id: uuid.UUID, body: EmailIn, who: Who = Depends(platform
         i.email_password_sealed = crypto.seal(body.password)
     audit.record(db, actor_id=who.id, actor_label=who.label, actor_source="platform", action="instance.email_set", target_type="pbx_instance",
                  target_id=i.id, host=body.host)
+    db.commit()
+    return _instance_json(i)
+
+
+class MaintenanceIn(BaseModel):
+    until: Optional[datetime] = None
+
+
+MAINTENANCE_MAX = timedelta(days=2)
+
+
+@router.put("/instances/{instance_id}/maintenance")
+def set_maintenance(instance_id: uuid.UUID, body: MaintenanceIn, who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """A maintenance window on an engine (STEP5-PLAN decision 13): until then, its problems' email to partners is held (staff's never, 911's
+    never). At most two days ahead; `until` null ends it. Audited."""
+    i = db.get(PbxInstance, instance_id)
+    if i is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    now = utcnow()
+    if body.until is not None and (body.until.tzinfo is None or body.until <= now or body.until > now + MAINTENANCE_MAX):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_time",
+                            "detail": "A maintenance window ends in the future, at most two days from now, with its offset."})
+    i.maintenance_until = body.until
+    audit.record(db, actor_id=who.id, actor_label=who.label, actor_source="platform", action="instance.maintenance_set" if body.until else
+                 "instance.maintenance_ended", target_type="pbx_instance", target_id=i.id, until=body.until.isoformat() if body.until else None)
     db.commit()
     return _instance_json(i)
 
