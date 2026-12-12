@@ -2003,6 +2003,24 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
   number, which validation refused); the phones sit on the demo simulator's routed network, so CT 610 needs no new route; S7 stops the
   agent for 4 minutes (`BLIND_AFTER_S` is 180 s); S8's 911 record gives two emails (the owner's and Photon staff's copy, WP7); the
   per-phone alert is tried off before on, and S6's 45-second blip before the long outage, so no re-announcement hold passes a test by itself.
+- **The review's fixes** (2026-12-12; each departure is also said in STEP5-STAGING where it happens):
+  - **S3 sets `staging`, not `demo-sim`:** `demo-sim` is production's instance, and the dev stack's demo was removed before the demo moved
+    to production (DEPLOY 2026-12-10). Production's `demo-sim` gets `pinging=internal` only in DEPLOY.md's checkpoint A, after S10 keeps
+    staging's pinging (Connor's go; undo `pinging=`): until then production's demo pane says the engine doesn't ping.
+  - **S9 shoots Step 5's test organization, not the demo:** the dev stack has no demo (re-seeding it would publish `demo.vox.test`,
+    production's demo domain, to CT 610), and `scripts/demo-dashboard.sh` stopped at its missing phone system. `demo-dashboard.sh s5`
+    takes the test organization (refusing any other but the demo, before any ssh and in the container), and `web/scripts/dashboard-shots.mjs`
+    now shoots 820×1180 as well (it shot two sizes). The demo's pane can be shot only from production (Connor's call).
+  - **S8 writes six call records** (`engine/staging/step5/calls.sql`: rows, never calls) before the usage comparison, which otherwise
+    compared zeros on a domain with no records. They move the seven-day count (6), the month's concurrent peak (3) and the
+    `sipp-upstream` trunk's minutes (7.9 outbound) and channel peak (3). Inbound minutes per trunk stay 0 on both sides: the seed holds its
+    numbers with the carrier `htc`, not the instance's `sipp-upstream`, so S8 does not prove them. `test_step5_staging.py` runs
+    `calls.sql` and `records.sql` on a scratch PostgreSQL and checks the figures; the way back and S10 name each row.
+  - **S5 counts the start email at 330 s**, not 300: it is due at the problem's `since` + 5 minutes and recorded at the monitor's next pass
+    (a test checks every count after a hold waits the hold plus two passes).
+  - **DEPLOY checkpoint B and OPERATIONS §11 recreate `api`** with the monitor and the worker when `MONITOR_ALERTS` changes: the API reads
+    `.env` once and is what shows the mode (Platform → Instances, Settings → Alerts' banners). B reads the API's mode back, and checks the
+    Postmark token before `on` (in production the API refuses to start on `on` without it). `engine/tests/test_step5_runbooks.py`.
 - **Found, for the lead or Connor:**
   - Decision 5 says the demo's seed marks every demo endpoint expected; `manage demo seed` marks none, so the demo's conference room reads
     "without a phone", not offline (STEP5-STAGING S9).
@@ -2012,7 +2030,8 @@ coverage, and the API on LXC 800 with the critical check), and every changed pag
     is still the check).
   - WP1's departure (2) is still open; ARCHITECTURE §14 states it as it stands.
   - `scripts/rehearse-deploy.sh` is still not run (it builds images on LXC 800).
-- **Done-when:** no page changed in WP11 (the web is untouched), so there was nothing to look at in three sizes.
+- **Done-when:** no page changed in WP11 (the web's source is untouched; only the screenshot script `web/scripts/dashboard-shots.mjs`
+  gained a size), so there was nothing to look at in three sizes.
 - **Full run** (2026-12-12, on the tree of commit 254eb5d): `VOX_TEST_DIR=/root/vox-test/wp11 VOX_TEST_PROJECT=photonvox-test-wp11
   scripts/test-all.sh` all green: inventory parsers, the LXC 800 guards (60), the API's pure tests (1795 passed, 3 skipped), the agent 129,
   the simulator 17, the engine scripts 166 (`test_step5_staging.py` among them), vox-gateway with its coverage gate, `@photonvox/calling`
