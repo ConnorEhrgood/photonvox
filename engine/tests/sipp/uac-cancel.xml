@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- engine/tests/test_a1_sipp.py: a caller for sipp/scenarios/phone-answer.xml, on this machine only: INVITE, then CANCEL (Reason cause=200, as
+     FreeSWITCH sends when another fork answered) while it rings; 200 and 487 expected, then the ACK. -->
+<scenario name="uac-cancel">
+  <send retrans="500"><![CDATA[
+      INVITE sip:201@[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:caller@[local_ip]>;tag=[pid]c[call_number]
+      To: <sip:201@[remote_ip]:[remote_port]>
+      Call-ID: [call_id]
+      CSeq: 7 INVITE
+      Contact: <sip:caller@[local_ip]:[local_port]>
+      Max-Forwards: 70
+      Content-Length: 0
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="180"/>
+  <pause milliseconds="700"/>
+  <send><![CDATA[
+      CANCEL sip:201@[remote_ip]:[remote_port] SIP/2.0
+      [last_Via:]
+      From: <sip:caller@[local_ip]>;tag=[pid]c[call_number]
+      To: <sip:201@[remote_ip]:[remote_port]>
+      Call-ID: [call_id]
+      CSeq: 7 CANCEL
+      Reason: SIP;cause=200;text="Call completed elsewhere"
+      Max-Forwards: 70
+      Content-Length: 0
+  ]]></send>
+  <recv response="200"/>
+  <recv response="487"/>
+  <send><![CDATA[
+      ACK sip:201@[remote_ip]:[remote_port] SIP/2.0
+      [last_Via:]
+      From: <sip:caller@[local_ip]>;tag=[pid]c[call_number]
+      [last_To:]
+      Call-ID: [call_id]
+      CSeq: 7 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+  ]]></send>
+</scenario>

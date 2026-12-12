@@ -1,7 +1,8 @@
 """Fixtures for engine/tests: a throwaway PostgreSQL holding the FusionPBX 5.5.12 tables the A1 scripts touch (columns as FusionPBX's
-app_config.php defines them; seeded with staging's internal profile as SPIKES §2e read it), and a fake engine: the scripts' ssh runs their
-commands here, with the engine's /etc, /var/cache, /root and /usr/sbin/policy-rc.d moved under tmp_path and its tools played by
-fake_engine.py. Nothing reaches a host.
+app_config.php defines them; seeded with staging's internal profile as SPIKES §2e read it), and a fake engine: the scripts' ssh and scp run
+here, with the engine's /etc, /var/cache, /root, /opt, /usr/sbin/policy-rc.d and vox-gateway's /run and /var/lib folders moved under
+tmp_path and its tools played by fake_engine.py. Nothing reaches a host. `gw_engine` is the same fake without the database (vox-gateway's
+installer reads none).
 """
 from __future__ import annotations
 
@@ -275,7 +276,7 @@ SH = "#!/bin/bash\n"
 class Engine:
     """The fake engine: run(script, *args) runs a repository script as the lead would, with ssh landing here."""
 
-    def __init__(self, tmp: Path, db):
+    def __init__(self, tmp: Path, db=None):
         self.tmp, self.db = tmp, db
         # The engine's address as the scripts see it: a loopback address of its own (all of 127/8 is this machine), so the runner-side
         # probe of 8782 in staging-check.sh reaches nothing here, and test runs side by side never answer each other's probes.
@@ -283,7 +284,8 @@ class Engine:
         self.host = f"127.{rnd.randint(1, 254)}.{rnd.randint(1, 254)}.{rnd.randint(2, 254)}"
         self.root, self.home = tmp / "engine", tmp / "home"
         self.state_file, self.log_file = tmp / "state.json", tmp / "calls.log"
-        for d in ("etc/iptables", "etc/freeswitch/autoload_configs", "var/cache/fusionpbx", "root", "usr/sbin", "etc/coturn"):
+        for d in ("etc/iptables", "etc/freeswitch/autoload_configs", "var/cache/fusionpbx", "root", "usr/sbin", "etc/coturn", "opt",
+                  "etc/systemd/system", "run", "var/lib"):
             (self.root / d).mkdir(parents=True)
         self.home.mkdir()
         (self.root / "etc/iptables/rules.v4").write_text("\n".join(RULES_V4) + "\n")
@@ -315,21 +317,24 @@ class Engine:
         self.rbin.mkdir()
         self._tool(self.bin / "ssh", SH + r'''cmd="${@: -1}"
 rw() { sed -e "s#/etc/#$FAKE_ROOT/etc/#g" -e "s#/var/cache/#$FAKE_ROOT/var/cache/#g" -e "s#/root/#$FAKE_ROOT/root/#g" \
-          -e "s#/usr/sbin/policy-rc.d#$FAKE_ROOT/usr/sbin/policy-rc.d#g"; }
+          -e "s#/usr/sbin/policy-rc.d#$FAKE_ROOT/usr/sbin/policy-rc.d#g" -e "s#/opt/#$FAKE_ROOT/opt/#g" \
+          -e "s#/run/vox-gateway#$FAKE_ROOT/run/vox-gateway#g" -e "s#/var/lib/vox-gateway#$FAKE_ROOT/var/lib/vox-gateway#g"; }
 cmd=$(printf '%s' "$cmd" | rw)
 printf 'ssh %s\n' "${cmd//$'\n'/ \\n }" >> "$FAKE_LOG"
 export PATH="$FAKE_RBIN:$PATH"
 if [[ $cmd == "bash -s"* ]]; then rw | bash -c "$cmd"; else bash -c "$cmd"; fi
 ''')
-        self._tool(self.bin / "scp", SH + 'echo "scp is not expected" >&2; exit 1\n')
+        # scp [-q] [-i key] [-o opt] <file> <user@host>:<path>: the copy lands under the fake root (fake_engine.scp).
+        self._tool(self.bin / "scp", f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(HERE)!r})\nimport fake_engine\n"
+                                     f"fake_engine.main('scp')\n")
         for name in ("fs_cli", "ss", "systemctl", "iptables", "iptables-restore", "iptables-save", "nft", "fail2ban-client", "apt-get",
-                     "apt-mark", "dpkg-query"):
+                     "apt-mark", "dpkg-query", "sleep"):
             self._tool(self.rbin / name, f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(HERE)!r})\nimport fake_engine\n"
                                          f"fake_engine.main({name!r})\n")
         self._tool(self.rbin / "sudo", SH + '[ "$1" = -u ] && shift 2\nexec "$@"\n')
-        for name in ("chown", "timeout", "sleep"):
+        for name in ("chown", "timeout"):
             self._tool(self.rbin / name, SH + "exit 0\n")
-        self.env = {**os.environ, **db.env, "PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(self.home),
+        self.env = {**os.environ, **(db.env if db is not None else {}), "PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": str(self.home),
                     "FAKE_ROOT": str(self.root), "FAKE_RBIN": str(self.rbin), "FAKE_STATE": str(self.state_file),
                     "FAKE_LOG": str(self.log_file), "STAGING": f"root@{self.host}", "KEY": str(tmp / "key"), "WAIT": "1",
                     "MEDIA_IP": "10.10.0.60", "STATE_DIR": str(tmp / "state-dir")}
@@ -365,3 +370,9 @@ if [[ $cmd == "bash -s"* ]]; then rw | bash -c "$cmd"; else bash -c "$cmd"; fi
 @pytest.fixture
 def engine(tmp_path, db):
     return Engine(tmp_path, db)
+
+
+@pytest.fixture
+def gw_engine(tmp_path):
+    """The fake engine without the database: for vox-gateway's installer, which reads none (runs where PostgreSQL's server is missing)."""
+    return Engine(tmp_path)

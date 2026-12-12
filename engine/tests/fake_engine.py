@@ -1,14 +1,19 @@
-"""A fake staging engine for engine/tests/test_a1_scripts.py: the commands the A1 scripts run on CT 610 (fs_cli, ss, systemctl, iptables,
-iptables-restore, iptables-save, nft, fail2ban-client, apt-get, apt-mark, dpkg-query), played from one JSON state file. SQL goes to a real,
-throwaway PostgreSQL (conftest.py); fs_cli reads the `apps` profile from it, as FreeSWITCH reads FusionPBX's tables through sofia.conf.lua.
+"""A fake staging engine for engine/tests/test_a1_scripts.py and test_a1_gateway.py: the commands the A1 scripts run on CT 610 (fs_cli, ss,
+systemctl, iptables, iptables-restore, iptables-save, nft, fail2ban-client, apt-get, apt-mark, dpkg-query, sleep) and the runner's scp to it,
+played from one JSON state file. SQL goes to a real, throwaway PostgreSQL (conftest.py); fs_cli reads the `apps` profile from it, as FreeSWITCH
+reads FusionPBX's tables through sofia.conf.lua. vox-gateway is the real binary the tests build: `systemctl restart vox-gateway` runs its
+`-check` over the installed settings and credentials, and the service is active only if they pass.
 
 Each tool is a small script in the test's remote bin/ that calls main(<tool>). Every call is logged to $FAKE_LOG as one line:
 "<tool> <args joined by spaces>".
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 
 STATE, ROOT, LOG = os.environ.get("FAKE_STATE", ""), os.environ.get("FAKE_ROOT", ""), os.environ.get("FAKE_LOG", "")
@@ -153,6 +158,11 @@ def ss(args: list[str]) -> int:
         for b in (p.get("ws"), p.get("wss")):
             if b:
                 rows.append(("tcp", "LISTEN", b, "freeswitch"))
+    if s["services"].get("vox-gateway") == "active":   # the gateway's two listeners, as its settings name them (or as a test moves them)
+        env = gateway_env()
+        for local in [env.get("VOX_GATEWAY_ADMIN_LISTEN"), env.get("VOX_GATEWAY_PUBLIC_LISTEN")] + s.get("gateway_extra_listen", []):
+            if local:
+                rows.append(("tcp", "LISTEN", local, "vox-gateway"))
     if s["services"].get("coturn") == "active":
         ip = "0.0.0.0"
         conf = os.path.join(ROOT, "etc/turnserver.conf")
@@ -168,6 +178,81 @@ def ss(args: list[str]) -> int:
     return 0
 
 
+def gateway_env() -> dict:
+    """/etc/vox-gateway.env as systemd's EnvironmentFile= reads it (KEY=value lines; the installer writes no quotes)."""
+    path = os.path.join(ROOT, "etc/vox-gateway.env")
+    if not os.path.exists(path):
+        return {}
+    return dict(ln.rstrip("\n").split("=", 1) for ln in open(path) if "=" in ln and not ln.startswith("#"))
+
+
+def gateway_start(s: dict) -> str:
+    """What systemd would do: the unit must be in place, then the binary it names runs; here its -check, over the settings in the unit's
+    EnvironmentFile and the credentials its LoadCredential= lines name (the real files under the fake root)."""
+    unit = os.path.join(ROOT, "etc/systemd/system/vox-gateway.service")
+    binary = os.path.join(ROOT, "opt/vox-gateway/vox-gateway")
+    if not os.path.exists(unit) or not os.access(binary, os.X_OK):
+        return "failed"
+    creds = os.path.join(ROOT, "etc/vox-gateway/credentials")
+    loaded = [ln.split("=", 1)[1].split(":", 1)[0] for ln in open(unit) if ln.startswith("LoadCredential=")]
+    dropin = os.path.join(ROOT, "etc/systemd/system/vox-gateway.service.d/previous-secret.conf")
+    if os.path.exists(dropin):
+        loaded.append("previous-secret")
+    if not all(os.path.exists(os.path.join(creds, c)) for c in loaded):
+        return "failed"                       # systemd refuses to start a unit whose LoadCredential= file is missing
+    # systemd's copy of the credentials: only what the unit loads (a file the unit does not name is not the gateway's to see)
+    run = os.path.join(ROOT, "run/credentials/vox-gateway.service")
+    shutil.rmtree(run, ignore_errors=True)
+    os.makedirs(run)
+    for c in loaded:
+        shutil.copy(os.path.join(creds, c), os.path.join(run, c))
+    env = {**gateway_env(), "CREDENTIALS_DIRECTORY": run, "STATE_DIRECTORY": "/var/lib/vox-gateway", "RUNTIME_DIRECTORY": "/run/vox-gateway"}
+    r = subprocess.run([binary, "-check"], env=env, capture_output=True, text=True)
+    sha = hashlib.sha256(open(binary, "rb").read()).hexdigest()
+    # A test can make a build fail when it starts although its -check passes (a listener address the host does not have, a sandbox option
+    # the container refuses): `gateway_fails_at_start` lists such builds by SHA-256.
+    ok = r.returncode == 0 and sha not in s.get("gateway_fails_at_start", [])
+    s.setdefault("gateway_starts", []).append({"sha256": sha, "ok": ok, "credentials": sorted(loaded)})
+    return "active" if ok else "failed"
+
+
+def unit_setting(name: str, default: str) -> str:
+    unit = os.path.join(ROOT, "etc/systemd/system/vox-gateway.service")
+    found = [ln.strip().split("=", 1)[1] for ln in open(unit) if ln.startswith(name + "=")] if os.path.exists(unit) else []
+    return found[-1] if found else default
+
+
+def gateway_systemd_start(s: dict) -> int:
+    """systemd's start of vox-gateway, with the unit's start limit (systemd.unit(5)): every start counts, manual ones too, and once
+    StartLimitBurst starts fall within StartLimitIntervalSec the unit is refused (start-limit-hit) until `reset-failed`. A failed start
+    under Restart=on-failure is retried every RestartSec; no time passes here, so the retries run out at once, as they have by the time
+    anyone reads the failure (five starts in about 25 s). The interval never ends here either: only reset-failed lifts the limit."""
+    burst = int(unit_setting("StartLimitBurst", "5"))
+    if s.get("gateway_start_limit_hit"):
+        print("Job for vox-gateway.service failed because the start limit was hit (systemctl reset-failed vox-gateway lifts it).",
+              file=sys.stderr)
+        s["services"]["vox-gateway"] = "failed"
+        return 1
+    window = s.setdefault("gateway_start_window", [])
+    if len(window) >= burst:
+        s["gateway_start_limit_hit"] = True
+        s["services"]["vox-gateway"] = "failed"
+        print("Job for vox-gateway.service failed because the start limit was hit.", file=sys.stderr)
+        return 1
+    window.append(len(s.get("gateway_starts", [])))
+    state = gateway_start(s)
+    if state == "failed" and unit_setting("Restart", "no") == "on-failure":
+        while len(window) < burst:                    # the retries, RestartSec apart
+            window.append(len(s.get("gateway_starts", [])))
+            if gateway_start(s) == "active":
+                state = "active"
+                break
+        else:
+            s["gateway_start_limit_hit"] = True
+    s["services"]["vox-gateway"] = state
+    return 0 if state == "active" else 1
+
+
 def systemctl(args: list[str]) -> int:
     log("systemctl", args)
     s = load()
@@ -175,6 +260,15 @@ def systemctl(args: list[str]) -> int:
     if args[:1] == ["is-active"]:
         print(s["services"].get(args[1], "inactive"))
         rc = 0 if s["services"].get(args[1]) == "active" else 3
+    elif args[:1] == ["reset-failed"]:
+        unit = args[1].removesuffix(".service")
+        if unit == "vox-gateway":
+            s.pop("gateway_start_limit_hit", None)
+            s["gateway_start_window"] = []
+        if s["services"].get(unit) == "failed":
+            s["services"][unit] = "inactive"
+    elif args[:1] in (["restart"], ["start"]) and args[1].removesuffix(".service") == "vox-gateway":
+        rc = gateway_systemd_start(s)
     elif args[:1] in (["restart"], ["start"]):
         unit = args[1].removesuffix(".service")
         s["services"][unit] = "active"
@@ -301,9 +395,50 @@ def dpkg_query(args: list[str]) -> int:
     return 1
 
 
+def scp(args: list[str]) -> int:
+    """The runner's scp to the engine: [-q] [-i key] [-o option] <file> <user@host>:<path>. A test can make the copy arrive damaged."""
+    rest, i = [], 0
+    while i < len(args):
+        if args[i] in ("-i", "-o", "-P"):
+            i += 2
+            continue
+        if not args[i].startswith("-"):
+            rest.append(args[i])
+        i += 1
+    src, dest = rest
+    path = dest.split(":", 1)[1]
+    for a, b in (("/etc/", "etc/"), ("/opt/", "opt/"), ("/root/", "root/")):
+        if path.startswith(a):
+            path = os.path.join(ROOT, b + path[len(a):])
+            break
+    else:
+        print(f"fake scp: {path} is not under a folder the fake engine has", file=sys.stderr)
+        return 1
+    log("scp", [path])
+    shutil.copy(src, path)
+    if load().get("scp_damages"):
+        with open(path, "ab") as f:
+            f.write(b"\0")
+    return 0
+
+
+def sleep(args: list[str]) -> int:
+    """No time passes. A test can make the gateway idle after so many sleeps (its heartbeat then shows no call)."""
+    s = load()
+    s["sleeps"] = s.get("sleeps", 0) + 1
+    if s.get("idle_after_sleeps") == s["sleeps"]:
+        path = os.path.join(ROOT, "run/vox-gateway/status.json")
+        st = json.load(open(path))
+        st["calls"]["active"] = st["calls"]["setup"] = 0
+        with open(path, "w") as f:
+            json.dump(st, f)
+    save(s)
+    return 0
+
+
 TOOLS = {"fs_cli": fs_cli, "ss": ss, "systemctl": systemctl, "iptables": iptables, "iptables-restore": iptables_restore,
          "iptables-save": iptables_save, "nft": nft, "fail2ban-client": fail2ban_client, "apt-get": apt_get, "apt-mark": apt_mark,
-         "dpkg-query": dpkg_query}
+         "dpkg-query": dpkg_query, "scp": scp, "sleep": sleep}
 
 
 def main(tool: str) -> None:
