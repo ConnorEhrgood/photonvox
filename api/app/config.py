@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     mail_from: str = "PhotonVox <vox@photonind.com>"
     # Hickory Telephone's contact for 911 address changes (decision 31: an email per change, tracked until Hickory confirms).
     htc_e911_email: str = ""
+    # Photon staff's address for monitoring (docs/STEP5-PLAN.md §3.7): the worker's "monitoring stopped" email (app/monitor/watchdog.py)
+    # and, from WP7, every staff alert. Empty: nothing is sent; the worker logs it instead.
+    ops_alert_email: str = ""
 
     # Text-to-speech for greetings (decision 30): Google Cloud Text-to-Speech, an API key restricted to that API and this server's address.
     # Empty: menus are published without a spoken greeting (they answer and take keys silently) until a recording or a key is added.
