@@ -418,3 +418,120 @@ class GatewayPush(Base):
     pushed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     error: Mapped[str] = mapped_column(String(300), default="")
     error_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+# ---- Step 4: Grandstream GDMS and phones (migration 0017; docs/GDMS.md, ARCHITECTURE §12, §13) ----
+
+class GdmsConnection(Base):
+    """Photon's GDMS account for one environment (decision 11: one GDMS organization per environment). Platform-wide and the system's own: the
+    API's role has no policy on it. The client secret and the password's hash (sha256(md5(password)), what the token call sends; the password
+    itself is never kept) are sealed; the push receiver's token is kept as its SHA-256 only."""
+    __tablename__ = "gdms_connection"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(40), unique=True, default="default")
+    host: Mapped[str] = mapped_column(String(120))
+    api_version: Mapped[str] = mapped_column(String(10), default="v1.0.0")
+    client_id: Mapped[str] = mapped_column(String(120))
+    client_secret_sealed: Mapped[str] = mapped_column(Text)
+    username: Mapped[str] = mapped_column(String(200))
+    password_hash_sealed: Mapped[str] = mapped_column(Text)
+    org_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    root_site_id: Mapped[Optional[int]] = mapped_column(BigInteger)     # the GDMS site PhotonVox nests its customers under (None: top level)
+    notify_token_hash: Mapped[str] = mapped_column(String(64), default="")
+    last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GdmsSite(Base):
+    """A GDMS site PhotonVox made: the customer's own node (`site_id` None) and one per directory site under it (decision 11's tree)."""
+    __tablename__ = "gdms_site"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    site_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    gdms_site_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GdmsSipServer(Base):
+    """The phone system's SIP server in GDMS (server = its SIP domain; one per phone system)."""
+    __tablename__ = "gdms_sip_server"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    gdms_server_id: Mapped[int] = mapped_column(BigInteger)
+    server: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class GdmsSipAccount(Base):
+    """An extension's SIP account in GDMS. `secret_hash` is the SHA-256 of the password GDMS was last given, so a rotated password is noticed
+    and sent again; the password itself is only in engine_secret (sealed)."""
+    __tablename__ = "gdms_sip_account"
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    extension: Mapped[str] = mapped_column(String(10), primary_key=True)
+    connection_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    gdms_account_id: Mapped[int] = mapped_column(BigInteger)
+    secret_hash: Mapped[str] = mapped_column(String(64), default="")
+    display_name: Mapped[str] = mapped_column(String(100), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Phone(Base):
+    """A desk phone (ARCHITECTURE §6, §13): known by its MAC, at a site (its 911 location is the site's), on a user's extension or none yet.
+    `gdms` holds what GDMS last said (status, account status, model, firmware, public address); `registered` what the engine last said.
+    A MAC is held by one live phone at a time (a partial unique index: removed phones keep their row)."""
+    __tablename__ = "phone"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    mac: Mapped[str] = mapped_column(String(12))                 # 12 upper-case hex digits, no separators
+    serial: Mapped[str] = mapped_column(String(40))
+    model: Mapped[str] = mapped_column(String(40), default="")
+    user_key: Mapped[Optional[str]] = mapped_column(String(40))
+    extension: Mapped[Optional[str]] = mapped_column(String(10))
+    # enrolling -> ready | failed ; ready -> removing -> removed (or back to ready when the removal fails)
+    state: Mapped[str] = mapped_column(String(20), default="enrolling")
+    # Found in GDMS as it was (`gdms adopt`: HUEPC's phones, moved into Photon's GDMS organization by hand). PhotonVox only reads them: it
+    # never removes, re-provisions or changes one, and no enrollment step runs for it.
+    adopted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    gdms: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
+    gdms_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    status_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # a GDMS push notice asked for a fresh look
+    online_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))       # first seen online in GDMS
+    registered: Mapped[Optional[bool]] = mapped_column(Boolean)
+    registered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # first seen registered on the engine
+    error_code: Mapped[str] = mapped_column(String(40), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_by_label: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("state in ('enrolling', 'ready', 'failed', 'removing', 'removed')", name="ck_phone_state"),
+                      CheckConstraint("mac ~ '^[0-9A-F]{12}$'", name="ck_phone_mac"),
+                      Index("uq_phone_live_mac", "mac", unique=True, postgresql_where=text("state <> 'removed'")))
+
+
+class Enrollment(Base):
+    """The steps of adding (or removing) one phone, each recorded when done, so a retry continues where it stopped (ARCHITECTURE §13 step 4).
+    `wait_version`: a new user's extension is published first; the steps start once that version is ready."""
+    __tablename__ = "enrollment"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    kind: Mapped[str] = mapped_column(String(10), default="add")              # add | remove
+    state: Mapped[str] = mapped_column(String(20), default="queued")          # queued | done | failed
+    steps: Mapped[List[str]] = mapped_column(JSONB, default=list)
+    wait_version: Mapped[Optional[int]] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    error_code: Mapped[str] = mapped_column(String(40), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (CheckConstraint("kind in ('add', 'remove')", name="ck_enrollment_kind"),
+                      CheckConstraint("state in ('queued', 'done', 'failed')", name="ck_enrollment_state"))

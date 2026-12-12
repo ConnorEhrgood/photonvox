@@ -1,0 +1,14 @@
+{
+ "_source": "reference (a list of up to 100)",
+ "_method": "POST",
+ "_path": "device/add",
+ "_list": [
+  {
+   "mac": "00:0B:82:ED:16:CF",
+   "sn": "20EYZK0JA0ED16CF",
+   "siteId": 2234,
+   "deviceName": "101 Ada Front",
+   "orgId": 196883
+  }
+ ]
+}

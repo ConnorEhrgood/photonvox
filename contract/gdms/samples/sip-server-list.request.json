@@ -1,0 +1,8 @@
+{
+ "_source": "verified 2026-12-12 (empty)",
+ "_method": "POST",
+ "_path": "sip/server/list",
+ "pageNum": 1,
+ "pageSize": 50,
+ "orgId": 196883
+}

@@ -1,0 +1,323 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useAuth } from '../auth/AuthContext'
+import { useTenant } from '../auth/TenantContext'
+import type { Assign, PhoneCard, PhonesSetup, Site } from '../api/types'
+import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
+import { useLoad } from '../lib/useLoad'
+import { formatMac, type Label, parsePasted, readLabel } from '../phones/label'
+import { beep, type Camera, type Detector, openCamera, pickDetector, scanLoop } from '../phones/scanner'
+
+const ENROLL = 'vox.phone.enroll'
+const POLL_MS = 3000
+
+/** Where a phone is on its way (ARCHITECTURE §13): added in GDMS, online in GDMS, registered on the phone system. Word and color, never color alone. */
+export function PhoneProgress({ card }: { card: PhoneCard }) {
+  if (card.state === 'failed') return <StatusBadge tone="error">Not added</StatusBadge>
+  if (card.state === 'removing') return <StatusBadge tone="info">Removing…</StatusBadge>
+  if (card.state === 'removed') return <StatusBadge tone="info">Removed</StatusBadge>
+  if (card.state === 'enrolling') {
+    const why = card.enrollment?.waiting_for_publish ? 'Adding the user first' : card.enrollment?.retrying ? 'Retrying' : 'Adding'
+    return <StatusBadge tone="info">{why}…</StatusBadge>
+  }
+  const steps: [boolean, string][] = [[card.steps.added, 'Added'], [card.steps.online, 'Online'], [card.steps.registered, 'Registered']]
+  return (
+    <ol className="pv-steps" aria-label="Progress">
+      {steps.map(([done, word]) => <li key={word} className={done ? 'pv-step-done' : 'pv-step-todo'}>{done ? '✓ ' : '○ '}{word}</li>)}
+    </ol>
+  )
+}
+
+/** What to tell the integrator when a phone is added but not yet working. */
+export function nextHint(card: PhoneCard): string {
+  if (card.state !== 'ready') return ''
+  if (!card.steps.online) return 'Plug the phone into the network. It sets itself up in a minute or two.'
+  if (!card.steps.registered) return card.user ? 'Online. Waiting for it to sign in to the phone system.' : 'Online. It has no line until a user is chosen.'
+  return 'Ready: it can make and take calls.'
+}
+
+function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onRemove: () => void; onRetry: () => void; busy: boolean }) {
+  return (
+    <div className="ph-card pv-phone-card" data-testid="phone-card">
+      <div className="pv-phone-head">
+        <strong>{card.model || 'Grandstream phone'}</strong>
+        <span className="ph-hint">MAC {card.mac} · SN {card.serial}</span>
+      </div>
+      <p className="pv-phone-user">{card.user ? `${card.user.name} (${card.user.extension})` : 'No user yet'}</p>
+      <PhoneProgress card={card} />
+      {card.error && <p className="ph-error">{card.error}</p>}
+      {nextHint(card) && <p className="ph-hint">{nextHint(card)}</p>}
+      {card.warnings.map((w) => <p key={w} className="ph-hint pv-warning">{w}</p>)}
+      <div className="ph-actions">
+        {card.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={busy} onClick={onRetry}>Try again</button>}
+        {(card.state === 'ready' || card.state === 'failed') && <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={busy} onClick={onRemove}>Remove</button>}
+      </div>
+    </div>
+  )
+}
+
+/** The cards' own actions: remove (after a confirm) and try again. */
+function useCardActions(onChanged: (card: PhoneCard) => void) {
+  const { api } = useAuth()
+  const { current } = useTenant()
+  const base = `/tenants/${current!.id}`
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const run = async (fn: () => Promise<PhoneCard>) => {
+    setBusy(true); setError(null)
+    try { onChanged(await fn()) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+  const remove = (card: PhoneCard) => {
+    if (!window.confirm(`Remove the phone ${card.mac}? It is deleted from Grandstream's device management; its user and extension stay.`)) return
+    void run(async () => { await api.del(`${base}/phones/${card.id}`); return { ...card, state: 'removing' } })
+  }
+  const retry = (card: PhoneCard) => void run(() => api.post<PhoneCard>(`${base}/phones/${card.id}/retry`))
+  return { busy, error, remove, retry }
+}
+
+/** The organization's phones, per site, with each one's progress; "Add phones" opens the scanner. */
+export function PhonesPage() {
+  const { api } = useAuth()
+  const { current, can } = useTenant()
+  const base = `/tenants/${current!.id}`
+  const phones = useLoad(() => api.get<PhoneCard[]>(`${base}/phones`), [api, base])
+  const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
+  const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
+  const actions = useCardActions(() => void phones.reload())
+  return (
+    <>
+      <PageHeader title="Phones">
+        {can(ENROLL) && <Link className="ph-btn" to="add">Add phones</Link>}
+      </PageHeader>
+      <ErrorText>{phones.error ?? actions.error}</ErrorText>
+      {phones.loading && !phones.data && <Loading what="phones" />}
+      {phones.data && phones.data.length === 0 && (
+        <div className="ph-empty"><p>No phones yet. {can(ENROLL) ? 'Add one by scanning the barcode on its box, or type its MAC and serial.' : ''}</p></div>
+      )}
+      {phones.data && phones.data.length > 0 && (
+        <div className="ph-table-wrap">
+          <table className="ph-table pv-table">
+            <thead><tr><th>Phone</th><th>User</th><th>Site</th><th>Status</th>{can(ENROLL) && <th><span className="ph-sr-only">Actions</span></th>}</tr></thead>
+            <tbody>
+              {phones.data.map((p) => (
+                <tr key={p.id}>
+                  <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{p.adopted && <> <StatusBadge tone="info">Adopted</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
+                  <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
+                  <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
+                  <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
+                  {can(ENROLL) && (
+                    <td data-label="">
+                      {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
+                      {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
+                      {(p.state === 'ready' || p.state === 'failed') && (
+                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={actions.busy} onClick={() => actions.remove(p)}>Remove</button>)}
+                      </>}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+export interface ScanDeps {
+  detector: () => Promise<Detector>
+  camera: () => Promise<Camera>
+  beep: () => void
+  everyMs: number
+}
+export const DEFAULT_SCAN: ScanDeps = { detector: () => pickDetector(), camera: () => openCamera(), beep: () => beep(), everyMs: 200 }
+
+const remembered = (tid: string) => localStorage.getItem(`pv.phones.site.${tid}`)
+
+/** Add phones (ARCHITECTURE §13): a site (its 911 address must be validated: said first), a phone read from its label or typed, who it is
+ *  for, then Add; each phone's card follows it from added to online to registered. */
+export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?: ScanDeps; pollMs?: number }) {
+  const { api } = useAuth()
+  const { current, can } = useTenant()
+  const tid = current!.id
+  const base = `/tenants/${tid}`
+  const [siteId, setSiteId] = useState<string | null>(remembered(tid))
+  const setup = useLoad(() => api.get<PhonesSetup>(`${base}/phones/setup${siteId ? `?site_id=${siteId}` : ''}`), [api, base, siteId])
+  const sites = setup.data?.sites ?? []
+  const site = sites.find((s) => s.id === siteId) ?? null
+  useEffect(() => {   // no site chosen yet (or one no longer offered): the first that can take phones, else the first
+    if (setup.data && !site && sites.length) setSiteId((sites.find((s) => s.ready) ?? sites[0]).id)
+  }, [setup.data, site, sites])
+  const chooseSite = (id: string) => { localStorage.setItem(`pv.phones.site.${tid}`, id); setSiteId(id) }
+
+  const [mode, setMode] = useState<'scan' | 'type'>('scan')
+  const [reads, setReads] = useState<string[]>([])
+  const [pasted, setPasted] = useState('')
+  const [queue, setQueue] = useState<Label[]>([])
+  const scanned = useMemo(() => readLabel(reads), [reads])
+  const phone: Label | null = mode === 'scan' ? (scanned.mac || scanned.serial ? scanned : null) : (queue[0] ?? null)
+  const complete = !!(phone?.mac && phone?.serial)
+
+  const [assign, setAssign] = useState<'user' | 'new' | 'none'>('user')
+  const [userKey, setUserKey] = useState('')
+  const [filter, setFilter] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newExt, setNewExt] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [cards, setCards] = useState<PhoneCard[]>([])
+  const users = (setup.data?.users ?? []).filter((u) => `${u.name} ${u.extension}`.toLowerCase().includes(filter.toLowerCase()))
+
+  const replace = useCallback((card: PhoneCard) => setCards((cs) => cs.map((c) => (c.id === card.id ? card : c))), [])
+  const actions = useCardActions(replace)
+
+  const add = async () => {
+    if (!site || !phone?.mac || !phone.serial) return
+    const a: Assign = assign === 'user' ? { kind: 'user', user: userKey } : assign === 'new' ? { kind: 'new', name: newName.trim(), ...(newExt ? { extension: newExt } : {}) } : { kind: 'none' }
+    setAdding(true); setError(null)
+    try {
+      const card = await api.post<PhoneCard>(`${base}/phones`, { site_id: site.id, mac: phone.mac, serial: phone.serial, assign: a })
+      setCards((cs) => [card, ...cs])
+      setReads([]); setQueue((q) => q.slice(1)); setNewName(''); setNewExt(''); setUserKey('')
+      if (assign === 'new') void setup.reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  // Each card that is still on its way is read again every few seconds.
+  const open = cards.filter((c) => c.state === 'enrolling' || c.state === 'removing' || (c.state === 'ready' && !c.steps.registered && (c.user || !c.steps.online)))
+  const openIds = open.map((c) => c.id).join(',')
+  useEffect(() => {
+    if (!openIds) return
+    const id = window.setInterval(() => {
+      for (const pid of openIds.split(',')) void api.get<PhoneCard>(`${base}/phones/${pid}`).then(replace, () => {})
+    }, pollMs)
+    return () => window.clearInterval(id)
+  }, [api, base, openIds, replace, pollMs])
+
+  if (!can(ENROLL)) return <><PageHeader title="Add phones" /><div className="ph-empty"><p>Your role does not include adding phones.</p></div></>
+  return (
+    <>
+      <PageHeader title="Add phones"><Link className="ph-btn ph-btn-ghost" to="..">All phones</Link></PageHeader>
+      <ErrorText>{setup.error}</ErrorText>
+      {setup.loading && !setup.data && <Loading what="sites" />}
+      {setup.data && sites.length === 0 && <div className="ph-empty"><p>There is no site where you can add phones.</p></div>}
+      {site && (
+        <div className="pv-enroll">
+          <label className="ph-field">Site
+            <select className="ph-input" value={site.id} onChange={(e) => chooseSite(e.target.value)}>
+              {sites.map((s) => <option key={s.id} value={s.id}>{s.name}{s.ready ? '' : ' (not ready)'}</option>)}
+            </select>
+          </label>
+          {site.ready
+            ? <div className="ph-banner ph-banner-info" role="note">This site’s 911 address is validated: every phone added here sends it with a 911 call.</div>
+            : <div className="ph-banner ph-banner-warning" role="alert">{site.reason}</div>}
+          {site.ready && (
+            <>
+              <div className="ph-tabs" role="tablist">
+                <button role="tab" aria-selected={mode === 'scan'} className={mode === 'scan' ? 'active' : ''} onClick={() => setMode('scan')}>Scan</button>
+                <button role="tab" aria-selected={mode === 'type'} className={mode === 'type' ? 'active' : ''} onClick={() => setMode('type')}>Type or paste</button>
+              </div>
+              {mode === 'scan'
+                ? <ScanPanel scan={scan} found={scanned} onTexts={(t) => setReads((r) => [...r, ...t.filter((x) => !r.includes(x))])} onReset={() => setReads([])} />
+                : (
+                  <div className="pv-type">
+                    <label className="ph-field">MAC and serial, one phone per line
+                      <textarea className="ph-input" rows={3} value={pasted} placeholder={'00:0B:82:ED:16:CF 20EYZK0JA0ED16CF'}
+                        onChange={(e) => { setPasted(e.target.value); setQueue(parsePasted(e.target.value)) }} />
+                    </label>
+                    {queue.length > 1 && <p className="ph-hint">{queue.length} phones: add them one by one.</p>}
+                    {pasted && queue.length === 0 && <p className="ph-error">No MAC or serial found. A MAC is 12 characters (0–9, A–F).</p>}
+                  </div>
+                )}
+              {phone && (
+                <div className="ph-card pv-found" data-testid="found">
+                  <strong>{[phone.model || 'Grandstream phone', phone.mac ? `MAC ${formatMac(phone.mac)}` : 'MAC not read yet',
+                    phone.serial ? `SN ${phone.serial}` : 'serial not read yet'].join(' · ')}</strong>
+                  {phone.warnings.map((w) => <p key={w} className="ph-hint pv-warning">{w}</p>)}
+                </div>
+              )}
+              {complete && (
+                <fieldset className="pv-assign">
+                  <legend>Who is it for?</legend>
+                  <label className="ph-check"><input type="radio" name="assign" checked={assign === 'user'} onChange={() => setAssign('user')} /> A user</label>
+                  {assign === 'user' && (
+                    <div className="pv-assign-user">
+                      <input className="ph-input" placeholder="Search by name or extension" aria-label="Search users" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                      <select className="ph-input" aria-label="User" value={userKey} onChange={(e) => setUserKey(e.target.value)}>
+                        <option value="">Choose a user…</option>
+                        {users.map((u) => <option key={u.key} value={u.key}>{u.name} ({u.extension}){u.has_phone ? ' · has a phone' : ''}</option>)}
+                      </select>
+                    </div>
+                  )}
+                  <label className="ph-check"><input type="radio" name="assign" checked={assign === 'new'} onChange={() => setAssign('new')} /> A new user</label>
+                  {assign === 'new' && (
+                    <div className="pv-assign-new">
+                      <input className="ph-input" placeholder="Name" aria-label="New user’s name" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                      <input className="ph-input" placeholder={`Extension (${setup.data?.next_extension ?? 'next free'})`} aria-label="Extension" inputMode="numeric"
+                        value={newExt} onChange={(e) => setNewExt(e.target.value.replace(/\D/g, '').slice(0, 5))} />
+                    </div>
+                  )}
+                  <label className="ph-check"><input type="radio" name="assign" checked={assign === 'none'} onChange={() => setAssign('none')} /> No user yet</label>
+                  <ErrorText>{error}</ErrorText>
+                  <button className="ph-btn ph-btn-block" disabled={adding || (assign === 'user' && !userKey) || (assign === 'new' && !newName.trim())} onClick={() => void add()}>
+                    {adding ? 'Adding…' : 'Add'}
+                  </button>
+                </fieldset>
+              )}
+            </>
+          )}
+          <ErrorText>{actions.error}</ErrorText>
+          {cards.length > 0 && (
+            <section className="pv-cards" aria-label="Phones added">
+              <h2>Added just now</h2>
+              {cards.map((c) => <PhoneCardView key={c.id} card={c} busy={actions.busy} onRemove={() => actions.remove(c)} onRetry={() => actions.retry(c)} />)}
+            </section>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The camera, once asked for; it reads until both the MAC and the serial are found, then stops and beeps. */
+function ScanPanel({ scan, found, onTexts, onReset }: { scan: ScanDeps; found: Label; onTexts: (t: string[]) => void; onReset: () => void }) {
+  const video = useRef<HTMLVideoElement>(null)
+  const stopRef = useRef<() => void>(() => {})
+  const [on, setOn] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [kind, setKind] = useState('')
+  const stop = useCallback(() => { stopRef.current(); stopRef.current = () => {}; setOn(false) }, [])
+  useEffect(() => stop, [stop])
+  const done = !!(found.mac && found.serial)
+  useEffect(() => { if (done && on) { scan.beep(); stop() } }, [done, on, scan, stop])
+  const start = async () => {
+    setError(null)
+    onReset()
+    try {
+      const [detector, camera] = await Promise.all([scan.detector(), scan.camera()])
+      const v = video.current!
+      v.srcObject = camera.stream
+      try { await v.play() } catch { /* autoplay refused: the stream still feeds the reader */ }
+      const stopLoop = scanLoop(v, detector, onTexts, scan.everyMs)
+      stopRef.current = () => { stopLoop(); camera.stop(); v.srcObject = null }
+      setKind(detector.kind === 'native' ? 'the browser’s barcode reader' : 'PhotonVox’s barcode reader')
+      setOn(true)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <div className="pv-scan">
+      <video ref={video} className={`pv-video${on ? '' : ' pv-video-off'}`} playsInline muted aria-label="Camera" />
+      {on
+        ? <p className="ph-hint" role="status">Point the camera at the barcodes on the box or the phone’s label ({kind}). MAC {found.mac ? 'found' : '…'} · serial {found.serial ? 'found' : '…'}</p>
+        : <button className="ph-btn" onClick={() => void start()}>{done ? 'Scan another' : 'Start camera'}</button>}
+      {on && <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={stop}>Stop</button>}
+      <ErrorText>{error}</ErrorText>
+    </div>
+  )
+}

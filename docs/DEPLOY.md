@@ -32,7 +32,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
 
-## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add; NOT enabled on live-a)
+## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, on main since the merge with s4/enroll; NOT enabled on live-a)
 
 A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
 `upgrade.php --defaults` is never run again: on a copy of HUEPC it switched on eavesdrop and intercept there and changed 38 of its rows.
@@ -61,16 +61,15 @@ domain identical (a snapshot of every table); the contract exactly, read by Fusi
 another FusionPBX version and for a name in use; an add whose agent step fails is undone by `photonvox_rw` itself. With calls:
 docs/ENGINE.md (23 of 23 the same as a domain seeded by `--defaults`).
 
-**Step 4's demo (branch `s4/enroll`, docs/DEPLOY.md "Step 4's demo on the live engine") when both are merged:** its step 9 (rehearse the
-seed on a staging copy) is no longer needed, and its step 10 becomes, after P1-P8 below: `manage add-domain <Photon's organization id>`
-(10a's dump, 10b's row by hand, 10c's `--defaults`, 10d's fingerprints and 10e's agent file are what the command does), then
-`manage drift <Hickory Church>` (0). Its rollback: `manage unpublish <org> <domain>` (s4), then `manage remove-domain <org>`. The two
-branches both change `api/app/manage.py` (each adds commands to the docstring and to `main`; s4 also adds `_gdms` and a `gdms_client`
-argument) and this file (s4 adds its section; this branch adds this one): a merge keeps both.
+**Step 4's demo** ("Step 4's demo on the live engine", below) adds its domain this way: its step 9 is P2-P7 below and its step 10 is P8,
+`manage add-domain <Photon's organization id>`, then `manage drift <Hickory Church>` (0). The command replaces the manual seeding s4 first
+planned (a dump, the domain's row by hand, `--defaults` for every domain, HUEPC's fingerprints, the agent's domain list): it makes the
+backup, writes the domain's standard rows for that domain only, checks every other domain and tells the agent. Its rollback: `manage
+unpublish <org> <domain>`, then `manage remove-domain <org>`.
 
 ## Production steps (prepared 2026-12-12; NONE run). Connor's go per command.
 
-Each command runs from the runner in `~/projects/photonvox` (on `main` once this branch is merged). Reads first; then the scoped write
+Each command runs from the runner in `~/projects/photonvox` (on `main`). Reads first; then the scoped write
 role; then vox-agent 0.4.0 with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
 
 **R1 (read) HUEPC as it is today**, for docs/ENGINE.md's coverage and a rerun of the `--defaults` test on today's rows (offline, scratch):
@@ -100,7 +99,8 @@ CT600
 Expected: `fusionpbx 5.5.12`; the database in tens of MB; the storage and recordings sizes (the engine backup's size); `fusionpbx
 (superuser)`, `photon_ro`, `photonvox_ro`, `photonvox_rw`, `postgres (superuser)`. Undo: none.
 
-**P1 Deploy** the merged `main` (`scripts/deploy.sh`, its backup first as every deploy; no migration in this branch). After it a new phone
+**P1 Deploy** `main` (`scripts/deploy.sh`, its backup first as every deploy; its `migrate` service runs A1's 0011 and Step 4's 0017, new
+tables only; this is also Step 4's step 5 below). After it a new phone
 system on live-a is refused before anything is written ("this engine's vox-agent does not allow adding domains") until P8; HUEPC is not
 touched (its domain is there). Check: `manage drift <Hickory Church>` → `changed` [], `missing` [], `hand_built_changed` [], and `extra` []
 (the drift check now lists dial plans, options, members and boxes added by hand: anything listed is a real hand addition since the
@@ -187,7 +187,7 @@ status read then lists `backup`, `domain/add`, `domain/remove`. (The file is rew
 Undo: `ssh py 'pct exec 600 -- cp -p /etc/vox-agent.env.bak-add-20261212 /etc/vox-agent.env; pct exec 600 -- rm
 /etc/systemd/system/vox-agent.service.d/zz-add-domains.conf; pct exec 600 -- systemctl daemon-reload; pct exec 600 -- systemctl restart vox-agent'`.
 
-**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox):
+**P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox: Step 4's step 10 below):
 `ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage add-domain <organization id>'`
 Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (32, 335), agent told, `"changed_elsewhere": []`;
 then `manage drift <Hickory Church>` → 0. Anything else: the command has undone itself; the report says why. Undo after success:
@@ -209,6 +209,73 @@ neither machine), or Connor's go for an unsealed one-off moved straight to a scr
 **Not prepared here (proposals):** the nightly engine backup (P9's command from cron on CT 600, or pulled by the Vultr host's nightly
 backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
 "rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
+
+## Step 4's demo on the live engine: the production steps (prepared 2026-12-12, NOT run; its domain added with `manage add-domain`)
+
+The demo (Connor, 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
+vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
+**This is the first phone system PhotonVox builds itself on the live engine, beside HUEPC.** Nothing below has been run. Each step is
+**Connor** (only he can) or **agent** (an agent may run it after Connor's go for that step; commands on CT 600 go through `py` and need his go
+per command). Order matters.
+
+**What can touch HUEPC, and how each is contained:**
+
+| What | Touches HUEPC? | Containment |
+|---|---|---|
+| The publish's rows (extensions, voicemail, dial plans, destinations) | No: every row carries the new domain's uuid; a public (inbound) dial plan only for the new number, and the writer refuses a number another domain already answers | The drift check on HUEPC after (must stay 0) |
+| Cache clears | No: only the new domain's keys and the new number's `dialplan.public.*` entries | — |
+| Gateways, SIP profiles, access lists | No: live-a's upstreams are its own (`apply` is refused for it); the new routes use HTC's existing gateway by id; no rescan or restart | — |
+| **Adding the new domain** (`manage add-domain`, "Adding a domain to an engine" above; FusionPBX's `upgrade.php --defaults` is never run) | No: PhotonVox writes the domain's row and its standard rows itself, for that domain only | A backup through vox-agent first; one transaction that proves every other domain's rows unchanged; undone on any failure; HUEPC's drift after (0) |
+| The new domain's 911 route | Shares HTC's trunk, as HUEPC's does | The new number's 911 address must be on file with HTC before any call (step 3) |
+| vox-agent managing the new domain (0.4.0's `domain/add`: kept in its state directory beside `VOX_AGENT_DOMAINS`, which stays HUEPC's) | No change to HUEPC's checks or readings | `/etc/vox-agent.env` backed up before P7's switch; a restart does not drop calls (2026-12-10) |
+| Enrolling a phone | No: a new GDMS site and the new domain's SIP server; HUEPC's adopted phones are only read | Adopted phones refuse every change |
+| `photonvox_rw` writes every domain (audit VOX-B-1) | Possible only through a PhotonVox bug | `engine/live/gate-rw-scope.sql` (P5 above, step 9) makes Postgres refuse it; `add-domain` lists the new domain in `photonvox_managed_domain` itself |
+
+**The steps:**
+
+1. **Connor: the organization.** In the directory: Photon's own organization (or a demo one) with **vox** switched on, and a **site whose
+   address is where the demo phone will physically sit** (its 911 address). If the phone sits on Connor's home LAN (172.25.4.0/24, not a
+   business network), say so: the phone only calls out to public addresses (as HUEPC's phones do), but 911 then sends that home address.
+   Rollback: switch vox off.
+2. **Connor (or agent): the 911 address,** validated for that site (Platform → 911, or `manage set-911`). Rollback: none needed (a record).
+3. **Connor: a number from HTC,** routed by HTC to live-a's trunk like HUEPC's, and **its 911 address registered with HTC** at the site
+   (PhotonVox sends HTC the request after the first publish, decision 31; Connor confirms). Then staff assign it to the organization
+   (`PUT /platform/numbers/<number>`). Rollback: unassign; HTC releases the number.
+4. **Connor: GDMS.** The production organization is "PhotonVox" (196883); its API user's key is in `~/keys/gdms.env` (no `GDMS_ORG_ID` line, and
+   the account now sees three organizations, so add `GDMS_ORG_ID=196883` and `GDMS_ROOT_SITE_ID=836355` ("Photon"), or let the agent add them on
+   standard input). **The go for the first GDMS writes** (a site, a SIP server, an account, the device, line 1).
+5. **Agent: deploy** `main` by `scripts/deploy.sh` (P1 above; backup first, as every deploy). It carries everything on `main` since
+   2026-12-11 that is not deployed (A1's packages, Step 5's pure rules and Console feed contract, vox-agent 0.4.0 in the repository; A1's
+   migration 0011 and Step 5's 0015/0016 if merged by then), Step 4's migration 0017 (new tables only), the Phones pages and nginx's
+   `camera=(self)`, and add-domain (refused on live-a until step 9). Rollback: the previous commit with `scripts/deploy.sh`; the new tables stay, unused.
+6. **Agent: GDMS connected:** `{ cat ~/keys/gdms.env; echo GDMS_ORG_ID=196883; echo GDMS_ROOT_SITE_ID=836355; } | ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage gdms set'`
+   (the file goes through standard input, never a command line; the output lists names and lengths only), then `gdms check` (read only).
+   Rollback: `gdms off`.
+7. **Agent: HUEPC's phones adopted** (read only toward GDMS): `manage gdms adopt <Hickory Church org id> 836356 <its site id>`; the report
+   lists each phone and its extension; run again when the HT801 (701) has moved. Rollback: none needed (records only; nothing is sent to the
+   phones).
+8. **Connor gives / agent sets how phones reach live-a:** `manage set-sip-access live-a transport=udp port=5060 outbound_proxy=<the public
+   name or address HUEPC's phones use>`. With an outbound proxy the new SIP domain (`<random>.sip.photoninfra.xyz`) need not resolve; or Connor
+   adds a `*.sip.photoninfra.xyz` record to live-a. Rollback: `set-sip-access live-a outbound_proxy=`.
+9. **Connor's go per command: the engine made ready to add domains,** P2-P7 above: the scripts onto CT 600, the scoped role's check, a
+   dump, the write role held to its own domains (`gate-rw-scope.sh apply`; `add-domain` needs its grant on `v_domains`), vox-agent 0.4.0,
+   and live-a's switch (`backup`, `domain/add`, `domain/remove`). HUEPC's drift 0 after each. Rollback: each step's undo there.
+10. **Agent, after Connor's go: the domain added** (P8 above): `manage add-domain <Photon's organization id>` (a backup through vox-agent,
+    the domain's row and its 32 standard dial plans for that domain only, proved to change no other domain, the agent told; undone by
+    itself on any failure), then `manage drift <Hickory Church>` 0. Rollback: `manage remove-domain <org>` (step 11's rollback first if
+    anything was published).
+11. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only
+    the new domain, its check calls stay inside the engine (911 and 933 are read, never dialed); then HUEPC's drift (0) and one internal test
+    call on HUEPC (101 → 100, as after the takeover). Rollback: `manage unpublish <org> <domain>` (every row PhotonVox wrote removed; the
+    domain's row and standard dial plans stay, empty), then `manage remove-domain <org>` (10's rollback).
+12. **Connor: the enrollment test** with the boxed GRP2602G and his phone: Add phones → scan → user → Add; plug the phone in on a network with
+    internet; watch the card go Added → Online → Registered; call the number; call out. Rollback: Remove on the card (deletes the device in
+    GDMS); the extension stays.
+13. **Optional, agent: GDMS's push** (`manage gdms push https://api.vox.photonind.com`; a GDMS change, Connor's go). Without it new phones are read
+    every 20 seconds anyway. Rollback: `gdms push` again (a new token) or remove the subscription in GDMS.
+
+**Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
+change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
 
 ## Deployed (2026-11-13, commit ba15639)
 

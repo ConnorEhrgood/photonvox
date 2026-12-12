@@ -1,0 +1,6 @@
+{
+ "_source": "verified 2026-12-12 (site/list with orgId in the query, not the body)",
+ "data": "",
+ "msg": "account not bind default organization",
+ "retCode": 14007
+}

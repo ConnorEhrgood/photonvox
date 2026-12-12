@@ -331,3 +331,31 @@ export type CodeRefusal = 'organization_suspended' | Exclude<LineState, 'ready'>
 /** The company's people on the published phone system at your sites, for transfers, by name (GET /tenants/{tid}/me/directory → {people}).
  *  Empty for someone with no line in the organization. */
 export interface DirectoryEntry { user: string; name: string; extension: string; site_name: string }
+
+// ---- phones (Step 4: api/app/routes/phones.py) ----
+
+export interface PhoneSite { id: string; slug: string; name: string; ready: boolean; code: string; reason: string }
+export interface PhoneUser { key: string; name: string; extension: string; has_phone: boolean }
+/** GET /tenants/{id}/phones/setup: the sites this person may add phones at, each ready or not (and why), and the chosen site's users. */
+export interface PhonesSetup { sites: PhoneSite[]; site: string | null; users: PhoneUser[]; next_extension: string | null }
+export type PhoneState = 'enrolling' | 'ready' | 'failed' | 'removing' | 'removed'
+/** A phone's live card: added (in GDMS), online (GDMS sees it), registered (the phone system sees it). */
+export interface PhoneCard {
+  id: string
+  mac: string
+  serial: string
+  model: string
+  site_id: string
+  user: { key: string; name: string; extension: string } | null
+  state: PhoneState
+  /** Found in GDMS as it was set up (HUEPC's phones): shown, never changed or removed from here. */
+  adopted?: boolean
+  steps: { added: boolean; online: boolean; registered: boolean }
+  gdms: { status: string; account_status: string; firmware: string }
+  error_code: string
+  error: string
+  created_at: string | null
+  warnings: string[]
+  enrollment?: { state: string; steps: string[]; waiting_for_publish: boolean; retrying: boolean }
+}
+export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }

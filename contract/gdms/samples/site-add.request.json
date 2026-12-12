@@ -1,0 +1,10 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "site/add",
+ "siteName": "Main office",
+ "parentId": 1126,
+ "applyParentSiteConfig": false,
+ "siteDesc": "PhotonVox",
+ "orgId": 196883
+}

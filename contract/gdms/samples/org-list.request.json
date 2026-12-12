@@ -1,0 +1,7 @@
+{
+ "_source": "verified 2026-12-12: GET with this JSON body",
+ "_method": "GET",
+ "_path": "org/list",
+ "pageNum": 1,
+ "pageSize": 30
+}

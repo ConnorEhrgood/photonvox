@@ -760,3 +760,62 @@ were not touched or read.
   first with that number, this one takes the next. A1-PLAN's check that `seed-domain` leaves the `apps` rows alone is moot (no seeding).
   A publish of a **new** domain on staging (CT 610, agent 0.1.x) is refused until its agent is updated with the three operations: the
   demo's existing domain is not affected.
+
+## 2026-12-12 — Step 4's demo slice: GDMS, barcode enrollment, adopting HUEPC's phones (branch `s4/enroll`, not merged, not deployed)
+
+Connor asked for a demo next week: on vox.photonind.com, scan a boxed GRP2602G, pick a user, Add, and the phone provisions from GDMS, registers
+and calls, on a real Photon organization on the live engine. Built in the worktree `photonvox-wt/s4-enroll`; nothing in production was read
+or changed (no ssh to prod, CT 600 or CT 610).
+
+- **GDMS** (`api/app/gdms/`, docs/GDMS.md, contract/gdms/): the reference's apiDoc data parsed as JSON (64 entries); a client with the password
+  grant, signing, retries, and the calls enrollment needs; credentials sealed (the password never kept, only sha256(md5)); a fake GDMS that checks
+  the same signature and refuses as GDMS does. **Verified read only on the real API** with PhotonVox's own client: token (about 24 hours),
+  organizations, sites, devices, SIP servers, and line 1 of HUEPC's moved phones. Found: the API user has no default organization, so `orgId` goes
+  in the JSON body of every call, GET included (14007 otherwise); the account now sees "PhotonVox" (196883), "PhotonVox staging" (196886) and
+  HUEPC's former organization; GDMS names the GRP2602G `GRP2602`. **No organization can be created by the API** (decision 11 confirmed).
+- **Enrollment** (`api/app/phones/`, `routes/phones.py`, migration 0017, provisional): the 911 rule first (no phone at a site without a validated
+  address, said on the scan screen before any scan); a phone for a user, a new user (published first, then the phone) or nobody; each GDMS step
+  recorded and retried; GDMS's refusals in a sentence (30010, 30011, 30012); removal (deletes the device in GDMS). The push receiver takes a
+  notice only (a secret token in its address) and the status is read from `device/list`; "registered" is the engine's, through vox-agent's `live`.
+  Operator commands: `gdms set/check/push/adopt/off`, `set-sip-access`, `unpublish` (the rollback of a first publish).
+- **Adopting HUEPC's phones** (Connor, the same day): the operator moved them by hand into "PhotonVox"; `gdms adopt` records them read only
+  toward GDMS, matching line 1's SIP user to the extension; nothing is ever pushed to an adopted phone, and removing one is refused.
+- **Web**: Phones (the list) and Add phones (site, the 911 rule, Scan or Type/paste, who it is for, the live card). The scanner uses the
+  browser's BarcodeDetector where it exists and ZXing (`@zxing/library` 0.21.3, plain JavaScript, a lazy chunk; 0.22+ needs Node 24) elsewhere;
+  nginx now allows the camera for the app's own origin (`camera=(self)`; it was `camera=()`, which would have blocked the scanner).
+  `web/scripts/scanner-camera.mjs`: three synthetic labels (Code 128 bare, Code 128 with prefixes, a QR with several fields) as a fake camera in
+  headless Chromium (no BarcodeDetector there, so ZXing: the iOS path) read in 0.8–1.6 s each at all three sizes, then Add and the card to
+  Registered against fixtures. Screenshots looked at.
+- **Deferred:** the password rotation on removal (decision 13: the writer only generates passwords for new rows), moving a phone to another
+  user, templates and XML, tasks, the model table, the full periodic list.
+- **Tests:** API full suite on LXC 800 passed, critical modules at 100% (now also GDMS signing, GDMS credentials, the enrollment rules and the
+  phones routes); web 307 passed (98.2 / 91.6 / 97.5 / 99.0).
+- **Production steps for the demo** (organization, 911, HTC number, GDMS, deploy, seeding the new domain on live-a with HUEPC's fingerprints,
+  vox-agent's domains, publish, the enrollment test, each with its rollback): docs/DEPLOY.md, "Step 4's demo on the live engine".
+- **At merge:** 0017's `down_revision` becomes main's head (A1's 0011 is on main since c80499f; Step 5 brings 0015 and 0016); `manage.py` and
+  `models.py` will conflict with A1's and Step 5's additions.
+
+## 2026-12-12 — `engine/domain-add` and `s4/enroll` merged to `main` (not deployed)
+
+Connor: "work through the conflicts and merge". Merged in the worktree `photonvox-wt/integrate` (branch `integrate/s4-domains`) onto `main`
+at aee07d4: `engine/domain-add` (c95039a) first, cleanly, then `s4/enroll` (f65eb80). Nothing on staging or production was read or changed.
+
+- **Conflicts, each resolved keeping both sides:** `manage.py` (the docstring lists A1's gateway commands and s4's `set-sip-access` and
+  `gdms` commands; imports; A1's `_instance`/gateway helpers beside s4's `_gdms`; `main` takes both `make` and `gdms_client`; the command
+  branches of both), `models.py` (A1's app tables and s4's GDMS and phone tables), `main.py` (both routers), `worker.py` (the docstring),
+  `web/nginx.conf` (`camera=(self), microphone=(self)`: the scanner and the browser softphone), `App.tsx`/`shared.test.tsx` (both "not
+  built yet" pages gone: My phone is A1's, Phones is s4's), `types.ts` and `app.css` (both sets), the route and table lists in
+  `test_tenants.py`, `test_site_scope.py`, `test_rls.py` (`gateway_push` and `gdms_connection` both system-only), `check_critical.py`
+  (all four new critical modules), this log, and DEPLOY.md.
+- **Migrations:** 0017 (phones) now revises 0011; one head (0001 … 0010 → 0011 → 0017). A test now checks there is one head, and the
+  downgrade test to 0010 covers 0017's tables too. A migration merged after this revises 0017, whatever its number (Step 5's 0015/0016).
+- **vox-agent:** 0.4.0 (engine/domain-add's; main had 0.3.0). The next change to the agent is 0.5.0.
+- **DEPLOY.md:** one sequence. "Adding a domain to an engine" and its R1-R2, P1-P9 stay; Step 4's demo steps 9 and 10 (the staging
+  rehearsal of `--defaults` and the manual seeding on CT 600) are now P2-P7 (the scoped write role, vox-agent 0.4.0, the switch) and P8
+  (`manage add-domain`); its rollback is `manage unpublish`, then `manage remove-domain`. The write-role change is now needed for the demo
+  (`add-domain` needs its `v_domains` grant).
+- **Tests on the merge:** API full suite on LXC 800 1900 passed, 8 skipped, with coverage 99% and every critical module at 100%; API unit
+  1429; vox-agent 127 at 100%; simulator 17; engine scripts 133 (1 xfail); vox-gateway and its 100% gate; `@photonvox/calling` 1009; web
+  492 (98.78 / 92.27 / 98.25 / 99.41) and its build.
+- Still says `seed-domain` (A1's files, left for A1): `engine/staging/prove-apps.sh` and A1-PLAN's L2 #16 list it among the checks done
+  by hand; with 0.4.0 there is no `seed-domain`, so that check has nothing left to run.

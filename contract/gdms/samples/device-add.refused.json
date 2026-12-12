@@ -1,0 +1,20 @@
+{
+ "_source": "reference (a device's refusal arrives inside retCode 0)",
+ "data": {
+  "total": 1,
+  "success": 0,
+  "failure": 1,
+  "errorDeviceList": [
+   {
+    "orgId": 48,
+    "deviceName": "00:0B:82:E2:08:D8",
+    "sn": "20NFDCRJ72E228D81",
+    "siteId": 2234,
+    "mac": "000B82E208D8",
+    "errorMsg": "30010"
+   }
+  ]
+ },
+ "msg": "",
+ "retCode": 0
+}

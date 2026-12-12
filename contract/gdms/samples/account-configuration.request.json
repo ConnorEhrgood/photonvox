@@ -1,0 +1,13 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "device/account/configuration",
+ "mac": "00:0B:82:ED:16:CF",
+ "sipAccountDeviceList": [
+  {
+   "sipAccountId": 888,
+   "accountIndex": 1
+  }
+ ],
+ "orgId": 196883
+}

@@ -1,0 +1,16 @@
+{
+ "_source": "reference",
+ "data": {
+  "total": 1,
+  "success": 0,
+  "failure": 1,
+  "errorMacList": [
+   {
+    "mac": "000B829A8F2C",
+    "errorMsg": "30000"
+   }
+  ]
+ },
+ "msg": "",
+ "retCode": 0
+}

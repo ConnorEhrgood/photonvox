@@ -1,0 +1,32 @@
+{
+ "_source": "reference",
+ "data": {
+  "result": [
+   {
+    "orgId": 48,
+    "deviceName": "gxp2130_xxlin",
+    "deviceType": "GXP2130",
+    "mac": "00:0B:82:ED:16:CF",
+    "sn": "20EYZK0JA0ED16CF",
+    "publicIp": "",
+    "privateip": null,
+    "firmwareVersion": null,
+    "lastTime": null,
+    "status": 0,
+    "accountStatus": 0,
+    "dnd": 0,
+    "siteId": 1861,
+    "siteName": "Default",
+    "isSynchronized": 1,
+    "syncFailureMsg": null,
+    "scheduledTask": 0
+   }
+  ],
+  "total": 1,
+  "pages": 1,
+  "pageSize": 50,
+  "pageNum": 1
+ },
+ "msg": "",
+ "retCode": 0
+}

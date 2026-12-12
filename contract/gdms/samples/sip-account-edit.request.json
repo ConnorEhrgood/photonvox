@@ -1,0 +1,14 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "sip/account/edit",
+ "id": 1000,
+ "sipServerId": 496,
+ "sipUserId": "101",
+ "sipAuthenticationId": "101",
+ "sipAuthenticationPassword": "(the extension's SIP password)",
+ "displayName": "Ada Front",
+ "accountName": "101 Ada Front",
+ "source": 1,
+ "orgId": 196883
+}

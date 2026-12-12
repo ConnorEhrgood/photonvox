@@ -1,0 +1,6 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "callback/set_url",
+ "callbackUrl": "https://api.vox.photonind.com/integrations/gdms/v1/notify/(token)"
+}

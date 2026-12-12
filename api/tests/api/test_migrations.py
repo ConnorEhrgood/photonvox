@@ -1,17 +1,20 @@
-"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2): from head, `downgrade 0010` leaves the schema 0010 made (migration 0011
-expands only), and `upgrade head` brings back the same tables, columns, grants and policies. Production's way back from A1 is `alembic
-downgrade 0010` (§16, "Kill switches"), so this is proven on every run."""
+"""Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2): from head, `downgrade 0010` leaves the schema 0010 made (migrations 0011
+and 0017 expand only), and `upgrade head` brings back the same tables, columns, grants and policies. Production's way back from A1 is `alembic
+downgrade 0010` (§16, "Kill switches"), so this is proven on every run. Branches each chain their migration to the head they saw; the
+chain must still have exactly one head after they merge."""
 from __future__ import annotations
 
 import os
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 
 from app.db import engine, owner_engine, system_engine
 
-ADDED_TABLES = {"phone_user_link", "app_device", "pairing_code", "gateway_push"}
+ADDED_TABLES = {"phone_user_link", "app_device", "pairing_code", "gateway_push",                                 # 0011
+                "gdms_connection", "gdms_site", "gdms_sip_server", "gdms_sip_account", "phone", "enrollment"}       # 0017
 ADDED_COLUMNS = {("pbx_instance", "gateway"), ("pbx_instance", "gateway_secret_sealed"), ("pbx_instance", "gateway_status")}
 
 
@@ -40,12 +43,19 @@ def _schema():
         return {k: {tuple(r) for r in c.execute(text(sql))} for k, sql in q.items()}
 
 
+def test_one_head():
+    """Two branches that each chained to the same head leave two heads, and `upgrade head` refuses; the merge re-chains one of them."""
+    script = ScriptDirectory.from_config(_cfg())
+    assert len(script.get_heads()) == 1, script.get_heads()
+    assert [r.revision for r in script.walk_revisions(base="0010", head="heads")][-1] == "0010"
+
+
 def _version() -> str:
     with owner_engine.connect() as c:
         return c.execute(text("select version_num from alembic_version")).scalar_one()
 
 
-def test_0011_downgrades_to_0010_and_upgrades_again_to_the_same_schema(monkeypatch):
+def test_0011_and_0017_downgrade_to_0010_and_upgrades_again_to_the_same_schema(monkeypatch):
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
     for e in (engine, system_engine, owner_engine):
         e.dispose()

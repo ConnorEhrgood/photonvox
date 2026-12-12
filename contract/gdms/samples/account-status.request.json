@@ -1,0 +1,7 @@
+{
+ "_source": "verified 2026-12-12 (the reference shows only mac; PhotonVox adds orgId, as on every organization's call)",
+ "_method": "POST",
+ "_path": "device/account/status",
+ "mac": "EC:74:D7:00:00:01",
+ "orgId": 196883
+}

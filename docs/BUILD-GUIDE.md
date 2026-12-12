@@ -20,7 +20,8 @@ The log of what was done and found is `docs/BUILD-LOG.md`; production is `docs/D
 | The live engine | FusionPBX in LXC 600 (`10.10.0.21`), instance `live-a`. **Production with real customers' phones and 911 on it.** Its vox-agent is 0.1.0: no `live`, no `VOX_AGENT_DOMAINS`, check calls leave records (DEPLOY.md) |
 | Staging | CT 610 `vox-staging` (ENGINE.md), never reaches a carrier. Also the demo's engine |
 | The demo | Organization `demo` on staging, driven by the simulator on LXC 800 and read by the dev PhotonVox there (`scripts/dev-stack.sh`, `scripts/demo-sim.sh`). Not in production: DEMO.md §5, P2–P5, on Connor's go |
-| Step 2 (production items), 4 (Grandstream GDMS), 5 (Console), 6 (pilot) | Open. Step 4 waits for a GDMS API key and test phones (GATE 0c); the rest for Connor (the asks are in the last BUILD-LOG entry) |
+| Step 4 (Grandstream GDMS) | **A demo slice is built (branch `s4/enroll`, merged to `main` 2026-12-12, not deployed; BUILD-LOG):** GDMS client and signing, credentials, scanner, add for a user / a new user / nobody, live card, removal, push receiver. Verified on the real GDMS read only; every GDMS write only against the fake. GATE 4's items are still open (below) |
+| Step 2 (production items), 5 (Console), 6 (pilot) | Open; waiting for Connor (the asks are in the last BUILD-LOG entries) |
 | Phase A (the PhotonVox app) | Started 2026-12-11 (Connor). A0 without devices **done** (SPIKES.md §2a–2c: FreeSWITCH WebRTC, the gateway prototype in Go, TURN); A0's device spikes wait for GATE A0a. **A1 in progress (docs/A1-PLAN.md)** |
 | PhotonEntry door stations | Built and proven on staging (contract/vox/); not in production use |
 | Not deployed (on `main` since 51b9510) | The ring-group fix (one after another), check calls without a record, the dashboard's counts (a page, % answered), the demo's commands and simulator |
@@ -232,7 +233,7 @@ Production changes, each with Connor's go-ahead, in a quiet hour, with test call
 - FusionPBX's screens, the event socket and Postgres only over mgmtnet; MFA on staff screens.
 - vox-agent installed on the live engine beside the shim.
 
-*Progress 2026-12-12 (branch engine/domain-add, not merged; nothing run on live-a): the whole-engine backup and restore
+*Progress 2026-12-12 (branch engine/domain-add, merged to `main` the same day; nothing run on live-a): the whole-engine backup and restore
 (`engine/live/backup_engine.sh`, `restore_engine.sh`) and the drill between scratch engines on LXC 800 (`engine/scratch/restore-drill.sh`:
 31.5 s for a copy of HUEPC; every row and file restored, gateways off; docs/ENGINE.md "Backup and restore"). The write role held to its own
 domains (audit VOX-B-1: `engine/live/gate-rw-scope.sql` revised for adding domains, proved on a scratch engine with the live roles). Adding a
@@ -292,6 +293,15 @@ GATE 0d.
   registered), plain errors for GDMS's refusals; scan many, assign later; enrollment by typed or pasted MAC and serial.
 - Phone removal and moving a phone to another user, with the extension password rotated and other phones re-provisioned.
 - The phone-model table (lines, BLF keys, template id, TLS).
+
+*Status 2026-12-12 (demo slice, branch `s4/enroll`, merged to `main` the same day; docs/GDMS.md; its production steps add the domain with
+`manage add-domain`, docs/DEPLOY.md):* built: `app/gdms/` (token, signing, retries, the site tree, SIP server
+per phone system, SIP account per extension, device add and delete, line 1, the push receiver as a notice confirmed by `device/list`); enrollment
+by scan or typed/pasted MAC and serial for a user, a new user (published first) or nobody, with idempotent recorded steps and retry; the live card
+(added, online in GDMS, registered on the engine); removal. **Not built:** rotating the password on removal (deferred), moving a phone to another
+user, model templates and per-phone XML, tasks, the phone-model table, the periodic full list, "scan many, assign later" beyond a pasted queue.
+**Verified:** the real GDMS read only (token, organizations, sites, devices, SIP servers); the scanner in headless Chromium with a fake camera
+(synthetic labels). **Not verified:** any GDMS write, a real GRP2602G, a real phone camera, the zero-touch path. GATE 4 below is still open.
 
 **Done when:** on the staging instance, Connor scans a boxed phone with his own phone, picks a user, plugs the phone in, and it registers and
 calls without anything else being touched; the time from scan to "Ready" and from power to "registered" is measured; removal and reassignment

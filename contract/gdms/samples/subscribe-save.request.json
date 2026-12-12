@@ -1,0 +1,19 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "subscribe/save",
+ "device": {
+  "voip": {
+   "orgType": 1,
+   "subscrList": [
+    {
+     "orgId": 196883,
+     "contents": [
+      "deviceStatus",
+      "accountStatus"
+     ]
+    }
+   ]
+  }
+ }
+}

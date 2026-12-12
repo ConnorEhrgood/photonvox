@@ -1,0 +1,11 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "sip/server/add",
+ "serverName": "k3x9q2.sip.photoninfra.xyz",
+ "sipServer": "k3x9q2.sip.photoninfra.xyz",
+ "outboundProxy": null,
+ "sipTransport": "0",
+ "source": 1,
+ "orgId": 196883
+}

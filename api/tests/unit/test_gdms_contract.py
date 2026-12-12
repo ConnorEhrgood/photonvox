@@ -1,0 +1,130 @@
+"""The GDMS requests PhotonVox sends and the answers it reads, pinned to contract/gdms/samples (from Grandstream's reference, and the shapes the
+real API answered read-only on 2026-12-12): every request's fields are the sample's, every sample answer is read as PhotonVox expects, and the
+fake GDMS answers with at least the sample's fields."""
+import json
+import pathlib
+
+import pytest
+
+from app.gdms.client import Credentials, GdmsClient
+from tests.fake_gdms import FakeGdms
+
+SAMPLES = pathlib.Path(__file__).resolve().parents[3] / "contract" / "gdms" / "samples"
+if not SAMPLES.exists():           # inside the test container the repository's contract/ sits beside api/
+    SAMPLES = pathlib.Path("/contract/gdms/samples")
+
+
+def sample(name):
+    return {k: v for k, v in json.loads((SAMPLES / name).read_text()).items() if not k.startswith("_")}
+
+
+def meta(name):
+    return json.loads((SAMPLES / name).read_text())
+
+
+class Recorder:
+    """A transport answering each call with its sample answer, keeping what was sent."""
+
+    def __init__(self, answers):
+        self.answers, self.sent = answers, {}
+
+    def __call__(self, method, url, query, body, timeout):
+        if url.endswith("/oauth/token"):
+            return 200, sample("token.response.json")
+        path = url.split("/oapi/", 1)[1].split("/", 1)[1]
+        self.sent[path] = (method, json.loads(body) if body else None, dict(query))
+        return 200, self.answers.get(path, {"data": "", "msg": "", "retCode": 0})
+
+
+def client(answers=None):
+    rec = Recorder(answers or {})
+    creds = Credentials(host="www.gdms.cloud", client_id="100000", client_secret="s", username="u", password_hash="h", org_id=196883)
+    return GdmsClient(creds, transport=rec, clock=lambda: 1_765_500_000.0, sleep=lambda s: None), rec
+
+
+def test_every_sample_is_valid_json_and_says_where_it_came_from():
+    names = sorted(p.name for p in SAMPLES.glob("*.json"))
+    assert len(names) >= 25
+    for n in names:
+        assert meta(n)["_source"].startswith(("reference", "verified")), n
+
+
+CALLS = {
+    "org/list": (lambda c: c.org_list(), "org-list.request.json"),
+    "site/list": (lambda c: c.site_list(), "site-list.request.json"),
+    "site/add": (lambda c: c.site_add("Main office", 1126, "PhotonVox"), "site-add.request.json"),
+    "sip/server/list": (lambda c: c.sip_server_list(), "sip-server-list.request.json"),
+    "sip/server/add": (lambda c: c.sip_server_add("k3x9q2.sip.photoninfra.xyz", "k3x9q2.sip.photoninfra.xyz", None, 0), "sip-server-add.request.json"),
+    "sip/account/add/single": (lambda c: c.sip_account_add(67275, "101", "(the extension's SIP password)", "Ada Front"), "sip-account-add-single.request.json"),
+    "sip/account/edit": (lambda c: c.sip_account_edit(1000, 496, "101", "(the extension's SIP password)", "Ada Front"), "sip-account-edit.request.json"),
+    "device/list": (lambda c: c.device_list(), "device-list.request.json"),
+    "device/delete": (lambda c: c.device_delete("000B82ED16CF"), "device-delete.request.json"),
+    "device/account/configuration": (lambda c: c.assign_line("000B82ED16CF", 888, 1), "account-configuration.request.json"),
+    "subscribe/save": (lambda c: c.subscribe(), "subscribe-save.request.json"),
+    "device/account/status": (lambda c: c.account_status("EC74D7000001"), "account-status.request.json"),
+    "callback/set_url": (lambda c: c.set_callback("https://api.vox.photonind.com/integrations/gdms/v1/notify/(token)"), "callback-set.request.json"),
+}
+
+
+@pytest.mark.parametrize("path", sorted(CALLS))
+def test_each_request_is_the_samples_method_path_and_fields(path):
+    call, name = CALLS[path]
+    c, rec = client({"site/add": sample("site-add.response.json"), "sip/server/add": sample("sip-server-add.response.json"),
+                     "sip/account/add/single": sample("sip-account-add-single.response.json")})
+    call(c)
+    method, body, query = rec.sent[path]
+    want = meta(name)
+    assert (method, path) == (want["_method"], want["_path"])
+    assert body == sample(name), path
+    assert set(query) == {"access_token", "timestamp", "signature"}
+
+
+def test_device_add_sends_a_list_of_the_samples_fields():
+    c, rec = client({"device/add": sample("device-add.response.json")})
+    c.device_add("000B82ED16CF", "20EYZK0JA0ED16CF", 2234, "101 Ada Front")
+    assert rec.sent["device/add"][1] == meta("device-add.request.json")["_list"]
+
+
+def test_the_sample_answers_are_read_as_photonvox_expects():
+    answers = {"org/list": sample("org-list.response.json"), "site/list": sample("site-list.response.json"),
+               "device/list": sample("device-list.response.json"), "sip/server/list": sample("sip-server-list.response.json"),
+               "sip/account/list": sample("sip-account-list.response.json"), "device/delete": sample("device-delete.response.json"),
+               "device/add": sample("device-add.refused.json")}
+    c, _ = client(answers)
+    assert c.org_list()[0]["id"] == 196883 and c.site_list()[0]["siteName"] == "Default"
+    assert c.device_list()[0]["sn"] == "20EYZK0JA0ED16CF" and c.sip_server_list()[0]["sipServer"].endswith(".sip.photoninfra.xyz")
+    assert c.sip_account_list()[0]["sipUserId"] == "101" and c.device_delete("000B829A8F2C") == 30000
+    from app.gdms.errors import GdmsError
+    with pytest.raises(GdmsError) as e:
+        c.device_add("000B82E208D8", "20NFDCRJ72E228D81", 2234, "x")
+    assert e.value.code == 30010
+    c, _ = client({"site/list": sample("no-default-org.error.json")})
+    with pytest.raises(GdmsError) as e:
+        c.site_list()
+    assert e.value.code == 14007
+
+
+def test_the_fake_answers_with_at_least_the_samples_fields():
+    g = FakeGdms()
+    creds = Credentials(host="www.gdms.cloud", client_id=g.client_id, client_secret=g.client_secret, username=g.username,
+                        password_hash=g.password_hash, org_id=g.org_id)
+    c = GdmsClient(creds, transport=g, clock=g.clock, sleep=lambda s: None)
+    site = c.site_add("S", None)
+    server = c.sip_server_add("d.sip.photoninfra.xyz", "d.sip.photoninfra.xyz", None, 0)
+    c.sip_account_add(server, "101", "pw", "Ada")
+    c.device_add("000B82ED16CF", "20EYZK0JA0ED16CF", site, "x")
+    for got, name in ((c.org_list()[0], "org-list.response.json"), (c.site_list()[0], "site-list.response.json"),
+                      (c.device_list()[0], "device-list.response.json"), (c.sip_server_list()[0], "sip-server-list.response.json"),
+                      (c.sip_account_list()[0], "sip-account-list.response.json")):
+        assert set(sample(name)["data"]["result"][0]) <= set(got), name
+    _, token = g._token({"client_id": g.client_id, "client_secret": g.client_secret, "grant_type": "password", "username": g.username,
+                         "password": g.password_hash})
+    assert set(sample("token.response.json")) == set(token)
+    assert set(sample("push.notice.json")["messages"][0]) == set(g.notice("000B82ED16CF", 1)["messages"][0])
+
+
+def test_line_one_is_read_from_the_answer_gdms_gave_for_an_adopted_phone():
+    from app.phones.adopt import line_one
+    line = line_one(sample("account-status.response.json")["data"])
+    assert (line["sipUserId"], line["sipServer"], line["accountStatus"]) == ("103", "huepc.pbx-pa.photoninfra.xyz", "Up")
+    assert line_one({}) is None

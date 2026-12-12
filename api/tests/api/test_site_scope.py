@@ -40,6 +40,12 @@ SITE_AWARE = {
     ("POST", T + "/phone-system/users/{user_key}/pairing-codes"): "404 for a user at a site where they may not enroll phones",
     ("GET", T + "/phone-system/pairing-codes"): "only codes for users at sites where they may enroll phones",
     ("DELETE", T + "/phone-system/pairing-codes/{code_id}"): "404 for a code for a user at a site where they may not enroll phones",
+    ("GET", T + "/phones/setup"): "only the sites where they may enroll (app/phones/rules.py)",
+    ("GET", T + "/phones"): "only phones at sites where they may view",
+    ("GET", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may view",
+    ("POST", T + "/phones"): "the capability at the named site (rules.site_refusal), and build there for a new user",
+    ("POST", T + "/phones/{phone_id}/retry"): "not found unless the phone's site is one where they may enroll",
+    ("DELETE", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may enroll",
 }
 
 

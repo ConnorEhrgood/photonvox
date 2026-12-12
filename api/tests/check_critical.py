@@ -27,6 +27,10 @@ CRITICAL = [
     "app/monitor/useragent.py", # the User-Agent table classify reads
     "app/devices.py",           # the PhotonVox app's devices: their keys and proofs, pairing codes, who may enroll one on which line
     "app/gateway/registry.py",  # what each gateway is sent: which devices may call, credentials only for their lines, the seal
+    "app/gdms/signing.py",      # GDMS request signing (docs/GDMS.md §2)
+    "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
+    "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone
+    "app/routes/phones.py",     # phones: every route's organization and site scope, the push receiver
 ]
 
 data = json.load(open(sys.argv[1]))["files"]

@@ -8,7 +8,7 @@ from sqlalchemy.exc import DataError
 
 from app.config import settings
 from app.db import engine, system_engine
-from app.routes import dashboard, devices, directory_notify, integrations, me, phone_system, platform, summary, tenants
+from app.routes import dashboard, devices, directory_notify, integrations, me, phone_system, phones, platform, summary, tenants
 
 problem = settings.production_safe()
 if problem:
@@ -28,6 +28,9 @@ app.include_router(integrations.entry)
 app.include_router(devices.tenant)
 app.include_router(devices.me)
 app.include_router(devices.pair)
+app.include_router(phones.router)
+app.include_router(phones.notify)
+app.include_router(phones.platform)
 
 # Every verb the web app uses; a verb missing here fails in the browser only, as a preflight the API never answers.
 CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
