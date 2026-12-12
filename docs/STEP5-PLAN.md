@@ -1967,6 +1967,60 @@ and PhotonConsole's side. No migration (the chain stays 0011 → 0017 → 0015 �
 **Done when:** `VOX_TEST_PROJECT=photonvox-test-s5 scripts/test-all.sh` is all green (inventory, API pure, agent, simulator, web types, web
 coverage, and the API on LXC 800 with the critical check), and every changed page has been looked at in three sizes.
 
+**As built (branch `s5/wp11`, on `lead` with WP1-WP10).** Where the build departs from the list above:
+- **Docs brought to as built:** ARCHITECTURE §14 (the four levels as built, collected once and read from storage, extensions without a
+  phone, which registrations are a phone, the A1 convention, the pinging gate, the timings, who is told what, the null rule, the two kept
+  keys `registered_extension_count` and `total_extension_count`); BUILD-GUIDE (the status table: the live agent eccbea08 with `live` since
+  2026-12-10, Step 5 built and not deployed; §5's Step 5 tables as built; Step 5's status under its done-when; §7's CRITICAL list);
+  DEPLOY.md (Step 5's checkpoints A, B and C with their steps, settings, the new service and each way back, written and not run; what the
+  next deploy changes: 0015 and 0016, the `monitor` service, `OPS_ALERT_EMAIL`, `MONITOR_ALERTS` off by default; the runbook's step 3, P1
+  and the chain with 0016; steps 9 and P6 install the repository's agent, 0.5.0 once `lead` is merged); OPERATIONS.md (§11, the monitor and
+  alerts as they run; §3's settings; §5); DEV.md (Step 5's ports and test projects; the staging helpers); `.env.example` (the monitoring and
+  alert settings by name); `contract/console-feed/README.md` (§8's change, pointing to WP10's PHOTONCONSOLE-PROPOSAL.md as its copy of
+  record). This plan's and `rules.py`'s and `classify.py`'s "agent 0.2.0" now say 0.3.0 or later (WP3 as built). **Not here:** ENGINE.md
+  (what staging pings and runs is recorded after §6, by the lead: STEP5-STAGING S10) and the BUILD-LOG entry (the lead's, with §6).
+- **WP10's hand-off, the throttle** (`app/throttle.Throttle`, used by pairing, enrollment, the feed, Check now, door calls, the
+  directory's notices and sign-in's resolve, all in FastAPI's threadpool): each `allow()` holds one lock from reading the clock to recording
+  the hit, the sweep included. `tests/unit/test_throttle.py`: new keys from 8 threads while the sweep runs, one key from 8 threads as its
+  hits age out, and two threads at once on a key with one hit aged out and one in the window (a deque that hands the interpreter over
+  between reading the oldest hit and dropping it). On the code before, all three failed on every run ("dictionary changed size during
+  iteration"; both requests let through past the limit).
+- **WP9's hand-off, `/v1/summary`'s line across organizations** was cached 30 s on `("person", id)`: it is now keyed on the person and,
+  for each organization they reach, `summary._reach` (as `/monitor/customers`). `tests/api/test_monitor_pane_api.py`: within the cache, a
+  technician's grant revoked, an admin narrowed to one site and a site admin lowered to a plain user each get what they may see now; an
+  owner whose reach did not change still gets the cached answer. On the person-only key it failed (the revoked technician heard "5 of 5
+  phones online across 2 organizations").
+- **Found beside it and fixed:** `summary._cached` and `monitor._cached` (WP9) swept their caches unlocked, the race WP10's review fixed in
+  the feed's: both now keep and drop answers under a lock (the answer still built outside it). `tests/unit/test_route_caches.py` failed on
+  every run before (RuntimeError or KeyError) and passes now.
+- **The staging verification, prepared and never run** (no host but LXC 800's test projects touched): docs/STEP5-STAGING.md, S1-S10
+  command by command. Its helpers, each tested: `scripts/dev-stack.sh seed-s5` (`api/scripts/dev_s5_seed.py`: "Step 5 test (dev)",
+  s5.vox.test, unit and API tests), `engine/staging/step5/` (`phones.sh`, `monitor.yml`, `records.sql`, `usage_check.py`;
+  `engine/tests/test_step5_staging.py`). Where code reality differs from §6: staging's `internal` already has FusionPBX's
+  `all-reg-options-ping` on (SPIKES §2e), so S3 shortens the interval (`ping-mean-interval`, by rescan; S5's measured time shows whether
+  the rescan applied it); staging runs vox-agent 0.5.0 since GATE A1, so S4 is a read; S5's organization uses the dev stack's existing,
+  non-simulated staging instance (not a second record; its mail runs either way); site B's phones are 321 and 322 (311 is a service
+  number, which validation refused); the phones sit on the demo simulator's routed network, so CT 610 needs no new route; S7 stops the
+  agent for 4 minutes (`BLIND_AFTER_S` is 180 s); S8's 911 record gives two emails (the owner's and Photon staff's copy, WP7); the
+  per-phone alert is tried off before on, and S6's 45-second blip before the long outage, so no re-announcement hold passes a test by itself.
+- **Found, for the lead or Connor:**
+  - Decision 5 says the demo's seed marks every demo endpoint expected; `manage demo seed` marks none, so the demo's conference room reads
+    "without a phone", not offline (STEP5-STAGING S9).
+  - vox-gateway registers with the User-Agent `PhotonVox-gateway/<version>`, with no `device=<id>` (§7's convention). It is classed `app`
+    (the `apps` profile, and the table matches without case), but the `app` provider cannot join a registration to its device.
+  - FusionPBX's default turns `all-reg-options-ping` on; if CT 600 kept its defaults it pings too, at FreeSWITCH's default interval (§9 #2
+    is still the check).
+  - WP1's departure (2) is still open; ARCHITECTURE §14 states it as it stands.
+  - `scripts/rehearse-deploy.sh` is still not run (it builds images on LXC 800).
+- **Done-when:** no page changed in WP11 (the web is untouched), so there was nothing to look at in three sizes.
+- **Full run** (2026-12-12, on the tree of commit 254eb5d): `VOX_TEST_DIR=/root/vox-test/wp11 VOX_TEST_PROJECT=photonvox-test-wp11
+  scripts/test-all.sh` all green: inventory parsers, the LXC 800 guards (60), the API's pure tests (1795 passed, 3 skipped), the agent 129,
+  the simulator 17, the engine scripts 166 (`test_step5_staging.py` among them), vox-gateway with its coverage gate, `@photonvox/calling`
+  1083, the web's types and 616 tests at 99.05 / 93.88 / 98.56 / 99.5 (nothing lowered), and the API on LXC 800 with `COVERAGE=1`: 2523
+  passed, 7 skipped, all 36 CRITICAL modules at 100% line and branch. Before it, on LXC 800 in the same project: the summary, pane and
+  customers API tests (46 passed), the new across-organizations test alone against the person-only key (failed) and the seed's API tests
+  (8 passed).
+
 **Deploy checkpoint B** (alerts) follows WP7, with `MONITOR_ALERTS=staff` for a shadow week.
 
 ---
