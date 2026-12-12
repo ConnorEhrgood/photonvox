@@ -12,6 +12,7 @@
 #                   /root/vox-test/smoke by default), /root/vox-test/suite for photonvox-test.
 # The run passes only if it ends with "smoke: every check passed", so a run cut short can never pass silently.
 # Ships api/, web/, packages/ and the root .dockerignore: the web image builds from the repo root, as in production (docs/A1-PLAN.md P0).
+# Checks the API, the web app, and the worker and the monitor healthy beside each other (the monitor's pass written to monitor_state).
 # Passwords are made on LXC 800 for this run only and never printed. The stack runs as "development" (no directory to connect to yet).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -69,11 +70,23 @@ web_index=\$(curl -s http://127.0.0.1:$WEB_PORT/ | grep -c 'id=.root.' || true)
 web_headers=\$(curl -sI http://127.0.0.1:$WEB_PORT/ | grep -ci '^\(content-security-policy\|permissions-policy\|x-frame-options\):' || true)
 echo "web on 8080 (inside): \$([ \$web_ok = 1 ] && echo answers || echo 'no answer')"
 echo "web from outside: \$web_code  index: \$web_index  security headers: \$web_headers of 3"
-sleep 35
+# The worker and the monitor beside it (docs/STEP5-PLAN.md WP5): each healthy (its heartbeat file fresh), and the monitor has written its
+# pass to monitor_state as vox_system. Their first healthcheck runs 30 s after they start.
+health() { docker compose -p $PROJECT ps --format '{{.Health}}' "\$1" 2>/dev/null; }
+for i in \$(seq 1 45); do
+  [ "\$(health worker)" = healthy ] && [ "\$(health monitor)" = healthy ] && break
+  sleep 2
+done
 docker compose -p $PROJECT ps --format '{{.Service}} {{.State}} {{.Health}}'
+beat=\$(docker compose -p $PROJECT exec -T db psql -U photonvox -d photonvox -tAc "select count(*) from monitor_state where last_cycle_at > now() - interval '2 minutes'" < /dev/null | tr -d '[:space:]' || true)
+echo "monitor: \$(health monitor), its last pass written: \$beat  lock held: \$(docker compose -p $PROJECT exec -T db psql -U photonvox -d photonvox -tAc "select count(*) from pg_locks where locktype = 'advisory'" < /dev/null | tr -d '[:space:]')"
+echo "monitor user: \$(docker compose -p $PROJECT exec -T monitor id -u)  read-only root: \$(docker compose -p $PROJECT exec -T monitor sh -c 'touch /app/x 2>&1 || true' | grep -c 'Read-only')"
+docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' \$(docker compose -p $PROJECT ps -q worker monitor api)
 echo "api user: \$(docker compose -p $PROJECT exec -T api id -u)  read-only root: \$(docker compose -p $PROJECT exec -T api sh -c 'touch /app/x 2>&1 || true' | grep -c 'Read-only')"
 echo "web user: \$(docker compose -p $PROJECT exec -T web id -u)  read-only root: \$(docker compose -p $PROJECT exec -T web sh -c 'touch /usr/share/nginx/html/x 2>&1 || true' | grep -c 'Read-only')"
 [ \$ok = 1 ] || { docker compose -p $PROJECT logs --tail 40 api; exit 1; }
+[ "\$(health worker)" = healthy ] && [ "\$(health monitor)" = healthy ] && [ "\$beat" = 1 ] \\
+  || { echo "the worker or the monitor is not healthy" >&2; docker compose -p $PROJECT logs --tail 40 worker monitor; exit 1; }
 [ \$web_ok = 1 ] && [ "\$web_code" = 200 ] && [ "\$web_index" = 1 ] && [ "\$web_headers" = 3 ] \\
   || { echo "the web check failed" >&2; docker compose -p $PROJECT logs --tail 40 web; exit 1; }
 echo "smoke: every check passed"

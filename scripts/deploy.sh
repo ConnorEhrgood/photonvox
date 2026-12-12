@@ -3,7 +3,7 @@
 #   scripts/deploy.sh
 # The host gets exactly a commit (git archive), never this folder's local files; its .env exists only there and is never overwritten or deleted.
 # The shared proxy is not touched: PhotonVox's containers are recreated on vox-edge, where the proxy already is. Migrations run in the stack's
-# one-shot `migrate` service before the API and worker start.
+# one-shot `migrate` service before the API, the worker and the monitor start.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 HOST=${VOX_HOST:-prod}; DEST=/opt/photon/vox
@@ -28,6 +28,11 @@ for i in $(seq 1 60); do
   echo "waiting: $n version(s) queued or being published"; sleep 5
 done
 ssh "$HOST" "cd $DEST && BUILD_SHA=$SHA $C up -d --build --remove-orphans 2>&1 | tail -8 && $C ps --format '{{.Service}} {{.State}} {{.Health}}'"
+# The monitor (docs/STEP5-PLAN.md decision 1) needs no wait before it is recreated: what its next pass needs is in the database, and its
+# advisory lock passes to the new container when the old one stops. It is healthy once it has made passes (its first healthcheck runs 30 s
+# after it starts); the worker emails staff (OPS_ALERT_EMAIL) if it never does.
+for i in $(seq 1 24); do [ "$(ssh "$HOST" "cd $DEST && $C ps --format '{{.Health}}' monitor")" = healthy ] && break; sleep 5; done
+ssh "$HOST" "cd $DEST && $C ps --format '{{.Service}} {{.State}} {{.Health}}' monitor"
 for i in $(seq 1 20); do curl -fsS -o /dev/null https://api.vox.photonind.com/healthz && break; sleep 3; done
 curl -s -o /dev/null -w "api %{http_code}\n" https://api.vox.photonind.com/healthz
 curl -s -o /dev/null -w "web %{http_code}\n" https://vox.photonind.com/

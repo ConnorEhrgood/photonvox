@@ -85,10 +85,13 @@ STARTED=$(docker inspect -f '{{.State.StartedAt}}' $P)
 echo "== PhotonVox's stack (docker-compose.prod.yml)"
 docker network create --label photon.product=vox vox-edge > /dev/null
 if ! $C up -d --build --quiet-pull > up.out 2>&1; then tail -30 up.out; cleanup; exit 1; fi
-for i in $(seq 1 30); do [ "$($C ps --format '{{.Health}}' api)" = healthy ] && [ "$($C ps --format '{{.Health}}' web)" = healthy ] && break; sleep 3; done
+for i in $(seq 1 30); do [ "$($C ps --format '{{.Health}}' api)" = healthy ] && [ "$($C ps --format '{{.Health}}' web)" = healthy ] \
+  && [ "$($C ps --format '{{.Health}}' monitor)" = healthy ] && break; sleep 3; done
 check "api healthy" "$($C ps --format '{{.Health}}' api)" healthy
 check "web healthy" "$($C ps --format '{{.Health}}' web)" healthy
 check "worker running" "$($C ps --format '{{.State}}' worker)" running
+check "monitor healthy (STEP5-PLAN WP5)" "$($C ps --format '{{.Health}}' monitor)" healthy
+check "  its pass written" "$($C exec -T db psql -U photonvox -d photonvox -tAc "select count(*) from monitor_state where last_cycle_at > now() - interval '2 minutes'" < /dev/null)" 1
 check "migrations ran" "$($C ps -a --format '{{.State}} {{.ExitCode}}' migrate)" "exited 0"
 check "no host ports published" "$(docker ps --filter label=com.docker.compose.project=photonvox-rehearsal --format '{{.Ports}}' | grep -c '0.0.0.0\|127.0.0.1')" 0
 check "vox-api and vox-web on vox-edge" "$(docker network inspect vox-edge -f '{{range .Containers}}{{.Name}} {{end}}' | tr ' ' '\n' | grep -c 'photonvox-rehearsal-\(api\|web\)-1')" 2
@@ -113,7 +116,8 @@ check "  a 3 MB body is refused by the proxy" "$(head -c 3000000 /dev/zero | cur
 check "  the page may call the directory's API (the app switcher)" "$(curl -skI --resolve vox.photonind.com:18443:127.0.0.1 https://vox.photonind.com:18443/ | grep -ci '^content-security-policy:.*https://api.account.photonind.com')" 1
 check "  the summary answers the dashboard's preflight" "$(curl -sk -o /dev/null -w '%{http_code}' --resolve api.vox.photonind.com:18443:127.0.0.1 -X OPTIONS -H 'Origin: https://account.photonind.com' -H 'Access-Control-Request-Method: GET' https://api.vox.photonind.com:18443/v1/summary)" 204
 check "  the summary without a token is 401" "$(curl -sk -o /dev/null -w '%{http_code}' --resolve api.vox.photonind.com:18443:127.0.0.1 https://api.vox.photonind.com:18443/v1/summary)" 401
-check "  migrations at 0008" "$($C exec -T db psql -U photonvox -d photonvox -tAc 'select version_num from alembic_version' < /dev/null)" 0008
+HEAD=$($C run --rm -T --no-deps migrate alembic heads 2> /dev/null | awk 'NR == 1 {print $1}')
+check "  migrations at the image's head ($HEAD)" "$($C exec -T db psql -U photonvox -d photonvox -tAc 'select version_num from alembic_version' < /dev/null)" "$HEAD"
 check "  CORS for the web app's origin" "$(curl -skI --resolve api.vox.photonind.com:18443:127.0.0.1 -X OPTIONS -H 'Origin: https://vox.photonind.com' -H 'Access-Control-Request-Method: GET' https://api.vox.photonind.com:18443/healthz | grep -ci '^access-control-allow-origin: https://vox.photonind.com')" 1
 
 echo "== the nightly backup's lines (proposed for backup-host.sh)"
