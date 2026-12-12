@@ -27,12 +27,10 @@ type call struct {
 	org      string // the device's organization when the call was made (logs read it without the lock)
 	incoming bool
 	// emergency: a call D15 never lets the gateway end (limits.Emergency.Kept: 911 or 933 as FreeSWITCH's emergency route takes them), not
-	// the broader match that only exempts a call from the limits.
+	// the broader match that only exempts a call from the limits. Its requests take the session's urgent lane (Engine.Urgent), never
+	// waiting behind the device's others.
 	emergency bool
-	// urgent: an emergency number as the limits' broad match has it (the call skipped the limits). Its requests take the session's urgent
-	// lane (Engine.Urgent), never waiting behind the device's others.
-	urgent bool
-	state  string
+	state     string
 
 	// order puts what the device is told of a call's answer before what it is told of the call's end, and makes sure the dialog of an
 	// answer that crossed FreeSWITCH's BYE is forgotten: place and ring hold it while they record the answer, the BYE's handler while it

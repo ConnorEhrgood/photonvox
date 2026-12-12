@@ -338,10 +338,10 @@ func (s *Session) readLoop() {
 // urgentLane says whether m goes to the urgent lane (docs/A1-PLAN.md P6c): a request of an emergency call is never queued behind the
 // device's other requests, which the worker handles one at a time and some of which wait on FreeSWITCH or vox-agent for seconds (a
 // transfer's result, a park's look at the lot, a re-INVITE, a cold presence watch). The engine says which calls are emergency calls
-// (Engine.Urgent: a call to an emergency number, or a request naming one it holds); every later request naming a call that went to the
-// urgent lane goes there too, so one call's requests are still handled in the order the device sent them, on one lane. An ice request
-// goes there too: it waits on nothing and changes nothing, and a device may ask for fresh servers before it places a call (the browser
-// client does when its servers are older than 90% of their TTL). Every other request keeps the one order of the worker.
+// (Engine.Urgent: a call to a number FreeSWITCH's emergency route takes, or a request naming one it holds); every later request naming a
+// call that went to the urgent lane goes there too, so one call's requests are still handled in the order the device sent them, on one
+// lane. An ice request goes there too: it waits on nothing and changes nothing, and a device may ask for fresh servers before it places a
+// call (the browser client does when its servers are older than 90% of their TTL). Every other request keeps the one order of the worker.
 func (s *Session) urgentLane(m protocol.Message) bool {
 	if _, ice := m.Body.(protocol.ICERequest); ice {
 		return true

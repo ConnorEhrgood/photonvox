@@ -190,3 +190,57 @@ func TestOrdinaryRequestsWaitTheirTurnBehindATransfer(t *testing.T) {
 	b.eventually("the new call's INVITE", func() bool { return len(b.fs.Invites()) > invites })
 	b.eventually("the calls are up or gone", func() bool { return len(b.engine.Calls(ada.id)) == 1 })
 }
+
+// Only a call FreeSWITCH's emergency route takes is put on the urgent lane (limits.Emergency.Kept), never one the limits' broad match lets
+// through (P6c review, 2026-12-12): 112, 1911 to 7911, 1933 to 7933 and *NN before one of them may be colleagues' extensions (vox-api
+// numbers new extensions from 100, so an organization's 13th is 112), and such a call can be transferred, parked and held. Each wait of
+// one ran on the urgent lane, and a real 911 call sent meanwhile waited behind it, as before P6c (the review's probe: 4.0 s behind a
+// transfer of a call to 112, 2.0 s behind a park, 3.0 s behind a hold, which @photonvox/calling sends before every dial).
+func TestA911CallNeverWaitsBehindACallToAColleaguesExtension(t *testing.T) {
+	const slow = 1500 * time.Millisecond
+	b := newBed(t, func(o *bedOptions) { o.timings.ParkWait = 3 * time.Second })
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+
+	// A blind transfer of a call to 112 whose target answers after 1.5 s.
+	b.fs.SetReferFinalDelay(slow)
+	id, _ := b.answered(d, "112")
+	sent := time.Now()
+	transferred := send(t, d, protocol.Transfer{CallID: id, To: "202"})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 1 })
+	b.emergencyNow(d, transferred)
+	if a := <-transferred; !a.OK || time.Since(sent) < slow {
+		t.Fatalf("the transfer's ack after %v: %+v", time.Since(sent), a.Error)
+	}
+	b.idle(ada)
+
+	// A park of a call to 1911 that reaches the lot after 1.5 s.
+	b.fs.SetParkDelay(slow)
+	id, _ = b.answered(d, "1911")
+	sent = time.Now()
+	parked := send(t, d, protocol.Park{CallID: id})
+	b.eventually("the REFER is out", func() bool { return len(b.fs.Refers()) == 2 })
+	b.emergencyNow(d, parked)
+	if a := <-parked; slotOf(t, a) == "" || time.Since(sent) < slow {
+		t.Fatalf("the park's ack after %v: %+v", time.Since(sent), a.Result)
+	}
+	b.idle(ada)
+
+	// A hold of a call to *67112 whose re-INVITE FreeSWITCH answers after 1.5 s.
+	id, leg := b.answered(d, "*67112")
+	b.fs.SetReinviteDelay(slow)
+	sent = time.Now()
+	held := send(t, d, protocol.Reoffer{CallID: id, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"})
+	b.emergencyNow(d, held)
+	if a := <-held; !a.OK || time.Since(sent) < slow {
+		t.Fatalf("the hold's ack after %v: %+v", time.Since(sent), a.Error)
+	}
+	b.fs.SetReinviteDelay(0)
+	if a := request(d, protocol.Bye{CallID: id}); !a.OK {
+		t.Fatalf("bye %+v", a.Error)
+	}
+	<-leg.Ended()
+	b.idle(ada)
+}

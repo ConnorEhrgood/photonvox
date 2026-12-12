@@ -30,9 +30,10 @@ type Engine interface {
 	// Queued(ctx) says how long m waited behind the device's earlier messages. It is called from two workers of a session at once: the
 	// urgent lane's (Urgent) and the other's; each lane's requests come one at a time, in order.
 	Handle(ctx context.Context, s *Session, m protocol.Message) (protocol.AckResult, *protocol.Error)
-	// Urgent says whether m, which names a call, is an emergency call's request: a call to an emergency number, or a request naming a call
-	// the engine holds as one (one a newer session resumed). Such requests are handled on a lane of their own, never behind the device's
-	// other requests (docs/A1-PLAN.md P6c). Called by the session's read loop, so it must not block.
+	// Urgent says whether m, which names a call, is an emergency call's request: a call to a number FreeSWITCH's emergency route takes
+	// (only that: never a number that may be a colleague's extension, such as 112 or 1911, whose transfer, park or hold would then wait on
+	// the lane), or a request naming a call the engine holds as one (one a newer session resumed). Such requests are handled on a lane of
+	// their own, never behind the device's other requests (docs/A1-PLAN.md P6c). Called by the session's read loop, so it must not block.
 	Urgent(s *Session, m protocol.Message) bool
 	// Revoke ends a signed-out device's calls except an emergency call in progress (D15), and unregisters it. It reports whether an
 	// emergency call is still up; the engine then calls Hub.CallsEnded when it ends.
