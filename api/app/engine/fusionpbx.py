@@ -135,6 +135,12 @@ class Adoption:
     # `protected`, from the document), and back on exactly as they were in one without, so an undo is a real undo. Never deleted.
     retire: Sequence[str] = ()                                           # v_dialplans ids
     retired_rows: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)   # "table:id" -> the row as it was (the dial plans and their details)
+    # Hand-built dial plans PhotonVox manages exactly as they are (`manage import-routes-apply`; HUEPC's Emergency-911 since 2026-12-12): each
+    # dial plan and its details, every column as read from the engine then. Emitted in every build, whatever the version (an undo to an
+    # earlier version never drops, so never deletes, them), so a publish puts back a row that was changed or removed, and the drift check
+    # compares them like any row PhotonVox writes. Never generated, never checked against PhotonVox's own dial plan rules (check_xml):
+    # they are the engine's own rows, kept byte for byte.
+    kept: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # "table:id" -> the row
 
 
 @dataclass
@@ -362,6 +368,10 @@ class _Builder:
             row = {**self.a.retired_rows[f"v_dialplans:{uid}"]}
             row["dialplan_enabled"] = False if self.p.get("protected") else row.get("dialplan_enabled")
             self.b.rows["v_dialplans"].append(row)
+        for k in sorted(self.a.kept):              # managed exactly as they are, in every version; a put-back clears the domain's dial plans
+            table, uid = k.split(":", 1)
+            self.b.rows[table].append({c: v for c, v in self.a.kept[k].items() if c not in AUDIT})
+            self.b.row_cache[(table, uid)] = [f"dialplan.{self.domain}"]
         domain_wide = changed or self.p.get("protected") or self.a.retire
         self.b.cache = sorted(set(keep) | ({f"dialplan.{self.domain}"} if domain_wide else set()))
         for table in TABLES:

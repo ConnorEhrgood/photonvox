@@ -222,9 +222,11 @@ def test_publish_adds_the_domain_once_then_writes_and_clears_the_cache(eng):
     agent = FakeAgent()
     first = publish.publish(eng, agent, plan(), TARGET)
     assert agent.calls[:3] == ["backup", "add", ("cache", len(first.cache))]
-    with eng.connect() as c:          # FusionPBX's standard dial plans for this domain only, then PhotonVox's
-        assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and app_uuid = 'e944af7e-8fcc-429b-a32f-0dcdce1585d8' "
-                              "and dialplan_enabled = false"), {"d": DOMAIN}).scalar() == 1      # eavesdrop: there, and switched off
+    with eng.connect() as c:          # FusionPBX's standard dial plans for this domain only (never eavesdrop: EXCLUDED), then PhotonVox's
+        assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and app_uuid = 'e944af7e-8fcc-429b-a32f-0dcdce1585d8'"),
+                         {"d": DOMAIN}).scalar() == 0
+        assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and app_uuid = '3cc8363d-5ce3-48aa-8ac1-143cf297c4f7'"),
+                         {"d": DOMAIN}).scalar() == 1                                               # valet park: there
     agent.calls.clear()
     publish.publish(eng, agent, plan(), TARGET, first.manifest)
     assert agent.calls == [("cache", len(first.cache))]

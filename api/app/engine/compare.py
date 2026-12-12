@@ -143,12 +143,17 @@ PROBES = ("2125550123", "12125550123", "+12125550123", "8005550100", "1800555010
           "8095550100", "3405550100", "7875550100", "211", "411", "511", "611", "711", "811", "988", "311", "011442079460000", "911", "933", "9911")
 
 
-def _cond_value(field: str, number: str, caller: str, toll_allow: str) -> str:
-    return {"destination_number": number, "caller_id_number": caller, "${user_exists}": "false", "${call_direction}": "",
+# FusionPBX's global `user_exists` dial plan (order 10) sets ${user_exists}; a dial plan FreeSWITCH reaches before it sees it empty (found
+# 2026-12-12 on the restored copy of the live engine: HUEPC's hand-built Emergency-911, order 5, tests it and so never takes a call).
+USER_EXISTS_ORDER = 10
+
+
+def _cond_value(field: str, number: str, caller: str, toll_allow: str, known: bool = True) -> str:
+    return {"destination_number": number, "caller_id_number": caller, "${user_exists}": "false" if known else "", "${call_direction}": "",
             "${toll_allow}": toll_allow, "${photonvox_synthetic}": "", "${loopback_leg}": ""}.get(field, "")
 
 
-def _evaluate(xml: str, number: str, caller: str, toll_allow: str) -> Optional[str]:
+def _evaluate(xml: str, number: str, caller: str, toll_allow: str, known: bool = True) -> Optional[str]:
     """What one FusionPBX dial plan (extension XML) does with a call out, or None when it does not take it: conditions in order, a failing one
     ends the extension unless break="never"; break="on-true" ends it at the first that holds (the block route's categories)."""
     import xml.etree.ElementTree as ET
@@ -167,7 +172,7 @@ def _evaluate(xml: str, number: str, caller: str, toll_allow: str) -> Optional[s
             ok = True
         else:
             try:
-                m = re.search(expr or "", _cond_value(field or "", number, caller, toll_allow))
+                m = re.search(expr or "", _cond_value(field or "", number, caller, toll_allow, known))
             except re.error:
                 m = None
             ok = m is not None
@@ -195,7 +200,8 @@ def _evaluate(xml: str, number: str, caller: str, toll_allow: str) -> Optional[s
 
 def outbound(rows: Rows, domain_uuid: str, domain_name: str, caller: str, numbers: Tuple[str, ...] = PROBES) -> Dict[str, str]:
     """For each number, the dial plan that takes a call to it from extension `caller` (with that extension's call classes) and what it does,
-    from the domain's enabled dial plans in their order. Read only."""
+    from the domain's enabled dial plans in their order (one ordered before FusionPBX's global user_exists sees ${user_exists} empty, as
+    FreeSWITCH does). Read only."""
     plans = sorted((r for k, r in rows.items() if k.startswith("v_dialplans:") and r.get("domain_uuid") == domain_uuid
                     and r.get("dialplan_context") == domain_name and r.get("dialplan_enabled") in (True, "true", "t")),
                    key=lambda r: (int(r.get("dialplan_order") or 0), r.get("dialplan_name") or ""))
@@ -205,7 +211,7 @@ def outbound(rows: Rows, domain_uuid: str, domain_name: str, caller: str, number
     for n in numbers:
         out[n] = "no route (the call fails)"
         for p in plans:
-            got = _evaluate(p.get("dialplan_xml") or "", n, caller, toll)
+            got = _evaluate(p.get("dialplan_xml") or "", n, caller, toll, int(p.get("dialplan_order") or 0) > USER_EXISTS_ORDER)
             if got:
                 out[n] = f"{p.get('dialplan_name')} (order {p.get('dialplan_order')}): {got}"
                 break

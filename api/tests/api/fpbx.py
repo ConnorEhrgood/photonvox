@@ -11,7 +11,8 @@ from app.engine.fusionpbx import KEYS, TABLES, Target
 from tests.unit.test_compiler import plan
 
 SCHEMA = "fpbx_test"
-EXTRA = {"v_extensions": "forward_all_enabled boolean, do_not_disturb text"}     # set by phone users (feature codes), never by PhotonVox
+EXTRA = {"v_extensions": "forward_all_enabled boolean, do_not_disturb text, number_alias text"}   # set by phone users (feature codes) or by
+# hand (an alias), never by PhotonVox
 
 
 def _type(col, values):

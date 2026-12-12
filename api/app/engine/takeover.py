@@ -13,7 +13,7 @@ import decimal
 import uuid
 from typing import Any, Dict, List, Mapping, Optional
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.compiler.compile import CompileError, Context, compile_plan
@@ -139,8 +139,10 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
     if not site or not upstream:
         raise TakeoverError("the phone system has no site, or the instance no upstream")
     proof = prove(export, str(ps.id), site, upstream)
-    kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows", "outside")}
-    ps.adoption, ps.draft = {**proof["adoption"], **kept}, proof["document"]
+    kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows", "outside", "kept")}
+    # A hand-built dial plan PhotonVox keeps (import-routes-apply) is managed, not a watched extra, whatever the importer finds.
+    extras = {k: v for k, v in proof["adoption"]["extras"].items() if k not in (kept.get("kept") or {})}
+    ps.adoption, ps.draft = {**proof["adoption"], "extras": extras, **kept}, proof["document"]
     db.flush()
     return {"objects": proof["objects"], "rows": proof["rows"], "extras": proof["extras"], "understanding": proof["understanding"],
             "report": proof["report"]}
@@ -215,3 +217,93 @@ def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) 
     ps.adoption = _retiring(ps.adoption or {}, export, ids)
     ps.draft = {**(ps.draft or {}), "protections": True}
     return {"protections": True, "retire": names}
+
+
+# ---- hand-built dial plans managed exactly as they are (HUEPC's Emergency-911: docs/DEPLOY.md, "HUEPC: the 911 route managed") ----
+
+def kept_rows(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) -> Dict[str, Dict[str, Any]]:
+    """The rows ("table:id" -> row) of the hand-built dial plans named and of their details, as read now. Each must be one of the
+    adoption's watched extras of this domain (never a dial plan PhotonVox builds, retires or keeps already, never another domain's), named
+    once, and every detail must carry this domain (the writer touches nothing of another domain or of none)."""
+    if not names:
+        raise TakeoverError("name at least one hand-built dial plan")
+    D = export["domain"]["domain_uuid"]
+    extras = {k.split(":", 1)[1] for k in (ps.adoption or {}).get("extras", {}) if k.startswith("v_dialplans:")}
+    dps = [r for r in export["tables"].get("v_dialplans") or [] if r.get("domain_uuid") == D and r["dialplan_uuid"] in extras]
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in names:
+        found = [r for r in dps if r["dialplan_name"] == name]
+        if len(found) != 1:
+            raise TakeoverError(f"not one hand-built dial plan of this domain: {name} ({len(found)} found)")
+        dp = found[0]
+        out[f"v_dialplans:{dp['dialplan_uuid']}"] = dict(dp)
+        for det in export["tables"].get("v_dialplan_details") or []:
+            if det["dialplan_uuid"] != dp["dialplan_uuid"]:
+                continue
+            if det.get("domain_uuid") != D:
+                raise TakeoverError(f"{name}: a detail of it carries no domain or another one (as FusionPBX's screens sometimes leave them): "
+                                    "PhotonVox writes only rows of the domain, so it cannot keep this dial plan")
+            out[f"v_dialplan_details:{det['dialplan_detail_uuid']}"] = dict(det)
+    return out
+
+
+def _keeping(adoption: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """The adoption with these rows kept (managed as they are) and no longer watched as hand-built extras."""
+    extras = {k: v for k, v in (adoption.get("extras") or {}).items() if k not in rows}
+    return {**adoption, "kept": {**(adoption.get("kept") or {}), **rows}, "extras": extras}
+
+
+def import_routes_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any, names: List[str], caller: str) -> Dict[str, Any]:
+    """The hand-built dial plans named, kept, as a dry run against the engine as it is now (read): the rows PhotonVox would manage, what the
+    next publish of the draft would write with them (for a domain whose engine holds what is published: nothing at all), and where a call
+    out to each test number goes now and after (read from the dial plans, never called). Nothing is written, here or on the engine."""
+    from app.engine import service
+    export = read_domain(conn, ps.domain_name)
+    rows = kept_rows(ps, export, names)
+    real = ps.adoption
+    ps.adoption = _keeping(real or {}, rows)                    # for this build only; restored below
+    try:
+        try:
+            plan = compile_plan(Document.model_validate(ps.draft), service.context(db, ps, instance))
+        except CompileError as e:
+            raise TakeoverError(f"the draft does not compile: {e.problems[0].message}") from None
+        b = fusionpbx.build(plan, service.target(ps, instance))
+    finally:
+        ps.adoption = real
+    live = compare.live_rows(export)
+    diff = compare.rows_diff(b, live)
+    D, name = export["domain"]["domain_uuid"], export["domain"]["domain_name"]
+    now, after = compare.outbound(live, D, name, caller), compare.outbound({**live, **compare.as_rows(b)}, D, name, caller)
+    new, changed = compare.summary(diff)
+    return {"kept": sorted(names), "dialplans": sum(k.startswith("v_dialplans:") for k in rows),
+            "details": sum(k.startswith("v_dialplan_details:") for k in rows),
+            "kept_rows_the_publish_would_write": sorted(d["table"] + ":" + d["id"] for d in diff if f"{d['table']}:{d['id']}" in rows),
+            "new_rows": new, "changed_rows": changed,
+            "calls_out": {n: {"now": now[n], "after": after[n]} for n in now}, "calls_out_unchanged": now == after}
+
+
+def import_routes_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str]) -> Dict[str, Any]:
+    """Keep the hand-built dial plans named, as they are now (managed from now on; no longer watched). Nothing is written to the engine."""
+    rows = kept_rows(ps, export, names)
+    ps.adoption = _keeping(ps.adoption or {}, rows)
+    return {"kept": sorted(names), "rows": len(rows)}
+
+
+def import_routes_undo(db: Session, ps: PhoneSystem, names: List[str]) -> Dict[str, Any]:
+    """Back to watched: the kept dial plans named, and their details, become hand-built extras again (hashed as PhotonVox kept them), and
+    their records of what the last publish wrote are dropped, so no later publish removes them from the engine. Nothing is written there."""
+    from app.engine.service import extra_hash
+    from app.models import EngineObject
+    kept = dict((ps.adoption or {}).get("kept") or {})
+    ids = {r["dialplan_uuid"] for k, r in kept.items() if k.startswith("v_dialplans:") and r.get("dialplan_name") in names}
+    found = {kept[f"v_dialplans:{u}"]["dialplan_name"] for u in ids}
+    if not names or set(names) - found:
+        raise TakeoverError(f"not a dial plan PhotonVox keeps here: {', '.join(sorted(set(names) - found)) or '(none named)'}")
+    back = {k: r for k, r in kept.items() if r.get("dialplan_uuid") in ids}
+    ps.adoption = {**ps.adoption, "kept": {k: r for k, r in kept.items() if k not in back},
+                   "extras": {**(ps.adoption.get("extras") or {}), **{k: extra_hash(r) for k, r in back.items()}}}
+    for k in back:
+        table, uid = k.split(":", 1)
+        db.execute(delete(EngineObject).where(EngineObject.phone_system_id == ps.id, EngineObject.table_name == table,
+                                              EngineObject.object_uuid == uuid.UUID(uid)))
+    return {"watched_again": sorted(names), "rows": len(back)}

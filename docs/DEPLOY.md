@@ -48,9 +48,10 @@ A new customer's FusionPBX domain is added by PhotonVox itself, for that domain 
 3. **a backup**: vox-agent `backup`, a full `pg_dump -Fc` of FusionPBX's database on the engine (`/var/lib/vox-agent/backups`, mode 600,
    the newest 10 kept, read back with `pg_restore --list`); if it fails, refused;
 4. **one repeatable-read transaction**: fingerprints of every other domain's rows (and of the rows of no domain) in the ten tables a domain
-   is made of; the domain claimed in `photonvox_managed_domain` where the engine has the scoped write role; its `v_domains` row and its 32
-   standard dial plans with 335 details; the fingerprints again; the rows read back against the contract. Any difference or error:
-   rolled back, nothing written;
+   is made of; the domain claimed in `photonvox_managed_domain` where the engine has the scoped write role; its `v_domains` row and its
+   standard dial plans: 23 with 186 details (FusionPBX's 32 and 335 without the 9 `defaults.EXCLUDED`: eavesdrop, the intercepts and the
+   others that let one person hear, join or take another's calls; since 2026-12-12); the fingerprints again; the rows read back against the
+   contract. Any difference or error: rolled back, nothing written;
 5. after the commit: vox-agent `domain/add` (the agent manages the domain from now on, beside VOX_AGENT_DOMAINS, and makes its recordings
    folders as FusionPBX does), then the fingerprints once more. If either fails or anything else changed: **undone** (the domain's rows and
    its row deleted by id and domain, `domain/remove`), and the JSON report says what changed where.
@@ -189,7 +190,7 @@ Undo: `ssh py 'pct exec 600 -- cp -p /etc/vox-agent.env.bak-add-20261212 /etc/vo
 
 **P8 The first domain added** (Step 4's demo organization, once its phone system exists in PhotonVox: Step 4's step 10 below):
 `ssh prod 'cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T api python -m app.manage add-domain <organization id>'`
-Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (32, 335), agent told, `"changed_elsewhere": []`;
+Expected: `"outcome": "created"`, steps allowed, backup (its file name and size), written (23, 186), agent told, `"changed_elsewhere": []`;
 then `manage drift <Hickory Church>` → 0. Anything else: the command has undone itself; the report says why. Undo after success:
 `manage remove-domain <organization id>` (after the phone system's own rows are off: s4's `unpublish`).
 
@@ -209,6 +210,90 @@ neither machine), or Connor's go for an unsealed one-off moved straight to a scr
 **Not prepared here (proposals):** the nightly engine backup (P9's command from cron on CT 600, or pulled by the Vultr host's nightly
 backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
 "rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
+
+## HUEPC: the 911 route managed, and the standard features (prepared 2026-12-12; NONE run). Connor's go per command.
+
+Connor approved both on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features": what they do, what was proved on the
+restored copy of live-a, and what was found: **PhotonVox's `photonvox.emergency` already carries HUEPC's 911 and 933; the hand-built
+Emergency-911 never matches, and 9911 reaches nothing**). Each command runs from the runner in `~/projects/photonvox`, on `main` once
+`huepc/managed-911-features` is merged and deployed (P1). `VOX` and `HUEPC` as below; `<Hickory Church>` is its organization id.
+
+```bash
+VOX='cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+HUEPC=<Hickory Church>
+```
+
+**H0 (read) drift 0 first:** `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"`
+Expected: `changed`, `missing`, `extra`, `hand_built_changed` all `[]` (and `outside_changed` `[]` if a baseline is kept). Anything else is a
+hand edit since the last publish: stop and look first. Undo: none (a read).
+
+**H1 (read) the 911 route kept, as a dry run:** `ssh prod "$VOX exec -T api python -m app.manage import-routes $HUEPC 101 Emergency-911"`
+Expected: `"dialplans": 1`, `"details": 12`, `"kept_rows_the_publish_would_write": []`, `"new_rows": 0`, `"changed_rows": 0`,
+`"calls_out_unchanged": true`; in `calls_out`, 911 and 933 `photonvox.emergency (order 100): bridge gateway/…/911` (`…/933`) and 9911
+`no route (the call fails)` (now and after: this is today's behavior, docs/ENGINE.md). A refusal ("not one hand-built dial plan", "carries no
+domain") or other counts: stop. Undo: none (nothing kept, nothing written).
+
+**H2 keep it:** `ssh prod "$VOX exec -T api python -m app.manage import-routes-apply $HUEPC Emergency-911"`
+Expected: `{"kept": ["Emergency-911"], "rows": 13}`. Only PhotonVox's record of HUEPC changes; nothing on CT 600.
+Undo: `ssh prod "$VOX exec -T api python -m app.manage import-routes-undo $HUEPC Emergency-911"` → `{"watched_again": ["Emergency-911"],
+"rows": 13}` (nothing on CT 600; no later publish removes the route).
+
+**H3 publish it (writes nothing), with the domain's checksums around it:**
+
+```bash
+ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-pre-h3.txt
+ssh prod "$VOX exec -T api python -m app.manage publish $HUEPC 'Emergency-911 managed as it is (nothing written)'"
+ssh py 'pct exec 600 -- bash /root/photon-changes/restore_domain.sh checksum huepc.pbx-pa.photoninfra.xyz' > ~/vox-takeover/data/checksum-post-h3.txt
+diff ~/vox-takeover/data/checksum-pre-h3.txt ~/vox-takeover/data/checksum-post-h3.txt && echo IDENTICAL
+ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
+```
+Expected: `"state": "ready"`, `"error": ""`, 7 checks all `"ok": true` (4 numbers reach their menu or extension, 19005550100 `blocked
+premium`, 911 and 933 `emergency, read`: read, never dialed); `IDENTICAL`; drift all `[]` (Emergency-911 is now compared as PhotonVox's own
+row: from here a change or a removal shows in `changed` or `missing`, and the next publish puts it back). On the restored copy: 0 rows
+written, all 119 tables identical. Undo: H2's undo (the version stays; it holds the same document as the one before).
+
+**H4 vox-agent may back up** (the standard features take a backup first; skip if P7 is done, which adds `backup` with adding domains).
+Needs P6 (vox-agent 0.4.0). Adds `backup` only, not `domain/add`:
+
+```bash
+ssh py 'set -e; pct exec 600 -- cp -p /etc/vox-agent.env /etc/vox-agent.env.bak-features-20261212
+  pct exec 600 -- bash -c "f=/etc/vox-agent.env; awk '\''!/^VOX_AGENT_OPERATIONS=/'\'' \$f > \$f.new
+    echo VOX_AGENT_OPERATIONS=status,cache/delete,check,live,backup >> \$f.new; cat \$f.new > \$f; rm \$f.new"
+  pct exec 600 -- systemctl restart vox-agent; sleep 2; pct exec 600 -- systemctl is-active vox-agent
+  pct exec 600 -- grep ^VOX_AGENT_OPERATIONS= /etc/vox-agent.env'
+```
+Expected: `active` and the operations line. P6's status read then lists `backup`. Undo: `ssh py 'pct exec 600 -- cp -p
+/etc/vox-agent.env.bak-features-20261212 /etc/vox-agent.env; pct exec 600 -- systemctl restart vox-agent'`.
+
+**H5 (read) the standard features, as a dry run:** `ssh prod "$VOX exec -T api python -m app.manage standard-features $HUEPC"`
+Expected: `"fusionpbx": "5.5.12"`, 22 entries in `add` (on: domain-variables, speed_dial, default_caller_id, user_hold_music,
+default_hold_music, page-extension, number_queue, wake-up, valet_park, valet_park_auto, call_screen, ring-group-forward; off: call-limit,
+call_block, default_language, caller_id, page, disa, valet_park_in, valet_park_out, operator, extension_queue), `"details": 178`,
+`"already_there": ["recordings"]`, `"photonvox_added_before": 0`, **`"conflicts": []`**, 9 `excluded` (eavesdrop, intercept-ext,
+group-intercept: listen-in; user_record, record_all, nway_conference, conf-xfer, bind_digit_action, provision: not sure), and 5
+`before_the_routes` lines (domain-variables, speed_dial, default_caller_id, user_hold_music, default_hold_music: continuing, they only set
+variables). Any conflict or other counts: stop. Undo: none (a read).
+
+**H6 add them:** `ssh prod "$VOX exec -T api python -m app.manage add-standard-features $HUEPC"; echo "exit $?"`
+Expected: `exit 0`, `"outcome": "added"`, steps `allowed` (agent 0.4.0, FusionPBX 5.5.12), `backup` (`<stamp>-pre-features-huepc.pbx-pa.photoninfra.xyz.dump`,
+about 4.3 MB), `written` (22 dial plans, 178 details), `cache cleared`; `"changed_elsewhere": []`. Then `manage drift $HUEPC`: all `[]`.
+Exit 1 (refused or undone): nothing is left on the engine, the report says why. Exit 3 (stuck): the rows could not be taken off again;
+run the undo below, or restore from the backup it names (`/var/lib/vox-agent/backups/`). Run again: `"already added"`, nothing written.
+Check (Connor, optional, with Hickory's okay; **never 911, 933 or 988**): a call between two desk phones, `*97` (voicemail), a call parked
+on `*5900` and picked up with the slot announced (`*5901`) from another phone.
+Undo: `ssh prod "$VOX exec -T api python -m app.manage remove-standard-features $HUEPC"` → `"outcome": "removed"`, steps `backup`,
+`removed` (22), `cache cleared`; drift all `[]`. On the restored copy that left every row of every table as before.
+
+Both H3 and H6 work with the write role held to its own domains (P5) or without it (proved both ways on the restored copy).
+
+**Found, not prepared as a change (Connor's decision):**
+- **9911 reaches nothing on HUEPC** (and Emergency-911 never matches: it runs before FusionPBX's `user_exists`). Options in docs/ENGINE.md.
+- **live-a's global dial plans** (every domain's) include `intercept-ext-polycom` (`*97<ext>`: pick up another extension's ringing call)
+  and `nb-conference` (`*30<digits>`: anyone joins that conference), both enabled. Read them: `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select dialplan_name, dialplan_order, dialplan_enabled from v_dialplans where domain_uuid is null and dialplan_name in ('\''intercept-ext-polycom'\'', '\''nb-conference'\'')"'`
+  (expected: both, orders 290 and 345, `t`). Switching them off changes both domains (and FusionPBX's
+  upgrade may put them back); not prepared here.
+- New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
+  and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 
 ## Step 4's demo on the live engine: the production steps (prepared 2026-12-12, NOT run; its domain added with `manage add-domain`)
 
@@ -261,7 +346,7 @@ per command). Order matters.
    dump, the write role held to its own domains (`gate-rw-scope.sh apply`; `add-domain` needs its grant on `v_domains`), vox-agent 0.4.0,
    and live-a's switch (`backup`, `domain/add`, `domain/remove`). HUEPC's drift 0 after each. Rollback: each step's undo there.
 10. **Agent, after Connor's go: the domain added** (P8 above): `manage add-domain <Photon's organization id>` (a backup through vox-agent,
-    the domain's row and its 32 standard dial plans for that domain only, proved to change no other domain, the agent told; undone by
+    the domain's row and its 23 standard dial plans for that domain only, proved to change no other domain, the agent told; undone by
     itself on any failure), then `manage drift <Hickory Church>` 0. Rollback: `manage remove-domain <org>` (step 11's rollback first if
     anything was published).
 11. **Agent: build and publish Photon's phone system** in the app (one user, the number ringing them, the site's 911): the publish writes only

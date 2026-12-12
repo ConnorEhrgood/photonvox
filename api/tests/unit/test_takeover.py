@@ -322,3 +322,69 @@ class _Conn:
             def mappings(self):
                 return []
         return R()
+
+
+# ---- hand-built dial plans kept exactly as they are (import-routes; HUEPC's Emergency-911, 2026-12-12) ----
+
+E911 = (f'<extension name="Emergency-911" continue="" uuid="{F._u(39)}">\n\t<condition field="${{user_exists}}" expression="false"/>\n'
+        f'\t<condition field="destination_number" expression="^9?911$">\n\t\t<action application="bridge" data="sofia/gateway/{F.GATEWAY}/911"/>\n'
+        '\t</condition>\n</extension>')
+
+
+def with_911(detail_domain=F.D):
+    """The fixture with a hand-built 911 route as HUEPC's is: order 5, details whose `enabled` FusionPBX's screens left empty."""
+    e = F.hand_built()
+    e["tables"]["v_dialplans"].append(F._dialplan(39, "Emergency-911", 5, F.OUTBOUND_APP, E911))
+    e["tables"]["v_dialplan_details"] += [{**F._detail(58, 39, "condition", "destination_number", "^9?911$", 20), "dialplan_detail_enabled": None},
+                                          {**F._detail(59, 39, "action", "bridge", f"sofia/gateway/{F.GATEWAY}/911", 30), "domain_uuid": detail_domain}]
+    return e
+
+
+class Held:
+    def __init__(self, adoption):
+        self.adoption = adoption
+
+
+def test_a_kept_dial_plan_is_built_exactly_as_read_in_every_version_and_is_no_longer_watched():
+    from app.engine import service
+    e = with_911()
+    proof = takeover.prove(e, PS, SITE, "htc")
+    rows = takeover.kept_rows(Held(proof["adoption"]), e, ["Emergency-911"])
+    assert set(rows) == {f"v_dialplans:{F._u(39)}", f"v_dialplan_details:{F._u(58)}", f"v_dialplan_details:{F._u(59)}"}
+    kept = takeover._keeping(proof["adoption"], rows)
+    assert not set(rows) & set(kept["extras"]) and len(kept["extras"]) == len(proof["adoption"]["extras"]) - 3
+    assert set(rows) <= set(service.known_rows(kept))
+    a = service.adoption(Held(kept))
+    for doc, protected in ((proof["document"], False), ({**proof["document"], "protections": True}, True)):
+        b = build_with(doc, a, protected)
+        got = compare.as_rows(b)
+        assert all(got[k] == {c: v for c, v in r.items() if c not in fusionpbx.AUDIT} for k, r in rows.items())     # byte for byte, every version
+        assert b.row_cache[("v_dialplans", F._u(39))] == [f"dialplan.{F.DOMAIN}"]
+    assert compare.rows_diff(build_with(proof["document"], a), compare.live_rows(e)) == []                    # nothing to write
+
+
+def test_only_a_watched_hand_built_dial_plan_of_the_domain_with_every_detail_in_it_is_kept():
+    e = with_911()
+    held = Held(takeover.prove(e, PS, SITE, "htc")["adoption"])
+    for names, why in (([], "name at least one"), (["Main Menu"], r"Main Menu \(0 found\)"), (["nothing"], r"nothing \(0 found\)")):
+        with pytest.raises(takeover.TakeoverError, match=why):
+            takeover.kept_rows(held, e, names)
+    with pytest.raises(takeover.TakeoverError, match="a detail of it carries no domain"):        # as the fixture's Outbound NANP
+        takeover.kept_rows(held, e, ["Outbound NANP"])
+    twice = with_911()
+    twice["tables"]["v_dialplans"].append({**F._dialplan(40, "Emergency-911", 6, F.OUTBOUND_APP, E911)})
+    with pytest.raises(takeover.TakeoverError, match=r"\(2 found\)"):
+        takeover.kept_rows(Held(takeover.prove(twice, PS, SITE, "htc")["adoption"]), twice, ["Emergency-911"])
+
+
+def test_a_dial_plan_ordered_before_fusionpbxs_user_exists_never_matches_on_it():
+    """Found on the restored copy of the live engine (2026-12-12): FreeSWITCH sets ${user_exists} in FusionPBX's global user_exists dial plan
+    (order 10), so HUEPC's Emergency-911 (order 5), which tests it, never takes a call; 911 goes to PhotonVox's emergency route, 9911 nowhere."""
+    e = with_911()
+    live = compare.live_rows(e)
+    late = F._dialplan(41, "photonvox.emergency", 100, F.OUTBOUND_APP, E911.replace("^9?911$", "^(911|933)$"))
+    live[f"v_dialplans:{F._u(41)}"] = late
+    got = compare.outbound(live, F.D, F.DOMAIN, "100", ("911", "9911"))
+    assert got["911"].startswith("photonvox.emergency (order 100)") and got["9911"] == "no route (the call fails)"
+    late["dialplan_order"] = 4
+    assert compare.outbound(live, F.D, F.DOMAIN, "100", ("911",))["911"] == "no route (the call fails)"

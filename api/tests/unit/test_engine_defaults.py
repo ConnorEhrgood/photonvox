@@ -2,6 +2,7 @@
 `upgrade.php --defaults` on a scratch engine (engine/scratch/defaults_contract.py), and the rows built from it for one domain."""
 import hashlib
 import json
+import re
 import uuid
 
 import pytest
@@ -99,3 +100,46 @@ def test_differences_from_the_contract_are_named(contract):
     fewer = [{**rows[0], "details": rows[0]["details"][1:]}] + rows[1:]
     assert defaults.compare(fewer, contract) == [f"{rows[0]['row']['dialplan_name']}: details differ ({len(rows[0]['details']) - 1} found, "
                                                  f"{len(rows[0]['details'])} in the contract)"]
+
+
+# ---- what PhotonVox never writes: the EXCLUDED dial plans (listen-in and the like; Connor, 2026-12-12) ----
+
+# The review of every one of FusionPBX 5.5.12's 32 standard per-domain dial plans: written, or never and why. A new contract (another FusionPBX
+# version) fails here until its dial plans are reviewed the same way.
+REVIEWED = {
+    "domain-variables": "written", "call-limit": "written", "call_block": "written", "speed_dial": "written", "default_language": "written",
+    "user_hold_music": "written", "caller_id": "written", "default_caller_id": "written", "default_hold_music": "written", "page": "written",
+    "page-extension": "written",            # one-way: page.lua joins the paged phone muted (flags{mute}); behind a PIN
+    "number_queue": "written", "recordings": "written", "disa": "written", "wake-up": "written", "valet_park": "written",
+    "valet_park_auto": "written", "valet_park_in": "written", "valet_park_out": "written", "operator": "written", "call_screen": "written",
+    "ring-group-forward": "written", "extension_queue": "written",
+    "eavesdrop": defaults.LISTEN_IN, "intercept-ext": defaults.LISTEN_IN, "group-intercept": defaults.LISTEN_IN,
+    "user_record": defaults.UNSURE, "record_all": defaults.UNSURE, "nway_conference": defaults.UNSURE, "conf-xfer": defaults.UNSURE,
+    "bind_digit_action": defaults.UNSURE, "provision": defaults.UNSURE,
+}
+# What lets one person hear, join or take another's call or audio, as a dial plan would run it: these applications, and these scripts.
+REACH_IN = re.compile(r'application="(eavesdrop|intercept|three_way|conference|record_session|userspy|bind_digit_action)"'
+                      r'|uuid_record|data="(eavesdrop|intercept|intercept_group|three_way)\.lua|app\.lua provision')
+
+
+def test_every_standard_dial_plan_was_reviewed_and_the_excluded_ones_are_named_by_their_fusionpbx_ids(contract):
+    by_app = {d["row"]["app_uuid"]: d["row"]["dialplan_name"] for d in contract["dialplans"]}
+    assert sorted(by_app.values()) == sorted(REVIEWED)
+    assert {a: n for a, (n, _k, _w) in defaults.EXCLUDED.items()} == {a: n for a, n in by_app.items() if REVIEWED[n] != "written"}
+    assert all(defaults.EXCLUDED[a][1] == REVIEWED[n] and defaults.EXCLUDED[a][2] for a, n in by_app.items() if a in defaults.EXCLUDED)
+
+
+def test_every_dial_plan_that_can_reach_into_anothers_call_is_excluded(contract):
+    flagged = {d["row"]["dialplan_name"] for d in contract["dialplans"] if REACH_IN.search(d["row"]["dialplan_xml"])}
+    assert flagged == {"eavesdrop", "intercept-ext", "group-intercept", "user_record", "record_all", "nway_conference", "conf-xfer",
+                       "bind_digit_action", "provision"}
+    assert flagged <= {n for n, _k, _w in defaults.EXCLUDED.values()}
+
+
+def test_what_is_written_is_the_contract_without_the_excluded(contract):
+    w = defaults.wanted(contract)
+    assert w["counts"] == {"dialplans": 23, "details": 186} and len(w["dialplans"]) == 23 and contract["counts"]["dialplans"] == 32
+    assert not {d["row"]["app_uuid"] for d in w["dialplans"]} & set(defaults.EXCLUDED)
+    assert w["fusionpbx"] == "5.5.12" and w["dialplans"] == [d for d in contract["dialplans"] if d["row"]["app_uuid"] not in defaults.EXCLUDED]
+    r = defaults.build(w, D, NAME)
+    assert not any(x in json.dumps(r.dialplans) for x in ("eavesdrop.lua", "intercept.lua", "intercept_group.lua", "record_session"))

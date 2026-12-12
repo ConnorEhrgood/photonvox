@@ -33,7 +33,7 @@ from app import audit, crypto
 from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
-from app.engine import domains, fusionpbx, instance as instance_settings, publish, upstreams, writer
+from app.engine import defaults, domains, fusionpbx, instance as instance_settings, publish, upstreams, writer
 from app.engine.compare import norm
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
@@ -323,7 +323,7 @@ def adoption(ps: PhoneSystem) -> Optional[fusionpbx.Adoption]:
         return None
     return fusionpbx.Adoption(objects={k: [tuple(x) for x in v] for k, v in a["objects"].items()}, rows=a["rows"], ids=a["ids"],
                               meanings=a["meanings"], fresh=a.get("fresh") or {}, retire=list(a.get("retire") or []),
-                              retired_rows=a.get("retired_rows") or {})
+                              retired_rows=a.get("retired_rows") or {}, kept=a.get("kept") or {})
 
 
 def target(ps: PhoneSystem, instance: PbxInstance, speech_on: bool = False) -> fusionpbx.Target:
@@ -604,7 +604,6 @@ HAND_MADE = {"v_extensions": "extension", "v_ring_groups": "ring_group_extension
 @functools.lru_cache(maxsize=1)
 def _standard_apps() -> List[str]:
     """FusionPBX's own app uuids of a domain's standard dial plans, from every reviewed contract (app/engine/defaults.py)."""
-    from app.engine import defaults
     return sorted({d["row"]["app_uuid"] for v in defaults.CONTRACTS for d in defaults.contract_for(v)["dialplans"]})
 
 
@@ -638,7 +637,9 @@ def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[s
             diff = [c for c in cols if c in w and not isinstance(w.get(c), fusionpbx.Secret) and norm(h[c]) != norm(w.get(c))]
             if diff:
                 changed.append({"table": table, "uuid": key, "columns": diff})
-    standard = _standard_apps()
+    # FusionPBX's listen-in dial plans (app/engine/defaults.py EXCLUDED, "listen-in") are not standard here unless the document switches them
+    # (a domain added before they were left out): one in the domain otherwise was added by hand, or by `upgrade.php --defaults`, and is listed.
+    standard = [a for a in _standard_apps() if defaults.EXCLUDED.get(a, ("", ""))[1] != defaults.LISTEN_IN or a in b.features]
     for table, label in HAND_MADE.items():
         ours = [r[fusionpbx.KEYS[table]] for r in b.rows[table]] + [k.split(":", 1)[1] for k in known if k.startswith(table + ":")]
         also = " and (app_uuid is null or not (app_uuid = any(cast(:std as uuid[]))))" if table == "v_dialplans" else ""
@@ -691,10 +692,12 @@ def extra_hash(row: Mapping[str, Any]) -> str:
 
 
 def known_rows(adoption: Optional[Mapping[str, Any]]) -> List[str]:
-    """A taken-over domain's rows that were there when PhotonVox adopted it ("table:id"): its objects' rows, its hand-built extras and the
-    dial plans its protections retired. Not news in a drift check (the extras are watched by their hashes instead)."""
+    """A taken-over domain's rows that were there when PhotonVox adopted it ("table:id"): its objects' rows, its hand-built extras, the
+    dial plans its protections retired and the hand-built ones it keeps. Not news in a drift check (the extras are watched by their hashes
+    instead; the kept ones are compared as PhotonVox's own)."""
     a = adoption or {}
-    return sorted(set(a.get("rows") or {}) | set(a.get("extras") or {}) | {f"v_dialplans:{u}" for u in a.get("retire") or []})
+    return sorted(set(a.get("rows") or {}) | set(a.get("extras") or {}) | {f"v_dialplans:{u}" for u in a.get("retire") or []}
+                  | set(a.get("kept") or {}))
 
 
 # What a taken-over domain's calls depend on outside its own rows (`manage watch-outside`): every dial plan of no domain (FusionPBX's global

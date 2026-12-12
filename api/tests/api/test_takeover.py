@@ -521,3 +521,130 @@ def test_the_engines_global_dial_plans_and_the_domains_recordings_are_watched_fr
         assert "v_recordings:0b5e8c1a-0000-4000-8000-00000000ee11" in service.outside_rows(c, F.D)
         c.execute(text("alter table v_recordings rename column recording_uuid to recording_id"))     # an engine without it: not watched
         assert not any(k.startswith("v_recordings:") for k in service.outside_rows(c, F.D))
+
+
+# ---- hand-built dial plans kept exactly as they are (import-routes; HUEPC's Emergency-911, 2026-12-12) ----
+
+def _insert_rows(c, table, rows):
+    for r in rows:
+        c.execute(text(f"insert into {table} ({', '.join(r)}) values ({', '.join(':' + k for k in r)})"), r)
+
+
+def test_the_911_route_kept_as_it_is_is_put_back_by_a_publish_after_a_removal_or_an_edit(client, world, instance, eng):
+    import io
+    from app import manage
+    from app.engine import takeover
+    from tests.unit.test_takeover import with_911
+    rows = with_911()["tables"]
+    with eng.begin() as c:
+        _insert_rows(c, "v_dialplans", [r for r in rows["v_dialplans"] if r["dialplan_uuid"] == F._u(39)])
+        _insert_rows(c, "v_dialplan_details", [r for r in rows["v_dialplan_details"] if r["dialplan_uuid"] == F._u(39)])
+    agent = EngineAgent(eng)
+
+    def run_(*a):
+        o = io.StringIO()
+        rc = manage.main(list(a), io.StringIO(), o, lambda i: (eng, agent))
+        return rc, json.loads(o.getvalue())
+
+    def route():
+        with eng.connect() as c:
+            dp = c.execute(text("select dialplan_name, dialplan_xml, dialplan_order, dialplan_enabled from v_dialplans where dialplan_uuid = :u"),
+                           {"u": F._u(39)}).first()
+            dets = c.execute(text("select dialplan_detail_uuid, dialplan_detail_data, dialplan_detail_enabled from v_dialplan_details "
+                                  "where dialplan_uuid = :u order by 1"), {"u": F._u(39)}).all()
+        return (tuple(dp) if dp else None, [tuple(d) for d in dets])
+
+    assert adopt(client, world, instance).status_code == 201
+    run_("publish", world.a, "the takeover")
+    as_built, before = route(), snapshot(eng)
+    rc, dry = run_("import-routes", world.a, "100", "Emergency-911")
+    assert rc == 0 and (dry["dialplans"], dry["details"], dry["kept_rows_the_publish_would_write"]) == (1, 2, [])
+    assert dry["new_rows"] == 0 and dry["changed_rows"] == 0 and dry["calls_out_unchanged"] is True
+    assert dry["calls_out"]["911"]["now"] == "no route (the call fails)"           # ordered before FusionPBX's user_exists: never taken
+    with SystemSession() as s:
+        assert "kept" not in s.execute(select(PhoneSystem)).scalar_one().adoption                  # a dry run keeps nothing
+    rc, kept = run_("import-routes-apply", world.a, "Emergency-911")
+    assert rc == 0 and kept == {"kept": ["Emergency-911"], "rows": 3} and snapshot(eng) == before
+    with SystemSession() as s:
+        a = s.execute(select(PhoneSystem)).scalar_one().adoption
+        assert set(a["kept"]) == {f"v_dialplans:{F._u(39)}", f"v_dialplan_details:{F._u(58)}", f"v_dialplan_details:{F._u(59)}"}
+        assert not set(a["kept"]) & set(a["extras"])
+    rc, pub = run_("publish", world.a, "the 911 route managed")
+    assert pub["state"] == "ready" and snapshot(eng) == before                                   # nothing written
+    assert run_("drift", world.a)[1]["missing"] == []
+    with SystemSession() as s:
+        assert {(o.table_name, str(o.object_uuid)) for o in s.execute(select(EngineObject)).scalars()} >= {("v_dialplans", F._u(39))}
+    # Removed by hand: the drift check says so, a publish puts it back, every column as it was.
+    with eng.begin() as c:
+        c.execute(text("delete from v_dialplan_details where dialplan_uuid = :u"), {"u": F._u(39)})
+        c.execute(text("delete from v_dialplans where dialplan_uuid = :u"), {"u": F._u(39)})
+    drift = run_("drift", world.a)[1]
+    assert sorted(x["table"] for x in drift["missing"]) == ["v_dialplan_details", "v_dialplan_details", "v_dialplans"]
+    assert run_("show", world.a)[1]["status"] == "changed"
+    agent.cleared.clear()
+    assert run_("publish", world.a, "put back")[1]["state"] == "ready" and route() == as_built and f"dialplan.{F.DOMAIN}" in agent.cleared
+    # Edited by hand: the same.
+    with eng.begin() as c:
+        c.execute(text("update v_dialplans set dialplan_enabled = false, dialplan_order = 150 where dialplan_uuid = :u"), {"u": F._u(39)})
+        c.execute(text("update v_dialplan_details set dialplan_detail_data = '^911$' where dialplan_detail_uuid = :u"), {"u": F._u(58)})
+    assert {x["uuid"] for x in run_("drift", world.a)[1]["changed"]} == {F._u(39), F._u(58)}
+    assert run_("publish", world.a, "put back")[1]["state"] == "ready" and route() == as_built
+    drift = run_("drift", world.a)[1]
+    assert (drift["changed"], drift["missing"], drift["hand_built_changed"]) == ([], [], [])
+    # A readoption keeps it kept (not watched again).
+    run_("readopt", world.a)
+    with SystemSession() as s:
+        a = s.execute(select(PhoneSystem)).scalar_one().adoption
+        assert len(a["kept"]) == 3 and not set(a["kept"]) & set(a["extras"])
+    # Back to watched: nothing written, the records of what was published dropped, so a later publish leaves it where it is.
+    with pytest.raises(takeover.TakeoverError, match="not a dial plan PhotonVox keeps here: Outbound NANP"):
+        run_("import-routes-undo", world.a, "Outbound NANP")
+    rc, back = run_("import-routes-undo", world.a, "Emergency-911")
+    assert rc == 0 and back == {"watched_again": ["Emergency-911"], "rows": 3}
+    with SystemSession() as s:
+        a = s.execute(select(PhoneSystem)).scalar_one().adoption
+        assert a["kept"] == {} and f"v_dialplans:{F._u(39)}" in a["extras"]
+        assert ("v_dialplans", F._u(39)) not in {(o.table_name, str(o.object_uuid)) for o in s.execute(select(EngineObject)).scalars()}
+    assert run_("publish", world.a, "after the undo")[1]["state"] == "ready" and route() == as_built
+    assert run_("drift", world.a)[1]["hand_built_changed"] == []
+
+
+def test_the_911_route_is_kept_only_where_it_can_be(client, world, instance, eng, monkeypatch):
+    import io
+    from app import manage
+    from app.compiler.compile import CompileError
+    from app.engine import takeover
+
+    def run_(*a):
+        o = io.StringIO()
+        rc = manage.main(list(a), io.StringIO(), o, lambda i: (eng, service.NoAgent()))
+        return rc, json.loads(o.getvalue())
+    assert adopt(client, world, instance).status_code == 201
+    with pytest.raises(takeover.TakeoverError, match="a detail of it carries no domain"):
+        run_("import-routes-apply", world.a, "Outbound NANP")
+    with pytest.raises(takeover.TakeoverError, match=r"photonvox.emergency \(0 found\)"):
+        run_("import-routes", world.a, "100", "photonvox.emergency")
+
+    class Problem:
+        path, message = "sites", "no 911 address"
+    monkeypatch.setattr(takeover, "compile_plan", lambda *a: (_ for _ in ()).throw(CompileError([Problem()])))
+    with pytest.raises(takeover.TakeoverError, match="the draft does not compile: no 911 address"):
+        run_("import-routes", world.a, "100", "Block-premium")
+    with SystemSession() as s:
+        s.execute(text("update phone_system set adoption = null"))
+        s.commit()
+    with pytest.raises(SystemExit, match="only a phone system taken over in place has hand-built dial plans"):
+        run_("import-routes-apply", world.a, "Block-premium")
+
+
+def test_a_listen_in_dial_plan_in_a_taken_over_domain_is_listed_and_other_standard_ones_are_not(client, world, instance, eng, connect):
+    adopt(client, world, instance)
+    client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("a-owner"))
+    run(connect)
+    with eng.begin() as c:            # as FusionPBX's upgrade.php --defaults would add them
+        for n, (name, app) in enumerate((("eavesdrop", "e944af7e-8fcc-429b-a32f-0dcdce1585d8"), ("wake-up", "e27abe68-41c0-4188-bb0f-67d93de0c610"))):
+            c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_name, app_uuid, dialplan_context, dialplan_enabled) "
+                           "values (:u, :d, :n, :a, :c, true)"), {"u": F._u(80 + n), "d": F.D, "n": name, "a": app, "c": F.DOMAIN})
+    with SystemSession() as s:
+        found = service.check_drift(s, s.execute(select(PhoneSystem)).scalar_one(), connect)
+    assert [(x["table"], x["label"]) for x in found["extra"]] == [("v_dialplans", "eavesdrop")]

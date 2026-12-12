@@ -85,26 +85,30 @@ def test_a_new_domain_gets_exactly_the_contracts_rows_after_a_backup_and_nothing
     assert r.outcome == "created" and r.changed == [] and r.backup["file"].endswith("-pre-add-new.example.test.dump")
     assert [s["step"] for s in r.steps] == ["allowed", "backup", "written", "agent told"]
     assert a.calls == ["status", ("backup", "pre-add-new.example.test"), ("add", NAME)]           # the backup before any write
-    assert (count(eng, "v_domains"), count(eng, "v_dialplans"), count(eng, "v_dialplan_details")) == (1, 32, 335)
+    # FusionPBX's 32 standard dial plans but the 9 EXCLUDED (listen-in and the like: app/engine/defaults.py): 23 and their 186 details
+    assert (count(eng, "v_domains"), count(eng, "v_dialplans"), count(eng, "v_dialplan_details")) == (1, 23, 186)
+    with eng.connect() as c:
+        apps = {str(a) for a in c.execute(text("select app_uuid from v_dialplans where domain_uuid = :d"), {"d": NEW}).scalars()}
+    assert not apps & set(defaults.EXCLUDED) and len(apps) == 23
     assert sum(count(eng, t) for t in fusionpbx.TABLES if t not in ("v_dialplans", "v_dialplan_details")) == 0
     assert fp(eng) == before                                                    # every other domain, and the global rows, as they were
     with eng.connect() as c:
         row = c.execute(text("select domain_name, domain_enabled, domain_description from v_domains where domain_uuid = :d"), {"d": NEW}).one()
         assert tuple(row) == (NAME, True, "PhotonVox")
-        rows = defaults.build(defaults.contract_for("5.5.12"), NEW, NAME)
-        assert domains.matches(c, rows, defaults.contract_for("5.5.12")) == []
+        w = defaults.wanted(defaults.contract_for("5.5.12"))
+        assert domains.matches(c, defaults.build(w, NEW, NAME), w) == []
         assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and insert_date is null"), {"d": NEW}).scalar() == 0
     assert json.loads(json.dumps(r.as_dict()))["outcome"] == "created"
 
 
 def test_running_it_again_writes_nothing_and_tells_the_agent_again(eng):
     domains.add(eng, Agent(), NEW, NAME)
-    # a publish since switched eavesdrop off in the domain: still the domain this command added
+    # a person since switched wake-up off in the domain: still the domain this command added
     with eng.begin() as c:
-        c.execute(text("update v_dialplans set dialplan_enabled = false where domain_uuid = :d and dialplan_name = 'eavesdrop'"), {"d": NEW})
+        c.execute(text("update v_dialplans set dialplan_enabled = false where domain_uuid = :d and dialplan_name = 'wake-up'"), {"d": NEW})
     a, before = Agent(), fp(eng)
     r = domains.add(eng, a, NEW, NAME)
-    assert r.outcome == "already added" and a.calls == ["status", ("add", NAME)] and fp(eng) == before and count(eng, "v_dialplans") == 32
+    assert r.outcome == "already added" and a.calls == ["status", ("add", NAME)] and fp(eng) == before and count(eng, "v_dialplans") == 23
     a.fail = {"add"}
     with pytest.raises(domains.Refused, match="telling its vox-agent failed"):
         domains.add(eng, a, NEW, NAME)
@@ -120,9 +124,10 @@ def test_the_first_publish_of_a_phone_system_adds_its_domain_the_guarded_way(eng
     first = publish.publish(eng, a, plan(), mine)
     name = plan()["domain"]
     assert a.calls[:3] == ["status", ("backup", f"pre-add-{name}"), ("add", name)] and a.calls[3] == ("cache", len(first.cache))
-    assert count(eng, "v_extensions") > 0 and count(eng, "v_dialplans") > 32
-    with eng.connect() as c:          # the publish switched the reach-in features off on the contract's rows, as on a seeded domain
-        assert c.execute(text("select dialplan_enabled from v_dialplans where domain_uuid = :d and dialplan_name = 'eavesdrop'"), {"d": NEW}).scalar() is False
+    assert count(eng, "v_extensions") > 0 and count(eng, "v_dialplans") > 23
+    with eng.connect() as c:          # the reach-in features are not there at all (EXCLUDED): the publish's switch finds nothing to switch
+        assert c.execute(text("select count(*) from v_dialplans where domain_uuid = :d and dialplan_name in ('eavesdrop', 'intercept-ext', "
+                              "'group-intercept')"), {"d": NEW}).scalar() == 0
     a.calls.clear()
     publish.publish(eng, a, plan(), mine, first.manifest)
     assert a.calls == [("cache", len(first.cache))]                                 # present: never added again
@@ -169,7 +174,7 @@ def test_a_name_or_id_already_used_otherwise_is_refused(eng):
         domains.add(eng, Agent(), NEW, OTHER_NAME.upper())
     with pytest.raises(domains.Refused, match="is 'other.example.test' on the engine"):
         domains.add(eng, Agent(), OTHER, NAME)
-    with pytest.raises(domains.Refused, match="not as this command adds it .0 of the 32"):        # a domain that has rows of its own
+    with pytest.raises(domains.Refused, match="not as this command adds it .0 of the 23"):        # a domain that has rows of its own
         domains.add(eng, Agent(), OTHER, OTHER_NAME)
 
 
@@ -179,7 +184,7 @@ def test_an_empty_domain_row_is_filled_like_a_new_domain(eng):
         c.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled) values (:d, :n, true)"), {"d": NEW, "n": NAME})
         assert domains.state(c, NEW, NAME) == "empty"
     r = domains.add(eng, Agent(), NEW, NAME)
-    assert r.outcome == "created" and count(eng, "v_domains") == 1 and count(eng, "v_dialplans") == 32
+    assert r.outcome == "created" and count(eng, "v_domains") == 1 and count(eng, "v_dialplans") == 23
 
 
 # ---- the guard: rolled back ----
@@ -277,7 +282,7 @@ def test_an_undo_that_cannot_finish_is_stuck_and_says_so(eng):
     a.domain_add = lambda name: _add_extension_then_fail(eng)     # the domain holds a row PhotonVox did not add with it: never deleted under it
     with pytest.raises(domains.Stuck) as e:
         domains.add(eng, a, NEW, NAME)
-    assert "1 row(s) PhotonVox did not add" in e.value.report.steps[-1]["error"] and count(eng, "v_dialplans") == 32
+    assert "1 row(s) PhotonVox did not add" in e.value.report.steps[-1]["error"] and count(eng, "v_dialplans") == 23
 
 
 def _add_extension_then_fail(eng):
@@ -351,7 +356,7 @@ def test_the_operator_adds_a_phone_systems_domain_and_it_is_audited(client, worl
 
     rc, out = run_("add-domain", world.a)
     assert rc == 0 and out["outcome"] == "created" and out["domain"] == ps.domain_name and out["domain_uuid"] == str(ps.domain_uuid)
-    assert count(eng, "v_dialplans", str(ps.domain_uuid)) == 32 and out["backup"]["file"].endswith(".dump") and "-pre-add-" in out["backup"]["file"]
+    assert count(eng, "v_dialplans", str(ps.domain_uuid)) == 23 and out["backup"]["file"].endswith(".dump") and "-pre-add-" in out["backup"]["file"]
     assert run_("add-domain", world.a)[1]["outcome"] == "already added"
     rc, out = run_("add-domain", world.a, agent=Agent(version="9.9.9"))
     assert rc == 1 and out["outcome"] == "refused" and "FusionPBX 9.9.9" in out["reason"]
@@ -417,6 +422,19 @@ def test_a_domain_added_is_removed_again_once_nothing_of_a_phone_system_is_on_it
     assert r.outcome == "removed" and r.steps[-1] == {"step": "removed", "domain_row_kept": False, "still_changed": 0} and ("remove", NAME) in a.calls
     assert count(eng, "v_domains") == 0 and count(eng, "v_dialplans") == 0 and fp(eng) == before
     assert domains.remove(eng, a, NEW, NAME).outcome == "not there"
+
+
+def test_a_domain_added_before_the_exclusions_is_removed_whole_and_counts_as_added(eng):
+    """Domains added before 2026-12-12 hold all 32 standard dial plans under PhotonVox's ids, the EXCLUDED ones too (eavesdrop and the rest):
+    add-domain finds them "already added", and remove-domain takes every one of them off."""
+    rows, before = defaults.build(defaults.contract_for("5.5.12"), NEW, NAME), fp(eng)
+    with eng.begin() as c:
+        c.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled) values (:d, :n, true)"), {"d": NEW, "n": NAME})
+        domains._insert(c, "v_dialplans", rows.dialplans)
+        domains._insert(c, "v_dialplan_details", rows.details)
+    assert domains.add(eng, Agent(), NEW, NAME).outcome == "already added" and count(eng, "v_dialplans") == 32
+    assert domains.remove(eng, Agent(), NEW, NAME).outcome == "removed"
+    assert count(eng, "v_domains") == 0 and count(eng, "v_dialplans") == 0 and count(eng, "v_dialplan_details") == 0 and fp(eng) == before
 
 
 def test_only_a_domain_add_domain_added_is_ever_removed(eng):
