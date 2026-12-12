@@ -940,10 +940,15 @@ tests/api/test_monitor_models.py` passes, and upgrade, downgrade to 0010 and upg
 
 **As built (branch `s5/wp4`).** Where the build departs from §3.9 and the list above, the code is the spec for WP5–WP10:
 - **The chain.** `0015_monitor.py` follows `0011`, A1's head on `main` (A1 holds 0012–0014, Step 5 0015–0016, a Step 4 session 0017).
-  "Numbering contiguous" cannot hold while those numbers are held elsewhere. So `test_migrations.py` checks one head, each revision's
-  `down_revision` the one before it, rising numbers, and gaps only at numbers in `HELD_ELSEWHERE` (0012–0014, 0016, 0017). A number taken
-  twice is two heads. The downgrade test runs to 0011 (0015 alone undone) and to 0010. Each leaves exactly the older schema, and `upgrade
-  head` brings back the same tables, columns, constraints, indexes, grants and policies.
+  The numbers are reserved, not an order. **A migration merged later chains after the head it finds, even when its number is lower**
+  (A1's 0012 merged after 0015 follows 0015), and **a migration already merged or deployed is never chained again**: wherever it has run,
+  alembic would take the ones moved in front of it as applied and skip them. So "numbering contiguous" becomes: `test_migrations.py`
+  checks one head, each revision's `down_revision` the one before it, each file named after its revision, and every number up to the
+  highest either in the chain or in `HELD_ELSEWHERE` (0012–0014, 0016, 0017), in any order. A number taken twice is two heads. A test runs
+  the check on a copy of the scripts with a held number chained after the head, and `MERGED` pins what each revision on `main` follows
+  (0002–0011; a merge adds its own line). The downgrade test undoes 0015 and everything after it in the chain (to 0015's `down_revision`,
+  0011 here), and 0011 and everything after it (to 0010), in chain order, not by number. Each leaves exactly the older schema, and
+  `upgrade head` brings back the same tables, columns, constraints, indexes, functions, grants and policies.
 - **What the next cycle needs is stored** (WP1's "What WP4 must store"). The shape is `app/monitor/store.py`'s, a new pure module that
   joins the critical modules:
   - `instance_health.rules_state` = {`instance`: the whole InstanceState with its latest StatusRead, `gateways`: {name: GatewayState},
@@ -956,44 +961,74 @@ tests/api/test_monitor_models.py` passes, and upgrade, downgrade to 0010 and upg
   - `instance_health.gateways` gains `down` (the rules' verdict after two reads) beside §3.9's keys.
 
   **Proof.** Every timeline in `test_monitor_timelines.py` runs twice: as written, and with the monitor restarted before every cycle (its
-  snapshot stored and loaded through JSON). The results are the same. A load that leaves out the instance's state, the gateways, the
-  failing runs or an endpoint's companions fails timelines. `test_monitor_models.py` stores a snapshot with every field set through the
-  models in Postgres, and it comes back equal.
+  snapshot stored and loaded through JSON). Restarted, each cycle checks that the snapshot loaded equals the one the running monitor
+  holds (but for an endpoint already removed, which `load` leaves out), and that the cycle run from it gives the same result (snapshot,
+  events, problems, verdicts) as the cycle run from the one kept. A load that drops any one piece fails timelines; checked for each
+  site's state, a gateway's verdict, an endpoint's `pinged` and the instance's `last_answer_at`, which the timelines' own assertions
+  alone did not catch. `test_monitor_models.py` stores a snapshot with every field set through the models in Postgres, and it comes back
+  equal.
 - **For WP5** (`store`'s functions):
   - `load(instance id, instance_health.rules_state or None, the instance's system_status rows, its endpoint_status rows, its open problem
     rows)` gives the Snapshot. Rows may be model instances or mappings. An endpoint already `removed` is left out, as the running rules
-    drop it the cycle after. A `rules_state` that cannot be read (`{}`, another instance's, a time with no offset, a field missing) starts
-    the instance again from nothing, which closes nothing;
-  - write `health_columns(snap, now)`, `system_state(snap, id)` for each of `systems_of(snap)`, `endpoint_columns(e)`,
-    `problem_columns(p)` and `event_columns(ev)`. `health_columns` sets the engine's reported facts (versions, operations, calls, profiles)
-    only from an answer that carried them, so a failed read keeps the last ones. A problem `track` has just opened has no `id`: the row's
-    default gives it one. A closed problem is updated with its `closed_at` and is not loaded again. An event's detail is cut to 300
-    characters;
+    drop it the cycle after. A `rules_state` that cannot be read (`{}`, another instance's, a time with no offset, a field missing, a
+    list too short) starts the instance again from nothing, which closes nothing;
+  - write `health_columns(snap, now)`, `system_state(snap, id)` for each of `systems_of(snap)`, `endpoint_columns(e)` and
+    `event_columns(ev)`. `health_columns` sets the engine's reported facts (versions, operations, calls, profiles) only from an answer
+    that carried them, so a failed read keeps the last ones. An event's detail is cut to 300 characters;
+  - **problems have more than one writer.** The rules own `store.PROBLEM_RULES` (words, data, site, since, last seen, cleared, closed,
+    close reason). The notices (`notified_at`, `recovery_notified_at`) are WP7's, written as the system, and the acknowledgement
+    (`acknowledged_at`, `acknowledged_by`, `note`) is the API's (0015's column-level grant). The rules carry those five unchanged, and a
+    snapshot's copy of them is only as fresh as its load. So the monitor writes only `Cycle.tracked`, and only what it owns: first
+    `c = store.with_problem_ids(c)`, which names each problem `track` has just opened (the same id in `tracked.opened` and in the next
+    snapshot, so a monitor that keeps its snapshot updates that row next cycle instead of inserting it again); then an INSERT of
+    `problem_columns(p)` for each of `tracked.opened`; then `session.execute(update(MonitorProblem), [problem_updates(p) for p in kept +
+    cleared + closed])` (SQLAlchemy's bulk UPDATE by primary key, the id and `PROBLEM_RULES` only). Never write a whole loaded problem
+    back: an admin's acknowledgement made meanwhile would vanish within a cycle (decision 13's "stops re-announcements" with it), and a
+    notice recorded meanwhile would go back to null, so WP7 would announce the problem again. Anything that decides on the notices or the
+    acknowledgement (WP7's `due()`, the pane) reads the rows, not a snapshot. Problems outside `CYCLE_KINDS` (911, a rejected address)
+    are not the cycle's to write. A closed problem is not loaded again;
+  - **expectations are read by phone system and endpoint id together**, never by endpoint id alone (WP5 and WP8 both):
+    `System.expects = store.expects_of(phone_system id, endpoint_setting rows)`, and WP8's routes read and write `where phone_system_id
+    = <the endpoint's phone system> and endpoint_id = ...`. Staff may write a row for any endpoint id under a phone system; read by the id
+    alone, one written under another phone system could set this one's endpoint to "no", which closes its problems as not monitored;
   - `status_event` has no instance column. A gateway's event has the gateway's name as `subject_id` and no organization, as `rules.Event`
     gives it.
 - **Row-level security** is as §3.9 says, with these additions, each tested in `test_rls.py`:
-  - `problem`: the app role's UPDATE is column-level (`acknowledged_at`, `acknowledged_by`, `note`). It reaches only rows the person can
-    read, and its WITH CHECK needs `acknowledged_by` to be the person (or null), so nobody acknowledges in another's name.
+  - `problem`: the app role's UPDATE is column-level (`acknowledged_at`, `acknowledged_by`, `note`). It reaches only open rows the person
+    can read (a closed problem is history, for staff too), and its WITH CHECK takes an acknowledgement only in the person's own name, or
+    none at all (all three null: withdrawn). So nobody acknowledges anonymously or in another's name, and no note stands without an
+    acknowledgement; the check constraint `ck_problem_acknowledged` holds the same for every writer. Anyone who may acknowledge a problem
+    may take the acknowledgement over or withdraw it, as themselves: a policy cannot see the old value, so WP7's acknowledge route audits
+    which.
   - `endpoint_setting` is keyed by `(phone_system_id, endpoint_id)`, not `endpoint_id` alone. With the id alone, an admin of one
     organization who knew another's phone system id could take that organization's endpoint id first, and its admins could then never
     set it. An insert needs the phone system to be the organization's own (`EXISTS` on `phone_system`, read through its own policy) and
     `set_by` to be the person. Updates are column-level (`expect`, `set_by`, `set_at`), as the person. There is no DELETE.
-  - **`endpoint_setting` has no site line.** A setting's site would go stale when a user moves to another site, so WP8's route checks
-    the endpoint's site. **For the lead:** a SECURITY DEFINER helper that reads `endpoint_status.site_id` could add one.
+  - **`endpoint_setting` has a site line** (2026-12-12 review): SELECT, INSERT and UPDATE reach only an endpoint the monitor has listed
+    under that phone system at one of the person's sites. The SECURITY DEFINER helper `vx_my_endpoint(phone_system_id, endpoint_id)`
+    reads `endpoint_status` on the policy's behalf, as `vx_my_sites()` reads `access`, and answers only yes or no. It reads the endpoint's
+    site as the monitor last wrote it, so nothing goes stale when a user moves. An endpoint the monitor has not listed yet (it lists every
+    endpoint of a published document within one cycle) is staff's only. Without the line, an admin limited to one site could set a phone
+    at another site to "no" and close its problems. WP8's routes still check the endpoint's site first.
   - Platform rows of `status_event` (no organization) and staff rows of `problem` (audience staff, with or without an organization) are
     privileged only. `monitor_state` has no grant at all (`SYSTEM_ONLY`); the Platform pane's collector lag (WP9) reads it as the system.
   - A plain `user` sees none of it: the pane is the admins' and owners' (§3.12's NotForYou).
 - **Checks beyond §3.9.** Every state, reason, kind, audience, whose, severity, expectation and event subject is held to the rules' own
-  tuples: the models import them from `rules.py`, the migration lists them, and `test_monitor_models.py` holds the two equal. The kinds
+  tuples, which `rules.py` defines (`REASONS` = `OFFLINE_REASONS` + `UNKNOWN_REASONS`, `SUBJECT_TYPES` and `SEVERITIES` were added for
+  this): the models import them, the migration lists them, `test_monitor_models.py` holds the two equal, and every cycle of every
+  timeline in `test_monitor_timelines.py` is checked to write only those values (and a stored problem to change only in
+  `PROBLEM_RULES`). A reason or subject the rules start writing without adding it there fails the timelines, not the database. The kinds
   include `emergency_route_down` and the reserved `fraud_breaker`. A customer row must have an organization, a closed row must have been
-  cleared, and `monitor_state` is one row.
+  cleared, an acknowledgement must say who, and `monitor_state` is one row.
 - **The model for `problem` is `MonitorProblem`.** `Problem` is taken by `rules.Problem` and `document.validate.Problem`.
 - **The endpoint id helper is WP1's `rules.endpoint_id`.** A test pins two of its values, so its namespace can never change.
 - **`manage set-monitor` and `set-monitor-db` store now.** The "comes with migration 0015" guard and its two refusal tests are gone, and
   `connect_monitor` reads the column directly.
 - **Tests on LXC 800** ran as `VOX_TEST_PROJECT=photonvox-test-wp4`, `VOX_TEST_DIR=/root/vox-test/wp4`: the done-when files with
-  `test_monitor_connect.py` (57 passed), and the full suite with `COVERAGE=1` (1866 passed, 7 skipped; every critical module at 100%,
-  `store.py` included; 99% in all, the lines missed being outside this package). The API unit tests pass on the runner as well.
+  `test_monitor_connect.py` (64 passed), and the full suite with `COVERAGE=1` (1878 passed, 7 skipped; every critical module at 100%,
+  `store.py` included; 99% in all, the lines missed being outside this package). The API unit tests pass on the runner as well, and
+  `tests/unit/test_monitor_*.py` keeps `app/monitor` at 100% line and branch coverage. (After the 2026-12-12 review; before it, 57 and
+  1866.)
 
 ### WP5: the collector and the usage figures
 - `api/app/monitor/collector.py` and `__main__.py` (§3.2), `providers.py`, and `usage.py`, whose SQL follows the legacy semantics of §3.11
@@ -1193,8 +1228,9 @@ agent shows there. Announce it first.
 
 ## 7. Coordination with A1 (agree before either side merges)
 
-- **Migrations:** A1 has 0011–0014, and Step 5 has 0015–0016. Whoever merges second rebases `down_revision`, and `test_migrations.py` guards
-  it.
+- **Migrations:** A1 has 0011–0014, and Step 5 has 0015–0016. Whoever merges second rebases `down_revision` onto the head they find, even
+  when that head's number is higher, and a migration already merged is never chained again. `test_migrations.py` guards both (WP4's
+  as-built).
 - **App registrations:**
   - vox-gateway registers each device with the User-Agent `PhotonVox-Gateway/<version> device=<device uuid>`, and/or on the separate `apps`
     profile (SPIKES §2b).
