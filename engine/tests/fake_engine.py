@@ -34,13 +34,15 @@ def cache_file(s: dict) -> str:
     return os.path.join(ROOT, "var/cache/fusionpbx", f"{s['hostname']}.configuration.sofia.conf")
 
 
-def apps_from_db() -> dict | None:
-    """The apps profile as FreeSWITCH would build it from FusionPBX's rows (enabled profile, enabled settings)."""
+def apps_from_db(hostname: str) -> dict | None:
+    """The apps profile as FreeSWITCH would build it from FusionPBX's rows: sofia.conf.lua takes an enabled profile whose hostname is
+    FreeSWITCH's, null or empty, and its enabled settings."""
     import psycopg
     with psycopg.connect(dbname="fusionpbx", client_encoding="utf8") as c:
         rows = c.execute("select s.sip_profile_setting_name, s.sip_profile_setting_value from v_sip_profile_settings s "
                          "join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'apps' and p.sip_profile_enabled "
-                         "and s.sip_profile_setting_enabled").fetchall()
+                         "and (p.sip_profile_hostname = %s or coalesce(p.sip_profile_hostname, '') = '') "
+                         "and s.sip_profile_setting_enabled", (hostname,)).fetchall()
     if not rows:
         return None
     st = dict(rows)
@@ -54,7 +56,7 @@ def start_profiles(s: dict) -> None:
     """What a FreeSWITCH (re)start brings up: the base profiles, and apps if the database has it and the cache is not stale."""
     s["running"] = {k: v for k, v in s["base_profiles"].items()}
     if not os.path.exists(cache_file(s)):
-        p = apps_from_db()
+        p = apps_from_db(s["hostname"])
         if p:
             s["running"]["apps"] = p
 
@@ -77,12 +79,13 @@ def fs_cli(args: list[str]) -> int:
         if p is None:
             out = "Invalid Profile!\n"
         else:
-            # mod_sofia.c prints every key, empty when unset (switch_str_nil), and spells the external RTP address "Ext-RTP-IP".
-            lines = [("Name", name), ("RTP-IP", s["rtp_ip"]), ("Ext-RTP-IP", s["ext_rtp_ip"]), ("SIP-IP", p["sip"][0]),
-                     ("WS-BIND-URL", f"sip:mod_sofia@{p['ws']};transport=ws" if p.get("ws") else ""),
-                     ("WSS-BIND-URL", f"sips:mod_sofia@{p['wss']};transport=wss" if p.get("wss") else ""), ("TLS-BIND-URL", ""),
-                     ("BIND-URL", f"sip:mod_sofia@{p['sip'][0]}:{p['sip'][1]};maddr={p['sip'][0]}"),
-                     ("URL", f"sip:mod_sofia@{p['sip'][0]}:{p['sip'][1]}"),
+            # mod_sofia.c (v1.10, cmd_profile status): Ext-RTP-IP, Ext-SIP-IP, TLS-URL, TLS-BIND-URL, WS-BIND-URL and WSS-BIND-URL are
+            # printed only when set (no TLS here, so never the TLS keys); the external RTP address is spelled "Ext-RTP-IP".
+            lines = [("Name", name), ("RTP-IP", s["rtp_ip"])] + ([("Ext-RTP-IP", s["ext_rtp_ip"])] if s.get("ext_rtp_ip") else []) + [
+                     ("SIP-IP", p["sip"][0]), ("URL", f"sip:mod_sofia@{p['sip'][0]}:{p['sip'][1]}"),
+                     ("BIND-URL", f"sip:mod_sofia@{p['sip'][0]}:{p['sip'][1]};maddr={p['sip'][0]};transport=udp,tcp")] + (
+                     [("WS-BIND-URL", f"sip:mod_sofia@{p['ws']};transport=ws")] if p.get("ws") else []) + (
+                     [("WSS-BIND-URL", f"sips:mod_sofia@{p['wss']};transport=wss")] if p.get("wss") else []) + [
                      ("CODECS IN", p.get("codecs_in", "")), ("CODECS OUT", p.get("codecs_out", "")), ("REGISTRATIONS", str(p.get("regs", 0)))]
             out = "=" * 60 + "\n" + "".join(f"{k:<17}\t{v}\n" for k, v in lines) + "=" * 60 + "\n"
     elif cmd == "sofia status gateway":
@@ -95,7 +98,7 @@ def fs_cli(args: list[str]) -> int:
     elif cmd.startswith("sofia profile "):
         _, _, name, action = cmd.split()[:4]
         if action == "start":
-            p = None if (os.path.exists(cache_file(s)) or s.get("fail_start")) else apps_from_db() if name == "apps" else None
+            p = None if (os.path.exists(cache_file(s)) or s.get("fail_start")) else apps_from_db(s["hostname"]) if name == "apps" else None
             if p is None:
                 out = f"Reload XML [Success]\nFailure starting {name}\n"
             else:

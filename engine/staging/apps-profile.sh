@@ -7,7 +7,10 @@
 #                                                     it was read), FusionPBX's sofia cache cleared, reloadxml, `sofia profile apps start`,
 #                                                     then verify. If the profile does not come up it stops and says so; with --restart it then
 #                                                     restarts FreeSWITCH, which drops every call on the engine (the production demo's too).
-#                                                     A rerun is safe: rows already there as rendered are not written again.
+#                                                     A rerun is safe: rows already there as rendered are not written again. Rows that differ
+#                                                     from the render in any way (settings, the profile row being enabled and FreeSWITCH's
+#                                                     hostname, the domain row, the event guard's list) stop it, named, before anything starts:
+#                                                     undo first. Nothing is started or restarted unless the rows pass verify's database checks.
 #   engine/staging/apps-profile.sh verify             read only: the rows, the running profile, its sockets
 #   engine/staging/apps-profile.sh undo               `sofia profile apps stop`, then the profile's rows and the event guard's list removed
 # Never `sofia profile … restart` and never anything on internal (SPIKES §2a: a profile restart hung the engine). Backups of what apply and
@@ -71,8 +74,8 @@ case "$CMD" in
       rm -f "$STATE_DIR/apps-profile.sql.new"
     fi
     if [ "$(printf '%s\n' "$S" | field apps_profiles)" != 0 ]; then
-      printf '%s\n' "$S" | ap same --target $TARGET && echo "apps profile: already in the database, as rendered" \
-        || echo "apps profile: in the database and DIFFERENT from the render (apply would stop; undo first)"
+      if d=$(printf '%s\n' "$S" | ap same --target $TARGET); then echo "apps profile: already in the database, as rendered"
+      else echo "apps profile: in the database and DIFFERENT from the render (apply would stop; undo first):"; printf '%s\n' "$d"; fi
       running apps && echo "apps profile: running" || echo "apps profile: not running"
     fi
     ports=$(on_ports)
@@ -86,8 +89,8 @@ case "$CMD" in
     S=$(state)
     regs=$(count registrations) calls=$(count calls)
     if [ "$(printf '%s\n' "$S" | field apps_profiles)" != 0 ]; then
-      printf '%s\n' "$S" | ap same --target $TARGET \
-        || { echo "STOP: an apps profile is in the database and differs from the render (check shows how): undo first; nothing changed" >&2; exit 1; }
+      d=$(printf '%s\n' "$S" | ap same --target $TARGET) \
+        || { printf '%s\n' "$d" >&2; echo "STOP: an apps profile is in the database and differs from the render (above): undo first; nothing changed or started" >&2; exit 1; }
       echo "the apps rows are already there, as rendered: not written again"
     else
       [ -z "$(on_ports)" ] || { echo "STOP: something listens on 5090 or 5091 (check lists it); nothing changed" >&2; exit 1; }
@@ -100,6 +103,10 @@ case "$CMD" in
     if running apps; then
       echo "the apps profile is already running"
     else
+      # What FreeSWITCH would load, checked again just before the start: a profile row that is off or names another host, or a missing
+      # event-guard allow, would make a start (or a restart) fail or leave 127.0.0.1 open to the event guard.
+      v=$(state | ap verify-db --target $TARGET) \
+        || { grep '^FAIL' <<<"$v" >&2; echo "STOP: the apps rows fail the checks above: nothing started or restarted" >&2; exit 1; }
       on "rm -f $CACHE"
       on "fs_cli -x reloadxml" > /dev/null
       on "fs_cli -x 'sofia profile apps start'" | sed 's/^/fs_cli: /'

@@ -106,6 +106,26 @@ def test_the_render_refuses_what_it_cannot_copy_safely():
     assert "tls-passphrase" not in dict(ap.plan(base, "staging"))
 
 
+def test_the_render_never_copies_a_setting_that_opens_or_changes_a_listener():
+    """A hand-tuned internal (FusionPBX's internal.xml.noload ships both, disabled) with `alias` (another SIP listener at its URL) and
+    `bind-params` (appended to the bind URL) enabled: the apps profile copies neither, and verify-db refuses either, enabled or not."""
+    base = internal_state("production")
+    tuned = {**base, "internal": sorted(base["internal"] + [["alias", "sip:203.0.113.20:5555"], ["bind-params", "transport=udp"]],
+                                        key=lambda r: (r[0].encode(), r[1].encode()))}
+    for target in ("staging", "production"):
+        sql = ap.render(tuned, target, TEMPLATE)
+        names = {n for n, _ in inserted_settings(sql)}
+        assert not {"alias", "bind-params"} & names and "5555" not in sql and "transport=udp" not in sql
+    out = ap.diff(tuned, "production")
+    assert "removed  alias (sip:203.0.113.20:5555)" in out and "removed  bind-params (transport=udp)" in out
+    for name in ("alias", "bind-params"):
+        assert ap.forbidden(name) and ap.removed(name)
+        rows = [[n, v, True] for n, v in ap.plan(base, "staging")] + [[name, "x", False]]
+        st = {**base, "apps_profiles": [{"enabled": True, "hostname": base["hostname"]}], "apps": rows,
+              "apps_domains": [["all", "false", "false"]], "guard": [[ap.GUARD_LIST, "deny", "allow", ap.GUARD_CIDR]]}
+        assert any(not ok and name in what for ok, what in ap.verify_db(st, "staging")), name
+
+
 def test_the_diff_shows_every_change_against_internal():
     out = ap.diff(internal_state(), "staging")
     for line in ("changed  sip-ip: $${local_ip_v4}  ->  127.0.0.1", "changed  inbound-codec-prefs: $${global_codec_prefs}  ->  OPUS,G722",
@@ -126,7 +146,12 @@ def test_verify_fs_reads_freeswitch_and_the_sockets():
           'udp UNCONN 0 0 127.0.0.1:5090 0.0.0.0:* users:(("freeswitch",pid=1,fd=3))\n'
           'tcp LISTEN 0 4096 10.10.0.60:5060 0.0.0.0:* users:(("freeswitch",pid=1,fd=4))\n')
     assert all(ok for ok, _ in ap.verify_fs(status, detail, ss))
+    # mod_sofia prints no WSS-BIND-URL, TLS-URL or TLS-BIND-URL key when those are unset (the detail above has none), and an empty one
+    # would mean the same.
+    assert "WSS-BIND-URL" not in detail and "TLS-BIND-URL" not in detail
+    assert all(ok for ok, _ in ap.verify_fs(status, detail + "WSS-BIND-URL     \t\nTLS-BIND-URL     \t\n", ss))
     bad = {
+        "tls": ap.verify_fs(status, detail + "TLS-URL          \tsips:mod_sofia@127.0.0.1:5061\n", ss),
         "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss),
         "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss),
         "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss),
@@ -182,8 +207,23 @@ def test_the_sql_stops_when_the_guards_list_is_not_what_it_writes_or_a_port_is_t
     db("insert into v_access_control_nodes select gen_random_uuid(), access_control_uuid, 'allow', '0.0.0.0/0', '', now() "
        "from v_access_controls where access_control_name = 'photonvox-local'")
     r = _psql(db, sql, check=False)
-    assert r.returncode != 0 and "is not one allow node" in r.stderr
+    assert r.returncode != 0 and "is not default deny with one allow node" in r.stderr
+    # Default allow stops it too, with no node (which no node join would see) or with exactly the node this writes.
     db("delete from v_access_control_nodes where node_cidr = '0.0.0.0/0'")
+    db("update v_access_controls set access_control_default = 'allow' where access_control_name = 'photonvox-local'")
+    for nodes in ([], ["127.0.0.1/32"]):
+        db("delete from v_access_control_nodes where access_control_uuid in (select access_control_uuid from v_access_controls "
+           "where access_control_name = 'photonvox-local')")
+        for cidr in nodes:
+            db("insert into v_access_control_nodes select gen_random_uuid(), access_control_uuid, 'allow', %s, '', now() "
+               "from v_access_controls where access_control_name = 'photonvox-local'", (cidr,))
+        r = _psql(db, sql, check=False)
+        assert r.returncode != 0 and "is not default deny with one allow node" in r.stderr, nodes
+        assert db("select count(*) from v_sip_profiles where sip_profile_name = 'apps'") == [(0,)]
+        assert db("select access_control_default from v_access_controls where access_control_name = 'photonvox-local'") == [("allow",)]
+    db("delete from v_access_control_nodes where access_control_uuid in (select access_control_uuid from v_access_controls "
+       "where access_control_name = 'photonvox-local')")
+    db("update v_access_controls set access_control_default = 'deny' where access_control_name = 'photonvox-local'")
     _psql(db, sql)                       # an empty list of that name is completed, not duplicated
     assert db("select count(*) from v_access_controls where access_control_name = 'photonvox-local'") == [(1,)]
     assert all(ok for ok, _ in ap.verify_db(_read(db), "staging"))
@@ -314,6 +354,64 @@ def test_apps_profile_apply_stops_on_a_taken_port_or_a_different_profile(engine)
     assert r.returncode == 1 and "differs from the render" in r.stderr
     r = engine.run("engine/staging/apps-profile.sh", "verify")
     assert r.returncode == 1 and "FAIL  sip-ip is 127.0.0.1 only" in r.stdout
+
+
+def test_apps_profile_apply_never_starts_or_restarts_rows_freeswitch_would_not_load(engine):
+    """The profile row switched off or given another host (sofia.conf.lua then leaves it out, so neither a start nor a restart brings it
+    up), or the event guard's list gone (a start would leave 127.0.0.1 open to the guard): apply names the difference and stops before
+    any start, and apply --restart restarts nothing. undo, then apply, puts it right."""
+    assert engine.run("engine/staging/apps-profile.sh", "apply").returncode == 0
+    engine.change(running={k: v for k, v in engine.state()["running"].items() if k != "apps"})      # as after a stop, or a restart
+    apps = "sip_profile_name = 'apps'"
+    for change, undo, why in [
+        (f"update v_sip_profiles set sip_profile_enabled = false where {apps}", f"update v_sip_profiles set sip_profile_enabled = true where {apps}",
+         "not one enabled apps profile for vox-staging"),
+        (f"update v_sip_profiles set sip_profile_hostname = 'old-host' where {apps}",
+         f"update v_sip_profiles set sip_profile_hostname = 'vox-staging' where {apps}", "not one enabled apps profile for vox-staging"),
+        ("update v_sip_profile_domains set sip_profile_domain_parse = 'true' where sip_profile_uuid = (select sip_profile_uuid from "
+         f"v_sip_profiles where {apps})", "update v_sip_profile_domains set sip_profile_domain_parse = 'false'", "domain rows"),
+        ("delete from v_access_control_nodes where node_cidr = '127.0.0.1/32'", None, "event guard's photonvox-local"),
+    ]:
+        engine.db(change)
+        for args in (["apply"], ["apply", "--restart"]):
+            engine.clear_log()
+            r = engine.run("engine/staging/apps-profile.sh", *args)
+            assert r.returncode == 1 and "differs from the render" in r.stderr and why in r.stderr, (change, args, r.stdout, r.stderr)
+            assert not [c for c in engine.calls("fs_cli") if "start" in c or "reloadxml" in c], (change, args)
+            assert not engine.calls("systemctl") and "restarts" not in engine.state(), (change, args)
+        assert why in engine.run("engine/staging/apps-profile.sh", "check").stdout
+        if undo:
+            engine.db(undo)
+    # The guard's list is gone: undo, then apply, writes it again with the profile.
+    assert engine.run("engine/staging/apps-profile.sh", "undo").returncode == 0
+    r = engine.run("engine/staging/apps-profile.sh", "apply")
+    assert r.returncode == 0 and "FAIL" not in r.stdout, r.stdout + r.stderr
+    assert engine.db("select count(*) from v_access_control_nodes where node_cidr = '127.0.0.1/32'") == [(1,)]
+
+
+def test_apps_profile_apply_checks_the_rows_again_just_before_the_start(engine):
+    """The rows match the render, but a profile applies photonvox-local (which would let 127.0.0.1 skip digest there): verify-db's FAIL
+    stops apply before the start."""
+    engine.change(fail_start=True)
+    assert engine.run("engine/staging/apps-profile.sh", "apply").returncode == 1        # rows written, start failed
+    engine.change(fail_start=False)
+    engine.db("update v_sip_profile_settings set sip_profile_setting_value = 'photonvox-local' where sip_profile_setting_name = "
+              "'apply-inbound-acl' and sip_profile_uuid = (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
+    engine.clear_log()
+    r = engine.run("engine/staging/apps-profile.sh", "apply", "--restart")
+    assert r.returncode == 1 and "nothing started or restarted" in r.stderr and "applies photonvox-local" in r.stderr, r.stdout + r.stderr
+    assert not [c for c in engine.calls("fs_cli") if "start" in c] and not engine.calls("systemctl")
+
+
+def test_same_requires_the_profile_row_domain_and_guard_as_rendered():
+    st = internal_state()
+    good = {**st, "apps_profiles": [{"enabled": True, "hostname": "vox-staging"}], "apps": [[n, v, True] for n, v in ap.plan(st, "staging")],
+            "apps_domains": [["all", "false", "false"]], "guard": [[ap.GUARD_LIST, "deny", "allow", ap.GUARD_CIDR]]}
+    assert ap.same(good, "staging") and not ap.differences(good, "staging")
+    for change in ({"apps_profiles": [{"enabled": False, "hostname": "vox-staging"}]}, {"apps_profiles": [{"enabled": True, "hostname": None}]},
+                   {"apps_profiles": []}, {"apps_domains": []}, {"guard": []}, {"guard": [[ap.GUARD_LIST, "allow", "allow", ap.GUARD_CIDR]]},
+                   {"apps": good["apps"][1:]}, {"apps": good["apps"] + [["vad", "out", False]]}):
+        assert not ap.same({**good, **change}, "staging"), change
 
 
 def test_apps_profile_undo_stops_the_profile_then_removes_its_rows_and_the_guard(engine):

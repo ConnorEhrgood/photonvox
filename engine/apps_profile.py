@@ -5,11 +5,12 @@ engine/staging/apps-profile.sh. Pure and stdlib only: the shell script runs SQL 
   apps_profile.py read-sql --hostname H                     the read query; psql on the engine answers one line of JSON
   apps_profile.py render --target staging|production        the SQL that apply runs, from that JSON on stdin
   apps_profile.py diff   --target …                         the rendered settings against internal's, for review
-  apps_profile.py same   --target …                         exit 0 when the engine's apps rows are the render's, 1 when they differ
+  apps_profile.py same   --target …                         exit 0 when the engine's apps rows are the render's, 1 (and what differs) when not
   apps_profile.py verify-db --target …                      ok/FAIL lines from the JSON (exit 1 on a FAIL)
   apps_profile.py verify-fs                                 ok/FAIL lines from `sofia status`, `sofia status profile apps` and `ss`
 
-What the profile is: internal's enabled settings, minus every apply-* ACL, the WS and WSS bindings and TLS, plus fixed overrides (OVERRIDES).
+What the profile is: internal's enabled settings, minus every apply-* ACL, every setting that opens or changes a listener (the WS and WSS
+bindings, TLS, alias, bind-params), plus fixed overrides (overrides()).
 It binds SIP and WS on 127.0.0.1 only (5090, 5091: free on staging, SPIKES §2e), and lists codecs literally with Opus first. The candidate
 ACL is the only difference between the targets: rfc1918.auto on staging (all private addresses), wan.auto in production (SPIKES §2a).
 
@@ -48,15 +49,24 @@ def overrides(target: str) -> list[tuple[str, str]]:
     ]
 
 
+# Settings that open a listener of their own or change how one binds (mod_sofia's sofia.c): `alias` opens another SIP listener at its URL,
+# `bind-params` is appended to the bind URL (transports, maddr). FusionPBX's internal.xml.noload ships both, disabled. The apps profile
+# binds only sip-ip:sip-port and ws-binding, so it never holds these.
+LISTENERS = ("alias", "bind-params")
+
+
 def removed(name: str) -> bool:
     """internal's settings the clone leaves out: every ACL a request could use to skip digest (the SPIKES §1c providers trap), the WSS
-    and WS bindings (apps has its own WS on 127.0.0.1 only) and TLS. apply-candidate-acl is set again by the overrides."""
-    return name.startswith("apply-") or name in ("ws-binding", "wss-binding") or name == "tls" or name.startswith("tls-")
+    and WS bindings (apps has its own WS on 127.0.0.1 only), TLS, and the other listener settings (LISTENERS). apply-candidate-acl is set
+    again by the overrides."""
+    return (name.startswith("apply-") or name in ("ws-binding", "wss-binding") or name == "tls" or name.startswith("tls-")
+            or name in LISTENERS)
 
 
 def forbidden(name: str) -> bool:
     """A setting the apps profile must never hold, enabled or not (verify-db)."""
-    return (name.startswith("apply-") and name != "apply-candidate-acl") or name == "wss-binding" or name == "tls" or name.startswith("tls-")
+    return ((name.startswith("apply-") and name != "apply-candidate-acl") or name == "wss-binding" or name == "tls" or name.startswith("tls-")
+            or name in LISTENERS)
 
 
 INTERNAL_FROM = ("v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'internal' "
@@ -222,12 +232,34 @@ def diff(state: dict, target: str) -> str:
     return "\n".join(lines)
 
 
-def same(state: dict, target: str) -> bool:
-    """The engine's apps rows (enabled, in any order) are exactly the render's."""
+def differences(state: dict, target: str) -> list[str]:
+    """What keeps the engine's apps rows from being exactly the render's: the settings (enabled, in any order; none disabled), the profile
+    row (one, enabled, FreeSWITCH's hostname: else sofia.conf.lua leaves it out and no start or restart brings it up), its domain row, and
+    the event guard's list. Empty when apply may treat the rows as its own."""
+    out = []
     want = sorted(plan(state, target))
     have = sorted((n, v) for n, v, e in state.get("apps", []) if e)
-    off = [n for n, v, e in state.get("apps", []) if not e]
-    return want == have and not off and len(state.get("apps_profiles", [])) == 1
+    if want != have:
+        extra, missing = sorted(set(have) - set(want)), sorted(set(want) - set(have))
+        out.append("settings differ" + (f" (not in the render: {', '.join(n for n, _ in extra)})" if extra else "")
+                   + (f" (missing or changed: {', '.join(n for n, _ in missing)})" if missing else ""))
+    off = sorted({n for n, v, e in state.get("apps", []) if not e})
+    if off:
+        out.append(f"disabled settings: {', '.join(off)}")
+    profiles = state.get("apps_profiles", [])
+    if [(p.get("enabled"), p.get("hostname")) for p in profiles] != [(True, state.get("hostname"))]:
+        out.append(f"the profile row is not one enabled apps profile for {state.get('hostname')} "
+                   f"(found {[(p.get('enabled'), p.get('hostname')) for p in profiles]})")
+    if state.get("apps_domains") != [["all", "false", "false"]]:
+        out.append(f"its domain rows are not one row all (found {state.get('apps_domains')})")
+    if (state.get("guard") or []) != [[GUARD_LIST, "deny", "allow", GUARD_CIDR]]:
+        out.append(f"the event guard's {GUARD_LIST} is not default deny with one allow node {GUARD_CIDR} (found {state.get('guard')})")
+    return out
+
+
+def same(state: dict, target: str) -> bool:
+    """The engine's apps rows are exactly the render's (differences() is empty)."""
+    return not differences(state, target)
 
 
 def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
@@ -285,7 +317,8 @@ def sofia_profiles(status: str) -> dict[str, list[tuple[str, str]]]:
 
 
 def profile_detail(text: str) -> dict[str, str]:
-    """`sofia status profile <name>`: key -> value (empty when the profile is not running)."""
+    """`sofia status profile <name>`: key -> value (empty when the profile is not running). mod_sofia leaves out the keys of bindings and
+    addresses that are not set (WS-BIND-URL, WSS-BIND-URL, TLS-URL, TLS-BIND-URL, Ext-RTP-IP, Ext-SIP-IP)."""
     out = {}
     for line in text.splitlines():
         if "\t" in line:
@@ -308,7 +341,8 @@ def verify_fs(status: str, detail: str, ss: str) -> list[tuple[bool, str]]:
     ok(all(_host_port(d) == (LOOPBACK, SIP_PORT) for d, _ in rows), f"its SIP URL is {LOOPBACK}:{SIP_PORT}")
     d = profile_detail(detail)
     ok(_host_port(d.get("WS-BIND-URL")) == (LOOPBACK, WS_PORT), f"WS bound on {LOOPBACK}:{WS_PORT} (found {d.get('WS-BIND-URL')})")
-    ok(not d.get("WSS-BIND-URL") and not d.get("TLS-BIND-URL"), "no WSS and no TLS binding")
+    # mod_sofia prints WS-BIND-URL, WSS-BIND-URL, TLS-URL and TLS-BIND-URL only when the binding is set, so an unset one is simply absent.
+    ok(not d.get("WSS-BIND-URL") and not d.get("TLS-BIND-URL") and not d.get("TLS-URL"), "no WSS and no TLS binding")
     ok((d.get("CODECS IN", "").split(",") or [""])[0].upper() == "OPUS" and (d.get("CODECS OUT", "").split(",") or [""])[0].upper() == "OPUS",
        f"Opus first both ways (in {d.get('CODECS IN')}, out {d.get('CODECS OUT')})")
     ok(any(s.startswith("RUNNING") for _, s in profiles.get("internal", [])), "internal still runs")
@@ -361,7 +395,10 @@ def main(argv: list[str]) -> int:
             print(diff(state, a.target))
             return 0
         if a.command == "same":
-            return 0 if same(state, a.target) else 1
+            diffs = differences(state, a.target)
+            for d in diffs:
+                print(f"  differs: {d}")
+            return 1 if diffs else 0
         return _print(verify_db(state, a.target))
     except Stop as e:
         print(f"STOP: {e}; nothing was written", file=sys.stderr)

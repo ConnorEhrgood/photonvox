@@ -34,13 +34,17 @@ begin
                   or s.sip_profile_setting_value ~ ':({{SIP_PORT}}|{{WS_PORT}})$')) then
     raise exception 'STOP: another profile uses port {{SIP_PORT}} or {{WS_PORT}}';
   end if;
-  -- STOP unless the guard's list is absent or exactly what this writes.
+  -- STOP unless the guard's list is absent, or is one access control with default deny holding no node or exactly the one this writes.
+  -- The default is checked on its own: a list with no node never meets the node join below.
   if exists (select 1 from v_access_controls c where c.access_control_name = '{{GUARD_LIST}}')
-     and (select count(*) from v_access_controls c left join v_access_control_nodes x using (access_control_uuid)
-           where c.access_control_name = '{{GUARD_LIST}}') <> 1
-     or exists (select 1 from v_access_controls c join v_access_control_nodes x using (access_control_uuid)
-                 where c.access_control_name = '{{GUARD_LIST}}' and (x.node_type <> 'allow' or x.node_cidr <> '{{GUARD_CIDR}}' or c.access_control_default <> 'deny')) then
-    raise exception 'STOP: access control {{GUARD_LIST}} exists and is not one allow node {{GUARD_CIDR}}: fix it by hand';
+     and ((select count(*) from v_access_controls c left join v_access_control_nodes x using (access_control_uuid)
+            where c.access_control_name = '{{GUARD_LIST}}') <> 1
+          or exists (select 1 from v_access_controls c where c.access_control_name = '{{GUARD_LIST}}'
+                      and c.access_control_default is distinct from 'deny')
+          or exists (select 1 from v_access_controls c join v_access_control_nodes x using (access_control_uuid)
+                      where c.access_control_name = '{{GUARD_LIST}}'
+                        and (x.node_type is distinct from 'allow' or x.node_cidr is distinct from '{{GUARD_CIDR}}'))) then
+    raise exception 'STOP: access control {{GUARD_LIST}} exists and is not default deny with one allow node {{GUARD_CIDR}}: fix it by hand';
   end if;
 end $$;
 
@@ -73,8 +77,11 @@ begin
     raise exception 'STOP: the apps profile did not get its {{SETTING_COUNT}} settings';
   end if;
   if (select count(*) from v_access_controls c join v_access_control_nodes x using (access_control_uuid)
-       where c.access_control_name = '{{GUARD_LIST}}' and x.node_type = 'allow' and x.node_cidr = '{{GUARD_CIDR}}') <> 1 then
-    raise exception 'STOP: the event guard''s allow node for {{GUARD_CIDR}} is not there';
+       where c.access_control_name = '{{GUARD_LIST}}' and c.access_control_default = 'deny' and x.node_type = 'allow'
+         and x.node_cidr = '{{GUARD_CIDR}}') <> 1
+     or (select count(*) from v_access_controls c left join v_access_control_nodes x using (access_control_uuid)
+          where c.access_control_name = '{{GUARD_LIST}}') <> 1 then
+    raise exception 'STOP: the event guard''s list is not default deny with one allow node {{GUARD_CIDR}}';
   end if;
   if exists (select 1 from v_sip_profile_settings where sip_profile_setting_value ~* '{{GUARD_LIST}}') then
     raise exception 'STOP: a profile applies {{GUARD_LIST}}';
