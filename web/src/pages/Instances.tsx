@@ -5,7 +5,7 @@ import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { ago, plural, whenIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 import { usePolling } from '../lib/usePolling'
-import { ENGINE } from './Platform'
+import { ENGINE, ENGINE_LATE_S } from './Platform'
 
 // Platform's Instances tab (docs/STEP5-PLAN.md §3.12, WP9): the monitor's own health, the alert emails that failed in the last day, and
 // each engine as the monitor last read it (its state, versions, operations, profiles, pinging, registrations and calls), its carrier
@@ -155,7 +155,7 @@ function InstanceCard({ i, maintain }: { i: PlatformInstance; maintain: (id: str
   const h = i.health
   const [tone, word] = ENGINE[h?.state ?? 'unknown']
   const m = i.monitor
-  const late = h && h.lag_s >= 300
+  const late = h && h.lag_s >= ENGINE_LATE_S
   return (
     <section className="ph-card pv-platform-card" aria-labelledby={`engine-${i.id}`}>
       <div className="pv-line-head">

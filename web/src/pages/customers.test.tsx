@@ -116,9 +116,9 @@ describe('a customer’s line, cell by cell', () => {
 
 describe('Platform’s Organizations', () => {
   const STAFF_LINES = lines([
-    { ...OUTAGE, access: null, instance: { id: 'i1', name: 'live-a', state: 'ok' }, carrier: { state: 'some_down', since: '2026-11-12T20:00:00Z' } },
-    customer({ access: null, instance: { id: 'i1', name: 'live-a', state: 'engine_down' }, carrier: { state: 'up', since: null } }),
-    { ...DEMO, access: null, instance: { id: 'i2', name: 'demo-sim', state: 'blind' }, carrier: null },
+    { ...OUTAGE, access: null, instance: { id: 'i1', name: 'live-a', state: 'ok', lag_s: 7200 }, carrier: { state: 'some_down', since: '2026-11-12T20:00:00Z' } },
+    customer({ access: null, instance: { id: 'i1', name: 'live-a', state: 'engine_down', lag_s: 299 }, carrier: { state: 'up', since: null } }),
+    { ...DEMO, access: null, instance: { id: 'i2', name: 'demo-sim', state: 'blind', lag_s: null }, carrier: null },
   ], { organizations: 2, demo: 1, state: 'down', summary: '1 of 2 phone systems need attention · 7 of 10 phones online across 2 organizations' })
   const routes = { 'GET /platform/organizations': ORGS, 'GET /platform/directory': DIRECTORY, 'GET /monitor/customers?all=true': STAFF_LINES }
 
@@ -132,6 +132,11 @@ describe('Platform’s Organizations', () => {
     expect(within(birch).getByText('(a carrier gateway is down; calls fail over)')).toBeInTheDocument()
     expect(within(birch).getByText('live-a')).toBeInTheDocument()
     expect(within(rowOf('Cedar Works')).getByText('Broken')).toBeInTheDocument()
+    // the state the monitor last judged, and how long it has gone unread once that is past the watchdog's 5 minutes (a stopped monitor)
+    expect(within(birch).getByText('Working', { selector: '.ph-badge' })).toBeInTheDocument()
+    expect(within(birch).getByText('Not read for 120 minutes', { exact: false })).toBeInTheDocument()
+    expect(within(rowOf('Cedar Works')).queryByText(/Not read for/)).toBeNull()
+    expect(within(rowOf('Demo Church')).queryByText(/Not read for/)).toBeNull()
     expect(within(rowOf('Cedar Works')).getByText('standard · us-east · also console')).toBeInTheDocument()
     expect(within(rowOf('Birch Co')).getByText('us-east')).toBeInTheDocument()                  // no plan, no other product
     expect(within(rowOf('Demo Church')).getByText('Can’t see it')).toBeInTheDocument()

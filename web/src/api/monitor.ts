@@ -412,7 +412,8 @@ export interface CustomerLine {
   open: number
   sites: { id: string; name: string; state: LineState; summary: string }[]
   last_change: { at: string; words: string } | null
-  instance?: { id: string; name: string; state: InstanceState } | null
+  /** The engine, its state as the monitor last judged it, and `lag_s`: how long ago it read the engine (null: never). */
+  instance?: { id: string; name: string; state: InstanceState; lag_s: number | null } | null
   carrier?: { state: 'up' | 'some_down' | 'down'; since: string | null } | null
 }
 

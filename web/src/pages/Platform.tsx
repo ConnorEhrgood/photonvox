@@ -1,14 +1,24 @@
 import { useAuth } from '../auth/AuthContext'
-import type { CustomerLines, InstanceState } from '../api/monitor'
+import type { CustomerLine, CustomerLines, InstanceState } from '../api/monitor'
 import type { DirectoryStatus, PlatformOrganization } from '../api/types'
 import { byId, CallingCell, ChangeCell, inLineOrder, PhonesCell, ProblemsCell, StateCell, TotalsLine } from '../components/CustomerLine'
 import { ErrorText, Loading, StatusBadge } from '../components/ui'
-import { ago } from '../lib/format'
+import { ago, plural } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 
 /** An engine's state in a word (Photon staff's: never shown to customers). */
 export const ENGINE: Record<InstanceState, ['ok' | 'warning' | 'error' | 'info', string]> = {
   ok: ['ok', 'Working'], engine_down: ['error', 'Broken'], blind: ['error', 'Can’t see it'], unknown: ['info', 'Not read yet'],
+}
+
+/** After this long unread an engine's state is old news (the watchdog's STALE_AFTER: staff are emailed "engines not monitored"). */
+export const ENGINE_LATE_S = 300
+
+/** The engine a phone system runs on, as the monitor last judged it, and how long it has gone unread once that is late. */
+function EngineCell({ i }: { i: NonNullable<CustomerLine['instance']> }) {
+  const [tone, word] = ENGINE[i.state]
+  const late = i.lag_s != null && i.lag_s >= ENGINE_LATE_S
+  return <>{i.name} <StatusBadge tone={tone}>{word}</StatusBadge>{late && <span className="pv-problem-error"> Not read for {plural(Math.floor(i.lag_s! / 60), 'minute')}</span>}</>
 }
 
 /** The organization's other Photon products ("also console, guard"), or nothing. */
@@ -47,7 +57,6 @@ export function PlatformOrganizationsPage() {
             <tbody>
               {inLineOrder(orgs.data, lines.data).map((o) => {
                 const line = by.get(o.id)
-                const engine = line?.instance ? ENGINE[line.instance.state] : null
                 return (
                   <tr key={o.id}>
                     <td data-label="Organization" className="pv-who">
@@ -60,7 +69,7 @@ export function PlatformOrganizationsPage() {
                     <td data-label="Phones">{line ? <PhonesCell line={line} /> : ''}</td>
                     <td data-label="Outside calls">{line ? <CallingCell line={line} /> : ''}</td>
                     <td data-label="Problems">{line ? <ProblemsCell line={line} /> : ''}</td>
-                    <td data-label="Engine">{line?.instance && engine ? <>{line.instance.name} <StatusBadge tone={engine[0]}>{engine[1]}</StatusBadge></> : ''}</td>
+                    <td data-label="Engine">{line?.instance ? <EngineCell i={line.instance} /> : ''}</td>
                     <td data-label="Last change">{line ? <ChangeCell line={line} /> : ''}</td>
                   </tr>
                 )
