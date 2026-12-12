@@ -21,7 +21,8 @@ The model is photonboard's alerts.py (BUILD-GUIDE §3):
   problem's site and has not ended; if there are none, its own owners and admins; plus up to EXTRA_EMAILS_MAX extra addresses; minus those
   who opted out. Photon staff's copy goes to OPS_ALERT_EMAIL. Worked out when the email is made, so a person whose access ended is not mailed.
 - **How many** (`mails`): one email per person per sweep, covering everything due for them (ten customers on one failed engine make one
-  email); ceilings of PER_HOUR and PER_DAY per person and ALL_PER_HOUR for the installation (the last email before a person's ceiling says
+  email); a recovery only to an audience whose start email went out (`World.started`: not when alerts were off, nobody was told, or a
+  ceiling held it back); ceilings of PER_HOUR and PER_DAY per person and ALL_PER_HOUR for the installation (the last email before a person's ceiling says
   so), 911 exempt; nothing external for the demo organization or a simulated engine; and the mode: `off` records every email as not sent,
   `staff` sends partners' email to Photon staff only (one copy of each distinct email, saying who would have received it: the shadow week),
   `on` sends.
@@ -35,7 +36,7 @@ import re
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from app import access
@@ -73,6 +74,7 @@ CEILING_ALL = f"Held back: the installation's ceiling ({ALL_PER_HOUR} an hour)."
 LAST = (f"This is the last alert email you will get for a while: at most {PER_HOUR} an hour and {PER_DAY} a day are sent to one address "
         "(911 alerts always are). PhotonVox's pane keeps showing every problem.")
 NOTHING = "Nothing to report."
+NOT_STARTED = "Its start was not emailed, so its end is not either."
 
 # A few words for a subject line, by kind (the problem's own words are in the body).
 HEADLINE = {
@@ -540,6 +542,9 @@ class World:
     staff_address: str = ""
     mode: str = "off"
     web_url: str = "https://vox.photonind.com"
+    # (problem id, audience) whose start email went out (queued, sent or failed; in the shadow week, its shadow copy): a recovery is mailed
+    # only after one (§3.7). None: not looked at (every recorded start counts).
+    started: Optional[AbstractSet[Tuple[str, str]]] = None
 
 
 def _part(d: Due, w: World) -> Part:
@@ -590,6 +595,8 @@ def mails(dues: Sequence[Due], w: World, counts: Counts) -> List[Mail]:
     staff: List[Due] = []
     for d in dues:
         why = _never(d, w)
+        if why is None and d.event == "recovery" and w.started is not None and (d.item.id, d.audience) not in w.started:
+            why = NOT_STARTED                  # recorded, never sent: alerts were off, nobody was told, or a ceiling held it back
         if why is not None:
             never.setdefault((d.item.tenant_id, d.audience, why), []).append(d)
         elif d.audience == "staff":

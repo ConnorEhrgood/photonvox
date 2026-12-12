@@ -21,6 +21,7 @@ import logging
 import threading
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -103,7 +104,7 @@ class Outbox:
             dues = alerts.due(items, ctx, now)
             recorded = 0
             if dues:
-                world = self._world(db, dues, ctx, now)
+                world = replace(self._world(db, dues, ctx, now), started=self._started(db, [d for d in dues if d.event == "recovery"]))
                 made = alerts.mails(dues, world, self._counts(db, now))
                 self._record(db, made, now)
                 for d in dues:
@@ -206,6 +207,23 @@ class Outbox:
             if e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
         return pane.meanwhile(wanted, {k: s.unreachable for k, s in doc.sites.items()},  # type: ignore[arg-type]
                               {u.extension: u.voicemail for u in doc.users.values()}, apps)
+
+    @staticmethod
+    def _started(db: Session, recoveries: Sequence[alerts.Due]) -> Set[Tuple[str, str]]:
+        """(problem id, audience) whose start email went out: an email recorded with the start's notice (the same sweep, so the same time)
+        that was queued, sent or failed; in the shadow week, a partner email that went to Photon staff as its shadow copy."""
+        items = {d.item.id: d.item for d in recoveries}
+        if not items:
+            return set()
+        out: Set[Tuple[str, str]] = set()
+        for m in db.execute(select(AlertMail).where(AlertMail.event != "digest",
+                                                    AlertMail.problem_ids.overlap([uuid.UUID(i) for i in items]))).scalars():
+            went = m.status in ("queued", "sent", "failed") or (m.reason == alerts.STAFF_MODE and settings.monitor_alerts == "staff")
+            for pid in m.problem_ids:
+                it = items.get(str(pid))
+                if it is not None and went and m.created_at == alerts.notice(it, m.audience, "start"):
+                    out.add((it.id, m.audience))
+        return out
 
     def _counts(self, db: Session, now: datetime) -> alerts.Counts:
         """What was queued or sent (not exempt, not the daily summary) in the last hour and day, per address and by the installation."""

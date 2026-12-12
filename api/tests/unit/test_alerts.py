@@ -487,3 +487,12 @@ def test_the_outboxs_vocabularies_are_the_migrations():
     mig = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[2] / "alembic/versions/0016_alerts.py"))
     assert (mig["EVENTS"], mig["STATUSES"], mig["AUDIENCES"]) == (alerts.MAIL_EVENTS, alerts.MAIL_STATUSES, alerts.MAIL_AUDIENCES)
     assert mig["down_revision"] == "0015"
+
+
+def test_a_recovery_is_mailed_only_to_an_audience_whose_start_email_went_out():
+    back = replace(it("trunk_trouble", whose="carrier"), notified_at=at(5), staff_notified_at=at(0), cleared_at=at(20), closed_at=at(25),
+                   close_reason="recovered")
+    pairs = dues((back, "partner", "recovery"), (back, "staff", "recovery"))
+    out = mails(pairs, world(started={(back.id, "staff")}), Counts())
+    assert sorted((m.audience, m.status, m.reason) for m in out) == [("partner", "skipped", alerts.NOT_STARTED), ("staff", "queued", None)]
+    assert all(m.status == "queued" for m in mails(pairs, world(), Counts()))            # not looked at: every recorded start counts

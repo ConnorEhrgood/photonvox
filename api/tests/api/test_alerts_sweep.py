@@ -312,12 +312,27 @@ def test_off_records_and_sends_nothing(alerting, monkeypatch):
 def test_staff_mode_sends_partners_email_to_staff_only(alerting, monkeypatch):
     o = alerting
     monkeypatch.setattr(settings, "monitor_alerts", "staff")
-    o.run(0, 360, outage(o))
+    script = outage(o, back=420)
+    o.run(0, 360, script)
     assert sorted((m.audience, m.to_address, m.status, m.reason) for m in mails()) == [
         ("partner", "tech@example.com", "skipped", alerts.STAFF_MODE), ("staff", "ops@photon.test", "queued", None)]
     [(to, subject, body)] = flush(o)
     assert to == "ops@photon.test" and subject == "PhotonVox: Cedar Works: a site's phones are offline"
     assert body.startswith("Shadow copy (MONITOR_ALERTS=staff): with alerts on, this email would have gone to Tech <tech@example.com>.")
+    o.run(375, 735, script)                                                # back at 420, closed at 720: its end, shadowed too
+    [(to, subject, body)] = flush(o)
+    assert (to, subject) == ("ops@photon.test", "PhotonVox: Cedar Works: back to normal") and body.startswith("Shadow copy")
+
+
+def test_a_problem_whose_start_was_not_emailed_gets_no_recovery_email_when_alerts_are_switched_on_meanwhile(alerting, monkeypatch):
+    o = alerting
+    monkeypatch.setattr(settings, "monitor_alerts", "off")
+    script = outage(o, back=420)
+    o.run(0, 360, script)
+    monkeypatch.setattr(settings, "monitor_alerts", "on")
+    o.run(375, 735, script)
+    assert [(m.event, m.status, m.reason) for m in mails()] == [("start", "skipped", alerts.OFF), ("recovery", "skipped", alerts.NOT_STARTED)]
+    assert flush(o) == [] and problems(open_only=False, kind="site_offline")[0].recovery_notified_at == at(720)
 
 
 def test_the_ceilings_are_counted_from_the_outbox(alerting):
