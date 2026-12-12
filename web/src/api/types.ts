@@ -1,4 +1,5 @@
 // The shapes the PhotonVox API returns (api/app/routes). Kept by hand next to the routes they describe.
+import type { PhonesCard, Sources, Trouble } from './monitor'
 
 export type Role = 'user' | 'admin' | 'owner'
 export type Scope = { all: true } | { sites: string[] }
@@ -181,8 +182,11 @@ export interface Dashboard {
   unavailable?: ('history' | 'live' | 'voicemail')[]
   phone_system?: { status: PhoneSystemStatus; version: number }
   now?: { count: number; lines: number; calls: { kind: CallKind; who: { extension: string; name: string }[]; other: string | null; number: string | null; state: 'talking' | 'ringing'; seconds: number; site: string | null }[] } | null
-  /** Desk phones; `apps` counts the PhotonVox app's registrations (the `apps` profile), which never make a desk phone count as online. */
-  phones?: { online: number; total: number; devices: number; apps?: number; offline: { extension: string; name: string; site: string }[] } | null
+  /** The Phones card, from what the monitor stored (api/app/monitor/pane.py), never from this request's live read. */
+  phones?: PhonesCard | null
+  /** The open problems at the person's sites, the most urgent first (the monitor's). */
+  problems?: Trouble[]
+  sources?: Sources
   trunk?: { state: 'ok' | 'trouble' | 'unknown'; words: string; gateways: number; last_in: string | null; last_out: string | null }
   today?: (HourMix & { calls: number; minutes: number; answered: number; missed: number; to_voicemail: number; by_hour: HourMix[]; peak_lines: number; in_progress?: number }) | null
   typical?: { days: number; weekday: string; by_hour: number[]; calls_so_far: number | null; minutes_so_far: number | null; missed_so_far: number | null } | null

@@ -1,37 +1,23 @@
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
 import type { CallKind, Dashboard, HourMix } from '../api/types'
-import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
+import { PhonesCard, REFRESH_MS } from '../components/PhonesCard'
+import { Problems } from '../components/Problems'
+import { ErrorText, Loading, PageHeader, StatusBadge, Tile } from '../components/ui'
+import { length, phone, plural, timeIn, whenIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
+import { usePolling } from '../lib/usePolling'
+import { NotForYou } from './Hubs'
 
-/** How often the page asks again (the API caches ten seconds, so a wall of open dashboards asks the engine once). */
-export const REFRESH_MS = 10_000
+export { REFRESH_MS, whenIn }
 
 const KIND: Record<CallKind, string> = { inbound: 'Incoming', outbound: 'Outgoing', internal: 'Inside' }
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
-const length = (s: number) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`)
 const hourName = (h: number) => (h === 0 ? '12 am' : h < 12 ? `${h} am` : h === 12 ? '12 pm' : `${h - 12} pm`)
-const timeIn = (iso: string | null | undefined, tz?: string) =>
-  iso ? new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tz }) : null
-/** A time today as "3:10 PM"; an earlier one says which day ("yesterday 6:28 PM", "Nov 10, 6:28 PM"), in the site's time zone. */
-export function whenIn(iso: string | null | undefined, tz?: string, now: Date = new Date()): string | null {
-  if (!iso) return null
-  const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: tz })
-  const t = new Date(iso)
-  const time = timeIn(iso, tz)
-  if (day(t) === day(now)) return time
-  if (day(t) === day(new Date(now.getTime() - 864e5))) return `yesterday ${time}`
-  return `${t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: tz })}, ${time}`
-}
-const phone = (n: string) => {
-  const d = n.replace(/\D/g, '').slice(-10)
-  return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : n
-}
 
 /** "about the same as a usual Thursday by now", or "12 more than …": today against the last four of the same weekday up to this time. */
 export function versus(today: number, usual: number | null | undefined, weekday: string, unit = ''): string | null {
@@ -42,8 +28,14 @@ export function versus(today: number, usual: number | null | undefined, weekday:
   return `${Math.abs(diff).toLocaleString()}${unit} ${diff > 0 ? 'more' : 'fewer'} than a usual ${weekday} by now`
 }
 
-/** The customer dashboard: what is going on in the phone system right now and today, for the whole organization or one site. */
+/** The customer dashboard: what is going on in the phone system right now and today, for the whole organization or one site. Its phones and
+ *  problems are the monitoring pane's customer level (docs/STEP5-PLAN.md §3.12): the admins' and owners' (a user is told it isn't theirs). */
 export function DashboardPage() {
+  const { can } = useTenant()
+  return can('vox.phone_system.view') ? <Board /> : <NotForYou />
+}
+
+function Board() {
   const { api } = useAuth()
   const { current, can } = useTenant()
   const at = useOrgPath()
@@ -56,10 +48,7 @@ export function DashboardPage() {
       throw e
     }
   }, [api, base, site])
-  useEffect(() => {
-    const t = window.setInterval(() => { if (document.visibilityState === 'visible') void d.reload() }, REFRESH_MS)
-    return () => window.clearInterval(t)
-  }, [d.reload]) // eslint-disable-line react-hooks/exhaustive-deps
+  usePolling(d.reload, REFRESH_MS)
 
   const data = d.data
   const siteName = data?.sites.find((s) => s.id === data.site)?.name
@@ -93,12 +82,13 @@ export function DashboardPage() {
       )}
       <ErrorText>{d.error}</ErrorText>
       <Emergency data={data} />
+      <Problems problems={data.problems ?? []} tz={tz} sites={data.sites.length} />
 
       <section aria-labelledby="now" className="pv-dash-section">
         <h2 id="now" className="pv-dash-h">Right now</h2>
         <div className="pv-dash-now">
           <CallsNow data={data} unavailable={missing.has('live')} />
-          <Phones data={data} unavailable={missing.has('live')} />
+          <PhonesCard data={data} />
           <Lines data={data} unavailable={missing.has('live')} />
           <Trunk data={data} />
         </div>
@@ -162,7 +152,8 @@ function CallsNow({ data, unavailable }: { data: Dashboard; unavailable: boolean
   return (
     <div className="ph-card pv-dash-card">
       <div className="pv-dash-big pv-dash-small"><b>{now ? now.count : '—'}</b><span>{now && now.count === 1 ? 'call in progress' : 'calls in progress'}</span></div>
-      {unavailable && <p className="ph-hint">The live view of this phone system isn’t switched on yet.</p>}
+      {unavailable && <p className="ph-hint">{data.sources && data.sources.engine.state !== 'none'
+        ? 'Not available right now.' : 'The live view of this phone system isn’t switched on yet.'}</p>}
       {now && now.count === 0 && <p className="ph-hint">Nobody is on the phone.</p>}
       {now && now.count > 0 && <p className="ph-hint">{now.count - ringing} talking{ringing ? `, ${ringing} ringing` : ''}</p>}
     </div>
@@ -195,22 +186,6 @@ function CallList({ data }: { data: Dashboard }) {
   )
 }
 
-function Phones({ data, unavailable }: { data: Dashboard; unavailable: boolean }) {
-  const p = data.phones
-  const all = p && p.total > 0 && p.online === p.total
-  return (
-    <div className="ph-card pv-dash-card">
-      <div className="pv-dash-big pv-dash-small"><b>{p ? `${p.online} of ${p.total}` : '—'}</b><span>phones online</span></div>
-      {unavailable && <p className="ph-hint">Not available yet.</p>}
-      {p && p.total > 0 && <Meter value={p.online} max={p.total} tone={all ? 'ok' : p.online / p.total >= 0.8 ? 'warning' : 'error'} label={`${p.online} of ${p.total} phones online`} />}
-      {p && p.offline.length > 0 && (
-        <p className="ph-hint pv-dash-offline">Offline: {p.offline.slice(0, 6).map((o) => `${o.name} (${o.extension})`).join(', ')}{p.offline.length > 6 ? ` and ${p.offline.length - 6} more` : ''}</p>
-      )}
-      {all && <p className="ph-hint">Every phone is connected.</p>}
-    </div>
-  )
-}
-
 function Lines({ data, unavailable }: { data: Dashboard; unavailable: boolean }) {
   return (
     <div className="ph-card pv-dash-card">
@@ -237,14 +212,6 @@ function Trunk({ data }: { data: Dashboard }) {
   )
 }
 
-function Meter({ value, max, tone, label }: { value: number; max: number; tone: 'ok' | 'warning' | 'error'; label: string }) {
-  return (
-    <div className="pv-meter" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} aria-label={label}>
-      <span className={`pv-meter-fill pv-tone-${tone}`} style={{ width: `${max ? (100 * value) / max : 0}%` }} />
-    </div>
-  )
-}
-
 function Today({ data, voicemailMissing }: { data: Dashboard; voicemailMissing: boolean }) {
   const t = data.today
   const ty = data.typical
@@ -263,15 +230,6 @@ function Today({ data, voicemailMissing }: { data: Dashboard; voicemailMissing: 
       </div>
       {quiet && <p className="ph-hint">A quiet day so far.</p>}
     </>
-  )
-}
-
-function Tile({ value, label, note, tone }: { value: string; label: string; note?: string | null; tone?: 'warning' | 'info' }) {
-  return (
-    <div className={`ph-stat pv-dash-tile${tone ? ` ph-edge ph-edge-${tone}` : ''}`}>
-      <b>{value}</b><span>{label}</span>
-      {note && <small className="ph-hint">{note}</small>}
-    </div>
   )
 }
 

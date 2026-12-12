@@ -102,7 +102,10 @@ reached from a one-line status on the dashboard ("Phone system up to date, versi
 **Now (refreshed every 10 seconds)**
 - **Calls in progress:** the number, and each call: who (name/extension), the other side (an outside number shown as its last 4 digits,
   or a name), in, out or internal, and for how long.
-- **Phones online:** "21 of 22", the offline ones named with "offline since …".
+- **Phones online:** "21 of 22", the offline ones named with "offline since …". Since Step 5 WP6 this card reads what the monitor stored
+  (STEP5-PLAN §3.12), not the request's live read: a site that lost its connection is one sentence, extensions no phone has used are
+  counted apart ("3 extensions without a phone"), phones re-registering after an engine restart read "being checked" with "The phone
+  engine restarted; phones are reconnecting." (never offline), and the open problems sit above "Now".
 - **Lines in use:** calls on the carrier's lines now, and today's peak.
 - **Outside calling in plain words:** "Calls in and out are working" / "Outside calls are failing since 10:42: we are on it", from the
   carrier gateways' state and the last outside calls' results.

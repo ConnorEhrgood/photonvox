@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
-import { ago } from './format'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ago, length, phone, plural, timeIn, whenIn } from './format'
 import { useLoad } from './useLoad'
+import { usePolling } from './usePolling'
 
 describe('ago', () => {
   const now = Date.parse('2026-11-13T12:00:00Z')
@@ -38,5 +39,51 @@ describe('useLoad', () => {
     await waitFor(() => expect(result.current.error).toBe('plain'))
     await act(async () => { fail(new Error('late')) })
     expect(result.current.error).toBe('plain')
+  })
+})
+
+describe('the dashboard’s words for numbers and times', () => {
+  it('plural, a call’s length, a time of day, a phone number', () => {
+    expect([plural(1, 'call'), plural(1200, 'call'), plural(2, 'new', 'new')]).toEqual(['1 call', '1,200 calls', '2 new'])
+    expect([length(45), length(185), length(4320)]).toEqual(['45s', '3:05', '1h 12m'])
+    expect([timeIn('2026-11-12T20:10:00Z', 'America/New_York'), timeIn(null), timeIn(undefined)]).toEqual(['3:10 PM', null, null])
+    expect([phone('+14125550100'), phone('4125550100'), phone('911')]).toEqual(['(412) 555-0100', '(412) 555-0100', '911'])
+    expect(whenIn('2026-11-14T15:10:00Z', 'America/New_York', new Date('2026-11-14T16:00:00Z'))).toBe('10:10 AM')
+  })
+})
+
+describe('usePolling', () => {
+  const visibility = (v: 'visible' | 'hidden') => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+  beforeEach(() => { vi.useFakeTimers(); visibility('visible') })
+  afterEach(() => { vi.useRealTimers(); visibility('visible') })
+
+  it('asks every interval while the page is visible, not while it is hidden, and at once when it comes back', () => {
+    const fn = vi.fn()
+    const { unmount } = renderHook(() => usePolling(fn, 1000))
+    expect(fn).not.toHaveBeenCalled()                   // the first load is the caller's
+    vi.advanceTimersByTime(1000)
+    expect(fn).toHaveBeenCalledTimes(1)
+    visibility('hidden')
+    vi.advanceTimersByTime(5000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(fn).toHaveBeenCalledTimes(1)
+    visibility('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(fn).toHaveBeenCalledTimes(2)
+    unmount()
+    vi.advanceTimersByTime(5000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('always calls the newest function, and nothing while it is off', () => {
+    const first = vi.fn(), second = vi.fn()
+    const { rerender } = renderHook(({ fn, on }) => usePolling(fn, 1000, on), { initialProps: { fn: first, on: true } })
+    rerender({ fn: second, on: true })
+    vi.advanceTimersByTime(1000)
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 1])
+    rerender({ fn: second, on: false })
+    vi.advanceTimersByTime(3000)
+    expect(second).toHaveBeenCalledTimes(1)
   })
 })

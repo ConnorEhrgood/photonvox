@@ -13,7 +13,7 @@ from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
 from app.models import EmergencyLocation, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, Tenant
-from app.routes.dashboard import _address
+from app.routes.dashboard import _address, _monitored
 
 TENANT = uuid.UUID(demo.ORG)
 with SystemSession() as s:
@@ -42,6 +42,9 @@ with SystemSession() as s:
     for site in [None] + sites:
         p = dashboard.compute(doc, sites, site and site["id"], raw, now, address, carrier)
         p.update({"published": True, "phone_system": {"status": ps.status, "version": ps.published_version}})
+        # the Phones card, the problems and the sources: what the monitor stored (STEP5-PLAN WP6), read as the system here; with the
+        # monitor off (the dev stack's default) the card says the status isn't available yet
+        p.update(_monitored(s, ps, doc, [(x["id"], x["name"]) for x in sites if site is None or x["id"] == site["id"]]))
         pages[site["slug"] if site else ""] = p
     print(json.dumps({"org": {"name": t.name, "slug": t.slug}, "pages": pages}))
 EOF

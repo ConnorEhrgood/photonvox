@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import type { Draft, EmergencyState, Site } from '../api/types'
@@ -13,8 +13,9 @@ const EMPTY = { street: '', unit: '', city: '', state: '', zip: '' }
 /** The organization's sites, from the PhotonID directory's copy (added and edited in the directory, for every Photon product). Here each site is
  *  set up for phones: its emergency address (911, validated before the site can have phones: ARCHITECTURE §11), the number a 911 call from it
  *  shows, the number its calls show, and its office hours. */
-/** `only`: one site's home (/org/<slug>/site/<site-slug>/), the same page for that site alone. */
-export function SitesPage({ only }: { only?: string } = {}) {
+/** `only`: one site's home (/org/<slug>/site/<site-slug>/), the same page for that site alone; `status`: what goes under its title there
+ *  (its phones, components/SiteStatus.tsx). */
+export function SitesPage({ only, status }: { only?: string; status?: ReactNode } = {}) {
   const { api } = useAuth()
   const { current, can } = useTenant()
   const base = `/tenants/${current!.id}`
@@ -29,6 +30,7 @@ export function SitesPage({ only }: { only?: string } = {}) {
       <PageHeader title={only && shown?.[0] ? shown[0].name : 'Sites'}>
         <a className="ph-btn ph-btn-secondary" href={DIRECTORY_URL} target="_blank" rel="noopener noreferrer">Manage sites</a>
       </PageHeader>
+      {status}
       <ErrorText>{sites.error}</ErrorText>
       {sites.loading && !sites.data && <Loading what="sites" />}
       {only && shown && shown.length === 0 && <div className="ph-empty"><p>This organization has no site at this address.</p></div>}

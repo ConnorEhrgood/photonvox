@@ -1197,6 +1197,8 @@ Each cause bumps the phone system. A restored (undo) version never re-enables a 
 
 `dashboard._phones` leaves out registrations whose `profile` is `apps` and reports them as `apps` separately (`tests/unit/test_dashboard.py`).
 
+*(Since Step 5 WP6 the Dashboard's Phones card is the monitor's: `dashboard._phones` and its unit test are gone. An app registration (the instance's app profile, or a `PhotonVox-Gateway/` User-Agent) is classed `app` in `app/monitor/classify.py`, never makes a desk phone online, and is counted as `apps` by `app/monitor/pane.py` `phones`; tested in `tests/unit/test_monitor_pane.py` and `tests/api/test_monitor_pane_api.py`.)*
+
 ---
 
 ## 9. Where calls ring (P4)

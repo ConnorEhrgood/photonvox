@@ -5,14 +5,17 @@
 // gateway of src/calling/fakeEngine.ts, set up per row through sessionStorage `pv-fake-calling` (devFake's scenario).
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
+//   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
+// A fixture is looked up by path and query first ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { dashboardFixtures } from './fixtures/dashboard.mjs'
 
-const PORT = 5183
+const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
 const SIZES = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
 const only = process.argv[2]
@@ -33,6 +36,7 @@ const SITES = [
   { id: 's1', slug: 'cw-main', name: 'Main office', address: '1 Mill Road, Asheville NC', timezone: 'America/New_York' },
   { id: 's2', slug: 'cw-annex', name: 'Annex', address: '', timezone: 'America/New_York' },
 ]
+const { DASHBOARDS, shown, ANNEX_HOME } = dashboardFixtures(SITES)    // the Dashboard in each of its states (STEP5-PLAN WP6)
 const member = (o) => ({ person_id: 'm', name: 'Bo User', email: 'bo@example.com', role: 'user', scope: { all: true }, source: 'direct', pending: false, ...o })
 const MEMBERS = [
   member({ person_id: 'm1', name: 'Ada Owner', email: 'ada@example.com', role: 'owner' }),
@@ -92,6 +96,7 @@ const answers = (who) => ({
   '/tenants/t1/me/directory': [200, DIRECTORY], '/me/devices': [200, { devices: [] }],
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
+  ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME],
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
 })
 
@@ -128,6 +133,8 @@ const PAGES = [
   ['customers-tech', '/', 'tech'], ['overview-owner', '/overview', 'owner'], ['phones-owner', '/phones', 'owner'], ['sites', '/sites', 'owner'],
   ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff'], ['platform-gdms', '/platform/gdms', 'staff'],
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
+  // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
+  ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),
   ['switcher-open', '/org/cedar-works/site/cw-annex/', 'owner', 'Switch app'],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
@@ -174,8 +181,8 @@ try {
       await ctx.addInitScript((sc) => sessionStorage.setItem('pv-fake-calling', JSON.stringify(sc)), scenario ?? {})
       const table = { ...answers(who), ...fixtures }
       await ctx.route(`${API}/**`, async (r) => {
-        const path = new URL(r.request().url()).pathname
-        const hit = table[path]
+        const url = new URL(r.request().url())
+        const hit = table[url.pathname + url.search] ?? table[url.pathname]
         if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
         const [status, body] = hit ?? [404, { detail: 'no fixture' }]
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })

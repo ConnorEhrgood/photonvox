@@ -97,7 +97,8 @@ def test_without_an_organization_one_line_across_every_organization_the_person_r
     summary._cache.clear()
     assert valid(client.get("/v1/summary", headers=auth("tech")).json())["summary"].startswith("1 phone system up to date across 2 organizations")
     summary._cache.clear()
-    assert valid(client.get("/v1/summary", headers=auth("a-user")).json())["summary"].startswith("1 phone system up to date across 1 organization ")
+    # a plain user may not view the phone system: its own state, without the monitoring part (tests/api/test_monitor_pane_api.py)
+    assert valid(client.get("/v1/summary", headers=auth("a-user")).json())["summary"] == "1 phone system up to date across 1 organization"
     assert valid(client.get("/v1/summary", headers=auth("stranger")).json())["summary"] == "No organizations in PhotonVox"
 
 
