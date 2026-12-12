@@ -528,6 +528,14 @@ func (o *Origination) fork(f *Fork, b Binding, ext, domain string, opt Originate
 	f.mu.Lock()
 	f.inviteR, f.tx = req, tx
 	f.mu.Unlock()
+	fs.mu.Lock()
+	fs.ringing[f] = [2]string{domain, ext}
+	fs.mu.Unlock()
+	defer func() {
+		fs.mu.Lock()
+		delete(fs.ringing, f)
+		fs.mu.Unlock()
+	}()
 	close(f.sent)
 	defer tx.Terminate()
 	for {

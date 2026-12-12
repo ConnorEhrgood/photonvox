@@ -29,6 +29,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakefs"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
@@ -80,6 +81,7 @@ type bedOptions struct {
 	sip        sipua.Timings
 	maxSilence time.Duration
 	ping       time.Duration
+	presence   *presence.Config // set: the hub's engine is presence.Engine over the call engine, and presence is announced (P11)
 }
 
 type bed struct {
@@ -89,6 +91,7 @@ type bed struct {
 	store   *registry.Store
 	dir     string
 	engine  *calls.Engine
+	pres    *presence.Hub
 	hub     *session.Hub
 	srv     *httptest.Server
 	agent   *httptest.Server
@@ -156,9 +159,16 @@ func (b *bed) start() {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var engine session.Engine = b.engine
+	features := calls.Features()
+	if b.o.presence != nil {
+		b.pres = presence.New(*b.o.presence, presence.Deps{Agent: &agentclient.Client{URL: b.agent.URL, Secret: agentSecret}, Log: log})
+		engine = presence.Engine{Engine: b.engine, Presence: b.pres}
+		features = append(features, protocol.FeaturePresence)
+	}
 	b.hub = session.NewHub(session.Config{Names: []string{host}, Origins: []string{"http://localhost:5183"}, MaxSessions: 5000,
-		Features: calls.Features(), Timings: session.Timings{Ping: b.o.ping, Idle: time.Hour, DrainPoll: 20 * time.Millisecond}},
-		session.Deps{Store: b.store, Engine: b.engine, ICE: b.minter.ICE, Log: log, Counters: &status.Counters{}, Now: time.Now, Random: rand.Reader})
+		Features: features, Timings: session.Timings{Ping: b.o.ping, Idle: time.Hour, DrainPoll: 20 * time.Millisecond}},
+		session.Deps{Store: b.store, Engine: engine, ICE: b.minter.ICE, Log: log, Counters: &status.Counters{}, Now: time.Now, Random: rand.Reader})
 	b.engine.SetHub(b.hub)
 	b.srv = httptest.NewServer(b.hub)
 	b.url = "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/v1/device"
@@ -181,6 +191,9 @@ func (b *bed) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	b.engine.Shutdown(ctx)
+	if b.pres != nil {
+		b.pres.Close()
+	}
 }
 
 func (b *bed) restart() {

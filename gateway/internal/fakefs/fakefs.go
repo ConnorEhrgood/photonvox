@@ -16,7 +16,10 @@
 //     then; SetParkDelay makes it later still), and lets a pickup INVITE take it back;
 //   - sends re-INVITE and BYE when a test asks, and INVITEs to any contact user (OriginateContact);
 //   - can drop its connections, refuse registrations with 403, answer slowly (re-INVITEs and REFERs too), hang up as soon as its 200 is
-//     ACKed, or report two parked calls at once; it records whose call each slot holds.
+//     ACKed, or report two parked calls at once; it records whose call each slot holds;
+//   - has its fake vox-agent report in `live` what presence reads (P11): the gateway's registrations (profile apps), a leg for each of its
+//     calls (as FreeSWITCH names them: the gateway's own calls inbound, its calls to the gateway's contacts outbound, ringing until
+//     answered) and desk phones a test sets (SetPhones), registered on internal, idle, ringing or on a call.
 //
 // An ACK is matched by CSeq and fakefs's To tag, never by Call-ID alone, and a fork records every status it got.
 //
@@ -137,6 +140,8 @@ type FS struct {
 	conns       map[net.Conn]bool
 	legs        map[string]*Leg // dialogs with the gateway, by Call-ID
 	lots        map[string][]Parked
+	phones      map[string][]Phone  // desk phones its agent reports, by domain (SetPhones)
+	ringing     map[*Fork][2]string // forks whose INVITE is out and unanswered: their domain and extension (its agent reports them ringing)
 	nextSlot    int
 	parkTwice   bool
 	parkDelay   time.Duration  // how long after the transferor's BYE a parked call reaches the lot
@@ -160,7 +165,8 @@ func NewAt(addr string) (*FS, error) {
 		return nil, err
 	}
 	fs := &FS{Addr: ln.Addr().String(), ParkCode: "*5900", users: map[string]string{}, nonces: map[string]bool{}, bindings: map[string]*Binding{},
-		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, nextSlot: 5901,
+		numbers: map[string]Behavior{}, conns: map[net.Conn]bool{}, legs: map[string]*Leg{}, lots: map[string][]Parked{}, phones: map[string][]Phone{},
+		ringing: map[*Fork][2]string{}, nextSlot: 5901,
 		referStatus: 200}
 	fs.URL = "ws://" + fs.Addr
 	fs.ln = &tracking{Listener: ln, fs: fs}
