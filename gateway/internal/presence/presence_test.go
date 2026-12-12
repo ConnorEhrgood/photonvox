@@ -87,7 +87,8 @@ type dev struct {
 	sending  chan struct{} // told when a Send starts (capacity 1000)
 	mu       sync.Mutex
 	messages []protocol.Presence
-	arrived  chan struct{}
+	read     int           // how many of messages next has given
+	arrived  chan struct{} // told once for each message, after it is in messages
 }
 
 func newDev(t *testing.T, device, domain string) *dev {
@@ -138,7 +139,8 @@ func (w *dev) sent() []protocol.Presence {
 	return append([]protocol.Presence(nil), w.messages...)
 }
 
-// next waits for the next message.
+// next waits for the next message: the oldest that next has not given yet (P6c review, 2026-12-12: it gave the newest, so a test that read
+// two messages sent back to back saw the second one twice, and failed every time with one CPU).
 func (w *dev) next() protocol.Presence {
 	w.t.Helper()
 	select {
@@ -146,8 +148,11 @@ func (w *dev) next() protocol.Presence {
 	case <-time.After(5 * time.Second):
 		w.t.Fatal("no presence message")
 	}
-	m := w.sent()
-	return m[len(m)-1]
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m := w.messages[w.read]
+	w.read++
+	return m
 }
 
 // quiet says no message comes for d.
@@ -187,9 +192,18 @@ func fast() Config {
 		RetryAfter: 1500 * time.Millisecond}
 }
 
+// newHub's log lines carry no time: a test that looks for a number in them (an extension that must never be logged) would find it in the
+// wall clock's digits (P6c review, 2026-12-12: "203" in "...21.020349583Z").
 func newHub(t *testing.T, cfg Config, a *agent, now func() time.Time) (*Hub, *logs) {
 	l := &logs{}
-	h := New(cfg, Deps{Agent: a, Log: slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})), Now: now})
+	noTime := func(groups []string, at slog.Attr) slog.Attr {
+		if at.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return at
+	}
+	h := New(cfg, Deps{Agent: a, Log: slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: noTime})),
+		Now: now})
 	t.Cleanup(h.Close)
 	return h, l
 }
