@@ -6,7 +6,8 @@
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
 //   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
-// A fixture is looked up by path and query first ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
+// A fixture is looked up by method and path first ("POST /tenants/t1/integrations/console-tokens"), then by path and query
+// ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -17,6 +18,7 @@ import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
+import { consoleFixtures } from './fixtures/console.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
@@ -148,6 +150,9 @@ const PAGES = [
   ['dashboard-acknowledge', '/org/cedar-works/', 'owner', ['Acknowledge'], {}, shown('dashboard-site-outage')],
   ['dashboard-snooze', '/org/cedar-works/', 'owner', ['Snooze this site’s alerts'], {}, shown('dashboard-site-outage')],
   ['settings-alerts', '/org/cedar-works/settings/alerts', 'owner', [], {}, alertFixtures()],
+  // Settings → PhotonConsole connection (STEP5-PLAN WP10): the live token, and a token just made (shown once).
+  ['settings-console', '/org/cedar-works/settings/console', 'owner', [], {}, consoleFixtures()],
+  ['settings-console-made', '/org/cedar-works/settings/console', 'owner', ['Make another token'], {}, consoleFixtures()],
   // The all-customers level and Platform (STEP5-PLAN WP9): a technician's customers, and Platform's Organizations and Instances.
   ['customers-monitor', '/customers', 'tech', [], {}, { ...CUST.customers, '/me': [200, me(CUST.tenants.map((t) => tech(t)), { name: 'Tom Tech' })] }],
   ['platform-instances', '/platform/instances', 'staff', [], {}, CUST.staff],
@@ -204,7 +209,7 @@ try {
       const table = { ...answers(who), ...fixtures }
       await ctx.route(`${API}/**`, async (r) => {
         const url = new URL(r.request().url())
-        const hit = table[url.pathname + url.search] ?? table[url.pathname]
+        const hit = table[`${r.request().method()} ${url.pathname}`] ?? table[url.pathname + url.search] ?? table[url.pathname]
         if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
         const [status, body] = hit ?? [404, { detail: 'no fixture' }]
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
