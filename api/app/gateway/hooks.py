@@ -10,9 +10,10 @@ call, and marks their phone systems due for their gateway (sync.bump).
 
 A link that ends takes every active device of its line with it, paired ones too, as an admin's unlink does (P2); the person's own devices on
 lines no longer linked to them are signed out as well. Each line is taken under the same lock enrollments and pairings take
-(`line_lock`), so a device enrolled at the same moment is either seen and signed out here, or refused there. Every sign-out and unlink is
-audited with the system as actor (`directory` or `publish`). A restored (undo) version never brings a device back: revocation lives on the
-device's row, not in the document.
+(`line_lock`), so a device enrolled at the same moment is either seen and signed out here, or refused there. Locks are always taken in
+one order, as the routes take them: waiting pairing codes (by id), then lines (sorted), then device rows, then the gateway_push row
+(sync.bump). Every sign-out and unlink is audited with the system as actor (`directory` or `publish`). A restored (undo) version never
+brings a device back: revocation lives on the device's row, not in the document.
 """
 from __future__ import annotations
 
@@ -89,17 +90,20 @@ def _cancel_codes(s: Session, codes: Iterable[PairingCode], reason: str, actor: 
 
 
 def _waiting(s: Session, *where: Any) -> List[PairingCode]:
+    """The waiting codes, locked in id order (as every caller locks them, so two never wait on each other's codes)."""
     return list(s.execute(select(PairingCode).where(PairingCode.used_at.is_(None), PairingCode.canceled_at.is_(None),
-                                                    PairingCode.expires_at > utcnow(), *where).with_for_update()
+                                                    PairingCode.expires_at > utcnow(), *where).order_by(PairingCode.id).with_for_update()
                           .execution_options(populate_existing=True)).scalars())
 
 
 def org_removed(s: Session, tenant_id: uuid.UUID) -> None:
     """The organization is removed: every link ends, every device is signed out, every waiting pairing code is canceled. Idempotent."""
+    # Codes first, then lines, as a pairing (its code's row, then its line) and after_publish take them: the other order could deadlock with
+    # a pairing on one of these lines, and the directory pull would be the one rolled back.
+    _cancel_codes(s, _waiting(s, PairingCode.tenant_id == tenant_id), "org_removed", DIRECTORY)
     linked = s.execute(select(PhoneUserLink.phone_system_id, PhoneUserLink.user_key).where(PhoneUserLink.tenant_id == tenant_id)).all()
     used = s.execute(select(AppDevice.phone_system_id, AppDevice.user_key).where(AppDevice.tenant_id == tenant_id, AppDevice.revoked_at.is_(None))).all()
     touched = end_lines(s, [(p, k) for p, k in list(linked) + list(used)], "org_removed", DIRECTORY)
-    _cancel_codes(s, _waiting(s, PairingCode.tenant_id == tenant_id), "org_removed", DIRECTORY)
     sync.bump_all(s, touched)
     sync.bump_organization(s, tenant_id)          # its snapshot's status too
 

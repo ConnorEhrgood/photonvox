@@ -533,7 +533,8 @@ def issue_code(db: Session, ps: PhoneSystem, user_key: str, by: Optional[uuid.UU
     tenant_id = ps.tenant_id
     _lock(db, f"photonvox-pairing:{tenant_id}")
     now = utcnow()
-    waiting = db.execute(select(PairingCode).where(PairingCode.tenant_id == tenant_id, *_pending(now)).with_for_update()).scalars().all()
+    waiting = db.execute(select(PairingCode).where(PairingCode.tenant_id == tenant_id, *_pending(now)).order_by(PairingCode.id)
+                         .with_for_update()).scalars().all()     # in id order, as app/gateway/hooks.py locks codes
     earlier = [c for c in waiting if c.phone_system_id == ps.id and c.user_key == user_key]
     if len(waiting) - len(earlier) >= devices.PENDING_CODES_PER_ORG:
         raise _refuse(409, "too_many_codes", f"This organization already has {devices.PENDING_CODES_PER_ORG} pairing codes waiting. "

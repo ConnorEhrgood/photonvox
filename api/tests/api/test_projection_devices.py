@@ -2,7 +2,8 @@
 made inactive, a person's access to an organization removed (or a role this build does not know), and an organization removed or archived
 end their links and sign their devices out in the sync's own transaction, every device of a line whose link ends included (paired ones too),
 audited with the directory as actor; the phone system is then due for its gateway. A suspended organization keeps its devices, and its
-snapshot says so. The hooks take the line's lock, as enrollments do."""
+snapshot says so. The hooks take the line's lock, as enrollments do, and an organization's waiting codes before its lines, as a pairing
+does, so the two never deadlock."""
 from __future__ import annotations
 
 import threading
@@ -145,3 +146,44 @@ def test_the_hooks_take_the_lines_lock_as_an_enrollment_does(client, world, fake
         done.set()
         t.join()
     assert state(mine) == "active"
+
+
+def test_an_organization_removal_and_a_pairing_on_one_of_its_lines_never_deadlock(client, world, fake, ready):
+    """A pairing holds its code's row, then takes its line (routes/devices.py); the removal takes the organization's waiting codes before
+    its lines, the same order, so it waits for the pairing instead of deadlocking with it (review finding, 2026-12-12: the directory pull
+    was the transaction Postgres rolled back)."""
+    link(client, world, "u-ben-office", "a-admin")
+    waiting = make_code(client, world, "u-ben-office")
+    holding, failures = threading.Event(), []
+
+    def pairing():
+        try:
+            with SystemSession() as s:
+                s.execute(select(PairingCode).where(PairingCode.id == uuid.UUID(waiting["id"])).with_for_update())
+                holding.set()
+                for _ in range(100):                                                   # until the removal waits on a lock
+                    if s.execute(text("select count(*) from pg_stat_activity where wait_event_type = 'Lock' and pid <> pg_backend_pid()")).scalar():
+                        break
+                    threading.Event().wait(0.05)
+                hooks.line_lock(s, ready.ps_id, "u-ben-office")
+                s.rollback()
+        except Exception as e:  # noqa: BLE001
+            failures.append(("pairing", type(e).__name__))
+
+    def removal():
+        holding.wait(5)
+        try:
+            with SystemSession() as s:
+                s.execute(text("set local lock_timeout = '10s'"))
+                hooks.org_removed(s, uuid.UUID(world.a))
+                s.commit()
+        except Exception as e:  # noqa: BLE001
+            failures.append(("org_removed", type(e).__name__))
+    threads = [threading.Thread(target=pairing), threading.Thread(target=removal)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(30)
+    assert failures == [] and links() == set()
+    with SystemSession() as s:
+        assert s.get(PairingCode, uuid.UUID(waiting["id"])).canceled_at is not None
