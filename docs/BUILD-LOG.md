@@ -990,3 +990,18 @@ loaded or switched on). CT 600, production's PhotonVox, staging (CT 610), Photon
   command, expected output, undo, read-only or not, and tonight or a quiet hour. New in it: the deploy's undo is not a plain redeploy
   (the old commit's `migrate` fails on a database at 0015; not rehearsed), `OPS_ALERT_EMAIL` before the deploy, a read of CT 600 for
   anything left by the drill, and the proposed nightly sealed engine backup (`engine/live/vox-engine-backup.cron`, not installed).
+
+## 2026-12-12 (later) — A1 complete on staging; Step 5 through WP8
+
+- **Merged and pushed:** A1 P6b (transfer results from FreeSWITCH's NOTIFY), P11 (presence; vox-agent 0.5.0), P6c (an emergency call
+  never waits behind another request of its device; `confirm-blind-transfer` on the `apps` profile; stale presence), P12 (security review
+  with fixes: connection caps before the WebSocket upgrade, coturn's nat lines; `docs/GATE-A1.md`, `docs/OPERATIONS.md`, DEPLOY.md's
+  "Proposed for GATE A1a" with `engine/live/` proposal files); Step 5 WP6 (customer pane), WP7 (alerts, migration 0016, off by default),
+  WP8 (phone level). Migrations: 0011 -> 0017 -> 0015 -> 0016, one head.
+- **Staging (CT 610), final build vox-gateway f9724c1112f2, vox-agent 0.5.0, the `apps` profile with confirm-blind-transfer:** M1 9/9;
+  **M2 proofs 1-13 and 16: 49 of 49 in one run.** Rollback checked by hand. Presence: the app leg reports `presence_in_domain` true.
+- **Still by hand (GATE A1):** proof 14 (limit_max, ICE restart), proof 15 (the web softphone against the real gateway, needs dev PhotonID
+  sign-ins), SIGTERM drain, `set-gateway off`, the 200-device swarm, L3's desk/carrier legs.
+- **Decisions for Connor** are collected in `docs/GATE-A1.md` §4 and STEP5-PLAN §9 / WP7's open items (alerts mode, OPS_ALERT_EMAIL,
+  Hickory's alert recipients, phone_or_site mail timing, extension 112, the suite-wide Go pin).
+- LXC 800's disk is at 90% (other products' images and build cache; this work cleans its own test images after each merge).

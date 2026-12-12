@@ -4,16 +4,19 @@
 the tests, what was verified where, and what is needed from Connor. Appendix A signs A1-PLAN §15.1's checklist line by line; Appendix B
 gives the threat model's proofs; Appendix C is P12's security review of the whole A1 diff.
 
-**In a few lines:** A1 is built (P0-P11 with P6b merged on the lead's branch; P6c on `a1/p6c` and P12 on `a1/p12`, not merged yet), dormant in
-production (no instance has a gateway). On staging, **M1 is
-reached** (9 of 9) and **M2's proofs 1-13 pass but one check**: proof 13's transfer to a premium number read as done, because FreeSWITCH's
-default blind transfer answers 200 before its dial plan runs. P6c fixed it in code (the `apps` profile's `confirm-blind-transfer`, and an
-emergency call that never waits behind a transfer); **the lead still has to install P6c's gateway and the profile on CT 610 and rerun proofs
-5, 6 and 13**. Proofs 14-16 (by hand and operational) and L3 (presence on staging) are still to run. The security review found two gateway
-issues (fixed, with tests) and one production design gap (TURN behind CT 600's NAT: an installer option and firewall lines, tested on a
-fake engine, unproven on a real NAT); its own review found three more gateway and firewall issues and gaps in the GATE A1a steps, all
-fixed (Appendix C, items 4-9). **GATE A1 is ready for Connor's review once the lead's P6c step and proofs 14-16 are done.** Nothing in
-production changed.
+**In a few lines:** A1 is built (P0-P12, with P6b and P6c, all merged on `main`) and dormant in production (no instance has a gateway).
+**On staging (CT 610), on the final build (vox-gateway f9724c1112f2, the `apps` profile with `confirm-blind-transfer`, vox-agent 0.5.0),
+M1 passes 9 of 9 and M2's proofs 1-13 and 16 pass 49 of 49 in one run** (2026-12-12): browser and desk phone both ways, outside calls
+with the site's caller ID, browser to browser, ring together in both orders, blind and attended transfer, park and pickup with the slot from
+the gateway, sign-out within seconds (20 tries), calls with vox-api stopped, where calls ring, pages never ring an app, relay through coturn
+over UDP/TCP/TLS, the gateway's refusals, call classes (including a transfer to a premium number now reported as refused), and the
+operational install-when-idle; `--rollback` was also checked by hand. **Still by hand:** proof 14 (limit_max with three browsers; an ICE
+restart after a network drop), proof 15 (the web softphone against the real gateway, which needs dev PhotonID sign-ins), a SIGTERM drain,
+`set-gateway off`, the 200-device swarm, and L3's presence for desk-phone and carrier legs (the app leg reports `presence_in_domain` true on
+staging). The security review found two gateway issues (fixed, with tests) and one production design gap (TURN behind CT 600's NAT: an
+installer option and firewall lines, tested on a fake engine, unproven on a real NAT); its own review found three more gateway and firewall
+issues and gaps in the GATE A1a steps, all fixed (Appendix C, items 4-9). **GATE A1 is ready for Connor's review**, with the by-hand items
+above listed as open. Nothing in production changed.
 
 ---
 
