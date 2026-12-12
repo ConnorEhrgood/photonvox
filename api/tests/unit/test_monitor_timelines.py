@@ -3,9 +3,14 @@ in vox-agent's own shapes, and the problems they open. A cable pull with and wit
 demo outage replayed from its fixture and at every alignment of the reads, two organizations dropping together, app-only and softphone
 extensions, an unknown model, a renumbered extension, the expectation setting, an engine that does not ping, an old agent, GDMS present and
 absent, a silent agent, carrier gateways (one that vanishes too), a phone system the agent will not read, phones booting after an outage, a
-911 problem passing through, and that no address read from an engine survives into a snapshot."""
+911 problem passing through, and that no address read from an engine survives into a snapshot.
+
+Every timeline runs twice (the `monitor` fixture): as a monitor that keeps running, and as one restarted before every cycle, its snapshot
+stored and loaded again the way the database holds it (app/monitor/store.py, migration 0015; STEP5-PLAN WP4). The same results both ways
+prove that a restart, a deploy or the advisory lock's handover between any two reads changes nothing."""
 import json
 import re
+import sys
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +19,7 @@ import pytest
 
 from app import demo
 from app.document.model import PhoneSystem
+from app.monitor import store
 from app.monitor.classify import MonitorSettings
 from app.monitor.rules import (BLIND_AFTER_S, CUSTOMER_ENGINE_WORDS, EMERGENCY_WORDS, ENGINE_FOLD_S, ENGINE_GRACE_S, FOLDED_ENGINE, HELD_WORDS,
                                LOOP_WHY, RECOVER_AFTER, SITE_CONFIRM_MIN, STATUS_FAILED_HOLD_S, TOGETHER_WORDS, EndpointSpec, EngineEvent,
@@ -28,6 +34,33 @@ NOT_PINGING = MonitorSettings()
 
 def at(seconds):
     return T0 + timedelta(seconds=seconds)
+
+
+def _as_stored(value):
+    """A JSON column's value as the database gives it back."""
+    return json.loads(json.dumps(value))
+
+
+def reloaded(snap):
+    """The snapshot as a restarted monitor loads it: written out as instance_health.rules_state, system_status.rules_state, endpoint_status
+    and problem rows, and read back."""
+    systems = [{"phone_system_id": k, "rules_state": _as_stored(store.system_state(snap, k))} for k in store.systems_of(snap)]
+    endpoints = [{k: _as_stored(v) if isinstance(v, (dict, list)) else v for k, v in store.endpoint_columns(e).items()}
+                 for e in snap.endpoints.values()]
+    problems = [{"id": None, **{k: _as_stored(v) if isinstance(v, dict) else v for k, v in store.problem_columns(p).items()}}
+                for p in snap.problems]
+    return store.load(snap.health.id, _as_stored(store.health_state(snap)), systems, endpoints, problems)
+
+
+@pytest.fixture(autouse=True, params=["running", "restarted"])
+def monitor(request, monkeypatch):
+    """running: as written. restarted: every cycle starts from the snapshot stored and loaded again (these timelines' ids are not UUIDs,
+    so they are stored as they are; tests/api/test_monitor_models.py stores real ones in Postgres)."""
+    if request.param == "restarted":
+        real = cycle
+        monkeypatch.setattr(store, "_uuid", lambda v: v)
+        monkeypatch.setattr(sys.modules[__name__], "cycle", lambda prev, *a, **kw: real(reloaded(prev), *a, **kw))
+    return request.param
 
 
 def reg(ext, ua=DESK, ping="reachable", profile="internal", expires=300):
