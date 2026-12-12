@@ -9,6 +9,9 @@
   make a one-time code a device pairs with (QR; A1 shows the code and its link as text). Signing out and canceling a code also work while the
   organization is suspended (deps.WHILE_SUSPENDED).
 - **Pairing** (`POST /devices/v1/pair`): no token; throttled per address and host-wide; every failure is the same 404.
+- **The gateway hears at once** (docs/A1-PLAN.md §8.4): every enrollment, pairing, sign-out, revocation and ended link marks the phone system
+  due for its gateway and pushes it in a background task after the answer, so a signed-out device is refused within seconds. A push that
+  fails stays due for the worker.
 
 Who may enroll which device on which line is app/devices.py (CRITICAL). The published version is read as the system: a user's line comes from
 what is on the engine, never from a draft, and SIP passwords are never read here (only whether PhotonVox holds one). Writes a person makes go
@@ -24,7 +27,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, StrictInt, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +40,8 @@ from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, current_person, require
 from app.document.model import PhoneSystem as Document, User
 from app.engine import service
+from app.gateway import hooks, sync as gateway
+from app.gateway.client import HttpGateway
 from app.models import (Access, AppDevice, EngineSecret, PairingCode, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, PhoneUserLink,
                         Tenant, utcnow)
 from app.routes.phone_system import _ps, _who
@@ -62,6 +67,18 @@ THROTTLES: Dict[str, Throttle] = {
     "pairing_make": Throttle(30, 3600),     # new codes, per organization
     "enroll": Throttle(20, 3600),           # enrollments, per person (their PhotonID subject)
 }
+
+
+def get_gateways() -> gateway.Make:
+    """How these routes reach a gateway: (admin URL, secret) -> client. Tests put a fake in its place."""
+    return HttpGateway
+
+
+def _push_soon(background: BackgroundTasks, make: gateway.Make, phone_system_id: uuid.UUID, marked: bool = False) -> None:
+    """The phone system due for its gateway (unless the caller's own system transaction did it) and pushed after the answer."""
+    if not marked:
+        gateway.mark_due(phone_system_id)
+    background.add_task(gateway.push_now, phone_system_id, make)
 
 
 def _refuse(status_code: int, code: str, detail: str) -> HTTPException:
@@ -146,7 +163,7 @@ def _lock(db: Session, key: str) -> None:
 
 
 def _line_lock(db: Session, phone_system_id: uuid.UUID, user_key: str) -> None:
-    _lock(db, f"photonvox-line:{phone_system_id}:{user_key}")
+    hooks.line_lock(db, phone_system_id, user_key)          # the revocation hooks take the same lock (app/gateway/hooks.py)
 
 
 def _line_facts(s: Session, pub: Published, user_key: str, sha: str) -> Tuple[int, bool]:
@@ -250,7 +267,8 @@ def my_directory(ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = De
 
 
 @tenant.post("/me/devices", status_code=201)
-def enroll_device(body: EnrollIn, ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def enroll_device(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = Depends(get_db),
+                  make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """Enroll this device on one of your lines (docs/A1-PLAN.md §7.3, the PhotonID way in): the device proves it holds the key by signing
     the enroll string. Answers where the device connects."""
     if not THROTTLES["enroll"].allow(ctx.who.sub):
@@ -284,6 +302,7 @@ def enroll_device(body: EnrollIn, ctx: Ctx = Depends(require(SELF, sites=True)),
     audit.record(db, **_who(ctx), action="device.enrolled", target_type="app_device", target_id=d.id, user_key=body.user_key,
                  platform=body.platform, label=body.label, key_hint=sha[:8])
     db.commit()
+    _push_soon(background, make, pub.ps.id)
     return {"device_id": str(d.id), "gateway_url": _device_url(pub), "line": {"user": body.user_key, "extension": user.extension, "name": user.name}}
 
 
@@ -296,7 +315,8 @@ def my_devices(who: Who = Depends(current_person), db: Session = Depends(get_db)
 
 
 @me.delete("/devices/{device_id}")
-def sign_out(device_id: uuid.UUID, who: Who = Depends(current_person)) -> Dict[str, Any]:
+def sign_out(device_id: uuid.UUID, background: BackgroundTasks, who: Who = Depends(current_person),
+             make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """Sign one of your devices out. Works from anywhere, also while its organization is suspended or after your access there ended. Another
     person's device, or one that does not exist, is 404."""
     with SystemSession() as s:
@@ -307,7 +327,9 @@ def sign_out(device_id: uuid.UUID, who: Who = Depends(current_person)) -> Dict[s
             _revoke(d, "signed_out", who.label)
             audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="direct", action="device.signed_out", tenant_id=d.tenant_id,
                          target_type="app_device", target_id=d.id)
+            gateway.bump(s, d.phone_system_id)
             s.commit()
+            _push_soon(background, make, d.phone_system_id, marked=True)
         return {"revoked_at": _iso(d.revoked_at)}
 
 
@@ -325,8 +347,8 @@ def list_devices(user: Optional[str] = Query(None, pattern=USER_KEY), ctx: Ctx =
 
 
 @tenant.delete("/devices/{device_id}")
-def revoke_device(device_id: uuid.UUID, ctx: Ctx = Depends(require(ENROLL, sites=True, while_suspended=True)),
-                  db: Session = Depends(get_db)) -> Dict[str, Any]:
+def revoke_device(device_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True, while_suspended=True)),
+                  db: Session = Depends(get_db), make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """Sign a device out, as an admin. Also while the organization is suspended. A device already signed out is answered as it is."""
     q = select(AppDevice).where(AppDevice.id == device_id, AppDevice.tenant_id == ctx.tenant_id)
     # Only an active device can be locked here (app_device_team_update: a signed-out one stays signed out); otherwise read it as it is.
@@ -338,6 +360,7 @@ def revoke_device(device_id: uuid.UUID, ctx: Ctx = Depends(require(ENROLL, sites
         _revoke(d, "revoked", ctx.who.label)
         audit.record(db, **_who(ctx), action="device.revoked", target_type="app_device", target_id=d.id, user_key=d.user_key, reason="revoked")
         db.commit()
+        _push_soon(background, make, d.phone_system_id)
     return _device(d)
 
 
@@ -412,8 +435,8 @@ def _link_json(link: PhoneUserLink) -> Dict[str, Any]:
 
 
 @tenant.put("/phone-system/users/{user_key}/link")
-def link_user(body: LinkIn, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
-              db: Session = Depends(get_db)) -> Dict[str, Any]:
+def link_user(body: LinkIn, background: BackgroundTasks, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
+              db: Session = Depends(get_db), make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """Link a published user to a person, a direct member of the organization (422 otherwise). Linking someone else ends the earlier link:
     the line's devices are signed out with it."""
     ps = _ps(db, ctx)
@@ -436,11 +459,13 @@ def link_user(body: LinkIn, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = D
     audit.record(db, **_who(ctx), action="phone_user.linked", target_type="phone_user", target_id=user_key, user_key=user_key,
                  person_id=body.person_id)
     db.commit()
+    _push_soon(background, make, ps.id)            # a link moved signs the line's devices out; a PhotonID device counts only while linked
     return _link_json(link)
 
 
 @tenant.delete("/phone-system/users/{user_key}/link")
-def unlink_user(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def unlink_user(background: BackgroundTasks, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
+                db: Session = Depends(get_db), make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """End a link: the line's devices are signed out with it."""
     ps = _ps(db, ctx)
     pub = _read_published(ctx.tenant_id)
@@ -454,6 +479,7 @@ def unlink_user(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(requi
                  person_id=link.person_id)
     db.delete(link)
     db.commit()
+    _push_soon(background, make, ps.id)
     return {"user": user_key, "devices_signed_out": signed_out}
 
 
@@ -492,20 +518,33 @@ def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require
         raise _refusal(state)
     if not THROTTLES["pairing_make"].allow(str(ctx.tenant_id)):
         raise _too_many()
-    _lock(db, f"photonvox-pairing:{ctx.tenant_id}")
+    row, code = issue_code(db, ps, user_key, ctx.who.id, ctx.who.label, _who(ctx))
+    return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at)}
+
+
+def pairing_link(code: str) -> str:
+    return f"{_web_origin()}/pair#{code}"
+
+
+def issue_code(db: Session, ps: PhoneSystem, user_key: str, by: Optional[uuid.UUID], by_label: str, actor: Dict[str, Any]) -> Tuple[PairingCode, str]:
+    """A new code for a line whose state the caller checked (ready), committed: the earlier code for the same user canceled, at most 50
+    waiting in the organization. Shared by the route and `manage pairing-code` (`actor` is audit.record's actor fields). The code itself is
+    returned once and kept only as its HMAC."""
+    tenant_id = ps.tenant_id
+    _lock(db, f"photonvox-pairing:{tenant_id}")
     now = utcnow()
-    waiting = db.execute(select(PairingCode).where(PairingCode.tenant_id == ctx.tenant_id, *_pending(now)).with_for_update()).scalars().all()
+    waiting = db.execute(select(PairingCode).where(PairingCode.tenant_id == tenant_id, *_pending(now)).with_for_update()).scalars().all()
     earlier = [c for c in waiting if c.phone_system_id == ps.id and c.user_key == user_key]
     if len(waiting) - len(earlier) >= devices.PENDING_CODES_PER_ORG:
         raise _refuse(409, "too_many_codes", f"This organization already has {devices.PENDING_CODES_PER_ORG} pairing codes waiting. "
                       "Cancel some, or wait for them to expire.")
     for c in earlier:
         c.canceled_at = now
-        audit.record(db, **_who(ctx), action="pairing_code.canceled", target_type="pairing_code", target_id=c.id, user_key=user_key,
+        audit.record(db, **actor, action="pairing_code.canceled", target_type="pairing_code", target_id=c.id, user_key=user_key,
                      expires_at=_iso(c.expires_at), hint=c.hint, reason="replaced")
     code = devices.new_code()
-    row = PairingCode(id=uuid.uuid4(), tenant_id=ctx.tenant_id, phone_system_id=ps.id, user_key=user_key, code_mac=devices.code_macs(code)[0],
-                      hint=devices.code_hint(code), created_by=ctx.who.id, created_by_label=ctx.who.label[:320], created_at=now,
+    row = PairingCode(id=uuid.uuid4(), tenant_id=tenant_id, phone_system_id=ps.id, user_key=user_key, code_mac=devices.code_macs(code)[0],
+                      hint=devices.code_hint(code), created_by=by, created_by_label=by_label[:320], created_at=now,
                       expires_at=now + timedelta(seconds=devices.PAIRING_TTL_S))
     db.add(row)
     try:
@@ -513,10 +552,10 @@ def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require
     except IntegrityError:          # the same 40-bit code made twice: about one in a trillion
         db.rollback()
         raise _refuse(503, "try_again", "No code could be made just now. Try again.")
-    audit.record(db, **_who(ctx), action="pairing_code.made", target_type="pairing_code", target_id=row.id, user_key=user_key,
+    audit.record(db, **actor, action="pairing_code.made", target_type="pairing_code", target_id=row.id, user_key=user_key,
                  expires_at=_iso(row.expires_at), hint=row.hint)
     db.commit()
-    return {"id": str(row.id), "code": devices.show_code(code), "payload": f"{_web_origin()}/pair#{code}", "expires_at": _iso(row.expires_at)}
+    return row, code
 
 
 def _code_site(pub: Optional[Published], c: PairingCode) -> Optional[str]:
@@ -563,7 +602,8 @@ def _no_code() -> HTTPException:
 
 
 @pair.post("/pair", status_code=201)
-def pair_device(body: PairIn, _throttled: None = Depends(_pair_throttles)) -> Dict[str, Any]:
+def pair_device(body: PairIn, background: BackgroundTasks, _throttled: None = Depends(_pair_throttles),
+                make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
     """A device pairs with an admin's code (docs/A1-PLAN.md §7.3): the code, the device's key and its proof (the pair string, signed). Every
     failure is the same 404, so nothing tells a guesser whether a code exists, was used, expired, or its line is not ready."""
     code = devices.normalize_code(body.code)
@@ -602,6 +642,8 @@ def pair_device(body: PairIn, _throttled: None = Depends(_pair_throttles)) -> Di
             raise _no_code()
         audit.record(s, actor_id=None, actor_label="paired device", actor_source="device", action="device.paired", tenant_id=row.tenant_id,
                      target_type="app_device", target_id=d.id, user_key=row.user_key, platform=body.platform, pairing_code_id=row.id)
+        gateway.bump(s, row.phone_system_id)
         s.commit()
+        _push_soon(background, make, row.phone_system_id, marked=True)
         return {"device_id": str(d.id), "tenant_id": str(row.tenant_id), "gateway_url": _device_url(pub),
                 "line": {"user": row.user_key, "extension": user.extension, "name": user.name}}

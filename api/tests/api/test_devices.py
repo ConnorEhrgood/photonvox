@@ -36,6 +36,7 @@ from tests.api.test_tenant_status import _status
 VECTORS = json.loads((pathlib.Path(__file__).resolve().parents[3] / "contract" / "calling" / "v1" / "vectors.json").read_text())
 GATEWAY = {"kind": "http", "admin_url": "http://10.10.0.60:8782", "device_url": "wss://10.10.0.60:8443/v1/device"}
 CY_PASSWORD = "cy-annex-sip-password-0123456789"
+GATEWAY_SECRET = "photonvox gateway TEST-ONLY secret for the API tests, protects nothing"
 
 
 def tenant_of(world):
@@ -85,22 +86,25 @@ def edit_published(world, change):
 
 
 @pytest.fixture()
-def ready(client, world, built, connect):
+def ready(client, world, built, connect, gateways):
     """Cedar Works published on an engine with a gateway: Ada Front (100; her email is a-user's) and Ben Office (101) at the main office, and
-    Cy Annex (130) at the annex, with the SIP passwords the publish gave them."""
+    Cy Annex (130) at the annex, with the SIP passwords the publish gave them. The gateway is a fake (`ready.gw`) that every route's push
+    reaches."""
     assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
     run(connect)
     with SystemSession() as s:
         ps, v = _version(s, world)
         s.get(PbxInstance, ps.instance_id).gateway = dict(GATEWAY)
+        s.get(PbxInstance, ps.instance_id).gateway_secret_sealed = crypto.seal(GATEWAY_SECRET)
         s.add(EngineSecret(phone_system_id=ps.id, label="extension:130", tenant_id=ps.tenant_id, sealed=crypto.seal(CY_PASSWORD)))
         doc = copy.deepcopy(v.document)
         doc["users"]["u-cy"] = {"name": "Cy Annex", "site": world.a2, "extension": "130"}
         doc["users"]["u-ada-front"]["email"] = "A-User@example.com"
         v.document = doc
         s.commit()
-        ps_id, instance_id = ps.id, ps.instance_id
-    return SimpleNamespace(base=built, ps_id=ps_id, instance_id=instance_id)
+        ps_id, instance_id, domain = ps.id, ps.instance_id, ps.domain_name
+    gw = gateways.add(GATEWAY["admin_url"], str(instance_id), GATEWAY_SECRET)
+    return SimpleNamespace(base=built, ps_id=ps_id, instance_id=instance_id, domain=domain, gw=gw)
 
 
 def link(client, world, user_key, sub, who="a-admin"):
@@ -342,8 +346,9 @@ def test_a_person_signs_out_only_their_own_devices_from_anywhere(client, world, 
     assert client.delete(f"/me/devices/{uuid.uuid4()}", headers=auth("a-user")).status_code == 404
     assert client.delete(f"/me/devices/{mine}", headers=auth("stranger")).status_code == 404
     assert client.delete(f"/me/devices/{mine}").status_code == 401
-    fake.revoke(world.people["a-user"], world.a)                                    # their access ended: they can still sign it out
-    assert pull(fake).ok
+    with SystemSession() as s:                     # their access ends, as the directory's copy has it, and nothing signed the device out yet
+        s.execute(text("delete from access where person_id = :p and tenant_id = :t"), {"p": world.people["a-user"], "t": world.a})
+        s.commit()
     r = client.delete(f"/me/devices/{mine}", headers=auth("a-user"))
     assert r.status_code == 200 and r.json()["revoked_at"]
     assert client.delete(f"/me/devices/{mine}", headers=auth("a-user")).json() == r.json()                # once
@@ -352,6 +357,14 @@ def test_a_person_signs_out_only_their_own_devices_from_anywhere(client, world, 
     with SystemSession() as s:
         assert s.get(AppDevice, uuid.UUID(mine)).revoked_by_label == "A User"
     assert [(x.action, x.actor_person_id, x.target_id) for x in audit_rows("device.signed_out")] == [("device.signed_out", world.pid("a-user"), mine)]
+    # From P3 on, the directory's removal of their access signs the device out itself (app/gateway/hooks.py): their own sign-out then
+    # finds it signed out and answers it as it is.
+    other = enroll(client, world, "a-admin", Dev(), user_key="u-ben-office").json()["device_id"]
+    fake.revoke(world.people["a-admin"], world.a)
+    assert pull(fake).ok
+    r = client.delete(f"/me/devices/{other}", headers=auth("a-admin"))
+    assert r.status_code == 200 and [(d["revoked_reason"]) for d in client.get("/me/devices", headers=auth("a-admin")).json()["devices"]
+                                     if d["id"] == other] == ["access_removed"]
 
 
 def test_the_directory_lists_published_people_at_reached_sites_without_emails(client, world, ready):

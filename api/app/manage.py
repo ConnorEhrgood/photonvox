@@ -25,21 +25,45 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     again, it is as written again (scripts/demo-sim.sh reset does the
                                                                                     engine's side: the call history re-made, the voicemails cleared)
     demo remove                                                                     the demo's phone system removed from PhotonVox, and everything
-                                                                                    it wrote from the simulated engine
+                                                                                    it wrote from the simulated engine (and its domain from the
+                                                                                    instance's gateway, when it has one)
+    set-gateway <instance name> <admin url> <device url> < gateway-secret          its vox-gateway (docs/A1-PLAN.md §8.6): proved by a signed status
+                                                                                    whose instance id must be this instance's, then sealed. The
+                                                                                    admin URL is http(s)://<inside address>:<port>; the device URL
+                                                                                    wss://<host>[:port]/v1/device (a private address is refused in
+                                                                                    production). Every phone system there is then due for a push
+    set-gateway <instance name> off [reset-ring]                                    the instance's kill switch: every app device there signed out,
+                                                                                    the gateway forgotten, then every domain deleted from it.
+                                                                                    Refused while a published user rings "app only" or "desk only"
+                                                                                    (their calls would reach nothing); with reset-ring, each such
+                                                                                    phone system is first published with them ringing everywhere
+    gateway-push <organization id>                                                  push the phone system's registry now (the dev stack has no worker)
+    gateway-sweep                                                                   the worker's gateway sweep, once
+    gateway-status <instance name>                                                  the gateway's status (signed; no secrets) and what each phone
+                                                                                    system was last sent
+    pairing-code <organization id> <user key>                                       a pairing code for the harness to read from a pipe (refused on a
+                                                                                    terminal: a code is never shown by hand)
 """
 from __future__ import annotations
 
+import copy
+import ipaddress
 import json
 import sys
 import uuid
-from typing import List
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 
-from app import audit, crypto, demo
+from app import audit, crypto, demo, devices
+from app.config import settings
 from app.db import SystemSession
 from app.engine import service, takeover
 from app.engine.agent import HttpAgent
+from app.gateway import registry, sync as gateway
+from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.models import (AppDevice, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, GatewayPush, HeldNumber,
                         PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
 
@@ -105,7 +129,7 @@ def _demo_seed(s, name: str) -> PhoneSystem:
     return ps
 
 
-def _demo_remove(s, connect: service.Connect) -> dict:
+def _demo_remove(s, connect: service.Connect, make: gateway.Make = HttpGateway) -> dict:
     """The demo's phone system gone from PhotonVox and everything it wrote gone from the simulated engine. Only ever the demo on a simulated
     instance: a customer's phone system is not removed this way. The organization and its sites stay (they are the directory's)."""
     ps = _ps(s, demo.ORG)
@@ -113,6 +137,12 @@ def _demo_remove(s, connect: service.Connect) -> dict:
     if not (tenant is not None and tenant.demo and i.simulated):
         raise SystemExit("only the demo organization on a simulated instance is removed this way")
     _not_busy(s, ps)
+    on_gateway = None
+    if service.serves_apps(i):                  # its domain gone from the gateway too (its devices told to sign out), before its rows go
+        try:
+            on_gateway = gateway.delete_phone_system(s, ps, i, gateway.client_for(i, make)) or "deleted"
+        except GatewayError as e:
+            on_gateway = str(e)
     removed = service.remove(s, ps, i, connect) if ps.published_version or service.manifest(s, ps) else 0
     # The app's links, devices, pairing codes and gateway pushes go too: seeded again, the demo gets the same phone system id (_demo_seed),
     # and they must not come back with it.
@@ -120,18 +150,197 @@ def _demo_remove(s, connect: service.Connect) -> dict:
         s.execute(delete(model).where(model.phone_system_id == ps.id))
     for model in (EmergencyNumber, CarrierRequest, EmergencyLocation, HeldNumber):
         s.execute(delete(model).where(model.tenant_id == ps.tenant_id))
-    out = {"removed": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed}
+    out = {"removed": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed, "gateway": on_gateway}
     audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.removed", tenant_id=ps.tenant_id,
                  target_type="phone_system", target_id=ps.id, domain=ps.domain_name, instance=str(i.id), engine_rows_removed=removed)
     s.delete(ps)
     return out
 
 
-def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None) -> int:
+def _instance(s, name: str) -> PbxInstance:
+    i = s.execute(select(PbxInstance).where(PbxInstance.name == name)).scalar_one_or_none()
+    if i is None:
+        raise SystemExit(f"there is no instance named {name!r}")
+    return i
+
+
+def device_url_problem(url: str, production: bool) -> Optional[str]:
+    """Why devices could not be sent to this URL, or None: wss://<host>[:port]/v1/device (calling contract §6.1). In production a private,
+    loopback or link-local address is refused: Chrome's Local Network Access would block a public web page from it (SPIKES §2a)."""
+    try:
+        parts = urlsplit(url)
+        parts.port
+    except ValueError:
+        return "the device URL is not a URL"
+    if parts.scheme != "wss" or not parts.hostname or parts.path != "/v1/device" or parts.query or parts.fragment or parts.username or parts.password:
+        return "the device URL is wss://<host>[:port]/v1/device"
+    if production:
+        host = parts.hostname
+        try:
+            private = not ipaddress.ip_address(host).is_global
+        except ValueError:
+            private = host == "localhost" or host.endswith(".localhost")
+        if private:
+            return "in production the device URL must be a public name or address (Chrome's Local Network Access blocks a private one)"
+    return None
+
+
+def _set_gateway(s, name: str, admin_url: str, device_url: str, secret: str, make: gateway.Make) -> Dict[str, Any]:
+    """Docs/A1-PLAN.md §8.6: the gateway proved (its signed status, for this instance) before anything is kept; then every phone system there
+    is due. The secret is never printed."""
+    i = _instance(s, name)
+    if len(secret) < 32 or not secret.isprintable():
+        raise SystemExit("the gateway's secret (one line of 32 or more characters, no control characters) goes on standard input")
+    problem = admin_url_problem(admin_url) or device_url_problem(device_url, settings.environment == "production")
+    if problem:
+        raise SystemExit(problem)
+    try:
+        st = make(admin_url, secret).status()
+    except GatewayError as e:
+        raise SystemExit(f"the gateway did not prove the secret ({e}); nothing was kept") from None
+    if st.get("instance_id") != str(i.id):
+        raise SystemExit("the gateway at that address serves another instance (its VOX_GATEWAY_INSTANCE_ID is not this instance's id); "
+                         "nothing was kept")
+    i.gateway = {"kind": "http", "admin_url": admin_url.rstrip("/"), "device_url": device_url}
+    i.gateway_secret_sealed = crypto.seal(secret)
+    i.gateway_status = {"read_at": registry.iso_ms(utcnow()), "status": st}
+    audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="instance.gateway_set", target_type="pbx_instance",
+                 target_id=i.id, admin_url=i.gateway["admin_url"], device_url=device_url, gateway_version=st.get("version"))
+    s.flush()
+    due = gateway.bump_instance(s, i.id)
+    s.commit()
+    return {"instance": name, "admin_url": i.gateway["admin_url"], "device_url": device_url, "gateway_version": st.get("version"),
+            "phone_systems_due": due}
+
+
+def _rings(s, ps: PhoneSystem) -> List[Tuple[str, str]]:
+    """The published users who ring anything but everywhere: (user key, ring)."""
+    return sorted((k, u.ring) for k, u in gateway.published_users(s, ps).items() if u.ring != "everywhere")
+
+
+def _ring_reset(s, systems: List[Tuple[PhoneSystem, List[Tuple[str, str]]]], connect: service.Connect) -> List[Dict[str, Any]]:
+    """Each phone system published again with those users ringing everywhere (the published document with only their `ring` removed; the
+    draft patched the same way), while the gateway is still on, so no call goes nowhere in between. Stops at the first that does not publish."""
+    for ps, _users in systems:
+        _not_busy(s, ps)
+    done = []
+    for ps, users in systems:
+        published = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                              PhoneSystemVersion.number == ps.published_version)).scalar_one()
+        doc = copy.deepcopy(published.document)
+        for key, _ring in users:
+            doc["users"][key].pop("ring", None)
+        draft = copy.deepcopy(ps.draft or {})
+        for u in (draft.get("users") or {}).values():
+            if u.get("ring", "everywhere") != "everywhere":
+                u.pop("ring")
+        ps.draft = draft
+        note = "where calls ring set back to everywhere: the app's gateway is being turned off"
+        v = service.queue(s, ps, doc, None, OPERATOR, note)
+        s.flush()
+        audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.publish_requested", tenant_id=ps.tenant_id,
+                     target_type="phone_system", target_id=ps.id, version=v.number, note=note, ring_reset=[k for k, _r in users])
+        s.commit()
+        state = service.publish_version(s, v.id, connect)
+        if state != "ready":
+            v = s.get(PhoneSystemVersion, v.id)
+            raise SystemExit(f"version {v.number} of {ps.domain_name} did not publish ({v.error}); the gateway is still on. Done before it: "
+                             f"{json.dumps(done)}")
+        done.append({"organization": str(ps.tenant_id), "domain": ps.domain_name, "version": v.number, "users": [k for k, _r in users]})
+    return done
+
+
+def _gateway_off(s, name: str, reset: bool, connect: service.Connect, make: gateway.Make) -> Tuple[Dict[str, Any], int]:
+    """The instance's kill switch (docs/A1-PLAN.md §8.6, §16). A user who rings "app only" keeps a dial string that reaches only the `apps`
+    profile, so with the gateway gone their calls would reach nothing, and a phone system with any non-default ring could not be published
+    again (`ring_not_available`): refused while one exists, unless `reset-ring` first publishes them ringing everywhere (§9.6, P4's open
+    point). Then, in one transaction, every active app device on the instance is signed out (the DELETE below tells each to wipe its key) and
+    the gateway's settings are cleared, so nothing pushes to it again; then every domain is deleted from it. A domain the gateway could not
+    be reached for is listed: stop the gateway itself then (`systemctl disable --now vox-gateway`)."""
+    i = _instance(s, name)
+    if not service.serves_apps(i):
+        raise SystemExit("this instance has no gateway")
+    systems = s.execute(select(PhoneSystem).where(PhoneSystem.instance_id == i.id).order_by(PhoneSystem.domain_name)).scalars().all()
+    ringing = [(ps, users) for ps in systems for users in [_rings(s, ps)] if users]
+    if ringing and not reset:
+        listed = "; ".join(f"{ps.domain_name} (organization {ps.tenant_id}): " + ", ".join(f"{k} {r}" for k, r in users) for ps, users in ringing)
+        raise SystemExit(f"refused: published users ring somewhere other than everywhere, and without the gateway an app-only user's calls reach "
+                         f"nothing: {listed}. `set-gateway {name} off reset-ring` publishes each of these phone systems with them ringing "
+                         f"everywhere first; to stop app calling at once instead, stop the gateway (systemctl disable --now vox-gateway)")
+    reset_done = _ring_reset(s, ringing, connect) if ringing else []
+    try:
+        client: Any = gateway.client_for(i, make)
+    except GatewayError:
+        client = None
+    was = dict(i.gateway)
+    ids = [ps.id for ps in systems]
+    signed_out = s.execute(select(AppDevice).where(AppDevice.phone_system_id.in_(ids), AppDevice.revoked_at.is_(None))
+                           .order_by(AppDevice.id).with_for_update()).scalars().all()
+    gateway.revoke(s, signed_out, "revoked", OPERATOR, "platform")
+    i.gateway, i.gateway_secret_sealed, i.gateway_status = {}, "", {}
+    audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="instance.gateway_off", target_type="pbx_instance",
+                 target_id=i.id, admin_url=was.get("admin_url"), device_url=was.get("device_url"), devices_signed_out=len(signed_out),
+                 ring_reset=[r["domain"] for r in reset_done])
+    s.commit()
+    deleted: List[str] = []
+    not_reached: List[str] = []
+    ours = [ps for ps in systems if ps.adoption is None and registry.DOMAIN.fullmatch(ps.domain_name)]
+    held: Dict[str, int] = {}
+    if client is not None:
+        try:
+            held = client.revisions()
+        except GatewayError:
+            held = {}
+    for ps in ours:
+        failed = gateway.delete_phone_system(s, ps, i, client) if client is not None else "the gateway's settings could not be used"
+        (not_reached if failed else deleted).append(ps.domain_name)
+    for domain in sorted(set(held) - {ps.domain_name for ps in ours}):     # a domain vox-api does not place there: emptied too
+        try:
+            client.delete_registry(domain, str(i.id), registry.next_revision(held[domain], utcnow()))
+            deleted.append(domain)
+        except GatewayError:
+            not_reached.append(domain)
+    out: Dict[str, Any] = {"instance": name, "devices_signed_out": len(signed_out), "ring_reset": reset_done, "deleted": deleted,
+                           "not_reached": not_reached}
+    if not_reached:
+        out["next"] = "the gateway still holds these domains: stop it on the engine (systemctl disable --now vox-gateway)"
+    return out, 1 if not_reached else 0
+
+
+def _pairing_code(s, out, tenant: str, user_key: str) -> Dict[str, Any]:
+    """A code for the harness (docs/A1-PLAN.md §8.6, §12.7), under the route's rules: an active organization, a published user whose line a
+    device can use. Refused on a terminal: the code goes to the program reading the pipe, never to someone's screen."""
+    from app.routes import devices as device_routes
+    if out.isatty():
+        raise SystemExit("pairing-code writes a code for a program to read: pipe it; it is never shown on a terminal")
+    tid = uuid.UUID(tenant)
+    t = s.get(Tenant, tid)
+    if t is None or t.status != "active":
+        raise SystemExit("the organization is not active: no new pairing codes")
+    pub = device_routes._published(s, tid)
+    user, line = device_routes._line(pub, user_key)
+    if user is None:
+        raise SystemExit("that user is not on the published phone system")
+    state = devices.line_state(line)
+    if state != "ready":
+        raise SystemExit(f"a device cannot use that line now: {state}")
+    try:
+        row, code = device_routes.issue_code(s, pub.ps, user_key, None, OPERATOR,
+                                             {"actor_id": None, "actor_label": OPERATOR, "actor_source": "platform", "tenant_id": tid})
+    except HTTPException as e:
+        raise SystemExit(e.detail["detail"]) from None
+    return {"id": str(row.id), "user": user_key, "code": devices.show_code(code), "payload": device_routes.pairing_link(code),
+            "expires_at": registry.iso_ms(row.expires_at)}
+
+
+def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None,
+         make: Optional[gateway.Make] = None) -> int:
     if not argv:
         out.write(__doc__ or "")
         return 2
     cmd, args = argv[0], argv[1:]
+    make = make or HttpGateway
+    rc = 0
     with SystemSession() as s:
         if cmd == "add-instance":
             name, host, gw = args[:3]
@@ -280,9 +489,42 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump({"organization": demo.ORG, "instance": args[1], "domain": ps.domain_name, "version": v.number, "state": state, "error": v.error,
                        "checks": len(checks), "checks_failed": [f"{c['kind']} {c['number']}" for c in checks if not c["ok"]]}, out)
         elif cmd == "demo" and args == ["remove"]:
-            res = _demo_remove(s, connect)
+            res = _demo_remove(s, connect, make)
             s.commit()
             json.dump(res, out)
+        elif cmd == "set-gateway" and len(args) in (2, 3) and args[1] == "off" and args[2:] in ([], ["reset-ring"]):
+            res, rc = _gateway_off(s, args[0], args[2:] == ["reset-ring"], connect, make)
+            json.dump(res, out)
+        elif cmd == "set-gateway" and len(args) == 3:
+            json.dump(_set_gateway(s, args[0], args[1], args[2], stdin.readline().strip(), make), out)
+        elif cmd == "gateway-push" and len(args) == 1:
+            ps = _ps(s, args[0])
+            if not service.serves_apps(s.get(PbxInstance, ps.instance_id)) or ps.adoption is not None:
+                raise SystemExit("this phone system has no gateway registry (its engine has no gateway, or it was taken over in place)")
+            gateway.bump(s, ps.id)
+            s.commit()
+            r = gateway.push(s, ps.id, make)
+            rc = 0 if r.ok else 1
+            json.dump({"organization": args[0], "domain": r.domain, "revision": r.revision, "pushed": r.ok, "error": r.error}, out)
+        elif cmd == "gateway-sweep" and not args:
+            json.dump(gateway.sweep(s, make), out, indent=1)
+        elif cmd == "gateway-status" and len(args) == 1:
+            i = _instance(s, args[0])
+            if not service.serves_apps(i):
+                raise SystemExit("this instance has no gateway")
+            res = {"instance": i.name, "admin_url": i.gateway.get("admin_url"), "device_url": i.gateway.get("device_url")}
+            try:
+                st = gateway.client_for(i, make).status()
+                i.gateway_status = {"read_at": registry.iso_ms(utcnow()), "status": st}
+                s.commit()
+                res.update(status=st, instance_matches=st.get("instance_id") == str(i.id))
+            except GatewayError as e:
+                res.update(status=None, error=str(e))
+                rc = 1
+            res["phone_systems"] = gateway.on_gateway(s, i)
+            json.dump(res, out, indent=1)
+        elif cmd == "pairing-code" and len(args) == 2:
+            json.dump(_pairing_code(s, out, args[0], args[1]), out)
         elif cmd == "busy":
             out.write(str(len(s.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state.in_(service.BUSY))).all())))
         elif cmd == "recover":
@@ -297,7 +539,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             out.write(__doc__ or "")
             return 2
     out.write("\n")
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

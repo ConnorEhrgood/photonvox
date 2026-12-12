@@ -247,6 +247,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         old.state = "superseded"
     v.state, v.published_at = "ready", utcnow()
     ps.published_version, ps.status, ps.drift = v.number, "ready", {}
+    _app_devices(db, ps, v, Document.model_validate(v.document).users)
     from app.emergency import sync_numbers     # 911 registrations follow what is published (decision 31)
     try:
         if plan.get("adopted"):
@@ -270,6 +271,22 @@ class _Kept(Exception):
     pass
 
 
+def _app_devices(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, users: Optional[Mapping[str, Any]]) -> None:
+    """The PhotonVox app follows what is on the engine (docs/A1-PLAN.md §8.5): with `users` (a version now published), a user gone loses their
+    link, devices and codes; either way the phone system is due for its gateway. A failure here never undoes a publish the engine holds:
+    the registry carries no device whose user is not published anyway (app/gateway/registry.py), and the sweep pushes within minutes."""
+    from app.gateway import hooks, sync as gateway
+    try:
+        with db.begin_nested():
+            if users is None:
+                gateway.bump(db, ps.id)
+            else:
+                hooks.after_publish(db, ps, users)
+    except Exception:  # noqa: BLE001
+        log.exception("the app's devices of %s were not brought up to date after version %s", ps.id, v.number)
+        v.note = ((v.note + "; " if v.note else "") + "app devices not updated (Photon has been told)")[-200:]
+
+
 def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engine: Optional[Tuple[Engine, Agent]]) -> str:
     previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
                           .order_by(PhoneSystemVersion.number.desc())).scalars().first()
@@ -285,6 +302,10 @@ def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engin
             log.warning("restoring %s after a failed publish failed too: %s: %s", ps.id, type(e).__name__, e)
             restored = "putting the previous version back failed too (Photon has been told)"
     v.state, v.error, ps.status = "failed", f"{error}; {restored}" if restored else error, "failed"
+    if engine is not None:
+        # The engine was written and put back: extensions written again have new SIP passwords (app/engine/writer.py), so the gateway's
+        # credentials follow (docs/A1-PLAN.md §8.5). The published version, and so its users, did not change.
+        _app_devices(db, ps, v, None)
     audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.publish_failed",
                  tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number, error=error[:300], restored=restored)
     db.commit()
