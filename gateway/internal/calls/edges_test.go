@@ -5,6 +5,7 @@ package calls_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,36 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 )
+
+// §10.3's reconcile: a line that turns desk only has its devices unregistered (Expires 0, the same Call-ID) at once, with no reconnect,
+// and the device is told its new line; it still calls out.
+func TestLineTurnedDeskIsUnregistered(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	n := len(b.fs.Registers())
+	ada.ring = "desk"
+	b.push(domainA)
+	b.registered(ada, 0)
+	removed := false
+	for _, r := range b.fs.Registers()[n:] {
+		if r.Authorized && r.Expires == 0 && r.CallID == ada.id+"@vox-gateway" {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatal("the binding was not removed with Expires: 0")
+	}
+	if l := b.next(d, "line").Body.(protocol.Line); l.Ring != "desk" || l.State != "ready" {
+		t.Fatalf("line %+v", l)
+	}
+	if b.hub.Session(ada.id) == nil {
+		t.Fatal("the device lost its session")
+	}
+	b.answered(d, "9196")
+}
 
 // D15 keeps only what FreeSWITCH's emergency route takes (911 and 933, limits.Emergency.Kept). A call to extension 1911 or 112, which
 // vox-api allows, is ended by revocation and by the grace like any other: the broad match of the limits let a signed-out device keep
@@ -84,6 +115,36 @@ func TestDrainEndsCallsToExtensionsLike911(t *testing.T) {
 	}
 }
 
+// A device's re-INVITE whose 200 comes after the device's session closed is still ACKed: the transaction ended with the session, the 200
+// found none, and FreeSWITCH, never ACKed, would end the call after 32 s (RFC 3261 §13.3.1.4), a 911 call too.
+func TestReofferAnsweredAfterTheSessionClosedIsACKed(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	id, leg := b.answered(d, "911")
+	b.fs.SetReinviteDelay(300 * time.Millisecond)
+	go d.Request(context.Background(), protocol.Reoffer{CallID: id, SDP: fakedevice.SDP(""), Purpose: "ice_restart"})
+	b.eventually("the re-INVITE at fakefs", func() bool { return len(b.fs.Reinvites()) == 1 })
+	d.Drop()
+	b.eventually("the 200 ACKed", func() bool { return b.fs.ReinvitesAcked() == 1 })
+	select {
+	case <-leg.Ended():
+		t.Fatal("the 911 call ended")
+	default:
+	}
+	// A new session takes the call back and holds it.
+	b.fs.SetReinviteDelay(0)
+	d = b.connect(ada, id)
+	if a, _ := d.Request(context.Background(), protocol.Reoffer{CallID: id, SDP: fakedevice.SDP("sendonly"), Purpose: "hold"}); !a.OK {
+		t.Fatal(a.Error)
+	}
+	if n := b.fs.ReinvitesAcked(); n != 2 {
+		t.Fatalf("%d re-INVITEs ACKed", n)
+	}
+}
+
 // FreeSWITCH may hang up as soon as the gateway ACKed its 200, before the gateway recorded the answer. The device then hears bye and never
 // answered after it, and no dialog is left behind in the user agent.
 func TestAByeRightAfterTheAnswerIsTheLastWord(t *testing.T) {
@@ -145,5 +206,26 @@ func TestAByeRightAfterTheAnswerIsTheLastWord(t *testing.T) {
 		if n := len(b.engine.Calls(ls[i].id)); n != 0 {
 			t.Errorf("device %d: %d calls held", i, n)
 		}
+	}
+}
+
+// '#' (which the contract allows in a number) is %23 in the Request-URI, the To and a Refer-To: RFC 3261 §25.1's user has no '#'.
+func TestHashIsEscapedInSIPURIs(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	id, _ := b.answered(d, "*72#")
+	inv := b.lastInvite()
+	if !strings.HasPrefix(inv.RURI, "sip:*72%23@"+domainA) || !strings.Contains(inv.To, "sip:*72%23@"+domainA) ||
+		strings.Contains(inv.RURI+inv.To, "#") {
+		t.Fatalf("INVITE %+v", inv)
+	}
+	if a, _ := d.Request(context.Background(), protocol.Transfer{CallID: id, To: "20#1"}); !a.OK {
+		t.Fatal(a.Error)
+	}
+	if r := b.fs.Refers()[0]; r.ReferTo != "<sip:20%231@"+domainA+">" {
+		t.Fatalf("REFER %+v", r)
 	}
 }

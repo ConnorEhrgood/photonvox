@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakedevice"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/fakefs"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -101,7 +103,7 @@ func TestScenario02Incoming(t *testing.T) {
 
 	// Answered: 180 at once, the ring carries fakefs's offer and fresh TURN credentials; the device's answer goes back in the 200.
 	o, ring := b.ring(d, ada, fakefs.OriginateOptions{FromNumber: "+15551234567"})
-	b.eventually("180 at FreeSWITCH while the device rings", func() bool { return o.Forks[0].Status() == 180 })
+	b.eventually("180 at FreeSWITCH while the device rings", func() bool { return o.Forks[0].Saw(180) })
 	if !strings.Contains(ring.SDP, fakefs.FingerprintCanary) || ring.From.Number != "+15551234567" || len(ring.ICE.Servers) != 2 ||
 		ring.ICE.Servers[1].Credential == "" {
 		t.Fatalf("ring %+v", ring)
@@ -228,6 +230,13 @@ func TestScenario03DisconnectedDevice(t *testing.T) {
 	o := b.fs.Originate(ada.aor(), fakefs.OriginateOptions{FromNumber: "202"})
 	if err := o.Wait(5 * time.Second); err != nil || o.Forks[0].Status() != 480 {
 		t.Fatalf("%v %d", err, o.Forks[0].Status())
+	}
+	// A contact the gateway does not know: a device id no registry holds, or no device id at all (§10.6 step 1).
+	for _, user := range []string{sipua.ContactUser(newID()), "pv-zz", "pv-" + strings.Repeat("A", 32), "201", ""} {
+		o := b.fs.OriginateContact(user, fakefs.OriginateOptions{FromNumber: "202"})
+		if err := o.Wait(5 * time.Second); err != nil || len(o.Forks) != 1 || o.Forks[0].Status() != 404 {
+			t.Fatalf("%q: %v %d", user, err, o.Forks[0].Status())
+		}
 	}
 }
 
@@ -643,25 +652,34 @@ func TestScenario10RevocationDuring911(t *testing.T) {
 }
 
 // Scenario 11: the per-device rate limit is reached, and 911 still reaches FreeSWITCH.
+//
+// The attempts are spaced (attemptGap) so that the device's frames (each call, and its acks of progress and bye) stay under the session's
+// own limit of 20 messages a second with bursts of 40 (§10.4): it is the call limit that must refuse, never the socket closing 4429.
 func TestScenario11RateLimitThen911(t *testing.T) {
+	const attemptGap = 250 * time.Millisecond
 	b := newBed(t)
 	ada := b.add("u-ada", domainA)
 	b.push(domainA)
 	d := b.connect(ada)
 	b.registered(ada, 1)
 	b.fs.SetBehavior("7300", fakefs.Behavior{Status: 486})
-	refused := false
-	for i := 0; i < 12; i++ {
+	refused := 0
+	// 10 attempts a minute: the 11th is refused unless the loop took 6 s to get there (a slow host), the 12th unless it took 12 s...
+	for i := 0; i < 20; i++ {
 		_, a := b.call(d, "7300")
 		if !a.OK {
 			ackErr(t, a, protocol.ErrTooMany)
-			refused = true
+			refused = i + 1
 			break
 		}
 		b.next(d, "bye")
+		time.Sleep(attemptGap)
 	}
-	if !refused {
-		t.Fatal("never limited")
+	if refused < limits.DeviceAttempts+1 {
+		t.Fatalf("limited at attempt %d", refused)
+	}
+	if strings.Contains(b.logs.String(), "rate_limited") {
+		t.Fatal("the session's message limit was reached: the test, not the call limit, refused")
 	}
 	id, a := b.call(d, "911")
 	if !a.OK {
@@ -732,7 +750,8 @@ func TestScenario13ReplaceMovesResumedCalls(t *testing.T) {
 // Scenario 14: FreeSWITCH's connection drops; the gateway dials again and registers every device again, paced, with no duplicate
 // contact (each REGISTER keeps its device's Call-ID).
 func TestScenario14ReconnectReregisters(t *testing.T) {
-	b := newBed(t, func(o *bedOptions) { o.sip.Pace = 10 * time.Millisecond })
+	const pace = 10 * time.Millisecond
+	b := newBed(t, func(o *bedOptions) { o.sip.Pace = pace })
 	var devs []*fakedevice.Device
 	var ls []*line
 	for i := 0; i < 8; i++ {
@@ -770,16 +789,24 @@ func TestScenario14ReconnectReregisters(t *testing.T) {
 		}
 	}
 	t.Logf("%d REGISTERs (401s and digests) to register 8 devices again", len(again))
-	// Paced: the authorized REGISTERs start at least Pace apart (one 401 and one digest each).
+	// Paced: each registration (a REGISTER, its 401, and the digest REGISTER at once) takes a turn Pace after the one before, from the
+	// moment the link came back. Gaps between arrivals at fakefs prove nothing (a host under load delays one REGISTER and not the next),
+	// but a delay only ever makes one later: so the k-th REGISTER to arrive came no sooner than k turns after the link was up, and
+	// without the pacing all eight arrive within a few milliseconds of it.
+	_, up := b.engine.UA().Connected()
 	var starts []time.Time
 	for _, r := range again {
 		if r.Status == 401 {
 			starts = append(starts, r.At)
 		}
 	}
-	for i := 1; i < len(starts); i++ {
-		if gap := starts[i].Sub(starts[i-1]); gap < 5*time.Millisecond {
-			t.Fatalf("REGISTERs %v apart", gap)
+	slices.SortFunc(starts, func(a, b time.Time) int { return a.Compare(b) })
+	if len(starts) < len(ls) {
+		t.Fatalf("%d challenged REGISTERs", len(starts))
+	}
+	for k, at := range starts {
+		if earliest := up.Add(time.Duration(k) * pace); at.Before(earliest) {
+			t.Fatalf("REGISTER %d came %v after the link was up, before its turn at %v", k, at.Sub(up), earliest.Sub(up))
 		}
 	}
 	// Calls work over the new connection.
