@@ -2081,7 +2081,7 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
   - **L2 #16** prints what `vox-gateway` and `vox-gateway.prev` now are: the re-run installs the build that runs, which keeps `.prev`
     (§12.5 as built), so the by-hand `--rollback` proves something only once another build is there.
   - **Not automated, and named where they fall:** a #7 route whose token is not given; the allocation toward 10.10.0.80 (#11); #14; #15;
-    and in #16 the SIGTERM drain, `--rollback`, `set-gateway off`, `seed-domain` and the swarm.
+    and in #16 the SIGTERM drain, `--rollback`, `set-gateway off` and the swarm (`seed-domain` is gone from vox-agent 0.4.0).
 - **`phone-answer.xml`:** `-set answer_delay <ms>` sends 180 and rings that long first; a CANCEL meanwhile gets 200 and the INVITE 487. It
   waits in 250 ms steps listening for the CANCEL, because SIPp aborts a call that gets a message during a plain pause. Without `-set` it
   answers at once, as before. Run with SIPp 3.6.1 (Debian 12's `sip-tester`, installed in the runner's container for this; LXC 800's image is
@@ -2113,7 +2113,7 @@ On staging it replaces the LXC 800 spike container `vox-spike-a0-turn`, which is
 5. Two devices registered over one WS connection get separate INVITE forks (Request-URI user `pv-<id>`).
 6. Unauthenticated REGISTER and INVITE on 127.0.0.1:5091 get 401/407, and 5090/5091 are unreachable from LXC 800.
 7. fail2ban and the event guard never ban or count 127.0.0.1 on digest challenges.
-8. `upgrade.php --defaults` (vox-agent `seed-domain`) leaves the `apps` rows unchanged.
+8. FusionPBX's `upgrade.php --defaults` leaves the `apps` rows unchanged. *(2026-12-12: vox-agent 0.4.0 dropped `seed-domain`, which ran it, because it changes every domain on the engine. It is now a by-hand check in a FusionPBX upgrade window: read the apps rows before and after; never run it on CT 610 for this alone.)*
 9. `limit_max=5` counts once per call per extension, whatever the forks; and whether the emergency route comes before the limit (read the dial plan; never dial).
 10. The valet auto-slot and retrieve codes on 5.5.12, and what transferring to an occupied slot does. For P8's `parked` reader, check what `valet_info park@<domain>` prints for a parked call: the lot key's form (`5901`, `*5901` or `01`; `live`'s `lot_key` shows it), which fixes `PICKUP_TEMPLATE`, for a direct park on `*5901` and for an auto park on `*5900`. Also check that `uuid_getvar <uuid> transfer_source` gives the park time (§12.4 "As built").
 11. The CANCEL `Reason` header when another fork answers.
@@ -2471,7 +2471,7 @@ Record: connect to ready (ms), INVITE to `ring`, answer to 200, outgoing time to
 | 13 | From the browser: a blocked class and an international number refused by the engine; a transfer to an outside number obeys the transferor's class (SIPp upstream numbers only; **never an emergency or service number**) | refused as on a desk phone |
 | 14 | `limit_max` with a desk phone and three browsers; ICE restart after a forced network drop | recorded as found |
 | 15 | The web softphone: dev web (localhost:5183) against the dev API (dev Zitadel at 10.10.0.80:8085, or REST answered as `dashboard-shots.mjs` does) and the real gateway, in headless Chromium | screenshots of a real incoming and a real active call look right |
-| 16 | Operational: `install.sh --when-idle` during a call waits and restarts after it; SIGTERM drains; `--rollback` works; `set-gateway … off` drops every device in one push and the desk phone is unaffected, and an app-only user's desk phone rings again as P3 settles it (§9.6); `seed-domain` leaves `apps` unchanged; 200 fake devices (`fakedevice` swarm on LXC 800) plus 8 browser calls, with memory and CPU recorded | as stated |
+| 16 | Operational: `install.sh --when-idle` during a call waits and restarts after it; SIGTERM drains; `--rollback` works; `set-gateway … off` drops every device in one push and the desk phone is unaffected, and an app-only user's desk phone rings again as P3 settles it (§9.6); 200 fake devices (`fakedevice` swarm on LXC 800) plus 8 browser calls, with memory and CPU recorded | as stated |
 
 **Then clean up:**
 - `webrtc.sh restore-spike`;

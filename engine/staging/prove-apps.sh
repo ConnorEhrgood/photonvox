@@ -23,7 +23,7 @@
 # Not automated (each named where it falls; the lead does them by hand): L2 #7's self or admin route when its token is not given; L2 #11's
 # allocation toward 10.10.0.80 (turnutils_uclient); #14 (limit_max, an ICE restart after a network drop); #15 (the web softphone, P10);
 # and in #16 the SIGTERM drain, --rollback (it proves something only while vox-gateway.prev is another build; #16 prints what it is),
-# set-gateway off, seed-domain and the swarm. L2 #6's "slot reported" stays red while a park's slot never reaches the device (open for
+# set-gateway off and the swarm (seed-domain left vox-agent in 0.4.0; FusionPBX's upgrade.php --defaults is a by-hand check, A1-PLAN §12.8 #8). L2 #6's "slot reported" stays red while a park's slot never reaches the device (open for
 # P6/P7, docs/A1-PLAN.md §12.7 as built); the pickup still runs from valet_info's slot.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -66,7 +66,7 @@ PROOFS_M2=(
   "14 [by hand] limit_max with a desk phone and three browsers; an ICE restart after a forced network drop"
   "15 [by hand, P10] the web softphone against the real gateway, screenshots"
   "16 install.sh --when-idle during a call waits, then restarts after it; what vox-gateway.prev now is; [by hand] SIGTERM drain, --rollback"
-  "   (needs another build in .prev), set-gateway off, seed-domain, the swarm"
+  "   (needs another build in .prev), set-gateway off, the swarm"
 )
 if [ "${1:-}" = --list ]; then
   echo "m1: pair the devices; cy (203) connects (ms to ready); the echo *9196: Opus, DTLS-SRTP, the tone back, nothing lost; 203 calls the"
@@ -541,6 +541,6 @@ if want 16; then
   # install.sh keeps vox-gateway.prev when it installs the build that runs (as here, normally), so say what a --rollback would put back.
   note "now: $(S 'cd /opt/vox-gateway; for b in vox-gateway vox-gateway.prev; do if [ -x $b ]; then echo "$b $(./$b -version), sha256 $(sha256sum $b | cut -c1-16)"; else echo "$b none"; fi; done' | paste -sd ';' | sed 's/;/; /')"
   note "by hand: SIGTERM drain; gateway/install.sh --rollback (it proves something only while vox-gateway.prev is another build: install one" \
-       "with --binary first); manage set-gateway staging off (signs every device out); seed-domain; the swarm"
+       "with --binary first); manage set-gateway staging off (signs every device out); the swarm"
 fi
 exit $((fail > 0))
