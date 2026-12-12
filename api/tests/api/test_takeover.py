@@ -45,6 +45,8 @@ def eng():
                 cols.setdefault("voicemail_password", ["x"])
             if t == "v_ring_groups":
                 cols.setdefault("ring_group_extension", [None])        # empty here, but every FusionPBX has the column
+            if t == "v_ring_group_destinations":
+                cols.setdefault("destination_number", [None])          # the same
             key = KEYS.get(t) or next(k for k in cols if k.endswith("_uuid") and k.startswith(t[2:].rstrip("s").split("_")[0]))
             cols.setdefault(key, [None])
             body = ", ".join(f"{k} {'timestamptz' if k.endswith('_date') else _type(k, v)}" + (" primary key" if k == key else "") for k, v in cols.items())
@@ -423,3 +425,99 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
         on = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and dialplan_enabled"), {"d": F.D}).scalars())
         toll = c.execute(text("select toll_allow from v_extensions where extension = '701'")).scalar()
     assert {"Outbound NANP", "Block-premium"} <= on and not any(n.startswith("photonvox.") for n in on) and toll is None
+
+
+# ---- what a drift check sees of a taken-over domain beyond its rows (2026-12-12; docs/ENGINE.md "HUEPC under PhotonVox") ----
+
+def test_rows_added_by_hand_are_listed_and_the_adopted_rows_are_not(client, world, instance, eng, connect):
+    adopt(client, world, instance)
+    client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("a-owner"))
+    run(connect)
+    with SystemSession() as s:
+        found = service.check_drift(s, s.execute(select(PhoneSystem)).scalar_one(), connect)
+    assert found["extra"] == [] and found["changed"] == [] and found["missing"] == []          # the hand-built rows are known, not news
+    with eng.begin() as c:
+        c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_name, dialplan_context, dialplan_enabled) "
+                       "values ('0b5e8c1a-0000-4000-8000-00000000ee01', :d, 'route by hand', :n, true)"), {"d": F.D, "n": F.DOMAIN})
+        c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_name, app_uuid, dialplan_context) values "
+                       "('0b5e8c1a-0000-4000-8000-00000000ee02', :d, 'valet_park', '3cc8363d-5ce3-48aa-8ac1-143cf297c4f7', :n)"),
+                  {"d": F.D, "n": F.DOMAIN})          # one of FusionPBX's standard dial plans (its app uuid): not hand-made
+        c.execute(text("insert into v_ivr_menu_options (ivr_menu_option_uuid, domain_uuid, ivr_menu_uuid, ivr_menu_option_digits) "
+                       "select '0b5e8c1a-0000-4000-8000-00000000ee03', domain_uuid, ivr_menu_uuid, '7' from v_ivr_menus limit 1"))
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        found = service.check_drift(s, ps, connect)
+        assert ps.status == "ready"                                                              # listed, left alone: not a change
+    assert sorted((x["table"], x["label"]) for x in found["extra"]) == [("v_dialplans", "route by hand"), ("v_ivr_menu_options", "7")]
+
+
+def test_the_domain_switched_off_or_renamed_is_a_change(client, world, instance, eng, connect):
+    adopt(client, world, instance)
+    client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("a-owner"))
+    run(connect)
+    with eng.begin() as c:
+        c.execute(text("update v_domains set domain_enabled = false where domain_uuid = :d"), {"d": F.D})
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        found = service.check_drift(s, ps, connect)
+        assert ps.status == "changed" and found["changed"] == [{"table": "v_domains", "uuid": F.D, "columns": ["domain_enabled"]}]
+    with eng.begin() as c:
+        c.execute(text("update v_domains set domain_enabled = true, domain_name = 'renamed.example.test' where domain_uuid = :d"), {"d": F.D})
+    with SystemSession() as s:
+        assert service.check_drift(s, s.execute(select(PhoneSystem)).scalar_one(), connect)["changed"][0]["columns"] == ["domain_name"]
+    with eng.begin() as c:
+        c.execute(text("delete from v_domains where domain_uuid = :d"), {"d": F.D})
+    with SystemSession() as s:
+        assert service.check_drift(s, s.execute(select(PhoneSystem)).scalar_one(), connect)["missing"] == [{"table": "v_domains", "uuid": F.D}]
+
+
+def test_the_engines_global_dial_plans_and_the_domains_recordings_are_watched_from_a_baseline(client, world, eng):
+    import io
+    from app import manage
+    from app.models import AuditLog
+    conn = lambda i: (eng, service.NoAgent())         # noqa: E731
+
+    def run_(*a):
+        o = io.StringIO()
+        rc = manage.main(list(a), io.StringIO("postgresql+psycopg://photonvox_rw:x@10.10.0.21/fusionpbx\n"), o, conn)
+        return rc, json.loads(o.getvalue())
+    with eng.begin() as c:            # a greeting the menu names (FusionPBX's recordings), and one of another domain (never watched)
+        c.execute(text("drop table if exists v_recordings"))     # the fixture's own (from the export's rows), replaced by one with every column
+        c.execute(text("create table v_recordings (recording_uuid uuid primary key, domain_uuid uuid, recording_filename text, recording_name text, "
+                       "recording_base64 text, insert_date timestamptz)"))
+        c.execute(text("insert into v_recordings values ('0b5e8c1a-0000-4000-8000-00000000ee11', :d, 'Main.wav', 'Main', 'UklGRg==', now()), "
+                       "('0b5e8c1a-0000-4000-8000-00000000ee12', :o, 'Other.wav', 'Other', null, now())"), {"d": F.D, "o": F.OTHER})
+    run_("add-instance", "live-a", "fusionpbx", f"htc={F.GATEWAY}")
+    run_("adopt", "live-a", world.a, world.a1, F.DOMAIN)
+    run_("publish", world.a, "the takeover")
+    assert "outside_changed" not in run_("drift", world.a)[1]                                   # no baseline yet: nothing compared
+    rc, kept = run_("watch-outside", world.a)
+    assert rc == 0 and kept == {"rows": 2, "v_dialplans": 1, "v_dialplan_details": 0, "v_recordings": 1}
+    assert run_("drift", world.a)[1]["outside_changed"] == []
+    with eng.begin() as c:            # someone edits a global dial plan, adds one, and renames the greeting's file; a recording's audio is not read
+        c.execute(text("update v_dialplans set dialplan_xml = '<extension name=\"edited\"/>' where dialplan_uuid = :u"), {"u": F._u(38)})
+        c.execute(text("insert into v_dialplans (dialplan_uuid, domain_uuid, dialplan_name, dialplan_context) "
+                       "values ('0b5e8c1a-0000-4000-8000-00000000ee09', null, 'new global', 'global')"))
+        c.execute(text("update v_recordings set recording_filename = 'Gone.wav', recording_base64 = 'x' where recording_name = 'Main'"))
+        c.execute(text("update v_recordings set recording_filename = 'Moved.wav' where recording_name = 'Other'"))
+    drift = run_("drift", world.a)[1]
+    assert [(x["table"], x["uuid"], x["kind"]) for x in drift["outside_changed"]] == [
+        ("v_dialplans", F._u(38), "changed"), ("v_recordings", "0b5e8c1a-0000-4000-8000-00000000ee11", "changed"),
+        ("v_dialplans", "0b5e8c1a-0000-4000-8000-00000000ee09", "added")]
+    assert run_("show", world.a)[1]["status"] == "changed"
+    run_("readopt", world.a)                                                                    # a readoption keeps the baseline
+    with SystemSession() as s:
+        assert len(s.execute(select(PhoneSystem)).scalar_one().adoption["outside"]) == 2
+        assert s.execute(select(AuditLog).where(AuditLog.action == "phone_system.watch_outside")).scalar_one().detail["rows"] == 2
+        s.execute(text("update phone_system set adoption = null"))
+        s.commit()
+    with pytest.raises(SystemExit, match="only a phone system taken over in place"):
+        run_("watch-outside", world.a)
+    with eng.begin() as c:
+        c.execute(text("delete from v_dialplans where dialplan_uuid = :u"), {"u": F._u(38)})
+        c.execute(text("revoke all on v_recordings from public"))
+    with eng.connect() as c:
+        assert [x["kind"] for x in service.watch_outside(c, {f"v_dialplans:{F._u(38)}": "x"}, F.D)][0] == "removed"
+        assert "v_recordings:0b5e8c1a-0000-4000-8000-00000000ee11" in service.outside_rows(c, F.D)
+        c.execute(text("alter table v_recordings rename column recording_uuid to recording_id"))     # an engine without it: not watched
+        assert not any(k.startswith("v_recordings:") for k in service.outside_rows(c, F.D))

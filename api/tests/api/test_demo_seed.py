@@ -157,7 +157,8 @@ def test_remove_takes_it_off_the_engine_and_out_of_photonvox(run, eng):
     _app_rows()
     rc, out = run("demo", "remove")
     assert rc == 0 and out["domain"] == demo.DOMAIN and out["instance"] == "demo-sim" and out["engine_rows_removed"] == written
-    assert _count(eng) == 0 and _count(eng, "v_destinations") == 0 and _count(eng, "v_dialplans") == 0
+    # Everything PhotonVox wrote is gone; the domain's own row and FusionPBX's 32 standard dial plans (added with it: app/engine/domains.py) stay.
+    assert _count(eng) == 0 and _count(eng, "v_destinations") == 0 and _count(eng, "v_dialplans") == 32
     for model in (PhoneSystem, PhoneSystemVersion, EngineObject, HeldNumber, EmergencyLocation, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
         assert _rows(model) == [], model.__name__
     assert len(_rows(Tenant)) == 1 and len(_rows(Site)) == len(demo.SITES)          # the organization is the directory's: it stays

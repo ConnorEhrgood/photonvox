@@ -139,7 +139,7 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
     if not site or not upstream:
         raise TakeoverError("the phone system has no site, or the instance no upstream")
     proof = prove(export, str(ps.id), site, upstream)
-    kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows")}
+    kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows", "outside")}
     ps.adoption, ps.draft = {**proof["adoption"], **kept}, proof["document"]
     db.flush()
     return {"objects": proof["objects"], "rows": proof["rows"], "extras": proof["extras"], "understanding": proof["understanding"],

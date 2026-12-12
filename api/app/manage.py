@@ -29,6 +29,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     drift <organization id>                                                         compare the engine with what is published
     set-format <instance name> <upstream key>=<e164|nanp10>                         how an upstream wants North American numbers
     readopt <organization id>                                                       prove the takeover again with this build's importer (no engine write)
+    watch-outside <organization id>                                                 a taken-over domain: the engine's global dial plans and the domain's
+                                                                                    recordings as they are now (read), kept as the baseline its drift
+                                                                                    check compares them with
     protect <organization id> <caller extension> [<dial plan to retire> ...]       the protections version as a dry run (reads only)
     protect-apply <organization id> [<dial plan to retire> ...]                     mark it protected (the next publish is the protections version)
     show <organization id>                                                          the phone system's state, versions and last drift check
@@ -609,6 +612,22 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                              tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, **({"retire": args[1:]} if cmd == "protect-apply" else {}))
                 s.commit()
             json.dump(res, out, indent=1, default=str)
+        elif cmd == "watch-outside" and len(args) == 1:
+            ps = _ps(s, args[0])
+            if ps.adoption is None:
+                raise SystemExit("only a phone system taken over in place keeps a baseline of what is outside its rows")
+            i = s.get(PbxInstance, ps.instance_id)
+            eng, _agent = connect(i)
+            try:
+                with eng.connect() as conn:
+                    baseline = service.outside_rows(conn, str(ps.domain_uuid))
+            finally:
+                eng.dispose()
+            ps.adoption = {**ps.adoption, "outside": baseline}
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.watch_outside",
+                         tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, rows=len(baseline))
+            s.commit()
+            json.dump({"rows": len(baseline), **{t: sum(k.startswith(t + ":") for k in baseline) for t in service.OUTSIDE}}, out)
         elif cmd == "drift":
             ps = _ps(s, args[0])
             json.dump(service.check_drift(s, ps, connect), out, indent=1, default=str)

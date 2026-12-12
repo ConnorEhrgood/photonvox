@@ -373,3 +373,30 @@ def test_the_operator_adds_a_phone_systems_domain_and_it_is_audited(client, worl
         run_("add-domain", world.a)
     with pytest.raises(SystemExit, match="no phone system"):
         run_("add-domain", str(uuid.uuid4()))
+
+
+def test_the_contracts_rows_under_other_ids_are_not_this_commands(eng):
+    contract = defaults.contract_for("5.5.12")
+    rows = defaults.build(contract, NEW, NAME)
+    with eng.begin() as c:
+        c.execute(text("insert into v_domains (domain_uuid, domain_name, domain_enabled) values (:d, :n, true)"), {"d": NEW, "n": NAME})
+        domains._insert(c, "v_dialplans", rows.dialplans)
+        domains._insert(c, "v_dialplan_details", rows.details)
+        domains._insert(c, "v_dialplans", [])                                 # nothing to write: nothing written
+        assert domains.matches(c, rows, contract) == []
+        first = rows.dialplans[0]["dialplan_uuid"]                           # as FusionPBX's --defaults writes them: ids of its own
+        c.execute(text("update v_dialplan_details set dialplan_uuid = '0b5e8c1a-0000-4000-8000-00000000ff01' where dialplan_uuid = :u"), {"u": first})
+        c.execute(text("update v_dialplans set dialplan_uuid = '0b5e8c1a-0000-4000-8000-00000000ff01', "
+                       "dialplan_xml = replace(dialplan_xml, cast(:u as text), '0b5e8c1a-0000-4000-8000-00000000ff01') where dialplan_uuid = :u"), {"u": first})
+        assert domains.matches(c, rows, contract) == ["the dial plans are not under PhotonVox's ids"]
+        assert domains.added_before(c, rows) == 31
+
+
+def test_a_drift_compare_without_the_domains_name_does_not_look_at_the_domain_row(eng):
+    from app.engine import service
+    with eng.begin() as c:
+        c.execute(text("update v_domains set domain_enabled = false where domain_uuid = :o"), {"o": OTHER})
+    with eng.connect() as c:
+        b = fusionpbx.build(plan(), Target(PS, OTHER, GW))
+        assert service.compare(c, b, OTHER)["changed"] == []                                     # the staging harness's call
+        assert service.compare(c, b, OTHER, domain_name=OTHER_NAME)["changed"] == [{"table": "v_domains", "uuid": OTHER, "columns": ["domain_enabled"]}]
