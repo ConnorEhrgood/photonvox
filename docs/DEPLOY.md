@@ -866,6 +866,91 @@ per command). Order matters.
 **Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
 change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
 
+## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; NOTHING in it has been run). Connor's go per command.
+
+Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", and: the demo phone "will not sit anywhere, really. It'll get
+enrolled and then removed." Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
+dial plan** (the code and four columns with defaults; no engine, GDMS or phone is touched until someone clicks Add). Design: ARCHITECTURE decision
+35, docs/GDMS.md §4b, docs/ENGINE.md "Hickory fully managed". Hickory's organization is `HUEPC=1fe5a7d9-9b71-493c-a0a9-4ce5616a07ba`; its phone
+system `5c783ad9-13dc-481e-b3f7-25ad8701e1a0`. As above, `… manage <command>` is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`.
+
+**What has to be true first** (each is a step of Connor's runbook above; this section adds nothing to them):
+
+- **Step 13 (E2 + E3) is done: Emergency-911 retired and the 9 accepted.** Until then every publish of HUEPC, this one included, is refused by the
+  read of the engine's own dial plans, before anything is written. Adding a user publishes HUEPC.
+- Steps 3 (the deploy) and 6-7 (GDMS connected, HUEPC's phones adopted: done 2026-12-13) are done. The demo phone is **not in another GDMS account**
+  (error 30011 says so on the card), and **its serial matches its MAC** (30010).
+- **The phone's place.** A phone enrolled at Hickory's site sends Hickory's validated 911 address on a 911 call, wherever it really is. The add
+  screen says so and asks you to confirm; PhotonVox has no way to limit one phone's calling (the document and the compiler have no per-user class:
+  none was invented). So: **never dial 911 from the demo phone unless it is at the church**, and unplug it before it leaves. If it must be
+  powered anywhere else while enrolled, say so first: the choice then is a demo site with its own validated address (Platform → 911) instead of
+  Hickory's.
+
+**H1 (read) Where Hickory stands** [any time]:
+`… manage show $HUEPC` → `"adopted": true`, `status` `ready`, the latest version `ready`; `… manage drift $HUEPC` → `changed`, `missing`, `extra`,
+`hand_built_changed`, `standard_changed` all `[]`; `… manage gdms check` → a token ok, three organizations, devices. Stop on anything else. Undo: none.
+
+**H2 Deploy this branch once it is on `main`** [tonight; no customer impact] (step 3's way: `scripts/deploy.sh` from a clean checkout beside `photon-ui`;
+its backup runs first). `migrate` runs **0018** (four new columns with defaults: nothing the old code notices). Expected: the build, `api 200`, `web
+200`, `deployed <sha>`; `… alembic current` (as `ssh prod "$VOX exec -T api alembic current"`) → `0018 (head)`; then H1 again. The Phones page now offers
+the warning and the confirmation; Hickory's seven adopted phones still say "Adopted" and "Changed only by Photon" and still refuse every change.
+Undo: the previous commit with `scripts/deploy.sh` (0018 only added columns with defaults, so the old code runs on it; the runbook's step 3
+explains why migrations are never downgraded).
+
+**H3 (read) The adoption is current** [tonight]: `… manage gdms adopt $HUEPC 836356 <Hickory's site id>` (read only toward GDMS: `site/list`,
+`device/list`, `device/account/status`; nothing is sent to a phone). Expected: `matched` lists the seven phones (100-105 and 701), `unmatched` and
+`no_longer_in_gdms` empty. Undo: none (records only). *(A phone added at a site that holds adopted phones joins their GDMS site, "Hickory United
+EPC" (836356): it needs this record, which the 2026-12-13 adoption made.)*
+
+**H4 (optional, Connor's go per command) The engine's one password-reading function** [tonight; no restart, no phone, one `create function`]. **Needed only
+for an existing user whose GDMS account does not exist** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
+demo does not need it) **and for stage 2 below.** It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
+in `photonvox_managed_domain` (HUEPC, "adopted", once step 8's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
+with FusionPBX 5.5.12 and the live engine's roles (`engine/scratch/hfm.py up`: eight checks `ok`).
+
+```bash
+scp engine/live/gate-ext-password.sh engine/live/gate-ext-password.sql py:/tmp/
+ssh py 'set -e; for f in gate-ext-password.sh gate-ext-password.sql; do pct push 600 /tmp/$f /root/photon-changes/$f --perms 0700; rm /tmp/$f; done
+  pct exec 600 -- sha256sum /root/photon-changes/gate-ext-password.sh /root/photon-changes/gate-ext-password.sql'
+sha256sum engine/live/gate-ext-password.sh engine/live/gate-ext-password.sql
+ssh py 'pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz'
+```
+Expected: the same two sums; `photonvox_rw role: 1`, `the managed list: 1`, `the function: 0 (0 before apply)`. Then:
+`ssh py 'pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh apply huepc.pbx-pa.photoninfra.xyz'` → eight lines `ok`
+(`the function is there, a security definer with a fixed search_path`; `only photonvox_rw may run it`; `and not photonvox_ro`; `the column itself is
+still not readable by photonvox_rw`; `an extension of the managed domain: a password comes back (length only)`; `an extension that does not
+exist: nothing`; `photonvox_ro may not run it`; `a domain PhotonVox does not manage: nothing`), no `FAIL`; `verify` repeats them read only.
+Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh undo'` →
+`removed: function 0`. Nothing is printed of any password, ever.
+
+**H5 The demo** [when Connor wants it; HUEPC's publish happens twice, seconds each; nobody at Hickory notices]:
+
+1. vox.photonind.com → Hickory Church → **Phones → Add phones**. The site is Hickory's. Read the amber note: it names the church's address and says
+   the phone must be there. Scan the boxed GRP2602G (or type its MAC and serial). Choose **A new user**, type a name (extension 109 is suggested,
+   the next free), tick **I confirm this phone will be at …**, **Add**.
+2. The card says "Adding the user first…" (the publish, a few seconds), then **Added** (GDMS has the device and the account), then plug the phone
+   into a network with internet: **Online** (GDMS sees it), then **Registered** (the phone system sees it), a minute or two.
+3. Optional: call the new extension from a desk phone; call a desk phone from it. **Do not dial 911 from it** away from the church.
+4. **Remove.** Unplug the phone. On its card click **Remove phone and user** and confirm (the button says what goes: the phone in GDMS, the user,
+   their extension and voicemail box, their Grandstream account; the number is free again). The card says "Removing…" then "Removed" within a minute.
+   If a card says "Removal stopped: …" press Remove again: each step is recorded and the next try does what is left.
+5. **Check nothing is left** (read only; each Connor's go on CT 600):
+   - `… manage drift $HUEPC` → all `[]`.
+   - `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select (select count(*) from v_extensions e join v_domains d using (domain_uuid) where d.domain_name like '"'"'huepc.%'"'"' and e.extension = '"'"'109'"'"'), (select count(*) from v_voicemails v join v_domains d using (domain_uuid) where d.domain_name like '"'"'huepc.%'"'"' and v.voicemail_id = '"'"'109'"'"')"'` → `0|0`.
+   - `… manage gdms adopt $HUEPC 836356 <site id>` → the same seven phones matched, `no_longer_in_gdms` empty (the demo phone is not listed: its device is
+     deleted); `… manage gdms remove-phone $HUEPC <the demo MAC> --dry-run` → "this organization has no such phone".
+   - Hickory's call history keeps the demo's calls (call records are history, never removed). A voicemail left for the demo extension would be
+     refused at step 4 ("the box holds N message(s)"): have it played or deleted first (or remove the phone alone and ask Photon).
+6. **A second phone for an existing user** (e.g. the pastor): Add phones → **A user** → the pastor → confirm → Add. The phone goes on the account
+   GDMS already has for the extension; the desk phone is untouched. Its card says Registered only when GDMS says its own line is Up. **Remove**
+   (not "and user": the extension was there before) deletes only this phone.
+
+The operator's way for any of it: `… manage gdms remove-phone $HUEPC <MAC> [--with-user] [--dry-run]` prints the plan (what it would delete, what it
+refuses and why) and, without `--dry-run`, does exactly what the button does, waiting for the publish.
+
+**What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
+Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
+
 ## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
 
 GATE A1a puts the app's calling on the live engine (CT 600, 10.10.0.21): the `apps` profile, coturn, vox-gateway and the agent's gateway

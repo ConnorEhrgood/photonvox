@@ -981,3 +981,117 @@ holds 119 tables. Closed network, gateways off and unloaded, no call left the en
 - `manage protect` and `protect-apply` take `--information <on|off>` and `--directory-assistance <on|off>`; `protect`'s output adds an `information`
   or `directory_assistance` key only when that option is given.
 - A document or draft from the first N11 branch that says `information: true` means the four without 411 (see the migration rule).
+
+## Hickory fully managed (2026-12-13; code and proofs, nothing run on live-a or in the real GDMS)
+
+Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", then: "This phone will not sit anywhere, really. It'll get enrolled and
+then removed." Branch `hickory/full-management`, built from `main` at 28cf04e in `photonvox-wt/hfm`. Decision 35 (ARCHITECTURE.md), the GDMS side in
+docs/GDMS.md §4b, the production steps in docs/DEPLOY.md ("Hickory fully managed, stage 1"). Two stages, two sets of commits: **stage 1 enrolls and
+removes phones on the taken-over phone system, touching no existing phone or extension; stage 2 (below, when built) takes over the SIP passwords of
+Hickory's ten hand-built extensions, one at a time.**
+
+### What the "adopted" refusal protected, and what replaces it
+
+Until now every Add phone at Hickory answered "Phones for this phone system are managed by Photon (it was taken over as it was). Ask Photon to add
+one." (`rules.site_refusal`, HTTP 409 `adopted`). Reading the enrollment steps, the takeover and the writer, it stood for three things; each is now its
+own rule:
+
+1. **No password is invented or changed on an extension PhotonVox did not build.** The enrollment's account step needs the extension's SIP password and
+   PhotonVox holds none for a hand-built one. Now: a *new user's* extension is created by the publish (the writer generates its password like any new row
+   and returns it once, sealed in `engine_secret`); for an *existing user* the GDMS account that is already there is found (`sip/account/list`: SIP user id on
+   the phone system's server) and reused as it is: **no edit, no delete, no second account**, so the desk phone it serves is not touched (recorded as
+   `origin = existing`). Only when GDMS has none is one created, with the engine's own password, read through `photonvox_extension_password` and kept
+   nowhere but as a hash.
+2. **Nothing is pushed to a phone that was in GDMS before PhotonVox.** That is the phone's own `adopted` flag, unchanged: the routes refuse retry and removal
+   of it and the worker fails any step queued for it.
+3. **A removal never takes what was there before.** The removal of a user (below) is allowed only for a user whose phone's enrollment added them.
+
+### The one engine function
+
+`photonvox_rw` cannot read `v_extensions.password` (GATE 1c withholds it; GATE rw grants writes only), and must not gain the column. `engine/live/gate-ext-password.sql`
+adds one function: `photonvox_extension_password(domain uuid, extension text) returns text`, **SECURITY DEFINER** with a fixed `search_path`, answering only for a
+domain listed in `photonvox_managed_domain` (HUEPC "adopted", a domain PhotonVox added "created": the table gate-rw-scope makes), `EXECUTE` revoked from PUBLIC and
+granted to `photonvox_rw` alone. One extension per call; any other domain, an unknown extension or a database without the list answers NULL; `photonvox_ro` may not
+run it. `gate-ext-password.sh` (`check`, `apply`, `verify`, `undo`) applies it in one transaction and then runs eight checks (`ok` lines, lengths only, never a value).
+`app/engine/passwords.py` is the adapter's side: it cuts every error to its kind (a failed statement's error carries its parameters), so a password cannot reach a log
+or a refusal. Without the function (not applied yet), only the case that needs a password (an existing user whose GDMS account is missing) fails, with a plain
+sentence; a new user and a second phone on an existing account do not read a password at all.
+
+### Where a phone goes, and what it costs
+
+A phone added at Hickory's site joins **the GDMS site the seven adopted phones are in** ("Hickory United EPC", 836356): `gdms adopt` recorded it as the organization's
+node, and a phone at a site that holds adopted phones is placed there (no second site beside it). The SIP server is the one that is there (found by the domain's name).
+**911:** an extension created for the phone uses its site's emergency number (`emergency_caller_id_number`, written by the builder like every extension's), and the
+site's validated address is the church's: *the phone must be at that address*. The add screen says so in amber before anything is scanned, names the address, and asks the
+person to tick "I confirm this phone will be at …" (the API refuses without `location_confirmed`, 422 `confirm_location`; recorded on the phone and in the audit log with the
+address). **There is no restricted-calling option:** the document and the compiler have no per-user call class (every extension gets the organization's `toll_allow`; only
+doors differ), so none was offered and none was invented; the screen says plainly that one phone's calling cannot be limited. (Adding one would be a document field and a
+builder change, a small piece of work for a later decision.)
+
+### Removing, and what "exactly as before" means
+
+`DELETE /tenants/{org}/phones/{id}?with_user=true` (the card's **Remove phone and user**) and `manage gdms remove-phone <org> <MAC> --with-user` run the same steps
+(`phones/enroll.py`, each recorded in `enrollment.steps`, each reading what is there before it acts):
+
+| Step | Does | Safe to run again because |
+|---|---|---|
+| `device_deleted` | `device/delete`; "no such device" counts as done | the second try finds it gone |
+| `user_unpublished` | a version without the user is queued once (its number kept on the enrollment) and waited for: the writer deletes the extension and voicemail rows the last publish wrote, and clears `directory.<ext>@<domain>` | the user is no longer in the published document; a version already queued is waited for, never queued twice |
+| `account_deleted` | `sip/account/delete` of the account **this enrollment created** (`origin = created`); one GDMS already had is refused; no record means nothing to delete | "no such account" counts as done |
+| `records` | the stored password and PIN (`engine_secret`), the account's record | already deleted is fine |
+
+It is **refused** (409, with the sentence) for an adopted phone; for a phone that is still being added or removed; for a user the phone's enrollment did not add; for an extension the
+takeover bound to a hand-built row (`original_extension`: the adoption's id for it is not the id the builder derives from the phone system); for a user another live phone uses; for a
+user the rest of the document names (a ring group, a menu, a number, a page: the document without them must still compile); and (when the engine's login can count them) for a box that
+holds voicemail messages, which the adapter cannot delete (it never deletes messages). The same checks run again when the step runs. Removing the phone alone (the second phone of an existing
+user) deletes the device and nothing else. A failure leaves the phone `ready` with "Removal stopped: … Remove it again to finish."; the operator command prints the plan on `--dry-run`.
+
+What is **not** removed, said plainly: Hickory's call history keeps the demo phone's calls (call records are history); a voicemail message left for the demo extension (refused first);
+the GDMS organization's site and SIP server (they were Hickory's); and the phone's own memory (a phone removed alone keeps its password until it is reset: the old decision-13 gap, which
+the user's removal closes for a user taken with it, since the password dies with the extension).
+
+### Proof, on a copy of the engine (scratch engine `vox-scratch-hfm`, closed network)
+
+`engine/scratch/hfm.py` (derived from the earlier proofs; `api/tests/api/test_scratch_hfm.py` is its test): the 2026-11-13 dump of HUEPC's database restored whole into a scratch FusionPBX 5.5.12
+(every gateway switched off, every SIP password replaced, a closed network with no way out), the history replayed with today's code (takeover, ten-digit numbers to HTC, the validated 911
+address, the five hand-built routes retired, then the runbook's one change: a 9 before every number, Emergency-911 retired, 211/511/611/811 on), PhotonVox's roles as live-a has them
+(`gate-1c`, `gate-rw`, then `gate-rw-scope` with its 31 checks and `gate-ext-password` with its 8, all `ok`), GDMS the fake (`tests/fake_gdms.py`) made to look as the operator left HUEPC's (the SIP
+server, an account for each of the ten extensions with the engine's own password, four phones adopted read only), and SIPp phones registered over SIP. 120 tables are snapshotted at each step.
+**14 of 14 things the run had to show held:**
+
+| What the run had to show | Held |
+|---|---|
+| The new user's enrollment wrote exactly **one extension row and one voicemail row** on the engine; the other 118 tables the same (dates excepted) | yes |
+| The extension's password was generated by the adapter (24 characters) | yes |
+| The new phone registers over SIP with the generated password (200) and **not** with a wrong one (403) | yes |
+| An internal call works both ways between the new phone and a desk phone (SIP 200, FreeSWITCH's own log: `local_extension`) | yes |
+| 911 and 9911 from the new extension take `photonvox.emergency` and show the extension's emergency caller ID (the site's number, +1 and ten digits); the bridge fails at the closed network: **nothing was dialed** | yes |
+| A national call from it reaches `photonvox.national` (fails the same way) | yes |
+| **Enroll then remove the new user and phone: every table as before** (0 rows differ in 120 tables, dates excepted; no file differs); the extension and its box are gone | yes |
+| The demo phone unplugged cleanly (unregister, 200); the removed extension no longer registers (403); nothing of it is registered | yes |
+| Six probe calls (internal, 911, 9911, national, 988, 211) go exactly where they went before the demo phone | yes |
+| A **second phone for an existing user** (101): no engine table changed; it registers on the extension and a desk phone's call to it is answered | yes |
+| Removing that second phone: every table as before | yes |
+| The extension number is **reusable** (enrolling again gave 109 again), and a removal that **stopped half way** (GDMS refused the account's deletion, once) was finished by Remove again: every table as before | yes |
+| After all of it, every probe call goes where it went at the start | yes |
+| The test's assertions: drift clean (all five lists empty) after every step; GDMS back to exactly its first state (no site, server, account or device left over); no `edit`, `delete` or `server/add` to any account or phone that was there | yes |
+
+Files: nothing under FusionPBX's and FreeSWITCH's folders differs after enroll-then-remove; the two cache files `directory.100@…` and `directory.101@…` appear after the calls of the
+second phone's step (FreeSWITCH's own cache of calls placed, nothing PhotonVox wrote) and are gone after the next publish.
+
+**Where each part was proved:** the engine side (rows, registration, calls, 911, drift, the closed network) on the scratch engine as above; the HTTP routes, the rules, tenant isolation of every route, the
+step-by-step and half-way paths against a database-shaped engine and the fake GDMS in `tests/api/test_phones_taken_over.py`, `test_enroll_steps.py` (100% branch coverage of `rules.py`,
+`enroll.py`, `engine/passwords.py` and `routes/phones.py`); the web in `phones.test.tsx` and screenshots at 1440x900, 820x1180 and 390x844. **Not provable offline:** that the real GDMS
+accepts one account on two devices' lines, deletes an account by id as the reference says, and pushes an edit (stage 2). Nothing was written to the real GDMS (reads with `~/keys/gdms-tools` only
+for shapes); production, CT 600, CT 610 and PhotonID were not touched.
+
+### Behavior changes (for Connor)
+
+- Add phones works at Hickory (after the deploy and the 911 change: a publish of HUEPC is refused until Emergency-911 is retired). A new user is a real extension on the real engine, with a real password, until removed.
+- The add screen asks for a confirmation of the address for **every** phone, at every organization (the API refuses without it): a small change for everyone.
+- `DELETE …/phones/{id}` still deletes the phone alone; `?with_user=true` is new. The card has a second button only when the user may go with it.
+- A second phone on a shared extension reads "Registered" only when GDMS also says its own line is Up.
+- A phone added at a site that holds adopted phones joins their GDMS site.
+
+**To run the proof again** (from the runner, in a checkout; the 2026-11-13 pg_dump): `engine/scratch/hfm.py up <dump>` (a minute), `engine/scratch/hfm.py run <results folder>` (about 7 minutes; prints
+which things held), `engine/scratch/hfm.py down` (everything removed). It refuses to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.

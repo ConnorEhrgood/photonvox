@@ -94,6 +94,38 @@ reboot or removal; the routes refuse removing or retrying one (409 `adopted`), a
 Verified: the line 1 shape on the real API (read only, 4 phones); the adoption itself only against the fake GDMS and a copy of the rules, since
 PhotonVox's production database (HUEPC's published document) was not read.
 
+## 4b. Phones on a phone system taken over in place (Hickory; decision 35, 2026-12-13)
+
+Until 2026-12-13 every phone was refused on a taken-over phone system ("adopted"): PhotonVox holds none of the hand-built extensions' SIP
+passwords, so the account step could not run. That refusal protected three things; each is now a rule of its own:
+
+| What the refusal protected | The rule now | Where |
+|---|---|---|
+| No extension's SIP password is invented or changed by an enrollment | A **new user's** extension is created by a publish, so the adapter generated its password (sealed in `engine_secret`, as for every extension PhotonVox builds). For an **existing user** the extension's GDMS account is **found** by SIP user id on the phone system's SIP server (`sip/account/list`) and **reused as it is** (recorded `origin = existing`, no password hash: GDMS never says a password): no `sip/account/edit`, no `delete`, no second account. Only when GDMS has none is one **created**, with the password the engine holds: read through `photonvox_extension_password(domain, extension)` (engine/live/gate-ext-password.sql: one extension at a time, managed domains only, EXECUTE for `photonvox_rw` alone; the column itself stays unreadable), sent to GDMS, and kept nowhere (only its SHA-256, beside the account's id). Without the function (not applied yet) that one case says so plainly ("PhotonVox cannot read this extension's SIP password…") and nothing else is affected | `phones/enroll.py` `_account`, `engine/passwords.py` |
+| Nothing is pushed to a phone that was in GDMS before PhotonVox | A phone's own `adopted` flag: its enrollment steps, retry and removal are refused by the routes and by the worker, whatever else is true of the phone system | `routes/phones.py`, `enroll.run_one` |
+| A removal never takes what was there before | A removal may take the user with the phone only when **that phone's enrollment added the user** (`phone.created_user`), **no other live phone** uses them, **the extension is not one the takeover bound to a hand-built row** (`enroll.original_extension`: its adoption id is not the one the builder derives), and the document without them still compiles (no ring group, menu, number or page names them). Checked when the request is made and again when the step runs | `phones/rules.py` `removal_refusal`, `enroll._remove` |
+
+A phone added at a site that holds adopted phones joins **their GDMS site** (the organization's node `gdms adopt` recorded as "adopted"): no
+second site beside it. The SIP server is the one that is there (found by the domain's name, as before).
+
+**Removal, step by step** (each recorded in `enrollment.steps` when done, each safe to run again): `device_deleted` (`device/delete`; already
+gone counts as done); for a user the phone brought: `user_unpublished` (a version without the user is queued once and waited for: the writer
+removes what the last publish wrote and this one does not, so the extension row and its voicemail box leave the engine and `directory.<ext>@<domain>`
+is cleared; refused while another publish is queued or running, and when the box holds voicemail messages, which the adapter cannot remove),
+`account_deleted` (`sip/account/delete` of the account **this enrollment created**; one GDMS already had is never deleted; no record means nothing to
+delete), `records` (the stored password and PIN, the account's record). A failure part way leaves the phone `ready` with "Removal stopped: … Remove
+it again to finish": the next try finds what is already done. **Removing only the phone** (the second phone of an existing user, or "Remove" without
+the user) deletes the device and nothing else: the user, their extension and the GDMS account stay, and the extension's password is still the
+other phone's. (Rotating the password when only a phone goes is the old deferred item below.)
+
+A **second phone on an extension** cannot be told from the first by the engine's registrations (they name the extension and the make). Such a phone
+counts as registered when GDMS also says its own line 1 is `Up` (`device/account/status`).
+
+**Unproven against the real GDMS** (everything here ran against the fake and, for the engine side, a scratch engine): that GDMS accepts one SIP
+account on the lines of two devices (the reference's error 31018 says "the same device repeatedly", which suggests it does; if it refuses, the card
+fails with GDMS's own words and nothing else was touched); that `sip/account/delete` behaves as the reference says; and whether deleting a device
+leaves its account assigned anywhere (the account is deleted by id either way).
+
 ## 5. Push, then pull
 
 The reference shows the callback unsigned (`{"messages": [{type 1, mac, statusType 0, deviceStatus} | {type 1, mac, statusType 1,
@@ -118,9 +150,9 @@ prefixed ("MAC:", "S/N:"), and a QR code holding several fields; `web/src/phones
 
 ## 8. Not done, or not known
 
-- **Rotating the extension's password on removal (decision 13) is deferred:** the engine writer only generates a password for a new row. Until it
-  is built, a removed phone keeps a working password in its own memory until it is factory reset (a factory-reset task before the delete is the
-  planned mitigation; also not built).
+- **Rotating the extension's password when only a phone is removed (decision 13) is deferred.** A user removed with their phone loses the
+  password with the extension (it dies with the row), but a phone removed alone keeps a working password in its own memory until it is factory
+  reset (a factory-reset task before the delete is the planned mitigation; also not built).
 - Moving a phone to another user, model templates and per-phone XML, tasks (reboot, factory reset), the phone-model table, the periodic full
   `device/list`, the push subscription in production: not built.
 - How a factory-new GRP2602G finds GDMS (Grandstream's zero-touch redirect at first boot is expected; proven only with the real phone).
