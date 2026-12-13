@@ -602,3 +602,22 @@ def test_a_phone_photonvox_added_is_not_taken_over_by_adopting(client, world, co
     out = io.StringIO()
     manage.main(["gdms", "adopt", world.a, str(org), world.a1], out=out, gdms_client=factory)
     assert json.loads(out.getvalue())["unmatched"][0]["reason"].startswith("already a phone PhotonVox added")
+
+
+def test_a_user_taken_off_the_users_page_is_not_given_a_phone_before_the_publish_that_removes_them(client, world, connected, connect):
+    """Remove on the Users page only takes the user out of the draft; their extension is deleted at the next publish. Until then the published phone system still
+    lists them, so the Phones page could offer them: a phone added now would be left without its extension, so the request refuses it."""
+    from app.routes import platform
+    base = connected
+    d = client.get(f"{base}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-cy"] = {"name": "Cy New", "extension": "120", "site": world.a1}
+    assert client.put(f"{base}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    assert client.post(f"{base}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    client.app.dependency_overrides[platform.get_connect] = lambda: connect
+    try:
+        assert client.delete(f"{base}/phone-system/users/u-cy", headers=auth("tech")).status_code == 200
+    finally:
+        client.app.dependency_overrides.pop(platform.get_connect, None)
+    r = add(client, base, site=world.a1, kind="user", user="u-cy")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "user_removal_pending" and "not published yet" in r.json()["detail"]["detail"]
+    assert add(client, base, site=world.a1, kind="user", user="u-ada-front").status_code == 202           # someone who is still there is not affected

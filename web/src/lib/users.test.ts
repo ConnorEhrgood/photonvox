@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Draft } from '../api/types'
-import { directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, withDirect } from './users'
+import { alsoSent, directNumbers, emailProblem, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
 
 const S1 = 's1'
 const D = (users: Record<string, { name: string; extension: string; site?: string; direct_number?: string }> = {}, over: Partial<Draft> = {}): Draft => ({
@@ -98,5 +98,44 @@ describe('a key, a number and a direct number', () => {
   it('shows a direct number on outside calls, and the site’s number when there is none', () => {
     expect(withDirect({ name: 'A', site: S1, extension: '100', ring: 'app' }, '+17245550123')).toEqual({ name: 'A', site: S1, extension: '100', ring: 'app', direct_number: '+17245550123', show: 'direct' })
     expect(withDirect({ name: 'A', site: S1, extension: '100', direct_number: '+17245550123', show: 'direct' }, '')).toEqual({ name: 'A', site: S1, extension: '100', show: 'site' })
+  })
+})
+
+describe('what else a publish sends', () => {
+  const U = (over: Partial<Parameters<typeof alsoSent>[0] & object> = {}) => ({ changed: true, users: [], added: [], removed: [], ...over })
+  it('says nothing when nothing else waits, and nothing for an API that does not say', () => {
+    expect(alsoSent(undefined)).toBe('')
+    expect(alsoSent(U({ users: ['u-cy'], added: ['u-cy'], other: [] }), 'u-cy')).toBe('')
+  })
+  it('counts the other users, changed or removed, apart from the one in front of the person', () => {
+    expect(alsoSent(U({ users: ['u-cy', 'u-ada'], removed: [{ key: 'u-old', name: 'Old', extension: '150' }] }), 'u-cy')).toBe('2 other user changes')
+    expect(alsoSent(U({ users: ['u-cy', 'u-ada'] }), 'u-cy')).toBe('1 other user change')
+  })
+  it('names the other parts of the phone system in words, joined plainly', () => {
+    expect(alsoSent(U({ other: ['menus'] }))).toBe('changes to menus')
+    expect(alsoSent(U({ other: ['menus', 'numbers'] }))).toBe('changes to menus and numbers')
+    expect(alsoSent(U({ users: ['u-ada'], other: ['groups', 'hours', 'sites', 'weird'] }))).toBe('1 other user change, and changes to ring groups, hours, site settings and weird')
+  })
+})
+
+describe('where calls still go to a voicemail box', () => {
+  const d = D({ 'u-ben': { name: 'Ben', extension: '101' } }, {
+    numbers: { '+17245550100': { site: S1, open: { group: 'everyone' }, closed: { voicemail: 'u-ben' } } },
+    menus: { after: { greeting: 'x', options: { '2': { voicemail: 'u-ben' }, '3': { user: 'u-ben' } } }, other: { greeting: 'x', options: {}, timeout: { voicemail: 'u-ben' } } },
+    groups: { everyone: { members: ['u-ben'], then: { voicemail: 'u-ben' } }, plain: { members: ['u-ben'] } },
+    doors: { front: { name: 'Front', site: S1, extension: '310', open: { user: 'u-ben' }, closed: { voicemail: 'u-ben' } } },
+  })
+  it('lists every place that sends callers there, in words, and none for a box nothing names', () => {
+    expect(voicemailUses(d, 'u-ben')).toEqual(['the number (724) 555-0100', 'the menu “after”', 'the menu “other”', 'the ring group “everyone”', 'the door station “Front”'])
+    expect(voicemailUses(d, 'u-ada')).toEqual([])
+    expect(voicemailUses({ version: 1 }, 'u-ben')).toEqual([])
+  })
+})
+
+describe('a save error’s field in words', () => {
+  it('names the field a person sees, and nothing for one they do not', () => {
+    expect(fieldWords('users.u-cy.direct_number')).toBe('Direct number')
+    expect(fieldWords('users.u-cy.email')).toBe('Email')
+    expect(fieldWords('numbers.+1')).toBe('')
   })
 })

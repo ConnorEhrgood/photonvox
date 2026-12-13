@@ -6,7 +6,7 @@ import type { Draft, DraftUser, PhoneSystemSummary, Site, UserRemoval } from '..
 import { PublishStatus, whyNotPublishable, type usePublish } from '../components/publish'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { phone } from '../lib/format'
-import { directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, withDirect } from '../lib/users'
+import { alsoSent, directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, voicemailUses, withDirect } from '../lib/users'
 import { useLoad } from '../lib/useLoad'
 
 type Change = (fn: (d: Draft) => Draft) => Promise<boolean>
@@ -33,12 +33,17 @@ function DirectSelect({ id, value, onChange, numbers }: { id: string; value: str
     </select>
   )
 }
+/** What calling a ring group does, by the group's own way of ringing. */
+const ringWords = (group: string, strategy?: 'simultaneous' | 'sequence'): string =>
+  strategy === 'sequence' ? `Calls to “${group}” ring one person after another, in the order of its list. They go at the end.` : `Calls to “${group}” ring everyone in it at once.`
 const DIRECT_HINT = 'The number their outside calls show. It must be one of the organization’s numbers.'
 
 /** "Add user": one person into the draft (name, extension, and the few choices that matter), then, in the same dialog, what comes next: publish now,
  *  and add their phone. The draft is saved the way every other change on the page is (`change`); nothing reaches the phones until it is published. */
-export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll, onClose }: {
-  ps: PhoneSystemSummary; sites: Site[]; change: Change; saving: boolean; error: string | null; pub: ReturnType<typeof usePublish>; canEnroll: boolean; onClose: () => void
+export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll, reaches, wholeOrg, onClose }: {
+  ps: PhoneSystemSummary; sites: Site[]; change: Change; saving: boolean; error: string | null; pub: ReturnType<typeof usePublish>; canEnroll: boolean
+  /** Whether this person may build at a site (the sites offered are those), and whether they may change the whole organization's parts (ring groups). */
+  reaches: (site: string) => boolean; wholeOrg: boolean; onClose: () => void
 }) {
   const path = useOrgPath()
   const id = useId()
@@ -47,9 +52,10 @@ export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll,
   const siteRef = useRef<HTMLSelectElement>(null)
   const emailRef = useRef<HTMLInputElement>(null)
   const d = ps.draft
-  const siteIds = Object.keys(d.sites ?? {})
+  const siteIds = Object.keys(d.sites ?? {}).filter(reaches)
   const siteName = (s: string) => sites.find((x) => x.id === s)?.name ?? s
-  const groups = Object.keys(d.groups ?? {})
+  // A ring group is the whole organization's, not a site's: a person limited to some sites may not change one, so it is not offered to them.
+  const groups = wholeOrg ? Object.keys(d.groups ?? {}) : []
   const [name, setName] = useState('')
   const [site, setSite] = useState(siteIds.length === 1 ? siteIds[0] : '')
   const [ext, setExt] = useState<string | null>(null)             // null: not typed in, so the suggestion follows the site
@@ -70,6 +76,7 @@ export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll,
   const first = problem.name ? nameRef : problem.site ? siteRef : problem.extension ? extRef : problem.email ? emailRef : null
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (saving) return
     if (first) { setTried(true); first.current?.focus(); return }
     const key = newUserKey(name, d)
     const user: DraftUser = { name: name.trim(), site, extension, voicemail, ...(email.trim() ? { email: email.trim() } : {}), ...(direct ? { direct_number: direct, show: 'direct' } : {}) }
@@ -110,7 +117,7 @@ export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll,
           <DirectSelect id={`${id}-direct`} value={direct} onChange={setDirect} numbers={directNumbers(d)} />
         </Field>
         {groups.length > 0 && (
-          <Field id={`${id}-group`} label="Also add them to" hint="Calls to a ring group ring everyone in it at once.">
+          <Field id={`${id}-group`} label="Also add them to" hint={group ? ringWords(group, d.groups?.[group]?.strategy) : 'A ring group rings its people when someone calls it.'}>
             <select id={`${id}-group`} className="ph-input" value={group} onChange={(e) => setGroup(e.target.value)} aria-describedby={`${id}-group-hint`}>
               <option value="">no ring group</option>
               {groups.map((g) => <option key={g} value={g}>{g}</option>)}
@@ -121,7 +128,7 @@ export function AddUserModal({ ps, sites, change, saving, error, pub, canEnroll,
         <ErrorText>{error ?? (tried && first ? 'Fix the marked fields, then add the user.' : null)}</ErrorText>
         <div className="ph-modal-footer">
           <button type="button" className="ph-btn ph-btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="ph-btn" disabled={saving}>{saving ? 'Adding…' : 'Add user'}</button>
+          <button type="submit" className="ph-btn" aria-disabled={saving}>{saving ? 'Adding…' : 'Add user'}</button>
         </div>
       </form>}
     </Modal>
@@ -136,7 +143,7 @@ function AddedBody({ ps, added, pub, canEnroll, enrollPath, onClose }: {
   const path = useOrgPath()
   const said = useRef<HTMLParagraphElement>(null)
   useEffect(() => { said.current?.focus() }, [])           // the form this replaces had the focus: the news takes it
-  const waiting = ps.unpublished ? ps.unpublished.users.length + ps.unpublished.removed.length : 1
+  const also = alsoSent(ps.unpublished, added.key)          // a publish sends the whole draft: what else is in it
   const onPhones = ps.published_version !== null && !!ps.unpublished && !ps.unpublished.users.includes(added.key)
   const why = whyNotPublishable(ps, pub.inFlight)
   return (
@@ -144,7 +151,7 @@ function AddedBody({ ps, added, pub, canEnroll, enrollPath, onClose }: {
       <p role="status" tabIndex={-1} ref={said}><strong>{added.name}</strong> is added with extension {added.extension}. {onPhones ? 'They are on the phones.' : 'They are not on the phones yet.'}</p>
       {!onPhones && (
         <p className="ph-hint">Adding a user changes the phone system you are building. The phones only get the change when you publish it.
-          {waiting > 1 ? ` Publishing also sends the other ${waiting - 1} change${waiting - 1 === 1 ? '' : 's'} waiting.` : ''}</p>
+          {also ? ` Publishing also sends what else is waiting: ${also}.` : ''}</p>
       )}
       <PublishStatus version={pub.last} />
       <ErrorText>{pub.error}</ErrorText>
@@ -154,10 +161,8 @@ function AddedBody({ ps, added, pub, canEnroll, enrollPath, onClose }: {
       {!canEnroll && <p className="ph-hint">Your role does not include adding phones. An admin adds {added.name}’s phone.</p>}
       <div className="ph-modal-footer">
         <button className="ph-btn ph-btn-ghost" onClick={onClose}>Done</button>
-        {canEnroll && (onPhones
-          ? <Link className="ph-btn" to={enrollPath}>Add a phone for {added.name}</Link>
-          : <button className="ph-btn ph-btn-secondary" disabled aria-disabled="true">Add a phone for {added.name}</button>)}
-        {!onPhones && <button className="ph-btn" disabled={pub.busy || !!why} onClick={() => void pub.publish()}>{pub.busy ? 'Publishing…' : 'Publish to the phones now'}</button>}
+        {canEnroll && onPhones && <Link className="ph-btn" to={enrollPath}>Add a phone for {added.name}</Link>}
+        {!onPhones && <button className="ph-btn" aria-disabled={pub.busy || !!why} onClick={() => { if (!pub.busy && !why) void pub.publish() }}>{pub.busy ? 'Publishing…' : 'Publish to the phones now'}</button>}
       </div>
     </>
   )
@@ -168,6 +173,7 @@ export function EditUserModal({ id, user, draft, change, saving, error, onClose 
   id: string; user: DraftUser; draft: Draft; change: Change; saving: boolean; error: string | null; onClose: () => void
 }) {
   const uid = useId()
+  const path = useOrgPath()
   const nameRef = useRef<HTMLInputElement>(null)
   const emailRef = useRef<HTMLInputElement>(null)
   const [name, setName] = useState(user.name)
@@ -178,8 +184,13 @@ export function EditUserModal({ id, user, draft, change, saving, error, onClose 
   const problem = { name: nameProblem(name), email: emailProblem(email) }
   const first = problem.name ? nameRef : problem.email ? emailRef : null
   const numbers = [...new Set([...directNumbers(draft, id), ...(user.direct_number ? [user.direct_number] : [])])].sort()
+  // Switching their voicemail off while a number, menu or ring group still sends callers to it would leave those callers at a box that does not answer.
+  const uses = user.voicemail !== false && !voicemail ? voicemailUses(draft, id) : []
+  const voicemailRef = useRef<HTMLInputElement>(null)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (saving) return
+    if (uses.length) { setTried(true); voicemailRef.current?.focus(); return }
     if (first) { setTried(true); first.current?.focus(); return }
     const { email: _email, ...rest } = withDirect({ ...user, name: name.trim(), voicemail }, direct)
     const ok = await change((doc) => ({ ...doc, users: { ...doc.users, [id]: { ...rest, ...(email.trim() ? { email: email.trim() } : {}) } } }))
@@ -202,12 +213,15 @@ export function EditUserModal({ id, user, draft, change, saving, error, onClose 
         <Field id={`${uid}-direct`} label="Direct number (optional)" hint={DIRECT_HINT}>
           <DirectSelect id={`${uid}-direct`} value={direct} onChange={setDirect} numbers={numbers} />
         </Field>
-        <label className="ph-check"><input type="checkbox" checked={voicemail} onChange={(e) => setVoicemail(e.target.checked)} /> Their voicemail box answers</label>
+        <label className="ph-check"><input ref={voicemailRef} type="checkbox" checked={voicemail} onChange={(e) => setVoicemail(e.target.checked)}
+          aria-describedby={uses.length ? `${uid}-vm-problem` : undefined} /> Their voicemail box answers</label>
+        {uses.length > 0 && <small className="ph-error" id={`${uid}-vm-problem`} role={tried ? 'alert' : undefined}>Callers are still sent to their voicemail by {uses.join(', ')}. Change where those calls go first
+          (<Link to={path('/call-flows')}>Call flows</Link>), then switch their voicemail off.</small>}
         <p className="ph-hint">The phones get these changes when you publish.</p>
         <ErrorText>{error ?? (tried && first ? 'Fix the marked fields, then save.' : null)}</ErrorText>
         <div className="ph-modal-footer">
           <button type="button" className="ph-btn ph-btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="ph-btn" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="submit" className="ph-btn" aria-disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </form>
     </Modal>
@@ -251,7 +265,7 @@ export function RemoveUserModal({ base, id, user, published, onRemoved, onClose 
       )}
       <div className="ph-modal-footer">
         <button className="ph-btn ph-btn-ghost" onClick={onClose}>{verdict?.ok ? 'Cancel' : 'Done'}</button>
-        {verdict?.ok && <button className="ph-btn ph-btn-danger" disabled={busy} onClick={() => void go()}>{busy ? 'Removing…' : `Remove ${user.name}`}</button>}
+        {verdict?.ok && <button className="ph-btn ph-btn-danger" aria-disabled={busy} onClick={() => { if (!busy) void go() }}>{busy ? 'Removing…' : `Remove ${user.name}`}</button>}
       </div>
     </Modal>
   )

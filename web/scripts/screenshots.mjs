@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// The screenshot recipe (photon-suite/ARCHITECTURE.md §6): run the dev server, intercept the API with fixtures, screenshot every page at the three
-// sizes every page is reviewed at (1440x900, 820x1180, 390x844), then LOOK at them. Output goes to web/screenshots/ (git-ignored).
+// The screenshot recipe (photon-suite/ARCHITECTURE.md §6): run the dev server, intercept the API with fixtures, screenshot every page at the sizes every page is
+// reviewed at (1440x900, 1280x800, 1024x768, 820x1180, 390x844), then LOOK at them. Output goes to web/screenshots/ (git-ignored).
 // The browser softphone's rows (docs/A1-PLAN.md §13.6) run the dev server with VITE_FAKE_CALLING: the real calling engine against the scripted
 // gateway of src/calling/fakeEngine.ts, set up per row through sessionStorage `pv-fake-calling` (devFake's scenario).
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
 //   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
+//   SHOT_SIZES=laptop,small node scripts/screenshots.mjs users   only those sizes (desktop, laptop 1280, small 1024, tablet, phone)
 // A fixture's body may be a function (called on each request), for one that changes as the page acts.
 // A fixture is looked up by method and path first ("POST /tenants/t1/integrations/console-tokens"), then by path and query
 // ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
@@ -25,7 +26,10 @@ import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
-const SIZES = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
+// The three sizes every page is reviewed at, and the two where a wide table first runs out of room (a small laptop and a half-screen window).
+const ALL_SIZES = { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 }, small: { width: 1024, height: 768 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
+const EXTRA = Object.fromEntries((process.env.SHOT_WIDTHS ?? '').split(',').filter(Boolean).map((w) => [`w${w}`, { width: Number(w), height: 800 }]))     // SHOT_WIDTHS=1100,1201: any other widths
+const SIZES = { ...EXTRA, ...Object.fromEntries(Object.entries(ALL_SIZES).filter(([k]) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(k))) }     // SHOT_SIZES=laptop,small: only those
 const only = process.argv[2]
 
 const cache = join(homedir(), '.cache/ms-playwright')
@@ -267,6 +271,9 @@ try {
       // A page must not scroll sideways at any size (the layout rule); report it rather than hide it.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       if (overflow > 0) console.log(`HORIZONTAL SCROLL ${name} ${size}: ${overflow}px`)
+      // Nor may a table be wider than the room it is given, which hides its last columns (the row actions) behind a scroll nobody sees.
+      const clipped = await page.evaluate(() => [...document.querySelectorAll('.ph-table-wrap')].map((w) => w.scrollWidth - w.clientWidth).filter((n) => n > 0))
+      if (clipped.length) console.log(`CLIPPED TABLE ${name} ${size}: ${clipped.join(', ')}px`)
       await ctx.close()
     }
     console.log('shot', name)

@@ -108,10 +108,14 @@ export interface Draft {
 }
 
 /** What the draft holds that the phones do not have yet, against the version running now (the API compares them). `users`: added or changed; `added`: the new ones among them. */
-export interface Unpublished { changed: boolean; users: string[]; added: string[]; removed: { key: string; name: string; extension: string }[] }
+export interface Unpublished {
+  changed: boolean; users: string[]; added: string[]; removed: { key: string; name: string; extension: string }[]
+  /** The other parts of the phone system that differ (a publish sends the whole draft): "menus", "numbers", "groups"... Absent from an API that does not say. */
+  other?: string[]
+}
 
 /** GET /phone-system/users/{key}/removal: whether the user may be taken out of the draft and, if not, the API's own sentence (and its code, for the next step to offer). */
-export interface UserRemoval { ok: boolean; code: '' | 'user_not_removable' | 'safety_user' | 'user_has_phone' | 'user_in_use' | 'voicemail_not_empty'; reason: string }
+export interface UserRemoval { ok: boolean; code: '' | 'user_not_removable' | 'safety_user' | 'user_has_phone' | 'user_in_use' | 'voicemail_not_empty' | 'not_allowed_change'; reason: string }
 
 export interface PhoneSystemSummary {
   id: string

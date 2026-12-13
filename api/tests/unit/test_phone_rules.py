@@ -172,3 +172,18 @@ def test_the_phone_and_the_groups_are_named_in_the_sentences():
     ("doors.front.open", "the door station “front”"), ("pages.all.members.0", "the paging group “all”"), ("sites.x.caller_id", "sites.x.caller_id")])
 def test_where_a_user_is_still_named_is_said_in_words(path, want):
     assert rules.where_used(path) == want
+
+
+def test_a_user_taken_off_the_users_page_is_not_given_a_phone():
+    refused = rules.enroll_refusal(OK, False, rules.Choice(kind="user", user_exists=True, user_site_matches=True, removal_pending=True), True)
+    assert refused is not None and refused[:2] == (409, "user_removal_pending") and "not published yet" in refused[2]
+    assert rules.enroll_refusal(OK, False, rules.Choice(kind="user", user_exists=True, user_site_matches=True), True) is None
+
+
+def test_a_version_that_drops_a_user_is_refused_under_a_phone_or_over_messages_and_not_otherwise():
+    assert rules.dropped_user_refusal("Cy", True, None)[:2] == (409, "user_has_phone")
+    assert rules.dropped_user_refusal("Cy", True, 4)[1] == "user_has_phone"            # the phone first
+    one, many = rules.dropped_user_refusal("Cy", False, 1), rules.dropped_user_refusal("Cy", False, 3)
+    assert one[1] == many[1] == "voicemail_not_empty" and "has 1 message." in one[2] and "has 3 messages." in many[2]
+    assert "adapter" not in one[2]
+    assert rules.dropped_user_refusal("Cy", False, 0) is None and rules.dropped_user_refusal("Cy", False, None) is None

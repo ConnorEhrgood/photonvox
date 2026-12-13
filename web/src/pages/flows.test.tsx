@@ -94,7 +94,7 @@ describe('numbers', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Change +17245550123' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('numbers.+1: not a North American number')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('not a North American number')
     renderApp(<NumbersPage />, { routes: { [`GET ${B}/phone-system`]: NONE, [`GET ${B}/sites`]: SITES } })
     expect(await screen.findByText(/has no phone system yet/)).toBeInTheDocument()
   })

@@ -7,6 +7,7 @@ import { useDraft } from '../components/draft'
 import { PublishStatus, usePublish, whyNotPublishable } from '../components/publish'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { plural } from '../lib/format'
+import { alsoSent } from '../lib/users'
 import { useLoad } from '../lib/useLoad'
 import { ImportReview } from './Setup'
 import { AddUserModal, EditUserModal, RemoveUserModal } from './UserForms'
@@ -91,7 +92,7 @@ export function UsersPage() {
       <ErrorText>{linkError}</ErrorText>
       <ErrorText>{pub.error}</ErrorText>
       <PublishStatus version={pub.last} onDismiss={pub.dismiss} />
-      {notice && <p className="ph-hint" role="status">{notice}</p>}
+      {notice && <div className="ph-banner ph-banner-info pv-notice" role="status">{notice} <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={() => setNotice(null)}>Dismiss</button></div>}
       {ps.data && waiting?.changed && !pub.last && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} overview={path('/phone-system')} />}
       {ps.loading && !ps.data && <Loading what="users" />}
       {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
@@ -131,8 +132,10 @@ export function UsersPage() {
                   {appShown && <td data-label="App"><AppCell admin={admin} user={id} name={u.name} reached={reaches(current!.scope, u.site)} onManage={() => setManaging(id)} /></td>}
                   {canBuild && (
                     <td data-label="" className="pv-row-actions">
-                      <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Edit ${u.name}`} onClick={() => { setNotice(null); setEditing(id) }}>Edit</button>
-                      <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Remove ${u.name}`} onClick={() => { setNotice(null); setRemoving(id) }}>Remove</button>
+                      {reaches(current!.scope, u.site) ? <>
+                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Edit ${u.name}`} onClick={() => { setNotice(null); setEditing(id) }}>Edit</button>
+                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Remove ${u.name}`} onClick={() => { setNotice(null); setRemoving(id) }}>Remove</button>
+                      </> : <span className="ph-hint">Not at your sites</span>}
                     </td>
                   )}
                 </tr>
@@ -140,7 +143,7 @@ export function UsersPage() {
             </tbody>
           </table>
           {!dialog && <ErrorText>{error}</ErrorText>}
-          <p className="ph-hint">What you change here is saved as a draft. The phones get it when you publish, from the Publish button above or the Overview.
+          <p className="ph-hint">What you change here is saved, but the phones don’t get it until you publish: the Publish button above, or the Overview.
             {ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
           {waiting && waiting.removed.length > 0 && (
             <p className="ph-hint">Removed, and still on the phones until you publish: {waiting.removed.map((r) => `${r.name} (${r.extension})`).join(', ')}.</p>
@@ -148,7 +151,8 @@ export function UsersPage() {
         </div>
       )}
       {adding && ps.data && (
-        <AddUserModal ps={ps.data} sites={sites.data ?? []} change={change} saving={saving} error={error} pub={pub} canEnroll={can('vox.phone.enroll')} onClose={() => setAdding(false)} />
+        <AddUserModal ps={ps.data} sites={sites.data ?? []} change={change} saving={saving} error={error} pub={pub} canEnroll={can('vox.phone.enroll')}
+          reaches={(site) => reaches(current!.scope, site)} wholeOrg={'all' in current!.scope} onClose={() => setAdding(false)} />
       )}
       {editing !== null && ps.data?.draft.users?.[editing] && (
         <EditUserModal id={editing} user={ps.data.draft.users[editing]} draft={ps.data.draft} change={change} saving={saving} error={error}
@@ -157,7 +161,7 @@ export function UsersPage() {
       {removing !== null && ps.data?.draft.users?.[removing] && (
         <RemoveUserModal base={base} id={removing} user={ps.data.draft.users[removing]} published={!added.has(removing)} onClose={() => setRemoving(null)}
           onRemoved={async () => {
-            setNotice(`${ps.data!.draft.users![removing].name} is removed from the draft. ${added.has(removing) ? 'Nothing on the phones changes.' : 'Their extension is deleted when you publish.'}`)
+            setNotice(`${ps.data!.draft.users![removing].name} is taken off this list. ${added.has(removing) ? 'Nothing on the phones changes.' : 'Their extension is deleted from the phones when you publish.'}`)
             setRemoving(null); await ps.reload()
           }} />
       )}
@@ -173,10 +177,10 @@ export function UsersPage() {
 /** The banner over the list while the draft holds changes the phones do not have: what they are, and how to send them. */
 function NotYet({ waiting, canBuild, whyNot, overview }: { waiting: Unpublished; canBuild: boolean; whyNot: string | null; overview: string }) {
   const parts = [waiting.added.length && `${plural(waiting.added.length, 'user')} added`, waiting.users.length - waiting.added.length > 0 && `${plural(waiting.users.length - waiting.added.length, 'user')} changed`,
-    waiting.removed.length && `${plural(waiting.removed.length, 'user')} removed`].filter(Boolean)
+    waiting.removed.length && `${plural(waiting.removed.length, 'user')} removed`, alsoSent({ ...waiting, users: [], removed: [] })].filter(Boolean)
   return (
     <div className="ph-banner ph-banner-info pv-notyet-banner" role="note">
-      <strong>Not yet on the phones.</strong> {parts.length ? `${parts.join(', ')}.` : 'Changes to the phone system are waiting.'}{' '}
+      <strong>Not yet on the phones.</strong> {parts.length ? `${parts.join(', ').replace(/^./, (c) => c.toUpperCase())}.` : 'Changes to the phone system are waiting.'}{' '}
       {canBuild ? 'Publish sends them to the phones.' : 'Someone who can build the phone system publishes them.'}
       {canBuild && whyNot && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open the Overview</Link></span></>}
     </div>

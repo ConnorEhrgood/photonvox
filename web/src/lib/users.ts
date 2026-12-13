@@ -1,4 +1,5 @@
-import type { Draft, DraftUser } from '../api/types'
+import type { Draft, DraftUser, Unpublished } from '../api/types'
+import { phone } from './format'
 
 // The rules a user must meet, as the document's validation states them (api/app/document/validate.py, model.py and importer.py), so the Add and Edit
 // dialogs can say what is wrong in words as the person types. The API checks the same again when the draft is saved and when it is published; this
@@ -77,3 +78,37 @@ export function withDirect(u: DraftUser, direct: string): DraftUser {
   const { direct_number: _gone, show: _show, ...rest } = u
   return direct ? { ...rest, direct_number: direct, show: 'direct' } : { ...rest, show: 'site' }
 }
+
+/** The parts of the phone system a publish sends besides users, in words (the keys the API names in `unpublished.other`). */
+const PARTS: Record<string, string> = { sites: 'site settings', hours: 'hours', numbers: 'numbers', menus: 'menus', groups: 'ring groups', boxes: 'voicemail boxes', doors: 'door stations',
+  pages: 'paging groups', calling: 'calling rules', features: 'features', voice: 'the menu voice' }
+
+const list = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
+
+/** What else a publish sends, as a phrase ("2 other user changes, and changes to menus and numbers"), or '' when nothing else waits. `except`: the user the
+ *  person is looking at, who is not "other". A publish sends the whole draft, so a person is told about every part of it, not only the users. */
+export function alsoSent(u: Unpublished | undefined, except?: string): string {
+  if (!u) return ''
+  const users = new Set([...u.users, ...u.removed.map((r) => r.key)])
+  if (except) users.delete(except)
+  const parts = (u.other ?? []).map((k) => PARTS[k] ?? k)
+  const bits = [users.size ? `${users.size} other user ${users.size === 1 ? 'change' : 'changes'}` : '', parts.length ? `changes to ${list(parts)}` : ''].filter(Boolean)
+  return bits.join(', and ')
+}
+
+/** Where calls still go to this user's voicemail box (a number, a menu, a ring group's next step, a door station), in words. A box that is switched off
+ *  answers nothing, so the person who switches it off is told first. */
+export function voicemailUses(d: Draft, user: string): string[] {
+  const goes = (t?: Record<string, string> | null) => !!t && t.voicemail === user
+  const out: string[] = []
+  for (const [k, n] of Object.entries(d.numbers ?? {})) if (goes(n.open) || goes(n.closed)) out.push(`the number ${phone(k)}`)
+  for (const [k, m] of Object.entries(d.menus ?? {})) if (goes(m.timeout) || Object.values(m.options).some(goes)) out.push(`the menu “${k}”`)
+  for (const [k, g] of Object.entries(d.groups ?? {})) if (goes(g.then)) out.push(`the ring group “${k}”`)
+  for (const [k, x] of Object.entries(d.doors ?? {})) if (goes(x.open) || goes(x.closed)) out.push(`the door station “${x.name || k}”`)
+  return out
+}
+
+/** A save error's field path in words ("users.u-cy.direct_number" is "Direct number"), or '' for a path with no plain name. */
+const FIELDS: Record<string, string> = { name: 'Name', extension: 'Extension', email: 'Email', direct_number: 'Direct number', site: 'Site', voicemail: 'Voicemail', ring: 'Where calls ring',
+  show: 'Number shown' }
+export const fieldWords = (path: string): string => FIELDS[path.split('.').pop() ?? ''] ?? ''

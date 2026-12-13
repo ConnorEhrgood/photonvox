@@ -1178,7 +1178,7 @@ which things held), `engine/scratch/hfm.py down` (everything removed). It refuse
 
 Connor, using Hickory Church's organization: "it doesn't seem there's an easy add user flow." Before this the Users page only imported rows pasted from a spreadsheet;
 the one-at-a-time path was hidden in Phones > Add phones ("A new user"). Nothing here reaches the engine by itself: a person changes the **draft**, and the phones get it
-at the next **publish**. The page says so (a "Not yet on the phones" mark on each user added or changed since the last publish, a banner counting what waits, and a Publish
+at the next **publish**. The page says so (a "Not yet on the phones" mark on each user added ("Not yet on the phones") or changed ("Change not yet on the phones") since the last publish, a banner counting what waits, and a Publish
 button in the header).
 
 - **Add user** (primary button, also in the empty page; for `vox.phone_system.build`): Name, Site (chosen already when there is one), Extension (the next free number in the
@@ -1199,7 +1199,9 @@ button in the header).
   compiler's own `unknown_user` and `unknown_voicemail` for the draft without them, minus what it already found, said as "the ring group “everyone”", "the number “+1…”", "the menu",
   "the door station", "the paging group", linking to Call flows), and a published user whose voicemail box holds messages (as a phone's removal with its user refuses). Both routes
   need `vox.phone_system.build` at the user's site; another organization's user, or one at a site the person cannot build at, reads as "no such user".
-- **What waits** is the summary's new `unpublished` (`changed`, `users`, `added`, `removed`): the draft compared with the version running now (not with a version still being
+- **What waits** is the summary's new `unpublished` (`changed`, `users`, `added`, `removed`, and `other`: the other parts of the document that differ, because a publish sends the whole draft): the draft compared with the version running now (not with a version still being
   published), `protections` left out as it is Photon staff's.
-- **Not done:** removing a user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
+- **A publish asks again** (`service.dropped_refusal`, in `_queue` and in the worker's `_publish`): a version that drops a user the live one has is refused while a phone (not being removed) is on them or their box holds messages;
+  a phone is not added for a user taken off the page and not yet published. A draft save may carry `based_on` and is refused (409) when the draft changed since. A user never published leaves their ring groups with Remove.
+- **Not done:** removing a published user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
   extension; the removal of a published user whose box cannot be read is allowed (as in a phone's removal).

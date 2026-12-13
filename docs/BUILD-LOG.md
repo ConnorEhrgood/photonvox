@@ -1270,3 +1270,21 @@ Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test
 - **Decisions for Connor:** a user who is still in a ring group (the dialog adds new users to `everyone`, as the import does) cannot be removed until Call flows takes them out, as the
   brief says; an extension cannot be changed in Edit; "Add a phone" waits for the publish because Add phones lists published users only.
 
+### Users page review fixes (same branch, 2026-12-13)
+
+The review of the branch (confirmed findings: 3 medium for correctness, 4 medium and 5 low for accessibility, 3 for tests, the rest low) is fixed:
+
+- **A user removed from the draft is not published out from under a phone or messages.** Remove only edits the draft, so the publish asks again (`service.dropped_refusal`, in the request that queues it and in the worker before it writes):
+  a version that drops a user the live one has is refused (409 / failed with the sentence) while a phone that is not being removed is on them, or their voicemail box holds messages. Adding a phone
+  for a user taken off the page and not yet published is refused (`user_removal_pending`, `rules.Choice.removal_pending`). The voicemail sentence no longer says "adapter".
+- **The page says what else a publish sends**: `unpublished.other` names the parts besides users that differ (menus, numbers, hours, ring groups...; a new user's place in a ring group is their own
+  change), shown in the Added dialog and the banner.
+- **A page that is out of date cannot put its copy over a newer one**: `PUT /phone-system/draft` takes the optional `based_on` (the `draft_updated_at` the page loaded) and answers 409 `draft_changed`.
+- **Remove for a user never published** takes them out of their ring groups with them; a person who may not change ring groups is told before the button (`not_allowed_change`).
+- **Add** offers a person limited to some sites only their sites and no ring group; Edit and Remove are not offered for other sites ("Not at your sites"). The group hint follows the group's way of ringing.
+  Switching a voicemail box off is refused while a menu, number, ring group or door station still sends callers to it.
+- **Keyboard**: the dialog's Tab trap listens on the page (focus that fell to the page comes back in); busy buttons use `aria-disabled`, so they keep the focus.
+- **Layout**: the Users table turns into cards below 1300px (Edit and Remove were clipped at 1000-1300px), Edit above Remove in the table; 44px controls in cards and dialogs on a phone; a dialog's buttons stack on a phone;
+  the info badge text is 4.5:1 or better in both themes (an override in `app.css`; the fix belongs in photon-ui). The screenshot script also shoots 1280 and 1024 (`SHOT_SIZES`, `SHOT_WIDTHS`) and reports a table wider than its room.
+- Wording: no "draft" in the page; save errors name the field ("Direct number: ..."); the removal confirmation is a banner. Not changed: the default ring group `everyone` for someone who may change groups (as the import).
+- Tests: API (`VOX_TEST_PROJECT=photonvox-test-uflowfix`) and web, see the landing entry below.

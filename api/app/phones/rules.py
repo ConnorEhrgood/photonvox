@@ -101,6 +101,7 @@ class Choice:
     can_build: bool = False         # the person holds vox.phone_system.build at the site (for a new user)
     safety_user: bool = False       # the user is a safety line (is_safety): no second phone
     user_leaving: bool = False      # the user is being removed with their phone (a removal with the user is queued or stopped)
+    removal_pending: bool = False   # the user was taken off the Users page (out of the draft) and that is not published yet: the next publish deletes their extension
     address_unknown: bool = False   # the user's 911 calls show their own number and PhotonVox cannot name the address it is registered at
 
 
@@ -123,6 +124,9 @@ def enroll_refusal(f: Facts, mac_taken: bool, c: Choice, location_confirmed: boo
                     "and silence it, so it is not added here. Ask Photon.")
         if c.user_leaving:
             return (409, "user_leaving", "This user is being removed together with their phone. Add a phone for them once that has finished, or choose another user.")
+        if c.removal_pending:
+            return (409, "user_removal_pending", "This user was removed on the Users page, and the removal is not published yet: the next publish takes their extension off the "
+                    "phone system, and a phone on it would stop working. Choose another user.")
         if c.address_unknown:
             return (409, "address_unknown", "A 911 call from this user shows their own number, and PhotonVox cannot tell which address that number is registered at. "
                     "Ask Photon before adding a phone for them.")
@@ -205,6 +209,22 @@ def user_removal_refusal(r: UserRemoval) -> Optional[Refusal]:
     if r.used_by:
         return (409, "user_in_use", f"This user is still used by {', '.join(r.used_by)}. Take them out of there first (Call flows), then remove them.")
     if r.voicemail_messages:
-        return (409, "voicemail_not_empty", f"The user's voicemail box holds {r.voicemail_messages} message(s), which the phone system's adapter cannot remove. "
-                "Have them played or deleted first.")
+        return (409, "voicemail_not_empty", box_not_empty("The user", r.voicemail_messages))
+    return None
+
+
+def box_not_empty(who: str, messages: int) -> str:
+    """The sentence for a voicemail box that still holds messages when its user would leave (the phone system deletes the box, never its messages)."""
+    return (f"{who}'s voicemail box still has {messages} message{'' if messages == 1 else 's'}. Have them listen to or delete the messages on their phone "
+            "first, then try again. If that is not possible, ask Photon.")
+
+
+def dropped_user_refusal(name: str, has_phone: bool, messages: Optional[int]) -> Optional[Refusal]:
+    """Whether a version that no longer has this user (the live one has) may go to the phones: not while a phone is on them, and not while their voicemail
+    box holds messages. The same two facts the Remove button checks, asked again at the publish, because they change between the two."""
+    if has_phone:
+        return (409, "user_has_phone", f"{name} has a phone, and this version takes them off the phone system, which would stop that phone working. "
+                "Remove the phone first (Phones), then publish.")
+    if messages:
+        return (409, "voicemail_not_empty", box_not_empty(name, messages))
     return None

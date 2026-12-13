@@ -3,6 +3,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
 import type { Draft, PhoneSystemSummary, Site } from '../api/types'
+import { fieldWords } from '../lib/users'
 import { useLoad } from '../lib/useLoad'
 
 /** A target in the document ({user: id} | {group} | {menu} | {voicemail}) as one string for a <select>: "user:u-ada". */
@@ -36,12 +37,15 @@ export function useDraft() {
     if (!ps.data) return false
     setSaving(true); setError(null)
     try {
-      await api.put(`${base}/phone-system/draft`, { document: fn(structuredClone(ps.data.draft)) })
+      // `based_on`: the draft as this page loaded it. If someone else changed it since (another admin, another tab, a removal), the save is refused rather
+      // than putting this page's older copy over theirs.
+      await api.put(`${base}/phone-system/draft`, { document: fn(structuredClone(ps.data.draft)), based_on: ps.data.draft_updated_at })
       await ps.reload()
       return true
     } catch (e) {
       const errs = e instanceof ApiError ? (e.data?.errors as { path: string; message: string }[] | undefined) : undefined
-      setError(errs?.length ? errs.map((x) => `${x.path}: ${x.message}`).join('; ') : e instanceof Error ? e.message : String(e))
+      setError(errs?.length ? errs.map((x) => (fieldWords(x.path) ? `${fieldWords(x.path)}: ${x.message}` : x.message)).join('; ') : e instanceof Error ? e.message : String(e))
+      if (e instanceof ApiError && e.data?.code === 'draft_changed') await ps.reload()         // so the page shows what is there now
       return false
     } finally { setSaving(false) }
   }

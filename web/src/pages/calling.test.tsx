@@ -906,7 +906,8 @@ describe('the softphone against P2 and P3 as built', () => {
     const table = await screen.findByRole('table')
     await within(table).findByText('PhotonVox app')
     const row = (name: string) => within(table).getByText(name, { selector: 'strong' }).closest('tr') as HTMLElement
-    expect(within(row('Cy Annex')).getByText('Not at your sites')).toBeInTheDocument()
+    expect(within(row('Cy Annex')).getAllByText('Not at your sites')).toHaveLength(2)          // the app column, and where Edit and Remove would be
+    expect(within(row('Cy Annex')).queryByRole('button', { name: /^(Edit|Remove) / })).toBeNull()
     expect(within(row('Cy Annex')).queryByText('Publish first')).toBeNull()
     expect(within(row('New Hire')).getByText('Publish first')).toBeInTheDocument()
   })

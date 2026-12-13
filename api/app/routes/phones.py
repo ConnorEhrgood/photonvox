@@ -341,13 +341,14 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
         taken = s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
     a = body.assign
     u = f.doc.users.get(a.user) if (f.doc is not None and a.user) else None
-    address, own, safety, leaving = f.address, "", False, False
+    address, own, safety, leaving, pending = f.address, "", False, False, False
     if u is not None and f.ps is not None:
         address, own = _user_emergency(db, f, u)
         models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == f.ps.id, Phone.user_key == a.user, Phone.state != "removed")).all()]
         safety, leaving = rules.is_safety(u.name, models), _leaving(db, f.ps, a.user)
+        pending = a.user not in (f.ps.draft.get("users") or {})       # taken off the Users page, and not published yet: the next publish deletes their extension
     choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(body.site_id),
-                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, address_unknown=bool(own) and not address)
+                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, removal_pending=pending, address_unknown=bool(own) and not address)
     _refuse(rules.enroll_refusal(f.facts, taken, choice, body.location_confirmed))
     key, ext, wait = (a.user, u.extension, None) if a.kind == "user" else (None, None, None)
     if a.kind == "new":
