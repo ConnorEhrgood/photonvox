@@ -47,7 +47,7 @@ Where a step says "run block X", the exact commands are in that block further do
 | 17 | Optional calls on HUEPC (never 911/933/988) | — | quiet hour, Connor with Hickory's okay |
 | 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
-| 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migration 0018), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
+| 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migrations 0018 and 0019: stage 2's command ships with it, inert until an operator runs it), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
 | 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over, one at a time, the Elevator last or never | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
 
 Steps 31 and 32 are the sections "Hickory fully managed, stage 1" and "stage 2" below (written 2026-12-13; they need step 13 first).
@@ -874,7 +874,8 @@ change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) 
 
 Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", and: the demo phone "will not sit anywhere, really. It'll get
 enrolled and then removed." Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
-dial plan** (the code and four columns with defaults; no engine, GDMS or phone is touched until someone clicks Add). Design: ARCHITECTURE decision
+dial plan** (the code, six columns that default to empty or off, and one new table, `password_rotation`; no engine, GDMS or phone is touched until someone clicks Add). **Stage 1
+and stage 2 are one branch and deploy together:** the stage 2 command (`manage gdms manage-phones`) is on the server after the deploy and does nothing until an operator runs it. Design: ARCHITECTURE decision
 35, docs/GDMS.md §4b, docs/ENGINE.md "Hickory fully managed". Hickory's organization is `HUEPC=1fe5a7d9-9b71-493c-a0a9-4ce5616a07ba`; its phone
 system `5c783ad9-13dc-481e-b3f7-25ad8701e1a0`. As above, `… manage <command>` is short for `ssh prod "$VOX exec -T api python -m app.manage <command>"`.
 
@@ -892,13 +893,13 @@ system `5c783ad9-13dc-481e-b3f7-25ad8701e1a0`. As above, `… manage <command>` 
 
 **H1 (read) Where Hickory stands** [any time]:
 `… manage show $HUEPC` → `"adopted": true`, `status` `ready`, the latest version `ready`; `… manage drift $HUEPC` → `changed`, `missing`, `extra`,
-`hand_built_changed`, `standard_changed` all `[]`; `… manage gdms check` → a token ok, three organizations, devices. Stop on anything else. Undo: none.
+`hand_built_changed`, `standard_changed` and `outside_changed` all `[]` (the sixth list is there once G2's `watch-outside` baseline exists, as it does on live-a; the scratch proof was run with that baseline too); `… manage gdms check` → a token ok, three organizations, devices. Stop on anything else. Undo: none.
 
 **H2 Deploy this branch once it is on `main`** [tonight; no customer impact] (step 3's way: `scripts/deploy.sh` from a clean checkout beside `photon-ui`;
-its backup runs first). `migrate` runs **0018** (four new columns with defaults: nothing the old code notices). Expected: the build, `api 200`, `web
-200`, `deployed <sha>`; `… alembic current` (as `ssh prod "$VOX exec -T api alembic current"`) → `0018 (head)`; then H1 again. The Phones page now offers
+its backup runs first). `migrate` runs **0018** (six new columns that default to empty or off: nothing the old code notices) **and 0019** (one new table, `password_rotation`, which holds nothing until stage 2's command is run; the system's own, the API's role has no policy on it). Expected: the build, `api 200`, `web
+200`, `deployed <sha>`; `… alembic current` (as `ssh prod "$VOX exec -T api alembic current"`) → `0019 (head)`; then H1 again. The Phones page now offers
 the warning and the confirmation; Hickory's seven adopted phones still say "Adopted" and "Changed only by Photon" and still refuse every change.
-Undo: the previous commit with `scripts/deploy.sh` (0018 only added columns with defaults, so the old code runs on it; the runbook's step 3
+Undo: the previous commit with `scripts/deploy.sh` (0018 only added columns with defaults and 0019 only added an empty table, so the old code runs on them; the runbook's step 3
 explains why migrations are never downgraded).
 
 **H3 (read) The adoption is current** [tonight]: `… manage gdms adopt $HUEPC 836356 <Hickory's site id>` (read only toward GDMS: `site/list`,
@@ -937,7 +938,9 @@ Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash
 3. Optional: call the new extension from a desk phone; call a desk phone from it. **Do not dial 911 from it** away from the church.
 4. **Remove.** Unplug the phone. On its card click **Remove phone and user** and confirm (the button says what goes: the phone in GDMS, the user,
    their extension and voicemail box, their Grandstream account; the number is free again). The card says "Removing…" then "Removed" within a minute.
-   If a card says "Removal stopped: …" press Remove again: each step is recorded and the next try does what is left.
+   If a card says "Removal stopped: …" press Remove again (either button: a removal that had already taken the user out of the phone system is finished with the user, so no
+   Grandstream account or stored password is left behind): each step is recorded and the next try does what is left. A voicemail box with messages is refused **when you press the
+   button**, before anything is deleted.
 5. **Check nothing is left** (read only; each Connor's go on CT 600):
    - `… manage drift $HUEPC` → all `[]`.
    - `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select (select count(*) from v_extensions e join v_domains d using (domain_uuid) where d.domain_name like '"'"'huepc.%'"'"' and e.extension = '"'"'109'"'"'), (select count(*) from v_voicemails v join v_domains d using (domain_uuid) where d.domain_name like '"'"'huepc.%'"'"' and v.voicemail_id = '"'"'109'"'"')"'` → `0|0`.
@@ -947,10 +950,20 @@ Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash
      refused at step 4 ("the box holds N message(s)"): have it played or deleted first (or remove the phone alone and ask Photon).
 6. **A second phone for an existing user** (e.g. the pastor): Add phones → **A user** → the pastor → confirm → Add. The phone goes on the account
    GDMS already has for the extension; the desk phone is untouched. Its card says Registered only when GDMS says its own line is Up. **Remove**
-   (not "and user": the extension was there before) deletes only this phone.
+   (not "and user": the extension was there before) deletes only this phone, **and the phone keeps the extension's password in its memory**: it can still sign in as the pastor
+   from anywhere, ring with the pastor's calls, and a 911 call from it sends the extension's emergency number and the church's address. So **unplug it and factory reset it
+   before it leaves the church** (the Remove confirmation says the same). For the demo prefer **step 1's new user** (Remove phone and user ends the extension and its password
+   with it); use this step only for a phone that will stay at the church. A user whose phone is the Elevator's (or any safety line: an analog adapter, or a name like Elevator,
+   alarm, fire) cannot be chosen: a second phone would take the adapter's place on the phone system (FreeSWITCH keeps one registration per extension), so the screen greys it out.
+   A user with an emergency number of their own (an elevator, a second line) shows that number's address in the confirmation, not the site's; one whose number's address
+   PhotonVox cannot name is greyed out too.
 
 The operator's way for any of it: `… manage gdms remove-phone $HUEPC <MAC> [--with-user] [--dry-run]` prints the plan (what it would delete, what it
 refuses and why) and, without `--dry-run`, does exactly what the button does, waiting for the publish.
+
+**Phones you take with you:** the add screen asks, for every phone, "I confirm this phone will be at <the address shown>"; that tick belongs to the site, phone, user and address on the
+screen at that moment and is gone when any of them changes. A phone that is at another address sends the church's address on a 911 call; if the demo phone must be powered anywhere
+else while it is enrolled, use a demo site with its own validated address instead (Platform → 911).
 
 **What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
 Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
@@ -959,35 +972,41 @@ Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2")
 
 Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes its SIP password itself (the engine's, then GDMS's), the phone re-registers with it, and the phone is no longer
 "adopted", so remove, reassign and replace work on it through the normal flow. **It is the one step in this whole feature that changes what a live phone holds**, so it is: an operator command
-(`manage gdms manage-phones`), never automatic; **one extension per run, one at a time**; refused while a call is on the extension; refused for the Elevator (the HT801, 701) unless `--elevator` is
+(`manage gdms manage-phones`), never automatic; **one extension per run, one at a time**; refused unless the operator says someone is on site with another line (`--other-line-ready`, below); refused while a call is on the extension; refused for the Elevator (the HT801, 701) unless `--elevator` is
 given; with a dry run that shows exactly what would change; verified and, when the phone does not come back, restored by itself; undoable. Design and the reason for the order: docs/ENGINE.md,
 "Hickory fully managed", stage 2; the checks and the states: `api/app/phones/convert.py`. **Nothing was proved against the real GDMS** (see "What is unproven" there): the first extension is the proof, and
 the command is built to find out safely.
 
 **Before the first one:**
 
-- Stage 1 is deployed (H2 above; this deploy also runs migration **0019**, one new table, system only). H4 **is required now**: the engine's one password-reading function (`gate-ext-password.sh apply`), because
+- Stage 1 is deployed (H2 above; that deploy already ran migration **0019**, one new table, system only, and put the command on the server). H4 **is required now**: the engine's one password-reading function (`gate-ext-password.sh apply`), because
   the old password must be read to be sealed for the undo. Without it the dry run says so ("the engine would not say: is gate-ext-password.sh applied?") and nothing is changed.
 - vox-agent on CT 600 allows `status`, `cache/delete`, `check` and `live` (P6: `'operations': ['cache/delete', 'check', 'live', 'status']`): the rotation clears the extension's directory cache entry and
   reads who is registered and who is on a call.
 - GDMS connected (step 6) and HUEPC's phones adopted (H3): the rotation needs the phone's record, its account in GDMS, and its status.
-- **A quiet hour** (a weekday evening after the office closed; never Saturday night or Sunday morning), someone who can see the phone's screen and, for the first one, **someone who can power-cycle it**. Choose
+- **A quiet hour** (a weekday evening after the office closed; never Saturday night or Sunday morning), someone who can see the phone's screen and, for the first one, **someone who can power-cycle it**.
+  **Someone on site with another line to call 911 with** (a mobile): for the seconds the rotation takes, **a call placed from the phone being converted is refused, 911 included** (see S2). Never run it
+  at a time when 911 from that phone could matter (someone alone in the building with only that phone). **Run it in `tmux`** (or `screen`) on the runner: a dropped SSH connection is caught and
+  the old password put back before the command ends, but a session that survives is better than a restore. Choose
   the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. Take the others on later evenings, **one per run, and look at the phone each time**.
 
 **S1 (read) The dry run** for extension `N`:
 `… manage gdms manage-phones $HUEPC --extension N --dry-run`
 Expected: `"refused": null`, `checks` thirteen entries all `"ok": true` (the phone system was taken over; the extension is a user; hand-built; not a safety phone; exactly one adopted phone; GDMS has its account; the
 phone is online in GDMS; the engine's password can be read (it says how many characters, never the password); vox-agent answers; nobody is on a call; the phone is registered now; no publish queued; no other
-rotation under way), and `would`: six lines (make and seal a new password; **the engine first**; then GDMS's account; wait up to 180 s for the phone to come back; if it does not, put the old password back; if it does,
-record it as PhotonVox's). Any `"ok": false` is the reason; nothing was changed. Undo: none (read only).
+rotation under way), and `would`: six lines (make and seal a new password; **the engine first**, and what that costs while it lasts: a call placed from the phone is refused; then GDMS's account; wait up to 180 s for
+the phone to come back; if it does not, read the engine and put the old password back; if it does, record it as PhotonVox's). Any `"ok": false` is the reason; nothing was changed. Undo: none (read only).
 
-**S2 Apply** [quiet hour, one extension]: `… manage gdms manage-phones $HUEPC --extension N --apply` (exit status 0 only if it ended `done`; `--wait 180` is the default; add `--reboot` if the dry run
-or an earlier try showed GDMS does not push an edit until the phone restarts: it asks GDMS for one reboot of that phone, halfway).
-What happens, in order: the new password is made and sealed with the old one; **the engine's password is changed** (that row only) and its cache entry cleared (the phone stays registered); **GDMS's account is edited**
+**S2 Apply** [quiet hour, one extension]: `… manage gdms manage-phones $HUEPC --extension N --apply --other-line-ready` (exit status 0 only if it ended `done`; `--wait 180` is the default and the command
+runs at most one look past it, about half a minute when GDMS is slow; add `--reboot` if the dry run or an earlier try showed GDMS does not push an edit until the phone restarts: it asks GDMS for one reboot of that phone, halfway).
+**`--other-line-ready` says that someone is on site with another line to call 911 with.** Without it the command refuses before changing anything (`refused`, `changed_nothing`). Why: from the engine's change until the phone has
+applied GDMS's push (15 s in the proof; up to the bound, plus the restore if the phone never comes), **the engine holds a password the phone does not**. The phone **stays registered and still rings** (a call to it
+is answered), **but a call placed from it is refused** (proved on the scratch engine: an internal call and 911 placed with the old password are refused, the same call with the engine's password goes through).
+What happens, in order: the new password is made and sealed with the old one; **the engine's password is changed** (that row only, locked for the compare and the write) and its cache entry cleared (the phone stays registered, and cannot call out until it applies); **GDMS's account is edited**
 (its name kept), which GDMS pushes to the phone; the command looks every 5 seconds until GDMS says the phone is online and synchronized, its line 1 is Up, **and the engine has seen the phone register again**.
 Expected on success: `"state": "done"`, `"steps": ["engine_changed", "gdms_changed", "verified"]`, `"verification"` with `"back": true` and `"fresh_registration": true` and `"seconds"` (how long it took; the
 phone may flicker for a few seconds while it re-registers), exit 0. Then **look at the phone**: its line has a green light; make a call to and from it.
-Then, read only: `… manage drift $HUEPC` → all five lists `[]` (the password column is invisible to it, as it should be); `… manage gdms adopt $HUEPC 836356 <site id>` now lists that phone among `unmatched`
+Then, read only: `… manage drift $HUEPC` → all six lists `[]` (`changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed`, `outside_changed`; the password column is invisible to it, as it should be); `… manage gdms adopt $HUEPC 836356 <site id>` now lists that phone among `unmatched`
 ("already a phone PhotonVox added, or another organization's"): expected, it is no longer adopted. Nothing in the output is a password.
 
 **If it does not end `done`** (nothing is ever left half done silently):
@@ -995,11 +1014,11 @@ Then, read only: `… manage drift $HUEPC` → all five lists `[]` (the password
 | `state` | Meaning | What to do |
 |---|---|---|
 | `refused` | A check said no; **nothing was changed** (`changed_nothing`). `refused.what` says which | Fix it (a call in progress: wait; the phone offline: plug it in; the function missing: H4) and run again |
-| `restored` (exit 1) | The phone did not come back within the bound, or a step failed after the engine changed: **the old password was put back, GDMS first, then the engine.** `verification` shows what was seen (online? synchronized? registered? fresh?). `phone_registered` says whether the phone is registered now | The phone kept its registration the whole time. Look at what was missing: `synchronized: false` means GDMS did not push the edit: try again with `--reboot` (the phone restarts once) or a longer `--wait`; `registrations: 0` or `fresh_registration: false` with the rest true means the phone took the configuration but did not register again: look at its screen |
-| `applying` (exit 1) | **Stopped part way** (the command was killed, or GDMS could not be told while the old password was being put back): `error` says which, `steps` what is done | Run `--apply` again to continue (it reads what is there and does what is left, with the same new password), or `--undo` to put the old password back. If `error` says GDMS did not answer while putting it back, run `--undo` again when it does: until then the engine and GDMS agree on whichever the steps show |
+| `restored` (exit 1) | The phone did not come back within the bound, a step failed after the engine changed, or the command was interrupted (`interrupted`: SIGHUP, SIGTERM or Ctrl-C): **the engine was read first, and the old password was put back, GDMS then the engine** (never over a password someone else set). `verification` shows what was seen while the phone was waited for (online? synchronized? registered? fresh?). **`restore_verification` and `phone_registered` are a second look, after the put back**: online in GDMS, line 1 Up, and a registration on the engine. `phone_registered: false` means the phone was **not** seen: look at it. When the registration seen was the one already there (no new one), `note` says so: if the phone had taken the new password it would fail to register when that one lapses, so look at its line again after that. (`phone_registered: null` and `interrupted`: the process was being taken down and did not look.) Both sealed passwords are cleared | The phone kept its registration the whole time (unless `phone_registered` says otherwise). Look at what was missing: `synchronized: false` means GDMS did not push the edit: try again with `--reboot` (the phone restarts once) or a longer `--wait`; `registrations: 0` or `fresh_registration: false` with the rest true means the phone took the configuration but did not register again: look at its screen |
+| `applying` (exit 1) | **Stopped part way**: the command was killed outright (SIGKILL, power), or **a step of the put back could not be done** (`error` says which side holds which password: GDMS did not answer; the engine could not be read; **the engine holds a password that is neither of the two (someone changed it in FusionPBX): nothing was put back and GDMS was not told the old one**; the engine would not take the old password back after GDMS was told it), `steps` what is done | Read `error`. If someone changed the extension in FusionPBX, put it right (or leave their password and decide), then `--undo`. Otherwise run `--apply` again to continue (it reads what is there and does what is left, with the same new password; it does not ask for `--other-line-ready` again, the window is already open) or `--undo` to put the old password back. Until one of them has run, the extension may be in a state where the phone cannot call out: do not leave it |
 
 **S3 Undo** [any time after a `done`, until `--finalize`]: `… manage gdms manage-phones $HUEPC --extension N --undo` → GDMS's account and the engine's password are the old ones again, the phone registers with it, it is
-adopted again, PhotonVox's record of the new password is gone: `"state": "restored"`, `"verification"` `"back": true`. The old password is exactly the one that was there (it was sealed before anything was written).
+adopted again, PhotonVox's record of the new password is gone: `"state": "restored"`, `"verification"` `"back": true`, `"phone_registered": true` (exit 0; **exit 1 when the phone was not seen registered again**: look at it). The old password is exactly the one that was there (it was sealed before anything was written); once it is back, no sealed copy of either password is kept. Undo while the phone is on the new password also has a short window in which a call from it is refused (GDMS is told first, then the engine): the same precaution applies.
 
 **S4 Finalize** [after a few days of the phone working, optional]: `… manage gdms manage-phones $HUEPC --extension N --finalize` → `"state": "forgotten"`: the old password is forgotten; the new one is the
 extension's own; `--undo` then has nothing to put back (it says so).
