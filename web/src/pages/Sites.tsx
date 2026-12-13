@@ -51,7 +51,7 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
                     <td data-label="Site" className="pv-who"><strong>{s.name}</strong><br /><small className="ph-hint">{s.slug}</small></td>
                     <td data-label="Address">{s.address || '—'}</td>
                     <td data-label="Time zone">{s.timezone} <a className="ph-hint" href={DIRECTORY_URL} target="_blank" rel="noopener noreferrer" aria-label={`Change the time zone of ${s.name}`}>Change</a></td>
-                    <td data-label="Emergency address"><StatusBadge tone={tone}>{text}</StatusBadge>{loc?.note && <><br /><small className="ph-error">{loc.note}</small></>}</td>
+                    <td data-label="Emergency address"><StatusBadge tone={tone}>{text}</StatusBadge>{loc?.note && loc.status !== 'validated' && <><br /><small className={loc.status === 'rejected' ? 'ph-error' : 'ph-hint'}>{loc.note}</small></>}</td>
                     <td data-label="Phones">{inDraft ? <>911 shows {inDraft.emergency_number}<br /><small className="ph-hint">calls show {inDraft.caller_id}</small></> : '—'}</td>
                     <td data-label="">{build && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Set up ${s.name} for phones`} onClick={() => setSetup(s)}>
                       {inDraft ? 'Change' : 'Set up for phones'}</button>}</td>

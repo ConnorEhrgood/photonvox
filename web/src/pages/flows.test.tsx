@@ -293,6 +293,19 @@ describe('sites set up for phones', () => {
   const E = { locations: [{ id: 'l1', site_id: 's1', key: 'main', address: {}, status: 'validated', note: '' },
     { id: 'l9', site_id: 's9', key: 'x', address: {}, status: 'rejected', note: 'No such street' }], numbers: [], requests: [] }
 
+  it("shows a note only when it explains a problem: a validated address's internal note stays off the page, a rejected one's is the error", async () => {
+    const note = (status: string, text: string) => ({ locations: [{ id: 'l1', site_id: 's1', key: 'main', address: {}, status, note: text }], numbers: [], requests: [] })
+    const show = (status: string, text: string) => renderApp(<SitesPage />, { routes: {
+      [`GET ${B}/sites`]: SITES, [`GET ${B}/phone-system`]: () => PS(DRAFT), [`GET ${B}/emergency`]: note(status, text) } })
+    const ok = show('validated', 'On file with the carrier; confirmed by an operator 2026-11-14')
+    expect(await screen.findByText('Validated')).toBeInTheDocument()
+    expect(screen.queryByText(/confirmed by an operator/)).toBeNull()
+    ok.unmount()
+    show('rejected', 'No such street')
+    const why = await screen.findByText('No such street')
+    expect(why.className).toContain('ph-error')
+  })
+
   it('a second site gets its 911 address, the numbers it shows and its hours', async () => {
     let current = DRAFT
     const saved: Draft[] = []
