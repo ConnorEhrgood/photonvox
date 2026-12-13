@@ -1214,6 +1214,6 @@ password becomes the extension's `engine_secret`, GDMS's account PhotonVox's (`o
   account with no GDMS edit. The proof's own harness lesson: FreeSWITCH keeps one registration per user, so its sign-in checks from a spare address replaced the phone's own (the phone is put back after them).
 - **Tests:** `tests/api/test_convert.py` (the checks one by one, the rotation in both of GDMS's push modes, a phone that never comes back, a reboot, GDMS gone at each point, a killed run continued, the engine
   refusing, undo, finalize, the operator's command and its exit codes, the drift check), `test_passwords.py`; 100% branch coverage of `convert.py` and `passwords.py` (both on the critical list);
-  `engine/tests/test_hfm.py` for the script's own logic (29).
+  `engine/tests/test_hfm.py` for the script's own logic (30).
 - **Production steps for Connor:** docs/DEPLOY.md, "Hickory fully managed, stage 1" (H1-H5: the deploy, the one engine function, the demo and its removal) and "stage 2" (S1-S4, per extension).
 - **Not done:** rotating the password when only a phone is removed (decision 13); restricted calling per phone; anything on the real GDMS.
