@@ -1123,3 +1123,36 @@ ARCHITECTURE decision 34.
   nothing was ever dialed to HTC from PhotonVox (the same for 988, 711, 311). DEPLOY.md has a suggested check (211 and 811, not 411, not 611).
 - **Not done:** seven-digit dialing (not wanted); a per-number switch for 411 alone (one switch for the five; a small change if wanted); a
   toggle in the app (the Calling settings have no page there; an owner's draft edit or the operator command sets it).
+
+## 2026-12-13 — 411 on its own switch, off for now (branch `hickory/n411`, from main at ec3a52a; not merged, nothing run on live-a)
+
+Connor (2026-12-13): "Split 411 onto its own switch, off for now." 411 (directory assistance, usually billed per call, can connect onward past the
+block list, no spend breaker yet) is now `calling.directory_assistance`, default off, off for Hickory; 211, 511, 611 and 811 stay on
+`calling.information` (Hickory: on, as E2 already says). Built in `photonvox-wt/n411`; proved on a scratch engine holding a copy of HUEPC's
+domain (`vox-scratch-n411`, closed network on LXC 800, the 2026-11-13 dump). CT 600, production's PhotonVox, CT 610, DNS, GDMS and PhotonID were not
+touched; the engine, its SIPp phones, test database and image, and the dump copy on LXC 800 were removed; only `results.json` and the table are kept.
+
+- **Design (docs/ENGINE.md has the reasons):** 411 is a **route of its own**, `photonvox.directory`, FusionPBX order 116 (between information 115
+  and national 120), not a pattern added to the information route: each switch is then "its dial plan exists or not", toggling 411 rewrites no
+  row of the information route, and the order table gains one entry that moves no other route (the international routes' order skips both).
+  `classes.INFORMATION` is now 211, 511, 611, 811; `classes.DIRECTORY_ASSISTANCE` is 411.
+- **Migration rule:** nothing was ever published with `calling.information` on, so nothing is migrated: the new switch is off, and a draft or version
+  that says `information: true` means the four, never 411 (its next publish drops 411 from the information pattern; a unit test pins it).
+- **Code:** the field and the contract schema, the compiler loop over the two switches, `policy.widened` (two lines, each an owner's change), the
+  order table and the international order, `takeover.with_directory_assistance`, `with_draft_settings` (keeps each switch, makes neither up),
+  the flag through `protect_preview` and `protect_apply` (a `directory_assistance` key only when given), `manage protect` and `protect-apply`
+  take `--directory-assistance <on|off>` (`protect_options` returns five values), the audit record.
+- **The proof (`engine/scratch/n411.py`, renamed from n11.py and extended by three stages, `api/tests/api/test_scratch_n411.py`; 25 of 25 held):**
+  with `--outside-prefix 9 --information on` and 411 off: 211, 511, 611, 811 (with and without a 9) go nowhere before and to
+  `photonvox.information` sending three digits after; 411 and 9411 are "no route, 480" before and after; 61 forms placed, 24 differ (the 911
+  change's 16 and the eight), 37 the same; 911, 933, 9911, 9933 on the emergency route; undo exact (0 rows differ, every form as before); drift
+  `[]`; second publish wrote nothing. Then the staged way, 411 on top (E5: 18 new rows all `photonvox.directory`, none of the information route,
+  exactly 411 and 9411 changed), 411 undone (0 rows differ), the information numbers undone (0 rows differ), and both switches given together
+  from the 9-only state ending row for row where the two steps did.
+- **New dry-run numbers:** E2 (Hickory) 28 rows (10 changed, 18 new), 59 forms 21 changed / 38 unchanged (was 23 / 36); E4 18 new, 0 changed,
+  8 / 51 (was 10 / 49); E5 (new) 18 new, 0 changed, 2 / 57; both on: E2 46 rows (36 new), 23 / 36; E4 36 new, 10 / 49.
+- **Tests:** unit and API suites on LXC 800 with `VOX_TEST_PROJECT=photonvox-test-n411` and the critical-module check; the engine tests for the
+  script (`engine/tests/test_n411.py`).
+- **Docs:** ENGINE.md section rewritten (table from the new run), DEPLOY.md (step 11-13, E1, E2, E3, undo, E4, the 411 caveat, new block E5,
+  open item), ARCHITECTURE decision 34 amended (and 33, the call classes line).
+- **Not done:** a switch for 611 alone (a small change if wanted); an app page for the switches; seven-digit dialing.

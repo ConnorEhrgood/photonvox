@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select, text
 from app.db import SystemSession
 from app.engine import service
 from app.engine.fusionpbx import KEYS
-from app.models import CarrierRequest, EmergencyNumber, EngineObject, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion
+from app.models import AuditLog, CarrierRequest, EmergencyNumber, EngineObject, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion
 from app.routes import platform
 from tests import takeover_fixture as F
 from tests.api.conftest import auth
@@ -652,9 +652,10 @@ def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(clie
 
 
 def test_the_n11_numbers_dry_run_applied_published_kept_by_a_readoption_and_undone(client, world, instance, eng, monkeypatch):
-    """211, 411, 511, 611 and 811 (Connor, 2026-12-12; docs/ENGINE.md, "HUEPC: the N11 numbers"): one more route, written only when the document says
-    so; the dry run names the rows and the forms and writes nothing; a readoption keeps the switch; the earlier version published again takes the
-    route away and every row is as it was before; no extension row is touched."""
+    """211, 511, 611 and 811 on one switch and 411 on another (Connor, 2026-12-12 and 12-13; docs/ENGINE.md, "HUEPC: the N11 numbers"): one more
+    route for each, written only when the document says so; the dry run names the rows and the forms and writes nothing; a readoption keeps each
+    switch; the earlier version published again takes the route away and every row is as it was before; no extension row is touched; 411 on its
+    own switch changes the information route's rows not at all, and the other way round."""
     run_, enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
     run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
     assert run_("publish", world.a, "911 with a 9")["state"] == "ready"
@@ -665,13 +666,14 @@ def test_the_n11_numbers_dry_run_applied_published_kept_by_a_readoption_and_undo
         return {t: sorted(json.dumps({k: v for k, v in json.loads(r).items() if k not in ("insert_date", "update_date")}, sort_keys=True) for r in rs)
                 for t, rs in snapshot(e).items()}
     kept = undated(eng)
+    info_forms = {n for d in ("211", "511", "611", "811") for n in (d, "9" + d)}
     dry = run_("protect", world.a, "101", "--information", "on")
     assert run_("protect", world.a, "101", "--information", "on") == dry and snapshot(eng) == before                    # twice the same, nothing written
-    assert dry["information"] == {"now": False, "after": True} and dry["blocking_the_publish"] == []
+    assert dry["information"] == {"now": False, "after": True} and dry["blocking_the_publish"] == [] and "directory_assistance" not in dry
     forms = dry["forms"]
-    assert set(forms["changed"]) == {n for d in ("211", "411", "511", "611", "811") for n in (d, "9" + d)}
+    assert set(forms["changed"]) == info_forms
     assert all(v["now"].startswith("no route") and v["after"].startswith("photonvox.information (order 115): bridge gateway/…/") for v in forms["changed"].values())
-    assert forms["changed"]["9411"]["after"].endswith("/411") and {"911", "9911", "988", "9988", "2125550123", "92125550123", "100", "9100"} <= set(forms["unchanged"])
+    assert forms["changed"]["9811"]["after"].endswith("/811") and {"911", "9911", "988", "9988", "411", "9411", "2125550123", "92125550123", "100", "9100"} <= set(forms["unchanged"])
     assert ("v_dialplans", "new row", "photonvox.information") in {(x["table"], x["kind"], x["what"]) for x in dry["would_write"]}
     assert all(x["what"].startswith("photonvox.information") for x in dry["would_write"])                                # nothing else would be written
     assert dry["changed_rows"] == 0 and dry["new_rows"] == len(dry["would_write"]) and dry["new_dialplans"] == ["photonvox.information"]
@@ -680,22 +682,55 @@ def test_the_n11_numbers_dry_run_applied_published_kept_by_a_readoption_and_undo
     assert applied == {"protections": True, "retire": [], "information": {"was": False, "now": True}} and snapshot(eng) == before
     assert run_("protect-apply", world.a, "--information", "on")["information"] == {"was": True, "now": True}
     run_("readopt", world.a)                                                                                               # keeps it
-    assert _draft_and_adoption()[0]["calling"]["information"] is True
-    first = run_("publish", world.a, "the N11 numbers")
-    assert first["state"] == "ready" and all(c["ok"] for c in first["checks"]) and not [c for c in first["checks"] if "211" in c["number"] or "411" in c["number"]]
+    assert _draft_and_adoption()[0]["calling"]["information"] is True and not _draft_and_adoption()[0]["calling"].get("directory_assistance")
+    first = run_("publish", world.a, "211, 511, 611 and 811")
+    assert first["state"] == "ready" and all(c["ok"] for c in first["checks"]) and not [c for c in first["checks"] if any(n in c["number"] for n in ("211", "411", "511"))]
     after = snapshot(eng)
     assert [t for t in after if after[t] != before[t]] == ["v_dialplans", "v_dialplan_details"]            # extensions, voicemails, numbers, menus: untouched
     assert run_("publish", world.a, "the same again")["state"] == "ready" and snapshot(eng) == after
     assert run_("drift", world.a)["changed"] == [] and run_("drift", world.a)["extra"] == []
-    # Undo: the version before, published again (its document has them off): the route is gone, every row as it was.
+    after_info = undated(eng)
+    # 411 on its own switch, on top: its own route, every row of the information route as it was, 411 and 9411 the only forms that change.
+    dry411 = run_("protect", world.a, "101", "--directory-assistance", "on")
+    assert run_("protect", world.a, "101", "--directory-assistance", "on") == dry411 and snapshot(eng) == after                # nothing written
+    assert dry411["directory_assistance"] == {"now": False, "after": True} and "information" not in dry411 and dry411["blocking_the_publish"] == []
+    assert set(dry411["forms"]["changed"]) == {"411", "9411"} and dry411["forms"]["changed"]["9411"]["now"].startswith("no route")
+    assert all(v["after"].startswith("photonvox.directory (order 116): bridge gateway/…/") and v["after"].endswith("/411") for v in dry411["forms"]["changed"].values())
+    assert info_forms <= set(dry411["forms"]["unchanged"])                                                                  # already routed by the information route
+    assert all(x["what"].startswith("photonvox.directory") for x in dry411["would_write"]) and dry411["changed_rows"] == 0
+    assert dry411["new_dialplans"] == ["photonvox.directory"] and dry411["new_rows"] == dry["new_rows"] and all(e["ok"] for e in dry411["emergency"])
+    assert run_("protect-apply", world.a, "--directory-assistance", "on") == {"protections": True, "retire": [], "directory_assistance": {"was": False, "now": True}}
+    assert snapshot(eng) == after
+    run_("readopt", world.a)                                                                                               # keeps both
+    calling = _draft_and_adoption()[0]["calling"]
+    assert calling["information"] is True and calling["directory_assistance"] is True
+    both = run_("publish", world.a, "411 on its own switch")
+    assert both["state"] == "ready" and all(c["ok"] for c in both["checks"]) and not [c for c in both["checks"] if "411" in c["number"]]
+    on411 = snapshot(eng)
+    assert [t for t in on411 if on411[t] != after[t]] == ["v_dialplans", "v_dialplan_details"]
+    assert run_("drift", world.a)["changed"] == [] and run_("drift", world.a)["extra"] == []
+    # 411 off again alone: the information route stays, every row as after_info
+    assert run_("protect-apply", world.a, "--directory-assistance", "off")["directory_assistance"] == {"was": True, "now": False}
+    assert run_("publish", world.a, "411 off")["state"] == "ready" and undated(eng) == after_info
+    # Undo: the version before, published again (its document has them off): the routes are gone, every row as it was.
     assert run_("republish", world.a, str(version), "undo: the N11 numbers")["state"] == "ready"
     assert undated(eng) == kept and _draft_and_adoption()[0]["calling"].get("information") in (None, False)
     assert run_("drift", world.a)["changed"] == []
-    # Off in the draft again, with the switch given: the same plan as before it was ever on.
-    assert run_("protect-apply", world.a, "--information", "off")["information"] == {"was": False, "now": False}
+    # Off in the draft again, with the switches given: the same plan as before it was ever on.
+    assert run_("protect-apply", world.a, "--information", "off", "--directory-assistance", "off")["information"] == {"was": False, "now": False}
     assert run_("publish", world.a, "off")["state"] == "ready" and undated(eng) == kept
+    # The audit record of each protect-apply names the switches given (who turned 411 on is the costly fact), and a switch given as off is recorded as off.
+    assert run_("protect-apply", world.a, "--information", "on", "--directory-assistance", "on")["directory_assistance"] == {"was": False, "now": True}
+    with SystemSession() as s:
+        details = [a.detail for a in s.execute(select(AuditLog).where(AuditLog.action == "phone_system.protect_apply").order_by(AuditLog.id)).scalars()]
+    assert [{k: d[k] for k in ("information", "directory_assistance") if k in d} for d in details[-6:]] == [
+        {"information": True}, {"information": True}, {"directory_assistance": True}, {"directory_assistance": False},
+        {"information": False, "directory_assistance": False}, {"information": True, "directory_assistance": True}]
+    assert all(d["retire"] == [] for d in details[-6:]) and "directory_assistance" not in details[0]
     with pytest.raises(SystemExit, match="on or off"):
         run_("protect", world.a, "101", "--information", "maybe")
+    with pytest.raises(SystemExit, match="on or off"):
+        run_("protect", world.a, "101", "--directory-assistance", "maybe")
 
 
 def test_a_readoption_refuses_a_prefix_an_extension_now_starts_with(client, world, instance, eng, monkeypatch):

@@ -41,7 +41,7 @@ SHARED_BOX_BASE = 9900          # shared voicemail boxes are 9901, 9902, … (ex
 HANGUP = "photonvox-hangup"     # where "unreachable: none" forwards: a one-line dial plan that hangs up
 
 # FusionPBX's route orders run 100–300 (after its standard dial plans, before call forwarding's loop guard).
-ORDER = {"synthetic": 1, "door": 2, "emergency": 100, "block": 105, "service": 110, "information": 115, "national": 120, "toll_free": 130, "international": 140, "group": 101, "menu": 101, "page": 101,
+ORDER = {"synthetic": 1, "door": 2, "emergency": 100, "block": 105, "service": 110, "information": 115, "directory": 116, "national": 120, "toll_free": 130, "international": 140, "group": 101, "menu": 101, "page": 101,
          "hangup": 102, "hours": 300, "inbound": 100}
 # Tables, parents before children: the writer inserts in this order and deletes in reverse.
 AUDIT = ("insert_date", "insert_user", "update_date", "update_user")     # FusionPBX's own bookkeeping columns: never written by PhotonVox
@@ -503,9 +503,9 @@ class _Builder:
 
     def route(self, r: Mapping[str, Any]) -> None:
         key = r["key"]
-        # An international route comes after the others, in the plan's order. The information route (211, 411...) has an order of its own, so it
-        # is not counted: switching it on moves no other route's order, hence changes no other row.
-        order = ORDER.get(key) or ORDER["international"] + [x["key"] for x in self.p["outbound_routes"] if x["key"] != "information"].index(key)
+        # An international route comes after the others, in the plan's order. The information route (211, 511...) and the directory route (411)
+        # have an order of their own, so they are not counted: switching either on moves no other route's order, hence changes no other row.
+        order = ORDER.get(key) or ORDER["international"] + [x["key"] for x in self.p["outbound_routes"] if x["key"] not in ("information", "directory")].index(key)
         details = [("condition", "${user_exists}", "false", None)]
         conds = '\t<condition field="${user_exists}" expression="false"/>\n'
         if r["requires"]:

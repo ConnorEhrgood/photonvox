@@ -177,9 +177,13 @@ class Calling(Strict):
     national: bool = True
     toll_free: bool = True
     international: List[str] = Field(default_factory=list)       # country calling codes switched on by an owner ("44", "52"); empty = none
-    # 211, 411, 511, 611 and 811 (classes.INFORMATION), with a 9 first as for every route. Off unless the document says so: 411 is usually a per-call
-    # charge, and no spend breaker exists yet. Switching it on is an owner's (policy.widened). 988, 711 and 311 are not this: always on.
+    # 211, 511, 611 and 811 (classes.INFORMATION), with a 9 first as for every route. Off unless the document says so. Switching it on is an owner's
+    # (policy.widened). 988, 711 and 311 are not this: always on. 411 is not this either: it has the switch below.
     information: bool = False
+    # 411 (classes.DIRECTORY_ASSISTANCE), with a 9 first as for every route, on a switch of its own and off unless the document says so: it is usually
+    # a per-call charge, it can connect onward past the block list, and no spend breaker exists yet. Switching it on is an owner's (policy.widened).
+    # It does not depend on `information`: either one is on or off without the other.
+    directory_assistance: bool = False
     # Stored and guarded by policy (raising it is an owner's), but NOT enforced yet: no spend breaker exists (audit VOX-B-8, ARCHITECTURE §15).
     spend_limit_usd: int = Field(50, ge=0, le=100_000)
     blocking: Blocking = Field(default_factory=Blocking)
