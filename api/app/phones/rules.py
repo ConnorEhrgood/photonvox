@@ -172,3 +172,39 @@ def removal_refusal(r: Removal) -> Optional[Refusal]:
     if r.user_in_document and r.user_problem:
         return (409, "user_in_use", f"The user cannot be removed: {r.user_problem}")
     return None
+
+
+@dataclass(frozen=True)
+class UserRemoval:
+    """What the Users page's Remove found about one user of the draft (the user is only taken out of the draft: the extension and voicemail leave the
+    engine when the phone system is next published)."""
+    original_extension: bool        # the extension was there before PhotonVox (taken over from the hand-built domain)
+    safety_user: bool               # a safety line (is_safety): an elevator or alarm adapter, or a user named for what it is
+    has_phone: bool                 # a phone (added here or adopted) is on this user and not removed yet
+    used_by: Tuple[str, ...]        # where the rest of the draft still names them, in words ("the ring group “everyone”")
+    voicemail_messages: Optional[int]   # messages in their box on the engine (None: not published yet, or not readable)
+
+
+def where_used(path: str) -> str:
+    """Where in the document a path points, in words: "groups.everyone.members.2" is "the ring group “everyone”". Any other path is read as it is."""
+    kind, _, rest = path.partition(".")
+    name = rest.split(".")[0]
+    words = {"numbers": "the number", "menus": "the menu", "groups": "the ring group", "doors": "the door station", "pages": "the paging group"}
+    return f"{words[kind]} “{name}”" if kind in words else path
+
+
+def user_removal_refusal(r: UserRemoval) -> Optional[Refusal]:
+    """Whether this user may be taken out of the draft, and if not why. Every refusal is about not hurting something that was there before, that
+    a phone is using, or that the rest of the phone system still names (the same rules a phone's removal with its user applies, `removal_refusal`)."""
+    if r.original_extension:
+        return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. Ask Photon.")
+    if r.safety_user:
+        return (409, "safety_user", "This is a safety line (an elevator or alarm adapter). Taking it off the phone system could silence it, so it is not removed here. Ask Photon.")
+    if r.has_phone:
+        return (409, "user_has_phone", "This user has a phone. Remove the phone first (Phones), then remove the user.")
+    if r.used_by:
+        return (409, "user_in_use", f"This user is still used by {', '.join(r.used_by)}. Take them out of there first (Call flows), then remove them.")
+    if r.voicemail_messages:
+        return (409, "voicemail_not_empty", f"The user's voicemail box holds {r.voicemail_messages} message(s), which the phone system's adapter cannot remove. "
+                "Have them played or deleted first.")
+    return None

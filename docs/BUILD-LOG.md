@@ -1254,3 +1254,19 @@ Twenty-four confirmed findings of the review (one high, ten medium, thirteen low
   customer's dump copy on LXC 800 are removed (`hfm.py down`), and the result files with them.
 - **Tests, on the branch** (`VOX_TEST_PROJECT=photonvox-test-hfmfix`, with coverage): the whole API suite **2698 passed, 10 skipped**, every critical module at 100% line and branch (`rules.py`, `enroll.py`, `passwords.py`,
   `convert.py`, `routes/phones.py` among them); the web suite 623 passed and `npm run build` clean; `engine/tests/test_hfm.py` 36 and the runbook, N411 and prefix-911 tests 40 passed; `scripts/tests/test_lxc800_guards.sh` 60 cases.
+
+## 2026-12-13 - The Users page: add, edit and remove one user (branch `ui/users-flow`, from main at d3d50e4; not merged, not deployed)
+
+Connor, on Hickory Church's organization: "it doesn't seem there's an easy add user flow", for a demo next week. Built in `photonvox-wt/uflow`. Production (CT 600, the production
+Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test project `photonvox-test-uflow` (taken down after each run). Design: ENGINE.md "The Users page".
+
+- **API:** the summary says what waits (`unpublished`: changed, users, added, removed); `GET /phone-system/users/{key}/removal` and `DELETE /phone-system/users/{key}`; the rule is
+  `phones/rules.py` `user_removal_refusal` and `where_used` (critical, 100%). Tests: `tests/api/test_users_flow.py`, `test_users_flow_taken.py` (Hickory's shape: its original extensions
+  refuse, a new one goes), `tests/unit/test_phone_rules.py`, and the route registries (`test_site_scope.py`, `test_tenants.py`).
+- **Web:** Add user (validation in words, next free extension, then publish now with progress, then Add a phone for them), Edit, Remove (checked before offered), a "Not yet on the phones"
+  mark per user, a banner and a header Publish; `components/publish.tsx` holds the publish the Overview and the page share; the dialog now keeps Tab inside it and gives focus back to the
+  button that opened it; Add phones takes `?site=&user=`; the Email column moved under the name to make room for the row actions. Vitest: 674 (was 624).
+- **Screenshots** (`node scripts/screenshots.mjs users-flow`, fixtures `web/scripts/fixtures/users-flow.mjs`) at 1440x900, 820x1180 and 390x844 in `web/screenshots/` (git-ignored).
+- **Decisions for Connor:** a user who is still in a ring group (the dialog adds new users to `everyone`, as the import does) cannot be removed until Call flows takes them out, as the
+  brief says; an extension cannot be changed in Edit; "Add a phone" waits for the publish because Add phones lists published users only.
+

@@ -182,7 +182,9 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   const { current, can } = useTenant()
   const tid = current!.id
   const base = `/tenants/${tid}`
-  const [siteId, setSiteId] = useState<string | null>(remembered(tid))
+  // "Add a phone for <name>" on the Users page arrives with the user's site and key: that site is chosen and "A user" is that person.
+  const [params] = useSearchParams()
+  const [siteId, setSiteId] = useState<string | null>(params.get('site') || remembered(tid))
   const setup = useLoad(() => api.get<PhonesSetup>(`${base}/phones/setup${siteId ? `?site_id=${siteId}` : ''}`), [api, base, siteId])
   const sites = setup.data?.sites ?? []
   const address = setup.data?.address ?? ''
@@ -201,7 +203,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   const complete = !!(phone?.mac && phone?.serial)
 
   const [assign, setAssign] = useState<'user' | 'new' | 'none'>('user')
-  const [userKey, setUserKey] = useState('')
+  const [userKey, setUserKey] = useState(params.get('user') ?? '')
   const [filter, setFilter] = useState('')
   const [newName, setNewName] = useState('')
   const [newExt, setNewExt] = useState('')
@@ -329,7 +331,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
                     <input type="checkbox" checked={confirmed} disabled={!fresh} onChange={(e) => setConfirmedFor(e.target.checked ? confirmKey : '')} /> I confirm this phone will be at {fresh ? (shown911 || 'this site’s 911 address') : 'the address now loading'}
                   </label>
                   <ErrorText>{error}</ErrorText>
-                  <button className="ph-btn ph-btn-block" disabled={adding || !confirmed || (assign === 'user' && !userKey) || (assign === 'new' && !newName.trim())} onClick={() => void add()}>
+                  <button className="ph-btn ph-btn-block" disabled={adding || !confirmed || (assign === 'user' && !chosenUser) || (assign === 'new' && !newName.trim())} onClick={() => void add()}>
                     {adding ? 'Adding…' : 'Add'}
                   </button>
                 </fieldset>

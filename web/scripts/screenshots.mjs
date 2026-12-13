@@ -6,6 +6,7 @@
 //   node scripts/screenshots.mjs                 all pages, all sizes
 //   node scripts/screenshots.mjs team            only pages whose name contains "team"
 //   SHOT_PORT=5193 node scripts/screenshots.mjs  the dev server on another port (two sessions shooting at once; DEV.md)
+// A fixture's body may be a function (called on each request), for one that changes as the page acts.
 // A fixture is looked up by method and path first ("POST /tenants/t1/integrations/console-tokens"), then by path and query
 // ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
@@ -20,6 +21,7 @@ import { phoneFixtures } from './fixtures/phones.mjs'
 import { phonesAddFixtures } from './fixtures/phones-add.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
+import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
@@ -75,6 +77,7 @@ const PHONE_SYSTEM = {
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } } },
   problems: [], drift: { checked_at: new Date().toISOString(), changed: 0, missing: 0, extra: [] },
 }
+const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user (BUILD-LOG 2026-12-13)
 const ver = (number, state, o = {}) => ({ number, state, note: '', error: '', created_by: 'Tom Tech', created_at: '2026-11-13T12:00:00Z',
   published_at: '2026-11-13T12:01:00Z', checks: { passed: 6, total: 6, failed: [] }, ...o })
 const VERSIONS = [ver(3, 'ready', { note: 'restored from version 1' }),
@@ -170,6 +173,24 @@ const PAGES = [
     ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500]], {},
   { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  // The Users page's own flow (BUILD-LOG 2026-12-13): the list with what is not on the phones yet; Add user empty, with its errors, done (not on the phones,
+  // then on them, then publishing); Edit; Remove (allowed, for one never published, and refused four ways); the add-phone page arrived at from the dialog.
+  ['users-flow-page', '/org/cedar-works/users', 'owner', [], {}, UF.page],
+  ['users-flow-add-empty', '/org/cedar-works/users', 'owner', ['Add user'], {}, UF.add],
+  ['users-flow-add-error', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Extension', '911'], ['clicklast', 'button', 'Add user']], {}, UF.add],
+  ['users-flow-add-done', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400]], {}, UF.add],
+  ['users-flow-add-publishing', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400],
+    ['clicklast', 'button', 'Publish to the phones now'], ['wait', 400]], {}, UF.addPublishing],
+  ['users-flow-add-published', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400],
+    ['clicklast', 'button', 'Publish to the phones now'], ['wait', 7000]], {}, UF.addPublishing],
+  ['users-flow-edit', '/org/cedar-works/users', 'owner', ['Edit Ada Front'], {}, UF.edit],
+  ['users-flow-remove', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300]], {}, UF.removeOk],
+  ['users-flow-remove-new', '/org/cedar-works/users', 'owner', ['Remove Dee Newhire', ['wait', 300]], {}, UF.removeNew],
+  ['users-flow-remove-used', '/org/cedar-works/users', 'owner', ['Remove Ada Front', ['wait', 300]], {}, UF.removeUsed],
+  ['users-flow-remove-phone', '/org/cedar-works/users', 'owner', ['Remove Pat Pastor', ['wait', 300]], {}, UF.removePhone],
+  ['users-flow-remove-original', '/org/cedar-works/users', 'owner', ['Remove Ada Front', ['wait', 300]], {}, UF.removeOriginal],
+  ['users-flow-add-phone', '/org/cedar-works/phones/add?site=s1&user=u-102', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {},
+    { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
@@ -219,12 +240,13 @@ try {
       const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 })
       if (who !== 'signedout') await ctx.addInitScript(() => sessionStorage.setItem('pv-dev-token', 'screenshot'))
       await ctx.addInitScript((sc) => sessionStorage.setItem('pv-fake-calling', JSON.stringify(sc)), scenario ?? {})
-      const table = { ...answers(who), ...fixtures }
+      const table = { ...answers(who), ...(typeof fixtures === 'function' ? fixtures() : fixtures) }      // a function: a table of its own for each size (state kept by its fixtures starts again)
       await ctx.route(`${API}/**`, async (r) => {
         const url = new URL(r.request().url())
         const hit = table[`${r.request().method()} ${url.pathname}`] ?? table[url.pathname + url.search] ?? table[url.pathname]
         if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
-        const [status, body] = hit ?? [404, { detail: 'no fixture' }]
+        const [status, answer] = hit ?? [404, { detail: 'no fixture' }]
+        const body = typeof answer === 'function' ? answer() : answer          // a fixture that changes with what was asked before (a publish started)
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
       })
       await ctx.route(`${DIRECTORY_API}/**`, async (r) => r.request().method() === 'OPTIONS'
@@ -235,7 +257,9 @@ try {
       await page.waitForTimeout(700)
       for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
         if (Array.isArray(step) && step[0] === 'wait') await page.waitForTimeout(step[1])
+        else if (Array.isArray(step) && step[0] === 'clicklast') { await page.getByRole(step[1], { name: step[2], exact: true }).last().click(); await page.waitForTimeout(300) }
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
+        else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }
         else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
         else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }
       }

@@ -107,6 +107,12 @@ export interface Draft {
   features?: Record<string, boolean>
 }
 
+/** What the draft holds that the phones do not have yet, against the version running now (the API compares them). `users`: added or changed; `added`: the new ones among them. */
+export interface Unpublished { changed: boolean; users: string[]; added: string[]; removed: { key: string; name: string; extension: string }[] }
+
+/** GET /phone-system/users/{key}/removal: whether the user may be taken out of the draft and, if not, the API's own sentence (and its code, for the next step to offer). */
+export interface UserRemoval { ok: boolean; code: '' | 'user_not_removable' | 'safety_user' | 'user_has_phone' | 'user_in_use' | 'voicemail_not_empty'; reason: string }
+
 export interface PhoneSystemSummary {
   id: string
   status: PhoneSystemStatus
@@ -119,6 +125,8 @@ export interface PhoneSystemSummary {
   apps: boolean
   draft: Draft
   draft_updated_at: string
+  /** Absent from an API that does not say (then nothing is marked as waiting). */
+  unpublished?: Unpublished
   problems: Problem[]
   drift: { checked_at: string | null; changed: number; missing: number; extra: { table: string; uuid: string; label: string }[] }
 }

@@ -1,11 +1,15 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { useTenant } from '../auth/TenantContext'
-import type { DraftSite, DraftUser, ImportRow, LinkBody, Linked, Ring, Site } from '../api/types'
+import { useOrgPath, useTenant } from '../auth/TenantContext'
+import type { DraftSite, DraftUser, ImportRow, LinkBody, Linked, Ring, Site, Unpublished } from '../api/types'
 import { useDraft } from '../components/draft'
-import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
+import { PublishStatus, usePublish, whyNotPublishable } from '../components/publish'
+import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
+import { plural } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 import { ImportReview } from './Setup'
+import { AddUserModal, EditUserModal, RemoveUserModal } from './UserForms'
 import { AppCell, AppModal, reaches, suggestedLinks, useAppAdmin } from './UsersApp'
 
 /** Where calls ring (docs/A1-PLAN.md D10), as the select offers it. */
@@ -29,7 +33,13 @@ export function UsersPage() {
   const base = `/tenants/${current!.id}`
   const { ps, change, saving, error, canBuild } = useDraft()
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
+  const path = useOrgPath()
+  const pub = usePublish(base, ps)
   const [importing, setImporting] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const admin = useAppAdmin(can('vox.phone.enroll'), base)
   const [managing, setManaging] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
@@ -57,6 +67,11 @@ export function UsersPage() {
   const ringable = !!ps.data?.apps && !adopted
   const ringShown = ringable || users.some(([, u]) => (u.ring ?? 'everywhere') !== 'everywhere')
   const ringProblem = Object.fromEntries((ps.data?.problems ?? []).filter((x) => /^users\.[^.]+\.ring$/.test(x.path)).map((x) => [x.path.slice(6, -5), x.message]))
+  const waiting = ps.data?.unpublished
+  const added = new Set(waiting?.added ?? [])
+  const changed = new Set(waiting?.users ?? [])
+  const whyNot = ps.data ? whyNotPublishable(ps.data, pub.inFlight) : null
+  const dialog = adding || importing || editing !== null || removing !== null
   const setRing = (id: string, u: DraftUser, ring: Ring) => change((d) => ({ ...d, users: { ...d.users, [id]: { ...u, ring } } }))
   return (
     <>
@@ -66,24 +81,39 @@ export function UsersPage() {
             Link all suggested ({suggested.length})
           </button>
         )}
-        {ps.data && canBuild && <button className="ph-btn" onClick={() => setImporting(true)}>Import users</button>}
+        {ps.data && canBuild && <button className="ph-btn ph-btn-secondary" onClick={() => setImporting(true)}>Import users</button>}
+        {ps.data && canBuild && waiting?.changed && (
+          <button className="ph-btn ph-btn-secondary" disabled={pub.busy || !!whyNot} onClick={() => void pub.publish()}>{pub.busy ? 'Publishing…' : 'Publish'}</button>
+        )}
+        {ps.data && canBuild && <button className="ph-btn" onClick={() => setAdding(true)}>Add user</button>}
       </PageHeader>
       <ErrorText>{ps.error}</ErrorText>
       <ErrorText>{linkError}</ErrorText>
+      <ErrorText>{pub.error}</ErrorText>
+      <PublishStatus version={pub.last} onDismiss={pub.dismiss} />
+      {notice && <p className="ph-hint" role="status">{notice}</p>}
+      {ps.data && waiting?.changed && !pub.last && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} overview={path('/phone-system')} />}
       {ps.loading && !ps.data && <Loading what="users" />}
       {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
-      {ps.data && users.length === 0 && <div className="ph-empty"><p>No users yet. Import them by pasting rows from a spreadsheet.</p></div>}
+      {ps.data && users.length === 0 && (
+        <div className="ph-empty">
+          <p>No users yet. {canBuild ? 'Add the first one, or import them by pasting rows from a spreadsheet.' : 'Someone who can build the phone system adds them.'}</p>
+          {canBuild && <button className="ph-btn" onClick={() => setAdding(true)}>Add user</button>}
+        </div>
+      )}
       {users.length > 0 && (
         <div className="ph-table-wrap">
           <table className={`ph-table pv-table${appShown ? ' pv-table-wide' : ''}`}>
-            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Email</th><th>Shows</th>{ringShown && <th>Where calls ring</th>}{appShown && <th>PhotonVox app</th>}</tr></thead>
+            <thead><tr><th>Name</th><th>Extension</th><th>Site</th><th>Shows</th>{ringShown && <th>Where calls ring</th>}{appShown && <th>PhotonVox app</th>}{canBuild && <th><span className="ph-sr-only">Actions</span></th>}</tr></thead>
             <tbody>
               {users.map(([id, u]) => (
                 <tr key={id}>
-                  <td data-label="Name" className="pv-who"><strong>{u.name}</strong></td>
+                  <td data-label="Name" className="pv-who"><strong>{u.name}</strong>
+                    {u.email && <small className="ph-hint pv-email">{u.email}</small>}
+                    {added.has(id) ? <> <StatusBadge tone="info">Not yet on the phones</StatusBadge></>
+                      : changed.has(id) ? <> <StatusBadge tone="info">Change not yet on the phones</StatusBadge></> : null}</td>
                   <td data-label="Extension">{u.extension}</td>
                   <td data-label="Site">{siteName[u.site] ?? '—'}</td>
-                  <td data-label="Email">{u.email ?? ''}</td>
                   <td data-label="Shows">{u.show === 'direct' && u.direct_number ? u.direct_number : 'the site’s number'}</td>
                   {ringShown && (
                     <td data-label="Calls ring">
@@ -99,14 +129,37 @@ export function UsersPage() {
                     </td>
                   )}
                   {appShown && <td data-label="App"><AppCell admin={admin} user={id} name={u.name} reached={reaches(current!.scope, u.site)} onManage={() => setManaging(id)} /></td>}
+                  {canBuild && (
+                    <td data-label="" className="pv-row-actions">
+                      <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Edit ${u.name}`} onClick={() => { setNotice(null); setEditing(id) }}>Edit</button>
+                      <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Remove ${u.name}`} onClick={() => { setNotice(null); setRemoving(id) }}>Remove</button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
-          <ErrorText>{error}</ErrorText>
-          <p className="ph-hint">Changes here reach the phones when the phone system is published (Overview).
+          {!dialog && <ErrorText>{error}</ErrorText>}
+          <p className="ph-hint">What you change here is saved as a draft. The phones get it when you publish, from the Publish button above or the Overview.
             {ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
+          {waiting && waiting.removed.length > 0 && (
+            <p className="ph-hint">Removed, and still on the phones until you publish: {waiting.removed.map((r) => `${r.name} (${r.extension})`).join(', ')}.</p>
+          )}
         </div>
+      )}
+      {adding && ps.data && (
+        <AddUserModal ps={ps.data} sites={sites.data ?? []} change={change} saving={saving} error={error} pub={pub} canEnroll={can('vox.phone.enroll')} onClose={() => setAdding(false)} />
+      )}
+      {editing !== null && ps.data?.draft.users?.[editing] && (
+        <EditUserModal id={editing} user={ps.data.draft.users[editing]} draft={ps.data.draft} change={change} saving={saving} error={error}
+          onClose={() => setEditing(null)} />
+      )}
+      {removing !== null && ps.data?.draft.users?.[removing] && (
+        <RemoveUserModal base={base} id={removing} user={ps.data.draft.users[removing]} published={!added.has(removing)} onClose={() => setRemoving(null)}
+          onRemoved={async () => {
+            setNotice(`${ps.data!.draft.users![removing].name} is removed from the draft. ${added.has(removing) ? 'Nothing on the phones changes.' : 'Their extension is deleted when you publish.'}`)
+            setRemoving(null); await ps.reload()
+          }} />
       )}
       {managed && <AppModal admin={admin} base={base} row={managed} pairable={ringable} onClose={() => setManaging(null)} />}
       {importing && ps.data && (
@@ -114,6 +167,19 @@ export function UsersPage() {
           onDone={async () => { setImporting(false); await ps.reload() }} />
       )}
     </>
+  )
+}
+
+/** The banner over the list while the draft holds changes the phones do not have: what they are, and how to send them. */
+function NotYet({ waiting, canBuild, whyNot, overview }: { waiting: Unpublished; canBuild: boolean; whyNot: string | null; overview: string }) {
+  const parts = [waiting.added.length && `${plural(waiting.added.length, 'user')} added`, waiting.users.length - waiting.added.length > 0 && `${plural(waiting.users.length - waiting.added.length, 'user')} changed`,
+    waiting.removed.length && `${plural(waiting.removed.length, 'user')} removed`].filter(Boolean)
+  return (
+    <div className="ph-banner ph-banner-info pv-notyet-banner" role="note">
+      <strong>Not yet on the phones.</strong> {parts.length ? `${parts.join(', ')}.` : 'Changes to the phone system are waiting.'}{' '}
+      {canBuild ? 'Publish sends them to the phones.' : 'Someone who can build the phone system publishes them.'}
+      {canBuild && whyNot && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open the Overview</Link></span></>}
+    </div>
   )
 }
 

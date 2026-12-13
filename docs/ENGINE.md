@@ -1173,3 +1173,33 @@ a phone (it counts its registration down, fetches what GDMS holds, registers wit
 
 **To run the proof again** (from the runner, in a checkout; the 2026-11-13 pg_dump): `engine/scratch/hfm.py up <dump>` (a minute), `engine/scratch/hfm.py run <results folder>` (about 7 minutes; prints
 which things held), `engine/scratch/hfm.py down` (everything removed). It refuses to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.
+
+## The Users page: add, edit and remove one user (2026-12-13, branch `ui/users-flow`)
+
+Connor, using Hickory Church's organization: "it doesn't seem there's an easy add user flow." Before this the Users page only imported rows pasted from a spreadsheet;
+the one-at-a-time path was hidden in Phones > Add phones ("A new user"). Nothing here reaches the engine by itself: a person changes the **draft**, and the phones get it
+at the next **publish**. The page says so (a "Not yet on the phones" mark on each user added or changed since the last publish, a banner counting what waits, and a Publish
+button in the header).
+
+- **Add user** (primary button, also in the empty page; for `vox.phone_system.build`): Name, Site (chosen already when there is one), Extension (the next free number in the
+  pattern the site already uses: Hickory's 100-108 and 701 suggest 109), Email, Direct number (the phone system's numbers nobody else shows), "Also add them to" a ring group
+  (as the import does; `everyone` by default), voicemail box on by default. The extension is checked as it is typed against the compiler's own rules (`web/src/lib/users.ts`
+  mirrors `document/validate.py` and the importer: 2-5 digits, never 0 or 9 first, no service code or 8/9 plus one, not the site's outside-line prefix, not taken by a user,
+  door station or paging group) and said in words; the API checks again on save. The save is the Users page's usual draft save (`PUT /phone-system/draft`): no parallel route.
+  Then, in the same dialog: **Publish to the phones now** (the same publish as the Overview, `components/publish.tsx`, with its progress read every 3 seconds and its result:
+  waiting, publishing, on the phones with its test calls, or failed with why) and **Add a phone for <name>**, which opens Phones > Add phones with the site and the person chosen
+  (`phones/add?site=<id>&user=<key>`). That button waits for the publish: Add phones lists only users in the published phone system. A person without `vox.phone.enroll`
+  is told an admin adds the phone; a phone system with problems says why it cannot be published and links to the Overview.
+- **Edit** (row action): name, email, direct number, voicemail on or off. **The extension is not changeable here**, on purpose: a phone enrolled or adopted for it is set up
+  for that number and would have to be re-provisioned; the dialog says to add a new user and remove this one.
+- **Remove** (row action): the dialog first asks `GET /phone-system/users/{key}/removal`, then says what the next publish does (the extension and voicemail box are deleted
+  and the number can be used again; for a user never published, nothing on the phones changes). `DELETE /phone-system/users/{key}` takes the user out of the draft and refuses
+  (409, with a sentence; `phones/rules.py` `user_removal_refusal`, a critical module): an extension that was there before PhotonVox (`enroll.original_extension`: Hickory's
+  100-108 and 701), a safety line (`is_safety`), a user with a phone (added here or adopted: "Remove the phone first", linking to Phones), a user the draft still names (the
+  compiler's own `unknown_user` and `unknown_voicemail` for the draft without them, minus what it already found, said as "the ring group “everyone”", "the number “+1…”", "the menu",
+  "the door station", "the paging group", linking to Call flows), and a published user whose voicemail box holds messages (as a phone's removal with its user refuses). Both routes
+  need `vox.phone_system.build` at the user's site; another organization's user, or one at a site the person cannot build at, reads as "no such user".
+- **What waits** is the summary's new `unpublished` (`changed`, `users`, `added`, `removed`): the draft compared with the version running now (not with a version still being
+  published), `protections` left out as it is Photon staff's.
+- **Not done:** removing a user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
+  extension; the removal of a published user whose box cannot be read is allowed (as in a phone's removal).

@@ -22,7 +22,9 @@ from app.document import clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document
 from app.document.validate import problems
 from app.engine import service
-from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.phones import enroll, rules
+from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
@@ -71,6 +73,24 @@ def _version(v: PhoneSystemVersion) -> Dict[str, Any]:
                                   for r in results if not r["ok"]]}}
 
 
+def _as_published(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A document as it is compared with another: validated (so defaults are filled in the same way on both sides) and without `protections`, which
+    is Photon staff's and never a customer's change."""
+    return {k: v for k, v in Document.model_validate(raw or {"version": 1}).model_dump(mode="json").items() if k != "protections"}
+
+
+def _unpublished(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
+    """What the draft holds that is not on the phones yet, against the version running now: whether anything differs, which users were added or
+    changed (`added`: the new ones among them), and which were taken out (still on the phones until the next publish). A version being published does not count until it is running."""
+    live = _live(db, ps)
+    now, then = _as_published(ps.draft), _as_published(live.document if live else None)
+    before = then["users"]
+    return {"changed": now != then,
+            "users": [k for k, u in now["users"].items() if before.get(k) != u],
+            "added": [k for k in now["users"] if k not in before],
+            "removed": [{"key": k, "name": u["name"], "extension": u["extension"]} for k, u in before.items() if k not in now["users"]]}
+
+
 def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
     doc = Document.model_validate(ps.draft)
     drift = ps.drift or {}
@@ -81,6 +101,7 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             # The engine serves the PhotonVox app (it has a gateway): only then is where calls ring a choice (D10; A1 lands dormant, §1).
             "apps": service.serves_apps(instance),
             "published_version": ps.published_version, "draft": ps.draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
+            "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),
             "drift": {"checked_at": drift.get("checked_at"), "changed": len(drift.get("changed", [])), "missing": len(drift.get("missing", [])),
                       "extra": drift.get("extra", [])}}
@@ -224,6 +245,60 @@ def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Ses
     ps.draft, ps.draft_updated_at = document, utcnow()
     db.commit()
     return out
+
+
+# ---- taking one user out of the draft ----
+
+def _user_of(ctx: Ctx, ps: PhoneSystem, key: str) -> Any:
+    """The draft's user, if this person may build at their site; otherwise the same "no such user" as a user that is not there."""
+    doc = _document(ps.draft)
+    user = doc.users.get(key)
+    if user is None or not ctx.can(BUILD, uuid.UUID(user.site)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_user", "detail": "There is no such user."})
+    return user
+
+
+def _removal(db: Session, ps: PhoneSystem, key: str, user: Any, connect: service.Connect) -> rules.UserRemoval:
+    """What the rules need to know about taking this user out of the draft (rules.user_removal_refusal): where the draft would still name them
+    (the compiler's own check of the draft without them, minus what it already found), their phones, and (for a user already published) their voicemail box."""
+    draft = ps.draft
+    without = {**draft, "users": {k: v for k, v in draft["users"].items() if k != key}}
+    now = {(p["path"], p["code"]) for p in _problems(db, ps, _document(draft))}
+    found = [p for p in _problems(db, ps, _document(without)) if p["code"] in ("unknown_user", "unknown_voicemail") and (p["path"], p["code"]) not in now]
+    models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == ps.id, Phone.user_key == key, Phone.state != "removed")).all()]
+    live = _live(db, ps)
+    published = live is not None and key in (live.document.get("users") or {})
+    messages = enroll.voicemail_messages(db, ps, user.extension, connect, _instance(ps)) if published else None
+    return rules.UserRemoval(original_extension=enroll.original_extension(ps, user.extension), safety_user=rules.is_safety(user.name, models),
+                             has_phone=bool(models), used_by=tuple(dict.fromkeys(rules.where_used(p["path"]) for p in found)), voicemail_messages=messages)
+
+
+@router.get("/phone-system/users/{key}/removal")
+def user_removal(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
+                 connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+    """Whether this user may be removed now and, if not, why (the Remove dialog asks before it offers the button). Changes nothing."""
+    ps = _ps(db, ctx)
+    refused = rules.user_removal_refusal(_removal(db, ps, key, _user_of(ctx, ps, key), connect))
+    return {"ok": refused is None, "code": refused[1] if refused else "", "reason": refused[2] if refused else ""}
+
+
+@router.delete("/phone-system/users/{key}")
+def remove_user(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
+                connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+    """Take a user out of the draft. Nothing reaches the phones until the next publish, which deletes their extension and voicemail box. Refused (409,
+    with the sentence) for an extension that was there before PhotonVox, a safety line, a user with a phone, a user the draft still names (a ring group,
+    a menu, a number, a door or paging group) and a published user whose voicemail box holds messages: the same care a phone's removal with its user takes."""
+    ps = _ps(db, ctx)
+    user = _user_of(ctx, ps, key)
+    refused = rules.user_removal_refusal(_removal(db, ps, key, user, connect))
+    if refused:
+        raise HTTPException(refused[0], {"code": refused[1], "detail": refused[2]})
+    doc = _kept(_document({**ps.draft, "users": {k: v for k, v in ps.draft["users"].items() if k != key}}), _stored(ps.draft))
+    _allowed(ctx, ps.draft, doc)
+    ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
+    audit.record(db, **_who(ctx), action="phone_system.user_removed", target_type="phone_system", target_id=ps.id, user=key, extension=user.extension)
+    db.commit()
+    return _summary(db, ps)
 
 
 # ---- templates and bulk import ----

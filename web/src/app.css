@@ -29,6 +29,7 @@
   .pv-table-wide td::before { content: attr(data-label); float: left; margin-left: -6.5rem; width: 6rem; color: var(--text-dim); }
   .pv-table-wide td.pv-who { padding-left: 0; padding-bottom: 0.5rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
   .pv-table-wide td.pv-who::before, .pv-table-wide td[data-label=""]::before { content: none; }
+  .pv-table-wide td[data-label=""] { padding-left: 0; }
   .pv-table-wide td:empty { display: none; }
 }
 
@@ -49,6 +50,14 @@
 .pv-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }
 .pv-paste { width: 100%; min-height: 8rem; font-family: var(--font-mono, monospace); }
+
+/* A user's row actions (Edit, Remove): side by side, never broken or clipped; in a card they sit together on the card's last line. */
+.pv-row-actions { white-space: nowrap; }
+.pv-readonly { color: var(--text-dim); }
+.pv-email { display: block; overflow-wrap: break-word; }
+.pv-row-actions .ph-btn + .ph-btn { margin-left: 0.25rem; }
+.pv-publish { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.75rem 0; }
+.pv-notyet-banner { margin: 0.75rem 0; }
 
 /* Where a user's calls ring (pages/Users.tsx): a compact select in its table cell, and the app-only note on its own line under it. */
 .pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; }

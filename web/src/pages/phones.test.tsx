@@ -157,6 +157,27 @@ describe('progress and hints', () => {
 })
 
 describe('adding phones', () => {
+  it('arrives from the Users page with the site and the person chosen already, and adds the phone for them', async () => {
+    const routes = { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(), [`POST ${B}/phones`]: () => card({ state: 'enrolling' }) }
+    const { calls } = renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes, route: '/add?site=s1&user=u-ada' })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    expect(screen.getByRole('combobox', { name: 'User' })).toHaveValue('u-ada')
+    await confirmAddress()
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ site_id: 's1', assign: { kind: 'user', user: 'u-ada' } })
+    expect(calls.some((c) => c.path === `${B}/phones/setup?site_id=s1`)).toBe(true)
+  })
+
+  it('a person who is not on this site’s list is not added: the choice is asked for again', async () => {
+    const routes = { [`GET ${B}/phones/setup?site_id=s1`]: SETUP(), [`GET ${B}/phones/setup`]: SETUP() }
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes, route: '/add?site=s1&user=u-nobody' })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    await confirmAddress()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+  })
+
   it('says the 911 rule before any scan, and offers nothing at a site without a validated address', async () => {
     localStorage.setItem('pv.phones.site.t1', 's2')
     renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup?site_id=s2`]: SETUP({ site: 's2', users: [] }) } })

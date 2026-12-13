@@ -1,13 +1,28 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const dialog = useRef<HTMLDivElement>(null)
+  // What had the focus before the dialog opened (read during the first render, before a field that asks for focus takes it).
+  const [before] = useState(() => document.activeElement as HTMLElement | null)
+  // Tab stays inside the dialog: from the last control it goes to the first, and Shift+Tab the other way (the page behind is not reachable).
+  const keepFocus = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab') return
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    const first = items[0]
+    const last = items[items.length - 1]
+    if (!first) { e.preventDefault(); return }
+    const at = document.activeElement
+    if (e.shiftKey && (at === first || at === e.currentTarget)) { e.preventDefault(); last.focus() }
+    else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
+  }
   // Keyboard and screen-reader users land in the dialog when it opens and go back to what they were on when it closes.
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
-    dialog.current?.focus()
+    // A field that asked for focus (autoFocus) keeps it; otherwise the dialog itself takes it.
+    if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus()
     return () => before?.focus?.()
-  }, [])
+  }, [before])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
@@ -15,7 +30,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   }, [onClose])
   return (
     <div className="ph-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={dialog} tabIndex={-1} className={`ph-modal${wide ? ' ph-modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={dialog} tabIndex={-1} className={`ph-modal${wide ? ' ph-modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} onKeyDown={keepFocus}>
         <div className="ph-modal-header">
           <h2>{title}</h2>
           <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={onClose} aria-label="Close">✕</button>
