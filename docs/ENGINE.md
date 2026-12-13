@@ -832,7 +832,7 @@ What each writes on HUEPC's engine, exactly (the dry run's `would_write`, equal 
 The 10 changed rows are the 911 change's: `v_dialplans` Emergency-911 `dialplan_enabled` off and the XML of `photonvox.block`, `.emergency`,
 `.national`, `.service`, `.toll_free`; `v_dialplan_details` the destination pattern of the four that have one. The 18 new are one route's: a
 `v_dialplans` row (`photonvox.information`, or `photonvox.directory`) and its 17 `v_dialplan_details`. The numbers before the 411 split
-(one switch for five): 28 rows and 23 / 36 forms for E2, 18 new and 10 / 49 for E4; the four forms of 411 are the difference. No extension,
+(one switch for five): 28 rows and 23 / 36 forms for E2, 18 new and 10 / 49 for E4; the two forms of 411 (411 and 9411) are the difference. No extension,
 voicemail, number, menu, ring group or time condition row is touched, and turning 411 on or off changes **no row of the information route**.
 
 ### Where each form goes, before and after (the one change, 411 off; FreeSWITCH's dial plan log, a SIPp phone as extension 101)

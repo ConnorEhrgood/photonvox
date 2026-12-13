@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select, text
 from app.db import SystemSession
 from app.engine import service
 from app.engine.fusionpbx import KEYS
-from app.models import CarrierRequest, EmergencyNumber, EngineObject, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion
+from app.models import AuditLog, CarrierRequest, EmergencyNumber, EngineObject, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion
 from app.routes import platform
 from tests import takeover_fixture as F
 from tests.api.conftest import auth
@@ -719,6 +719,14 @@ def test_the_n11_numbers_dry_run_applied_published_kept_by_a_readoption_and_undo
     # Off in the draft again, with the switches given: the same plan as before it was ever on.
     assert run_("protect-apply", world.a, "--information", "off", "--directory-assistance", "off")["information"] == {"was": False, "now": False}
     assert run_("publish", world.a, "off")["state"] == "ready" and undated(eng) == kept
+    # The audit record of each protect-apply names the switches given (who turned 411 on is the costly fact), and a switch given as off is recorded as off.
+    assert run_("protect-apply", world.a, "--information", "on", "--directory-assistance", "on")["directory_assistance"] == {"was": False, "now": True}
+    with SystemSession() as s:
+        details = [a.detail for a in s.execute(select(AuditLog).where(AuditLog.action == "phone_system.protect_apply").order_by(AuditLog.id)).scalars()]
+    assert [{k: d[k] for k in ("information", "directory_assistance") if k in d} for d in details[-6:]] == [
+        {"information": True}, {"information": True}, {"directory_assistance": True}, {"directory_assistance": False},
+        {"information": False, "directory_assistance": False}, {"information": True, "directory_assistance": True}]
+    assert all(d["retire"] == [] for d in details[-6:]) and "directory_assistance" not in details[0]
     with pytest.raises(SystemExit, match="on or off"):
         run_("protect", world.a, "101", "--information", "maybe")
     with pytest.raises(SystemExit, match="on or off"):
