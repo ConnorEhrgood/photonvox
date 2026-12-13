@@ -23,6 +23,8 @@ SITE_AWARE = {
     ("POST", T + "/phone-system/draft/template"): "a site where they may build, then policy.refusal",
     ("POST", T + "/phone-system/draft/clone"): "policy.refusal",
     ("POST", T + "/phone-system/import"): "a site where they may build, then policy.refusal",
+    ("GET", T + "/phone-system/users/{key}/removal"): "404 for a user at a site where they may not build",
+    ("DELETE", T + "/phone-system/users/{key}"): "404 for a user at a site where they may not build, then policy.refusal",
     ("POST", T + "/sites/{site_id}/emergency-locations"): "the capability at the named site",
     ("GET", T + "/emergency"): "only the sites where they may view",
     ("GET", T + "/numbers"): "the organization's assigned numbers (needed to give one to their site)",

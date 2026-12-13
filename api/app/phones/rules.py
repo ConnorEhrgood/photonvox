@@ -101,6 +101,7 @@ class Choice:
     can_build: bool = False         # the person holds vox.phone_system.build at the site (for a new user)
     safety_user: bool = False       # the user is a safety line (is_safety): no second phone
     user_leaving: bool = False      # the user is being removed with their phone (a removal with the user is queued or stopped)
+    removal_pending: bool = False   # the user was taken off the Users page (out of the draft) and that is not published yet: the next publish deletes their extension
     address_unknown: bool = False   # the user's 911 calls show their own number and PhotonVox cannot name the address it is registered at
 
 
@@ -123,6 +124,9 @@ def enroll_refusal(f: Facts, mac_taken: bool, c: Choice, location_confirmed: boo
                     "and silence it, so it is not added here. Ask Photon.")
         if c.user_leaving:
             return (409, "user_leaving", "This user is being removed together with their phone. Add a phone for them once that has finished, or choose another user.")
+        if c.removal_pending:
+            return (409, "user_removal_pending", "This user was removed on the Users page, and the removal is not published yet: the next publish takes their extension off the "
+                    "phone system, and a phone on it would stop working. Choose another user.")
         if c.address_unknown:
             return (409, "address_unknown", "A 911 call from this user shows their own number, and PhotonVox cannot tell which address that number is registered at. "
                     "Ask Photon before adding a phone for them.")
@@ -171,4 +175,56 @@ def removal_refusal(r: Removal) -> Optional[Refusal]:
         return (409, "user_in_use", "Another phone uses this user's extension. Remove the phone alone, or the other phone first.")
     if r.user_in_document and r.user_problem:
         return (409, "user_in_use", f"The user cannot be removed: {r.user_problem}")
+    return None
+
+
+@dataclass(frozen=True)
+class UserRemoval:
+    """What the Users page's Remove found about one user of the draft (the user is only taken out of the draft: the extension and voicemail leave the
+    engine when the phone system is next published)."""
+    original_extension: bool        # the extension was there before PhotonVox (taken over from the hand-built domain)
+    safety_user: bool               # a safety line (is_safety): an elevator or alarm adapter, or a user named for what it is
+    has_phone: bool                 # a phone (added here or adopted) is on this user and not removed yet
+    used_by: Tuple[str, ...]        # where the rest of the draft still names them, in words ("the ring group “everyone”")
+    voicemail_messages: Optional[int]   # messages in their box on the engine (None: not published yet, or not readable)
+
+
+def where_used(path: str) -> str:
+    """Where in the document a path points, in words: "groups.everyone.members.2" is "the ring group “everyone”". Any other path is read as it is."""
+    kind, _, rest = path.partition(".")
+    name = rest.split(".")[0]
+    words = {"numbers": "the number", "menus": "the menu", "groups": "the ring group", "doors": "the door station", "pages": "the paging group"}
+    return f"{words[kind]} “{name}”" if kind in words else path
+
+
+def user_removal_refusal(r: UserRemoval) -> Optional[Refusal]:
+    """Whether this user may be taken out of the draft, and if not why. Every refusal is about not hurting something that was there before, that
+    a phone is using, or that the rest of the phone system still names (the same rules a phone's removal with its user applies, `removal_refusal`)."""
+    if r.original_extension:
+        return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. Ask Photon.")
+    if r.safety_user:
+        return (409, "safety_user", "This is a safety line (an elevator or alarm adapter). Taking it off the phone system could silence it, so it is not removed here. Ask Photon.")
+    if r.has_phone:
+        return (409, "user_has_phone", "This user has a phone. Remove the phone first (Phones), then remove the user.")
+    if r.used_by:
+        return (409, "user_in_use", f"This user is still used by {', '.join(r.used_by)}. Take them out of there first (Call flows), then remove them.")
+    if r.voicemail_messages:
+        return (409, "voicemail_not_empty", box_not_empty("The user", r.voicemail_messages))
+    return None
+
+
+def box_not_empty(who: str, messages: int) -> str:
+    """The sentence for a voicemail box that still holds messages when its user would leave (the phone system deletes the box, never its messages)."""
+    return (f"{who}'s voicemail box still has {messages} message{'' if messages == 1 else 's'}. Have them listen to or delete the messages on their phone "
+            "first, then try again. If that is not possible, ask Photon.")
+
+
+def dropped_user_refusal(name: str, has_phone: bool, messages: Optional[int]) -> Optional[Refusal]:
+    """Whether a version that no longer has this user (the live one has) may go to the phones: not while a phone is on them, and not while their voicemail
+    box holds messages. The same two facts the Remove button checks, asked again at the publish, because they change between the two."""
+    if has_phone:
+        return (409, "user_has_phone", f"{name} has a phone, and this version takes them off the phone system, which would stop that phone working. "
+                "Remove the phone first (Phones), then publish.")
+    if messages:
+        return (409, "voicemail_not_empty", box_not_empty(name, messages))
     return None

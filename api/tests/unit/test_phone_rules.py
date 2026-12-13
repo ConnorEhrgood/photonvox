@@ -126,3 +126,64 @@ def test_removing_the_user_too_is_allowed_only_for_a_user_the_enrollment_added_n
     assert rules.removal_refusal(removal(with_user=True)) is None
     assert rules.removal_refusal(removal(with_user=True, user_in_document=False, user_problem="stale")) is None       # already out of the document
     assert "never removed" in rules.removal_refusal(removal(with_user=True, original_extension=True))[2]
+
+
+# ---- taking a user out of the draft (the Users page's Remove) ----
+
+FREE = rules.UserRemoval(original_extension=False, safety_user=False, has_phone=False, used_by=(), voicemail_messages=None)
+
+
+def gone(**kw):
+    return rules.UserRemoval(**{**FREE.__dict__, **kw})
+
+
+def test_a_user_nothing_holds_may_be_removed():
+    assert rules.user_removal_refusal(FREE) is None
+    assert rules.user_removal_refusal(gone(voicemail_messages=0)) is None            # an empty box is no reason
+
+
+@pytest.mark.parametrize("kw,code", [
+    ({"original_extension": True}, "user_not_removable"), ({"safety_user": True}, "safety_user"), ({"has_phone": True}, "user_has_phone"),
+    ({"used_by": ("the ring group “everyone”",)}, "user_in_use"), ({"voicemail_messages": 3}, "voicemail_not_empty")])
+def test_each_thing_that_holds_a_user_refuses_with_its_own_sentence(kw, code):
+    r = rules.user_removal_refusal(gone(**kw))
+    assert r is not None and r[0] == 409 and r[1] == code and r[2].endswith(".")
+
+
+def test_the_oldest_reason_is_said_first():
+    held = {"original_extension": True, "safety_user": True, "has_phone": True, "used_by": ("the number “+1”",), "voicemail_messages": 2}
+    free = {"original_extension": False, "safety_user": False, "has_phone": False, "used_by": (), "voicemail_messages": None}
+    codes = []
+    while held:
+        codes.append(rules.user_removal_refusal(gone(**{**free, **held}))[1])
+        held.pop(next(iter(held)))
+    assert codes == ["user_not_removable", "safety_user", "user_has_phone", "user_in_use", "voicemail_not_empty"]
+
+
+def test_the_phone_and_the_groups_are_named_in_the_sentences():
+    assert "Remove the phone first" in rules.user_removal_refusal(gone(has_phone=True))[2]
+    said = rules.user_removal_refusal(gone(used_by=("the ring group “everyone”", "the menu “main”")))[2]
+    assert "the ring group “everyone”, the menu “main”" in said and "Call flows" in said
+
+
+@pytest.mark.parametrize("path,want", [
+    ("groups.everyone.members.2", "the ring group “everyone”"), ("groups.everyone.then", "the ring group “everyone”"),
+    ("numbers.+17245550100.open", "the number “+17245550100”"), ("menus.main.options.1", "the menu “main”"), ("menus.main.timeout", "the menu “main”"),
+    ("doors.front.open", "the door station “front”"), ("pages.all.members.0", "the paging group “all”"), ("sites.x.caller_id", "sites.x.caller_id")])
+def test_where_a_user_is_still_named_is_said_in_words(path, want):
+    assert rules.where_used(path) == want
+
+
+def test_a_user_taken_off_the_users_page_is_not_given_a_phone():
+    refused = rules.enroll_refusal(OK, False, rules.Choice(kind="user", user_exists=True, user_site_matches=True, removal_pending=True), True)
+    assert refused is not None and refused[:2] == (409, "user_removal_pending") and "not published yet" in refused[2]
+    assert rules.enroll_refusal(OK, False, rules.Choice(kind="user", user_exists=True, user_site_matches=True), True) is None
+
+
+def test_a_version_that_drops_a_user_is_refused_under_a_phone_or_over_messages_and_not_otherwise():
+    assert rules.dropped_user_refusal("Cy", True, None)[:2] == (409, "user_has_phone")
+    assert rules.dropped_user_refusal("Cy", True, 4)[1] == "user_has_phone"            # the phone first
+    one, many = rules.dropped_user_refusal("Cy", False, 1), rules.dropped_user_refusal("Cy", False, 3)
+    assert one[1] == many[1] == "voicemail_not_empty" and "has 1 message." in one[2] and "has 3 messages." in many[2]
+    assert "adapter" not in one[2]
+    assert rules.dropped_user_refusal("Cy", False, 0) is None and rules.dropped_user_refusal("Cy", False, None) is None

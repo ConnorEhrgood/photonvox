@@ -22,7 +22,9 @@ from app.document import clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document
 from app.document.validate import problems
 from app.engine import service
-from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.phones import enroll, rules
+from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
@@ -71,6 +73,35 @@ def _version(v: PhoneSystemVersion) -> Dict[str, Any]:
                                   for r in results if not r["ok"]]}}
 
 
+def _as_published(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A document as it is compared with another: validated (so defaults are filled in the same way on both sides) and without `protections`, which
+    is Photon staff's and never a customer's change."""
+    return {k: v for k, v in Document.model_validate(raw or {"version": 1}).model_dump(mode="json").items() if k != "protections"}
+
+
+def _unpublished(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
+    """What the draft holds that is not on the phones yet, against the version running now: whether anything differs, which users were added or
+    changed (`added`: the new ones among them), which were taken out (still on the phones until the next publish), and `other`: which other parts of the
+    document differ (a publish sends the whole draft, so the Users page says so). A version being published does not count until it is running."""
+    live = _live(db, ps)
+    now, then = _as_published(ps.draft), _as_published(live.document if live else None)
+    before = then["users"]
+    edge = set(now["users"]) ^ set(before)          # added or removed: their place in a ring group or paging group is their own change, not another one
+
+    def parts(d: Dict[str, Any]) -> Dict[str, Any]:
+        out = {k: v for k, v in d.items() if k not in ("users", "version")}
+        for part in ("groups", "pages"):
+            out[part] = {k: {**v, "members": [m for m in v["members"] if m not in edge]} for k, v in d[part].items()}
+        return out
+    mine, theirs = parts(now), parts(then)
+    return {"changed": now != then,
+            # What else the next publish sends, besides users: the parts of the document (menus, numbers, hours...) that differ from the live version.
+            "other": sorted(k for k in mine if mine[k] != theirs.get(k)),
+            "users": [k for k, u in now["users"].items() if before.get(k) != u],
+            "added": [k for k in now["users"] if k not in before],
+            "removed": [{"key": k, "name": u["name"], "extension": u["extension"]} for k, u in before.items() if k not in now["users"]]}
+
+
 def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
     doc = Document.model_validate(ps.draft)
     drift = ps.drift or {}
@@ -81,6 +112,7 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             # The engine serves the PhotonVox app (it has a gateway): only then is where calls ring a choice (D10; A1 lands dormant, §1).
             "apps": service.serves_apps(instance),
             "published_version": ps.published_version, "draft": ps.draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
+            "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),
             "drift": {"checked_at": drift.get("checked_at"), "changed": len(drift.get("changed", [])), "missing": len(drift.get("missing", [])),
                       "extra": drift.get("extra", [])}}
@@ -115,6 +147,9 @@ def create_phone_system(ctx: Ctx = Depends(require(BUILD)), db: Session = Depend
 
 class DraftIn(BaseModel):
     document: Dict[str, Any]
+    # The draft's `draft_updated_at` as the page loaded it: when it is sent and the draft has changed since (another admin, another tab, a removal), the save is
+    # refused instead of putting the page's older copy over the newer one. Absent: saved as it always was.
+    based_on: Optional[str] = None
 
 
 def _allowed(ctx: Ctx, old_raw: Dict[str, Any], new: Document) -> None:
@@ -148,6 +183,9 @@ def _document(raw: Dict[str, Any]) -> Document:
 def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Save the draft. Problems (an unvalidated address, a dangling reference) do not stop saving; they stop publishing."""
     ps = _ps(db, ctx)
+    if body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
+                            "Nothing was saved: the page now shows their version. Make your change again."})
     doc = _kept(_document(body.document), _stored(ps.draft))
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
@@ -157,13 +195,13 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
 
 
 @router.post("/phone-system/publish", status_code=202)
-def publish_draft(ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def publish_draft(ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """Queue the draft for publishing. Refused while it has problems or another version is still being published."""
     ps = _ps(db, ctx)
-    return _queue(db, ctx, ps, ps.draft, "")
+    return _queue(db, ctx, ps, ps.draft, "", connect)
 
 
-def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], note: str) -> Dict[str, Any]:
+def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], note: str, connect: service.Connect) -> Dict[str, Any]:
     busy = service.busy(db, ps)
     if busy:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": f"Version {busy.number} is still being published."})
@@ -174,6 +212,10 @@ def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], not
     except CompileError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "not_publishable", "detail": str(e),
                             "problems": [{"path": p.path, "code": p.code, "message": p.message} for p in e.problems]})
+    # A user the document drops is deleted from the phones with their voicemail box: not under a phone, not over messages (the worker asks again).
+    refused = service.dropped_refusal(db, ps, doc, connect, _instance(ps))
+    if refused:
+        raise HTTPException(refused[0], {"code": refused[1], "detail": refused[2]})
     v = service.queue(db, ps, document, ctx.who.id, ctx.who.label, note)
     db.flush()
     audit.record(db, **_who(ctx), action="phone_system.publish_requested", target_type="phone_system", target_id=ps.id, version=v.number, note=note)
@@ -210,7 +252,7 @@ def versions(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depend
 
 
 @router.post("/phone-system/versions/{number}/restore", status_code=202)
-def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """Undo: publish an earlier version's document again, as a new version. The draft becomes that document too, so the builder shows it."""
     ps = _ps(db, ctx)
     old = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == number)).scalar_one_or_none()
@@ -220,10 +262,89 @@ def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Ses
     live = _live(db, ps)
     document = {**old.document, "protections": _stored(live.document if live else ps.draft)}
     _allowed(ctx, {**(ps.draft or {"version": 1}), "protections": document["protections"]}, _document(document))
-    out = _queue(db, ctx, ps, document, f"restored from version {number}")
+    out = _queue(db, ctx, ps, document, f"restored from version {number}", connect)
     ps.draft, ps.draft_updated_at = document, utcnow()
     db.commit()
     return out
+
+
+# ---- taking one user out of the draft ----
+
+def _user_of(ctx: Ctx, ps: PhoneSystem, key: str) -> Any:
+    """The draft's user, if this person may build at their site; otherwise the same "no such user" as a user that is not there."""
+    doc = _document(ps.draft)
+    user = doc.users.get(key)
+    if user is None or not ctx.can(BUILD, uuid.UUID(user.site)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_user", "detail": "There is no such user."})
+    return user
+
+
+def _published_user(db: Session, ps: PhoneSystem, key: str) -> bool:
+    live = _live(db, ps)
+    return live is not None and key in (live.document.get("users") or {})
+
+
+def _without(db: Session, ps: PhoneSystem, key: str) -> Dict[str, Any]:
+    """The draft with this user out of it. A user who was never published is only in the draft, so their ring group memberships (put there when they were added)
+    go with them; a published user stays named by every group, menu, number, door and paging group that names them, and that stops the removal."""
+    draft = ps.draft
+    out = {**draft, "users": {k: v for k, v in draft["users"].items() if k != key}}
+    if not _published_user(db, ps, key) and draft.get("groups"):
+        out["groups"] = {g: {**v, "members": [m for m in v.get("members", []) if m != key]} for g, v in draft["groups"].items()}
+    return out
+
+
+def _removal(db: Session, ps: PhoneSystem, key: str, user: Any, connect: service.Connect) -> rules.UserRemoval:
+    """What the rules need to know about taking this user out of the draft (rules.user_removal_refusal): where the draft would still name them
+    (the compiler's own check of the draft without them, minus what it already found), their phones, and (for a user already published) their voicemail box."""
+    now = {(p["path"], p["code"]) for p in _problems(db, ps, _document(ps.draft))}
+    found = [p for p in _problems(db, ps, _document(_without(db, ps, key))) if p["code"] in ("unknown_user", "unknown_voicemail") and (p["path"], p["code"]) not in now]
+    models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == ps.id, Phone.user_key == key, Phone.state != "removed")).all()]
+    published = _published_user(db, ps, key)
+    messages = enroll.voicemail_messages(db, ps, user.extension, connect, _instance(ps)) if published else None
+    return rules.UserRemoval(original_extension=enroll.original_extension(ps, user.extension), safety_user=rules.is_safety(user.name, models),
+                             has_phone=bool(models), used_by=tuple(dict.fromkeys(rules.where_used(p["path"]) for p in found)), voicemail_messages=messages)
+
+
+def _removed(ctx: Ctx, ps: PhoneSystem, key: str, db: Session) -> Document:
+    """The document without the user, as this person may save it (a ring group's members are the whole organization's, not a site's)."""
+    doc = _kept(_document(_without(db, ps, key)), _stored(ps.draft))
+    _allowed(ctx, ps.draft, doc)
+    return doc
+
+
+@router.get("/phone-system/users/{key}/removal")
+def user_removal(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
+                 connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+    """Whether this user may be removed now and, if not, why (the Remove dialog asks before it offers the button). Changes nothing."""
+    ps = _ps(db, ctx)
+    refused = rules.user_removal_refusal(_removal(db, ps, key, _user_of(ctx, ps, key), connect))
+    if refused is None:
+        try:
+            _removed(ctx, ps, key, db)
+        except HTTPException as e:
+            refused = (e.status_code, e.detail["code"], e.detail["detail"])
+    return {"ok": refused is None, "code": refused[1] if refused else "", "reason": refused[2] if refused else ""}
+
+
+@router.delete("/phone-system/users/{key}")
+def remove_user(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
+                connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+    """Take a user out of the draft. Nothing reaches the phones until the next publish, which deletes their extension and voicemail box (and asks again
+    whether a phone or messages hold them). Refused (409, with the sentence) for an extension that was there before PhotonVox, a safety line, a user with a
+    phone, a user the draft still names (a menu, a number, a door or paging group, or a ring group for a user who was already published) and a published
+    user whose voicemail box holds messages: the same care a phone's removal with its user takes. A user who was never published is taken out of their ring
+    groups with it (they are only in the draft)."""
+    ps = _ps(db, ctx)
+    user = _user_of(ctx, ps, key)
+    refused = rules.user_removal_refusal(_removal(db, ps, key, user, connect))
+    if refused:
+        raise HTTPException(refused[0], {"code": refused[1], "detail": refused[2]})
+    doc = _removed(ctx, ps, key, db)
+    ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
+    audit.record(db, **_who(ctx), action="phone_system.user_removed", target_type="phone_system", target_id=ps.id, user=key, extension=user.extension)
+    db.commit()
+    return _summary(db, ps)
 
 
 # ---- templates and bulk import ----

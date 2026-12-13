@@ -1254,3 +1254,37 @@ Twenty-four confirmed findings of the review (one high, ten medium, thirteen low
   customer's dump copy on LXC 800 are removed (`hfm.py down`), and the result files with them.
 - **Tests, on the branch** (`VOX_TEST_PROJECT=photonvox-test-hfmfix`, with coverage): the whole API suite **2698 passed, 10 skipped**, every critical module at 100% line and branch (`rules.py`, `enroll.py`, `passwords.py`,
   `convert.py`, `routes/phones.py` among them); the web suite 623 passed and `npm run build` clean; `engine/tests/test_hfm.py` 36 and the runbook, N411 and prefix-911 tests 40 passed; `scripts/tests/test_lxc800_guards.sh` 60 cases.
+
+## 2026-12-13 - The Users page: add, edit and remove one user (branch `ui/users-flow`, from main at d3d50e4; not merged, not deployed)
+
+Connor, on Hickory Church's organization: "it doesn't seem there's an easy add user flow", for a demo next week. Built in `photonvox-wt/uflow`. Production (CT 600, the production
+Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test project `photonvox-test-uflow` (taken down after each run). Design: ENGINE.md "The Users page".
+
+- **API:** the summary says what waits (`unpublished`: changed, users, added, removed); `GET /phone-system/users/{key}/removal` and `DELETE /phone-system/users/{key}`; the rule is
+  `phones/rules.py` `user_removal_refusal` and `where_used` (critical, 100%). Tests: `tests/api/test_users_flow.py`, `test_users_flow_taken.py` (Hickory's shape: its original extensions
+  refuse, a new one goes), `tests/unit/test_phone_rules.py`, and the route registries (`test_site_scope.py`, `test_tenants.py`).
+- **Web:** Add user (validation in words, next free extension, then publish now with progress, then Add a phone for them), Edit, Remove (checked before offered), a "Not yet on the phones"
+  mark per user, a banner and a header Publish; `components/publish.tsx` holds the publish the Overview and the page share; the dialog now keeps Tab inside it and gives focus back to the
+  button that opened it; Add phones takes `?site=&user=`; the Email column moved under the name to make room for the row actions. Vitest: 674 (was 624).
+- **Screenshots** (`node scripts/screenshots.mjs users-flow`, fixtures `web/scripts/fixtures/users-flow.mjs`) at 1440x900, 820x1180 and 390x844 in `web/screenshots/` (git-ignored).
+- **Decisions for Connor:** a user who is still in a ring group (the dialog adds new users to `everyone`, as the import does) cannot be removed until Call flows takes them out, as the
+  brief says; an extension cannot be changed in Edit; "Add a phone" waits for the publish because Add phones lists published users only.
+
+### Users page review fixes (same branch, 2026-12-13)
+
+The review of the branch (confirmed findings: 3 medium for correctness, 4 medium and 5 low for accessibility, 3 for tests, the rest low) is fixed:
+
+- **A user removed from the draft is not published out from under a phone or messages.** Remove only edits the draft, so the publish asks again (`service.dropped_refusal`, in the request that queues it and in the worker before it writes):
+  a version that drops a user the live one has is refused (409 / failed with the sentence) while a phone that is not being removed is on them, or their voicemail box holds messages. Adding a phone
+  for a user taken off the page and not yet published is refused (`user_removal_pending`, `rules.Choice.removal_pending`). The voicemail sentence no longer says "adapter".
+- **The page says what else a publish sends**: `unpublished.other` names the parts besides users that differ (menus, numbers, hours, ring groups...; a new user's place in a ring group is their own
+  change), shown in the Added dialog and the banner.
+- **A page that is out of date cannot put its copy over a newer one**: `PUT /phone-system/draft` takes the optional `based_on` (the `draft_updated_at` the page loaded) and answers 409 `draft_changed`.
+- **Remove for a user never published** takes them out of their ring groups with them; a person who may not change ring groups is told before the button (`not_allowed_change`).
+- **Add** offers a person limited to some sites only their sites and no ring group; Edit and Remove are not offered for other sites ("Not at your sites"). The group hint follows the group's way of ringing.
+  Switching a voicemail box off is refused while a menu, number, ring group or door station still sends callers to it.
+- **Keyboard**: the dialog's Tab trap listens on the page (focus that fell to the page comes back in); busy buttons use `aria-disabled`, so they keep the focus.
+- **Layout**: the Users table turns into cards below 1300px (Edit and Remove were clipped at 1000-1300px), Edit above Remove in the table; 44px controls in cards and dialogs on a phone; a dialog's buttons stack on a phone;
+  the info badge text is 4.5:1 or better in both themes (an override in `app.css`; the fix belongs in photon-ui). The screenshot script also shoots 1280 and 1024 (`SHOT_SIZES`, `SHOT_WIDTHS`) and reports a table wider than its room.
+- Wording: no "draft" in the page; save errors name the field ("Direct number: ..."); the removal confirmation is a banner. Not changed: the default ring group `everyone` for someone who may change groups (as the import).
+- Tests: API (`VOX_TEST_PROJECT=photonvox-test-uflowfix`) and web, see the landing entry below.

@@ -35,10 +35,11 @@ from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
 from app.engine.compare import norm
+from app.phones import rules
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
-from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, SpeechAudio, Tenant, utcnow)
+from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, SpeechAudio, Tenant, utcnow)
 
 Connect = Callable[[PbxInstance], Tuple[Engine, Agent]]
 log = logging.getLogger("photonvox.publish")
@@ -428,6 +429,26 @@ def lock(db: Session, ps: PhoneSystem) -> PhoneSystem:
                       .execution_options(populate_existing=True)).scalar_one()
 
 
+def dropped_refusal(db: Session, ps: PhoneSystem, doc: Document, connect: Connect, instance: Optional[PbxInstance] = None) -> Optional[rules.Refusal]:
+    """Whether a document that no longer has some user the live version has may go to the phones: publishing it deletes their extension and voicemail box, so
+    never while a phone is on them (it would stop registering) and never while their box holds messages. A removal on the Users page only edits the draft, so
+    this is asked again here, at the publish (the request that queues it and the worker that writes it), not only when Remove was pressed. A phone that is
+    being removed (with its user, or alone) does not hold them."""
+    live = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                       PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
+    gone = {k: u for k, u in ((live.document if live else None) or {}).get("users", {}).items() if k not in doc.users}
+    if not gone:
+        return None
+    from app.phones import enroll       # (enroll imports this module)
+    held = {k for (k,) in db.execute(select(Phone.user_key).where(Phone.phone_system_id == ps.id, Phone.user_key.in_(list(gone)),
+                                                                 Phone.state.notin_(("removed", "removing"))))}
+    for key, user in gone.items():
+        found = rules.dropped_user_refusal(user["name"], key in held, None if key in held else enroll.voicemail_messages(db, ps, user["extension"], connect, instance))
+        if found:
+            return found
+    return None
+
+
 def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Connect) -> str:
     ps = lock(db, ps)
     instance = db.get(PbxInstance, ps.instance_id)
@@ -440,6 +461,9 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance))
     except CompileError as e:
         return _fail(db, ps, v, f"not publishable: {e}", None)
+    refused = dropped_refusal(db, ps, Document.model_validate(v.document), connect, instance)
+    if refused:
+        return _fail(db, ps, v, f"not publishable: {refused[2]}", None)
     eng, agent = connect(instance)
     guarded = bool(plan.get("adopted") and plan.get("protected"))
     if guarded:

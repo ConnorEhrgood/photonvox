@@ -1,12 +1,34 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const dialog = useRef<HTMLDivElement>(null)
+  // What had the focus before the dialog opened (read during the first render, before a field that asks for focus takes it).
+  const [before] = useState(() => document.activeElement as HTMLElement | null)
   // Keyboard and screen-reader users land in the dialog when it opens and go back to what they were on when it closes.
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
-    dialog.current?.focus()
+    // A field that asked for focus (autoFocus) keeps it; otherwise the dialog itself takes it.
+    if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus()
     return () => before?.focus?.()
+  }, [before])
+  // Tab stays inside the dialog: from the last control it goes to the first, and Shift+Tab the other way. Heard on the whole page, not on the dialog: when the
+  // focused control goes away or is switched off (a Publish that was pressed, a button that is busy) the browser drops the focus to the page, and the next Tab
+  // would otherwise land on the page behind. Then it comes back into the dialog.
+  useEffect(() => {
+    const trap = (e: KeyboardEvent) => {
+      const box = dialog.current
+      if (e.key !== 'Tab' || !box) return
+      const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)]
+      const first = items[0]
+      const last = items[items.length - 1]
+      const at = document.activeElement
+      if (!first) { e.preventDefault(); box.focus(); return }
+      if (!box.contains(at) || (e.shiftKey && (at === first || at === box))) { e.preventDefault(); (e.shiftKey ? last : first).focus() }
+      else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
+    }
+    document.addEventListener('keydown', trap)
+    return () => document.removeEventListener('keydown', trap)
   }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()

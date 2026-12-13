@@ -247,7 +247,7 @@ describe('users', () => {
       [`PUT ${B}/phone-system/draft`]: new Response(JSON.stringify({ detail: { code: 'invalid_document', detail: 'x',
         errors: [{ path: 'users.u-ada.ring', message: 'Input should be everywhere, app or desk' }] } }), { status: 422 }) } })
     await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Where calls ring for Ada Front' }), 'desk')
-    expect(await screen.findByRole('alert')).toHaveTextContent('users.u-ada.ring: Input should be everywhere, app or desk')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Where calls ring: Input should be everywhere, app or desk')
     expect(screen.getByRole('combobox', { name: 'Where calls ring for Ada Front' })).toHaveValue('everywhere')
   })
 
@@ -273,7 +273,7 @@ describe('users', () => {
     await userEvent.selectOptions(ada, 'everywhere')
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
     expect(await screen.findByText('Ada Front')).toBeInTheDocument()
-    await screen.findByText('Changes here reach the phones when the phone system is published (Overview).')
+    await screen.findByText(/the phones don’t get it until you publish: the Publish button above, or the Overview\./)
     expect(screen.queryByRole('combobox')).toBeNull()                                 // all everywhere again: the column goes
   })
 

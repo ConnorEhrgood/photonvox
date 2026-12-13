@@ -3,6 +3,7 @@ import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { ApiError } from '../api/client'
 import type { EmergencyState, PhoneSystemStatus, PhoneSystemSummary, Version } from '../api/types'
+import { usePublish } from '../components/publish'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
@@ -29,7 +30,8 @@ export function OverviewPage() {
       throw e
     }
   }, [api, base])
-  const versions = useLoad(() => (ps.data ? api.get<Version[]>(`${base}/phone-system/versions`) : Promise.resolve([])), [api, base, ps.data?.id, ps.data?.status])
+  const pub = usePublish(base, ps)
+  const versions = pub.versions
   const e911 = useLoad(() => (ps.data ? api.get<EmergencyState>(`${base}/emergency`) : Promise.resolve(null)), [api, base, ps.data?.id, ps.data?.status])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -57,16 +59,16 @@ export function OverviewPage() {
   const p = ps.data
   const empty = !p.draft.users || Object.keys(p.draft.users).length === 0
   const s = STATUS[p.status]
-  const inFlight = versions.data?.some((v) => v.state === 'queued' || v.state === 'publishing')
+  const inFlight = pub.inFlight
   return (
     <>
       <PageHeader title={current!.name}>
         {build && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
         {build && !empty && (
-          <button className="ph-btn" disabled={busy || p.problems.length > 0 || inFlight} onClick={() => void act(() => api.post(`${base}/phone-system/publish`))}>Publish</button>
+          <button className="ph-btn" disabled={busy || pub.busy || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
         )}
       </PageHeader>
-      <ErrorText>{error}</ErrorText>
+      <ErrorText>{error ?? pub.error}</ErrorText>
       <dl className="ph-kv">
         <dt>Phone system</dt><dd><StatusBadge tone={s.tone}>{s.text}</StatusBadge>{p.published_version ? <span className="ph-hint"> version {p.published_version} running</span> : null}</dd>
         <dt>Users</dt><dd>{Object.keys(p.draft.users ?? {}).length}</dd>

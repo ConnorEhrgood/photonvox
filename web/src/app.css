@@ -7,7 +7,8 @@
 
 /* Tables become stacked cards on a phone: each cell carries its heading (data-label) in a fixed column to the left and its content flows to the right of it,
    so nothing scrolls sideways, nothing is clipped, and a cell may hold several lines and badges. The cell marked pv-who is the card's title. */
-/* A table with more columns than a tablet in portrait holds (pv-table-wide: Users with the app column) stacks below 1000px instead. */
+/* A table with more columns than a laptop holds (pv-table-wide: Users with the app column and the row actions) stacks below 1300px instead: its seven columns
+   need about 1280px of window to show Edit and Remove whole (scripts/screenshots.mjs reports a table that is wider than its room, at 1280 and 1024 too). */
 @media (max-width: 720px) {
   .pv-table, .pv-table tbody, .pv-table tr, .pv-table td { display: block; width: 100%; }
   .pv-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -21,7 +22,7 @@
   .pv-table td[data-label=""] { padding-left: 0; }
   .pv-table td:empty { display: none; }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1300px) {
   .pv-table-wide, .pv-table-wide tbody, .pv-table-wide tr, .pv-table-wide td { display: block; width: 100%; }
   .pv-table-wide thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .pv-table-wide tr { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; background: var(--surface); }
@@ -29,6 +30,7 @@
   .pv-table-wide td::before { content: attr(data-label); float: left; margin-left: -6.5rem; width: 6rem; color: var(--text-dim); }
   .pv-table-wide td.pv-who { padding-left: 0; padding-bottom: 0.5rem; margin-bottom: 0.25rem; border-bottom: 1px solid var(--border); }
   .pv-table-wide td.pv-who::before, .pv-table-wide td[data-label=""]::before { content: none; }
+  .pv-table-wide td[data-label=""] { padding-left: 0; }
   .pv-table-wide td:empty { display: none; }
 }
 
@@ -50,9 +52,38 @@
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }
 .pv-paste { width: 100%; min-height: 8rem; font-family: var(--font-mono, monospace); }
 
+/* A user's row actions (Edit, Remove): side by side, never broken or clipped; in a card they sit together on the card's last line. */
+.pv-row-actions { white-space: nowrap; }
+.pv-row-actions .ph-btn { display: flex; }          /* in the table: Edit above Remove, which takes half the room of side by side */
+.pv-readonly { color: var(--text-dim); }
+.pv-email { display: block; overflow-wrap: break-word; }
+.pv-row-actions .ph-btn + .ph-btn { margin-top: 0.25rem; }
+.pv-publish { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.75rem 0; }
+.pv-notyet-banner { margin: 0.75rem 0; }
+
 /* Where a user's calls ring (pages/Users.tsx): a compact select in its table cell, and the app-only note on its own line under it. */
-.pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; }
+.pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; max-width: 10.5rem; }
 .pv-ring-note { display: block; margin-top: 0.3rem; max-width: 30ch; }
+/* In a card (a table stacked: the wide one below 1300px, the others below 720px) the actions sit side by side, apart from each other, and a finger can hit them:
+   every button and select in a card is 44px tall, as is every control in a dialog on a phone. */
+@media (max-width: 1300px) {
+  .pv-table-wide .pv-row-actions { display: flex; gap: 0.75rem; }
+  .pv-table-wide .pv-row-actions .ph-btn + .ph-btn { margin-top: 0; }
+  .pv-table-wide .pv-ring { max-width: none; }
+  .pv-table-wide .ph-btn, .pv-table-wide .pv-ring { min-height: 44px; }
+}
+@media (max-width: 720px) {
+  .pv-table .pv-row-actions { display: flex; gap: 0.75rem; }
+  .pv-table .pv-row-actions .ph-btn + .ph-btn { margin-top: 0; }
+  .pv-table .pv-ring { max-width: none; }
+  .pv-table .ph-btn, .pv-table .pv-ring { min-height: 44px; }
+  .ph-modal .ph-btn, .ph-modal .ph-input, .ph-modal .ph-check { min-height: 44px; }
+  .ph-modal-header .ph-btn { min-width: 44px; }
+  .ph-modal .ph-check input { width: 1.25rem; height: 1.25rem; flex: none; }
+  /* A dialog's buttons stack, the main one on top, instead of squeezing into columns of four short lines. */
+  .ph-modal-footer { flex-direction: column-reverse; align-items: stretch; }
+  .ph-modal-footer .ph-btn { width: 100%; }
+}
 
 /* The customer dashboard (pages/Dashboard.tsx). Calls are coloured by kind; status uses photon-ui's severities and edges. */
 :root { --pv-in: #4f8cff; --pv-out: #b48cff; --pv-int: #7d8799; }
@@ -332,3 +363,7 @@
 .pv-customers .ph-btn { white-space: nowrap; }
 .pv-cell-line { display: block; }
 .pv-customers td[data-label="Phones"] { white-space: nowrap; }
+
+/* A badge's text is at least 4.5:1 on its own tint in the dark theme too (photon-ui's info colour on its 16% tint is 4.3:1 on the dark surface): mixed a
+   little toward the text colour, which lightens it on dark and darkens it on light. */
+.ph-badge-info { color: color-mix(in srgb, var(--sev-info) 75%, var(--text)); }
