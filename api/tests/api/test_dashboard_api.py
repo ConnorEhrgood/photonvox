@@ -55,8 +55,16 @@ def board(client, world, built, eng):
     return {"agent": agent, "ps": ps, "base": built, "eng": eng}
 
 
+def _today_in_the_sites_zone() -> int:
+    """The epoch second the site's local day began (its zone here is the default, America/New_York)."""
+    from zoneinfo import ZoneInfo
+    return int(datetime.now(ZoneInfo("America/New_York")).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
 def _record(eng, ps, **kw):
-    now = int(time.time())
+    # A record is "today" when it started after the site's local midnight. Run in the first minutes after local midnight, "ten minutes ago" is yesterday,
+    # so a record is never placed before the day began (it may then lie a little after the real now: the page counts the day, not the minute).
+    now = max(int(time.time()), _today_in_the_sites_zone() + 700)
     row = {"id": kw.pop("id"), "d": str(ps.domain_uuid), "dir": "inbound", "leg": "a", "cid": "4125550188", "cdest": "7245550100",
            "dest": "100", "s": now - 600, "a": now - 590, "e": now - 470, "b": 120, "st": "answered", "mc": False, "vm": False, "ext": None,
            "hc": "NORMAL_CLEARING"}

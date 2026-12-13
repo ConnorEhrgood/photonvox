@@ -477,8 +477,9 @@ class GdmsSipServer(Base):
 
 
 class GdmsSipAccount(Base):
-    """An extension's SIP account in GDMS. `secret_hash` is the SHA-256 of the password GDMS was last given, so a rotated password is noticed
-    and sent again; the password itself is only in engine_secret (sealed)."""
+    """An extension's SIP account in GDMS. `secret_hash` is a keyed hash (HMAC-SHA256, app.crypto.mac; the first version of this table held a
+    plain SHA-256, which is still recognized) of the password GDMS was last given, so a rotated password is noticed and sent again; the password itself
+    is only in engine_secret (sealed)."""
     __tablename__ = "gdms_sip_account"
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     extension: Mapped[str] = mapped_column(String(10), primary_key=True)
@@ -487,7 +488,38 @@ class GdmsSipAccount(Base):
     gdms_account_id: Mapped[int] = mapped_column(BigInteger)
     secret_hash: Mapped[str] = mapped_column(String(64), default="")
     display_name: Mapped[str] = mapped_column(String(100), default="")
+    # created: PhotonVox made it (an enrollment, or a rotation that took it over), so it may change and, for a user an enrollment added, delete
+    # it. existing: it was in GDMS before PhotonVox met it (HUEPC's, copied by hand with the engine's password): reused as it is, never edited
+    # or deleted by an enrollment; `secret_hash` is then empty (GDMS never says a password, and the engine's is not read to record one).
+    origin: Mapped[str] = mapped_column(String(10), default="created", server_default="created")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class PasswordRotation(Base):
+    """One controlled change of an extension's SIP password, taking over a hand-built extension (docs/ENGINE.md, "Hickory fully managed"; the
+    operator's `gdms manage-phones`). The passwords are sealed here, nowhere else readable: `old_sealed` so an undo can put the old one back, and
+    until `--finalize` forgets it; `new_sealed` is also the extension's `engine_secret` once the rotation is done. The system's own: the API's
+    role has no policy on it. At most one live rotation (applying or done) per extension; a restored or finalized one stays as the record."""
+    __tablename__ = "password_rotation"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    extension: Mapped[str] = mapped_column(String(10))
+    # applying (a step is under way, or stopped part way: `--apply` again resumes or `--undo` restores) | done (verified: the phone is back on
+    # the new password) | restored (the old password is back, everywhere) | forgotten (done, and the old password discarded: `--finalize`)
+    state: Mapped[str] = mapped_column(String(20), default="applying")
+    steps: Mapped[List[str]] = mapped_column(JSONB, default=list)
+    old_sealed: Mapped[str] = mapped_column(Text, default="")
+    new_sealed: Mapped[str] = mapped_column(Text, default="")
+    gdms_account_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    phones: Mapped[List[str]] = mapped_column(JSONB, default=list)        # the MACs of the phones this rotation took off "adopted" (an undo puts them back)
+    error: Mapped[str] = mapped_column(Text, default="")
+    operator: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (CheckConstraint("state in ('applying', 'done', 'restored', 'forgotten')", name="ck_password_rotation_state"),
+                      Index("uq_password_rotation_live", "phone_system_id", "extension", unique=True,
+                            postgresql_where=text("state in ('applying', 'done')")))
 
 
 class Phone(Base):
@@ -509,6 +541,11 @@ class Phone(Base):
     # Found in GDMS as it was (`gdms adopt`: HUEPC's phones, moved into Photon's GDMS organization by hand). PhotonVox only reads them: it
     # never removes, re-provisions or changes one, and no enrollment step runs for it.
     adopted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The enrollment that added this phone also added its user (a new user: the extension, its voicemail and its GDMS account). Removing the
+    # phone may then remove them too (`with_user`), and only then: a user that was there before, or that someone else's phone also uses, never.
+    created_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The person who added it confirmed the phone will sit at its site's validated 911 address (the add screen asks; recorded for the audit).
+    location_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     gdms: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     gdms_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     status_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # a GDMS push notice asked for a fresh look
@@ -537,6 +574,11 @@ class Enrollment(Base):
     state: Mapped[str] = mapped_column(String(20), default="queued")          # queued | done | failed
     steps: Mapped[List[str]] = mapped_column(JSONB, default=list)
     wait_version: Mapped[Optional[int]] = mapped_column(Integer)
+    # A removal that also removes the user the phone's enrollment added (their extension, voicemail and GDMS account): Phone.created_user.
+    with_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Who asked for a removal (the route's person, or the operator's command): the removal's publish and audit records are theirs, not the phone's adder's.
+    requested_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    requested_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     error_code: Mapped[str] = mapped_column(String(40), default="")

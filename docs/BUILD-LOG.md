@@ -1156,3 +1156,101 @@ touched; the engine, its SIPp phones, test database and image, and the dump copy
 - **Docs:** ENGINE.md section rewritten (table from the new run), DEPLOY.md (step 11-13, E1, E2, E3, undo, E4, the 411 caveat, new block E5,
   open item), ARCHITECTURE decision 34 amended (and 33, the call classes line).
 - **Not done:** a switch for 611 alone (a small change if wanted); an app page for the switches; seven-digit dialing.
+
+## 2026-12-13 — Hickory fully managed, stage 1: add and remove a user and phone on the taken-over phone system (branch `hickory/full-management`, from main at 28cf04e; not merged, nothing run on live-a)
+
+Connor: "Let's do option 3 so I can demo an add user/phone flow", with the demo phone "enrolled and then removed". Built in `photonvox-wt/hfm`. Production
+(CT 600, the production Vox app, PhotonID, DNS), CT 610 and the real GDMS were not touched (reads of the real GDMS only to learn shapes: `~/keys/gdms-tools`; the
+GDMS account's `sip/account/delete` and `task/add` shapes were read from Grandstream's reference); LXC 800 got only `vox-scratch-hfm`, its SIPp phones, its test database
+and image (removed at the end). Design: ARCHITECTURE decision 35; GDMS.md §4b; ENGINE.md "Hickory fully managed"; DEPLOY.md "Hickory fully managed, stage 1".
+
+- **What the old refusal ("adopted", every phone) protected, read from the code** (`rules.py`, `enroll.py`, `adopt.py`, the writer, the takeover): the account step needs the
+  extension's SIP password and PhotonVox holds none for a hand-built one; nothing may be pushed to an adopted phone; a removal must not take what was there. Each is now
+  its own rule (ENGINE.md has the table).
+- **New user:** the publish already created the extension on an adopted domain (the builder emits only the new user's rows as built; the adoption's rows are
+  untouched): proved first with the existing code in a test. **Existing user:** the GDMS account that is there is reused as it is (no edit, no delete, no duplicate);
+  only a missing account is created, with the engine's password read through the new `photonvox_extension_password` function (SECURITY DEFINER, one extension at a time,
+  managed domains only, EXECUTE for `photonvox_rw` alone; `engine/live/gate-ext-password.{sql,sh}`, proved with eight checks on the scratch engine) and kept nowhere.
+- **Removal, complete and retryable:** the device in GDMS; for a user the phone's enrollment added: a version without them (the writer removes the extension and the
+  voicemail box, so the number is free and the password dies with it), the GDMS account PhotonVox made (`sip/account/delete`, new in the client and the fake), the stored
+  password and PIN. Refused for an adopted phone, a hand-built extension, a user another phone uses or the document names, a box with messages. Each step recorded, each safe to run
+  again; a failure shows "Removal stopped" and Remove again finishes. `manage gdms remove-phone <org> <MAC> [--with-user] [--dry-run]` is the operator's way. A second phone on an
+  extension is told apart from the desk phone by GDMS's own line status.
+- **911:** the add screen names the site's validated address, warns that the phone must be there, and asks for a confirmation the API enforces (`location_confirmed`, 422
+  `confirm_location`; kept on the phone and in the audit log). **No per-user restricted calling exists in the document or the compiler, so none was offered or invented**
+  (every extension has the organization's call classes; only doors differ). A phone at a site with adopted phones joins their GDMS site.
+- **Code:** migration 0018 (four columns with defaults: `phone.created_user`, `phone.location_confirmed`, `gdms_sip_account.origin`, `enrollment.with_user`), `phones/rules.py`
+  (the adopted refusal gone, `removal_refusal`), `phones/enroll.py` (the account cases, the site join, the removal steps, the status of a shared extension),
+  `phones/operator.py`, `engine/passwords.py`, `routes/phones.py`, the web's add page and cards, `fake_gdms.py` (`sip/account/delete`, `task/add`, push modes for stage 2).
+  `enroll.py` and `passwords.py` join the 100% branch-coverage list.
+- **Proof (`engine/scratch/hfm.py`, `api/tests/api/test_scratch_hfm.py`; 14 of 14 held):** on a scratch engine holding the 2026-11-13 copy of HUEPC's domain with today's history
+  replayed and the engine's roles as live-a has them: enroll a new user and phone (one extension row and one voicemail row, nothing else among 120 tables; registers over SIP with the
+  generated password and not a wrong one; internal calls both ways; 911 and 9911 take `photonvox.emergency` with the extension's emergency caller ID; nothing dialed), remove it
+  (**every table as before: 0 rows differ**), a second phone for the pastor (no engine table changed) and its removal, the number 109 reused, a removal stopped half way and finished.
+  Drift 0 after every step; six probe calls go where they went at the start. Details and the table: ENGINE.md.
+- **Tests:** `tests/api/test_phones_taken_over.py` (18), `test_enroll_steps.py` (21 with its parameters), `tests/unit/test_phone_rules.py`, `test_gdms_client.py`, `phones.test.tsx` (18); the full API suite
+  with the critical-module check passed (every listed module at 100%); the web suite (619) passed. Screenshots at the three sizes: the warning and confirmation, a new user's card with
+  both Remove buttons, the Phones list with Hickory's adopted phones (`web/scripts/fixtures/phones-add.mjs`).
+- **Not done / not provable offline:** that the real GDMS accepts one account on two devices' lines and deletes an account by id as the reference says; restricted calling (needs a
+  per-user class in the document); rotating the password when only a phone is removed (decision 13, still deferred); stage 2 (next commit).
+
+### 2026-12-13 — Hickory fully managed, stage 2: a hand-built extension's SIP password taken over, one at a time (same branch; not merged, nothing run on live-a or in the real GDMS)
+
+Connor's "option 3": Hickory's ten extensions made PhotonVox's own, by a controlled rotation per extension. **An operator command, never automatic**: `manage gdms manage-phones <org> --extension N
+--dry-run | --apply | --undo | --finalize [--wait S] [--reboot] [--elevator]` (`phones/convert.py`, migration 0019 `password_rotation`, `engine/passwords.py` `change` and `cache_entry`, GDMS client
+`sip_account_edit` keeping the account's names and `reboot`). One extension per run; thirteen checks first (taken over, a user, hand-built, **not a safety phone: the Elevator's HT801 or a user named for what
+it is, unless `--elevator`**, exactly one adopted phone and it is online in GDMS, GDMS has its account, the engine's password readable, vox-agent answers, **no call in progress**, the phone registered now, no
+publish queued, no other rotation under way); **the engine first, then GDMS** (compare-and-set on the password, cache entry cleared; a registered phone keeps working), verified within 180 s by GDMS (online,
+synchronized, line 1 Up) **and a fresh registration on the engine** (the time left rose more than the clock explains: an old registration only counts down); not back in time or any later failure: **the old password
+is put back by itself, GDMS first then the engine**, exit 1; both passwords are sealed before the first write; a run that stopped part way is continued by `--apply` again or put back by `--undo`; done: the new
+password becomes the extension's `engine_secret`, GDMS's account PhotonVox's (`origin created`), the phone no longer adopted (so remove, reassign and replace work); `--finalize` forgets the old password.
+- **Why this order, and what is unproven:** ENGINE.md has the table and the reasoning (GDMS's reference documents neither when an edit reaches a phone nor what the phone does; the order is safe either way,
+  and the command verifies instead of assuming). Also not provable offline: that `sip/account/edit` leaves the account's other settings as they were; whether `isSynchronized` moves around an edit. The first
+  real extension is the first real answer; `--dry-run` and a quiet hour first.
+- **Drift stays clean** (the column is withheld from the read-only login and no hash covers a secret): all five lists empty after every step of the proof and of the unit test.
+- **Proof (the same scratch engine, extension 102, SIPp phone following GDMS; 22 of 22 held, the 14 of stage 1 and 8 more):** dry run changed nothing; rotation: back in 15 s, **1 row of 120 tables differs (the
+  password column)**, new registers and old refused; undo: the old password exactly back, 0 rows differ; a phone that does not come back: restored by itself, exit 1, exactly, never lost its registration, and
+  **a call placed while the engine held the new password and the phone the old one was answered**; a call in progress refuses, the Elevator refuses; converted for good: then Remove (now allowed) and Add reuse the
+  account with no GDMS edit. The proof's own harness lesson: FreeSWITCH keeps one registration per user, so its sign-in checks from a spare address replaced the phone's own (the phone is put back after them).
+- **Tests:** `tests/api/test_convert.py` (the checks one by one, the rotation in both of GDMS's push modes, a phone that never comes back, a reboot, GDMS gone at each point, a killed run continued, the engine
+  refusing, undo, finalize, the operator's command and its exit codes, the drift check), `test_passwords.py`; 100% branch coverage of `convert.py` and `passwords.py` (both on the critical list);
+  `engine/tests/test_hfm.py` for the script's own logic (30).
+- **Production steps for Connor:** docs/DEPLOY.md, "Hickory fully managed, stage 1" (H1-H5: the deploy, the one engine function, the demo and its removal) and "stage 2" (S1-S4, per extension).
+- **Not done:** rotating the password when only a phone is removed (decision 13); restricted calling per phone; anything on the real GDMS.
+
+### 2026-12-13 — Hickory fully managed, the review's fixes (same branch, before the merge; nothing run on live-a or in the real GDMS)
+
+Twenty-four confirmed findings of the review (one high, ten medium, thirteen low; two pairs are the same finding found twice) were worked through; production (CT 600, the production Vox app, PhotonID, DNS), CT 610 and the real GDMS were not touched
+(LXC 800 got `vox-scratch-hfm`, its SIPp phones, its test database and image, and the test project `photonvox-test-hfmfix`; all removed at the end). **Fixed:**
+
+- **High: the put back could leave GDMS on the old password and the engine on the new one, with a traceback.** `convert._put_back` now **reads the engine first** and writes nothing unless it holds one of the
+  rotation's two passwords; then GDMS, then the engine; every failing step returns a report that says which side holds what and what to run next (`applying`), and `apply` and `undo` never let one escape.
+  Both of the review's probes are tests (the restore's engine write failing; someone editing the extension meanwhile), and the second is also proved on the real engine (`b5`: the put back wrote nothing, GDMS was
+  not told the old password, `--undo` finished it after the person put the engine right, every table as before).
+- **Outbound calls (two findings): proved, then stated and guarded.** On the scratch engine, with the engine holding the new password and the phone the old: a call **from** the extension is refused (403), internal and
+  911 alike, the same call with the engine's password is answered (200); inbound still rings. The docs no longer say the phone "keeps working" without that; every rotation that starts now needs
+  `--other-line-ready` (someone on site with another line to call 911 with), refused before anything changes without it; DEPLOY says never to run it when 911 from that phone could matter, and to use `tmux`.
+  Not changed: the engine-first order (GDMS-first would move the failure to inbound calls; ENGINE.md has the comparison).
+- **The restore was never verified.** After a put back (apply and undo) the phone is looked at again (online, line Up, a registration) and the report says what was seen: `phone_registered` is only true then, a registration
+  that was already there is called that, and `undo` of a stopped run no longer says "back" without looking; `phone_registered: false` makes `--undo` exit 1.
+- **Stopped runs and the bound.** SIGHUP, SIGTERM and Ctrl-C during `--apply` are caught: the old password is put back before the process ends (later signals are only noted, so nothing cuts the put back short);
+  a look at GDMS while waiting has no retries and an 8 s timeout, so the bound overruns by at most one look. A hard kill is still continued by `--apply` or put back by `--undo`.
+- **Sealed passwords** are cleared from a restored rotation (and from one that never wrote): the live, hand-built password is held nowhere again.
+- **`passwords.change`** locks the row (`for update`) before the compare, so it is a real compare-and-set; a test holds a competing edit open and sees it waited for and not written over.
+- **Removal:** plain Remove after a stopped "Remove phone and user" finishes the user too (route and operator command carry `with_user` over, no build right needed since nothing is published any more);
+  a box with messages is refused **at the request and before the phone is deleted in GDMS** (a message arriving between is caught by the step before anything irreversible); the user of a failed add is taken
+  out of the builder's draft by their removal; the removal's publish and audit records name **who asked** (new `requested_by`, `requested_by_label` on `enrollment`, in migration 0018 since nothing has run it);
+  a phone removed alone says in the confirmation that it keeps the extension's password (unplug and reset it), and DEPLOY H5 prefers the new user for the demo.
+- **Add:** the 911 confirmation is bound to the site, phone, user and address on the screen when it was ticked (a test switches sites after ticking), the old site's address is never shown while a new one loads;
+  a user with a number of their own is shown, and recorded with, that number's address (unknown: not offered); no second phone on a safety user (the Elevator) or a user being removed.
+- **Hygiene:** the gate script compares the grantee list for equality and no check selects a value that could be a password (proved: a role `photonvox_rwx` with EXECUTE makes `verify` fail, naming it);
+  the hash recorded of an account's password is an HMAC under a key derived from `SECRETS_KEY` (the first version's plain SHA-256 is still recognized); the dashboard test no longer fails in the first minutes after
+  local midnight and `scripts/remote-test.sh` runs the critical-module check even when a test failed; docs: H2 expects `0019 (head)`, the drift lists name `outside_changed` and the proof now takes the
+  `watch-outside` baseline first, the cache-file note, the test count.
+- **Not done, on purpose:** rotating the password after a phone-only removal (stage 2's mechanism could, for an extension PhotonVox holds; stated in the words and the runbook instead); the build-right re-check of the person
+  who asked for a removal when its step runs (the requester is recorded; the re-check needs the RBAC read in the system session).
+- **Proof, again** (`engine/scratch/hfm.py`, from the 2026-11-13 dump, with `watch-outside`'s baseline taken first; **24 of 24 held**: the 22 and two new: the calls out from the extension in the window, refused 403 for an internal call and for 911 and
+  answered 200 with the engine's password; and the edit-meanwhile put back). Run once after the fixes were written and once more on the final code. The scratch engine, its network, containers, image and the
+  customer's dump copy on LXC 800 are removed (`hfm.py down`), and the result files with them.
+- **Tests, on the branch** (`VOX_TEST_PROJECT=photonvox-test-hfmfix`, with coverage): the whole API suite **2698 passed, 10 skipped**, every critical module at 100% line and branch (`rules.py`, `enroll.py`, `passwords.py`,
+  `convert.py`, `routes/phones.py` among them); the web suite 623 passed and `npm run build` clean; `engine/tests/test_hfm.py` 36 and the runbook, N411 and prefix-911 tests 40 passed; `scripts/tests/test_lxc800_guards.sh` 60 cases.

@@ -6,8 +6,19 @@ is validated** (the published phone system names the site's emergency location, 
 - a phone goes on a user **at the same site**: the extension's 911 caller ID and address are its site's, so a phone at another site would send
   the wrong address;
 - a new user needs `vox.phone_system.build` at that site too (it publishes a new extension);
-- never on a phone system taken over in place (decision 32: PhotonVox holds none of its SIP passwords) or on a simulated engine (the demo);
-- a MAC is on one live phone at a time.
+- never on a simulated engine (the demo);
+- the person confirms the phone will sit at the site's validated 911 address (the add screen says so before anything is scanned, and asks);
+- a MAC is on one live phone at a time;
+- never a second phone on a safety user (the Elevator's analog adapter, an alarm line): FreeSWITCH keeps one registration per extension, so a new phone's
+  registration would replace the adapter's, and an adopted adapter cannot be put right from here (`is_safety`; the operator's conversion refuses the same users);
+- never a phone for a user who is being removed with their phone, and never on a user whose own 911 number has no address PhotonVox can name.
+
+A phone system taken over in place (decision 32) used to refuse every phone ("adopted"), because PhotonVox held none of its SIP passwords and an
+enrollment could not set up a GDMS account. That refusal protected three things, each now handled where it can actually happen instead
+(docs/ARCHITECTURE.md decision 35, docs/GDMS.md section 4b): (1) an enrollment never invents or changes an existing extension's password (the
+GDMS account an adopted extension already has is reused as it is, and one is created only with the password the engine holds, read through the
+adapter's one narrow function); (2) nothing is ever pushed to a phone adopted from GDMS (a Phone's own `adopted` flag, enforced by the routes and
+by the worker); (3) a removal never touches an extension that was there before PhotonVox (`removal_refusal`).
 
 MAC prefixes: Grandstream's assignments in the IEEE registry (MA-L, read 2026-12-12: 00-0B-82, 14-4C-FF, C0-74-AD, EC-74-D7; none in MA-M or
 MA-S). Another prefix is not refused here (a new assignment must not block a real phone): the screen warns and GDMS decides.
@@ -18,9 +29,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Iterable, Optional, Tuple
 
 GRANDSTREAM_OUIS = ("000B82", "144CFF", "C074AD", "EC74D7")
+SAFETY_NAME = re.compile(r"\b(elevator|alarm|fire|panic|life.?safety)\b", re.I)
 HEX12 = re.compile(r"^[0-9A-F]{12}$")
 SERIAL = re.compile(r"^[0-9A-Z]{8,24}$")
 
@@ -33,6 +45,12 @@ def normalize_mac(raw: str) -> Optional[str]:
 
 def is_grandstream(mac: str) -> bool:
     return mac[:6] in GRANDSTREAM_OUIS
+
+
+def is_safety(name: str, models: Iterable[str]) -> bool:
+    """A user whose phone is more than an inconvenience when it fails: an analog adapter (Grandstream's HT series: an elevator's line, an alarm, a fax) or a
+    user named for what it is (the Elevator)."""
+    return bool(SAFETY_NAME.search(name)) or any((m or "").upper().startswith("HT") for m in models)
 
 
 def normalize_serial(raw: str) -> Optional[str]:
@@ -51,7 +69,6 @@ class Facts:
     site_reached: bool          # the person holds vox.phone.enroll at this site and can see it
     gdms: bool                  # Photon's GDMS connection exists
     published: bool             # the phone system has a published version
-    adopted: bool               # taken over in place (decision 32)
     simulated: bool             # on a simulated engine (the demo)
     address_validated: bool     # the published document names this site's emergency location, and it is validated
 
@@ -63,8 +80,6 @@ def site_refusal(f: Facts) -> Optional[Refusal]:
     """Why no phone can be added at this site now, or None. Said at the start of the scan screen, before any scan (§13)."""
     if not f.site_reached:
         return (404, "no_site", "There is no such site.")
-    if f.adopted:
-        return (409, "adopted", "Phones for this phone system are managed by Photon (it was taken over as it was). Ask Photon to add one.")
     if f.simulated:
         return (409, "simulated", "This phone system runs on Photon's demo engine: real phones cannot join it.")
     if not f.published:
@@ -84,12 +99,18 @@ class Choice:
     user_exists: bool = False       # the user is in the published phone system
     user_site_matches: bool = False  # and at the phone's site
     can_build: bool = False         # the person holds vox.phone_system.build at the site (for a new user)
+    safety_user: bool = False       # the user is a safety line (is_safety): no second phone
+    user_leaving: bool = False      # the user is being removed with their phone (a removal with the user is queued or stopped)
+    address_unknown: bool = False   # the user's 911 calls show their own number and PhotonVox cannot name the address it is registered at
 
 
-def enroll_refusal(f: Facts, mac_taken: bool, c: Choice) -> Optional[Refusal]:
+def enroll_refusal(f: Facts, mac_taken: bool, c: Choice, location_confirmed: bool) -> Optional[Refusal]:
     refused = site_refusal(f)
     if refused:
         return refused
+    if not location_confirmed:
+        return (422, "confirm_location", "Confirm that this phone will be at the site's address: a 911 call from it sends that address. A phone "
+                "plugged in anywhere else would send the wrong one.")
     if mac_taken:
         return (409, "mac_taken", "This phone is already added. Remove it first to add it again.")
     if c.kind == "user":
@@ -97,6 +118,14 @@ def enroll_refusal(f: Facts, mac_taken: bool, c: Choice) -> Optional[Refusal]:
             return (404, "no_user", "There is no such user in the published phone system.")
         if not c.user_site_matches:
             return (409, "user_other_site", "This user is at another site. A phone goes on a user at its own site, so its 911 address is right.")
+        if c.safety_user:
+            return (409, "safety_user", "This user is a safety line (an elevator or alarm adapter). A second phone on it could take its place on the phone system "
+                    "and silence it, so it is not added here. Ask Photon.")
+        if c.user_leaving:
+            return (409, "user_leaving", "This user is being removed together with their phone. Add a phone for them once that has finished, or choose another user.")
+        if c.address_unknown:
+            return (409, "address_unknown", "A 911 call from this user shows their own number, and PhotonVox cannot tell which address that number is registered at. "
+                    "Ask Photon before adding a phone for them.")
         return None
     if c.kind == "new":
         if not c.can_build:
@@ -105,3 +134,41 @@ def enroll_refusal(f: Facts, mac_taken: bool, c: Choice) -> Optional[Refusal]:
     if c.kind == "none":
         return None
     return (422, "bad_choice", "Choose a user, a new user, or no user yet.")
+
+
+@dataclass(frozen=True)
+class Removal:
+    """What the route found about removing one phone (and, when asked, its user)."""
+    adopted_phone: bool         # the phone was found in GDMS as it was (`gdms adopt`): PhotonVox changes nothing on it
+    state: str                  # the phone's state
+    with_user: bool             # also remove the user, their extension and voicemail, and the GDMS account the enrollment made
+    created_user: bool          # the enrollment that added this phone also added the user
+    other_phones: bool          # another live phone is on the same user
+    original_extension: bool    # the extension was there before PhotonVox (taken over from the hand-built domain)
+    user_in_document: bool      # the user is still in the published phone system
+    user_problem: str           # why the document without the user cannot be published ("" when it can), e.g. a ring group that names them
+    can_build: bool             # the person holds vox.phone_system.build at the phone's site (taking a user out is a change to the phone system)
+
+
+def removal_refusal(r: Removal) -> Optional[Refusal]:
+    """Whether this phone may be removed now, and the user with it. Every refusal here is about not hurting something that was there before, or
+    that someone else still uses."""
+    if r.adopted_phone:
+        return (409, "adopted", "This phone was adopted as it was set up: PhotonVox shows it but changes nothing on it. Ask Photon to change or remove it.")
+    if r.state not in ("ready", "failed"):
+        return (409, "busy", "This phone is still being added or removed.")
+    if not r.with_user:
+        return None
+    if not r.can_build:
+        return (403, "not_allowed", "Your role does not include removing users at this site.")
+    if r.original_extension:
+        return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. "
+                "Remove the phone alone.")
+    if not r.created_user:
+        return (409, "user_not_removable", "This user was not added together with this phone, so removing the phone leaves them in place. "
+                "Remove the phone alone, or remove the user from the phone system's users.")
+    if r.other_phones:
+        return (409, "user_in_use", "Another phone uses this user's extension. Remove the phone alone, or the other phone first.")
+    if r.user_in_document and r.user_problem:
+        return (409, "user_in_use", f"The user cannot be removed: {r.user_problem}")
+    return None

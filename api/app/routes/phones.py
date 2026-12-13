@@ -29,6 +29,7 @@ from app.gdms import credentials
 from app.gdms.client import colon
 from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
 from app.phones import enroll, rules
+from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
@@ -78,15 +79,53 @@ class _Site:
         self.site = reached.get(site_id)
         self.ps = _ps(db, ctx)
         self.doc = _published(db, self.ps)
+        self.taken_over = bool(self.ps is not None and self.ps.adoption is not None)
+        self.address = ""
         validated = False
         if self.doc is not None and str(site_id) in self.doc.sites:
             key = self.doc.sites[str(site_id)].emergency_location
-            validated = db.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == site_id, EmergencyLocation.key == key,
-                                                                   EmergencyLocation.status == "validated")).scalar_one_or_none() is not None
+            loc = db.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == site_id, EmergencyLocation.key == key,
+                                                             EmergencyLocation.status == "validated")).scalar_one_or_none()
+            validated = loc is not None
+            self.address = _address(loc.address) if loc is not None else ""
         instance = _instance(self.ps) if self.ps is not None else None
         self.facts = rules.Facts(site_reached=self.site is not None and ctx.can(ENROLL, site_id), gdms=_connected(),
-                                 published=self.doc is not None, adopted=bool(self.ps is not None and self.ps.adoption is not None),
-                                 simulated=bool(instance is not None and instance.simulated), address_validated=validated)
+                                 published=self.doc is not None, simulated=bool(instance is not None and instance.simulated),
+                                 address_validated=validated)
+
+
+def _address(a: Dict[str, Any]) -> str:
+    """A validated emergency address as one line, for the sentence that tells the person where the phone must sit."""
+    street = " ".join(x for x in (a.get("street"), a.get("unit")) if x)
+    return ", ".join(x for x in (street, a.get("city"), " ".join(x for x in (a.get("state"), a.get("zip")) if x)) if x)
+
+
+def _user_emergency(db: Session, f: _Site, user: Any) -> Tuple[str, str]:
+    """The address a 911 call from this user's extension is registered at, and the user's own number when the call shows one: the site's validated address,
+    or, for a user with a number of their own (an elevator, a second line: its address on file with the carrier is its own site's), the address of that
+    number's site ("" when PhotonVox cannot tell: the number is not one the phone system holds, or its site has no validated address)."""
+    own = getattr(user, "caller_id", None) or ""
+    if not own:
+        return f.address, ""
+    n = f.doc.numbers.get(own) if f.doc is not None else None
+    site = f.doc.sites.get(n.site) if n is not None else None
+    loc = db.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == uuid.UUID(n.site), EmergencyLocation.key == site.emergency_location,
+                                                     EmergencyLocation.status == "validated")).scalar_one_or_none() if site is not None else None
+    return (_address(loc.address) if loc is not None else ""), own
+
+
+def _restriction(user: Any, models: List[str], address: str, own: str) -> str:
+    """Why no second phone goes on this user ("" when one may): a safety line, or a 911 address that cannot be told."""
+    if rules.is_safety(user.name, models):
+        return "safety"
+    return "address_unknown" if own and not address else ""
+
+
+def _leaving(db: Session, ps: PhoneSystem, user_key: str) -> bool:
+    """A removal with this user is queued or stopped: their extension may leave the phone system any moment, so no phone is added for them now."""
+    return db.execute(select(Enrollment.id).join(Phone, Phone.id == Enrollment.phone_id)
+                      .where(Phone.phone_system_id == ps.id, Phone.user_key == user_key, Phone.state != "removed", Enrollment.kind == "remove",
+                             Enrollment.with_user.is_(True), Enrollment.state.in_(("queued", "failed")))).first() is not None
 
 
 def _refuse(r: Optional[rules.Refusal]) -> None:
@@ -99,18 +138,21 @@ def _user_view(doc: Optional[Document], key: Optional[str]) -> Optional[Dict[str
     return {"key": key, "name": u.name, "extension": u.extension} if u else None
 
 
-def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = None) -> Dict[str, Any]:
+def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = None, removable: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     g = p.gdms or {}
     out = {"id": str(p.id), "mac": colon(p.mac), "serial": p.serial, "model": p.model or g.get("model", ""), "site_id": str(p.site_id),
            "user": _user_view(doc, p.user_key) or ({"key": p.user_key, "name": "", "extension": p.extension or ""} if p.user_key else None),
-           "state": p.state, "adopted": bool(p.adopted),
+           "state": p.state, "adopted": bool(p.adopted), "created_user": bool(p.created_user),
+           "user_removable": removable or {"ok": False, "reason": ""},
            "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
            "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
            "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
            "warnings": _warnings(p.mac, p.serial)}
     if enrollment is not None:
-        out["enrollment"] = {"state": enrollment.state, "steps": list(enrollment.steps or []), "waiting_for_publish":
-                             enrollment.wait_version is not None and "published" not in (enrollment.steps or []), "retrying": enrollment.error_code == "retrying"}
+        out["enrollment"] = {"state": enrollment.state, "kind": enrollment.kind, "steps": list(enrollment.steps or []), "retrying": enrollment.error_code == "retrying",
+                             "waiting_for_publish": enrollment.wait_version is not None and enrollment.state == "queued"
+                             and not ({"published", "user_unpublished"} & set(enrollment.steps or [])),
+                             "removal_stopped": enrollment.kind == "remove" and enrollment.state == "failed"}
     return out
 
 
@@ -127,11 +169,11 @@ def _latest(db: Session, phone_id: uuid.UUID) -> Optional[Enrollment]:
     return db.execute(select(Enrollment).where(Enrollment.phone_id == phone_id).order_by(Enrollment.created_at.desc())).scalars().first()
 
 
-def _run_now(enrollment_id: uuid.UUID, factory: enroll.ClientFactory) -> None:
+def _run_now(enrollment_id: uuid.UUID, factory: enroll.ClientFactory, connect: service.Connect = service.connect) -> None:
     """After the response: the steps as far as they go now (the worker carries on with anything left)."""
     with SystemSession() as s:
         try:
-            enroll.run_one(s, enrollment_id, factory)
+            enroll.run_one(s, enrollment_id, factory, connect)
         except Exception:  # noqa: BLE001 - the worker retries; a background task must never raise into the server
             enroll.log.exception("enrollment %s: the first try failed", enrollment_id)
 
@@ -147,14 +189,21 @@ def setup(site_id: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(require
         refused = rules.site_refusal(_Site(db, ctx, s.id).facts)
         sites.append({"id": str(s.id), "slug": s.slug, "name": s.name, "ready": refused is None,
                       "code": refused[1] if refused else "", "reason": refused[2] if refused else ""})
-    out: Dict[str, Any] = {"sites": sites, "site": None, "users": [], "next_extension": None}
+    out: Dict[str, Any] = {"sites": sites, "site": None, "users": [], "next_extension": None, "address": "", "taken_over": False}
     if site_id is not None and any(x["id"] == str(site_id) for x in sites):
         f = _Site(db, ctx, site_id)
-        out["site"] = str(site_id)
+        out["site"], out["address"], out["taken_over"] = str(site_id), f.address, f.taken_over
         if f.doc is not None:
-            taken = {p.user_key for p in db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed")).scalars()}
-            out["users"] = sorted(({"key": k, "name": u.name, "extension": u.extension, "has_phone": k in taken}
-                                   for k, u in f.doc.users.items() if u.site == str(site_id)), key=lambda u: u["name"].lower())
+            models: Dict[Optional[str], List[str]] = {}
+            for p in db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed")).scalars():
+                models.setdefault(p.user_key, []).append(p.model or "")
+            users = []
+            for k, u in f.doc.users.items():
+                if u.site == str(site_id):
+                    address, own = _user_emergency(db, f, u)
+                    users.append({"key": k, "name": u.name, "extension": u.extension, "has_phone": k in models, "address": address, "own_number": own,
+                                  "restricted": _restriction(u, models.get(k, []), address, own) or ("leaving" if _leaving(db, f.ps, k) else "")})
+            out["users"] = sorted(users, key=lambda u: u["name"].lower())
             out["next_extension"] = _next_extension(f.doc, _draft(f.ps))
     return out
 
@@ -183,7 +232,26 @@ def list_phones(site: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(requ
     doc = _published(db, _ps(db, ctx))
     rows = db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed", Phone.site_id.in_(sites or {uuid.UUID(int=0)}))
                       .order_by(Phone.created_at.desc())).scalars().all()
-    return [_view(p, doc, _latest(db, p.id)) for p in rows]
+    ps = _ps(db, ctx)
+    return [_view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p)) for p in rows]
+
+
+def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Dict[str, Any]:
+    """Whether Remove may take the user with this phone, and if not why (the card offers the second button only when it may)."""
+    if ps is None or not p.created_user or p.state not in ("ready", "failed"):
+        return {"ok": False, "reason": ""}
+    refused = rules.removal_refusal(_removal(db, ctx, ps, doc, p, True))
+    return {"ok": refused is None, "reason": refused[2] if refused else ""}
+
+
+def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool, finishing: bool = False) -> rules.Removal:
+    others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == p.user_key, Phone.id != p.id,
+                                               Phone.state != "removed")).first() is not None if p.user_key else False
+    return rules.Removal(adopted_phone=bool(p.adopted), state=p.state, with_user=with_user, created_user=bool(p.created_user), other_phones=others,
+                         original_extension=bool(p.extension and enroll.original_extension(ps, p.extension)),
+                         user_in_document=bool(doc is not None and p.user_key in doc.users),
+                         user_problem=enroll.user_removal_problem(db, ps, p, doc, _instance(ps)) if with_user and p.created_user else "",
+                         can_build=finishing or ctx.can(BUILD, p.site_id))       # finishing: the user already left the phone system, nothing is published any more
 
 
 def _phone(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone:
@@ -204,7 +272,8 @@ def _not_adopted(p: Phone) -> None:
 @router.get("/phones/{phone_id}")
 def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, VIEW)
-    return _view(p, _published(db, _ps(db, ctx)), _latest(db, p.id))
+    ps, doc = _ps(db, ctx), _published(db, _ps(db, ctx))
+    return _view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p))
 
 
 class Assign(BaseModel):
@@ -219,6 +288,8 @@ class EnrollIn(BaseModel):
     mac: str = Field(max_length=40)
     serial: str = Field(max_length=40)
     assign: Assign
+    # The person confirms the phone will be at the site's validated 911 address (the add screen shows it and asks): refused without it.
+    location_confirmed: bool = False
 
 
 def _new_user(db: Session, ctx: Ctx, f: _Site, body: EnrollIn) -> Tuple[str, str, int]:
@@ -259,7 +330,7 @@ def _new_user(db: Session, ctx: Ctx, f: _Site, body: EnrollIn) -> Tuple[str, str
 
 @router.post("/phones", status_code=202)
 def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
-              factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+              factory: enroll.ClientFactory = Depends(get_client_factory), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     mac, serial = rules.normalize_mac(body.mac), rules.normalize_serial(body.serial)
     if mac is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_mac", "detail": "That is not a MAC address (12 letters A–F and digits)."})
@@ -270,30 +341,35 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
         taken = s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
     a = body.assign
     u = f.doc.users.get(a.user) if (f.doc is not None and a.user) else None
+    address, own, safety, leaving = f.address, "", False, False
+    if u is not None and f.ps is not None:
+        address, own = _user_emergency(db, f, u)
+        models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == f.ps.id, Phone.user_key == a.user, Phone.state != "removed")).all()]
+        safety, leaving = rules.is_safety(u.name, models), _leaving(db, f.ps, a.user)
     choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(body.site_id),
-                          can_build=ctx.can(BUILD, body.site_id))
-    _refuse(rules.enroll_refusal(f.facts, taken, choice))
+                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, address_unknown=bool(own) and not address)
+    _refuse(rules.enroll_refusal(f.facts, taken, choice, body.location_confirmed))
     key, ext, wait = (a.user, u.extension, None) if a.kind == "user" else (None, None, None)
     if a.kind == "new":
         key, ext, wait = _new_user(db, ctx, f, body)
     phone = Phone(tenant_id=ctx.tenant_id, site_id=body.site_id, phone_system_id=f.ps.id, mac=mac, serial=serial, user_key=key, extension=ext,
-                  created_by=ctx.who.id, created_by_label=ctx.who.label[:320])
+                  created_user=a.kind == "new", location_confirmed=True, created_by=ctx.who.id, created_by_label=ctx.who.label[:320])
     db.add(phone)
     db.flush()
     e = Enrollment(tenant_id=ctx.tenant_id, phone_id=phone.id, kind="add", wait_version=wait)
     db.add(e)
     db.flush()
     audit.record(db, **_who(ctx), action="phone.add_requested", target_type="phone", target_id=phone.id, mac=mac, site=body.site_id, user=key,
-                 new_user=a.kind == "new")
+                 new_user=a.kind == "new", location_confirmed=True, address=address, own_number=own or None, taken_over=f.taken_over)
     db.commit()
     if wait is None:
-        background.add_task(_run_now, e.id, factory)
+        background.add_task(_run_now, e.id, factory, connect)
     return _view(phone, f.doc, e)
 
 
 @router.post("/phones/{phone_id}/retry", status_code=202)
 def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
-          factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+          factory: enroll.ClientFactory = Depends(get_client_factory), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, ENROLL)
     _not_adopted(p)
     if p.state != "failed":
@@ -305,27 +381,40 @@ def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(r
     db.flush()
     audit.record(db, **_who(ctx), action="phone.retry_requested", target_type="phone", target_id=p.id, mac=p.mac)
     db.commit()
-    background.add_task(_run_now, e.id, factory)
+    background.add_task(_run_now, e.id, factory, connect)
     return _view(p, _published(db, _ps(db, ctx)), e)
 
 
 @router.delete("/phones/{phone_id}", status_code=202)
-def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db),
-                 factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
-    """Delete the phone in GDMS and record it removed. Its extension and the user stay. (Rotating the extension's password is deferred:
-    docs/GDMS.md §8.)"""
+def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, with_user: bool = Query(False), ctx: Ctx = Depends(require(ENROLL, sites=True)),
+                 db: Session = Depends(get_db), factory: enroll.ClientFactory = Depends(get_client_factory),
+                 connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+    """Delete the phone in GDMS and record it removed; its user and extension stay. With `with_user`, and only for a user this phone's own
+    enrollment added (never one that was there before, never one another phone uses), the user goes too: the extension and its voicemail
+    leave the engine through a publish, the GDMS account the enrollment made is deleted, the stored password and PIN are dropped (the number is
+    free to use again). Every step is recorded and safe to run again: Remove again after a failure continues where it stopped, and a removal with the
+    user that stopped after the user left the phone system is finished with the user by either button (no account or record is left behind). A box with
+    voicemail messages is refused here, before anything is queued or deleted.
+    (Rotating the extension's password when only the phone goes is deferred: docs/GDMS.md section 8.)"""
     p = _phone(db, ctx, phone_id, ENROLL)
-    _not_adopted(p)
-    if p.state not in ("ready", "failed"):
-        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": "This phone is still being added or removed."})
+    ps = _ps(db, ctx)
+    doc = _published(db, ps)
+    finishing = enroll.stopped_with_user(db, p)         # a removal with the user stopped after the user left: Remove (either button) finishes it, the user included
+    with_user = with_user or finishing
+    _refuse(rules.removal_refusal(_removal(db, ctx, ps, doc, p, with_user, finishing)))
+    if with_user and not finishing and doc is not None and p.user_key in doc.users:
+        left = enroll.voicemail_messages(db, ps, p.extension or "", connect, _instance(ps))       # at the request, as at the step: nothing is deleted when it will be refused
+        if left:
+            raise HTTPException(status.HTTP_409_CONFLICT, {"code": "voicemail_not_empty", "detail": f"The user's voicemail box holds {left} message(s), which the "
+                                "phone system's adapter cannot remove. Have them played or deleted first, or remove the phone alone."})
     p.state = "removing"
-    e = Enrollment(tenant_id=ctx.tenant_id, phone_id=p.id, kind="remove")
+    e = Enrollment(tenant_id=ctx.tenant_id, phone_id=p.id, kind="remove", with_user=with_user, requested_by=ctx.who.id, requested_by_label=ctx.who.label[:320])
     db.add(e)
     db.flush()
-    audit.record(db, **_who(ctx), action="phone.remove_requested", target_type="phone", target_id=p.id, mac=p.mac)
+    audit.record(db, **_who(ctx), action="phone.remove_requested", target_type="phone", target_id=p.id, mac=p.mac, with_user=with_user)
     db.commit()
-    background.add_task(_run_now, e.id, factory)
-    return _view(p, _published(db, _ps(db, ctx)), e)
+    background.add_task(_run_now, e.id, factory, connect)
+    return _view(p, doc, e)
 
 
 # ---- GDMS's push (a notice: the status is then read from GDMS) ----

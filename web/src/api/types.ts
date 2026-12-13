@@ -342,9 +342,23 @@ export interface DirectoryEntry { user: string; name: string; extension: string;
 // ---- phones (Step 4: api/app/routes/phones.py) ----
 
 export interface PhoneSite { id: string; slug: string; name: string; ready: boolean; code: string; reason: string }
-export interface PhoneUser { key: string; name: string; extension: string; has_phone: boolean }
+export interface PhoneUser {
+  key: string; name: string; extension: string; has_phone: boolean
+  /** The address a 911 call from this user's extension is registered at (the site's, or, for a user with a number of their own, that number's; empty when it cannot be told). */
+  address?: string
+  /** The user's own 911 number, when their extension shows one instead of the site's. */
+  own_number?: string
+  /** Why no phone can be added for this user: 'safety' (an elevator or alarm line), 'address_unknown' or 'leaving' (being removed with their phone). Empty when one can. */
+  restricted?: string
+}
 /** GET /tenants/{id}/phones/setup: the sites this person may add phones at, each ready or not (and why), and the chosen site's users. */
-export interface PhonesSetup { sites: PhoneSite[]; site: string | null; users: PhoneUser[]; next_extension: string | null }
+export interface PhonesSetup {
+  sites: PhoneSite[]; site: string | null; users: PhoneUser[]; next_extension: string | null
+  /** The chosen site's validated 911 address, as one line (empty when it has none): where every phone added there must sit. */
+  address?: string
+  /** The phone system was taken over as it was (Hickory's): phones added here join its existing GDMS site and accounts. */
+  taken_over?: boolean
+}
 export type PhoneState = 'enrolling' | 'ready' | 'failed' | 'removing' | 'removed'
 /** A phone's live card: added (in GDMS), online (GDMS sees it), registered (the phone system sees it). */
 export interface PhoneCard {
@@ -357,12 +371,16 @@ export interface PhoneCard {
   state: PhoneState
   /** Found in GDMS as it was set up (HUEPC's phones): shown, never changed or removed from here. */
   adopted?: boolean
+  /** This phone's enrollment also added its user (their extension, voicemail box and GDMS account). */
+  created_user?: boolean
+  /** Whether Remove may take that user with the phone, and if not why (empty when there is nothing to say). */
+  user_removable?: { ok: boolean; reason: string }
   steps: { added: boolean; online: boolean; registered: boolean }
   gdms: { status: string; account_status: string; firmware: string }
   error_code: string
   error: string
   created_at: string | null
   warnings: string[]
-  enrollment?: { state: string; steps: string[]; waiting_for_publish: boolean; retrying: boolean }
+  enrollment?: { state: string; kind?: 'add' | 'remove'; steps: string[]; waiting_for_publish: boolean; retrying: boolean; removal_stopped?: boolean }
 }
 export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }
