@@ -84,7 +84,7 @@ def test_a_site_taken_over_in_place_is_no_longer_refused_as_such():
 
 
 REMOVAL = rules.Removal(adopted_phone=False, state="ready", with_user=False, created_user=True, other_phones=False, original_extension=False,
-                        user_in_document=True, user_problem="")
+                        user_in_document=True, user_problem="", can_build=True)
 
 
 def removal(**kw):
@@ -92,17 +92,17 @@ def removal(**kw):
 
 
 @pytest.mark.parametrize("kw,code", [
-    ({"adopted_phone": True}, "adopted"), ({"state": "enrolling"}, "busy"), ({"state": "removing"}, "busy"), ({"state": "removed"}, "busy"),
+    ({"adopted_phone": True}, "adopted"), ({"state": "enrolling"}, "busy"), ({"with_user": True, "can_build": False}, "not_allowed"), ({"state": "removing"}, "busy"), ({"state": "removed"}, "busy"),
     ({"with_user": True, "original_extension": True}, "user_not_removable"), ({"with_user": True, "created_user": False}, "user_not_removable"),
     ({"with_user": True, "other_phones": True}, "user_in_use"), ({"with_user": True, "user_problem": "group main names them"}, "user_in_use")])
 def test_a_removal_is_refused_for_each_reason_in_turn(kw, code):
     r = rules.removal_refusal(removal(**kw))
-    assert r is not None and r[0] == 409 and r[1] == code
+    assert r is not None and r[0] == (403 if code == "not_allowed" else 409) and r[1] == code
 
 
 def test_removing_the_phone_alone_is_always_allowed_when_it_is_idle_and_not_adopted():
     assert rules.removal_refusal(removal(state="failed")) is None
-    assert rules.removal_refusal(removal(created_user=False, original_extension=True, other_phones=True, user_problem="x")) is None
+    assert rules.removal_refusal(removal(created_user=False, original_extension=True, other_phones=True, user_problem="x", can_build=False)) is None     # no role beyond enrolling is needed for the phone alone
 
 
 def test_removing_the_user_too_is_allowed_only_for_a_user_the_enrollment_added_nobody_else_uses_and_the_document_can_do_without():

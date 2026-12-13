@@ -198,24 +198,25 @@ def list_phones(site: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(requ
     rows = db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed", Phone.site_id.in_(sites or {uuid.UUID(int=0)}))
                       .order_by(Phone.created_at.desc())).scalars().all()
     ps = _ps(db, ctx)
-    return [_view(p, doc, _latest(db, p.id), _removable(db, ps, doc, p)) for p in rows]
+    return [_view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p)) for p in rows]
 
 
-def _removable(db: Session, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Dict[str, Any]:
+def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Dict[str, Any]:
     """Whether Remove may take the user with this phone, and if not why (the card offers the second button only when it may)."""
     if ps is None or not p.created_user or p.state not in ("ready", "failed"):
         return {"ok": False, "reason": ""}
-    refused = rules.removal_refusal(_removal(db, ps, doc, p, True))
+    refused = rules.removal_refusal(_removal(db, ctx, ps, doc, p, True))
     return {"ok": refused is None, "reason": refused[2] if refused else ""}
 
 
-def _removal(db: Session, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool) -> rules.Removal:
+def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool) -> rules.Removal:
     others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == p.user_key, Phone.id != p.id,
                                                Phone.state != "removed")).first() is not None if p.user_key else False
     return rules.Removal(adopted_phone=bool(p.adopted), state=p.state, with_user=with_user, created_user=bool(p.created_user), other_phones=others,
                          original_extension=bool(p.extension and enroll.original_extension(ps, p.extension)),
                          user_in_document=bool(doc is not None and p.user_key in doc.users),
-                         user_problem=enroll.user_removal_problem(db, ps, p, doc, _instance(ps)) if with_user and p.created_user else "")
+                         user_problem=enroll.user_removal_problem(db, ps, p, doc, _instance(ps)) if with_user and p.created_user else "",
+                         can_build=ctx.can(BUILD, p.site_id))
 
 
 def _phone(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone:
@@ -237,7 +238,7 @@ def _not_adopted(p: Phone) -> None:
 def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, VIEW)
     ps, doc = _ps(db, ctx), _published(db, _ps(db, ctx))
-    return _view(p, doc, _latest(db, p.id), _removable(db, ps, doc, p))
+    return _view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p))
 
 
 class Assign(BaseModel):
@@ -356,7 +357,7 @@ def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, with_user: bo
     p = _phone(db, ctx, phone_id, ENROLL)
     ps = _ps(db, ctx)
     doc = _published(db, ps)
-    _refuse(rules.removal_refusal(_removal(db, ps, doc, p, with_user)))
+    _refuse(rules.removal_refusal(_removal(db, ctx, ps, doc, p, with_user)))
     p.state = "removing"
     e = Enrollment(tenant_id=ctx.tenant_id, phone_id=p.id, kind="remove", with_user=with_user)
     db.add(e)

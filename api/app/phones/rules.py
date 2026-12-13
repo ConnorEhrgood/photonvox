@@ -126,6 +126,7 @@ class Removal:
     original_extension: bool    # the extension was there before PhotonVox (taken over from the hand-built domain)
     user_in_document: bool      # the user is still in the published phone system
     user_problem: str           # why the document without the user cannot be published ("" when it can), e.g. a ring group that names them
+    can_build: bool             # the person holds vox.phone_system.build at the phone's site (taking a user out is a change to the phone system)
 
 
 def removal_refusal(r: Removal) -> Optional[Refusal]:
@@ -137,6 +138,8 @@ def removal_refusal(r: Removal) -> Optional[Refusal]:
         return (409, "busy", "This phone is still being added or removed.")
     if not r.with_user:
         return None
+    if not r.can_build:
+        return (403, "not_allowed", "Your role does not include removing users at this site.")
     if r.original_extension:
         return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. "
                 "Remove the phone alone.")
