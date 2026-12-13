@@ -89,7 +89,8 @@ def test_with_the_prefix_the_emergency_forms_and_what_follows_it_route_to_where_
     assert routed(p, "98095550100") == ("block:high_cost_nanp", None) and routed(p, "92125550100")[0] == "block:listed"
     assert routed(p, "9011441314960000")[0] == "international-44" and routed(p, "98005550100") == ("toll_free", "+18005550100")
     assert routed(p, "9411") == (None, None) and routed(p, "99911") == (None, None) and routed(p, "91911") == (None, None)
-    # What is still not a route, with or without it: the seven-digit number, 211, 411, 511, 611, 811, the extensions.
+    # What is still not a route, with or without it: the seven-digit number, 211, 411, 511, 611, 811 (until the document switches them on:
+    # tests/unit/test_n11.py), the extensions.
     for d in ("5550123", "95550123", "211", "9211", "411", "9411", "511", "611", "811", "100", "9100", "900", "9900"):
         assert routed(p, d) == (None, None), d
 
@@ -309,10 +310,10 @@ def test_the_outside_line_prefix_is_set_or_cleared_on_the_one_site_or_the_one_na
 
 
 def test_the_commands_words_after_the_fixed_ones():
-    assert manage.protect_options(["Emergency-911"]) == (["Emergency-911"], None, None)
-    assert manage.protect_options(["--outside-prefix", "9", "A", "B"]) == (["A", "B"], "9", None)
-    assert manage.protect_options(["A", "--outside-prefix=none", "--site", "main"]) == (["A"], "none", "main")
-    assert manage.protect_options(["--site=main", "--outside-prefix", "8"]) == ([], "8", "main")
+    assert manage.protect_options(["Emergency-911"]) == (["Emergency-911"], None, None, None)
+    assert manage.protect_options(["--outside-prefix", "9", "A", "B"]) == (["A", "B"], "9", None, None)
+    assert manage.protect_options(["A", "--outside-prefix=none", "--site", "main"]) == (["A"], "none", "main", None)
+    assert manage.protect_options(["--site=main", "--outside-prefix", "8"]) == ([], "8", "main", None)
     for bad, why in ((["--outside-prefix"], "needs a value"), (["--outside-prefix", "9", "--outside-prefix", "8"], "twice"), (["--delete"], "not an option"),
                      (["--outside-prefix", "7"], "8, 9 or none"), (["--site", "main"], "goes with"), (["--outside-prefix="], "needs a value")):
         with pytest.raises(SystemExit, match=why):

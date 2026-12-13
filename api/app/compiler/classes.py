@@ -12,9 +12,14 @@ from typing import Dict, Tuple
 
 EMERGENCY = ("911", "933")                          # 933: the address read-back test, routed exactly like 911 (§11)
 # Routed to the carrier for every phone system, whatever its classes block (decision 33, Connor 2026-11-14): the crisis line, the relay service
-# and the city's information line. 933 follows 911 (EMERGENCY). 211, 411, 511, 611 and 811 are not routed (411 and 611 by decision; 211,
-# 511 and 811 until Connor says otherwise): a call to them fails, as before.
+# and the city's information line. 933 follows 911 (EMERGENCY).
 SERVICES = ("988", "711", "311")
+# The other N11 numbers (Connor, 2026-12-12: "go ahead and add the N11 numbers"): community help, directory assistance, travel information,
+# the carrier's service desk, call-before-you-dig. Unlike SERVICES they are a class an organization's document switches on (calling.information,
+# off unless it says so) because 411 is typically a per-call charge and nothing here prices a call (the spend breaker is not built, ARCHITECTURE
+# section 15). They go out as the three digits dialed, through the service upstreams, and never ahead of 911 or 933 (the emergency route is
+# first, and none of these codes is 911 or 933).
+INFORMATION = ("211", "411", "511", "611", "811")
 
 HIGH_COST_NANP: Tuple[str, ...] = (
     "242", "246", "264", "268", "284", "345", "441", "473", "649", "658", "664", "721", "758", "767", "784", "809", "829", "849", "868", "869", "876",

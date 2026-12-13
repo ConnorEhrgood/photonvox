@@ -173,10 +173,13 @@ class Blocking(Strict):
 
 
 class Calling(Strict):
-    """What outside calls the organization may make (§15). Emergency, 988 and relay services are always allowed and are not listed here."""
+    """What outside calls the organization may make (§15). Emergency, 988, 711 and 311 are always allowed and are not listed here."""
     national: bool = True
     toll_free: bool = True
     international: List[str] = Field(default_factory=list)       # country calling codes switched on by an owner ("44", "52"); empty = none
+    # 211, 411, 511, 611 and 811 (classes.INFORMATION), with a 9 first as for every route. Off unless the document says so: 411 is usually a per-call
+    # charge, and no spend breaker exists yet. Switching it on is an owner's (policy.widened). 988, 711 and 311 are not this: always on.
+    information: bool = False
     # Stored and guarded by policy (raising it is an owner's), but NOT enforced yet: no spend breaker exists (audit VOX-B-8, ARCHITECTURE §15).
     spend_limit_usd: int = Field(50, ge=0, le=100_000)
     blocking: Blocking = Field(default_factory=Blocking)
