@@ -769,12 +769,14 @@ docs/DEPLOY.md, step 13 (E2-E3 with `--information on`) or block E4; branch `hic
   `vox.calling.policy` (owners) in the app; closing it is anyone's. **New phone systems get it off** (the model default, the importer's
   document, the templates): only a document that says so, here HUEPC's through `protect-apply --information on`, has them. A readoption keeps
   the switch (`takeover.with_draft_settings`) and does not invent it. There is no per-extension class in the document (every extension has the
-  same `toll_allow`), so a per-phone restriction is not lost; the block route (105) sits before it, so an organization's own blocked numbers apply.
+  same `toll_allow`), so a per-phone restriction is not lost; the block route (105) sits before it, but **an organization's own blocked numbers do not apply to these codes**: the block list takes `+` and
+  a country code or a ten-digit number, so no entry can match the bare three digits (`+411` matches `+411` and `011411`, not `411` or `9411`;
+  `+1411` needs ten digits). The only control is the one switch.
   **What 411 can still do**: directory assistance can connect the caller onward to a number it finds, and that second leg is the carrier's:
   PhotonVox's block list never sees it. See the 411 caveat in DEPLOY.md after E4. The five share one switch; a switch for 411 alone is a small
   change if Connor wants one.
 - **911 safety.** The emergency route is the first and locked; no N11 code is 911 or 933, the pattern is anchored (`4111`, `94111`, `99411`,
-  `911811`, `8911` and the rest of a list in `tests/unit/test_n11.py` do not match it), and with the 9 before it `9911` and `9933` are
+  `811811`, `8911` and the rest of a list in `tests/unit/test_n11.py` do not match it), and with the 9 before it `9911` and `9933` are
   the emergency route's, not this one's. The publish's two emergency reads (from the plan and from the engine's own dial plans, 911, 933,
   9911 and 9933, from every extension, on a first hunt and on a transfer) pass with the route on, and the scratch proof placed all four before
   and after: unchanged between the two stages and the one change. The route adds no check of its own (nothing ever calls an N11 number in a
@@ -797,7 +799,7 @@ tables): **28 rows, 18 of them new**: the 10 changed rows of the 911 change (`v_
 `photonvox.block`, `.emergency`, `.national`, `.service`, `.toll_free`; `v_dialplan_details` the destination pattern of the four that have one)
 and, new, `v_dialplans` `photonvox.information` and its 17 `v_dialplan_details`. E4 alone writes only those 18 new rows, none changed. No
 extension, voicemail, number, menu, ring group or time condition row is touched. The dry run's `forms`: 59 listed, **23 changed and 36
-unchanged** (13 and 42 before the N11 numbers: the ten forms are the difference); alone, 10 changed and 49 unchanged. Its 8 emergency results
+unchanged** (13 and 46 before the N11 numbers: the ten forms are the difference); alone, 10 changed and 49 unchanged. Its 8 emergency results
 (911, 933, 9911, 9933, read twice) are all ok in both.
 
 ### Where each form goes, before and after (the one change; FreeSWITCH's dial plan log, a SIPp phone as extension 101)
@@ -880,8 +882,8 @@ main menu (9900), 9 + seven digits (95550123) and the two that are no form (9991
 
 All of it from one run of `engine/scratch/n11.py run` (the script derives from `prefix911.py`: the same engine, SIPp phones, snapshots and
 history replay, its own network `vox-scratch-n11` at 172.31.72.0/24 and engine `vox-scratch-n11`) with the real operator commands in the order
-of the runbook, in `api/tests/api/test_scratch_n11.py`; results kept on the runner in `~/vox-n11/results/` (mode 700, no secrets):
-`results.json` (with `facts`), the dumps of every command's output and `before-after-table.md`. The script's assessment printed 19 of 19 held.
+of the runbook, in `api/tests/api/test_scratch_n11.py`; results kept on the runner in `~/vox-n11/results/` (mode 700 folder, files 600, no secrets):
+`results.json` (with `facts`) and `before-after-table.md` (the per-command dumps, which held the organization's own numbers, were deleted once the numbers above were quoted). The script's assessment printed 19 of 19 held.
 The engine was the restore of the 2026-11-13 dump (`fusionpbx-pre-publish.dump`) with the takeover, the ten-digit numbers to HTC, the validated
 911 address and the five retired dial plans replayed with today's code, as in the 911 proof; read-only from the runner's backup folder, removed
 after. A snapshot holds 119 tables.

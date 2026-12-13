@@ -565,7 +565,7 @@ ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101 --outside-pre
 python3 - ~/vox-takeover/data/e2-dry-run.json <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-print("outside prefix:", d["outside_prefix"], "| N11 numbers:", d.get("information"), "| retired:", d["retired"], "| blocking:", d["blocking_the_publish"])
+print("outside prefix:", d.get("outside_prefix"), "| N11 numbers:", d.get("information"), "| retired:", d["retired"], "| blocking:", d["blocking_the_publish"])
 print("rows:", d["new_rows"], "new,", d["changed_rows"], "changed")
 for x in d["would_write"]: print("  ", x["table"], x["kind"], x["what"], x["columns"])
 f = d["forms"]; print("forms:", f["forms"], "|", len(f["changed"]), "changed,", len(f["unchanged"]), "unchanged")
@@ -659,7 +659,7 @@ ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"
 ```
 Expected: the dry run's `information` `{"now": false, "after": true}`, **`new_rows` 18, `changed_rows` 0**, `new_dialplans` `["photonvox.information"]`,
 `blocking_the_publish` `[]`, **59 forms: 10 changed** (211, 411, 511, 611, 811 and each with a 9 first, each from "no route" to
-`photonvox.information (sends <the three digits>)`), 49 unchanged, all 8 emergency results ok (read it with E2's summary script); the apply
+`photonvox.information (sends <the three digits>)`), 49 unchanged, all 8 emergency results ok (read it with E2's summary script; its `outside prefix:` shows `None` here, since E4 does not give the option); the apply
 `{"information": {"now": true, "was": false}, "protections": true, "retire": []}`; the publish `"state": "ready"` with the same 13 checks, all ok;
 the checksum diff **`v_dialplans` and `v_dialplan_details` lines only**; drift all `[]`. On the restored copy: exactly those 18 rows, new, and no
 other row of any table; the result is row for row the one E2-E3 with `--information on` gives.
@@ -677,7 +677,8 @@ on the trunk, and what it charges for 411, is not known: nothing was ever dialed
 live since 2026-11-14), so the first call tells. Suggested check (Connor, with Hickory's okay, after step 13): 211 and 811 from a desk phone, with and
 without a 9; **not 411** (a charge) and **not 611** (it would ring HTC's service desk). A number the carrier does not take fails on that call alone: the phone gets
 a busy or an unavailable tone, nothing else changes. If 411 should stay off, say so: a switch for it alone is a small change
-(the switch today is one for the five).
+(the switch today is one for the five, and the organization's own block list cannot separate 411 from the others: it has no way to name a
+three-digit code).
 
 **G1 The engine's global listen-in codes switched off** (both domains: these are every domain's; FusionPBX's upgrade may switch them back
 on, which G2's baseline then reports). First read: `ssh py 'pct exec 600 -- runuser -u postgres -- psql -d fusionpbx -tAc "select dialplan_name, dialplan_order, dialplan_enabled from v_dialplans where domain_uuid is null and dialplan_name in ('\''intercept-ext-polycom'\'', '\''nb-conference'\'')"'`

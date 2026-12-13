@@ -222,3 +222,25 @@ def test_the_form_list_has_every_n11_number_with_and_without_the_9():
     assert all(forms[n] == n and forms["9" + n] == "9 + " + n for n in p.N11) and len(forms) == 59
     placed = [d for d, _ in compare.FORMS if d != "*870"]
     assert len(placed) + 3 == 61 and {d for d, _ in compare.FORMS} >= p.N11_FORMS | set(p.EMERGENCY_FORMS)
+
+
+def _e2_summary_script() -> str:
+    deploy = (REPO / "docs/DEPLOY.md").read_text()
+    start = deploy.index("python3 - ~/vox-takeover/data/e2-dry-run.json <<'PY'\n") + len("python3 - ~/vox-takeover/data/e2-dry-run.json <<'PY'\n")
+    return deploy[start:deploy.index("\nPY\n", start)]
+
+
+def test_the_runbooks_summary_script_reads_a_dry_run_with_and_without_the_outside_prefix(tmp_path):
+    """E4 reads its dry run with E2's script, and E4's dry run does not give --outside-prefix, so its output has no outside_prefix key."""
+    dry = {"information": {"now": False, "after": True}, "retired": [], "blocking_the_publish": [], "new_rows": 18, "changed_rows": 0,
+           "would_write": [{"table": "v_dialplans", "kind": "new", "what": "photonvox.information", "columns": []}],
+           "forms": {"forms": 59, "changed": {"411": {"what": "411", "now": "no route", "after": "photonvox.information"}}, "unchanged": ["911"]},
+           "emergency": [{"kind": "emergency-" + "911-plan", "number": "911", "ok": True}]}
+    script = tmp_path / "summary.py"
+    script.write_text(_e2_summary_script())
+    for name, data, shown in (("e4", dry, "outside prefix: None"), ("e2", {**dry, "outside_prefix": {"now": None, "after": "9"}}, "outside prefix: {")):
+        f = tmp_path / (name + ".json")
+        f.write_text(json.dumps(data))
+        out = subprocess.run([sys.executable, str(script), str(f)], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        assert shown in out.stdout and "rows: 18 new, 0 changed" in out.stdout and "forms: 59 | 1 changed, 1 unchanged" in out.stdout
