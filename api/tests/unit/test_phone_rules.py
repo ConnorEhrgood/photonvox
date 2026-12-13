@@ -3,7 +3,7 @@ import pytest
 
 from app.phones import rules
 
-OK = rules.Facts(site_reached=True, gdms=True, published=True, adopted=False, simulated=False, address_validated=True)
+OK = rules.Facts(site_reached=True, gdms=True, published=True, simulated=False, address_validated=True)
 
 
 def facts(**kw):
@@ -33,7 +33,7 @@ def test_a_serial_usually_ends_with_the_macs_last_six():
 
 
 @pytest.mark.parametrize("kw,code", [
-    ({"site_reached": False}, "no_site"), ({"adopted": True}, "adopted"), ({"simulated": True}, "simulated"),
+    ({"site_reached": False}, "no_site"), ({"simulated": True}, "simulated"),
     ({"published": False}, "not_published"), ({"address_validated": False}, "no_emergency_address"), ({"gdms": False}, "no_gdms")])
 def test_a_site_is_refused_for_each_reason_in_turn(kw, code):
     r = rules.site_refusal(facts(**kw))
@@ -47,24 +47,65 @@ def test_the_911_rule_comes_before_gdms_and_says_so_plainly():
 
 
 def test_enrolling_checks_the_site_first():
-    assert rules.enroll_refusal(facts(address_validated=False), False, rules.Choice("none"))[1] == "no_emergency_address"
+    assert rules.enroll_refusal(facts(address_validated=False), False, rules.Choice("none"), True)[1] == "no_emergency_address"
 
 
 def test_a_mac_already_live_is_refused():
-    assert rules.enroll_refusal(OK, True, rules.Choice("none"))[1] == "mac_taken"
+    assert rules.enroll_refusal(OK, True, rules.Choice("none"), True)[1] == "mac_taken"
 
 
 def test_an_existing_user_must_be_published_and_at_the_phones_site():
-    assert rules.enroll_refusal(OK, False, rules.Choice("user"))[1] == "no_user"
-    assert rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True))[1] == "user_other_site"
-    assert rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True, user_site_matches=True)) is None
+    assert rules.enroll_refusal(OK, False, rules.Choice("user"), True)[1] == "no_user"
+    assert rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True), True)[1] == "user_other_site"
+    assert rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True, user_site_matches=True), True) is None
 
 
 def test_a_new_user_needs_the_right_to_build_at_the_site():
-    assert rules.enroll_refusal(OK, False, rules.Choice("new"))[0] == 403
-    assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True)) is None
+    assert rules.enroll_refusal(OK, False, rules.Choice("new"), True)[0] == 403
+    assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True), True) is None
 
 
 def test_nobody_yet_and_an_unknown_choice():
-    assert rules.enroll_refusal(OK, False, rules.Choice("none")) is None
-    assert rules.enroll_refusal(OK, False, rules.Choice("someone"))[1] == "bad_choice"
+    assert rules.enroll_refusal(OK, False, rules.Choice("none"), True) is None
+    assert rules.enroll_refusal(OK, False, rules.Choice("someone"), True)[1] == "bad_choice"
+
+
+def test_the_person_must_confirm_the_phone_will_be_at_the_sites_address_before_anything_else_is_asked():
+    r = rules.enroll_refusal(OK, False, rules.Choice("none"), False)
+    assert r[0] == 422 and r[1] == "confirm_location" and "address" in r[2]
+    assert rules.enroll_refusal(facts(address_validated=False), False, rules.Choice("none"), False)[1] == "no_emergency_address"     # the site's own reasons first
+    assert rules.enroll_refusal(OK, True, rules.Choice("none"), False)[1] == "confirm_location"                                    # then this, before the MAC
+
+
+def test_a_site_taken_over_in_place_is_no_longer_refused_as_such():
+    """The refusal that said "adopted" is gone: Facts has no such field, and what it protected is handled where it can happen (rules.py's docstring)."""
+    assert "adopted" not in rules.Facts.__dataclass_fields__
+    assert rules.site_refusal(OK) is None
+
+
+REMOVAL = rules.Removal(adopted_phone=False, state="ready", with_user=False, created_user=True, other_phones=False, original_extension=False,
+                        user_in_document=True, user_problem="")
+
+
+def removal(**kw):
+    return rules.Removal(**{**REMOVAL.__dict__, **kw})
+
+
+@pytest.mark.parametrize("kw,code", [
+    ({"adopted_phone": True}, "adopted"), ({"state": "enrolling"}, "busy"), ({"state": "removing"}, "busy"), ({"state": "removed"}, "busy"),
+    ({"with_user": True, "original_extension": True}, "user_not_removable"), ({"with_user": True, "created_user": False}, "user_not_removable"),
+    ({"with_user": True, "other_phones": True}, "user_in_use"), ({"with_user": True, "user_problem": "group main names them"}, "user_in_use")])
+def test_a_removal_is_refused_for_each_reason_in_turn(kw, code):
+    r = rules.removal_refusal(removal(**kw))
+    assert r is not None and r[0] == 409 and r[1] == code
+
+
+def test_removing_the_phone_alone_is_always_allowed_when_it_is_idle_and_not_adopted():
+    assert rules.removal_refusal(removal(state="failed")) is None
+    assert rules.removal_refusal(removal(created_user=False, original_extension=True, other_phones=True, user_problem="x")) is None
+
+
+def test_removing_the_user_too_is_allowed_only_for_a_user_the_enrollment_added_nobody_else_uses_and_the_document_can_do_without():
+    assert rules.removal_refusal(removal(with_user=True)) is None
+    assert rules.removal_refusal(removal(with_user=True, user_in_document=False, user_problem="stale")) is None       # already out of the document
+    assert "never removed" in rules.removal_refusal(removal(with_user=True, original_extension=True))[2]

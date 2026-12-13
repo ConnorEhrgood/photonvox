@@ -61,7 +61,7 @@ def engine_jobs(state: dict, now: float, connect: service.Connect = service.conn
         run_job("gateway registry", lambda db: gateway.push_due(db, make))
     run_job("carrier requests", emergency.send_open)
     # Phones (Step 4): enrollments whose time has come (a new user's publish, just above, lets its phone go on at once), then status.
-    run_job("enrollment", enroll.run_due)
+    run_job("enrollment", lambda db: enroll.run_due(db, connect=connect))
     run_job("phone status", lambda db: enroll.refresh_status(db, connect=connect))
     if now - state.get("drift", float("-inf")) >= DRIFT_EVERY_S:
         state["drift"] = now

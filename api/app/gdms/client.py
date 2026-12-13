@@ -184,6 +184,18 @@ class GdmsClient:
             "id": account_id, "sipServerId": server_id, "sipUserId": user_id, "sipAuthenticationId": user_id, "sipAuthenticationPassword": password,
             "displayName": display[:64], "accountName": f"{user_id} {display}"[:64], "source": 1}))
 
+    def sip_account_delete(self, account_id: int) -> Optional[int]:
+        """Delete one SIP account (reference: `sip/account/delete`, `idList`); returns the account's own error code if GDMS refused it (None when
+        deleted). 50025 and 31000 mean there is no such account."""
+        data = self.call("POST", "sip/account/delete", self._org({"idList": [account_id]})) or {}
+        for bad in data.get("errorIdList") or []:
+            return _int(bad.get("errorMsg"))
+        return None
+
+    def reboot(self, mac: str, name: str = "PhotonVox") -> None:
+        """An immediate reboot task for one device (reference: `task/add`, type 1, now). Only the operator's explicit `--reboot` asks for it."""
+        self.call("POST", "task/add", self._org({"taskName": name[:64], "taskType": 1, "macList": [colon(mac)], "execType": 1}))
+
     def device_add(self, mac: str, serial: str, site_id: int, name: str) -> None:
         """Add one device. A refusal for the device itself comes inside a successful answer (`errorDeviceList`): raised as its code."""
         data = self.call("POST", "device/add", [self._org({"mac": colon(mac), "sn": serial, "siteId": site_id, "deviceName": name[:64]})]) or {}

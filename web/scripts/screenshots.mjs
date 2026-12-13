@@ -17,6 +17,7 @@ import { chromium } from 'playwright-core'
 import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
+import { phonesAddFixtures } from './fixtures/phones-add.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 
@@ -42,6 +43,7 @@ const SITES = [
   { id: 's2', slug: 'cw-annex', name: 'Annex', address: '', timezone: 'America/New_York' },
 ]
 const { DASHBOARDS, shown, ANNEX_HOME } = dashboardFixtures(SITES)    // the Dashboard in each of its states (STEP5-PLAN WP6)
+const ADD = phonesAddFixtures()                                       // the add-phone flow on a taken-over phone system (hickory/full-management)
 const CUST = customerFixtures()                                       // every customer's line and Platform's engines (STEP5-PLAN WP9)
 const member = (o) => ({ person_id: 'm', name: 'Bo User', email: 'bo@example.com', role: 'user', scope: { all: true }, source: 'direct', pending: false, ...o })
 const MEMBERS = [
@@ -159,6 +161,15 @@ const PAGES = [
   // The extension and phone level (STEP5-PLAN WP8): the Phones page's extensions, one site's, and an extension's page (Check now asked).
   ['phones', '/org/cedar-works/phones', 'owner'], ['phones-annex', '/org/cedar-works/phones?site=cw-annex', 'owner'],
   ['phone-detail', '/org/cedar-works/phones/ext/102', 'owner'], ['phone-detail-checked', '/org/cedar-works/phones/ext/102', 'owner', 'Check now'],
+  // Adding a phone where the phone system was taken over in place (Hickory): the warning that the phone must sit at the site's 911 address, the
+  // confirmation, a brand-new user's phone just added (Remove can take the user with it), and the list of Hickory's adopted phones beside it.
+  ['phones-add', '/org/cedar-works/phones/add', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  ['phones-add-new-user', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF'],
+    ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/]], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  ['phones-add-added', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF'],
+    ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500]], {},
+  { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
@@ -224,6 +235,7 @@ try {
       await page.waitForTimeout(700)
       for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
         if (Array.isArray(step) && step[0] === 'wait') await page.waitForTimeout(step[1])
+        else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
         else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
         else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }
       }

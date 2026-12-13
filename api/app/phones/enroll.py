@@ -10,9 +10,24 @@ Adding, in order, each step recorded when done so a retry continues where it sto
   line       the account is on line 1
 Then the phone is ready, and the status job shows it come online in GDMS and register on the engine.
 
-Removing: the device is deleted in GDMS (already gone counts as done) and the phone is recorded removed. **Deferred (demo slice): rotating the
-extension's SIP password on removal** (decision 13) needs the engine writer to replace an existing secret; until then a removed phone keeps a
-working password in its own memory until it is factory reset. docs/GDMS.md §8.
+Removing a phone only: the device is deleted in GDMS (already gone counts as done) and the phone is recorded removed. The user, their extension
+and the GDMS account stay (the phone's password is still the user's, and any other phone of theirs uses it). **Deferred: rotating the
+extension's SIP password on removal** (decision 13; for an extension PhotonVox now holds the password of, the rotation of the operator's
+`gdms manage-phones` could be run after): until then a removed phone keeps a working password in its own memory until it is factory reset.
+
+Removing a phone and the user it was added with (`with_user`; only a user that enrollment created, never one that was there before, and only when
+no other phone uses them), each step recorded and each one safe to run again:
+  device_deleted     the phone is deleted in GDMS
+  user_unpublished   a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
+                     last publish wrote and this one does not), so the number is free and the password dies with the extension
+  account_deleted    the GDMS SIP account that enrollment created is deleted (an account GDMS already had is never touched)
+  records            the stored password and PIN (engine_secret), the account's record and the phone's user link are cleaned up
+A failure part way leaves the phone in its last state with the reason shown; Remove again continues where it stopped.
+
+A phone system taken over in place (decision 32, docs/GDMS.md section 4b): its extensions are not PhotonVox's. A new user's extension is created
+by the publish like any other. For an existing user, the extension's GDMS account is reused as it is (found by SIP user id on the phone system's
+server; never edited or deleted here); only when GDMS has none is one created, with the password the engine holds, read through the adapter's one
+function (app/engine/passwords.py) and kept nowhere (the hash only). A phone adopted from GDMS is never touched.
 """
 from __future__ import annotations
 
@@ -22,12 +37,14 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
+from app.compiler.compile import CompileError, compile_plan
 from app.document.model import PhoneSystem as Document
-from app.engine import service
+from app.engine import passwords, service
 from app.gdms import credentials, errors
 from app.gdms.client import Credentials, GdmsClient
 from app.gdms.errors import GdmsError
@@ -65,6 +82,7 @@ def secret_hash(value: str) -> str:
 # ---- the steps ----
 
 def _published(db: Session, e: Enrollment, ps: PhoneSystem) -> None:
+    what = "The new user's extension" if e.kind == "add" else "The removal of the user's extension"
     if e.wait_version is None:
         return
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
@@ -72,7 +90,7 @@ def _published(db: Session, e: Enrollment, ps: PhoneSystem) -> None:
     if v.state in ("ready", "superseded"):
         return
     if v.state == "failed":
-        raise StepFailed("publish_failed", f"The new user's extension could not be published: {v.error or 'the publish failed'}.")
+        raise StepFailed("publish_failed", f"{what} could not be published: {v.error or 'the publish failed'}.")
     raise Waiting()
 
 
@@ -87,11 +105,28 @@ def _find_site(tree: Iterable[Dict[str, Any]], name: str, parent: Optional[int],
     return None
 
 
+def _adopted_site(db: Session, conn: GdmsConnection, tenant_id: uuid.UUID, site_id: uuid.UUID) -> Optional[GdmsSite]:
+    """The GDMS site HUEPC's phones were adopted into (`gdms adopt` records it as the organization's own node, named "adopted"): a phone added at
+    a site that holds adopted phones joins them there, in the one GDMS site, not in a second one beside it."""
+    node = db.execute(select(GdmsSite).where(GdmsSite.connection_id == conn.id, GdmsSite.tenant_id == tenant_id, GdmsSite.site_id.is_(None),
+                                             GdmsSite.name == "adopted")).scalar_one_or_none()
+    here = db.execute(select(Phone.id).where(Phone.tenant_id == tenant_id, Phone.site_id == site_id, Phone.adopted.is_(True),
+                                             Phone.state != "removed")).first()
+    if node is None or here is None:
+        return None
+    row = GdmsSite(tenant_id=tenant_id, connection_id=conn.id, site_id=site_id, gdms_site_id=node.gdms_site_id, name="adopted")
+    db.add(row)
+    db.commit()
+    return row
+
+
 def _node(db: Session, client: GdmsClient, conn: GdmsConnection, tenant_id: uuid.UUID, site_id: Optional[uuid.UUID], name: str,
           parent: Optional[int]) -> int:
     q = select(GdmsSite).where(GdmsSite.connection_id == conn.id, GdmsSite.tenant_id == tenant_id)
     q = q.where(GdmsSite.site_id == site_id) if site_id else q.where(GdmsSite.site_id.is_(None))
     row = db.execute(q).scalar_one_or_none()
+    if row is None and site_id is not None:
+        row = _adopted_site(db, conn, tenant_id, site_id)
     if row is not None:
         return row.gdms_site_id
     try:
@@ -123,36 +158,78 @@ def _server(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSyst
     return sid
 
 
-def sip_password(db: Session, ps: PhoneSystem, extension: str) -> str:
-    """The extension's SIP password as PhotonVox's adapter gave it (engine_secret, sealed). A phone system taken over in place has none."""
+def sip_password(db: Session, ps: PhoneSystem, extension: str, connect: service.Connect = service.connect) -> str:
+    """The extension's SIP password: the one PhotonVox's adapter gave it when it created the extension (engine_secret, sealed), else the engine's
+    own, read now through the adapter's one function for a managed domain (app/engine/passwords.py), for an extension that was hand-built and taken
+    over in place. Never kept (the caller uses it and keeps only its hash), never logged, never in an error."""
     row = db.get(EngineSecret, (ps.id, f"extension:{extension}"))
-    if row is None:
-        raise StepFailed("no_credential", "PhotonVox does not hold this extension's SIP password, so it cannot set up a phone for it "
-                         "(Photon has been told).")
-    return crypto.unseal(row.sealed)
+    if row is not None:
+        return crypto.unseal(row.sealed)
+    eng, _agent = connect(db.get(PbxInstance, ps.instance_id))
+    try:
+        value = passwords.read(eng, str(ps.domain_uuid), extension)
+    except passwords.PasswordError as err:
+        log.warning("the engine's password for an extension of %s was not readable: %s", ps.id, err.kind)
+        value = None
+    finally:
+        eng.dispose()
+    if value is None:
+        raise StepFailed("no_credential", "PhotonVox cannot read this extension's SIP password from the phone system's engine, so it cannot set up a "
+                         "GDMS account for it (Photon has been told).")
+    return value
 
 
-def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSystem, server_id: int, extension: str, name: str) -> int:
-    password = sip_password(db, ps, extension)
-    want = secret_hash(password)
+def _find_account(client: GdmsClient, ps: PhoneSystem, extension: str) -> Optional[Dict[str, Any]]:
+    return next((a for a in client.sip_account_list() if a.get("sipUserId") == extension and a.get("sipServer") == ps.domain_name), None)
+
+
+def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSystem, server_id: int, extension: str, name: str,
+             connect: service.Connect = service.connect) -> int:
+    """The extension's GDMS SIP account, for the phone's line 1, and its id. Four cases:
+    - recorded as `existing` (a hand-built extension's account that was in GDMS before PhotonVox): returned as it is, never edited;
+    - recorded as `created` (PhotonVox made it): its password and name brought up to date when they changed;
+    - not recorded, GDMS has one for this extension and PhotonVox holds the extension's password (PhotonVox created the extension, so the account is
+      its own: a record lost after a try): edited to that password and recorded `created`;
+    - not recorded, GDMS has one and PhotonVox holds no password (the extension was hand-built, taken over in place): recorded `existing`, returned
+      as it is: the phone it already serves is untouched, and the new phone goes on the same account;
+    - GDMS has none: created with the extension's password, recorded `created`."""
     row = db.get(GdmsSipAccount, (ps.id, extension, conn.id))
-    if row is not None and row.secret_hash == want and row.display_name == name:
+    if row is not None and row.origin == "existing":
         return row.gdms_account_id
     if row is not None:
+        password = sip_password(db, ps, extension, connect)
+        want = secret_hash(password)
+        if row.secret_hash == want and row.display_name == name:
+            return row.gdms_account_id
         client.sip_account_edit(row.gdms_account_id, server_id, extension, password, name)
         aid = row.gdms_account_id
     else:
-        try:
-            aid = client.sip_account_add(server_id, extension, password, name)
-        except GdmsError as err:
-            if err.code != 31004:           # "the same SIP account already exists under this server": made before, its record lost
-                raise
-            found = next((a for a in client.sip_account_list() if a.get("sipUserId") == extension and a.get("sipServer") == ps.domain_name), None)
-            if found is None:
-                raise StepFailed("gdms_account", "GDMS has this extension's account but PhotonVox cannot find it (Photon has been told).")
+        found = _find_account(client, ps, extension)
+        ours = db.get(EngineSecret, (ps.id, f"extension:{extension}")) is not None
+        if found is not None and not ours:
+            db.add(GdmsSipAccount(phone_system_id=ps.id, extension=extension, connection_id=conn.id, tenant_id=ps.tenant_id,
+                                  gdms_account_id=int(found["id"]), secret_hash="", display_name=str(found.get("displayName") or "")[:100],
+                                  origin="existing"))
+            db.commit()
+            return int(found["id"])
+        password = sip_password(db, ps, extension, connect)
+        want = secret_hash(password)
+        if found is not None:
             aid = int(found["id"])
             client.sip_account_edit(aid, server_id, extension, password, name)
-        row = GdmsSipAccount(phone_system_id=ps.id, extension=extension, connection_id=conn.id, tenant_id=ps.tenant_id, gdms_account_id=aid)
+        else:
+            try:
+                aid = client.sip_account_add(server_id, extension, password, name)
+            except GdmsError as err:
+                if err.code != 31004:       # "the same SIP account already exists under this server": made between the list and the add
+                    raise
+                again = _find_account(client, ps, extension)
+                if again is None:
+                    raise StepFailed("gdms_account", "GDMS has this extension's account but PhotonVox cannot find it (Photon has been told).")
+                aid = int(again["id"])
+                client.sip_account_edit(aid, server_id, extension, password, name)
+        row = GdmsSipAccount(phone_system_id=ps.id, extension=extension, connection_id=conn.id, tenant_id=ps.tenant_id, gdms_account_id=aid,
+                             origin="created")
         db.add(row)
     row.secret_hash, row.display_name = want, name[:100]
     db.commit()      # recorded at once: a later failure must not forget what GDMS now holds
@@ -196,7 +273,7 @@ def _user(db: Session, ps: PhoneSystem, phone: Phone) -> Optional[Any]:
     return user
 
 
-def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient) -> None:
+def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect) -> None:
     ps = db.get(PhoneSystem, phone.phone_system_id)
     done: List[str] = list(e.steps or [])
 
@@ -217,7 +294,7 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
     if user is not None:
         server_id = _server(db, client, conn, ps, db.get(PbxInstance, ps.instance_id))
         mark("server")
-        account_id = _account(db, client, conn, ps, server_id, user.extension, user.name)
+        account_id = _account(db, client, conn, ps, server_id, user.extension, user.name, connect)
         phone.extension = user.extension
         mark("account")
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
@@ -231,25 +308,147 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
                  tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac, site=phone.site_id, user=phone.user_key)
 
 
-def _remove(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> None:
+def original_extension(ps: PhoneSystem, extension: str) -> bool:
+    """Whether the extension is a hand-built row taken over in place (the takeover bound the live row's own id), as opposed to one PhotonVox
+    created (its id is the one the builder derives from the phone system and the extension). A readoption that sees PhotonVox's own extension
+    binds its derived id, so it still reads as PhotonVox's."""
+    bound = ((ps.adoption or {}).get("ids") or {}).get(f"extension:{extension}")
+    return bound is not None and str(bound) != str(uuid.uuid5(ps.id, f"extension:{extension}"))
+
+
+def user_removal_problem(db: Session, ps: PhoneSystem, phone: Phone, doc: Optional[Document], instance: Optional[PbxInstance] = None) -> str:
+    """Why the document without this phone's user cannot be published, or "" (a ring group that names them, a menu or a number that rings them)."""
+    if doc is None or phone.user_key not in doc.users:
+        return ""
+    live = doc.model_dump(mode="json")
+    new = Document.model_validate({**live, "users": {k: v for k, v in live["users"].items() if k != phone.user_key}})
+    try:
+        compile_plan(new, service.context(db, ps, instance or db.get(PbxInstance, ps.instance_id)))
+    except CompileError as err:
+        return f"{err.problems[0].path}: {err.problems[0].message}" if err.problems else str(err)
+    return ""
+
+
+def _published_doc(db: Session, ps: PhoneSystem) -> Optional[Document]:
+    v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
+    return Document.model_validate(v.document) if v else None
+
+
+def voicemail_messages(db: Session, ps: PhoneSystem, extension: str, connect: service.Connect) -> Optional[int]:
+    """How many voicemail messages the extension's box holds on the engine, or None when that cannot be read (the adapter's login may not read
+    the table). The adapter removes the box, never its messages, so a box with messages is not removed with its user."""
+    try:
+        eng, _agent = connect(db.get(PbxInstance, ps.instance_id))
+        try:
+            with eng.connect() as conn:
+                return int(conn.execute(text("select count(*) from v_voicemail_messages m join v_voicemails v on v.voicemail_uuid = m.voicemail_uuid "
+                                             "where v.domain_uuid = cast(:d as uuid) and v.voicemail_id = :e"), {"d": str(ps.domain_uuid), "e": extension}).scalar())
+        finally:
+            eng.dispose()
+    except Exception as err:  # noqa: BLE001 - not readable here: the removal goes on (the box's messages are left for staff to see)
+        log.warning("voicemail messages of an extension of %s were not counted: %s", ps.id, type(err).__name__)
+        return None
+
+
+def _unpublish_user(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect = service.connect) -> None:
+    """The user out of the published phone system: a version without them is queued once, then waited for. Nothing changes when they are not in
+    the published document any more (an earlier try of this removal got that far)."""
+    doc = _published_doc(db, ps)
+    if doc is None or phone.user_key not in doc.users:
+        return
+    if e.wait_version is None:
+        if service.busy(db, ps):
+            raise Waiting()
+        left = voicemail_messages(db, ps, phone.extension or "", connect)
+        if left:
+            raise StepFailed("voicemail_not_empty", f"The user's voicemail box holds {left} message(s), which the phone system's adapter cannot remove. "
+                             "Have them played or deleted first, or remove the phone alone.")
+        name = doc.users[phone.user_key].name
+        problem = user_removal_problem(db, ps, phone, doc)
+        if problem:
+            raise StepFailed("user_in_use", f"The user cannot be removed: {problem}")
+        live = doc.model_dump(mode="json")
+        users = {k: v for k, v in live["users"].items() if k != phone.user_key}
+        try:
+            v = service.queue(db, ps, Document.model_validate({**live, "users": users}).model_dump(mode="json"), phone.created_by,
+                              phone.created_by_label or "PhotonVox", f"user {name} removed with their phone")
+            e.wait_version = v.number
+            draft = dict(ps.draft or {})
+            dusers = dict(draft.get("users") or {})
+            if phone.user_key in dusers and dusers[phone.user_key].get("extension") == phone.extension:
+                del dusers[phone.user_key]
+                ps.draft, ps.draft_updated_at = {**draft, "users": dusers}, utcnow()
+            db.commit()      # the version is queued and recorded on the enrollment at once: the next look waits for it, never queues a second
+        except IntegrityError:
+            db.rollback()
+            raise Waiting() from None
+        raise Waiting()
+    _published(db, e, ps)
+
+
+def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSystem, phone: Phone) -> None:
+    """The GDMS account this enrollment created. An account GDMS already had (`existing`), or none recorded, is never touched."""
+    row = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
+    if row is None:
+        return
+    if row.origin != "created":
+        raise StepFailed("account_not_ours", "GDMS already had this extension's account before PhotonVox, so it is not deleted here.")
+    code = client.sip_account_delete(row.gdms_account_id)
+    if code not in (None, 50025, 31000):             # deleted; or GDMS has no such account (already gone)
+        raise StepFailed(f"gdms_{code}", errors.plain(code))
+    db.delete(row)
+
+
+def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect) -> None:
+    done: List[str] = list(e.steps or [])
+
+    def mark(step: str) -> None:
+        if step not in done:
+            done.append(step)
+            e.steps = list(done)
+            db.commit()      # recorded at once: a later failure must not forget what GDMS and the engine now hold
+
+    ps = db.get(PhoneSystem, phone.phone_system_id)
+    if e.with_user:                 # re-checked here, not trusted from the request: what the removal is allowed to take, at the moment it takes it
+        others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == phone.user_key, Phone.id != phone.id,
+                                                   Phone.state != "removed")).first()
+        if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
+                or original_extension(ps, phone.extension)):
+            raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
     code = client.device_delete(phone.mac)
     if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
         raise StepFailed(f"gdms_{code}", errors.plain(code))
-    e.steps, e.state = ["device_deleted"], "done"
+    mark("device_deleted")
+    extension, user_key = phone.extension, phone.user_key
+    if e.with_user:
+        _unpublish_user(db, e, ps, phone, connect)
+        mark("user_unpublished")
+        _delete_account(db, client, conn, ps, phone)
+        mark("account_deleted")
+        for label in (f"extension:{extension}", f"voicemail:{extension}"):
+            secret = db.get(EngineSecret, (ps.id, label))
+            if secret is not None:
+                db.delete(secret)
+        mark("records")
+    e.state = "done"
     phone.state, phone.removed_at, phone.error_code, phone.error = "removed", utcnow(), "", ""
     audit.record(db, actor_id=phone.created_by, actor_label="PhotonVox", actor_source="direct", action="phone.removed_in_gdms",
                  tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac)
+    if e.with_user:
+        audit.record(db, actor_id=phone.created_by, actor_label="PhotonVox", actor_source="direct", action="phone.user_removed",
+                     tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, user=user_key, extension=extension)
 
 
 # ---- running them ----
 
 def _fail(phone: Phone, e: Enrollment, code: str, message: str) -> None:
     e.state, e.error_code, e.error = "failed", code[:40], message
-    phone.error_code, phone.error = code[:40], message
+    phone.error_code, phone.error = code[:40], message if e.kind == "add" else f"Removal stopped: {message} Remove it again to finish."
     phone.state = "failed" if e.kind == "add" else "ready"
 
 
-def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory = default_client) -> str:
+def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> str:
     """One enrollment's steps, as far as they go now. Returns its state. Commits."""
     e = db.get(Enrollment, enrollment_id)
     if e is None or e.state != "queued":
@@ -267,9 +466,9 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         conn, creds = loaded
         client = client_factory(creds)
         if e.kind == "add":
-            _add(db, e, phone, conn, client)
+            _add(db, e, phone, conn, client, connect)
         else:
-            _remove(db, e, phone, client)
+            _remove(db, e, phone, conn, client, connect)
         conn.last_ok_at, conn.last_error = now, ""
     except Waiting:
         db.rollback()
@@ -295,12 +494,12 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
     return e.state
 
 
-def run_due(db: Session, client_factory: ClientFactory = default_client) -> int:
+def run_due(db: Session, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> int:
     """The worker's job: every queued enrollment whose time has come, oldest first."""
     ids = db.execute(select(Enrollment.id).where(Enrollment.state == "queued", Enrollment.next_try_at <= utcnow())
                      .order_by(Enrollment.created_at)).scalars().all()
     for i in ids:
-        run_one(db, i, client_factory)
+        run_one(db, i, client_factory, connect)
     return len(ids)
 
 
@@ -322,13 +521,26 @@ def gdms_view(d: Dict[str, Any]) -> Dict[str, Any]:
             "last_config": d.get("lastTime") or "", "synchronized": d.get("isSynchronized") == 1}
 
 
+def _line_up(client: GdmsClient, p: Phone) -> bool:
+    """GDMS's word for whether the phone's line 1 is registered (device/account/status: "Up")."""
+    line = next((x for x in client.account_status(p.mac).get("sipAccountInfoList") or [] if x.get("account") == 1), None)
+    return bool(line and line.get("accountStatus") == "Up")
+
+
 def refresh_status(db: Session, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> int:
     """Ready phones that are due: GDMS's status by device/list (the push is only a notice to look sooner), then the engine's registrations
-    through vox-agent's `live` (a Grandstream registration on the phone's extension). Returns how many phones were looked at."""
+    through vox-agent's `live` (a Grandstream registration on the phone's extension). Returns how many phones were looked at.
+
+    A phone on an extension that another live phone also uses (a second phone for the same user) cannot be told from the other by the engine's
+    registrations, which name the extension and the make, not the device: such a phone counts as registered when GDMS also says its own line 1
+    is Up."""
     now = utcnow()
     phones = [p for p in db.execute(select(Phone).where(Phone.state == "ready")).scalars().all() if _due(p, now)]
     if not phones:
         return 0
+    live = db.execute(select(Phone.phone_system_id, Phone.extension).where(Phone.state != "removed", Phone.extension.is_not(None))).all()
+    shared = {k for k in {(r[0], r[1]) for r in live} if sum(1 for r in live if (r[0], r[1]) == k) > 1}
+    line_up: Dict[uuid.UUID, bool] = {}
     loaded = credentials.load(db)
     if loaded is not None:
         conn, creds = loaded
@@ -340,6 +552,8 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
                 p.model = (row or {}).get("deviceType") or p.model
                 if p.gdms["status"] == "online" and p.online_at is None:
                     p.online_at = now
+                if row and (p.phone_system_id, p.extension) in shared:
+                    line_up[p.id] = _line_up(client, p)
                 p.gdms_checked_at, p.status_due_at = now, None
             conn.last_ok_at, conn.last_error = now, ""
         except GdmsError as err:
@@ -357,11 +571,12 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
                 regs = agent.live(ps.domain_name).get("registrations") or []
             finally:
                 eng.dispose()
-        except Exception as err:  # noqa: BLE001 - the engine unreadable: the phones' registration stays as last seen
+        except Exception as err:  # noqa: BLE001 - the engine unreadable: the phone's registration stays as last seen
             log.warning("phone status: the engine of %s did not answer: %s", ps_id, type(err).__name__)
             continue
         for p in group:
-            p.registered = any(r.get("extension") == p.extension and "grandstream" in str(r.get("agent", "")).lower() for r in regs)
+            seen = any(r.get("extension") == p.extension and "grandstream" in str(r.get("agent", "")).lower() for r in regs)
+            p.registered = seen and (line_up.get(p.id, False) if (ps_id, p.extension) in shared else True)
             if p.registered and p.registered_at is None:
                 p.registered_at = now
     db.commit()

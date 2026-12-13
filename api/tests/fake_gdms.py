@@ -40,6 +40,9 @@ class FakeGdms:
         self.subscription: Optional[Dict[str, Any]] = None
         self._ids = 1000
         self.token_expires_in = 86399          # what the real token call answered (verified 2026-12-12)
+        # What GDMS does when an account's password is edited: "immediate" pushes it to every phone holding the account at once; "delayed" leaves
+        # them unsynchronized (isSynchronized 0) until `sync` or a reboot task. The reference does not say which (docs/GDMS.md): both are modeled.
+        self.push_mode = "immediate"
 
     # ---- helpers for tests ----
 
@@ -59,6 +62,16 @@ class FakeGdms:
         d["status"], d["accountStatus"] = 1, 1 if registered else -1
         d["firmwareVersion"], d["publicIp"], d["lastTime"] = "1.0.5.68", "203.0.113.7", "2026-12-12 10:00:00"
         return self.notice(mac, 1)
+
+    def sync(self, mac: str) -> None:
+        """The phone fetched its configuration: it now holds its accounts' current passwords (what a reboot or GDMS's own sync does)."""
+        dev = self.devices[_bare(mac)]
+        dev["held"] = {idx: self.accounts[aid]["sipAuthenticationPassword"] for idx, aid in dev["lines"].items()}
+        dev["isSynchronized"] = 1
+
+    def held(self, mac: str, line: int = 1) -> Optional[str]:
+        """The password the phone holds for a line (a test's view of the phone; never in any answer GDMS gives)."""
+        return self.devices[_bare(mac)]["held"].get(line)
 
     def notice(self, mac: str, status: int) -> Dict[str, Any]:
         return {"messages": [{"type": 1, "enterpriseId": 48, "projectId": 1, "orgId": self.org_id, "mac": _colon(mac), "statusType": 0,
@@ -199,7 +212,36 @@ class FakeGdms:
             raise _Refuse(50025)
         self.accounts[d["id"]].update({k: d[k] for k in ("sipServerId", "sipUserId", "sipAuthenticationId", "sipAuthenticationPassword",
                                                           "displayName", "accountName") if k in d})
+        for mac, dev in self.devices.items():
+            if d["id"] in dev["lines"].values():
+                if self.push_mode == "immediate":
+                    self.sync(mac)
+                else:
+                    dev["isSynchronized"] = 0
         return {"id": d["id"]}
+
+    def op_sip_account_delete(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        ids = d.get("idList") or []
+        if not ids:
+            raise _Refuse(31000)
+        errors = []
+        for i in ids:
+            if self.accounts.pop(i, None) is None:
+                errors.append({"id": i, "errorMsg": "50025"})
+                continue
+            for dev in self.devices.values():
+                dev["lines"] = {k: v for k, v in dev["lines"].items() if v != i}
+                dev["held"] = {k: v for k, v in dev["held"].items() if k in dev["lines"]}
+        return {"total": len(ids), "success": len(ids) - len(errors), "failure": len(errors), "errorIdList": errors}
+
+    def op_task_add(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        if d.get("taskType") != 1:
+            raise _Refuse(80013)
+        for m in d.get("macList") or []:
+            if _bare(m) not in self.devices:
+                raise _Refuse(30050)
+            self.sync(m)
+        return {"taskId": self._id(), "orgId": self.org_id, "taskName": d.get("taskName"), "taskType": 1, "macList": d.get("macList"), "execType": 1}
 
     def op_device_add(self, d: Any, _q: Mapping[str, str]) -> Any:
         assert isinstance(d, list) and 0 < len(d) <= 100
@@ -226,12 +268,12 @@ class FakeGdms:
             self.devices[mac] = {"orgId": self.org_id, "deviceName": x.get("deviceName", ""), "deviceType": model, "mac": _colon(mac),
                                  "sn": x["sn"], "publicIp": "", "privateip": None, "firmwareVersion": None, "lastTime": None, "status": 0,
                                  "accountStatus": 0, "dnd": 0, "siteId": x["siteId"], "siteName": self.sites[x["siteId"]]["siteName"],
-                                 "isSynchronized": 1, "syncFailureMsg": None, "scheduledTask": 0, "lines": {}}
+                                 "isSynchronized": 1, "syncFailureMsg": None, "scheduledTask": 0, "lines": {}, "held": {}}
         return {"total": len(d), "success": len(d) - len(errors), "failure": len(errors), "errorDeviceList": errors}
 
     def op_device_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         want = _bare(d["mac"]) if d.get("mac") else None
-        rows = [{k: v for k, v in dev.items() if k != "lines"} for m, dev in sorted(self.devices.items()) if want in (None, m)]
+        rows = [{k: v for k, v in dev.items() if k not in ("lines", "held")} for m, dev in sorted(self.devices.items()) if want in (None, m)]
         return self._page(rows, d)
 
     def op_device_delete(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
@@ -255,6 +297,7 @@ class FakeGdms:
             if held is not None:
                 raise _Refuse(31019)
             dev["lines"][x["accountIndex"]] = x["sipAccountId"]
+        self.sync(d["mac"])                      # a newly assigned line is part of the phone's next configuration, fetched at once
         return ""
 
     def op_device_account_status(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:

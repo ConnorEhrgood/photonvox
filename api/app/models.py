@@ -487,6 +487,10 @@ class GdmsSipAccount(Base):
     gdms_account_id: Mapped[int] = mapped_column(BigInteger)
     secret_hash: Mapped[str] = mapped_column(String(64), default="")
     display_name: Mapped[str] = mapped_column(String(100), default="")
+    # created: PhotonVox made it (an enrollment, or a rotation that took it over), so it may change and, for a user an enrollment added, delete
+    # it. existing: it was in GDMS before PhotonVox met it (HUEPC's, copied by hand with the engine's password): reused as it is, never edited
+    # or deleted by an enrollment; `secret_hash` is then empty (GDMS never says a password, and the engine's is not read to record one).
+    origin: Mapped[str] = mapped_column(String(10), default="created", server_default="created")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -509,6 +513,11 @@ class Phone(Base):
     # Found in GDMS as it was (`gdms adopt`: HUEPC's phones, moved into Photon's GDMS organization by hand). PhotonVox only reads them: it
     # never removes, re-provisions or changes one, and no enrollment step runs for it.
     adopted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The enrollment that added this phone also added its user (a new user: the extension, its voicemail and its GDMS account). Removing the
+    # phone may then remove them too (`with_user`), and only then: a user that was there before, or that someone else's phone also uses, never.
+    created_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The person who added it confirmed the phone will sit at its site's validated 911 address (the add screen asks; recorded for the audit).
+    location_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     gdms: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)
     gdms_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     status_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # a GDMS push notice asked for a fresh look
@@ -537,6 +546,8 @@ class Enrollment(Base):
     state: Mapped[str] = mapped_column(String(20), default="queued")          # queued | done | failed
     steps: Mapped[List[str]] = mapped_column(JSONB, default=list)
     wait_version: Mapped[Optional[int]] = mapped_column(Integer)
+    # A removal that also removes the user the phone's enrollment added (their extension, voicemail and GDMS account): Phone.created_user.
+    with_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     error_code: Mapped[str] = mapped_column(String(40), default="")

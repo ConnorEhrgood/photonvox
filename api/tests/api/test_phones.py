@@ -82,8 +82,9 @@ def connected(published, gdms):
     return token
 
 
-def add(client, base, who="tech", mac=MAC, sn=SN, site=None, **assign):
-    return client.post(f"{base}/phones", headers=auth(who), json={"site_id": site, "mac": mac, "serial": sn, "assign": assign or {"kind": "none"}})
+def add(client, base, who="tech", mac=MAC, sn=SN, site=None, confirmed=True, **assign):
+    return client.post(f"{base}/phones", headers=auth(who), json={"site_id": site, "mac": mac, "serial": sn, "assign": assign or {"kind": "none"},
+                                                                  "location_confirmed": confirmed})
 
 
 def phone_row(pid):

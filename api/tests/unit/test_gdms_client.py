@@ -178,3 +178,23 @@ def test_lists_are_read_page_by_page(fake):
 
 def test_macs_in_gdms_form():
     assert colon("000b82ed16cf") == "00:0B:82:ED:16:CF" and bare("00-0b-82-ed-16-cf") == "000B82ED16CF"
+
+
+def test_a_sip_account_is_deleted_by_id_and_a_missing_one_is_the_accounts_own_error(fake):
+    c = make(fake)
+    server = c.sip_server_add("HUEPC", "huepc.example.test", None, 0)
+    a, b = c.sip_account_add(server, "103", "pw-one", "Visitor"), c.sip_account_add(server, "104", "pw-two", "Other")
+    assert c.sip_account_delete(a) is None and sorted(fake.accounts) == [b]
+    assert c.sip_account_delete(a) == 50025                          # "this data does not exist": the caller counts it as gone
+    assert ("POST", "sip/account/delete") in fake.calls
+
+
+def test_a_reboot_task_is_asked_for_one_device_and_a_phone_gdms_does_not_have_is_refused(fake):
+    c = make(fake)
+    site = c.site_add("Hickory", None)
+    c.device_add(MAC, SN, site, "Visitor")
+    c.reboot(MAC)
+    assert ("POST", "task/add") in fake.calls
+    with pytest.raises(GdmsError) as e:
+        c.reboot("000B82FFFFFF")
+    assert e.value.code == 30050

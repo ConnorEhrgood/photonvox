@@ -118,6 +118,12 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     <origin>/integrations/gdms/v1/notify/<token> for device and line
                                                                                     status (a change in GDMS: Connor's go). The token is never printed
     gdms off                                                                        the connection removed (phones stay recorded)
+    gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run]            the phone removed as the Remove button does it: deleted in GDMS; with
+                                                                                    --with-user, and only for a user that phone's enrollment added and
+                                                                                    nobody else uses, also the user (a published version without them:
+                                                                                    their extension and voicemail box leave the engine), the GDMS account
+                                                                                    made for them and the stored password. --dry-run prints the plan and
+                                                                                    changes nothing. Each step is safe to run again
     gdms adopt <organization id> <GDMS site id> <directory site id>                 read only toward GDMS: the devices in that GDMS site (and under
                                                                                     it) recorded as the organization's phones at that site, each on
                                                                                     the user whose extension is on its line 1; nothing is pushed to
@@ -537,7 +543,7 @@ def _pairing_code(s, out, tenant: str, user_key: str) -> Dict[str, Any]:
             "expires_at": registry.iso_ms(row.expires_at)}
 
 
-def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None:
+def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect: service.Connect = service.connect) -> None:
     """The `gdms` commands. Nothing secret is ever written to `out`."""
     if args == ["set"]:
         env = gdms_credentials.parse_env(stdin.read())
@@ -588,6 +594,10 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None
             raise SystemExit(f"not adopted: {e}") from None
         s.commit()
         json.dump(report, out, indent=1)
+    elif args and args[0] == "remove-phone" and len(args) >= 3 and set(args[3:]) <= {"--with-user", "--dry-run"}:
+        from app.phones import operator
+        report = operator.remove_phone(s, _ps(s, args[1]), args[2], "--with-user" in args[3:], "--dry-run" in args[3:], client_factory, connect)
+        json.dump(report, out, indent=1, default=str)
     elif args == ["off"]:
         s.delete(row)
         audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="gdms.disconnected", target_type="gdms_connection",
@@ -595,7 +605,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any) -> None
         s.commit()
         json.dump({"connected": False}, out)
     else:
-        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | off")
+        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] | off")
 
 
 def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None,
@@ -965,7 +975,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed,
                        "gateway": on_gateway}, out)
         elif cmd == "gdms":
-            _gdms(s, args, stdin, out, gdms_client)
+            _gdms(s, args, stdin, out, gdms_client, connect)
         elif cmd == "busy":
             out.write(str(len(s.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state.in_(service.BUSY))).all())))
         elif cmd == "recover":

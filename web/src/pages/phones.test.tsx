@@ -14,7 +14,8 @@ const SETUP = (o: Partial<PhonesSetup> = {}): PhonesSetup => ({
   sites: [{ id: 's1', slug: 'main', name: 'Main office', ready: true, code: '', reason: '' },
     { id: 's2', slug: 'annex', name: 'Annex', ready: false, code: 'no_emergency_address', reason: 'This site has no validated emergency (911) address yet.' }],
   site: 's1', users: [{ key: 'u-ada', name: 'Ada Front', extension: '100', has_phone: false }, { key: 'u-ben', name: 'Ben Office', extension: '101', has_phone: true }],
-  next_extension: '102', ...o })
+  next_extension: '102', address: '1 Mill Road, Asheville, NC 28801', taken_over: false, ...o })
+const confirmAddress = () => userEvent.click(screen.getByRole('checkbox', { name: /I confirm this phone will be at 1 Mill Road, Asheville, NC 28801/ }))
 const refuse = (status: number, detail: string) => new Response(JSON.stringify({ detail: { code: 'x', detail } }), { status })
 /** The extensions above Step 4's list (STEP5-PLAN WP8; pages/phonelevel.test.tsx tests them): before the phone system runs. */
 const NO_EXTENSIONS = { [`GET ${B}/phones/ext`]: { published: false, site: null, sites: [] } }
@@ -75,6 +76,55 @@ describe('the phones list', () => {
   })
 })
 
+describe('removing a phone and its user', () => {
+  const VISITOR = { key: 'u-visiting-speaker', name: 'Visiting Speaker', extension: '103' }
+  const added = (o: Partial<PhoneCard> = {}) => card({ id: 'pv', user: VISITOR, created_user: true, user_removable: { ok: true, reason: '' }, ...o })
+
+  it('offers the phone alone and, for a user the phone was added with, the phone and the user; each asks first and says what goes', async () => {
+    let phones = [added()]
+    const routes = {
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [],
+      [`DELETE ${B}/phones/pv?with_user=true`]: () => { phones = []; return null },
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    const { calls } = renderApp(<PhonesPage />, { me: meWith(OWNER), routes })
+    expect(await screen.findByText('Visiting Speaker (103)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove phone and user' }))          // cancelled
+    expect(confirm.mock.calls[0][0]).toContain('and its user Visiting Speaker (extension 103)')
+    expect(confirm.mock.calls[0][0]).toContain('the extension number can be used again')
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove phone and user' }))
+    await waitFor(() => expect(screen.queryByText('Visiting Speaker (103)')).toBeNull())
+    expect(calls.find((c) => c.method === 'DELETE')!.path).toBe(`${B}/phones/pv?with_user=true`)
+  })
+
+  it('removes the phone alone with the plain button, and shows no second button for a user it may not take', async () => {
+    const phones = [added({ user_removable: { ok: false, reason: 'Another phone uses this user’s extension.' } }), added({ id: 'p2', created_user: false, user_removable: { ok: false, reason: '' } })]
+    const routes = { ...NO_EXTENSIONS, [`GET ${B}/phones`]: phones, [`GET ${B}/sites`]: [], [`DELETE ${B}/phones/pv`]: null }
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const { calls } = renderApp(<PhonesPage />, { me: meWith(OWNER), routes })
+    await screen.findAllByText('Visiting Speaker (103)')
+    expect(screen.queryByRole('button', { name: 'Remove phone and user' })).toBeNull()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')?.path).toBe(`${B}/phones/pv`))
+  })
+
+  it('shows a removal that stopped, with what to do, and the card’s reason a user stays', async () => {
+    const stopped = added({ error: 'Removal stopped: GDMS refused the change (Photon has been told). Remove it again to finish.',
+      enrollment: { state: 'failed', kind: 'remove', steps: ['device_deleted', 'user_unpublished'], waiting_for_publish: false, retrying: false, removal_stopped: true } })
+    renderApp(<AddPhonesPage pollMs={20} />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP(),
+      [`POST ${B}/phones`]: () => stopped, [`GET ${B}/phones/pv`]: () => stopped } })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+    await confirmAddress()
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText(/Removal stopped: GDMS refused the change/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()                    // Remove again finishes it
+  })
+})
+
 describe('progress and hints', () => {
   it('says each state in words', () => {
     const { rerender } = renderApp(<PhoneProgress card={card({ state: 'removed' })} />, { routes: {}, bare: true })
@@ -124,7 +174,10 @@ describe('adding phones', () => {
       [`GET ${B}/phones/p1`]: () => { polled++; return card({ steps: { added: true, online: polled > 1, registered: polled > 2 } }) },
     }
     const { calls } = renderApp(<AddPhonesPage scan={scan} pollMs={20} />, { me: meWith(OWNER), routes })
-    expect(await screen.findByRole('note')).toHaveTextContent('911 address is validated')
+    const warning = await screen.findByTestId('location-warning')
+    expect(warning).toHaveTextContent('The phone must be at this site’s address.')
+    expect(warning).toHaveTextContent('1 Mill Road, Asheville, NC 28801')
+    expect(warning).toHaveTextContent('Limiting one phone’s calling is not available')
     await userEvent.click(screen.getByRole('button', { name: 'Start camera' }))
     expect(await screen.findByText(/GRP2602G · MAC 00:0B:82:ED:16:CF · SN 20EYZK0JA0ED16CF/)).toBeInTheDocument()
     await waitFor(() => expect(scan.beep).toHaveBeenCalled())
@@ -136,8 +189,11 @@ describe('adding phones', () => {
     expect(screen.getByRole('option', { name: 'Ben Office (101) · has a phone' })).toBeInTheDocument()
     await userEvent.clear(screen.getByRole('textbox', { name: 'Search users' }))
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'User' }), 'u-ada')
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()               // the address is not confirmed yet
+    await confirmAddress()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ site_id: 's1', mac: '000B82ED16CF', serial: '20EYZK0JA0ED16CF', assign: { kind: 'user', user: 'u-ada' } })
+    expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ site_id: 's1', mac: '000B82ED16CF', serial: '20EYZK0JA0ED16CF', assign: { kind: 'user', user: 'u-ada' },
+      location_confirmed: true })
     expect(await screen.findByText('✓ Registered', {}, { timeout: 2000 })).toBeInTheDocument()
     expect(screen.getByText(/Ready: it can make and take calls/)).toBeInTheDocument()
     expect(screen.queryByTestId('found')).toBeNull()                                  // ready for the next box
@@ -184,15 +240,18 @@ describe('adding phones', () => {
     expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
     await userEvent.type(screen.getByRole('textbox', { name: 'New user’s name' }), 'Cy New')
     await userEvent.type(screen.getByRole('textbox', { name: 'Extension' }), '1a50')
+    await confirmAddress()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(await screen.findByText('This phone is already added. Remove it first to add it again.')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))      // (a refusal keeps the confirmation: the same phone, the same address)
     expect(await screen.findByText('Cy New (150)')).toBeInTheDocument()
     expect(calls.filter((c) => c.method === 'POST')[1].body).toMatchObject({ assign: { kind: 'new', name: 'Cy New', extension: '150' } })
     // The second pasted phone is next: a MAC that is not Grandstream's is warned about, and it goes on nobody yet.
     expect(await screen.findByText(/MAC 00:15:65:A1:B2:C3/)).toBeInTheDocument()
     expect(screen.getByText('This MAC is not one of Grandstream’s. Check it against the label.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()               // each phone is confirmed on its own
+    await confirmAddress()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(await screen.findByText(/no line until a user is chosen/)).toBeInTheDocument()
     expect(calls.filter((c) => c.method === 'POST')[2].body).toMatchObject({ mac: '001565A1B2C3', assign: { kind: 'none' } })
@@ -231,6 +290,7 @@ describe('adding phones', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
     await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
     await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+    await confirmAddress()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(await screen.findByText('GDMS refused the change (Photon has been told).')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))

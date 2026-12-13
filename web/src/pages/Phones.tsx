@@ -38,7 +38,20 @@ export function nextHint(card: PhoneCard): string {
   return 'Ready: it can make and take calls.'
 }
 
-function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onRemove: () => void; onRetry: () => void; busy: boolean }) {
+/** Remove: the phone alone (its user and extension stay), and, for a user this phone was added with that nothing else uses, the phone and the user. */
+function RemoveButtons({ card, busy, onRemove }: { card: PhoneCard; busy: boolean; onRemove: (withUser: boolean) => void }) {
+  if (card.state !== 'ready' && card.state !== 'failed') return null
+  return (
+    <>
+      <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={busy} onClick={() => onRemove(false)}>Remove</button>
+      {card.user_removable?.ok && card.user && (
+        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={busy} onClick={() => onRemove(true)}>Remove phone and user</button>
+      )}
+    </>
+  )
+}
+
+function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onRemove: (withUser: boolean) => void; onRetry: () => void; busy: boolean }) {
   return (
     <div className="ph-card pv-phone-card" data-testid="phone-card">
       <div className="pv-phone-head">
@@ -52,8 +65,11 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
       {card.warnings.map((w) => <p key={w} className="ph-hint pv-warning">{w}</p>)}
       <div className="ph-actions">
         {card.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={busy} onClick={onRetry}>Try again</button>}
-        {(card.state === 'ready' || card.state === 'failed') && <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={busy} onClick={onRemove}>Remove</button>}
+        <RemoveButtons card={card} busy={busy} onRemove={onRemove} />
       </div>
+      {card.created_user && card.user && card.user_removable && !card.user_removable.ok && card.user_removable.reason && (
+        <p className="ph-hint">{card.user_removable.reason}</p>
+      )}
     </div>
   )
 }
@@ -69,9 +85,13 @@ function useCardActions(onChanged: (card: PhoneCard) => void) {
     setBusy(true); setError(null)
     try { onChanged(await fn()) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
-  const remove = (card: PhoneCard) => {
-    if (!window.confirm(`Remove the phone ${card.mac}? It is deleted from Grandstream's device management; its user and extension stay.`)) return
-    void run(async () => { await api.del(`${base}/phones/${card.id}`); return { ...card, state: 'removing' } })
+  const remove = (card: PhoneCard, withUser = false) => {
+    const sure = withUser && card.user
+      ? `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? The phone is deleted from Grandstream's device management; the user, `
+        + 'their extension, voicemail box and Grandstream account are removed from the phone system, and the extension number can be used again.'
+      : `Remove the phone ${card.mac}? It is deleted from Grandstream's device management; its user and extension stay.`
+    if (!window.confirm(sure)) return
+    void run(async () => { await api.del(`${base}/phones/${card.id}${withUser ? '?with_user=true' : ''}`); return { ...card, state: 'removing' } })
   }
   const retry = (card: PhoneCard) => void run(() => api.post<PhoneCard>(`${base}/phones/${card.id}/retry`))
   return { busy, error, remove, retry }
@@ -124,8 +144,7 @@ function AllPhones() {
                       <td data-label="">
                         {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
                         {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
-                        {(p.state === 'ready' || p.state === 'failed') && (
-                          <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={actions.busy} onClick={() => actions.remove(p)}>Remove</button>)}
+                        <RemoveButtons card={p} busy={actions.busy} onRemove={(withUser) => actions.remove(p, withUser)} />
                         </>}
                       </td>
                     )}
@@ -160,6 +179,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   const [siteId, setSiteId] = useState<string | null>(remembered(tid))
   const setup = useLoad(() => api.get<PhonesSetup>(`${base}/phones/setup${siteId ? `?site_id=${siteId}` : ''}`), [api, base, siteId])
   const sites = setup.data?.sites ?? []
+  const address = setup.data?.address ?? ''
   const site = sites.find((s) => s.id === siteId) ?? null
   useEffect(() => {   // no site chosen yet (or one no longer offered): the first that can take phones, else the first
     if (setup.data && !site && sites.length) setSiteId((sites.find((s) => s.ready) ?? sites[0]).id)
@@ -180,6 +200,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   const [newName, setNewName] = useState('')
   const [newExt, setNewExt] = useState('')
   const [adding, setAdding] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)     // the person says this phone will sit at the site's 911 address (asked again for each phone)
   const [error, setError] = useState<string | null>(null)
   const [cards, setCards] = useState<PhoneCard[]>([])
   const users = (setup.data?.users ?? []).filter((u) => `${u.name} ${u.extension}`.toLowerCase().includes(filter.toLowerCase()))
@@ -192,9 +213,9 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
     const a: Assign = assign === 'user' ? { kind: 'user', user: userKey } : assign === 'new' ? { kind: 'new', name: newName.trim(), ...(newExt ? { extension: newExt } : {}) } : { kind: 'none' }
     setAdding(true); setError(null)
     try {
-      const card = await api.post<PhoneCard>(`${base}/phones`, { site_id: site.id, mac: phone.mac, serial: phone.serial, assign: a })
+      const card = await api.post<PhoneCard>(`${base}/phones`, { site_id: site.id, mac: phone.mac, serial: phone.serial, assign: a, location_confirmed: confirmed })
       setCards((cs) => [card, ...cs])
-      setReads([]); setQueue((q) => q.slice(1)); setNewName(''); setNewExt(''); setUserKey('')
+      const rest = queue.slice(1); setReads([]); setQueue(rest); if (!rest.length) setPasted(''); setNewName(''); setNewExt(''); setUserKey(''); setConfirmed(false)
       if (assign === 'new') void setup.reload()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -229,7 +250,13 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
             </select>
           </label>
           {site.ready
-            ? <div className="ph-banner ph-banner-info" role="note">This site’s 911 address is validated: every phone added here sends it with a 911 call.</div>
+            ? (
+              <div className="ph-banner ph-banner-warning pv-location" role="note" data-testid="location-warning">
+                <strong>The phone must be at this site’s address.</strong>{' '}
+                A 911 call from any phone added here sends {address ? <>this address: <strong>{address}</strong></> : 'this site’s validated address'}, wherever the phone really is.
+                Add a phone only if it will be plugged in there; a phone that sits anywhere else would send emergency crews to the wrong place.
+                <span className="ph-hint pv-block"> Its other calls follow the organization’s calling settings, like every phone here. Limiting one phone’s calling is not available.</span>
+              </div>)
             : <div className="ph-banner ph-banner-warning" role="alert">{site.reason}</div>}
           {site.ready && (
             <>
@@ -278,8 +305,11 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
                     </div>
                   )}
                   <label className="ph-check"><input type="radio" name="assign" checked={assign === 'none'} onChange={() => setAssign('none')} /> No user yet</label>
+                  <label className="ph-check pv-confirm">
+                    <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I confirm this phone will be at {address || 'this site’s 911 address'}
+                  </label>
                   <ErrorText>{error}</ErrorText>
-                  <button className="ph-btn ph-btn-block" disabled={adding || (assign === 'user' && !userKey) || (assign === 'new' && !newName.trim())} onClick={() => void add()}>
+                  <button className="ph-btn ph-btn-block" disabled={adding || !confirmed || (assign === 'user' && !userKey) || (assign === 'new' && !newName.trim())} onClick={() => void add()}>
                     {adding ? 'Adding…' : 'Add'}
                   </button>
                 </fieldset>
@@ -290,7 +320,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
           {cards.length > 0 && (
             <section className="pv-cards" aria-label="Phones added">
               <h2>Added just now</h2>
-              {cards.map((c) => <PhoneCardView key={c.id} card={c} busy={actions.busy} onRemove={() => actions.remove(c)} onRetry={() => actions.retry(c)} />)}
+              {cards.map((c) => <PhoneCardView key={c.id} card={c} busy={actions.busy} onRemove={(withUser) => actions.remove(c, withUser)} onRetry={() => actions.retry(c)} />)}
             </section>
           )}
         </div>
