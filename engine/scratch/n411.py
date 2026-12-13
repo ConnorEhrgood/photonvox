@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""HUEPC's N11 numbers (211, 411, 511, 611, 811, each with and without a 9), proved on a scratch engine that holds a copy of the customer's
-domain (docs/ENGINE.md, "HUEPC: the N11 numbers"). Runs on the runner and drives LXC 800; nothing here can reach production, a carrier or the
-other scratch engines. Derived from engine/scratch/prefix911.py (the same engine, phones, calls and snapshots).
+"""HUEPC's N11 numbers (211, 511, 611 and 811 on one switch, 411 on another; each with and without a 9), proved on a scratch engine that holds a
+copy of the customer's domain (docs/ENGINE.md, "HUEPC: the N11 numbers"). Runs on the runner and drives LXC 800; nothing here can reach
+production, a carrier or the other scratch engines. Derived from engine/scratch/prefix911.py (the same engine, phones, calls and snapshots);
+the first version of this proof (one switch for all five) is engine/scratch/n11.py in the history before the 411 split.
 
-    engine/scratch/n11.py up <pg_dump of the domain's engine> <gateway id> [retire names, | separated]
-                                  the closed network vox-scratch-n11 (internal: no way out of it at all), the engine vox-scratch-n11 on it,
+    engine/scratch/n411.py up <pg_dump of the domain's engine> <gateway id> [retire names, | separated]
+                                  the closed network vox-scratch-n411 (internal: no way out of it at all), the engine vox-scratch-n411 on it,
                                   the dump restored whole, every gateway switched off and its credentials replaced, every extension's SIP
                                   password replaced, FreeSWITCH told its own address, PhotonVox's two roles, vox-agent; the database
                                   for PhotonVox's own records and the test image
-    engine/scratch/n11.py run [<results folder>]
-                                  the proof: the test (api/tests/api/test_scratch_n11.py, in a container on the closed network) runs
+    engine/scratch/n411.py run [<results folder>]
+                                  the proof: the test (api/tests/api/test_scratch_n411.py, in a container on the closed network) runs
                                   the real operator commands; at each sync point this script takes a snapshot of every table, places calls
                                   from SIPp phones (FreeSWITCH's own dial plan log says where each went) and says go
-    engine/scratch/n11.py report <results.json>   the before/after table of a finished run (markdown)
-    engine/scratch/n11.py down   everything this made, removed (the engine, its network, the containers, the files, the image)
+    engine/scratch/n411.py report <results.json>   the before/after table of a finished run (markdown)
+    engine/scratch/n411.py down   everything this made, removed (the engine, its network, the containers, the files, the image)
 
 Never a carrier: the network is internal, no gateway is loaded or switched on, and every batch of calls is guarded by those checks first. 911,
 933, 988 and the N11 numbers are dialed only here, inside FreeSWITCH, where they select a dial plan and the bridge fails (INVALID_GATEWAY). SIP
 passwords stay in the engine (root-only) and in the memory of the calls' shell; the customer's dump is copied to LXC 800's
-/root/vox-scratch/n11 (root, mode 700) and removed by `down`."""
+/root/vox-scratch/n411 (root, mode 700) and removed by `down`."""
 from __future__ import annotations
 
 import json
@@ -34,11 +35,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 S = str(ROOT / "engine/scratch/scratch.sh")
-NAME, NET, SUBNET = "n11", "vox-scratch-n11", "172.31.72.0/24"
-ENG, DB = "172.31.72.10", "172.31.72.20"
-PHONES = {"100": "172.31.72.31", "102": "172.31.72.33"}          # registered, answering
-CALLER = "172.31.72.40"                                           # the calls out are placed from here
-DIR = "/root/vox-scratch/n11"
+NAME, NET, SUBNET = "n411", "vox-scratch-n411", "172.31.74.0/24"
+ENG, DB = "172.31.74.10", "172.31.74.20"
+PHONES = {"100": "172.31.74.31", "102": "172.31.74.33"}          # registered, answering
+CALLER = "172.31.74.40"                                           # the calls out are placed from here
+DIR = "/root/vox-scratch/n411"
 LOGS = f"{DIR}/logs"
 LABEL = "com.photonvox.owner=vox-scratch"
 C = f"vox-scratch-{NAME}"
@@ -83,7 +84,7 @@ def up(dump: str, gateway: str, retire: str) -> None:
     with open(dump, "rb") as f:
         subprocess.run(["ssh", "lxc800", f"umask 077; cat > {DIR}/dump"], stdin=f, check=True)
     lxc(f"docker cp {DIR}/dump {C}:/root/dump && docker exec {C} chmod 644 /root/dump && docker exec {C} chmod 711 /root")
-    print(scratch("x", NAME, "bash", "/dev/stdin", "/root/dump", "/root/n11", stdin=(ROOT / "engine/scratch/prefix911-restore.sh").read_text()))
+    print(scratch("x", NAME, "bash", "/dev/stdin", "/root/dump", "/root/n411", stdin=(ROOT / "engine/scratch/prefix911-restore.sh").read_text()))
     lxc(f"docker exec {C} rm /root/dump")
     # PhotonVox's two roles on the engine, as live-a has them (gate-1c, gate-rw), their passwords made in the engine.
     scratch("x", NAME, "mkdir", "-p", "-m", "700", "/root/photon-changes")
@@ -111,20 +112,20 @@ done
     build_image()
     pw = scratch("x", NAME, "cat", "/root/photon-changes/photonvox_rw.pass")
     secret = next(x.split("=", 1)[1] for x in scratch("x", NAME, "cat", "/etc/vox-agent.env").splitlines() if x.startswith("VOX_AGENT_SECRET="))
-    env_file = (f"VOX_N11_ENGINE_URL=postgresql+psycopg://photonvox_rw:{pw}@{ENG}:5432/fusionpbx\nVOX_N11_AGENT_URL=http://{ENG}:8780\n"
-                f"VOX_N11_AGENT_SECRET={secret}\nVOX_N11_GATEWAY={gateway}\nVOX_N11_DOMAIN={DOMAIN}\nVOX_N11_RETIRE={retire}\n")
+    env_file = (f"VOX_N411_ENGINE_URL=postgresql+psycopg://photonvox_rw:{pw}@{ENG}:5432/fusionpbx\nVOX_N411_AGENT_URL=http://{ENG}:8780\n"
+                f"VOX_N411_AGENT_SECRET={secret}\nVOX_N411_GATEWAY={gateway}\nVOX_N411_DOMAIN={DOMAIN}\nVOX_N411_RETIRE={retire}\n")
     lxc(f"umask 077; cat > {DIR}/test.env", stdin=env_file)
     print("up: the engine, its closed network, the copy of the domain and PhotonVox's test database are ready")
 
 
 def build_image() -> None:
     """The test image from this checkout (the layers of the other test images are shared: only the copy of api/ is new)."""
-    tmp = f"/tmp/n11-src-{secrets.token_hex(4)}.tgz"
+    tmp = f"/tmp/n411-src-{secrets.token_hex(4)}.tgz"
     sh("tar", "--exclude=.venv", "--exclude=__pycache__", "--exclude=.pytest_cache", "--exclude=.coverage", "--exclude=.env", "-czf", tmp,
        "-C", str(ROOT), "api", "contract")
     sh("scp", "-q", tmp, f"lxc800:{DIR}/src.tgz")
     os.unlink(tmp)
-    lxc(f"cd {DIR} && rm -r src; mkdir src && tar -xzf src.tgz -C src && rm src.tgz && cd src && docker build -q -f api/Dockerfile.test -t photonvox-test-n11-tests api > /dev/null")
+    lxc(f"cd {DIR} && rm -r src; mkdir src && tar -xzf src.tgz -C src && rm src.tgz && cd src && docker build -q -f api/Dockerfile.test -t photonvox-test-n411-tests api > /dev/null")
 
 
 # ---- the guard: nothing can leave -----------------------------------------------------------------------------------------------------------
@@ -159,7 +160,7 @@ def sipp_run(name: str, ip: str, args: str, detach: bool = False) -> str:
 def phones() -> None:
     """The desk phones 100 and 102: registered, then answering (SIPp, on the closed network)."""
     for ext, ip in PHONES.items():
-        lxc(f"docker rm -f vox-scratch-sipp-{NAME}-ph{ext} > /dev/null 2>&1; P=$(docker exec {C} awk '$1 == {ext} {{ print $2 }}' /root/n11/pw); "
+        lxc(f"docker rm -f vox-scratch-sipp-{NAME}-ph{ext} > /dev/null 2>&1; P=$(docker exec {C} awk '$1 == {ext} {{ print $2 }}' /root/n411/pw); "
             + sipp_run(f"reg{ext}", ip, f'-sf /scenarios/phone-register.xml -s {ext} -au {ext} -ap "$P" -set domain {DOMAIN} -i {ip} -p 5060 -m 1 -timeout 10s {ENG}:5060')
             + " > /dev/null 2>&1")
         lxc(sipp_run(f"ph{ext}", ip, f"-sf /scenarios/phone-answer.xml -i {ip} -p 5060 -mi {ip}", detach=True) + " > /dev/null")
@@ -171,8 +172,8 @@ def phones() -> None:
 
 def call(ext: str, digits: str, hold: int = 400) -> Dict[str, Any]:
     """One call from `ext` (SIPp, authenticated as the extension): the SIP answer, and FreeSWITCH's own account of the dial plans it met."""
-    mark = f"N11-{time.time_ns()}"
-    script = (f"set -u; P=$(docker exec {C} awk '$1 == {ext} {{ print $2 }}' /root/n11/pw); rm -f {LOGS}/call.log {LOGS}/call.err; "
+    mark = f"N411-{time.time_ns()}"
+    script = (f"set -u; P=$(docker exec {C} awk '$1 == {ext} {{ print $2 }}' /root/n411/pw); rm -f {LOGS}/call.log {LOGS}/call.err; "
               f"docker exec {C} fs_cli -x 'log NOTICE {mark}-start' > /dev/null; "
               + sipp_run("call", CALLER, f'-sf /scenarios/call.xml -s {shlex.quote(digits)} -set from {ext} -set domain {DOMAIN} -au {ext} -ap "$P" -i {CALLER} -p 5094 '
                          f'-mi {CALLER} -m 1 -d {hold} -timeout 15s {ENG}:5060') + " > /dev/null 2>&1; "
@@ -335,87 +336,105 @@ def compare_runs(a: Dict[str, Dict[str, Any]], b: Dict[str, Dict[str, Any]]) -> 
     return {"forms": len(a), "same": len(a) - len(diff), "differ": diff}
 
 
-N11 = ("211", "411", "511", "611", "811")
+INFO = ("211", "511", "611", "811")                 # calling.information: the information route
+DIRECTORY = ("411",)                                 # calling.directory_assistance: the directory route
+N11 = tuple(sorted(INFO + DIRECTORY))
 N11_FORMS = {d for n in N11 for d in (n, "9" + n)}
-# The forms the change is meant to change: a 9 before a number (the label says so), the N11 numbers with or without it, and a call that
-# re-enters the dial plans with 911 or 9911 (redial, hide caller ID: Emergency-911 took it, photonvox.emergency does). Every other form must
-# route exactly as before.
+ROUTE = {**{n: "photonvox.information" for n in INFO}, **{n: "photonvox.directory" for n in DIRECTORY}}
+
+
+def forms_of(numbers: Tuple[str, ...]) -> set:
+    return {d for n in numbers for d in (n, "9" + n)}
+
+
+# The forms the change is meant to change: a 9 before a number (the label says so), the N11 numbers that are switched on (with or without the
+# 9), and a call that re-enters the dial plans with 911 or 9911 (redial, hide caller ID: Emergency-911 took it, photonvox.emergency does). Every
+# other form must route exactly as before, 411 and 9411 included while 411 is off.
 REENTER = {"*67911", "*679911", "*870 after 911", "*870 after 9911"}
-# A 9 before something that never routed stays unrouted (docs/ENGINE.md): an extension, the main menu, seven digits, and the two that are no
-# form (9 9 + 911, 9 1 + 911). 9411 left this list: it is an N11 number now. Named here, so a run that routes one of them, or stops listing one,
-# fails.
-NINE_UNROUTED = {"9100", "9900", "95550123", "99911", "91911"}
+# A 9 before something that never routed stays unrouted (docs/ENGINE.md): an extension, the main menu, seven digits, the two that are no form
+# (9 9 + 911, 9 1 + 911) and, while 411 is off, 9411. Named here, so a run that routes one of them, or stops listing one, fails.
+NINE_UNROUTED = {"9100", "9900", "95550123", "99911", "91911", "9411"}
 EMERGENCY_FORMS = ("911", "933", "9911", "9933")
 
 
-def expected(a: Dict[str, Dict[str, Any]], n: str) -> Optional[str]:
+def expected(a: Dict[str, Dict[str, Any]], n: str, on: Tuple[str, ...] = INFO) -> Optional[str]:
     if n in REENTER:
         return "re-enters the dial plans with 911: the emergency route, not Emergency-911"
+    if n in forms_of(on):
+        return "an N11 number that is switched on (with or without the 9)"
     if n in N11_FORMS:
-        return "an N11 number (with or without the 9)"
+        return None                                  # an N11 number that stays off: not expected to move at all
     if a[n]["what"].startswith("9 "):
         return "dialed with a leading 9"
     return None
 
 
 def n11_route(r: Dict[str, Any], digits: str) -> bool:
-    """One call to an N11 number went to the information route, which sent the three digits, as the service route sends 988."""
+    """One call to an N11 number went to its route (211, 511, 611, 811: information; 411: directory), which sent the three digits, as the
+    service route sends 988."""
     h = r["hunts"][0] if r["hunts"] else {}
-    return h.get("route") == "photonvox.information" and (h.get("did") or "").endswith("/" + digits[-3:]) and (h.get("did") or "").startswith("bridge ")
+    return h.get("route") == ROUTE[digits[-3:]] and (h.get("did") or "").endswith("/" + digits[-3:]) and (h.get("did") or "").startswith("bridge ")
 
 
-def n11_report(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Each of the ten forms: nowhere before (no dial plan took it), the information route after, sending the three digits."""
+def n11_report(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]], on: Tuple[str, ...] = INFO) -> Dict[str, Any]:
+    """The ten forms: all nowhere before (no dial plan took them); after, those switched on at their route sending the three digits, and the
+    others still nowhere."""
     unrouted = lambda r: not any(h["route"] for h in r["hunts"])        # noqa: E731
-    return {"all_before_unrouted": all(unrouted(before[n]) for n in N11_FORMS), "all_after_information": all(n11_route(after[n], n) for n in N11_FORMS),
+    live, off = forms_of(on), N11_FORMS - forms_of(on)
+    return {"all_before_unrouted": all(unrouted(before[n]) for n in N11_FORMS),
+            "all_after_routed": all(n11_route(after[n], n) for n in live), "off_still_unrouted": all(unrouted(after[n]) for n in off),
             "after": {n: cell(after[n]) for n in sorted(N11_FORMS)}}
 
 
-def verdict(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def verdict(before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]], on: Tuple[str, ...] = INFO) -> Dict[str, Any]:
     """Before against after: every form that differs is one the change is meant to change (expected), and every other form is the same.
     `nine_forms_still_unrouted`: the forms with a leading 9 that did not change. `nine_forms_changed`: those that did, and
     `nine_forms_off_route`: of those, the ones that do not go where the same number without the 9 goes after the change (the same dial plan
     running the same action, the same answer): a wrong route for 9100 or 99911, say, is expected by its label but is listed here."""
     c = compare_runs(before, after)
-    unexpected = [n for n in c["differ"] if expected(before, n) is None]
+    unexpected = [n for n in c["differ"] if expected(before, n, on) is None]
     nine = [n for n in before if before[n]["what"].startswith("9 ") and n not in REENTER]
     left = [n for n in nine if n not in c["differ"]]
     changed = [n for n in nine if n in c["differ"]]
     off = [n for n in changed if n[1:] not in after or key(after[n]) != key(after[n[1:]])]
     return {**c, "unexpected_changes": unexpected, "nine_forms_still_unrouted": left, "nine_forms_changed": changed, "nine_forms_off_route": off,
-            "no_prefix_forms_identical": not unexpected, "n11": n11_report(before, after)}
+            "no_prefix_forms_identical": not unexpected, "n11": n11_report(before, after, on)}
 
 
 # ---- the proof ------------------------------------------------------------------------------------------------------------------------------
 
 UNDO_SQL = ("update v_dialplans set dialplan_enabled = true, update_date = now() where dialplan_name = 'Emergency-911' and domain_uuid = "
             f"(select domain_uuid from v_domains where domain_name = '{DOMAIN}') and not dialplan_enabled returning dialplan_name")
-SYNCS = ("s0", "s1", "s2", "s3", "d1", "s4", "t1", "t1b", "t2", "t3")
+SYNCS = ("s0", "s1", "s2", "s3", "d1", "s4", "t1", "t1b", "t2", "t2b", "t4", "t5", "t3", "t6")
 
 
 def report(res: Dict[str, Any], out: Path) -> None:
     (out / "results.json").write_text(json.dumps(res, indent=1, sort_keys=True, default=str))
 
 
-def only_information_rows(rows: Dict[str, Any]) -> bool:
-    """A snapshot diff that holds nothing but the new information dial plan and its details (added)."""
+def only_route_rows(rows: Dict[str, Any], route: str = "photonvox.information") -> bool:
+    """A snapshot diff that holds nothing but one new route's dial plan and its details (added)."""
     return bool(rows) and set(rows) <= {"v_dialplans", "v_dialplan_details"} and all(
-        x["kind"] == "added" and x["what"].startswith("photonvox.information") for xs in rows.values() for x in xs) and "v_dialplans" in rows
+        x["kind"] == "added" and x["what"].startswith(route) for xs in rows.values() for x in xs) and "v_dialplans" in rows
 
 
 def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
     """What the run has to show, each as a yes or a no."""
     ba, st = res.get("before_after", {}), res.get("stage1_before_after", {})
-    ab = res.get("stage_n11_vs_stage1", {})
+    ab, dr = res.get("stage_n11_vs_stage1", {}), res.get("stage_411_vs_info", {})
     fixed = lambda a, b: all(key(a[n]) == key(b[n]) for n in EMERGENCY_FORMS if n in a and n in b)       # noqa: E731
+    n11 = ba.get("n11", {})
     return [
-        ("the dry run wrote nothing (every table the same before and after it)", res.get("dry_run_wrote") == {}),
+        ("the dry runs wrote nothing (every table the same before and after them): the change, and the same with 411 on",
+         res.get("dry_run_wrote") == {}),
         ("the rows the dry run named are the rows the publish changed", bool(res.get("dry_run_vs_publish", {}).get("match"))),
-        ("every form that changed is one the change is for (a 9 before a number, an N11 number, 911 by a transfer)",
+        ("every form that changed is one the change is for (a 9 before a number, 211/511/611/811, 911 by a transfer)",
          ba.get("unexpected_changes") == [] and bool(ba)),
-        ("each of the ten N11 forms (five numbers, with and without a 9) went nowhere before and goes to photonvox.information after, "
-         "sending the three digits", bool(ba) and ba["n11"]["all_before_unrouted"] and ba["n11"]["all_after_information"]),
-        ("a 9 before an extension, the menu, seven digits (and 99911, 91911) still routes nowhere: exactly those five",
+        ("with 411 off, each of the eight forms (211, 511, 611, 811, with and without a 9) went nowhere before and goes to photonvox.information "
+         "after, sending the three digits", bool(n11) and n11["all_before_unrouted"] and n11["all_after_routed"]),
+        ("with 411 off, 411 and 9411 are unrouted after, exactly as before (the 480)", bool(n11) and n11["off_still_unrouted"]
+         and "9411" in ba.get("nine_forms_still_unrouted", []) and "411" not in ba.get("differ", {"411": 1})),
+        ("a 9 before an extension, the menu, seven digits, 411 (and 99911, 91911) still routes nowhere: exactly those six",
          ba.get("nine_forms_still_unrouted") is not None and set(ba["nine_forms_still_unrouted"]) == NINE_UNROUTED),
         ("every form with a 9 that changed goes where the number without the 9 goes (the same dial plan, the same action)",
          bool(ba.get("nine_forms_changed")) and ba.get("nine_forms_off_route") == []),
@@ -427,16 +446,26 @@ def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
         ("the undo left every form as before (the N11 numbers unrouted again)", res.get("undo_vs_before", {}).get("differ") == {}),
         ("staged: the 9 and the retirement alone changed no N11 form and nothing the change is not for",
          bool(st) and st.get("unexpected_changes") == [] and not (set(st["differ"]) & N11_FORMS)),
-        ("staged: a dry run and an apply of the N11 numbers wrote nothing", res.get("info_dry_run_wrote") == {}),
+        ("staged: dry runs and an apply of 211/511/611/811 wrote nothing", res.get("info_dry_run_wrote") == {}),
         ("staged: the rows that dry run named are the rows the publish changed, and they are only the new information dial plan and its details",
-         bool(res.get("info_dry_run_vs_publish", {}).get("match")) and only_information_rows(res.get("info_publish_wrote", {}))),
-        ("staged: the N11 numbers on top of the 9 changed exactly the ten N11 forms, each to photonvox.information",
-         bool(ab) and set(ab["differ"]) == N11_FORMS and ab["n11"]["all_before_unrouted"] and ab["n11"]["all_after_information"]),
+         bool(res.get("info_dry_run_vs_publish", {}).get("match")) and only_route_rows(res.get("info_publish_wrote", {}), "photonvox.information")),
+        ("staged: 211/511/611/811 on top of the 9 changed exactly their eight forms, each to photonvox.information; 411 and 9411 stayed unrouted",
+         bool(ab) and set(ab["differ"]) == forms_of(INFO) and ab["n11"]["all_before_unrouted"] and ab["n11"]["all_after_routed"] and ab["n11"]["off_still_unrouted"]),
         ("staged: 911, 933, 9911 and 9933 are the same with and without the N11 numbers", bool(res.get("stage1")) and fixed(res["stage1"], res.get("stage2", {}))),
         ("the one change and the two stages end in the same engine (every table the same, dates excepted) and the same forms",
          res.get("staged_vs_combined_rows") == {} and res.get("staged_vs_combined_forms", {}).get("differ") == {}),
-        ("staged: the version before published again took the N11 route away: every table as before it, every form as before it",
+        ("411 on top: its dry run (twice) and its apply wrote nothing", res.get("dir_dry_run_wrote") == {}),
+        ("411 on top: the rows that dry run named are the rows the publish changed, and they are only the new directory dial plan and its details "
+         "(not one row of the information route)", bool(res.get("dir_dry_run_vs_publish", {}).get("match")) and only_route_rows(res.get("dir_publish_wrote", {}), "photonvox.directory")),
+        ("411 on top: exactly 411 and 9411 changed, each to photonvox.directory sending 411; the eight others and 911, 933, 9911, 9933 did not move",
+         bool(dr) and set(dr["differ"]) == {"411", "9411"} and all(n11_route(res["stage4"][n], n) for n in ("411", "9411"))
+         and fixed(res["stage2"], res.get("stage4", {}))),
+        ("411 undone by the version before: every table as before it (dates excepted), every form as before it",
+         res.get("dir_undo_left_different") == {} and res.get("dir_undo_vs_info", {}).get("differ") == {}),
+        ("staged: the version before 211/511/611/811 published again took their route away: every table as before it, every form as before it",
          res.get("info_undo_left_different") == {} and res.get("info_undo_vs_stage1", {}).get("differ") == {}),
+        ("both switches on together (from the 9-only state) end in the same engine as the two staged steps (every table, every form)",
+         res.get("both_vs_staged_rows") == {} and res.get("both_vs_staged_forms", {}).get("differ") == {}),
         ("the test's own assertions all held", res.get("test_exit_code") == "0"),
     ]
 
@@ -462,9 +491,13 @@ def facts(out: Path) -> Dict[str, Any]:
             count[c["kind"]] = count.get(c["kind"], 0) + 1
         return {"state": p["state"], "checks": len(p["checks"]), "by_kind": count, "all_ok": all(c["ok"] for c in p["checks"])}
     keys = ("changed", "missing", "extra", "hand_built_changed", "standard_changed")
-    return {"change_dry_run": dry_facts(load("change-dry-run")), "info_dry_run": dry_facts(load("info-dry-run")),
+    return {"change_dry_run": dry_facts(load("change-dry-run")), "change_dry_run_411": dry_facts(load("change-dry-run-411")),
+            "info_dry_run": dry_facts(load("info-dry-run")), "info_dry_run_411": dry_facts(load("info-dry-run-411")),
+            "dir_dry_run": dry_facts(load("dir-dry-run")),
             "change_publish": pub("change-publish"), "stage1_publish": pub("stage1-publish"), "info_publish": pub("info-publish"),
-            **{f"drift_{n}": {k: load(f"{n.replace('_', '-')}-drift")[k] for k in keys} for n in ("change", "undo", "stage1", "info", "info_undo")}}
+            "dir_publish": pub("dir-publish"), "both_publish": pub("both-publish"),
+            **{f"drift_{n}": {k: load(f"{n.replace('_', '-')}-drift")[k] for k in keys}
+               for n in ("change", "undo", "stage1", "info", "dir", "dir_undo", "info_undo", "both")}}
 
 
 def run(out_dir: str) -> int:
@@ -475,7 +508,7 @@ def run(out_dir: str) -> int:
     build_image()
     lxc(f"rm -f {DIR}/sync/* {DIR}/out/*; docker rm -f {C}-tests > /dev/null 2>&1; "
         f"docker run -d --name {C}-tests --label {LABEL} --network {NET} --memory 768m --env-file {DIR}/test.env "
-        f"-e VOX_N11_PROOF=1 -e VOX_N11_SYNC=/sync -e VOX_N11_OUT=/out "
+        f"-e VOX_N411_PROOF=1 -e VOX_N411_SYNC=/sync -e VOX_N411_OUT=/out "
         f"-e DATABASE_URL=postgresql+psycopg://vox_app:apptestpassword0123456789@{DB}:5432/pg_test "
         f"-e SYSTEM_DATABASE_URL=postgresql+psycopg://vox_system:systemtestpassword0123456789@{DB}:5432/pg_test "
         f"-e MIGRATE_DATABASE_URL=postgresql+psycopg://pg:test-password@{DB}:5432/pg_test "
@@ -483,7 +516,7 @@ def run(out_dir: str) -> int:
         f"-e OIDC_AUDIENCE=photonvox -e DIRECTORY_URL=https://directory.test -e DIRECTORY_CLIENT_ID=vox-test "
         f"-e DIRECTORY_CLIENT_SECRET=directory-client-secret-for-tests-0123456789 -e DIRECTORY_NOTICE_SECRET=notice-secret-for-tests-0123456789-abcdef "
         f"-e SECRETS_KEY=dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA= -v {DIR}/sync:/sync -v {DIR}/out:/out -v {DIR}/src/contract:/contract:ro "
-        f"-v {DIR}/src/api:/app photonvox-test-n11-tests pytest tests/api/test_scratch_n11.py -s -q -p no:cacheprovider > /dev/null")
+        f"-v {DIR}/src/api:/app photonvox-test-n411-tests pytest tests/api/test_scratch_n411.py -s -q -p no:cacheprovider > /dev/null")
     res: Dict[str, Any] = {}
     phones_up = False
 
@@ -519,8 +552,8 @@ def run(out_dir: str) -> int:
             if name == "s0":
                 res["tables_in_a_snapshot"] = int(sql("select count(*) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'"))
                 res["before"] = run_forms("before")
-            elif name in ("s2", "s4", "t1", "t2", "t3"):
-                label = {"s2": "after", "s4": "undone", "t1": "stage1", "t2": "stage2", "t3": "stage3"}[name]
+            elif name in ("s2", "s4", "t1", "t2", "t4", "t5", "t3", "t6"):
+                label = {"s2": "after", "s4": "undone", "t1": "stage1", "t2": "stage2", "t4": "stage4", "t5": "stage5", "t3": "stage3", "t6": "stage6"}[name]
                 res[label] = run_forms(name)
                 if name == "s2":
                     res["before_after"] = verdict(res["before"], res["after"])
@@ -529,10 +562,16 @@ def run(out_dir: str) -> int:
                 elif name == "t1":
                     res["stage1_before_after"] = verdict(res["before"], res["stage1"])
                 elif name == "t2":
-                    res["stage_n11_vs_stage1"] = {**compare_runs(res["stage1"], res["stage2"]), "n11": n11_report(res["stage1"], res["stage2"])}
+                    res["stage_n11_vs_stage1"] = {**compare_runs(res["stage1"], res["stage2"]), "n11": n11_report(res["stage1"], res["stage2"], INFO)}
                     res["staged_vs_combined_forms"] = compare_runs(res["after"], res["stage2"])
-                else:
+                elif name == "t4":
+                    res["stage_411_vs_info"] = {**compare_runs(res["stage2"], res["stage4"]), "n11": n11_report(res["stage2"], res["stage4"], N11)}
+                elif name == "t5":
+                    res["dir_undo_vs_info"] = compare_runs(res["stage2"], res["stage5"])
+                elif name == "t3":
                     res["info_undo_vs_stage1"] = compare_runs(res["stage1"], res["stage3"])
+                else:
+                    res["both_vs_staged_forms"] = compare_runs(res["stage4"], res["stage6"])
             if name == "s1":
                 res["dry_run_wrote"] = snapdiff("s0", "s1")
             elif name == "s2":
@@ -548,8 +587,17 @@ def run(out_dir: str) -> int:
                 res["info_publish_wrote"] = snapdiff("t1", "t2")
                 res["info_dry_run_vs_publish"] = dry_run_matches(json.loads(lxc(f"cat {DIR}/out/info-dry-run.json")), res["info_publish_wrote"])
                 res["staged_vs_combined_rows"] = snapdiff("s2", "t2")
+            elif name == "t2b":
+                res["dir_dry_run_wrote"] = snapdiff("t2", "t2b")
+            elif name == "t4":
+                res["dir_publish_wrote"] = snapdiff("t2b", "t4")
+                res["dir_dry_run_vs_publish"] = dry_run_matches(json.loads(lxc(f"cat {DIR}/out/dir-dry-run.json")), res["dir_publish_wrote"])
+            elif name == "t5":
+                res["dir_undo_left_different"] = snapdiff("t2", "t5")
             elif name == "t3":
                 res["info_undo_left_different"] = snapdiff("t1", "t3")
+            elif name == "t6":
+                res["both_vs_staged_rows"] = snapdiff("t4", "t6")
             report(res, out)
             go(name)
             print(f"   {name} done in {time.time() - t0:.0f} s")
@@ -581,9 +629,9 @@ def down() -> None:
     for n in (f"{C}-db", f"{C}-tests", *[f"vox-scratch-sipp-{NAME}-{x}" for x in ("call", *[f"ph{e}" for e in PHONES], *[f"reg{e}" for e in PHONES])]):
         lxc(f"docker rm -f {n} > /dev/null 2>&1 || true")
     lxc(f"docker network rm {NET} > /dev/null 2>&1 || true")
-    lxc("docker image rm photonvox-test-n11-tests > /dev/null 2>&1 || true")
+    lxc("docker image rm photonvox-test-n411-tests > /dev/null 2>&1 || true")
     lxc(f"rm -r {DIR} 2> /dev/null || true")
-    print("down: the engine, its network, the containers, the image and /root/vox-scratch/n11 are gone")
+    print("down: the engine, its network, the containers, the image and /root/vox-scratch/n411 are gone")
 
 
 if __name__ == "__main__":
@@ -591,7 +639,7 @@ if __name__ == "__main__":
     if cmd == "up" and len(sys.argv) >= 4:
         up(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "")
     elif cmd == "run":
-        sys.exit(run(sys.argv[2] if len(sys.argv) > 2 else "~/vox-n11/results"))
+        sys.exit(run(sys.argv[2] if len(sys.argv) > 2 else "~/vox-n411/results"))
     elif cmd == "down":
         down()
     elif cmd == "report" and len(sys.argv) > 2:

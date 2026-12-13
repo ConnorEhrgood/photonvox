@@ -2,7 +2,7 @@
 
 `vox.phone_system.build` lets someone build; on top of it:
 - a change that widens what may be dialed (an international country, a blocked category or number let through, a block removed, national or
-  toll-free switched back on, 211/411/511/611/811 switched on, a higher spend limit) or switches on eavesdrop or intercept needs `vox.calling.policy` (owners);
+  toll-free switched back on, 211/511/611/811 or 411 switched on, a higher spend limit) or switches on eavesdrop or intercept needs `vox.calling.policy` (owners);
 - a change to the organization's numbers needs `vox.number.manage`;
 - someone limited to some sites may change only those sites' people, numbers, doors and site settings, nothing organization-wide (hours, menus,
   groups, mailboxes, calling, features, voice);
@@ -29,7 +29,9 @@ def widened(old: PhoneSystem, new: PhoneSystem) -> List[str]:
     if n.toll_free and not o.toll_free:
         out.append("toll-free calls switched on")
     if n.information and not o.information:
-        out.append("211, 411, 511, 611 and 811 switched on (411 can cost per call)")
+        out.append("211, 511, 611 and 811 switched on")
+    if n.directory_assistance and not o.directory_assistance:
+        out.append("411 (directory assistance) switched on (it can cost per call and connect onward)")
     if set(n.blocking.allow) - set(o.blocking.allow):
         out.append("blocked categories let through: " + ", ".join(sorted(set(n.blocking.allow) - set(o.blocking.allow))))
     if set(n.blocking.allow_numbers) - set(o.blocking.allow_numbers):

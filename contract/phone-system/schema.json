@@ -96,6 +96,11 @@
           "title": "Information",
           "type": "boolean"
         },
+        "directory_assistance": {
+          "default": false,
+          "title": "Directory Assistance",
+          "type": "boolean"
+        },
         "spend_limit_usd": {
           "default": 50,
           "maximum": 100000,

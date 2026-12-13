@@ -161,12 +161,15 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         {"key": "service", "locked": True, "pattern": _prefixed(r"^(" + "|".join(classes.SERVICES) + r")$", prefixes),
          "requires": "service", "gateways": list(ctx.upstreams.get("service") or ctx.upstreams["national"]), "caller_id": "caller_id_number", "send": "$1"},
     ]
-    if doc.calling.information:
-        # 211, 411, 511, 611, 811: sent as dialed (three digits, as the service route sends 988) through the service upstreams. Needs the same
-        # extension class as the service route ("service", which every extension has), so no extension row changes when it is switched on.
-        routes.append({"key": "information", "locked": False, "pattern": _prefixed(r"^(" + "|".join(classes.INFORMATION) + r")$", prefixes),
-                       "requires": "service", "gateways": list(ctx.upstreams.get("service") or ctx.upstreams["national"]),
-                       "caller_id": "caller_id_number", "send": "$1"})
+    # 211, 511, 611, 811 (information) and 411 (directory): each on its own switch, each its own route when on, never when off. Sent as dialed
+    # (three digits, as the service route sends 988) through the service upstreams. They need the same extension class as the service route
+    # ("service", which every extension has), so no extension row changes when either is switched on, and neither switch changes the other's route.
+    for key, on, codes in (("information", doc.calling.information, classes.INFORMATION),
+                           ("directory", doc.calling.directory_assistance, classes.DIRECTORY_ASSISTANCE)):
+        if on:
+            routes.append({"key": key, "locked": False, "pattern": _prefixed(r"^(" + "|".join(codes) + r")$", prefixes),
+                           "requires": "service", "gateways": list(ctx.upstreams.get("service") or ctx.upstreams["national"]),
+                           "caller_id": "caller_id_number", "send": "$1"})
     for cls in ("national", "toll_free"):
         if cls in allowed:
             routes.append({"key": cls, "locked": False, "pattern": _prefixed(classes.PATTERNS[cls], prefixes), "requires": cls,
