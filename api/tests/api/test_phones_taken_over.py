@@ -623,6 +623,7 @@ def test_the_address_a_911_call_shows_is_the_users_own_numbers_when_they_have_on
         doc["users"]["u-odd"] = {"name": "Odd line", "site": world.a1, "extension": "301", "caller_id": "+17245550888"}              # a number it does not hold
         doc["users"]["u-elsewhere"] = {"name": "Other site", "site": world.a2, "extension": "400"}                                   # at another site: not offered here
         v.document = doc
+        ps.draft = doc                                                     # the draft has them too: a user only in the published version is one a Remove took off the page
         s.commit()
     got = client.get(f"{taken['base']}/phones/setup", params={"site_id": world.a1}, headers=auth("a-owner")).json()
     users = {u["extension"]: u for u in got["users"]}

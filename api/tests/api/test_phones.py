@@ -604,11 +604,11 @@ def test_a_phone_photonvox_added_is_not_taken_over_by_adopting(client, world, co
     assert json.loads(out.getvalue())["unmatched"][0]["reason"].startswith("already a phone PhotonVox added")
 
 
-def test_a_user_taken_off_the_users_page_is_not_given_a_phone_before_the_publish_that_removes_them(client, world, connected, connect):
+def test_a_user_taken_off_the_users_page_is_not_given_a_phone_before_the_publish_that_removes_them(client, world, published, connected, connect):
     """Remove on the Users page only takes the user out of the draft; their extension is deleted at the next publish. Until then the published phone system still
     lists them, so the Phones page could offer them: a phone added now would be left without its extension, so the request refuses it."""
     from app.routes import platform
-    base = connected
+    base = published
     d = client.get(f"{base}/phone-system", headers=auth("tech")).json()["draft"]
     d["users"]["u-cy"] = {"name": "Cy New", "extension": "120", "site": world.a1}
     assert client.put(f"{base}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200

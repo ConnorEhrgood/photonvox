@@ -1288,3 +1288,8 @@ The review of the branch (confirmed findings: 3 medium for correctness, 4 medium
   the info badge text is 4.5:1 or better in both themes (an override in `app.css`; the fix belongs in photon-ui). The screenshot script also shoots 1280 and 1024 (`SHOT_SIZES`, `SHOT_WIDTHS`) and reports a table wider than its room.
 - Wording: no "draft" in the page; save errors name the field ("Direct number: ..."); the removal confirmation is a banner. Not changed: the default ring group `everyone` for someone who may change groups (as the import).
 - Tests: API (`VOX_TEST_PROJECT=photonvox-test-uflowfix`) and web, see the landing entry below.
+
+### Landed on main (2026-12-13)
+
+Merged `ui/users-flow` into main at d3d50e4 (`photonvox-wt/uflowland`). Nothing deployed. Tests: the whole API suite **2746 passed, 10 skipped** (`VOX_TEST_PROJECT=photonvox-test-uflowland`, with coverage), every critical module at 100%;
+the web suite 688 passed, `tsc -b` and `npm run build` clean. Two existing tests set up a published user who was not in the draft (now the Remove state, which the Phones page refuses); they put the user in the draft too.
