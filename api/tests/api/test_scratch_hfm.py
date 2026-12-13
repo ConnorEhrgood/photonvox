@@ -143,7 +143,7 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     publish_ok("911 with a 9; Emergency-911 retired; 211, 511, 611 and 811", "history-change-publish")
     clean_drift("history-change-drift")
 
-    # ---- GDMS as the operator left HUEPC's: the SIP server, an account per extension with the engine's own password, four phones adopted ----
+    # ---- GDMS as the operator left HUEPC's: the SIP server, an account per extension with the engine's own password, seven phones adopted ----
     with SystemSession() as s:
         credentials.store(s, credentials.parse_env(KEY_FILE.format(cid=gdms.client_id, cs=gdms.client_secret, u=gdms.username)))
         ps = s.execute(select(PhoneSystem)).scalar_one()
@@ -158,10 +158,12 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     accounts = {}
     for ext, (_key, name) in sorted(users.items()):
         accounts[ext] = c.sip_account_add(server, ext, passwords.read(eng, domain_uuid, ext), name)      # never printed or kept: the engine's own
-    desk = [e for e in ("100", "101", "102", "701") if e in users]
+    desk = [e for e in ("100", "101", "102", "103", "104", "105", "701") if e in users]       # six desk phones and the elevator's HT801: Hickory's seven
     for i, ext in enumerate(desk):
         mac = f"00:0B:82:00:0{i}:0{i}"
         sn = "20EYZK0JA0" + mac.replace(":", "")[-6:]
+        if ext == "701":
+            gdms.models[mac.replace(":", "")] = "HT801"
         c.device_add(mac, sn, customer, ext)
         c.assign_line(mac, accounts[ext])
         gdms.power_on(mac)
@@ -171,6 +173,10 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     assert sorted(m["extension"] for m in report["matched"]) == sorted(desk), report
     dump("gdms-adopt", report)
     gdms_before = gdms_state()
+    with SystemSession() as s:
+        adoption_before = json.dumps(s.execute(select(PhoneSystem.adoption)).scalar_one(), sort_keys=True)
+        adopted_before = sorted((p.mac, p.extension, p.model, p.adopted, p.state, p.site_id) for p in s.execute(select(Phone).where(Phone.adopted.is_(True))).scalars())
+    assert len(adopted_before) == 7 and sum(1 for p in adopted_before if p[2] == "HT801") == 1
     gdms.calls.clear()                                              # from here on, what PhotonVox asks GDMS to do is the only thing in the list
     dump("h0-extensions", {"extensions": sorted(users), "desk_phones": desk, "pastor": "101" if "101" in users else desk[0]})
     sync("h0")                                                      # the engine as live-a will be: snapshot, desk phones up, the probe calls
@@ -255,5 +261,114 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     settle()
     assert card(again["id"])["state"] == "removed" and gdms_state() == gdms_before
     clean_drift("a6-drift")
+    with SystemSession() as s:                                       # HUEPC's adoption and its seven phones are exactly as they were
+        assert json.dumps(s.execute(select(PhoneSystem.adoption)).scalar_one(), sort_keys=True) == adoption_before
+        assert sorted((p.mac, p.extension, p.model, p.adopted, p.state, p.site_id) for p in s.execute(select(Phone).where(Phone.adopted.is_(True))).scalars()) == adopted_before
     sync("a6")                                                      # snapshot: every table as at h0; the probe calls as at h0
+
+    # ================= Stage 2: one extension's SIP password taken over, by a controlled rotation =================
+    # The phone is SIPp, outside this container: it follows GDMS (the script watches the marker each account edit leaves here, and after a short
+    # while registers the phone with whatever the engine then holds, as a phone that fetched its new configuration does; `phone-mode` says whether it
+    # does, ignores GDMS, or offers a wrong password). The operator's command runs for real, with real time.
+    ext2 = "102" if "102" in users else desk[1]
+    mac2 = f"00:0B:82:00:0{desk.index(ext2)}:0{desk.index(ext2)}"
+    dump("stage2", {"extension": ext2, "mac": mac2})
+    edits = []
+    real_edit = gdms.op_sip_account_edit
+
+    def marked_edit(d, q):
+        edits.append(1)
+        open(f"{SYNC}/gdms-edit-{len(edits)}", "w").write(str(time.time()))
+        return real_edit(d, q)
+    gdms.op_sip_account_edit = marked_edit
+
+    def phone_mode(mode):
+        open(f"{SYNC}/phone-mode", "w").write(mode)
+
+    def manage_phones(*args, rc=0):
+        o = io.StringIO()
+        code = manage.main(["gdms", "manage-phones", world.a, "--extension", ext2, *args], io.StringIO(), o, connect, gdms_client=factory)
+        report = json.loads(o.getvalue())
+        assert code == rc, report
+        return report
+
+    gdms_accounts_before = {i: (a["sipUserId"], a["displayName"], a["accountName"]) for i, a in gdms.accounts.items()}
+    # b1: the dry run says what would change and changes nothing
+    dry = manage_phones("--dry-run")
+    assert dry["refused"] is None and all(c["ok"] for c in dry["checks"]) and len(dry["checks"]) == 13 and len(dry["would"]) == 6, dry
+    dump("b1-dry-run", dry)
+    clean_drift("b1-drift")
+    sync("b1")                                                      # snapshot: every table as at h0; the extension registers with its password, not a wrong one
+
+    # b2: the engine first, then GDMS; the phone follows; verified; done
+    phone_mode("takes")
+    sync("b2-start")                                                # the script starts the phone following
+    applied = manage_phones("--apply", "--wait", "120")
+    assert applied["state"] == "done" and applied["steps"] == ["engine_changed", "gdms_changed", "verified"] and applied["verification"]["fresh_registration"] is True, applied
+    dump("b2-apply", applied)
+    clean_drift("b2-drift")
+    assert len(edits) == 1 and gdms_accounts_before == {i: (a["sipUserId"], a["displayName"], a["accountName"]) for i, a in gdms.accounts.items()}      # names kept as found
+    with SystemSession() as s:
+        assert s.execute(text("select count(*) from engine_secret where label = :l"), {"l": f"extension:{ext2}"}).scalar() == 1
+        assert s.execute(text("select origin from gdms_sip_account where extension = :e"), {"e": ext2}).scalar() == "created"
+        assert s.execute(text("select adopted from phone where mac = :m"), {"m": mac2.replace(":", "")}).scalar() is False
+    sync("b2")                                                      # snapshot: only that extension's password differs; the new password registers, the old is refused; a call to it is answered
+
+    # b3: undo: the old password back, exactly
+    phone_mode("takes")
+    sync("b3-start")
+    undone = manage_phones("--undo", "--wait", "120")
+    assert undone["state"] == "restored" and undone["verification"]["back"] is True and undone["steps"][-2:] == ["gdms_restored", "engine_restored"], undone
+    dump("b3-undo", undone)
+    clean_drift("b3-drift")
+    with SystemSession() as s:
+        assert s.execute(text("select count(*) from engine_secret where label = :l"), {"l": f"extension:{ext2}"}).scalar() == 0
+        assert s.execute(text("select adopted from phone where mac = :m"), {"m": mac2.replace(":", "")}).scalar() is True
+    sync("b3")                                                      # snapshot: every table as at h0; the old password registers again, the new is refused
+
+    # b4: a phone that does not come back: the old password is put back by itself
+    gdms.push_mode = "delayed"
+    phone_mode("ignores")
+    sync("b4-start")
+    restored = manage_phones("--apply", "--wait", "40", rc=1)
+    assert restored["state"] == "restored" and restored["verification"]["back"] is False and restored["steps"][-2:] == ["gdms_restored", "engine_restored"], restored
+    assert restored["phone_registered"] is True
+    dump("b4-restore", restored)
+    clean_drift("b4-drift")
+    gdms.push_mode = "immediate"
+    sync("b4")                                                      # snapshot: every table as at h0; the phone never lost its registration; the old password registers
+
+    # c1: refusals that leave everything alone: a call in progress, and the Elevator
+    sync("c1-start")                                                # the script puts a call through to the extension and holds it
+    busy = manage_phones("--apply", rc=1)
+    assert busy["state"] == "refused" and busy["refused"]["what"] == "nobody is on a call on this extension" and busy["changed_nothing"] is True, busy
+    dump("c1-busy", busy)
+    if "701" in users:
+        o = io.StringIO()
+        assert manage.main(["gdms", "manage-phones", world.a, "--extension", "701", "--apply"], io.StringIO(), o, connect, gdms_client=factory) == 1
+        elevator = json.loads(o.getvalue())
+        assert elevator["state"] == "refused" and "safety phone" in elevator["refused"]["what"], elevator
+        dump("c1-elevator", elevator)
+    sync("c1")                                                      # snapshot: every table as at h0; the call is still up; then it is hung up
+
+    # d1: converted for good, then the normal flow works on it: finalize, remove the phone, add it again
+    phone_mode("takes")
+    sync("d1-start")
+    again = manage_phones("--apply", "--wait", "120")
+    assert again["state"] == "done", again
+    dump("d1-apply", again)
+    assert manage_phones("--finalize")["state"] == "forgotten"
+    clean_drift("d1-drift")
+    pid = next(p["id"] for p in client.get(f"{base}/phones", headers=auth("a-owner")).json() if p["mac"].replace(":", "") == mac2.replace(":", ""))
+    assert client.delete(f"{base}/phones/{pid}", headers=auth("a-owner")).status_code == 202                  # no longer adopted: the normal flow takes it
+    settle()
+    assert card(pid)["state"] == "removed"
+    edits_before = len(edits)
+    back = add(SECOND, kind="user", user=users[ext2][0])
+    settle()
+    c5 = card(back["id"])
+    assert c5["state"] == "ready" and c5["user"]["extension"] == ext2 and len(edits) == edits_before, c5      # the account PhotonVox holds is reused: no edit
+    dump("d1-card", c5)
+    clean_drift("d1-drift-2")
+    sync("d1")                                                      # snapshot: only that extension's password differs from h0; the managed password registers on a second phone
     eng.dispose()

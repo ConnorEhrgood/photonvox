@@ -33,6 +33,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,7 +44,9 @@ NAME, NET, SUBNET = "hfm", "vox-scratch-hfm", "172.31.78.0/24"
 ENG, DB = "172.31.78.10", "172.31.78.20"
 PHONES = {"100": "172.31.78.31", "102": "172.31.78.33"}          # desk phones: registered, answering
 NEW_PHONE, SECOND_PHONE = "172.31.78.35", "172.31.78.36"          # the phone the demo enrolls, and a second phone for the pastor
+SPARE, HOLDER = "172.31.78.37", "172.31.78.41"                    # sign-in checks are made from here; a call held up for a minute is placed from there
 CALLER = "172.31.78.40"                                           # the calls out are placed from here
+LATENCY_S = 8                                                     # how long after GDMS is edited the simulated phone registers with what it then holds
 DIR = "/root/vox-scratch/hfm"
 LOGS = f"{DIR}/logs"
 LABEL = "com.photonvox.owner=vox-scratch"
@@ -55,8 +58,8 @@ IGNORED = ("insert_date", "update_date", "insert_user", "update_user")        # 
 SETTERS = ("set", "export", "unset", "log", "sleep", "hash", "db", "event", "info", "limit", "set_user", "eval")
 PROBES = ("100", "911", "9911", "2125550123", "988", "211")        # what each call does: as at h0, always (internal, emergency, national, service, information)
 WRONG = "not-the-password-0000"
-SYNCS = ["h0", "a1", "a2", "a3", "a4", "a5", "a6"]
-AS_BEFORE = ("a2", "a3", "a4", "a5", "a6")                         # snapshots that must equal h0's, every table, dates excepted
+SYNCS = ["h0", "a1", "a2", "a3", "a4", "a5", "a6", "b1", "b2-start", "b2", "b3-start", "b3", "b4-start", "b4", "c1-start", "c1", "d1-start", "d1"]
+AS_BEFORE = ("a2", "a3", "a4", "a5", "a6", "b1", "b3", "b4", "c1")  # snapshots that must equal h0's, every table, dates excepted
 
 
 def sh(*cmd: str, stdin: Optional[str] = None, check: bool = True) -> str:
@@ -314,6 +317,95 @@ def same_probes(a: Dict[str, Dict[str, Any]], b: Dict[str, Dict[str, Any]]) -> b
     return a.keys() == b.keys() and all(k(a[d]) == k(b[d]) for d in a)
 
 
+def password_is(ext: str, name: str) -> bool:
+    """Whether the extension's password in the engine is exactly the one kept in /root/hfm/<name> (compared inside the engine, never shown)."""
+    out = scratch("x", NAME, "bash", "/dev/stdin", stdin=f"""runuser -u postgres -- psql -d fusionpbx -qtAX -c "select e.password from v_extensions e join v_domains d on d.domain_uuid = e.domain_uuid where d.domain_name = '{DOMAIN}' and e.extension = '{ext}'" | cmp -s - /root/hfm/{name} && echo same || echo different
+""")
+    return out == "same"
+
+
+def login(ext: str, password: str, tag: str) -> int:
+    """Whether the engine accepts the password for the extension, asked from a spare address: the last SIP answer (200 accepted, 403 refused). FreeSWITCH
+    keeps one registration per user, so an accepted one **replaces the phone's own**: a caller of this puts the phone back (`restore_phone`) when it is done."""
+    return register(ext, SPARE, password, f"login-{tag}")
+
+
+def restore_phone(ext: str) -> int:
+    """The simulated desk phone registers again with the password the engine holds now, and answers again."""
+    return rephone(ext, PHONES[ext], pw_of(ext), "restore")
+
+
+def registered_in_sofia(ext: str) -> bool:
+    """Whether FreeSWITCH's SIP profile lists a registration of the extension (the view vox-agent's `live` reads)."""
+    return re.search(rf"^User:\s+{ext}@{re.escape(DOMAIN)}\s*$", fs("sofia status profile internal reg"), re.M) is not None
+
+
+def rephone(ext: str, ip: str, password: str, tag: str) -> int:
+    """The desk phone at `ip` registers with `password` (it fetched a new configuration): its answering side stopped, the REGISTER, answering again."""
+    stop_phone(ext)
+    code = register(ext, ip, password, tag)
+    answer(ext, ip, ext)
+    return code
+
+
+def edit_markers() -> int:
+    return int(lxc(f"ls {DIR}/sync | grep -c '^gdms-edit-' || true", check=False) or 0)
+
+
+class Follower(threading.Thread):
+    """The simulated desk phone of the extension being taken over: after GDMS is edited (the test leaves a marker each time), it waits a few seconds
+    and registers with what the engine then holds, as a phone that fetched its new configuration does; `phone-mode` says "takes" (the password the
+    engine holds), "wrong" (one the engine does not) or "ignores" (it never fetches the change)."""
+
+    def __init__(self, ext: str, ip: str, tag: str, wanted: int = 1, patience: int = 300) -> None:
+        super().__init__(daemon=True)
+        self.ext, self.ip, self.tag, self.wanted, self.patience = ext, ip, tag, wanted, patience
+        self.after = edit_markers()
+        self.result: Dict[str, Any] = {}
+
+    def run(self) -> None:
+        deadline = time.time() + self.patience
+        while time.time() < deadline and edit_markers() < self.after + self.wanted:
+            time.sleep(1)
+        seen = edit_markers() - self.after
+        mode = lxc(f"cat {DIR}/sync/phone-mode", check=False)
+        self.result = {"edits_seen": seen, "mode": mode, "registered_with": None}
+        if seen < self.wanted:
+            return
+        time.sleep(LATENCY_S)
+        if mode == "ignores":       # the engine already holds the new password and the phone holds the old: its registration still works for a call
+            self.result["engine_has_the_old_password_now"] = password_is(self.ext, f"old-{self.ext}")
+            fs("fsctl loglevel debug")
+            self.result["call_to_it_meanwhile"] = call(CALLER_EXT, self.ext)["sip"]
+        if mode == "takes":
+            self.result["registered_with"] = rephone(self.ext, self.ip, pw_of(self.ext), self.tag)
+        elif mode == "wrong":
+            self.result["registered_with"] = rephone(self.ext, self.ip, WRONG, self.tag)
+
+
+def channels() -> int:
+    """How many call legs FreeSWITCH has up now."""
+    out = fs("show channels count").split()
+    return int(out[0]) if out and out[0].isdigit() else 0
+
+
+def hold_call(ext: str) -> None:
+    """A call from extension 101 to `ext`, held for ninety seconds (SIPp, detached): the engine's `show channels` has it until it ends."""
+    lxc(f"docker rm -f vox-scratch-sipp-{NAME}-hold > /dev/null 2>&1; P=\"{pw_of(CALLER_EXT)}\"; "
+        + sipp_run("hold", HOLDER, f'-sf /scenarios/call.xml -s {ext} -set from {CALLER_EXT} -set domain {DOMAIN} -au {CALLER_EXT} -ap "$P" -i {HOLDER} -p 5096 -mi {HOLDER} '
+                   f'-m 1 -d 90000 -timeout 100s {ENG}:5060', detach=True) + " > /dev/null")
+    for _ in range(30):
+        if channels() >= 2:
+            return
+        time.sleep(1)
+    raise SystemExit("the held call did not come up")
+
+
+def end_call() -> None:
+    fs("hupall NORMAL_CLEARING")
+    lxc(f"docker rm -f vox-scratch-sipp-{NAME}-hold > /dev/null 2>&1 || true", check=False)
+
+
 # ---- snapshots ------------------------------------------------------------------------------------------------------------------------------
 
 def snap(name: str) -> None:
@@ -378,6 +470,21 @@ def run(out_dir: str) -> int:
         f"-e SECRETS_KEY=dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA= -v {DIR}/sync:/sync -v {DIR}/out:/out -v {DIR}/src/contract:/contract:ro "
         f"-v {DIR}/src/api:/app photonvox-test-hfm-tests pytest tests/api/test_scratch_hfm.py -s -q -p no:cacheprovider > /dev/null")
     res: Dict[str, Any] = {"probes": {}, "adds": {}}
+    follower: List[Optional[Follower]] = [None]
+
+    def ext2() -> str:
+        return json.loads(lxc(f"cat {DIR}/out/stage2.json"))["extension"]
+
+    def start_following(wanted: int = 1) -> None:
+        follower[0] = Follower(ext2(), PHONES[ext2()], f"follow-{len(res['follows']) + 1}", wanted)
+        follower[0].start()
+
+    def end_following() -> Dict[str, Any]:
+        f = follower[0]
+        f.join(timeout=600)
+        res["follows"].append(f.result)
+        return f.result
+    res["follows"] = []
 
     def wait(name: str) -> None:
         for _ in range(3600):
@@ -400,7 +507,8 @@ def run(out_dir: str) -> int:
             wait(name)
             t0 = time.time()
             print(f"== {name}")
-            snap(name)
+            if not name.endswith("-start"):
+                snap(name)
             if name == "h0":
                 res["tables_in_a_snapshot"] = int(sql("select count(*) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'"))
                 desk_phones()
@@ -450,6 +558,53 @@ def run(out_dir: str) -> int:
                 pass
             elif name == "a6":
                 res["probes"]["a6"] = probe("a6")
+            elif name == "b1":
+                e = ext2()
+                keep_password(e, f"old-{e}")
+                res["b1"] = {"extension": e, "old_password": login(e, pw_of(e), "b1-old"), "wrong_password": login(e, WRONG, "b1-wrong")}
+                restore_phone(e)
+            elif name == "b2-start":
+                start_following()
+            elif name == "b2":
+                e = ext2()
+                res["b2"] = {"follower": end_following(), "engine_password_is_the_old_one": password_is(e, f"old-{e}")}
+                keep_password(e, f"new-{e}")
+                fs("fsctl loglevel debug")
+                answered = call(CALLER_EXT, e)                                      # before any sign-in check below: those replace the phone's own registration
+                res["b2"].update({"a_call_to_it": answered["sip"], "answered_by_the_phone": len(answered["hunts"]) == 1})
+                res["b2"].update({"new_password": login(e, pw_of(e), "b2-new"), "old_password": login(e, pw_of_old(e), "b2-old")})
+                restore_phone(e)
+                res["b2_rows"] = snapdiff("h0", "b2")
+            elif name == "b3-start":
+                start_following()
+            elif name == "b3":
+                e = ext2()
+                res["b3"] = {"follower": end_following(), "engine_password_is_the_old_one": password_is(e, f"old-{e}"),
+                             "old_password": login(e, pw_of_old(e), "b3-old"), "new_password": login(e, f"$(docker exec {C} cat /root/hfm/new-{e})", "b3-new")}
+                restore_phone(e)
+            elif name == "b4-start":
+                start_following()
+            elif name == "b4":
+                e = ext2()
+                res["b4"] = {"follower": end_following(), "engine_password_is_the_old_one": password_is(e, f"old-{e}"), "still_registered": registered_in_sofia(e),
+                             "old_password": login(e, pw_of_old(e), "b4-old")}
+                restore_phone(e)
+            elif name == "c1-start":
+                hold_call(ext2())
+            elif name == "c1":
+                e = ext2()
+                res["c1"] = {"call_still_up": channels() >= 2, "engine_password_is_the_old_one": password_is(e, f"old-{e}")}
+                end_call()
+            elif name == "d1-start":
+                start_following()
+            elif name == "d1":
+                e = ext2()
+                res["d1"] = {"follower": end_following(), "engine_password_is_the_old_one": password_is(e, f"old-{e}"), "old_password": login(e, pw_of_old(e), "d1-old"),
+                             "managed_password_on_a_new_phone": register(e, SECOND_PHONE, pw_of(e), "managed")}
+                restore_phone(e)
+                res["d1_rows"] = snapdiff("h0", "d1")
+            if name == "b1":
+                res["b1_dry_run_wrote"] = snapdiff("h0", "b1")
             if name in AS_BEFORE:
                 res[f"{name}_vs_h0"] = snapdiff("h0", name)
                 res[f"{name}_files_vs_h0"] = filediff("h0", name)
@@ -484,6 +639,7 @@ def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
     probes = res.get("probes", {})
     h0 = probes.get("h0", {})
     emergency = [new.get("911", {}), new.get("9911", {})]
+    b2, b3, d1 = res.get("b2", {}), res.get("b3", {}), res.get("d1", {})
     return [
         ("the new user's enrollment wrote exactly one extension and one voicemail box on the engine, nothing else (every other table the same)",
          sorted(a1) == ["v_extensions", "v_voicemails"] and all(len(v) == 1 and v[0]["kind"] == "added" for v in a1.values())),
@@ -510,7 +666,27 @@ def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
         ("the extension number is reusable: enrolling again gave the same number, and a removal that stopped half way, finished by Remove again, left every table as before",
          res.get("a5_vs_h0") == {} and res.get("a6_vs_h0") == {}),
         ("after all of it every probe call goes where it went at the start", bool(h0) and same_probes(h0, probes.get("a6", {}))),
-        ("the test's own assertions all held (drift clean after every step, GDMS as before, no write to an existing account or phone)", res.get("test_exit_code") == "0"),
+        ("STAGE 2, before: the extension registers with its own password (200) and not with a wrong one (403); the dry run changed nothing (every table as at h0)",
+         res.get("b1", {}).get("old_password") == 200 and res.get("b1", {}).get("wrong_password") == 403 and res.get("b1_vs_h0") == {}),
+        ("STAGE 2, rotation: exactly one row of 120 tables differs, that extension's password column; after it the new password registers (200) and the old one is refused (403), "
+         "and a call to the extension is answered",
+         b2.get("new_password") == 200 and b2.get("old_password") == 403 and b2.get("a_call_to_it") == 200 and b2.get("answered_by_the_phone") is True and not b2.get("engine_password_is_the_old_one", True)
+         and res.get("b2_rows") == {"v_extensions": [{"kind": "changed", "what": res.get("b1", {}).get("extension"), "columns": ["password"]}]}),
+        ("STAGE 2, the phone followed GDMS (registered with the new password) while the command waited for it", res.get("b2", {}).get("follower", {}).get("registered_with") == 200),
+        ("STAGE 2, undo: the old password is exactly back in the engine, every table is as at h0, the old password registers (200), the new is refused (403)",
+         b3.get("engine_password_is_the_old_one") is True and b3.get("old_password") == 200 and b3.get("new_password") == 403 and res.get("b3_vs_h0") == {}),
+        ("STAGE 2, a phone that does not come back: the command put the old password back by itself (exit 1), exactly, every table as at h0, the phone never lost its registration",
+         res.get("b4", {}).get("engine_password_is_the_old_one") is True and res.get("b4", {}).get("still_registered") is True and res.get("b4", {}).get("old_password") == 200
+         and res.get("b4_vs_h0") == {}),
+        ("STAGE 2, while the engine held the new password and the phone still the old one, the phone's registration kept working: a call to it was answered (200)",
+         res.get("b4", {}).get("follower", {}).get("engine_has_the_old_password_now") is False and res.get("b4", {}).get("follower", {}).get("call_to_it_meanwhile") == 200),
+        ("STAGE 2, a call in progress on the extension refuses the rotation and the call stays up; every table as at h0",
+         res.get("c1", {}).get("call_still_up") is True and res.get("c1", {}).get("engine_password_is_the_old_one") is True and res.get("c1_vs_h0") == {}),
+        ("STAGE 2, converted for good: one row differs from h0 (that password), the old is refused, and the managed password registers on a new phone (200)",
+         d1.get("old_password") == 403 and d1.get("managed_password_on_a_new_phone") == 200 and not d1.get("engine_password_is_the_old_one", True)
+         and sorted(res.get("d1_rows", {})) == ["v_extensions"] and res["d1_rows"]["v_extensions"][0]["columns"] == ["password"]),
+        ("the test's own assertions all held (drift clean after every step, GDMS as before, no write to an existing account or phone; stage 2's states, steps and refusals)",
+         res.get("test_exit_code") == "0"),
     ]
 
 
@@ -522,8 +698,8 @@ def table(res: Dict[str, Any]) -> str:
 
 def down() -> None:
     scratch("down", NAME)
-    for n in (f"{C}-db", f"{C}-tests", *[f"vox-scratch-sipp-{NAME}-{x}" for x in ("call", "phnew", "phsecond", *[f"ph{e}" for e in PHONES], *[f"reg-{e}" for e in PHONES],
-                                                                              "reg-new", "reg-new-wrong", "reg-gone", "reg-second", "unreg-new", "unreg-second")]):
+    lxc(f"ids=$(docker ps -aq --filter label={LABEL} --filter name=vox-scratch-sipp-{NAME}-); [ -z \"$ids\" ] || docker rm -f $ids > /dev/null 2>&1; true", check=False)
+    for n in (f"{C}-db", f"{C}-tests"):
         lxc(f"docker rm -f {n} > /dev/null 2>&1 || true")
     lxc(f"docker network rm {NET} > /dev/null 2>&1 || true")
     lxc("docker image rm photonvox-test-hfm-tests > /dev/null 2>&1 || true")

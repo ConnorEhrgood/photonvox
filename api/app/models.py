@@ -494,6 +494,33 @@ class GdmsSipAccount(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class PasswordRotation(Base):
+    """One controlled change of an extension's SIP password, taking over a hand-built extension (docs/ENGINE.md, "Hickory fully managed"; the
+    operator's `gdms manage-phones`). The passwords are sealed here, nowhere else readable: `old_sealed` so an undo can put the old one back, and
+    until `--finalize` forgets it; `new_sealed` is also the extension's `engine_secret` once the rotation is done. The system's own: the API's
+    role has no policy on it. At most one live rotation (applying or done) per extension; a restored or finalized one stays as the record."""
+    __tablename__ = "password_rotation"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    extension: Mapped[str] = mapped_column(String(10))
+    # applying (a step is under way, or stopped part way: `--apply` again resumes or `--undo` restores) | done (verified: the phone is back on
+    # the new password) | restored (the old password is back, everywhere) | forgotten (done, and the old password discarded: `--finalize`)
+    state: Mapped[str] = mapped_column(String(20), default="applying")
+    steps: Mapped[List[str]] = mapped_column(JSONB, default=list)
+    old_sealed: Mapped[str] = mapped_column(Text, default="")
+    new_sealed: Mapped[str] = mapped_column(Text, default="")
+    gdms_account_id: Mapped[Optional[int]] = mapped_column(BigInteger)
+    phones: Mapped[List[str]] = mapped_column(JSONB, default=list)        # the MACs of the phones this rotation took off "adopted" (an undo puts them back)
+    error: Mapped[str] = mapped_column(Text, default="")
+    operator: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (CheckConstraint("state in ('applying', 'done', 'restored', 'forgotten')", name="ck_password_rotation_state"),
+                      Index("uq_password_rotation_live", "phone_system_id", "extension", unique=True,
+                            postgresql_where=text("state in ('applying', 'done')")))
+
+
 class Phone(Base):
     """A desk phone (ARCHITECTURE §6, §13): known by its MAC, at a site (its 911 location is the site's), on a user's extension or none yet.
     `gdms` holds what GDMS last said (status, account status, model, firmware, public address); `registered` what the engine last said.

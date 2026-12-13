@@ -1188,8 +1188,32 @@ and image (removed at the end). Design: ARCHITECTURE decision 35; GDMS.md §4b; 
   generated password and not a wrong one; internal calls both ways; 911 and 9911 take `photonvox.emergency` with the extension's emergency caller ID; nothing dialed), remove it
   (**every table as before: 0 rows differ**), a second phone for the pastor (no engine table changed) and its removal, the number 109 reused, a removal stopped half way and finished.
   Drift 0 after every step; six probe calls go where they went at the start. Details and the table: ENGINE.md.
-- **Tests:** `tests/api/test_phones_taken_over.py` (18), `test_enroll_steps.py` (22), `tests/unit/test_phone_rules.py`, `test_gdms_client.py`, `phones.test.tsx` (18); the full API suite
+- **Tests:** `tests/api/test_phones_taken_over.py` (18), `test_enroll_steps.py` (20; 22 with its parameters), `tests/unit/test_phone_rules.py`, `test_gdms_client.py`, `phones.test.tsx` (18); the full API suite
   with the critical-module check passed (every listed module at 100%); the web suite (619) passed. Screenshots at the three sizes: the warning and confirmation, a new user's card with
   both Remove buttons, the Phones list with Hickory's adopted phones (`web/scripts/fixtures/phones-add.mjs`).
 - **Not done / not provable offline:** that the real GDMS accepts one account on two devices' lines and deletes an account by id as the reference says; restricted calling (needs a
   per-user class in the document); rotating the password when only a phone is removed (decision 13, still deferred); stage 2 (next commit).
+
+### 2026-12-13 — Hickory fully managed, stage 2: a hand-built extension's SIP password taken over, one at a time (same branch; not merged, nothing run on live-a or in the real GDMS)
+
+Connor's "option 3": Hickory's ten extensions made PhotonVox's own, by a controlled rotation per extension. **An operator command, never automatic**: `manage gdms manage-phones <org> --extension N
+--dry-run | --apply | --undo | --finalize [--wait S] [--reboot] [--elevator]` (`phones/convert.py`, migration 0019 `password_rotation`, `engine/passwords.py` `change` and `cache_entry`, GDMS client
+`sip_account_edit` keeping the account's names and `reboot`). One extension per run; thirteen checks first (taken over, a user, hand-built, **not a safety phone: the Elevator's HT801 or a user named for what
+it is, unless `--elevator`**, exactly one adopted phone and it is online in GDMS, GDMS has its account, the engine's password readable, vox-agent answers, **no call in progress**, the phone registered now, no
+publish queued, no other rotation under way); **the engine first, then GDMS** (compare-and-set on the password, cache entry cleared; a registered phone keeps working), verified within 180 s by GDMS (online,
+synchronized, line 1 Up) **and a fresh registration on the engine** (the time left rose more than the clock explains: an old registration only counts down); not back in time or any later failure: **the old password
+is put back by itself, GDMS first then the engine**, exit 1; both passwords are sealed before the first write; a run that stopped part way is continued by `--apply` again or put back by `--undo`; done: the new
+password becomes the extension's `engine_secret`, GDMS's account PhotonVox's (`origin created`), the phone no longer adopted (so remove, reassign and replace work); `--finalize` forgets the old password.
+- **Why this order, and what is unproven:** ENGINE.md has the table and the reasoning (GDMS's reference documents neither when an edit reaches a phone nor what the phone does; the order is safe either way,
+  and the command verifies instead of assuming). Also not provable offline: that `sip/account/edit` leaves the account's other settings as they were; whether `isSynchronized` moves around an edit. The first
+  real extension is the first real answer; `--dry-run` and a quiet hour first.
+- **Drift stays clean** (the column is withheld from the read-only login and no hash covers a secret): all five lists empty after every step of the proof and of the unit test.
+- **Proof (the same scratch engine, extension 102, SIPp phone following GDMS; 22 of 22 held, the 14 of stage 1 and 8 more):** dry run changed nothing; rotation: back in 15 s, **1 row of 120 tables differs (the
+  password column)**, new registers and old refused; undo: the old password exactly back, 0 rows differ; a phone that does not come back: restored by itself, exit 1, exactly, never lost its registration, and
+  **a call placed while the engine held the new password and the phone the old one was answered**; a call in progress refuses, the Elevator refuses; converted for good: then Remove (now allowed) and Add reuse the
+  account with no GDMS edit. The proof's own harness lesson: FreeSWITCH keeps one registration per user, so its sign-in checks from a spare address replaced the phone's own (the phone is put back after them).
+- **Tests:** `tests/api/test_convert.py` (the checks one by one, the rotation in both of GDMS's push modes, a phone that never comes back, a reboot, GDMS gone at each point, a killed run continued, the engine
+  refusing, undo, finalize, the operator's command and its exit codes, the drift check), `test_passwords.py`; 100% branch coverage of `convert.py` and `passwords.py` (both on the critical list);
+  `engine/tests/test_hfm.py` for the script's own logic (29).
+- **Production steps for Connor:** docs/DEPLOY.md, "Hickory fully managed, stage 1" (H1-H5: the deploy, the one engine function, the demo and its removal) and "stage 2" (S1-S4, per extension).
+- **Not done:** rotating the password when only a phone is removed (decision 13); restricted calling per phone; anything on the real GDMS.

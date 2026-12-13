@@ -47,6 +47,10 @@ Where a step says "run block X", the exact commands are in that block further do
 | 17 | Optional calls on HUEPC (never 911/933/988) | — | quiet hour, Connor with Hickory's okay |
 | 18 | The nightly sealed engine backup (proposal) | no (a cron file) | tonight once approved |
 | 19-30 | Step 4's demo: organization, 911 address, HTC number, GDMS, add-domain, publish, enrollment | mixed | see each |
+| 31 | **Hickory fully managed, stage 1** (H1-H5): deploy the branch (migration 0018), optionally the engine's one password-reading function, then the add-a-user-and-phone demo and its removal | no (the deploy; the demo adds and removes one extension) | tonight; the demo needs step 13 done |
+| 32 | **Hickory fully managed, stage 2** (S1-S4): each hand-built extension's SIP password taken over, one at a time, the Elevator last or never | yes: that phone's password and registration | quiet hour, per extension, Connor's go each |
+
+Steps 31 and 32 are the sections "Hickory fully managed, stage 1" and "stage 2" below (written 2026-12-13; they need step 13 first).
 
 GATE A1a (the PhotonVox app's calling on live-a) is not in this runbook: it waits for Connor's decisions and has its own section, "Proposed
 for GATE A1a", below. Nor are Step 5's checkpoints B and C (alerts by email, the PhotonConsole feed's token): "Step 5's checkpoints A, B and
@@ -950,6 +954,60 @@ refuses and why) and, without `--dry-run`, does exactly what the button does, wa
 
 **What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
 Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
+
+## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOTHING in it has been run). Connor's go per extension.
+
+Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes its SIP password itself (the engine's, then GDMS's), the phone re-registers with it, and the phone is no longer
+"adopted", so remove, reassign and replace work on it through the normal flow. **It is the one step in this whole feature that changes what a live phone holds**, so it is: an operator command
+(`manage gdms manage-phones`), never automatic; **one extension per run, one at a time**; refused while a call is on the extension; refused for the Elevator (the HT801, 701) unless `--elevator` is
+given; with a dry run that shows exactly what would change; verified and, when the phone does not come back, restored by itself; undoable. Design and the reason for the order: docs/ENGINE.md,
+"Hickory fully managed", stage 2; the checks and the states: `api/app/phones/convert.py`. **Nothing was proved against the real GDMS** (see "What is unproven" there): the first extension is the proof, and
+the command is built to find out safely.
+
+**Before the first one:**
+
+- Stage 1 is deployed (H2 above; this deploy also runs migration **0019**, one new table, system only). H4 **is required now**: the engine's one password-reading function (`gate-ext-password.sh apply`), because
+  the old password must be read to be sealed for the undo. Without it the dry run says so ("the engine would not say: is gate-ext-password.sh applied?") and nothing is changed.
+- vox-agent on CT 600 allows `status`, `cache/delete`, `check` and `live` (P6: `'operations': ['cache/delete', 'check', 'live', 'status']`): the rotation clears the extension's directory cache entry and
+  reads who is registered and who is on a call.
+- GDMS connected (step 6) and HUEPC's phones adopted (H3): the rotation needs the phone's record, its account in GDMS, and its status.
+- **A quiet hour** (a weekday evening after the office closed; never Saturday night or Sunday morning), someone who can see the phone's screen and, for the first one, **someone who can power-cycle it**. Choose
+  the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. Take the others on later evenings, **one per run, and look at the phone each time**.
+
+**S1 (read) The dry run** for extension `N`:
+`… manage gdms manage-phones $HUEPC --extension N --dry-run`
+Expected: `"refused": null`, `checks` thirteen entries all `"ok": true` (the phone system was taken over; the extension is a user; hand-built; not a safety phone; exactly one adopted phone; GDMS has its account; the
+phone is online in GDMS; the engine's password can be read (it says how many characters, never the password); vox-agent answers; nobody is on a call; the phone is registered now; no publish queued; no other
+rotation under way), and `would`: six lines (make and seal a new password; **the engine first**; then GDMS's account; wait up to 180 s for the phone to come back; if it does not, put the old password back; if it does,
+record it as PhotonVox's). Any `"ok": false` is the reason; nothing was changed. Undo: none (read only).
+
+**S2 Apply** [quiet hour, one extension]: `… manage gdms manage-phones $HUEPC --extension N --apply` (exit status 0 only if it ended `done`; `--wait 180` is the default; add `--reboot` if the dry run
+or an earlier try showed GDMS does not push an edit until the phone restarts: it asks GDMS for one reboot of that phone, halfway).
+What happens, in order: the new password is made and sealed with the old one; **the engine's password is changed** (that row only) and its cache entry cleared (the phone stays registered); **GDMS's account is edited**
+(its name kept), which GDMS pushes to the phone; the command looks every 5 seconds until GDMS says the phone is online and synchronized, its line 1 is Up, **and the engine has seen the phone register again**.
+Expected on success: `"state": "done"`, `"steps": ["engine_changed", "gdms_changed", "verified"]`, `"verification"` with `"back": true` and `"fresh_registration": true` and `"seconds"` (how long it took; the
+phone may flicker for a few seconds while it re-registers), exit 0. Then **look at the phone**: its line has a green light; make a call to and from it.
+Then, read only: `… manage drift $HUEPC` → all five lists `[]` (the password column is invisible to it, as it should be); `… manage gdms adopt $HUEPC 836356 <site id>` now lists that phone among `unmatched`
+("already a phone PhotonVox added, or another organization's"): expected, it is no longer adopted. Nothing in the output is a password.
+
+**If it does not end `done`** (nothing is ever left half done silently):
+
+| `state` | Meaning | What to do |
+|---|---|---|
+| `refused` | A check said no; **nothing was changed** (`changed_nothing`). `refused.what` says which | Fix it (a call in progress: wait; the phone offline: plug it in; the function missing: H4) and run again |
+| `restored` (exit 1) | The phone did not come back within the bound, or a step failed after the engine changed: **the old password was put back, GDMS first, then the engine.** `verification` shows what was seen (online? synchronized? registered? fresh?). `phone_registered` says whether the phone is registered now | The phone kept its registration the whole time. Look at what was missing: `synchronized: false` means GDMS did not push the edit: try again with `--reboot` (the phone restarts once) or a longer `--wait`; `registrations: 0` or `fresh_registration: false` with the rest true means the phone took the configuration but did not register again: look at its screen |
+| `applying` (exit 1) | **Stopped part way** (the command was killed, or GDMS could not be told while the old password was being put back): `error` says which, `steps` what is done | Run `--apply` again to continue (it reads what is there and does what is left, with the same new password), or `--undo` to put the old password back. If `error` says GDMS did not answer while putting it back, run `--undo` again when it does: until then the engine and GDMS agree on whichever the steps show |
+
+**S3 Undo** [any time after a `done`, until `--finalize`]: `… manage gdms manage-phones $HUEPC --extension N --undo` → GDMS's account and the engine's password are the old ones again, the phone registers with it, it is
+adopted again, PhotonVox's record of the new password is gone: `"state": "restored"`, `"verification"` `"back": true`. The old password is exactly the one that was there (it was sealed before anything was written).
+
+**S4 Finalize** [after a few days of the phone working, optional]: `… manage gdms manage-phones $HUEPC --extension N --finalize` → `"state": "forgotten"`: the old password is forgotten; the new one is the
+extension's own; `--undo` then has nothing to put back (it says so).
+
+**What stage 2 changes for Hickory, and what it does not:** per converted extension: its SIP password (a 24-character one PhotonVox keeps sealed, like every password it makes) in the engine and in GDMS; the phone
+re-registers once. It changes no dial plan, number, voicemail box, PIN or other extension, and it leaves every table of the engine as it was except that one password (proved on a copy: 1 row of 120 tables
+differs, that column). **The Elevator** (701, an HT801): do not convert it as part of the demo. If Connor decides to, run the dry run with `--elevator`, in a quiet hour with someone at the elevator's phone,
+and keep `--undo` ready.
 
 ## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
 

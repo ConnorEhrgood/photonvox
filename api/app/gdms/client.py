@@ -179,10 +179,11 @@ class GdmsClient:
             "displayName": display[:64], "accountName": f"{user_id} {display}"[:64]}))
         return int(data["id"])
 
-    def sip_account_edit(self, account_id: int, server_id: int, user_id: str, password: str, display: str) -> None:
+    def sip_account_edit(self, account_id: int, server_id: int, user_id: str, password: str, display: str, account_name: Optional[str] = None) -> None:
+        """Edit an account. `account_name`: keep the account's own name as it is (an account that was in GDMS before PhotonVox may be named otherwise)."""
         self.call("POST", "sip/account/edit", self._org({
             "id": account_id, "sipServerId": server_id, "sipUserId": user_id, "sipAuthenticationId": user_id, "sipAuthenticationPassword": password,
-            "displayName": display[:64], "accountName": f"{user_id} {display}"[:64], "source": 1}))
+            "displayName": display[:64], "accountName": (account_name if account_name is not None else f"{user_id} {display}")[:64], "source": 1}))
 
     def sip_account_delete(self, account_id: int) -> Optional[int]:
         """Delete one SIP account (reference: `sip/account/delete`, `idList`); returns the account's own error code if GDMS refused it (None when

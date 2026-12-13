@@ -38,7 +38,8 @@ CRITICAL = [
     "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone; what a removal may take
     "app/phones/enroll.py",     # adding and removing a phone: the steps, the SIP passwords it reads and sends, what it may delete
-    "app/engine/passwords.py",  # one extension's SIP password on the engine: read through the one function, never in an error
+    "app/engine/passwords.py",  # one extension's SIP password on the engine: read through the one function, changed only from the value seen, never in an error
+    "app/phones/convert.py",    # taking over a hand-built extension's SIP password: the order, the verification, the automatic restore, the undo
     "app/routes/phones.py",     # phones: every route's organization and site scope, the push receiver
     "app/routes/extensions.py", # the phone level: each extension at the person's sites only, Check now's throttle, who sets the expectation
     "app/monitor/customers.py", # the all-customers level: each organization's line, the demo out of the totals, staff-only fields for staff (WP9)

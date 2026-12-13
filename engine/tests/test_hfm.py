@@ -60,12 +60,21 @@ def good():
                           "911": emergency(), "9911": call("9911"), "national": call("2125550123", "photonvox.national"), "emergency_caller_id_of_extension": "+17243564424"},
             "a2_vs_h0": {}, "after_removal": {"extension_rows": 0, "voicemail_rows": 0, "old_password_registers": 403, "registered": False},
             "probes": {k: json.loads(json.dumps(probes)) for k in ("h0", "a2", "a6")}, "a3_vs_h0": {}, "second_phone": {"registered": 200, "called_from_desk_phone": {"sip": 200}},
-            "a4_vs_h0": {}, "a5_vs_h0": {}, "a6_vs_h0": {}, "test_exit_code": "0"}
+            "a4_vs_h0": {}, "a5_vs_h0": {}, "a6_vs_h0": {},
+            "b1": {"extension": "102", "old_password": 200, "wrong_password": 403}, "b1_vs_h0": {},
+            "b2": {"new_password": 200, "old_password": 403, "a_call_to_it": 200, "answered_by_the_phone": True, "engine_password_is_the_old_one": False, "follower": {"registered_with": 200}},
+            "b2_rows": {"v_extensions": [{"kind": "changed", "what": "102", "columns": ["password"]}]},
+            "b3": {"engine_password_is_the_old_one": True, "old_password": 200, "new_password": 403}, "b3_vs_h0": {},
+            "b4": {"engine_password_is_the_old_one": True, "still_registered": True, "old_password": 200,
+                   "follower": {"engine_has_the_old_password_now": False, "call_to_it_meanwhile": 200}}, "b4_vs_h0": {},
+            "c1": {"call_still_up": True, "engine_password_is_the_old_one": True}, "c1_vs_h0": {},
+            "d1": {"old_password": 403, "managed_password_on_a_new_phone": 200, "engine_password_is_the_old_one": False},
+            "d1_rows": {"v_extensions": [{"kind": "changed", "what": "102", "columns": ["password"]}]}, "test_exit_code": "0"}
 
 
 def test_a_good_run_holds_every_thing_it_had_to_show():
     got = p.assess(good())
-    assert len(got) == 14 and all(ok for _w, ok in got), [w for w, ok in got if not ok]
+    assert len(got) == 22 and all(ok for _w, ok in got), [w for w, ok in got if not ok]
 
 
 @pytest.mark.parametrize("change,what", [
@@ -78,6 +87,18 @@ def test_a_good_run_holds_every_thing_it_had_to_show():
     (lambda r: r["probes"]["a2"]["911"]["hunts"][0].update({"route": "photonvox.national"}), "every probe call goes where it went before the demo phone"),
     (lambda r: r.update({"a3_vs_h0": {"v_extensions": [{"kind": "changed"}]}}), "second phone"),
     (lambda r: r.update({"a6_vs_h0": {"v_voicemails": [{"kind": "added"}]}}), "reusable"),
+    (lambda r: r["b1"].update({"wrong_password": 200}), "STAGE 2, before"),
+    (lambda r: r["b2_rows"]["v_extensions"][0].update({"columns": ["password", "enabled"]}), "STAGE 2, rotation"),
+    (lambda r: r["b2_rows"].update({"v_dialplans": [{"kind": "changed"}]}), "STAGE 2, rotation"),
+    (lambda r: r["b2"].update({"old_password": 200}), "STAGE 2, rotation"),
+    (lambda r: r["b2"].update({"answered_by_the_phone": False}), "STAGE 2, rotation"),
+    (lambda r: r["b2"]["follower"].update({"registered_with": None}), "the phone followed GDMS"),
+    (lambda r: r["b3"].update({"engine_password_is_the_old_one": False}), "STAGE 2, undo"),
+    (lambda r: r.update({"b3_vs_h0": {"v_extensions": [{"kind": "changed"}]}}), "STAGE 2, undo"),
+    (lambda r: r["b4"].update({"still_registered": False}), "does not come back"),
+    (lambda r: r["b4"]["follower"].update({"call_to_it_meanwhile": 480}), "kept working"),
+    (lambda r: r["c1"].update({"call_still_up": False}), "a call in progress"),
+    (lambda r: r["d1"].update({"managed_password_on_a_new_phone": 403}), "converted for good"),
     (lambda r: r.update({"test_exit_code": "1"}), "the test's own assertions")])
 def test_each_thing_the_run_has_to_show_fails_the_run_when_it_does_not_hold(change, what):
     r = good()
@@ -130,8 +151,8 @@ def test_this_proof_has_its_own_network_and_addresses_beside_the_others_never_on
     assert p.NAME == "hfm" and p.NET == "vox-scratch-hfm" and p.SUBNET == "172.31.78.0/24" and p.DIR == "/root/vox-scratch/hfm"
     for m in others:
         assert getattr(m, "SUBNET", None) != p.SUBNET and getattr(m, "NET", None) != p.NET and getattr(m, "DIR", None) != p.DIR
-    ips = {p.ENG, p.DB, p.CALLER, p.NEW_PHONE, p.SECOND_PHONE, *p.PHONES.values()}
-    assert len(ips) == 7 and all(i.startswith("172.31.78.") for i in ips)
+    ips = {p.ENG, p.DB, p.CALLER, p.NEW_PHONE, p.SECOND_PHONE, p.SPARE, p.HOLDER, *p.PHONES.values()}
+    assert len(ips) == 9 and all(i.startswith("172.31.78.") for i in ips)
 
 
 def test_the_gate_scripts_it_applies_are_the_ones_the_runbook_copies_and_they_parse():
@@ -143,6 +164,11 @@ def test_the_gate_scripts_it_applies_are_the_ones_the_runbook_copies_and_they_pa
     sql = (REPO / "engine/live/gate-ext-password.sql").read_text()
     assert "security definer" in sql and "revoke all on function photonvox_extension_password(uuid, text) from public" in sql
     assert "grant execute on function photonvox_extension_password(uuid, text) to photonvox_rw" in sql and "photonvox_managed_domain" in sql
+
+
+def test_the_proof_goes_through_every_sync_point_the_test_waits_at():
+    waits = set(__import__("re").findall(r'sync\("([a-z0-9-]+)"\)', (REPO / "api/tests/api/test_scratch_hfm.py").read_text()))
+    assert waits == set(p.SYNCS) and set(p.AS_BEFORE) <= set(p.SYNCS)
 
 
 def test_the_scenario_files_register_a_grandstream_and_the_unregister_is_the_same_with_no_time_left():

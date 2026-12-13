@@ -1,7 +1,7 @@
 """Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4 and WP7; Step 4's 0017): from head, downgrading
 to the revision before 0016 leaves the schema 0015 made (0016 expands only: new tables and nullable columns), to the revision before 0015 the
 schema it made (0015 expands only), to the revision before 0017 the schema that made (0017 expands only: new tables), to the revision before 0018
-the schema 0016 made (0018 expands only: four columns), `downgrade 0010` the
+the schema 0016 made (0018 expands only: four columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), `downgrade 0010` the
 schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns, functions, grants and policies. These prove
 each migration's downgrade exact; they are not production's rollback path for one step once a later migration is applied: `downgrade 0010`
 now also drops 0017's, 0015's and 0016's tables, so A1's way back is its non-schema switches (A1-PLAN §16, "Kill switches"). Step 5's
@@ -34,6 +34,7 @@ ADDED = {
     "0015": ({"instance_health", "system_status", "endpoint_status", "endpoint_setting", "status_event", "problem", "monitor_state"},
              {("pbx_instance", "monitor"), ("pbx_instance", "monitor_database_url_sealed"), ("pbx_instance", "maintenance_until")},
              {"vx_my_endpoint"}),
+    "0019": ({"password_rotation"}, set(), set()),
     "0018": (set(), {("phone", "created_user"), ("phone", "location_confirmed"), ("gdms_sip_account", "origin"), ("enrollment", "with_user")}, set()),
     "0016": ({"alert_setting", "alert_mail"},
              {("problem", "staff_notified_at"), ("problem", "staff_recovery_notified_at"), ("system_status", "registrations")}, set()),
@@ -126,7 +127,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite

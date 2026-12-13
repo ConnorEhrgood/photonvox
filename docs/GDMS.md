@@ -126,6 +126,19 @@ account on the lines of two devices (the reference's error 31018 says "the same 
 fails with GDMS's own words and nothing else was touched); that `sip/account/delete` behaves as the reference says; and whether deleting a device
 leaves its account assigned anywhere (the account is deleted by id either way).
 
+## 4c. Taking over a hand-built extension's password (stage 2; decision 35, 2026-12-13)
+
+`manage gdms manage-phones` (docs/ENGINE.md, "Hickory fully managed", stage 2) makes one adopted extension PhotonVox's. The GDMS calls it uses, all against the fake so far:
+`sip/account/list` (the account of that extension on the phone system's server: its id and its names), `sip/account/edit` (the id, the server, the SIP user id, **the new password**, and the account's own
+`displayName` and `accountName` kept as found, so a hand-made name is not renamed), `device/list` (`status` online, `isSynchronized`), `device/account/status` (line 1 `Up`), and, only with `--reboot`, once,
+`task/add` (type 1, immediate: reboots that one phone). **Nothing else is written, and nothing is ever read back from GDMS: it never returns a password**, so PhotonVox holds the password in its own sealed
+record (`password_rotation`, then `engine_secret`) and compares nothing with GDMS but the phone's behavior.
+
+Not documented by the reference and so **not assumed**: when an edit reaches the phone (at once, or at its next provisioning check), whether the phone then re-registers by itself, whether
+`isSynchronized` goes to 0 and back, and whether `sip/account/edit` leaves the fields PhotonVox does not send (a voicemail access number, a second server) as they were. The command verifies instead
+(online, synchronized, line Up, a fresh registration on the engine) and restores the old password when it cannot; the first real extension is the first real answer to each. After a conversion the account
+is recorded `origin = created` with the hash of the new password, so a later enrollment on that extension finds it ours and changes nothing.
+
 ## 5. Push, then pull
 
 The reference shows the callback unsigned (`{"messages": [{type 1, mac, statusType 0, deviceStatus} | {type 1, mac, statusType 1,
@@ -152,7 +165,8 @@ prefixed ("MAC:", "S/N:"), and a QR code holding several fields; `web/src/phones
 
 - **Rotating the extension's password when only a phone is removed (decision 13) is deferred.** A user removed with their phone loses the
   password with the extension (it dies with the row), but a phone removed alone keeps a working password in its own memory until it is factory
-  reset (a factory-reset task before the delete is the planned mitigation; also not built).
+  reset (a factory-reset task before the delete is the planned mitigation; also not built). Since 2026-12-13 PhotonVox can change a hand-built
+  extension's password in a controlled way (§4c), which a later rotation-on-removal can reuse.
 - Moving a phone to another user, model templates and per-phone XML, tasks (reboot, factory reset), the phone-model table, the periodic full
   `device/list`, the push subscription in production: not built.
 - How a factory-new GRP2602G finds GDMS (Grandstream's zero-touch redirect at first boot is expected; proven only with the real phone).

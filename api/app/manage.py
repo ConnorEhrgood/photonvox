@@ -118,6 +118,16 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     <origin>/integrations/gdms/v1/notify/<token> for device and line
                                                                                     status (a change in GDMS: Connor's go). The token is never printed
     gdms off                                                                        the connection removed (phones stay recorded)
+    gdms manage-phones <organization id> --extension <N> --dry-run|--apply|--undo|--finalize [--wait <seconds>] [--reboot] [--elevator]
+                                                                                    take over ONE hand-built extension's SIP password (Hickory's phones are
+                                                                                    "adopted": read only): --dry-run prints the checks and exactly what would
+                                                                                    change; --apply changes the engine's password, then GDMS's, waits for the
+                                                                                    phone to come back (default 180 s), and puts the old password back by
+                                                                                    itself if it does not (exit 1); --undo puts the old password back from
+                                                                                    where it stopped or was done; --finalize forgets the old password. One
+                                                                                    extension per run; never while a call is in progress on it; the Elevator
+                                                                                    (an HT adapter, or a user named for what it is) only with --elevator.
+                                                                                    Needs engine/live/gate-ext-password.sh applied. docs/DEPLOY.md, stage 2
     gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run]            the phone removed as the Remove button does it: deleted in GDMS; with
                                                                                     --with-user, and only for a user that phone's enrollment added and
                                                                                     nobody else uses, also the user (a published version without them:
@@ -543,7 +553,43 @@ def _pairing_code(s, out, tenant: str, user_key: str) -> Dict[str, Any]:
             "expires_at": registry.iso_ms(row.expires_at)}
 
 
-def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect: service.Connect = service.connect) -> None:
+def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.Connect) -> int:
+    """`gdms manage-phones <organization> --extension N --dry-run|--apply|--undo|--finalize [--wait S] [--reboot] [--elevator]`: one extension, one mode."""
+    from app.phones import convert
+    usage = "gdms manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--wait <seconds>] [--reboot] [--elevator]"
+    rest, ext, wait, modes, flags = args[1:], None, convert.WAIT_S, [], set()
+    while rest:
+        a = rest.pop(0)
+        if a == "--extension" and rest and rest[0].isdigit():
+            ext = rest.pop(0)
+        elif a == "--wait" and rest and rest[0].isdigit() and 10 <= int(rest[0]) <= 1800:
+            wait = int(rest.pop(0))
+        elif a in ("--dry-run", "--apply", "--undo", "--finalize"):
+            modes.append(a)
+        elif a in ("--reboot", "--elevator"):
+            flags.add(a)
+        else:
+            raise SystemExit(usage)
+    if ext is None or len(modes) != 1:
+        raise SystemExit(usage)
+    ps, mode = _ps(s, args[0]), modes[0]
+    kw: Dict[str, Any] = {"client": client, "connect": connect}
+    if mode == "--dry-run":
+        report, ok = convert.dry_run(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, **kw), True
+    elif mode == "--apply":
+        report = convert.apply(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, operator=OPERATOR, **kw)
+        ok = report["state"] == "done"
+    elif mode == "--undo":
+        report = convert.undo(s, ps, ext, wait_s=wait, operator=OPERATOR, **kw)
+        ok = report["state"] == "restored"
+    else:
+        report = convert.finalize(s, ps, ext, OPERATOR)
+        ok = report["state"] == "forgotten"
+    json.dump(report, out, indent=1, default=str)
+    return 0 if ok else 1
+
+
+def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect: service.Connect = service.connect) -> int:
     """The `gdms` commands. Nothing secret is ever written to `out`."""
     if args == ["set"]:
         env = gdms_credentials.parse_env(stdin.read())
@@ -563,7 +609,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
         s.commit()
         json.dump({"stored": True, "host": row.host, "org_id": row.org_id, "root_site_id": row.root_site_id,
                    "key_file": gdms_credentials.describe(env)}, out, indent=1)
-        return
+        return 0
     loaded = gdms_credentials.load(s)
     if loaded is None:
         raise SystemExit("GDMS is not connected (gdms set)")
@@ -594,6 +640,8 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
             raise SystemExit(f"not adopted: {e}") from None
         s.commit()
         json.dump(report, out, indent=1)
+    elif args and args[0] == "manage-phones" and len(args) >= 2:
+        return _manage_phones(s, args[1:], out, client_factory(creds), connect)
     elif args and args[0] == "remove-phone" and len(args) >= 3 and set(args[3:]) <= {"--with-user", "--dry-run"}:
         from app.phones import operator
         report = operator.remove_phone(s, _ps(s, args[1]), args[2], "--with-user" in args[3:], "--dry-run" in args[3:], client_factory, connect)
@@ -605,7 +653,9 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
         s.commit()
         json.dump({"connected": False}, out)
     else:
-        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] | off")
+        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] "
+                         "| manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize | off")
+    return 0
 
 
 def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None,
@@ -975,7 +1025,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed,
                        "gateway": on_gateway}, out)
         elif cmd == "gdms":
-            _gdms(s, args, stdin, out, gdms_client, connect)
+            rc = _gdms(s, args, stdin, out, gdms_client, connect)
         elif cmd == "busy":
             out.write(str(len(s.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state.in_(service.BUSY))).all())))
         elif cmd == "recover":

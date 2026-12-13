@@ -987,7 +987,7 @@ holds 119 tables. Closed network, gateways off and unloaded, no call left the en
 Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", then: "This phone will not sit anywhere, really. It'll get enrolled and
 then removed." Branch `hickory/full-management`, built from `main` at 28cf04e in `photonvox-wt/hfm`. Decision 35 (ARCHITECTURE.md), the GDMS side in
 docs/GDMS.md §4b, the production steps in docs/DEPLOY.md ("Hickory fully managed, stage 1"). Two stages, two sets of commits: **stage 1 enrolls and
-removes phones on the taken-over phone system, touching no existing phone or extension; stage 2 (below, when built) takes over the SIP passwords of
+removes phones on the taken-over phone system, touching no existing phone or extension; stage 2 (below) takes over the SIP passwords of
 Hickory's ten hand-built extensions, one at a time.**
 
 ### What the "adopted" refusal protected, and what replaces it
@@ -1056,8 +1056,8 @@ the user's removal closes for a user taken with it, since the password dies with
 (every gateway switched off, every SIP password replaced, a closed network with no way out), the history replayed with today's code (takeover, ten-digit numbers to HTC, the validated 911
 address, the five hand-built routes retired, then the runbook's one change: a 9 before every number, Emergency-911 retired, 211/511/611/811 on), PhotonVox's roles as live-a has them
 (`gate-1c`, `gate-rw`, then `gate-rw-scope` with its 31 checks and `gate-ext-password` with its 8, all `ok`), GDMS the fake (`tests/fake_gdms.py`) made to look as the operator left HUEPC's (the SIP
-server, an account for each of the ten extensions with the engine's own password, four phones adopted read only), and SIPp phones registered over SIP. 120 tables are snapshotted at each step.
-**14 of 14 things the run had to show held:**
+server, an account for each of the ten extensions with the engine's own password, seven phones adopted read only: six desk phones and the elevator's HT801), and SIPp phones registered over SIP. 120 tables are snapshotted at each step.
+**14 of 14 things the run had to show held for stage 1 (stage 2's eight follow below):**
 
 | What the run had to show | Held |
 |---|---|
@@ -1074,7 +1074,7 @@ server, an account for each of the ten extensions with the engine's own password
 | Removing that second phone: every table as before | yes |
 | The extension number is **reusable** (enrolling again gave 109 again), and a removal that **stopped half way** (GDMS refused the account's deletion, once) was finished by Remove again: every table as before | yes |
 | After all of it, every probe call goes where it went at the start | yes |
-| The test's assertions: drift clean (all five lists empty) after every step; GDMS back to exactly its first state (no site, server, account or device left over); no `edit`, `delete` or `server/add` to any account or phone that was there | yes |
+| The test's assertions: drift clean (all five lists empty) after every step; GDMS back to exactly its first state (no site, server, account or device left over); no `edit`, `delete` or `server/add` to any account or phone that was there; **HUEPC's adoption (its record) and its seven adopted phones (six desk phones and the HT801) exactly as they were** | yes |
 
 Files: nothing under FusionPBX's and FreeSWITCH's folders differs after enroll-then-remove; the two cache files `directory.100@…` and `directory.101@…` appear after the calls of the
 second phone's step (FreeSWITCH's own cache of calls placed, nothing PhotonVox wrote) and are gone after the next publish.
@@ -1092,6 +1092,69 @@ for shapes); production, CT 600, CT 610 and PhotonID were not touched.
 - `DELETE …/phones/{id}` still deletes the phone alone; `?with_user=true` is new. The card has a second button only when the user may go with it.
 - A second phone on a shared extension reads "Registered" only when GDMS also says its own line is Up.
 - A phone added at a site that holds adopted phones joins their GDMS site.
+
+### Stage 2: taking over a hand-built extension's SIP password, one extension at a time
+
+Hickory's ten extensions were built by hand and their seven phones were adopted read only. To make an existing extension *managed* (so that remove, reassign and
+replace work on it through the normal flow), PhotonVox takes ownership of its SIP password by a **controlled rotation**: `manage gdms manage-phones <organization>
+--extension N --dry-run | --apply | --undo | --finalize [--wait S] [--reboot] [--elevator]` (`phones/convert.py`; `engine/passwords.py` for the engine side; migration 0019, the
+table `password_rotation`, the system's own). **Never automatic, one extension per run, no call in progress, the Elevator only with an explicit flag.**
+
+**The checks** (each a plain yes or no; any no stops the run before anything is written; the dry run prints all thirteen): the phone system was taken over and is published;
+the extension is a user of it; its extension is a hand-built one and PhotonVox holds no password for it yet; it is not a safety phone (a Grandstream HT-series analog adapter, or
+a user named for what it is: elevator, alarm, fire, panic: the Elevator's HT801 on 701 is refused unless `--elevator` is given); exactly one live phone is on it and it is adopted;
+GDMS has its account on the phone system's server; the phone is online in GDMS; the engine's password can be read (the function is applied); vox-agent answers and can clear the
+cache; nobody is on a call on the extension (vox-agent's `live` channels); the phone is registered on the engine now (so its return can be seen); no publish is queued or running;
+no other extension's rotation is under way.
+
+**The sequence, and why this order.** The new password is made (24 random letters and digits) and **both** are sealed beside the record *before* anything is written (the old so an
+undo is exact, the new so a run that stopped goes on with the same one). Then:
+
+1. **The engine first:** `v_extensions.password` of that row only, and only if it still holds the old one (compare-and-set: someone else's change is never written over), then the
+   extension's `directory.<ext>@<context>` cache entry is cleared through vox-agent. FreeSWITCH keeps a registration that exists until it expires, so the registered phone keeps working.
+2. **Then GDMS:** `sip/account/edit` with the new password (the account's own names kept as found), which GDMS pushes to the phone.
+3. **Verified within a bound** (180 s, `--wait`): GDMS says the phone is online and *synchronized* (`isSynchronized`), its line 1 is `Up` (`device/account/status`), **and a fresh
+   registration was seen on the engine**: the time left on the extension's Grandstream registration rose by more than the clock explains between two looks, which only a new
+   REGISTER can do, and which can only have succeeded with the new password. An old registration still counting down is never taken for success. (With `--reboot`, a GDMS reboot task
+   is asked for once, halfway, if the phone has not come back by then.)
+4. **Not back in time, or any step after the engine changed failing: the old password is put back by itself, GDMS first and then the engine**, and the command exits 1 saying so.
+5. **Done:** the new password is sealed as the extension's `engine_secret` (how PhotonVox keeps every password it made), GDMS's account is recorded as PhotonVox's (`origin created`, the hash
+   of the new password), the phone is no longer adopted. `--undo` puts the old password back everywhere (and the phone back to adopted); `--finalize` forgets the old password.
+
+*Why the engine first.* GDMS's reference documents neither when an edited account reaches the phone nor what a phone does with it; it documents only the two fields that say whether a device is
+synchronized (`isSynchronized`, `syncFailureMsg`) and a reboot task. So the order has to be safe whether GDMS pushes at once or only at the phone's next provisioning:
+
+| | Engine first (this) | GDMS first |
+|---|---|---|
+| GDMS pushes at once | the phone's registration stays valid until it applies and re-registers; a refresh that lands in the few seconds between the engine's change and the phone's would be refused once and succeed after | the phone applies within seconds; the engine is changed right after: usually no gap, but a failed engine write leaves a phone that offers a password the engine refuses |
+| GDMS pushes later | the phone keeps its old password **and its valid registration**; it fails only at its next refresh if it still has not fetched | the same, with the engine changed a second later |
+| The second step fails | GDMS unreachable: nothing reached the phone; the engine is put back and **no phone was ever without a working registration** | the engine write fails: GDMS already told the phone: it breaks until restored |
+
+The way **back** is the reverse (GDMS first, then the engine, back to back): a phone that never took the new password is told what it already holds; one that did is told the old one, and the engine is the old
+one's again before it can offer it. If GDMS cannot be told, the engine is put back only when GDMS was never confirmed to hold the new one; otherwise both stay on the new one (consistent) and the command says to
+`--undo` again when GDMS answers. **What is unproven** against the real GDMS (and cannot be offline): whether and when an account edit reaches a phone; whether a phone re-registers at once or reboots; that
+`isSynchronized` turns 0 and back around an edit; whether the reference's `sip/account/edit` with the fields PhotonVox sends leaves the account's other settings (a voicemail access number, a second server)
+as they were. The command assumes none of it: it **verifies, and restores when it cannot**; `--dry-run` first, one extension whose loss is least (not the Elevator), in a quiet hour, with someone able to look at the phone.
+
+**Drift:** the password column is withheld from the read-only login, and the manifest hashes no secret, so the drift check cannot see the change: `manage drift` is all empty before and after (proved).
+
+**Stage 2's proof, on the same copy** (extension 102, a SIPp desk phone registered over SIP as a Grandstream; the operator's command run for real, in real time, against the fake GDMS; the simulated phone
+"follows GDMS": eight seconds after each account edit it registers with whatever the engine then holds, or ignores GDMS, per run). **22 of 22 things held in all** (the 14 above and these 8):
+
+| What the run had to show | Held |
+|---|---|
+| Before: the extension registers with its own password (200) and not a wrong one (403); `--dry-run` printed thirteen checks all ok and six steps and **changed nothing** (0 rows differ in 120 tables) | yes |
+| **Rotation** (`--apply`): the phone came back after **15 s** (GDMS online and synchronized, line 1 Up, a fresh registration on the engine); **exactly one row of 120 tables differs, that extension's password column**; the new password registers (200), the old is refused (403); a call to the extension is answered by the phone (not voicemail) | yes |
+| The simulated phone registered with the new password while the command waited for it (GDMS was edited **after** the engine: steps `engine_changed`, `gdms_changed`, `verified`) | yes |
+| **Undo:** the old password is **exactly** back in the engine (compared byte for byte inside the engine), every table as before the rotation (0 rows differ), the old password registers again, the new is refused | yes |
+| **A phone that does not come back** (GDMS holds the edit and the phone never fetches it): after the bound (40 s here) the command put the old password back by itself, GDMS first then the engine (steps `gdms_restored`, `engine_restored`), exit 1: engine password exactly the old one, 0 rows differ, the phone never lost its registration, the old password registers | yes |
+| **While the engine held the new password and the phone still the old one, the phone's registration kept working:** a call placed to it in that window was answered (200). This is what makes "the engine first" safe | yes |
+| **A call in progress** on the extension refused the run (`nobody is on a call on this extension`, 2 call legs) and the call stayed up; 0 rows differ. The Elevator (701) is refused without `--elevator`, also with nothing changed | yes |
+| **Converted for good** (then `--finalize`): 1 row of 120 tables differs from before the whole proof, that password column; the old password is refused; the managed password registers on a **new phone** (200); the phone is no longer adopted, so Remove deleted it through the normal flow and Add put a phone back on the same user **reusing the account PhotonVox now holds, with no GDMS edit**; drift all empty after every step | yes |
+
+**Where each part was proved (stage 2):** the engine and the calls on the scratch engine as above; every branch of the checks, the order, the restore, the stops part way and their continuation, the undo and finalize, the
+engine function's compare-and-set and the error cutting, and the operator's command in `tests/api/test_convert.py` and `test_passwords.py` (100% branch coverage of `convert.py` and `passwords.py`) against a model of
+a phone (it counts its registration down, fetches what GDMS holds, registers with it) and the fake GDMS in both push modes. **Not provable offline:** GDMS's real push behavior (above).
 
 **To run the proof again** (from the runner, in a checkout; the 2026-11-13 pg_dump): `engine/scratch/hfm.py up <dump>` (a minute), `engine/scratch/hfm.py run <results folder>` (about 7 minutes; prints
 which things held), `engine/scratch/hfm.py down` (everything removed). It refuses to place a call unless the network is internal, the engine has no default route and no gateway is loaded or on.
