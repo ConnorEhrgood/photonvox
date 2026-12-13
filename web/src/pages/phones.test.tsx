@@ -300,3 +300,97 @@ describe('adding phones', () => {
     expect(await screen.findByText('Removed')).toBeInTheDocument()
   })
 })
+
+describe('the 911 address the person confirmed', () => {
+  const TWO = [{ id: 's1', slug: 'main', name: 'Main office', ready: true, code: '', reason: '' }, { id: 's2', slug: 'annex', name: 'Annex', ready: true, code: '', reason: '' }]
+  const paste = async () => {
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    await userEvent.click(screen.getByRole('radio', { name: 'No user yet' }))
+  }
+
+  it('is gone when the site changes: a tick for one address is never sent for another', async () => {
+    const routes = {
+      [`GET ${B}/phones/setup`]: SETUP({ sites: TWO, address: '1 A Road, Hickory, PA 15340' }), [`GET ${B}/phones/setup?site_id=s1`]: SETUP({ sites: TWO, address: '1 A Road, Hickory, PA 15340' }),
+      [`GET ${B}/phones/setup?site_id=s2`]: SETUP({ sites: TWO, site: 's2', address: '2 B Street, Hickory, PA 15340', users: [] }),
+      [`POST ${B}/phones`]: () => card(),
+    }
+    const { calls } = renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes })
+    await paste()
+    await userEvent.click(await screen.findByRole('checkbox', { name: /I confirm this phone will be at 1 A Road/ }))
+    expect(screen.getByRole('checkbox', { name: /1 A Road/ })).toBeChecked()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Site' }), 's2')
+    const box = await screen.findByRole('checkbox', { name: /I confirm this phone will be at 2 B Street/ })
+    expect(box).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    await userEvent.click(box)
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Site' }), 's1')            // back to the first: the tick given for the second is not for this one
+    expect(await screen.findByRole('checkbox', { name: /I confirm this phone will be at 1 A Road/ })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('checkbox', { name: /1 A Road/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1))
+    expect(calls.filter((c) => c.method === 'POST')[0].body).toMatchObject({ site_id: 's1', location_confirmed: true })
+  })
+
+  it('is asked again for the next phone, and shows nothing of the old address while the new site loads', async () => {
+    let release: () => void = () => {}
+    const slow = new Promise<PhonesSetup>((r) => { release = () => r(SETUP({ sites: TWO, site: 's2', address: '2 B Street, Hickory, PA 15340', users: [] })) })
+    const routes = { [`GET ${B}/phones/setup`]: SETUP({ sites: TWO }), [`GET ${B}/phones/setup?site_id=s1`]: SETUP({ sites: TWO }), [`GET ${B}/phones/setup?site_id=s2`]: () => slow }
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes })
+    await paste()
+    await confirmAddress()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Site' }), 's2')
+    expect(screen.queryByText('1 Mill Road, Asheville, NC 28801')).toBeNull()                      // the old site's address is not shown as the new site's
+    const waiting = screen.getByRole('checkbox', { name: /I confirm this phone will be at the address now loading/ })
+    expect(waiting).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    await act(async () => { release() })
+    expect(await screen.findByRole('checkbox', { name: /2 B Street/ })).not.toBeChecked()
+  })
+
+  it('is the address of a user’s own 911 number when they have one, and a safety line or an unknown address cannot be chosen', async () => {
+    const users = [
+      { key: 'u-ada', name: 'Ada Front', extension: '100', has_phone: false, address: '1 Mill Road, Asheville, NC 28801', own_number: '' },
+      { key: 'u-lift', name: 'Elevator', extension: '701', has_phone: true, address: '1 Mill Road, Asheville, NC 28801', own_number: '', restricted: 'safety' },
+      { key: 'u-line', name: 'Annex line', extension: '300', has_phone: false, address: '9 Other Lane, Asheville, NC 28803', own_number: '+18285550123' },
+      { key: 'u-odd', name: 'Odd line', extension: '301', has_phone: false, address: '', own_number: '+18285550199', restricted: 'address_unknown' },
+      { key: 'u-out', name: 'Leaving', extension: '302', has_phone: false, address: '1 Mill Road, Asheville, NC 28801', own_number: '', restricted: 'leaving' }]
+    renderApp(<AddPhonesPage />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP({ users }), [`GET ${B}/phones/setup?site_id=s1`]: SETUP({ users }) } })
+    await userEvent.click(await screen.findByRole('tab', { name: 'Type or paste' }))
+    await userEvent.type(screen.getByRole('textbox', { name: /MAC and serial/ }), '000B82ED16CF 20EYZK0JA0ED16CF')
+    expect(screen.getByRole('option', { name: /Elevator \(701\).*safety line/ })).toBeDisabled()
+    expect(screen.getByRole('option', { name: /Odd line \(301\).*911 address unknown/ })).toBeDisabled()
+    expect(screen.getByRole('option', { name: /Leaving \(302\).*being removed/ })).toBeDisabled()
+    expect(screen.getByRole('option', { name: /Ada Front/ })).toBeEnabled()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'User' }), 'u-ada')
+    await confirmAddress()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'User' }), 'u-line')       // another user: another address, so the tick is gone
+    expect(screen.getByText(/shows their own number \(\+18285550123\), which is registered at 9 Other Lane/)).toBeInTheDocument()
+    const box = screen.getByRole('checkbox', { name: /I confirm this phone will be at 9 Other Lane, Asheville, NC 28803/ })
+    expect(box).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+  })
+})
+
+describe('removing a phone whose removal stopped', () => {
+  it('says the user goes too when the user had already left the phone system, whichever button is pressed', async () => {
+    const stopped = card({ created_user: true, user_removable: { ok: true, reason: '' }, error: 'Removal stopped: GDMS did not answer. Remove it again to finish.',
+                           enrollment: { state: 'failed', kind: 'remove', steps: ['device_deleted', 'user_unpublished'], waiting_for_publish: false, retrying: false, removal_stopped: true } })
+    const plain = card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', user: { key: 'u-x', name: 'Xan New', extension: '103' } })
+    const asked: string[] = []
+    vi.spyOn(window, 'confirm').mockImplementation((m) => { asked.push(String(m)); return true })
+    const routes = { ...NO_EXTENSIONS, [`GET ${B}/phones`]: [stopped, plain], [`GET ${B}/sites`]: [{ id: 's1', slug: 'main', name: 'Main office', address: '', timezone: 'UTC' }],
+                     [`DELETE ${B}/phones/p1?with_user=true`]: () => card({ state: 'removing' }), [`DELETE ${B}/phones/p2`]: () => card({ id: 'p2', state: 'removing' }) }
+    const { calls } = renderApp(<PhonesPage />, { me: meWith(OWNER), routes })
+    await screen.findByText('Ada Front (100)')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])                 // the plain button of the stopped one
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.path.endsWith('/phones/p1?with_user=true'))).toBe(true))
+    expect(asked[0]).toMatch(/and its user Ada Front/)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1])                 // the other phone's
+    await waitFor(() => expect(asked).toHaveLength(2))
+    expect(asked[1]).toMatch(/factory reset it/)                                                // a phone alone: its password stays, and the words say so
+    expect(asked[1]).toMatch(/911 call from it would send this site/)
+  })
+})

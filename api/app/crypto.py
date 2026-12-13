@@ -2,6 +2,8 @@
 it is used (the worker, talking to an engine). Values are never logged or returned by the API."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 from typing import List
 
 from cryptography.fernet import Fernet, MultiFernet
@@ -26,3 +28,11 @@ def seal(value: str) -> str:
 
 def unseal(token: str) -> str:
     return _box().decrypt(token.encode()).decode()
+
+
+def mac(value: str, purpose: str) -> str:
+    """A keyed hash (HMAC-SHA256, 64 hex characters) of a value, under a key derived from SECRETS_KEY (its newest) and the purpose. For recording that a
+    password was set without keeping something an attacker with only the database could guess against offline (an unkeyed hash of a person's password
+    could be). The same value and purpose always give the same answer while the key is the same."""
+    key = hashlib.sha256(f"photonvox:mac:{purpose}:{_keys()[0]}".encode()).digest()
+    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()

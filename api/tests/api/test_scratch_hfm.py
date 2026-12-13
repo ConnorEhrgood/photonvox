@@ -38,7 +38,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("VOX_HFM_PROOF") != "1", reason="
 SYNC, OUT = os.environ.get("VOX_HFM_SYNC", "/sync"), os.environ.get("VOX_HFM_OUT", "/out")
 KEY_FILE = "GDMS_HOST=www.gdms.cloud\nGDMS_CLIENT_ID={cid}\nGDMS_CLIENT_SECRET={cs}\nGDMS_USERNAME={u}\nGDMS_PASSWORD=fake password\nGDMS_ORG_ID=196883\n"
 NEW, SECOND = ("00:0B:82:ED:16:CF", "20EYZK0JA0ED16CF"), ("00:0B:82:A1:B2:C3", "20EYZK0JA0A1B2C3")
-KEYS = ("changed", "missing", "extra", "hand_built_changed", "standard_changed")
+KEYS = ("changed", "missing", "extra", "hand_built_changed", "standard_changed", "outside_changed")      # the sixth exists once `watch-outside` has taken its baseline (G2)
 
 
 def sync(name: str) -> None:
@@ -76,7 +76,7 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     def clean_drift(name):
         drift = op("drift", world.a)
         dump(name, drift)
-        assert all(drift[k] == [] for k in KEYS), drift
+        assert all(drift.get(k, []) == [] for k in KEYS), drift
 
     def publish_ok(note, name):
         published = op("publish", world.a, note)
@@ -138,6 +138,8 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     assert published["state"] == "ready" and all(c["ok"] for c in published["checks"]), published
     clean_drift("history-drift")
     monkeypatch.setattr(service, "emergency_live", live_read)
+    assert op("watch-outside", world.a)["rows"] > 0                    # G2: the baseline of what is outside HUEPC's rows, as live-a will have it: drift now has its sixth list
+    assert op("drift", world.a)["outside_changed"] == []
     change = ("--outside-prefix", "9", "--information", "on", "Emergency-911")           # Hickory as it will be at the demo
     op("protect-apply", world.a, *change)
     publish_ok("911 with a 9; Emergency-911 retired; 211, 511, 611 and 811", "history-change-publish")
@@ -303,7 +305,9 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     # b2: the engine first, then GDMS; the phone follows; verified; done
     phone_mode("takes")
     sync("b2-start")                                                # the script starts the phone following
-    applied = manage_phones("--apply", "--wait", "120")
+    refused_alone = manage_phones("--apply", "--wait", "120", rc=1)               # nobody said someone is on site with another line: nothing changes
+    assert refused_alone["state"] == "refused" and "--other-line-ready" in refused_alone["refused"]["what"] and refused_alone["changed_nothing"] is True, refused_alone
+    applied = manage_phones("--apply", "--other-line-ready", "--wait", "120")
     assert applied["state"] == "done" and applied["steps"] == ["engine_changed", "gdms_changed", "verified"] and applied["verification"]["fresh_registration"] is True, applied
     dump("b2-apply", applied)
     clean_drift("b2-drift")
@@ -330,22 +334,41 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     gdms.push_mode = "delayed"
     phone_mode("ignores")
     sync("b4-start")
-    restored = manage_phones("--apply", "--wait", "40", rc=1)
+    # (the bound is long enough for the script's calls from the extension in the window to finish before the put back: they are the proof of what the window costs)
+    restored = manage_phones("--apply", "--other-line-ready", "--wait", "170", rc=1)
     assert restored["state"] == "restored" and restored["verification"]["back"] is False and restored["steps"][-2:] == ["gdms_restored", "engine_restored"], restored
-    assert restored["phone_registered"] is True
+    assert restored["phone_registered"] is True and restored["restore_verification"]["back"] is True, restored
     dump("b4-restore", restored)
     clean_drift("b4-drift")
     gdms.push_mode = "immediate"
     sync("b4")                                                      # snapshot: every table as at h0; the phone never lost its registration; the old password registers
 
+    # b5: someone edits the extension in FusionPBX while the phone is waited for: the put back reads the engine first and writes nothing it cannot account for
+    gdms.push_mode = "delayed"
+    phone_mode("edited")
+    edits_before_b5 = len(edits)
+    sync("b5-start")
+    stuck = manage_phones("--apply", "--other-line-ready", "--wait", "60", rc=1)
+    assert stuck["state"] == "applying" and "neither of the two" in stuck["error"] and "Nothing was put back" in stuck["error"] and "GDMS holds the new password" in stuck["error"], stuck
+    assert stuck["steps"] == ["engine_changed", "gdms_changed"] and len(edits) == edits_before_b5 + 1, stuck       # GDMS was edited once (the new password) and never told the old one
+    dump("b5-stuck", stuck)
+    gdms.push_mode = "immediate"
+    sync("b5")                                                      # snapshot: the one row differs (the password the person set); then the person puts it right
+    phone_mode("takes")
+    undone_b5 = manage_phones("--undo", "--wait", "120")
+    assert undone_b5["state"] == "restored" and undone_b5["steps"][-2:] == ["gdms_restored", "engine_restored"], undone_b5
+    dump("b5-undo", undone_b5)
+    clean_drift("b5-drift")
+    sync("b5-undone")                                               # snapshot: every table as at h0
+
     # c1: refusals that leave everything alone: a call in progress, and the Elevator
     sync("c1-start")                                                # the script puts a call through to the extension and holds it
-    busy = manage_phones("--apply", rc=1)
+    busy = manage_phones("--apply", "--other-line-ready", rc=1)
     assert busy["state"] == "refused" and busy["refused"]["what"] == "nobody is on a call on this extension" and busy["changed_nothing"] is True, busy
     dump("c1-busy", busy)
     if "701" in users:
         o = io.StringIO()
-        assert manage.main(["gdms", "manage-phones", world.a, "--extension", "701", "--apply"], io.StringIO(), o, connect, gdms_client=factory) == 1
+        assert manage.main(["gdms", "manage-phones", world.a, "--extension", "701", "--apply", "--other-line-ready"], io.StringIO(), o, connect, gdms_client=factory) == 1
         elevator = json.loads(o.getvalue())
         assert elevator["state"] == "refused" and "safety phone" in elevator["refused"]["what"], elevator
         dump("c1-elevator", elevator)
@@ -354,7 +377,7 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     # d1: converted for good, then the normal flow works on it: finalize, remove the phone, add it again
     phone_mode("takes")
     sync("d1-start")
-    again = manage_phones("--apply", "--wait", "120")
+    again = manage_phones("--apply", "--other-line-ready", "--wait", "120")
     assert again["state"] == "done", again
     dump("d1-apply", again)
     assert manage_phones("--finalize")["state"] == "forgotten"

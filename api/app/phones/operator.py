@@ -64,12 +64,13 @@ def remove_phone(db: Session, ps: PhoneSystem, mac: str, with_user: bool, dry_ru
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
     """The removal, step by step, until it is done or stops (then what is left and how to go on). A dry run changes nothing."""
     phone = _phone(db, ps, mac)
+    with_user = with_user or enroll.stopped_with_user(db, phone)       # a removal with the user that stopped after the user left is finished with the user, as Remove does
     out = plan(db, ps, phone, with_user, connect)
     if dry_run or out["refused"]:
         out["dry_run"] = dry_run
         return out
     phone.state = "removing"
-    e = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", with_user=with_user)
+    e = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", with_user=with_user, requested_by_label=OPERATOR)
     db.add(e)
     audit.record(db, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone.remove_requested", tenant_id=phone.tenant_id, target_type="phone",
                  target_id=phone.id, mac=phone.mac, with_user=with_user)

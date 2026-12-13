@@ -58,8 +58,8 @@ IGNORED = ("insert_date", "update_date", "insert_user", "update_user")        # 
 SETTERS = ("set", "export", "unset", "log", "sleep", "hash", "db", "event", "info", "limit", "set_user", "eval")
 PROBES = ("100", "911", "9911", "2125550123", "988", "211")        # what each call does: as at h0, always (internal, emergency, national, service, information)
 WRONG = "not-the-password-0000"
-SYNCS = ["h0", "a1", "a2", "a3", "a4", "a5", "a6", "b1", "b2-start", "b2", "b3-start", "b3", "b4-start", "b4", "c1-start", "c1", "d1-start", "d1"]
-AS_BEFORE = ("a2", "a3", "a4", "a5", "a6", "b1", "b3", "b4", "c1")  # snapshots that must equal h0's, every table, dates excepted
+SYNCS = ["h0", "a1", "a2", "a3", "a4", "a5", "a6", "b1", "b2-start", "b2", "b3-start", "b3", "b4-start", "b4", "b5-start", "b5", "b5-undone", "c1-start", "c1", "d1-start", "d1"]
+AS_BEFORE = ("a2", "a3", "a4", "a5", "a6", "b1", "b3", "b4", "b5-undone", "c1")  # snapshots that must equal h0's, every table, dates excepted
 
 
 def sh(*cmd: str, stdin: Optional[str] = None, check: bool = True) -> str:
@@ -95,6 +95,24 @@ def keep_password(ext: str, name: str) -> None:
     """The extension's password, copied inside the engine to a file only root reads (/root/hfm/<name>): for a later check that it is refused, or accepted."""
     scratch("x", NAME, "bash", "/dev/stdin", stdin=f"""set -e; umask 077
 runuser -u postgres -- psql -d fusionpbx -qtAX -c "select e.password from v_extensions e join v_domains d on d.domain_uuid = e.domain_uuid where d.domain_name = '{DOMAIN}' and e.extension = '{ext}'" > /root/hfm/{name}
+""")
+
+
+def set_engine_password(ext: str, expression: str) -> None:
+    """The extension's password set in the engine's database by hand, as a person editing it in FusionPBX would (an SQL expression, or one that reads a file kept
+    inside the engine), and its directory cache entry removed so the next sign-in reads the row. Nothing of it is printed."""
+    scratch("x", NAME, "bash", "/dev/stdin", stdin=f"""set -e
+runuser -u postgres -- psql -d fusionpbx -qtAX -c "update v_extensions e set password = {expression}, update_date = now() from v_domains d where d.domain_uuid = e.domain_uuid and d.domain_name = '{DOMAIN}' and e.extension = '{ext}'" > /dev/null
+rm -f /var/cache/fusionpbx/directory.{ext}@*
+""")
+
+
+def put_engine_password_back(ext: str, name: str) -> None:
+    """The extension's password set in the engine to the one kept in /root/hfm/<name> (by hand, as above)."""
+    scratch("x", NAME, "bash", "/dev/stdin", stdin=f"""set -e
+P=$(cat /root/hfm/{name})
+echo "update v_extensions e set password = :'p', update_date = now() from v_domains d where d.domain_uuid = e.domain_uuid and d.domain_name = '{DOMAIN}' and e.extension = '{ext}'" | runuser -u postgres -- psql -d fusionpbx -qtAX -v p="$P" > /dev/null
+rm -f /var/cache/fusionpbx/directory.{ext}@*
 """)
 
 
@@ -241,16 +259,17 @@ def desk_phones() -> None:
         assert f"{ext}," in regs, f"{ext} is not registered"
 
 
-def call(ext: str, digits: str, hold: int = 400) -> Dict[str, Any]:
-    """One call from `ext` (SIPp, authenticated as the extension): the SIP answer, and FreeSWITCH's own account of the dial plans it met."""
+def call(ext: str, digits: str, hold: int = 400, password: Optional[str] = None, tries: int = 3) -> Dict[str, Any]:
+    """One call from `ext` (SIPp, authenticated as the extension, with the password the engine holds unless `password` (a shell expression) is given): the SIP
+    answer, and FreeSWITCH's own account of the dial plans it met."""
     mark = f"HFM-{time.time_ns()}"
-    script = (f"set -u; P=\"{pw_of(ext)}\"; rm -f {LOGS}/call.log {LOGS}/call.err; "
+    script = (f"set -u; P=\"{password or pw_of(ext)}\"; rm -f {LOGS}/call.log {LOGS}/call.err; "
               f"docker exec {C} fs_cli -x 'log NOTICE {mark}-start' > /dev/null; "
               + sipp_run("call", CALLER, f'-sf /scenarios/call.xml -s {shlex.quote(digits)} -set from {ext} -set domain {DOMAIN} -au {ext} -ap "$P" -i {CALLER} -p 5094 '
                          f'-mi {CALLER} -m 1 -d {hold} -timeout 15s {ENG}:5060') + " > /dev/null 2>&1; "
               f"docker exec {C} fs_cli -x 'log NOTICE {mark}-end' > /dev/null; echo ---SIP---; grep -E '^SIP/2.0 [0-9]+' {LOGS}/call.log; echo ---FS---; "
               f"docker exec {C} sed -n '/{mark}-start/,/{mark}-end/p' /var/log/freeswitch/freeswitch.log")
-    for attempt in range(3):         # a slice of the log that holds no hunt, or a SIPp that was not answered, is a lost reading, never a result
+    for attempt in range(tries):     # a slice of the log that holds no hunt, or a SIPp that was not answered, is a lost reading, never a result
         out = lxc(script, check=False)
         sip, _, fslog = out.partition("---FS---")
         codes = [int(m) for m in re.findall(r"^SIP/2\.0 (\d{3})", sip.partition("---SIP---")[2], re.M)]
@@ -377,6 +396,17 @@ class Follower(threading.Thread):
             self.result["engine_has_the_old_password_now"] = password_is(self.ext, f"old-{self.ext}")
             fs("fsctl loglevel debug")
             self.result["call_to_it_meanwhile"] = call(CALLER_EXT, self.ext)["sip"]
+            # The other direction of the same window: a call placed FROM the extension by the phone, which still holds the old password. An internal call and
+            # 911 (the closed network: 911 selects PhotonVox's emergency route and its bridge fails, so a call that is let in is not a 403), and a control with
+            # the password the engine holds, to show the refusal is the password's.
+            old = pw_of_old(self.ext)
+            self.result["outbound_old_password_internal"] = call(self.ext, "100", password=old, tries=1)["sip"]
+            self.result["outbound_old_password_911"] = call(self.ext, "911", password=old, tries=1)["sip"]
+            self.result["outbound_new_password_internal"] = call(self.ext, "100", tries=1)["sip"]
+            fs("hupall NORMAL_CLEARING")
+        if mode == "edited":        # someone edits the extension in FusionPBX while the phone is waited for: the engine now holds a third password, the phone ignores GDMS
+            set_engine_password(self.ext, "md5(random()::text)")
+            self.result["engine_edited"] = not password_is(self.ext, f"old-{self.ext}")
         if mode == "takes":
             self.result["registered_with"] = rephone(self.ext, self.ip, pw_of(self.ext), self.tag)
         elif mode == "wrong":
@@ -589,6 +619,18 @@ def run(out_dir: str) -> int:
                 res["b4"] = {"follower": end_following(), "engine_password_is_the_old_one": password_is(e, f"old-{e}"), "still_registered": registered_in_sofia(e),
                              "old_password": login(e, pw_of_old(e), "b4-old")}
                 restore_phone(e)
+            elif name == "b5-start":
+                start_following()
+            elif name == "b5":
+                e = ext2()
+                res["b5"] = {"follower": end_following(), "engine_password_is_not_the_old_one": not password_is(e, f"old-{e}"), "still_registered": registered_in_sofia(e)}
+                res["b5_rows"] = snapdiff("h0", "b5")
+                put_engine_password_back(e, f"old-{e}")          # the operator looks at the extension in FusionPBX and puts the password right (the old one), then runs --undo
+                restore_phone(e)
+            elif name == "b5-undone":
+                e = ext2()
+                res["b5_undone"] = {"engine_password_is_the_old_one": password_is(e, f"old-{e}"), "old_password": login(e, pw_of_old(e), "b5-old")}
+                restore_phone(e)
             elif name == "c1-start":
                 hold_call(ext2())
             elif name == "c1":
@@ -680,6 +722,17 @@ def assess(res: Dict[str, Any]) -> List[Tuple[str, bool]]:
          and res.get("b4_vs_h0") == {}),
         ("STAGE 2, while the engine held the new password and the phone still the old one, the phone's registration kept working: a call to it was answered (200)",
          res.get("b4", {}).get("follower", {}).get("engine_has_the_old_password_now") is False and res.get("b4", {}).get("follower", {}).get("call_to_it_meanwhile") == 200),
+        ("STAGE 2, the other direction of that window: a call placed FROM the extension with the password the phone still holds (the old one) is refused, an internal call and 911 alike (403), "
+         "while the same call with the password the engine holds goes through (200): the phone stays registered and rings, but cannot call out until it applies the new password. "
+         "This is why the command needs --other-line-ready",
+         (res.get("b4", {}).get("follower", {}).get("outbound_old_password_internal"), res.get("b4", {}).get("follower", {}).get("outbound_old_password_911"),
+          res.get("b4", {}).get("follower", {}).get("outbound_new_password_internal")) == (403, 403, 200)),
+        ("STAGE 2, someone edits the extension in FusionPBX while the phone is waited for: the put back read the engine first, found a password that is neither of the two, wrote nothing "
+         "(the engine still holds what the person set, GDMS was not told the old password) and said so (state applying, no traceback); after the person put the engine right, --undo "
+         "finished it and every table is as at h0",
+         res.get("b5", {}).get("follower", {}).get("engine_edited") is True and res.get("b5", {}).get("engine_password_is_not_the_old_one") is True
+         and res.get("b5_rows") == {"v_extensions": [{"kind": "changed", "what": res.get("b1", {}).get("extension"), "columns": ["password"]}]}
+         and res.get("b5_undone", {}).get("engine_password_is_the_old_one") is True and res.get("b5_undone", {}).get("old_password") == 200 and res.get("b5-undone_vs_h0") == {}),
         ("STAGE 2, a call in progress on the extension refuses the rotation and the call stays up; every table as at h0",
          res.get("c1", {}).get("call_still_up") is True and res.get("c1", {}).get("engine_password_is_the_old_one") is True and res.get("c1_vs_h0") == {}),
         ("STAGE 2, converted for good: one row differs from h0 (that password), the old is refused, and the managed password registers on a new phone (200)",

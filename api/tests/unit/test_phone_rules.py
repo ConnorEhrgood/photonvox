@@ -65,6 +65,23 @@ def test_a_new_user_needs_the_right_to_build_at_the_site():
     assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True), True) is None
 
 
+USER_OK = rules.Choice("user", user_exists=True, user_site_matches=True)
+
+
+def test_no_second_phone_goes_on_a_safety_user_a_user_being_removed_or_a_user_whose_911_address_is_not_known():
+    for flag, code in (("safety_user", "safety_user"), ("user_leaving", "user_leaving"), ("address_unknown", "address_unknown")):
+        r = rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True, user_site_matches=True, **{flag: True}), True)
+        assert r is not None and r[0] == 409 and r[1] == code
+    assert rules.enroll_refusal(OK, False, USER_OK, True) is None
+    # a new user or nobody yet is not about an existing user: the flags do not apply
+    assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True, safety_user=True, user_leaving=True, address_unknown=True), True) is None
+
+
+def test_a_safety_user_is_one_named_for_what_it_is_or_holding_an_analog_adapter():
+    assert rules.is_safety("The Elevator", []) and rules.is_safety("Fire alarm panel", ["GRP2602"]) and rules.is_safety("Main Office", ["HT801"])
+    assert rules.is_safety("Main Office", ["grp2602", "ht802"]) and not rules.is_safety("Main Office", ["GRP2602", ""]) and not rules.is_safety("Fireside Room", [])
+
+
 def test_nobody_yet_and_an_unknown_choice():
     assert rules.enroll_refusal(OK, False, rules.Choice("none"), True) is None
     assert rules.enroll_refusal(OK, False, rules.Choice("someone"), True)[1] == "bad_choice"

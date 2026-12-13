@@ -1,7 +1,7 @@
 """Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4 and WP7; Step 4's 0017): from head, downgrading
 to the revision before 0016 leaves the schema 0015 made (0016 expands only: new tables and nullable columns), to the revision before 0015 the
 schema it made (0015 expands only), to the revision before 0017 the schema that made (0017 expands only: new tables), to the revision before 0018
-the schema 0016 made (0018 expands only: four columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), `downgrade 0010` the
+the schema 0016 made (0018 expands only: six columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), `downgrade 0010` the
 schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns, functions, grants and policies. These prove
 each migration's downgrade exact; they are not production's rollback path for one step once a later migration is applied: `downgrade 0010`
 now also drops 0017's, 0015's and 0016's tables, so A1's way back is its non-schema switches (A1-PLAN §16, "Kill switches"). Step 5's
@@ -35,7 +35,8 @@ ADDED = {
              {("pbx_instance", "monitor"), ("pbx_instance", "monitor_database_url_sealed"), ("pbx_instance", "maintenance_until")},
              {"vx_my_endpoint"}),
     "0019": ({"password_rotation"}, set(), set()),
-    "0018": (set(), {("phone", "created_user"), ("phone", "location_confirmed"), ("gdms_sip_account", "origin"), ("enrollment", "with_user")}, set()),
+    "0018": (set(), {("phone", "created_user"), ("phone", "location_confirmed"), ("gdms_sip_account", "origin"), ("enrollment", "with_user"),
+            ("enrollment", "requested_by"), ("enrollment", "requested_by_label")}, set()),
     "0016": ({"alert_setting", "alert_mail"},
              {("problem", "staff_notified_at"), ("problem", "staff_recovery_notified_at"), ("system_status", "registrations")}, set()),
 }

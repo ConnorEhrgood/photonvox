@@ -493,15 +493,24 @@ def test_the_operator_removes_a_phone_and_its_user_and_hickory_is_as_before(clie
         op(world, NEW[0], "--with-user", connect=connect, factory=factory)
 
 
-def test_a_voicemail_box_with_messages_is_not_removed_with_its_user(client, world, taken, gdms, factory, connect, eng):
-    pid = start_new(client, world, taken, connect, factory)
+def fill_box(eng, extension="103"):
     with eng.begin() as c:                                                      # the box has a message (the test schema's own table)
         c.execute(text("create table if not exists v_voicemail_messages (voicemail_message_uuid uuid, voicemail_uuid uuid)"))
-        c.execute(text("insert into v_voicemail_messages select gen_random_uuid(), voicemail_uuid from v_voicemails where voicemail_id = '103'"))
-    remove(client, taken, pid)
+        c.execute(text("insert into v_voicemail_messages select gen_random_uuid(), voicemail_uuid from v_voicemails where voicemail_id = :e"), {"e": extension})
+
+
+def test_a_voicemail_box_with_messages_is_refused_at_the_request_before_anything_is_deleted(client, world, taken, gdms, factory, connect, eng):
+    pid = start_new(client, world, taken, connect, factory)
+    mid_gdms, mid_engine = gdms_state(gdms), snapshot(eng)
+    fill_box(eng)
+    r = client.delete(f"{taken['base']}/phones/{pid}", params={"with_user": "true"}, headers=auth("a-owner"))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "voicemail_not_empty" and "1 message" in r.json()["detail"]["detail"]
     settle(connect, factory)
     c = card(client, taken, pid)
-    assert c["state"] == "ready" and "holds 1 message" in c["error"] and c["enrollment"]["steps"] == ["device_deleted"]
+    assert c["state"] == "ready" and c["error"] == "" and "000B82ED16CF" in gdms.devices              # nothing was queued, nothing deleted
+    with SystemSession() as s:
+        assert s.execute(select(Enrollment).where(Enrollment.kind == "remove")).first() is None
+    assert gdms_state(gdms) == mid_gdms and len(snapshot(eng)["v_voicemails"]) == len(mid_engine["v_voicemails"])
     plan = op(world, NEW[0], "--with-user", "--dry-run", connect=connect, factory=factory)
     assert plan["voicemail_messages"] == 1 and plan["refused"]["code"] == "voicemail_not_empty"
     with eng.begin() as conn:
@@ -511,3 +520,160 @@ def test_a_voicemail_box_with_messages_is_not_removed_with_its_user(client, worl
     assert card(client, taken, pid)["state"] == "removed"
     with eng.begin() as conn:
         conn.execute(text("drop table v_voicemail_messages"))
+
+
+def test_a_message_that_arrives_after_the_request_stops_the_removal_before_the_phone_is_deleted(client, world, taken, gdms, factory, connect, eng):
+    pid = start_new(client, world, taken, connect, factory)
+    fill_box(eng)                                                               # (after the request: the step looks again)
+    with SystemSession() as s:
+        e = Enrollment(tenant_id=s.get(Phone, uuid.UUID(pid)).tenant_id, phone_id=uuid.UUID(pid), kind="remove", with_user=True)
+        s.add(e)
+        s.commit()
+        assert enroll.run_one(s, e.id, factory, connect) == "failed" and e.error_code == "voicemail_not_empty" and e.steps == []
+    assert "000B82ED16CF" in gdms.devices and card(client, taken, pid)["state"] == "ready"        # the phone is still in GDMS: nothing irreversible happened
+    with eng.begin() as conn:
+        conn.execute(text("drop table v_voicemail_messages"))
+
+
+def test_plain_remove_after_a_removal_with_the_user_stopped_still_finishes_the_user(client, world, taken, gdms, factory, connect, eng):
+    before = gdms_state(gdms)
+    pid = start_new(client, world, taken, connect, factory)
+    gdms.fail.append(("sip/account/delete", 50005))
+    remove(client, taken, pid)
+    settle(connect, factory)
+    c = card(client, taken, pid)
+    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"] == ["device_deleted", "user_unpublished"]
+    r = client.delete(f"{taken['base']}/phones/{pid}", headers=auth("a-owner"))                    # the plain button: still the user's removal that is finished
+    assert r.status_code == 202, r.text
+    settle(connect, factory)
+    assert card(client, taken, pid)["state"] == "removed"
+    assert gdms_state(gdms) == before and snapshot(eng) == taken["before"]                         # no orphan GDMS account
+    with SystemSession() as s:
+        assert s.execute(select(EngineSecret)).first() is None and s.execute(select(GdmsSipAccount)).first() is None
+        last = s.execute(select(Enrollment).where(Enrollment.kind == "remove").order_by(Enrollment.created_at.desc())).scalars().first()
+        assert last.with_user is True and last.steps[-2:] == ["account_deleted", "records"]
+    # A removal of the phone alone that stopped is not turned into one with the user.
+    again = post(client, world, taken, NEW2, kind="user", user="u-101")
+    settle(connect, factory)
+    gdms.fail.append(("device/delete", 50005))
+    assert client.delete(f"{taken['base']}/phones/{again['id']}", headers=auth("a-owner")).status_code == 202
+    settle(connect, factory)
+    with SystemSession() as s:
+        assert enroll.stopped_with_user(s, s.get(Phone, uuid.UUID(again["id"]))) is False
+
+
+def test_a_failed_add_then_remove_with_the_user_leaves_the_user_out_of_the_builders_draft_too(client, world, taken, gdms, factory, connect, eng, agent):
+    got = post(client, world, taken, kind="new", name="Visiting Speaker")
+    agent.fail_cache_after = agent.calls.count("cache")                         # the add's publish fails (the engine's cache clear), and the last version is put back
+    settle(connect, factory)
+    c = card(client, taken, got["id"])
+    assert c["state"] == "failed" and "could not be published" in c["error"] and c["user_removable"]["ok"] is True
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        assert "u-visiting-speaker" in ps.draft["users"]                          # the add put them in the draft; the publish never took them
+    agent.fail_cache_after = None
+    remove(client, taken, got["id"])
+    settle(connect, factory)
+    assert card(client, taken, got["id"])["state"] == "removed"
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        assert "u-visiting-speaker" not in ps.draft["users"]                      # the next publish of the draft would have made extension 103 on Hickory's engine
+    assert snapshot(eng) == taken["before"]
+    again = post(client, world, taken, NEW2, kind="new", name="Another Visitor")
+    assert again["user"]["extension"] == "103"                                    # the number is free
+
+
+def test_no_second_phone_goes_on_a_safety_user_or_a_user_who_is_being_removed(client, world, taken, gdms, factory, connect, eng):
+    users = {u["extension"]: u for u in client.get(f"{taken['base']}/phones/setup", params={"site_id": world.a1}, headers=auth("a-owner")).json()["users"]}
+    assert users["701"]["restricted"] == "safety" and users["100"]["restricted"] == "" and users["100"]["own_number"] == ""
+    r = client.post(f"{taken['base']}/phones", headers=auth("a-owner"), json={"site_id": world.a1, "mac": NEW[0], "serial": NEW[1],
+                                                                            "assign": {"kind": "user", "user": "u-701"}, "location_confirmed": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "safety_user"
+    with SystemSession() as s:
+        assert s.execute(select(Phone).where(Phone.mac == "000B82ED16CF")).first() is None
+    # A user whose removal (with their phone) is stopped: no phone is added for them until it is finished.
+    pid = start_new(client, world, taken, connect, factory)
+    gdms.fail.append(("sip/account/delete", 50005))
+    remove(client, taken, pid)
+    settle(connect, factory)
+    r = client.post(f"{taken['base']}/phones", headers=auth("a-owner"), json={"site_id": world.a1, "mac": NEW2[0], "serial": NEW2[1],
+                                                                            "assign": {"kind": "user", "user": "u-visiting-speaker"}, "location_confirmed": True})
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "no_user"            # already out of the published phone system
+    with SystemSession() as s:                                                   # (the user has already left the published document: put them back to see the rule itself)
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == ps.published_version)).scalar_one()
+        doc = json.loads(json.dumps(v.document))
+        doc["users"]["u-visiting-speaker"] = {"name": "Visiting Speaker", "site": world.a1, "extension": "103"}
+        v.document = doc
+        s.commit()
+    r = client.post(f"{taken['base']}/phones", headers=auth("a-owner"), json={"site_id": world.a1, "mac": NEW2[0], "serial": NEW2[1],
+                                                                            "assign": {"kind": "user", "user": "u-visiting-speaker"}, "location_confirmed": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "user_leaving"
+    got = client.get(f"{taken['base']}/phones/setup", params={"site_id": world.a1}, headers=auth("a-owner")).json()
+    assert {u["extension"]: u["restricted"] for u in got["users"]}["103"] == "leaving"
+
+
+def test_the_address_a_911_call_shows_is_the_users_own_numbers_when_they_have_one(client, world, taken, gdms, factory, connect, eng):
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == ps.published_version)).scalar_one()
+        doc = json.loads(json.dumps(v.document))
+        doc["numbers"]["+17245550777"] = {"site": world.a1, "open": {"user": "u-100"}}
+        doc["users"]["u-line"] = {"name": "Annex line", "site": world.a1, "extension": "300", "caller_id": "+17245550777"}          # a number the phone system holds, at this site
+        doc["users"]["u-odd"] = {"name": "Odd line", "site": world.a1, "extension": "301", "caller_id": "+17245550888"}              # a number it does not hold
+        doc["users"]["u-elsewhere"] = {"name": "Other site", "site": world.a2, "extension": "400"}                                   # at another site: not offered here
+        v.document = doc
+        s.commit()
+    got = client.get(f"{taken['base']}/phones/setup", params={"site_id": world.a1}, headers=auth("a-owner")).json()
+    users = {u["extension"]: u for u in got["users"]}
+    assert users["300"]["own_number"] == "+17245550777" and users["300"]["address"] == "1 Church St, Hickory, PA 15340" and users["300"]["restricted"] == ""
+    assert users["301"]["own_number"] == "+17245550888" and users["301"]["address"] == "" and users["301"]["restricted"] == "address_unknown"
+    assert users["100"]["address"] == "1 Church St, Hickory, PA 15340" and "400" not in users
+    r = client.post(f"{taken['base']}/phones", headers=auth("a-owner"), json={"site_id": world.a1, "mac": NEW[0], "serial": NEW[1],
+                                                                            "assign": {"kind": "user", "user": "u-odd"}, "location_confirmed": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "address_unknown"
+    ok = post(client, world, taken, NEW2, kind="user", user="u-line")
+    with SystemSession() as s:
+        rec = next(a for a in s.execute(select(AuditLog)).scalars() if a.action == "phone.add_requested" and a.target_id == ok["id"])
+        assert rec.detail["address"] == "1 Church St, Hickory, PA 15340" and rec.detail["own_number"] == "+17245550777"
+
+
+def test_who_asked_for_a_removal_is_named_by_its_publish_and_its_audit_records(client, world, taken, gdms, factory, connect, eng):
+    pid = start_new(client, world, taken, connect, factory)
+    remove(client, taken, pid)
+    settle(connect, factory)
+    with SystemSession() as s:
+        e = s.execute(select(Enrollment).where(Enrollment.kind == "remove")).scalar_one()
+        assert e.requested_by is not None and e.requested_by_label
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.note.like("user Visiting Speaker removed%"))).scalar_one()
+        assert v.created_by == e.requested_by and v.created_by_label == e.requested_by_label
+        rows = [a for a in s.execute(select(AuditLog)).scalars() if a.action in ("phone.removed_in_gdms", "phone.user_removed")]
+        assert len(rows) == 2 and all(a.actor_person_id == e.requested_by and a.actor_label == e.requested_by_label and a.actor_source == "direct" for a in rows)
+    # The operator's removal is the operator's, not the adder's.
+    start_new_2 = post(client, world, taken, NEW2, kind="new", name="Another Visitor")
+    settle(connect, factory)
+    done = op(world, NEW2[0], "--with-user", connect=connect, factory=factory)
+    assert done["state"] == "done"
+    with SystemSession() as s:
+        e = s.execute(select(Enrollment).where(Enrollment.phone_id == uuid.UUID(start_new_2["id"]), Enrollment.kind == "remove")).scalar_one()
+        assert e.requested_by is None and e.requested_by_label == "operator (app.manage)"
+        rows = [a for a in s.execute(select(AuditLog)).scalars() if a.action == "phone.user_removed" and a.target_id == start_new_2["id"]]
+        assert rows[0].actor_label == "operator (app.manage)" and rows[0].actor_source == "platform" and rows[0].actor_person_id is None
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.note.like("user Another Visitor removed%"))).scalar_one()
+        assert v.created_by is None and v.created_by_label == "operator (app.manage)"
+
+
+def test_the_operator_finishes_a_removal_with_the_user_that_stopped_after_the_user_left_even_without_the_flag(client, world, taken, gdms, factory, connect, eng, monkeypatch):
+    from app.phones import operator
+    monkeypatch.setattr(operator, "WAIT_S", 0)
+    before = gdms_state(gdms)
+    pid = start_new(client, world, taken, connect, factory)
+    gdms.fail.append(("sip/account/delete", 50005))
+    remove(client, taken, pid)
+    settle(connect, factory)
+    assert card(client, taken, pid)["enrollment"]["removal_stopped"] is True
+    plan = op(world, NEW[0], "--dry-run", connect=connect, factory=factory)                  # no --with-user: it is the stopped removal's, and the plan says so
+    assert plan["with_user"] is True and plan["refused"] is None and plan["user"] is None and len(plan["would"]) == 1
+    done = op(world, NEW[0], connect=connect, factory=factory)
+    assert done["state"] == "done" and done["phone_state"] == "removed" and done["steps"][-2:] == ["account_deleted", "records"]
+    assert gdms_state(gdms) == before and snapshot(eng) == taken["before"]

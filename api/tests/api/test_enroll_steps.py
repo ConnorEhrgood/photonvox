@@ -248,3 +248,32 @@ def test_a_phone_never_looked_at_is_due(client, world, taken, gdms, factory, con
         p = s.get(Phone, uuid.UUID(got["id"]))
         p.status_due_at, p.gdms_checked_at = None, None
         assert enroll._due(p, enroll.utcnow()) is True
+
+
+def test_what_is_recorded_of_an_accounts_password_is_a_keyed_hash_and_the_first_versions_plain_one_is_still_recognized():
+    import hashlib
+    h = enroll.secret_hash("a-password-chosen-by-hand")
+    assert len(h) == 64 and h == enroll.secret_hash("a-password-chosen-by-hand") and h != hashlib.sha256(b"a-password-chosen-by-hand").hexdigest()
+    assert h != enroll.secret_hash("another") and "a-password-chosen-by-hand" not in h
+    assert enroll.same_secret(h, "a-password-chosen-by-hand") and enroll.same_secret(hashlib.sha256(b"a-password-chosen-by-hand").hexdigest(), "a-password-chosen-by-hand")
+    assert not enroll.same_secret(h, "another") and not enroll.same_secret("", "a-password-chosen-by-hand")
+
+
+def test_a_removal_is_the_requesters_and_one_queued_before_that_was_recorded_falls_back_to_the_phones_adder():
+    adder, asker = uuid.uuid4(), uuid.uuid4()
+    phone = Phone(created_by=adder, created_by_label="Pat Adder")
+    assert enroll._requester(Enrollment(requested_by=asker, requested_by_label="Sam Asker"), phone) == (asker, "Sam Asker", "direct")
+    assert enroll._requester(Enrollment(requested_by=None, requested_by_label="operator (app.manage)"), phone) == (None, "operator (app.manage)", "platform")
+    assert enroll._requester(Enrollment(), phone) == (adder, "Pat Adder", "direct")
+    assert enroll._requester(Enrollment(), Phone(created_by=None, created_by_label="")) == (None, "PhotonVox", "direct")
+
+
+def test_a_draft_user_is_dropped_only_when_it_is_the_one_this_phone_added():
+    ps = PhoneSystem(draft={"version": 1, "users": {"u-a": {"extension": "103"}, "u-b": {"extension": "104"}}})
+    enroll._drop_from_draft(ps, Phone(user_key="u-a", extension="999"))              # same key, another extension: not the one this phone added
+    assert sorted(ps.draft["users"]) == ["u-a", "u-b"]
+    enroll._drop_from_draft(ps, Phone(user_key="u-c", extension="103"))              # not in the draft
+    assert sorted(ps.draft["users"]) == ["u-a", "u-b"]
+    enroll._drop_from_draft(ps, Phone(user_key="u-a", extension="103"))
+    assert sorted(ps.draft["users"]) == ["u-b"]
+    enroll._drop_from_draft(PhoneSystem(draft=None), Phone(user_key="u-a", extension="103"))        # nothing drafted: nothing to do

@@ -8,7 +8,8 @@ branch coverage): it touches passwords.
   statement's error carries its parameters, so every error is cut down to its kind here.
 - **Change:** `change`, one extension's `password` column by the domain and extension (the write role already has UPDATE on the table: no new
   grant), only to a value the caller gives, never one it did not read first (`expect`): a password that is not the one the caller saw is a
-  change somebody else made, and nothing is written. The engine's cache entry for the extension is the caller's to clear (the agent).
+  change somebody else made, and nothing is written. The row is locked (`for update`) before the compare, so the compare and the write are one
+  atomic step and a change made at the same moment is never written over. The engine's cache entry for the extension is the caller's to clear (the agent).
 """
 from __future__ import annotations
 
@@ -54,19 +55,23 @@ def cache_entry(engine: Engine, domain_uuid: str, extension: str) -> str:
 
 
 def change(engine: Engine, domain_uuid: str, extension: str, new: str, expect: str) -> str:
-    """Set the extension's password to `new` if it is now `expect`; returns the directory cache entry to clear. PasswordError("changed") when the
-    engine holds another password than `expect` (nothing written), ("missing") when the extension is not in the domain, and the failure's kind."""
+    """Set the extension's password to `new` if it is now `expect`; returns the directory cache entry to clear. The extension's row is locked first
+    (`for update`: a change made by someone else at the same moment finishes first and is then seen, or waits for this one), so the compare and
+    the write are one atomic step. PasswordError("changed") when the engine holds another password than `expect` (nothing written), ("missing")
+    when the extension is not in the domain (or is there twice, or its domain is not one PhotonVox manages), and the failure's kind."""
     try:
         with engine.begin() as conn:
+            rows = conn.execute(text("select 1 from v_extensions where domain_uuid = cast(:d as uuid) and extension = :e for update"),
+                                {"d": domain_uuid, "e": extension}).all()
+            if len(rows) != 1:
+                raise PasswordError("missing")
             now = conn.execute(text("select photonvox_extension_password(cast(:d as uuid), :e)"), {"d": domain_uuid, "e": extension}).scalar()
             if now is None:
                 raise PasswordError("missing")
             if now != expect:
                 raise PasswordError("changed")
-            done = conn.execute(text("update v_extensions set password = :p, update_date = now() where domain_uuid = cast(:d as uuid) and extension = :e"),
-                                {"p": new, "d": domain_uuid, "e": extension}).rowcount
-            if done != 1:
-                raise PasswordError("missing")
+            conn.execute(text("update v_extensions set password = :p, update_date = now() where domain_uuid = cast(:d as uuid) and extension = :e"),
+                         {"p": new, "d": domain_uuid, "e": extension})
             context = user_context(conn, domain_uuid, extension)
     except PasswordError:
         raise

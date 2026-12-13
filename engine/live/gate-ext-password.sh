@@ -5,7 +5,7 @@
 #   gate-ext-password.sh check  <domain name>   read-only: the role, the managed list, whether the function is there
 #   gate-ext-password.sh apply  <domain name>   gate-ext-password.sql in one transaction, then verify
 #   gate-ext-password.sh verify <domain name>   read-only in effect: as photonvox_rw and photonvox_ro, in transactions that are rolled back
-#                                               (only counts and yes/no are printed, never a password)
+#                                               (only counts and yes/no are printed, never a password: no check selects a value that could be one, so even a failing check prints none)
 #   gate-ext-password.sh undo                   the function dropped
 set -euo pipefail
 cd "${PHOTON_CHANGES:-/root/photon-changes}"
@@ -21,12 +21,12 @@ verify() {
   other=$(pg -c "select domain_uuid from v_domains where domain_uuid <> '$D' and domain_uuid not in (select domain_uuid from photonvox_managed_domain) limit 1")
   ext=$(pg -c "select extension from v_extensions where domain_uuid = '$D' order by extension limit 1")
   ok "the function is there, a security definer with a fixed search_path" "$(pg -c "select prosecdef and proconfig is not null from pg_proc where proname = 'photonvox_extension_password'")" t
-  ok "only photonvox_rw may run it (not PUBLIC)" "$(pg -c "select string_agg(r.rolname, ',' order by r.rolname) from pg_roles r where has_function_privilege(r.oid, 'photonvox_extension_password(uuid, text)', 'execute') and not r.rolsuper")" "photonvox_rw*"
+  ok "only photonvox_rw may run it (not PUBLIC)" "$(pg -c "select string_agg(r.rolname, ',' order by r.rolname) from pg_roles r where has_function_privilege(r.oid, 'photonvox_extension_password(uuid, text)', 'execute') and not r.rolsuper")" "photonvox_rw"
   ok "  and not photonvox_ro" "$(pg -c "select has_function_privilege('photonvox_ro', 'photonvox_extension_password(uuid, text)', 'execute')")" f
-  ok "the column itself is still not readable by photonvox_rw" "$(as_role photonvox_rw "select password from v_extensions limit 1")" "*permission denied*"
+  ok "the column itself is still not readable by photonvox_rw" "$(as_role photonvox_rw "select count(password) from v_extensions")" "*permission denied*"
   ok "an extension of the managed domain: a password comes back (length only)" "$(as_role photonvox_rw "select length(photonvox_extension_password('$D', '$ext')) > 0")" t
   ok "an extension that does not exist: nothing" "$(as_role photonvox_rw "select photonvox_extension_password('$D', 'no-such-extension') is null")" t
-  ok "photonvox_ro may not run it" "$(as_role photonvox_ro "select photonvox_extension_password('$D', '$ext')")" "*permission denied*"
+  ok "photonvox_ro may not run it" "$(as_role photonvox_ro "select photonvox_extension_password('$D', '$ext') is not null")" "*permission denied*"
   if [ -n "$other" ]; then
     other_ext=$(pg -c "select extension from v_extensions where domain_uuid = '$other' limit 1")
     ok "a domain PhotonVox does not manage: nothing" "$(as_role photonvox_rw "select photonvox_extension_password('$other', '$other_ext') is null")" t

@@ -35,7 +35,7 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -76,7 +76,14 @@ class StepFailed(Exception):
 
 
 def secret_hash(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
+    """What is recorded of an account's password, to notice a rotated one: a keyed hash, never a plain one (an extension's password may be one a person chose
+    by hand, and an unkeyed hash of that could be guessed against offline by anyone who read the database)."""
+    return crypto.mac(value, "gdms-account")
+
+
+def same_secret(stored: str, value: str) -> bool:
+    """Whether `stored` records this password (the plain SHA-256 of the first version of this table is still recognized, so no account is edited for nothing)."""
+    return stored in (secret_hash(value), hashlib.sha256(value.encode()).hexdigest())
 
 
 # ---- the steps ----
@@ -199,7 +206,7 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
     if row is not None:
         password = sip_password(db, ps, extension, connect)
         want = secret_hash(password)
-        if row.secret_hash == want and row.display_name == name:
+        if same_secret(row.secret_hash, password) and row.display_name == name:
             return row.gdms_account_id
         client.sip_account_edit(row.gdms_account_id, server_id, extension, password, name)
         aid = row.gdms_account_id
@@ -335,11 +342,12 @@ def _published_doc(db: Session, ps: PhoneSystem) -> Optional[Document]:
     return Document.model_validate(v.document) if v else None
 
 
-def voicemail_messages(db: Session, ps: PhoneSystem, extension: str, connect: service.Connect) -> Optional[int]:
+def voicemail_messages(db: Session, ps: PhoneSystem, extension: str, connect: service.Connect, instance: Optional[PbxInstance] = None) -> Optional[int]:
     """How many voicemail messages the extension's box holds on the engine, or None when that cannot be read (the adapter's login may not read
-    the table). The adapter removes the box, never its messages, so a box with messages is not removed with its user."""
+    the table). The adapter removes the box, never its messages, so a box with messages is not removed with its user. `instance`: the engine's record
+    when the caller (a request, whose own session may not see it) already holds it."""
     try:
-        eng, _agent = connect(db.get(PbxInstance, ps.instance_id))
+        eng, _agent = connect(instance if instance is not None else db.get(PbxInstance, ps.instance_id))
         try:
             with eng.connect() as conn:
                 return int(conn.execute(text("select count(*) from v_voicemail_messages m join v_voicemails v on v.voicemail_uuid = m.voicemail_uuid "
@@ -351,34 +359,64 @@ def voicemail_messages(db: Session, ps: PhoneSystem, extension: str, connect: se
         return None
 
 
+def _requester(e: Enrollment, phone: Phone) -> Tuple[Optional[uuid.UUID], str, str]:
+    """Who asked for this removal, as (id, label, source) for the publish and the audit records: the person (or the operator's command) that pressed Remove,
+    never the person who happened to add the phone. A removal queued before the request was recorded falls back to the phone's adder."""
+    if e.requested_by_label:
+        return e.requested_by, e.requested_by_label, "direct" if e.requested_by else "platform"
+    return phone.created_by, phone.created_by_label or "PhotonVox", "direct"
+
+
+def stopped_with_user(db: Session, phone: Phone) -> bool:
+    """Whether the phone's last removal was a removal with its user that stopped AFTER the user left the phone system (the point of no return for the user):
+    pressing plain Remove then must still finish the user's removal (their GDMS account, sealed secrets and records), or they would be left behind."""
+    last = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id).order_by(Enrollment.created_at.desc())).scalars().first()
+    return bool(last is not None and last.kind == "remove" and last.state == "failed" and last.with_user and "user_unpublished" in (last.steps or []))
+
+
+def _drop_from_draft(ps: PhoneSystem, phone: Phone) -> None:
+    """The user this phone's enrollment added, out of the builder's draft too (the add wrote them there so the builder showed them): left there, the next
+    publish of the draft would create their extension again."""
+    draft = dict(ps.draft or {})
+    dusers = dict(draft.get("users") or {})
+    if phone.user_key in dusers and dusers[phone.user_key].get("extension") == phone.extension:
+        del dusers[phone.user_key]
+        ps.draft, ps.draft_updated_at = {**draft, "users": dusers}, utcnow()
+
+
+def check_user_removable(db: Session, ps: PhoneSystem, phone: Phone, doc: Optional[Document], connect: service.Connect) -> None:
+    """What stops the user's removal before anything is deleted: a voicemail box with messages (the adapter removes the box, not its messages), or
+    something in the phone system that still names them. StepFailed with the plain reason; nothing when the user is not in the document any more."""
+    if doc is None or phone.user_key not in doc.users:
+        return
+    left = voicemail_messages(db, ps, phone.extension or "", connect)
+    if left:
+        raise StepFailed("voicemail_not_empty", f"The user's voicemail box holds {left} message(s), which the phone system's adapter cannot remove. "
+                         "Have them played or deleted first, or remove the phone alone.")
+    problem = user_removal_problem(db, ps, phone, doc)
+    if problem:
+        raise StepFailed("user_in_use", f"The user cannot be removed: {problem}")
+
+
 def _unpublish_user(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect = service.connect) -> None:
-    """The user out of the published phone system: a version without them is queued once, then waited for. Nothing changes when they are not in
-    the published document any more (an earlier try of this removal got that far)."""
+    """The user out of the published phone system: a version without them is queued once, then waited for. When they are not in the published document
+    (an earlier try of this removal got that far, or their add never published) only the builder's draft is cleaned."""
     doc = _published_doc(db, ps)
     if doc is None or phone.user_key not in doc.users:
+        _drop_from_draft(ps, phone)
         return
     if e.wait_version is None:
         if service.busy(db, ps):
             raise Waiting()
-        left = voicemail_messages(db, ps, phone.extension or "", connect)
-        if left:
-            raise StepFailed("voicemail_not_empty", f"The user's voicemail box holds {left} message(s), which the phone system's adapter cannot remove. "
-                             "Have them played or deleted first, or remove the phone alone.")
+        check_user_removable(db, ps, phone, doc, connect)
         name = doc.users[phone.user_key].name
-        problem = user_removal_problem(db, ps, phone, doc)
-        if problem:
-            raise StepFailed("user_in_use", f"The user cannot be removed: {problem}")
         live = doc.model_dump(mode="json")
         users = {k: v for k, v in live["users"].items() if k != phone.user_key}
+        who_id, who_label, _source = _requester(e, phone)
         try:
-            v = service.queue(db, ps, Document.model_validate({**live, "users": users}).model_dump(mode="json"), phone.created_by,
-                              phone.created_by_label or "PhotonVox", f"user {name} removed with their phone")
+            v = service.queue(db, ps, Document.model_validate({**live, "users": users}).model_dump(mode="json"), who_id, who_label, f"user {name} removed with their phone")
             e.wait_version = v.number
-            draft = dict(ps.draft or {})
-            dusers = dict(draft.get("users") or {})
-            if phone.user_key in dusers and dusers[phone.user_key].get("extension") == phone.extension:
-                del dusers[phone.user_key]
-                ps.draft, ps.draft_updated_at = {**draft, "users": dusers}, utcnow()
+            _drop_from_draft(ps, phone)
             db.commit()      # the version is queued and recorded on the enrollment at once: the next look waits for it, never queues a second
         except IntegrityError:
             db.rollback()
@@ -416,6 +454,8 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
                 or original_extension(ps, phone.extension)):
             raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
+        if "device_deleted" not in done:        # nothing irreversible before every refusal the user's removal can meet has been looked at (the phone is deleted next)
+            check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
     code = client.device_delete(phone.mac)
     if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
         raise StepFailed(f"gdms_{code}", errors.plain(code))
@@ -433,10 +473,11 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         mark("records")
     e.state = "done"
     phone.state, phone.removed_at, phone.error_code, phone.error = "removed", utcnow(), "", ""
-    audit.record(db, actor_id=phone.created_by, actor_label="PhotonVox", actor_source="direct", action="phone.removed_in_gdms",
+    who_id, who_label, who_source = _requester(e, phone)
+    audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.removed_in_gdms",
                  tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac)
     if e.with_user:
-        audit.record(db, actor_id=phone.created_by, actor_label="PhotonVox", actor_source="direct", action="phone.user_removed",
+        audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.user_removed",
                      tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, user=user_key, extension=extension)
 
 

@@ -2,6 +2,9 @@
 password is read through, the compare-and-set that changes it, the directory cache entry to clear, and that no error ever carries a value."""
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from sqlalchemy import text
 
@@ -34,6 +37,38 @@ def test_a_password_is_changed_only_if_it_is_still_the_one_the_caller_saw(eng, d
     with pytest.raises(passwords.PasswordError) as e:
         passwords.change(eng, domain, "555", "x", "y")
     assert e.value.kind == "missing"
+
+
+def test_a_change_made_at_the_same_moment_is_waited_for_and_never_written_over(eng, domain):
+    holder = eng.connect()
+    tx = holder.begin()
+    holder.execute(text("select 1 from v_extensions where extension = '100' for update"))         # someone else's edit of the extension is in progress
+    result = {}
+
+    def mine():
+        try:
+            passwords.change(eng, domain, "100", "mine", "sip-secret-100")
+        except passwords.PasswordError as e:
+            result["kind"] = e.kind
+    t = threading.Thread(target=mine)
+    t.start()
+    time.sleep(0.5)
+    assert t.is_alive()                                  # waiting for their row, not reading past it
+    holder.execute(text("update v_extensions set password = 'theirs' where extension = '100'"))
+    tx.commit()
+    holder.close()
+    t.join(10)
+    assert result == {"kind": "changed"} and passwords.read(eng, domain, "100") == "theirs"
+
+
+def test_an_extension_whose_password_the_function_does_not_give_is_missing_and_nothing_is_written(eng, domain):
+    with eng.begin() as c:
+        c.execute(text("update v_extensions set password = null where extension = '101'"))          # (what the real function answers for a domain PhotonVox does not manage)
+    with pytest.raises(passwords.PasswordError) as e:
+        passwords.change(eng, domain, "101", "x", "sip-secret-101")
+    assert e.value.kind == "missing"
+    with eng.connect() as c:
+        assert c.execute(text("select password from v_extensions where extension = '101'")).scalar() is None
 
 
 def test_two_rows_for_one_extension_are_not_written_to_at_all(eng, domain):

@@ -66,7 +66,11 @@ def good():
             "b2_rows": {"v_extensions": [{"kind": "changed", "what": "102", "columns": ["password"]}]},
             "b3": {"engine_password_is_the_old_one": True, "old_password": 200, "new_password": 403}, "b3_vs_h0": {},
             "b4": {"engine_password_is_the_old_one": True, "still_registered": True, "old_password": 200,
-                   "follower": {"engine_has_the_old_password_now": False, "call_to_it_meanwhile": 200}}, "b4_vs_h0": {},
+                   "follower": {"engine_has_the_old_password_now": False, "call_to_it_meanwhile": 200, "outbound_old_password_internal": 403, "outbound_old_password_911": 403,
+                                "outbound_new_password_internal": 200}}, "b4_vs_h0": {},
+            "b5": {"follower": {"engine_edited": True}, "engine_password_is_not_the_old_one": True, "still_registered": True},
+            "b5_rows": {"v_extensions": [{"kind": "changed", "what": "102", "columns": ["password"]}]},
+            "b5_undone": {"engine_password_is_the_old_one": True, "old_password": 200}, "b5-undone_vs_h0": {},
             "c1": {"call_still_up": True, "engine_password_is_the_old_one": True}, "c1_vs_h0": {},
             "d1": {"old_password": 403, "managed_password_on_a_new_phone": 200, "engine_password_is_the_old_one": False},
             "d1_rows": {"v_extensions": [{"kind": "changed", "what": "102", "columns": ["password"]}]}, "test_exit_code": "0"}
@@ -74,7 +78,7 @@ def good():
 
 def test_a_good_run_holds_every_thing_it_had_to_show():
     got = p.assess(good())
-    assert len(got) == 22 and all(ok for _w, ok in got), [w for w, ok in got if not ok]
+    assert len(got) == 24 and all(ok for _w, ok in got), [w for w, ok in got if not ok]
 
 
 @pytest.mark.parametrize("change,what", [
@@ -97,6 +101,12 @@ def test_a_good_run_holds_every_thing_it_had_to_show():
     (lambda r: r.update({"b3_vs_h0": {"v_extensions": [{"kind": "changed"}]}}), "STAGE 2, undo"),
     (lambda r: r["b4"].update({"still_registered": False}), "does not come back"),
     (lambda r: r["b4"]["follower"].update({"call_to_it_meanwhile": 480}), "kept working"),
+    (lambda r: r["b4"]["follower"].update({"outbound_old_password_911": 200}), "the other direction of that window"),
+    (lambda r: r["b4"]["follower"].update({"outbound_new_password_internal": 403}), "the other direction of that window"),
+    (lambda r: r["b5"].update({"engine_password_is_not_the_old_one": False}), "someone edits the extension in FusionPBX"),
+    (lambda r: r["b5"]["follower"].update({"engine_edited": False}), "someone edits the extension in FusionPBX"),
+    (lambda r: r["b5_undone"].update({"old_password": 403}), "someone edits the extension in FusionPBX"),
+    (lambda r: r.update({"b5-undone_vs_h0": {"v_extensions": [{"kind": "changed"}]}}), "someone edits the extension in FusionPBX"),
     (lambda r: r["c1"].update({"call_still_up": False}), "a call in progress"),
     (lambda r: r["d1"].update({"managed_password_on_a_new_phone": 403}), "converted for good"),
     (lambda r: r.update({"test_exit_code": "1"}), "the test's own assertions")])

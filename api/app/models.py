@@ -477,8 +477,9 @@ class GdmsSipServer(Base):
 
 
 class GdmsSipAccount(Base):
-    """An extension's SIP account in GDMS. `secret_hash` is the SHA-256 of the password GDMS was last given, so a rotated password is noticed
-    and sent again; the password itself is only in engine_secret (sealed)."""
+    """An extension's SIP account in GDMS. `secret_hash` is a keyed hash (HMAC-SHA256, app.crypto.mac; the first version of this table held a
+    plain SHA-256, which is still recognized) of the password GDMS was last given, so a rotated password is noticed and sent again; the password itself
+    is only in engine_secret (sealed)."""
     __tablename__ = "gdms_sip_account"
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     extension: Mapped[str] = mapped_column(String(10), primary_key=True)
@@ -575,6 +576,9 @@ class Enrollment(Base):
     wait_version: Mapped[Optional[int]] = mapped_column(Integer)
     # A removal that also removes the user the phone's enrollment added (their extension, voicemail and GDMS account): Phone.created_user.
     with_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Who asked for a removal (the route's person, or the operator's command): the removal's publish and audit records are theirs, not the phone's adder's.
+    requested_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    requested_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     error_code: Mapped[str] = mapped_column(String(40), default="")

@@ -342,7 +342,15 @@ export interface DirectoryEntry { user: string; name: string; extension: string;
 // ---- phones (Step 4: api/app/routes/phones.py) ----
 
 export interface PhoneSite { id: string; slug: string; name: string; ready: boolean; code: string; reason: string }
-export interface PhoneUser { key: string; name: string; extension: string; has_phone: boolean }
+export interface PhoneUser {
+  key: string; name: string; extension: string; has_phone: boolean
+  /** The address a 911 call from this user's extension is registered at (the site's, or, for a user with a number of their own, that number's; empty when it cannot be told). */
+  address?: string
+  /** The user's own 911 number, when their extension shows one instead of the site's. */
+  own_number?: string
+  /** Why no phone can be added for this user: 'safety' (an elevator or alarm line), 'address_unknown' or 'leaving' (being removed with their phone). Empty when one can. */
+  restricted?: string
+}
 /** GET /tenants/{id}/phones/setup: the sites this person may add phones at, each ready or not (and why), and the chosen site's users. */
 export interface PhonesSetup {
   sites: PhoneSite[]; site: string | null; users: PhoneUser[]; next_extension: string | null

@@ -554,9 +554,11 @@ def _pairing_code(s, out, tenant: str, user_key: str) -> Dict[str, Any]:
 
 
 def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.Connect) -> int:
-    """`gdms manage-phones <organization> --extension N --dry-run|--apply|--undo|--finalize [--wait S] [--reboot] [--elevator]`: one extension, one mode."""
+    """`gdms manage-phones <organization> --extension N --dry-run|--apply|--undo|--finalize [--wait S] [--reboot] [--elevator] [--other-line-ready]`: one
+    extension, one mode. `--other-line-ready` (an `--apply` that starts a rotation): someone is on site with another line to call 911 with."""
     from app.phones import convert
-    usage = "gdms manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--wait <seconds>] [--reboot] [--elevator]"
+    usage = ("gdms manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--wait <seconds>] [--reboot] [--elevator] "
+             "[--other-line-ready]")
     rest, ext, wait, modes, flags = args[1:], None, convert.WAIT_S, [], set()
     while rest:
         a = rest.pop(0)
@@ -566,7 +568,7 @@ def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.C
             wait = int(rest.pop(0))
         elif a in ("--dry-run", "--apply", "--undo", "--finalize"):
             modes.append(a)
-        elif a in ("--reboot", "--elevator"):
+        elif a in ("--reboot", "--elevator", "--other-line-ready"):
             flags.add(a)
         else:
             raise SystemExit(usage)
@@ -577,11 +579,12 @@ def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.C
     if mode == "--dry-run":
         report, ok = convert.dry_run(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, **kw), True
     elif mode == "--apply":
-        report = convert.apply(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, operator=OPERATOR, **kw)
+        report = convert.apply(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, other_line="--other-line-ready" in flags,
+                               operator=OPERATOR, **kw)
         ok = report["state"] == "done"
     elif mode == "--undo":
         report = convert.undo(s, ps, ext, wait_s=wait, operator=OPERATOR, **kw)
-        ok = report["state"] == "restored"
+        ok = report["state"] == "restored" and bool(report.get("phone_registered"))       # exit 1 when the phone was not seen registered again
     else:
         report = convert.finalize(s, ps, ext, OPERATOR)
         ok = report["state"] == "forgotten"
@@ -654,7 +657,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
         json.dump({"connected": False}, out)
     else:
         raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] "
-                         "| manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize | off")
+                         "| manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--other-line-ready] | off")
     return 0
 
 

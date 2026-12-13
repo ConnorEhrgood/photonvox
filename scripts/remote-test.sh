@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the backend suite on LXC 800 (Docker lives there, not on the runner).
 #   scripts/remote-test.sh [pytest args]            e.g. scripts/remote-test.sh tests/api/test_rls.py -x
-#   COVERAGE=1 scripts/remote-test.sh               with a branch-coverage report and the critical-module check
+#   COVERAGE=1 scripts/remote-test.sh               with a branch-coverage report and the critical-module check (run even when a test failed, so one failure
+#                                                   does not hide where the critical modules stand; the exit is the failing test's, else the check's)
 #   VOX_TEST_PROJECT=photonvox-test-p2 scripts/remote-test.sh      a run of its own, beside other runs (in /root/vox-test/p2)
 # VOX_TEST_PROJECT  the Compose project (default photonvox-test); it must match ^photonvox-test(-[a-z0-9]+)?$. It names everything the run
 #                   makes over there: the containers, the network, the test image (<project>-tests), the uploads in /tmp and the systemd unit.
@@ -27,7 +28,7 @@ POLL=${VOX_TEST_POLL:-5}          # seconds between looks at the run (the guard 
 RUN_ID="$PROJECT-$(date +%s)-$$"
 ssh "$HOST" 'test ! -e /opt/photon' || { echo "refused: $HOST has /opt/photon (a production host), or did not answer" >&2; exit 1; }
 ARGS="$(printf '%q ' "$@")"       # keeps quoting intact (-k "a or b") through the remote shell
-if [ "${COVERAGE:-}" = 1 ]; then PYTEST="sh -c 'pytest --cov=app --cov-branch --cov-report=term-missing:skip-covered --cov-report=json:/tmp/cov.json $ARGS && python tests/check_critical.py /tmp/cov.json'"; else PYTEST="pytest $ARGS"; fi
+if [ "${COVERAGE:-}" = 1 ]; then PYTEST="sh -c 'pytest --cov=app --cov-branch --cov-report=term-missing:skip-covered --cov-report=json:/tmp/cov.json $ARGS; rc=\$?; python tests/check_critical.py /tmp/cov.json; crit=\$?; [ \$rc -ne 0 ] && exit \$rc; exit \$crit'"; else PYTEST="pytest $ARGS"; fi
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
