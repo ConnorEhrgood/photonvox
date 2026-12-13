@@ -153,15 +153,18 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
 
 
 def with_draft_settings(old: Optional[Mapping[str, Any]], fresh: Mapping[str, Any]) -> Dict[str, Any]:
-    """The importer's fresh document with what the operator set on the draft that the engine cannot show it: the protections flag and each
-    site's outside-line prefix. Without them a readoption would quietly turn a protected draft back into an unprotected one: the retired dial
-    plans go back to the state stored for them, the routes PhotonVox generates are no longer generated, and 9-911 is gone, while the next
-    publish still ends `ready` (an unprotected adopted publish runs no emergency read). Refused when a prefix would now start an extension
-    (the engine has one since)."""
+    """The importer's fresh document with what the operator set on the draft that the engine cannot show it: the protections flag, each
+    site's outside-line prefix, and whether 211/411/511/611/811 are on (`calling.information`). Without them a readoption would quietly turn
+    a protected draft back into an unprotected one: the retired dial plans go back to the state stored for them, the routes PhotonVox
+    generates are no longer generated, and 9-911 is gone, while the next publish still ends `ready` (an unprotected adopted publish runs no
+    emergency read); and the N11 numbers would quietly stop at the next publish. Refused when a prefix would now start an extension (the
+    engine has one since)."""
     old = old or {}
     out: Dict[str, Any] = dict(fresh)
     if old.get("protections"):
         out["protections"] = True
+    if (old.get("calling") or {}).get("information"):
+        out["calling"] = {**(out.get("calling") or {}), "information": True}
     sites = {k: dict(v) for k, v in (out.get("sites") or {}).items()}
     for key, was in (old.get("sites") or {}).items():
         if not was.get("outside_prefix"):
@@ -212,6 +215,14 @@ def with_outside_prefix(draft: Optional[Mapping[str, Any]], prefix: str, site: O
     return {**(draft or {}), "sites": {**sites, site: {**sites[site], "outside_prefix": None if prefix == "none" else prefix}}}, site, was
 
 
+def with_information(draft: Optional[Mapping[str, Any]], on: bool) -> Dict[str, Any]:
+    """The document with 211, 411, 511, 611 and 811 switched on or off (`calling.information`, compiler/classes.INFORMATION). Nothing else in
+    the document changes; the route they take is written by the next publish, and the version before has them off (an undo takes them away)."""
+    d = dict(draft or {})
+    d["calling"] = {**(d.get("calling") or {}), "information": on}
+    return d
+
+
 def _would_write(b: fusionpbx.Build, diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The rows a publish would write, one line each, in words: the table, new or changed, the dial plan's name (a detail by its dial plan),
     the columns that change and, for a dial plan detail's data, the value now and as built."""
@@ -235,10 +246,10 @@ def _would_write(b: fusionpbx.Build, diff: List[Dict[str, Any]]) -> List[Dict[st
 
 
 def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any, names: List[str], caller: str,
-                    outside_prefix: Optional[str] = None, site: Optional[str] = None) -> Dict[str, Any]:
+                    outside_prefix: Optional[str] = None, site: Optional[str] = None, information: Optional[bool] = None) -> Dict[str, Any]:
     """The protections version, as a dry run against the engine as it is now (read): every row it would add or change, the hand-built dial plans
-    it would retire, the site's outside-line prefix if one is given (with_outside_prefix), and where a call out to each test number goes now
-    and after (read from the dial plans, never called): each form people dial in `forms`, one by one, and 911 and 933 as the engine's dial
+    it would retire, the site's outside-line prefix if one is given (with_outside_prefix), 211/411/511/611/811 switched on or off if that is
+    given (with_information), and where a call out to each test number goes now and after (read from the dial plans, never called): each form people dial in `forms`, one by one, and 911 and 933 as the engine's dial
     plans would take them after the publish (`emergency`, the read the publish itself ends with). Nothing is written, here or on the engine."""
     from app.engine import service
     export = read_domain(conn, ps.domain_name)
@@ -247,6 +258,9 @@ def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: A
     draft, changed_site, was = (ps.draft or {}), None, None
     if outside_prefix is not None:
         draft, changed_site, was = with_outside_prefix(draft, outside_prefix, site)
+    info_was = bool(((draft or {}).get("calling") or {}).get("information"))
+    if information is not None:
+        draft = with_information(draft, information)
     ps.adoption, ps.draft = _retiring(real or {}, export, ids), {**draft, "protections": True}   # for this build only; restored below
     blocking: List[Dict[str, str]] = []
     try:
@@ -284,6 +298,7 @@ def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: A
             "retired": sorted(n for n in names),
             **({"outside_prefix": {"site": changed_site, "now": was, "after": None if outside_prefix == "none" else outside_prefix}}
                if outside_prefix is not None else {}),
+            **({"information": {"now": info_was, "after": information}} if information is not None else {}),
             "would_write": _would_write(b, diff),
             "calls_out": {n: {"now": before_calls[n], "after": after_calls[n]} for n in before_calls},
             "forms": compare.forms_diff(compare.outbound(live, D, name, caller, forms), compare.outbound(after, D, name, caller, forms)),
@@ -334,10 +349,10 @@ def unretire(db: Session, ps: PhoneSystem, names: List[str]) -> Dict[str, Any]:
 
 
 def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str], outside_prefix: Optional[str] = None,
-                  site: Optional[str] = None) -> Dict[str, Any]:
+                  site: Optional[str] = None, information: Optional[bool] = None) -> Dict[str, Any]:
     """The draft becomes the protections version (`protections: true`), with these hand-built dial plans switched off by it (and back on by any
-    version without protections, an undo included), and, when given, the site's outside-line prefix set or cleared (with_outside_prefix).
-    The next publish publishes it. Nothing is written to the engine here. Run again, it is the same draft."""
+    version without protections, an undo included), and, when given, the site's outside-line prefix set or cleared (with_outside_prefix) and
+    211/411/511/611/811 switched on or off (with_information). The next publish publishes it. Nothing is written to the engine here. Run again, it is the same draft."""
     ids = retire_ids(ps, export, names)
     draft, changed_site, was = (ps.draft or {}), None, None
     if outside_prefix is not None:
@@ -346,11 +361,15 @@ def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str], 
         clash = [p for p in document_problems(doc) if p.code == "extension_prefix"]
         if clash:
             raise TakeoverError(f"{clash[0].message} ({clash[0].path}); nothing changed")
+    info_was = bool(((draft or {}).get("calling") or {}).get("information"))
+    if information is not None:
+        draft = with_information(draft, information)
     ps.adoption = _retiring(ps.adoption or {}, export, ids)
     ps.draft = {**draft, "protections": True}
     return {"protections": True, "retire": names,
             **({"outside_prefix": {"site": changed_site, "was": was, "now": None if outside_prefix == "none" else outside_prefix}}
-               if outside_prefix is not None else {})}
+               if outside_prefix is not None else {}),
+            **({"information": {"was": info_was, "now": information}} if information is not None else {})}
 
 
 def document_problems(doc: Document) -> List[Any]:

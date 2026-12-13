@@ -1088,3 +1088,38 @@ already holds PhotonVox's routes).
 - **Tests:** unit (`test_prefix911.py`, 8 new), API (`test_takeover.py`, 7 new), the proof's test and the script's tests. With the readoption,
   the switched-off check, the refusal before the write, the republish check, the assumption and the empty-domain rules taken out together, the new
   tests for them failed (the failed-E3 one pins what happens and passes either way).
+
+## 2026-12-13 — HUEPC: the N11 numbers (branch `hickory/n11`; not merged, nothing run on live-a)
+
+Connor (2026-12-12): "Please go ahead and add the N11 numbers. No need for 7 digit dialing." 211, 411, 511, 611 and 811 are dialable from
+Hickory's phones, with a 9 optional in front like every route. Built from `main` at 5454204 in `photonvox-wt/n11` (a first builder was interrupted
+mid-work; its uncommitted files were read in full, kept where right and finished). Proved on a scratch engine holding a copy of HUEPC's domain
+(`vox-scratch-n11`, a closed network on LXC 800; the same 2026-11-13 dump and replayed history as the 911 proof). CT 600, production's PhotonVox,
+CT 610, DNS and GDMS were not touched; LXC 800 got only this engine, its SIPp phones and its test image (all removed). What it does, the design
+questions and the before/after table of all 61 forms: docs/ENGINE.md, "HUEPC: the N11 numbers"; production steps: docs/DEPLOY.md, step 13 and E4;
+ARCHITECTURE decision 34.
+
+- **Design (docs/ENGINE.md has the reasons):** a document switch, `calling.information`, off by default, an owner's change to switch on
+  (`policy.widened`); when on, one more outbound route, `photonvox.information` (order 115, after emergency, block and service, before national),
+  the pattern of the five behind the optional prefix, sent as the three digits through the service upstreams, needing the `service` extension
+  class so that no extension row changes. Not folded into `photonvox.service` (always on): 411 is typically charged per call and the spend breaker
+  is not built. New phone systems get it off; HUEPC's is switched on by the change. A readoption keeps it.
+- **Code:** `compiler/classes.INFORMATION`, the route in `compile.py`, `Calling.information` (and `contract/phone-system/schema.json`),
+  `policy.widened`, the engine builder's order table (the information route does not move any other route's order, so no other row changes),
+  `takeover.with_information` and the flag through `protect_preview`, `protect_apply` and `with_draft_settings`; `manage protect` and
+  `protect-apply` take `--information <on|off>`; `compare.FORMS` lists all ten forms (the five, each with a 9).
+- **The proof (`engine/scratch/n11.py`, `api/tests/api/test_scratch_n11.py`; 19 of 19 held):** the runbook's one change (the 9, Emergency-911
+  retired, the N11 numbers): the dry run wrote nothing; it named 28 rows (10 changed, 18 new) and 59 forms (23 changed, 36 unchanged), which are the rows
+  the publish changed (0 others in 119 tables); 61 forms placed: 26 differ (the 911 change's 16 and the ten N11 forms), 35 are the same; 911, 933, 9911
+  and 9933 take the emergency route, drift 0, the second publish wrote nothing; the undo (with Connor's one command) left every table and every form
+  as before. The staged way (the 9 alone, then the N11 numbers alone: 18 new rows, exactly the ten forms; then undone by republishing the version
+  before) ended in the same engine as the one change, row for row.
+- **Found by reading the first builder's work:** its proof script was a bare copy of the 911 one (the old scenario, a missing test, the wrong
+  password folder: the restore script now takes the folder); the dry-run comparison used sets and would have hidden a missing detail row, so it
+  counts; the refusal and failed-E3 stages of the 911 proof were left out here on purpose (the code paths are unchanged and the information
+  route is off in them).
+- **Cost note for Connor:** 411 is usually a per-call charge from the carrier (HTC's terms not looked up) and nothing counts it; directory
+  assistance can connect onward to a number that PhotonVox's block list never sees. Whether HTC takes any of the five as three digits is not known:
+  nothing was ever dialed to HTC from PhotonVox (the same for 988, 711, 311). DEPLOY.md has a suggested check (211 and 811, not 411, not 611).
+- **Not done:** seven-digit dialing (not wanted); a per-number switch for 411 alone (one switch for the five; a small change if wanted); a
+  toggle in the app (the Calling settings have no page there; an owner's draft edit or the operator command sets it).

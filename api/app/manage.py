@@ -36,16 +36,18 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     watch-outside <organization id>                                                 a taken-over domain: the engine's global dial plans and the domain's
                                                                                     recordings as they are now (read), kept as the baseline its drift
                                                                                     check compares them with
-    protect <organization id> <caller extension> [--outside-prefix <8|9|none> [--site <key>]] [<dial plan to retire> ...]
+    protect <organization id> <caller extension> [--outside-prefix <8|9|none> [--site <key>]] [--information <on|off>] [<dial plan to retire> ...]
                                                                                     the protections version as a dry run (reads only): the rows it
                                                                                     would write, each form people dial before and after, and 911/933
                                                                                     as the engine's dial plans would take them after it
-    protect-apply <organization id> [--outside-prefix <8|9|none> [--site <key>]] [<dial plan to retire> ...]
+    protect-apply <organization id> [--outside-prefix <8|9|none> [--site <key>]] [--information <on|off>] [<dial plan to retire> ...]
                                                                                     mark it protected (the next publish is the protections version);
                                                                                     the dial plans named are retired beside those retired before;
                                                                                     with --outside-prefix the site's outside-line digit is set (9: a
                                                                                     leading 9 is accepted everywhere, never required, and 9911 and
-                                                                                    9933 reach the emergency route) or cleared (none), in the draft
+                                                                                    9933 reach the emergency route) or cleared (none), in the draft;
+                                                                                    with --information 211, 411, 511, 611 and 811 are switched on
+                                                                                    (off: not routed; a 9 first works for them as for every route)
     protect-unretire <organization id> <dial plan> ...                              the undo of retiring them: watched again, no publish touches them
                                                                                     (they stay switched off on the engine: docs/DEPLOY.md)
     import-routes <organization id> <caller extension> <dial plan> ...             hand-built dial plans (and their details) managed exactly as
@@ -193,17 +195,17 @@ def monitor_settings(args: List[str], current: Optional[Mapping[str, Any]], trun
     return MonitorSettings.from_json(out).to_json(), given
 
 
-def protect_options(args: List[str]) -> Tuple[List[str], Optional[str], Optional[str]]:
-    """`protect` and `protect-apply`'s words after the fixed ones: the dial plans to retire, and `--outside-prefix <8|9|none>` and `--site <key>`
-    (also `--outside-prefix=9`) wherever they stand. Returns (the dial plans, the prefix or None, the site key or None); anything else that
-    starts with -- is refused, a repeated option too, and --site without a prefix."""
+def protect_options(args: List[str]) -> Tuple[List[str], Optional[str], Optional[str], Optional[bool]]:
+    """`protect` and `protect-apply`'s words after the fixed ones: the dial plans to retire, and `--outside-prefix <8|9|none>`, `--site <key>` and
+    `--information <on|off>` (also `--outside-prefix=9`) wherever they stand. Returns (the dial plans, the prefix or None, the site key or None,
+    the N11 numbers on or off or None); anything else that starts with -- is refused, a repeated option too, and --site without a prefix."""
     names: List[str] = []
     given: Dict[str, str] = {}
     it = iter(args)
     for a in it:
         if a.startswith("--"):
             key, eq, value = a.partition("=")
-            if key not in ("--outside-prefix", "--site") or key in given:
+            if key not in ("--outside-prefix", "--site", "--information") or key in given:
                 raise SystemExit(f"not an option here (or given twice): {key}")
             value = value if eq else next(it, "")
             if not value:
@@ -216,7 +218,10 @@ def protect_options(args: List[str]) -> Tuple[List[str], Optional[str], Optional
         raise SystemExit("--outside-prefix is 8, 9 or none")
     if site is not None and prefix is None:
         raise SystemExit("--site goes with --outside-prefix")
-    return names, prefix, site
+    info = given.get("--information")
+    if info not in (None, "on", "off"):
+        raise SystemExit("--information is on or off")
+    return names, prefix, site, None if info is None else info == "on"
 
 
 def _secret_line(stdin: Any, prompt: str) -> str:
@@ -752,18 +757,18 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             if cmd != "protect":
                 _not_busy(s, ps)
             i = s.get(PbxInstance, ps.instance_id)
-            rest, prefix, site = [], None, None
+            rest, prefix, site, info = [], None, None, None
             if cmd != "readopt":
-                rest, prefix, site = protect_options(list(args[2:] if cmd == "protect" else args[1:]))
+                rest, prefix, site, info = protect_options(list(args[2:] if cmd == "protect" else args[1:]))
             eng, _agent = connect(i)
             try:
                 with eng.connect() as conn:
                     if cmd == "readopt":
                         res = takeover.readopt(s, ps, i, conn)
                     elif cmd == "protect":
-                        res = takeover.protect_preview(s, ps, i, conn, rest, args[1], prefix, site)
+                        res = takeover.protect_preview(s, ps, i, conn, rest, args[1], prefix, site, info)
                     else:
-                        res = takeover.protect_apply(ps, takeover.read_domain(conn, ps.domain_name), rest, prefix, site)
+                        res = takeover.protect_apply(ps, takeover.read_domain(conn, ps.domain_name), rest, prefix, site, info)
             except takeover.TakeoverError as e:
                 raise SystemExit(str(e)) from None
             finally:
@@ -773,7 +778,8 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             else:
                 audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action=f"phone_system.{cmd.replace('-', '_')}",
                              tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id,
-                             **({"retire": rest, **({"outside_prefix": prefix, "site": res["outside_prefix"]["site"]} if prefix else {})}
+                             **({"retire": rest, **({"outside_prefix": prefix, "site": res["outside_prefix"]["site"]} if prefix else {}),
+                                   **({"information": info} if info is not None else {})}
                                 if cmd == "protect-apply" else {}))
                 s.commit()
             json.dump(res, out, indent=1, default=str)

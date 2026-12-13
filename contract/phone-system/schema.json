@@ -72,7 +72,7 @@
     },
     "Calling": {
       "additionalProperties": false,
-      "description": "What outside calls the organization may make (\u00a715). Emergency, 988 and relay services are always allowed and are not listed here.",
+      "description": "What outside calls the organization may make (\u00a715). Emergency, 988, 711 and 311 are always allowed and are not listed here.",
       "properties": {
         "national": {
           "default": true,
@@ -90,6 +90,11 @@
           },
           "title": "International",
           "type": "array"
+        },
+        "information": {
+          "default": false,
+          "title": "Information",
+          "type": "boolean"
         },
         "spend_limit_usd": {
           "default": 50,
