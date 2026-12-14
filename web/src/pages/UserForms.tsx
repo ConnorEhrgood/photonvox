@@ -104,17 +104,16 @@ export function AddUserModal({ ps, sites, save, saving, uc, canEnroll, reaches, 
         users: { ...doc.users, [key]: user },
         ...(group && doc.groups?.[group] ? { groups: { ...doc.groups, [group]: { ...doc.groups[group], members: [...doc.groups[group].members, key] } } } : {}),
       })),
-      ...(canEnroll && phoneToo ? { phone: path(`/phones/add?site=${site}&user=${key}`) } : {}),
+      ...(canEnroll ? { phoneAt: path(`/phones/add?site=${site}&user=${key}`), ...(phoneToo ? { phone: true } : {}) } : {}),
     })
   }
   // They are on the phone system: on to Add phones with them chosen, with nothing more to press (a dialog closed meanwhile does not take the person anywhere).
-  const next = flow?.spec.phone
+  const next = flow?.spec.phone ? flow.spec.phoneAt : undefined
   useEffect(() => { if (done && next) navigate(next) }, [done, next, navigate])
   const show = (p: string | null, always = false) => (tried || always ? p : null)
   return (
     <Modal title={done ? 'User added' : 'Add user'} onClose={onClose}>
-      {going ? <ChangeStatus uc={uc} variant="dialog" overview={path('/phone-system')} onDone={onClose}
-        extra={canEnroll && !flow?.spec.phone ? <Link className="ph-btn" to={path(`/phones/add?site=${site}&user=${flow!.spec.key}`)}>Add a phone for {flow!.spec.name}</Link> : undefined} />
+      {going ? <ChangeStatus uc={uc} variant="dialog" overview={path('/phone-system')} onDone={onClose} />
         : <form onSubmit={(e) => void submit(e)} noValidate>
         <p className="ph-hint">Adds one person to the phone system and puts them on the phones.</p>
         <Field id={`${id}-name`} label="Name" problem={show(problem.name)}>

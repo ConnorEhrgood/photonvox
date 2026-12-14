@@ -627,18 +627,27 @@ def _draft_and_adoption():
         return ps.draft, ps.adoption
 
 
+def _stamp():
+    with SystemSession() as s:
+        return s.execute(select(PhoneSystem)).scalar_one().draft_updated_at
+
+
 def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(client, world, instance, eng, monkeypatch):
     """Review finding: readopt replaced the draft with the importer's fresh document, which has no protections flag and no prefix, so a publish
     after it was an unprotected adopted publish: Emergency-911 and the earlier retirements back on, 9911 gone, no emergency read at all."""
     run_, enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
     change = ("--outside-prefix", "9", "Emergency-911")
+    stamp = _stamp()
     run_("protect-apply", world.a, *change)
+    assert _stamp() > stamp          # an operator change moves the draft's stamp, so a page's save-then-publish (based_on) sees it
     first = run_("publish", world.a, "911 with a 9")
     assert first["state"] == "ready" and enabled("Emergency-911") is False
     before_draft, before_adoption = _draft_and_adoption()
     site = next(iter(before_draft["sites"]))
     assert before_draft["protections"] is True and before_draft["sites"][site]["outside_prefix"] == "9"
+    stamp = _stamp()
     run_("readopt", world.a)
+    assert _stamp() > stamp
     draft, adoption = _draft_and_adoption()
     assert draft["protections"] is True and draft["sites"][site]["outside_prefix"] == "9"
     assert adoption["retire"] == before_adoption["retire"] and adoption["retired_rows"] == before_adoption["retired_rows"]

@@ -17,14 +17,15 @@ export function usersAutoFixtures(ps) {
   const edited = { ...ps.draft, users: { ...ps.draft.users, 'u-ada': { ...ps.draft.users['u-ada'], name: 'Ada Lovelace' } } }
   const withoutBen = (() => { const { 'u-ben': _b, ...rest } = ps.draft.users; return { ...ps.draft, users: rest } })()
   // The sequence: `before` until the change is saved, `after` once it is, `done` once its publish was asked for and the version `ends` (running, ready or failed).
-  const sequence = ({ before, after, done, ends, error = '', del = false }) => {
+  const sequence = ({ before, after, done, ends, error = '', del = false, lag = 0 }) => {
     let saved = false
     let posted = false
-    const answer = () => (posted && ends === 'ready' ? done : saved ? after : before)
+    let looks = 0          // `lag`: how many looks at the versions show it still being published before it ends
+    const answer = () => (posted && ends === 'ready' && looks > lag ? done : saved ? after : before)
     const t = {
       '/tenants/t1/phone-system': [200, answer],
       'POST /tenants/t1/phone-system/publish': [202, () => { posted = true; return ver(4, 'queued') }],
-      '/tenants/t1/phone-system/versions': [200, () => (posted ? [ver(4, ends, { error, ...(ends === 'ready' ? { published_at: '2026-12-14T12:01:00Z' } : {}) }), ver(3, ends === 'ready' ? 'superseded' : 'ready')] : [ver(3, 'ready')])],
+      '/tenants/t1/phone-system/versions': [200, () => (posted ? [ver(4, looks++ < lag ? 'publishing' : ends, { error, ...(ends === 'ready' ? { published_at: '2026-12-14T12:01:00Z' } : {}) }), ver(3, ends === 'ready' && looks > lag ? 'superseded' : 'ready')] : [ver(3, 'ready')])],
     }
     if (del) t['DELETE /tenants/t1/phone-system/users/u-ben'] = [200, () => { saved = true; return after }]
     else t['PUT /tenants/t1/phone-system/draft'] = [200, () => { saved = true; return after }]
@@ -45,6 +46,17 @@ export function usersAutoFixtures(ps) {
     done: () => sequence({ before: base(false), after: afterDee, done: liveDee, ends: 'ready' }),
     failed: () => sequence({ before: base(false), after: afterDee, done: liveDee, ends: 'failed',
       error: '1 of 6 checks failed; the first: inbound +17245550110; version 3 restored' }),
+    // Someone changed the phones by hand on the engine: the question first, and "Publish anyway" sends it.
+    hand: () => { const hand = { status: 'changed', drift: { checked_at: null, changed: 3, missing: 1, extra: [] } }
+      return sequence({ before: { ...base(false), ...hand }, after: { ...afterDee, ...hand }, done: liveDee, ends: 'ready' }) },
+    // A publish that was interrupted (PhotonVox stopped while it ran): the phones may hold part of it.
+    interrupted: () => sequence({ before: base(false), after: afterDee, done: liveDee, ends: 'failed',
+      error: 'publish interrupted (PhotonVox stopped while publishing it); the engine may hold part of it: publish again or undo' }),
+    // Slow ones, for the dialog closed meanwhile: the version runs for a look or two before it ends.
+    failedLate: () => sequence({ before: base(false), after: afterDee, done: liveDee, ends: 'failed', lag: 1,
+      error: '1 of 6 checks failed; the first: inbound +17245550110; refused before anything was written to the engine' }),
+    phoneSlow: () => ({ ...sequence({ before: base(false), after: afterDee, done: liveDee, ends: 'ready', lag: 1 }), '/tenants/t1/phones/setup': [200, SETUP(setupUsers)],
+      '/tenants/t1/phones/setup?site_id=s1': [200, SETUP(setupUsers)], '/tenants/t1/phones': [200, []] }),
     // Other changes were waiting: the question, then "Publish everything" done and "Save only" kept.
     others: () => sequence({ before: base(true), after: withDee(true), done: live(withDee(true).draft), ends: 'ready' }),
     // The phone tick: on the phones, then on to Add phones with the new user chosen.

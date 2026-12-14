@@ -180,8 +180,6 @@ const PAGES = [
     ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500]], {},
   { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
-  // The Users page's own flow (BUILD-LOG 2026-12-13): the list with what is not on the phones yet; Add user empty, with its errors, done (not on the phones,
-  // then on them, then publishing); Edit; Remove (allowed, for one never published, and refused four ways); the add-phone page arrived at from the dialog.
   // A user's change puts itself on the phones (BUILD-LOG 2026-12-14): Add user in each state (form, adding, on the phone system, did not go through, other changes
   // waiting: asked, sent, saved only; cannot be published yet; the phone tick going on to Add phones; the dialog closed meanwhile), then Edit and Remove.
   ['uauto-page', '/org/cedar-works/users', 'owner', [], {}, UA.done],
@@ -196,6 +194,12 @@ const PAGES = [
   ['uauto-add-phone-tick', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['click', 'checkbox', 'Also set up a phone for them']], {}, UA.phone],
   ['uauto-add-phone', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['click', 'checkbox', 'Also set up a phone for them'],
     ['clicklast', 'button', 'Add user'], ['wait', 1500], ['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {}, UA.phone],
+  ['uauto-add-hand', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 300]], {}, UA.hand],
+  ['uauto-add-hand-sent', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 300], ['clicklast', 'button', 'Publish anyway'], ['wait', 500]], {}, UA.hand],
+  ['uauto-add-interrupted', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 500]], {}, UA.interrupted],
+  ['uauto-add-closed-failed', '/org/cedar-works/users', 'owner', [...ADDU, ['key', 'Escape'], ['wait', 4500]], {}, UA.failedLate],
+  ['uauto-add-closed-done-phone', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['click', 'checkbox', 'Also set up a phone for them'],
+    ['clicklast', 'button', 'Add user'], ['key', 'Escape'], ['wait', 4500]], {}, UA.phoneSlow],
   ['uauto-add-closed', '/org/cedar-works/users', 'owner', [...ADDU, ['key', 'Escape'], ['wait', 400]], {}, UA.adding],
   ['uauto-edit-form', '/org/cedar-works/users', 'owner', ['Edit Ada Front'], {}, UA.edit],
   ['uauto-edit-done', '/org/cedar-works/users', 'owner', ['Edit Ada Front', ['fill', 'Name', 'Ada Lovelace'], ['clicklast', 'button', 'Save'], ['wait', 500]], {}, UA.edit],
@@ -204,14 +208,12 @@ const PAGES = [
   ['uauto-remove-done', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 500]], {}, UA.remove],
   ['uauto-remove-others', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 300]], {}, UA.removeOthers],
   ['uauto-remove-phone', '/org/cedar-works/users', 'owner', ['Remove Pat Pastor', ['wait', 300]], {}, UA.removePhone],
+  // The Users page's own flow (BUILD-LOG 2026-12-13), before a change put itself on the phones: the list with what is not on the phones yet; Add user empty and with its errors;
+  // Edit; Remove (allowed, for one never published, and refused four ways); the add-phone page arrived at from the dialog. Adding, editing and removing in their one-step
+  // form are the uauto rows above.
   ['users-flow-page', '/org/cedar-works/users', 'owner', [], {}, UF.page],
   ['users-flow-add-empty', '/org/cedar-works/users', 'owner', ['Add user'], {}, UF.add],
   ['users-flow-add-error', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Extension', '911'], ['clicklast', 'button', 'Add user']], {}, UF.add],
-  ['users-flow-add-done', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400]], {}, UF.add],
-  ['users-flow-add-publishing', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400],
-    ['clicklast', 'button', 'Publish to the phones now'], ['wait', 400]], {}, UF.addPublishing],
-  ['users-flow-add-published', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Cy New'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user'], ['wait', 400],
-    ['clicklast', 'button', 'Publish to the phones now'], ['wait', 7000]], {}, UF.addPublishing],
   ['users-flow-edit', '/org/cedar-works/users', 'owner', ['Edit Ada Front'], {}, UF.edit],
   ['users-flow-remove', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300]], {}, UF.removeOk],
   ['users-flow-remove-new', '/org/cedar-works/users', 'owner', ['Remove Dee Newhire', ['wait', 300]], {}, UF.removeNew],

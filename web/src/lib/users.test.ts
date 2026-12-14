@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Draft, PhoneSystemSummary, Unpublished } from '../api/types'
-import { alsoSent, directNumbers, emailProblem, otherChanges, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
+import { alsoSent, directNumbers, handEdits, emailProblem, otherChanges, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
 
 const S1 = 's1'
 const D = (users: Record<string, { name: string; extension: string; site?: string; direct_number?: string }> = {}, over: Partial<Draft> = {}): Draft => ({
@@ -163,5 +163,21 @@ describe('a save error’s field in words', () => {
     expect(fieldWords('users.u-cy.direct_number')).toBe('Direct number')
     expect(fieldWords('users.u-cy.email')).toBe('Email')
     expect(fieldWords('numbers.+1')).toBe('')
+  })
+})
+
+describe('changes made by hand on the engine', () => {
+  const base = { id: 'p', status: 'ready', domain: 'd', instance: 'i', published_version: 1, adopted: false, apps: false, draft: D(), draft_updated_at: '', problems: [] } as unknown as PhoneSystemSummary
+  const drift = (changed: number, missing: number) => ({ checked_at: null, changed, missing, extra: [] })
+  it('says nothing when the phones are as PhotonVox left them (hand-added extras are left alone and not news)', () => {
+    expect(handEdits({ ...base, drift: drift(0, 0) })).toBeNull()
+    expect(handEdits({ ...base, drift: { ...drift(0, 0), extra: [{ table: 't', uuid: 'u', label: 'x' }] } })).toBeNull()
+  })
+  it('counts what changed and what was removed, and still says it when the status is changed with no counts', () => {
+    expect(handEdits({ ...base, status: 'changed', drift: drift(3, 1) })).toBe('The phones were changed by hand on the engine (3 changes, 1 removed)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(1, 0) })).toBe('The phones were changed by hand on the engine (1 change)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(0, 2) })).toBe('The phones were changed by hand on the engine (2 removed)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(0, 0) })).toBe('The phones were changed by hand on the engine')
+    expect(handEdits({ ...base, drift: drift(2, 0) })).toBe('The phones were changed by hand on the engine (2 changes)')
   })
 })

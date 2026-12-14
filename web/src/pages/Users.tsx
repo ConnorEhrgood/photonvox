@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
@@ -47,6 +47,15 @@ export function UsersPage() {
   const [managing, setManaging] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
   const [linkError, setLinkError] = useState<string | null>(null)
+  // A version went to the phones (this page's change or its Publish button): who is on the phones, and so who the app can be set up for, has changed.
+  const livePublished = ps.data?.published_version
+  const seenPublished = useRef(livePublished)
+  useEffect(() => {
+    const was = seenPublished.current
+    seenPublished.current = livePublished
+    if (was !== undefined && livePublished !== undefined && was !== livePublished) void admin.reload()          // not the first load: the page's own reads have it
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [livePublished])
   const suggested = suggestedLinks(admin.links.data)
   const linkAll = async () => {
     setLinking(true)

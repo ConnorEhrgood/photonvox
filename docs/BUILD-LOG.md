@@ -1309,3 +1309,11 @@ Connor: "it would be nice if adding a user and phone didn't have this seemingly 
 - **Screenshots** (`node scripts/screenshots.mjs uauto`, fixtures `web/scripts/fixtures/users-autopublish.mjs`, `SHOT_SIZES=desktop,tablet,phone`) in `web/screenshots/` (git-ignored).
 - **Decisions for Connor:** Edit and Remove ask nothing extra (Save and the Remove button are the one confirm); a failed publish keeps the change in the list rather than undoing it (Publish again is offered);
   where calls ring on the table stays save-then-publish.
+
+### 2026-12-14 - the review's fixes to `ui/users-autopublish`
+
+Confirmed findings (1 high, 6 medium, 8 low) fixed on the branch (`photonvox-wt/uauto`): the page now asks before publishing over hand changes on the engine (Publish anyway / Save only / Back); a refused `draft_changed` reads the page again
+(`useLoad.read` answers what it read) so Publish now asks about what is there; a version the list does not show is looked for again, never locks the page and times out into "sent, cannot see how it went"; "the phones are as they were" is said only when the
+error says so (an interrupted publish is "may hold part of it"); problems found on the page as it was no longer hold a change that fixes them; the banner offers "Add a phone for X" instead of promising "Opening Add phones…"; the second question has no Back; the
+app column is read again after a publish; focus goes to the page's news or heading when the opener is off or gone; the banner's buttons have layout and 44px on a phone; plain reasons ("test calls did not ring where they should"); a spinner, "Close, keep going"
+and an offline note while it works; `draft_updated_at` moves on the operator paths too (readopt, protect-apply, ring reset, undo, demo seed). The screenshot script lost its stale `users-flow-add-publishing/published/add-done` rows; a Shift+Tab test that could not fail now can.

@@ -18,7 +18,9 @@ export function usePublish(base: string, ps: Loaded<PhoneSystemSummary | null>, 
   const [error, setError] = useState<string | null>(null)
   const [started, setStarted] = useState<number | null>(null)
   const inFlight = !!versions.data?.some((v) => v.state === 'queued' || v.state === 'publishing')
-  usePolling(async () => { await versions.reload(); await ps.reload() }, pollMs, inFlight)
+  // A publish this page started that the list of versions does not show (the read after it failed, or is slow): keep looking, so the page learns how it ended.
+  const unseen = started !== null && !versions.data?.some((v) => v.number === started)
+  usePolling(async () => { await versions.reload(); await ps.reload() }, pollMs, inFlight || unseen)
   /** Starts a publish. `basedOn`: the draft's `draft_updated_at` as the caller last saw it, so a draft someone else changed since is refused, not sent unseen.
    *  `quiet`: the caller shows a refusal itself (it is the answer, not also `error`). */
   const publish = async (opts: { basedOn?: string; quiet?: boolean } = {}): Promise<{ version: Version } | { error: string; code: string }> => {
@@ -30,8 +32,10 @@ export function usePublish(base: string, ps: Loaded<PhoneSystemSummary | null>, 
       return { version: v }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
+      const code = e instanceof ApiError ? String(e.data?.code ?? '') : ''
       if (!opts.quiet) setError(message)
-      return { error: message, code: e instanceof ApiError ? String(e.data?.code ?? '') : '' }
+      if (code === 'draft_changed') await ps.reload()         // the draft is not the one the caller saw: the page shows what is there now
+      return { error: message, code }
     } finally { setBusy(false) }
   }
   return { versions, inFlight, busy, error, publish, last: versions.data?.find((v) => v.number === started) ?? null, dismiss: () => setStarted(null) }

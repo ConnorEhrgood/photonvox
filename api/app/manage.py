@@ -309,7 +309,7 @@ def _demo_seed(s, name: str) -> PhoneSystem:
         raise SystemExit(f"the demo already has a phone system elsewhere ({ps.domain_name}); `demo remove` first")
     s.flush()
     _not_busy(s, ps)
-    ps.draft = doc
+    ps.draft, ps.draft_updated_at = doc, utcnow()
     return ps
 
 
@@ -423,7 +423,7 @@ def _ring_reset(s, systems: List[Tuple[PhoneSystem, List[Tuple[str, str]]]], con
         for u in (draft.get("users") or {}).values():
             if u.get("ring", "everywhere") != "everywhere":
                 u.pop("ring")
-        ps.draft = draft
+        ps.draft, ps.draft_updated_at = draft, utcnow()
         note = "where calls ring set back to everywhere: the app's gateway is being turned off"
         v = service.queue(s, ps, doc, None, OPERATOR, note)
         s.flush()
@@ -790,7 +790,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 # As the API's restore route: only a version that was published and went live is an undo's target (a failed one never did).
                 raise SystemExit(f"version {number} is {old.state}, not one that was published: nothing changed")
             _not_busy(s, ps)
-            ps.draft = old.document                 # the draft too: the next publish does not bring back what was undone
+            ps.draft, ps.draft_updated_at = old.document, utcnow()                 # the draft too: the next publish does not bring back what was undone
             v = service.queue(s, ps, old.document, None, OPERATOR, note)
             s.flush()
             audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.publish_requested",

@@ -10,7 +10,12 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   useEffect(() => {
     // A field that asked for focus (autoFocus) keeps it; otherwise the dialog itself takes it.
     if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus()
-    return () => before?.focus?.()
+    return () => {
+      before?.focus?.()
+      // What they came from may be switched off or gone by now (the button of a change still going, a row that was removed): the focus goes to the page's news about
+      // it, or to the page's heading, and never to the top of the document.
+      if (!document.activeElement || document.activeElement === document.body) (document.querySelector<HTMLElement>('[data-return-focus]') ?? document.querySelector<HTMLElement>('h1'))?.focus()
+    }
   }, [before])
   // Tab stays inside the dialog: from the last control it goes to the first, and Shift+Tab the other way. Heard on the whole page, not on the dialog: when the
   // focused control goes away or is switched off (a Publish that was pressed, a button that is busy) the browser drops the focus to the page, and the next Tab
@@ -59,7 +64,7 @@ export function PageHeader({ title, children, as: Heading = 'h1' }: { title: str
   if (Heading === 'h2' && !children) return <h2 className="ph-sr-only">{title}</h2>
   return (
     <div className="ph-page-header">
-      <Heading>{title}</Heading>
+      <Heading tabIndex={-1}>{title}</Heading>
       <div className="ph-actions">{children}</div>
     </div>
   )

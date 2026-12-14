@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Draft, PhoneSystemSummary, UserRemoval, Version } from '../api/types'
 import { PUBLISH_POLL, PublishStatus, whyNotPublishable } from '../components/publish'
+import { outcomeOf, reasonOf } from '../components/userChange'
 import { Modal } from '../components/ui'
 import { meWith, OWNER, renderApp } from '../test/helpers'
 import { AddPhonesPage } from './Phones'
@@ -20,7 +21,8 @@ const doc = (over: Partial<Draft> = {}): Draft => ({
   users: { 'u-ada': { name: 'Ada Front', site: 's1', extension: '100', email: 'ada@example.com' }, 'u-ben': { name: 'Ben Office', site: 's1', extension: '101', voicemail: true } }, ...over })
 
 /** The API as far as these pages see it: a draft, the version on the phones, versions, and what Remove is told. A publish is queued, then runs on the next look. */
-function backend(o: { draft?: Draft; published?: Draft | null; problems?: PhoneSystemSummary['problems']; removal?: Record<string, UserRemoval>; versions?: Version[]; ends?: Version['state'] } = {}) {
+function backend(o: { draft?: Draft; published?: Draft | null; problems?: PhoneSystemSummary['problems']; removal?: Record<string, UserRemoval>; versions?: Version[]; ends?: Version['state'];
+  status?: PhoneSystemSummary['status']; drift?: Partial<PhoneSystemSummary['drift']>; error?: string } = {}) {
   const s = { draft: o.draft ?? doc(), published: o.published === undefined ? doc() : o.published, versions: o.versions ?? [V(1, 'ready')], queued: false, ends: o.ends ?? 'ready', stamp: 0 }
   const users = (d: Draft | null) => d?.users ?? {}
   const unpublished = () => {
@@ -32,14 +34,14 @@ function backend(o: { draft?: Draft; published?: Draft | null; problems?: PhoneS
     return { changed: JSON.stringify(s.draft) !== JSON.stringify(s.published), other, users: Object.keys(s.draft.users ?? {}).filter((k) => JSON.stringify(was[k]) !== JSON.stringify(s.draft.users![k])),
       added: Object.keys(s.draft.users ?? {}).filter((k) => !(k in was)), removed: Object.entries(was).filter(([k]) => !(k in (s.draft.users ?? {}))).map(([key, u]) => ({ key, name: u.name, extension: u.extension })) }
   }
-  const summary = (): PhoneSystemSummary => ({ id: 'ps1', status: 'ready', domain: 'x.sip.photoninfra.xyz', instance: 'colo-a', published_version: s.published ? 1 : null, adopted: false, apps: false, draft: s.draft,
-    draft_updated_at: `2026-12-13T12:00:${String(s.stamp).padStart(2, '0')}Z`, unpublished: unpublished(), problems: o.problems ?? [], drift: { checked_at: null, changed: 0, missing: 0, extra: [] } })
+  const summary = (): PhoneSystemSummary => ({ id: 'ps1', status: o.status ?? 'ready', domain: 'x.sip.photoninfra.xyz', instance: 'colo-a', published_version: s.published ? 1 : null, adopted: false, apps: false, draft: s.draft,
+    draft_updated_at: `2026-12-13T12:00:${String(s.stamp).padStart(2, '0')}Z`, unpublished: unpublished(), problems: o.problems ?? [], drift: { checked_at: null, changed: 0, missing: 0, extra: [], ...o.drift } })
   const routes = {
     [`GET ${B}/phone-system`]: () => summary(),
     [`GET ${B}/sites`]: SITES,
     [`GET ${B}/phone-system/versions`]: () => {
       if (s.queued && s.versions[0].state === 'queued') { s.queued = false; return s.versions }              // seen once as queued, then it runs
-      if (s.versions[0]?.state === 'queued') { s.versions = [V(s.versions[0].number, s.ends, { error: s.ends === 'failed' ? 'the engine refused it' : '' }), ...s.versions.slice(1)]; if (s.ends === 'ready') s.published = s.draft }
+      if (s.versions[0]?.state === 'queued') { s.versions = [V(s.versions[0].number, s.ends, { error: s.ends === 'failed' ? (o.error ?? 'publish failed: the engine did not take the change (Photon has been told); version 1 restored') : '' }), ...s.versions.slice(1)]; if (s.ends === 'ready') s.published = s.draft }
       return s.versions
     },
     [`PUT ${B}/phone-system/draft`]: (body: unknown) => { s.draft = (body as { document: Draft }).document; s.stamp++; return summary() },
@@ -250,7 +252,7 @@ describe('what is not on the phones yet', () => {
     const { routes } = backend({ draft: doc({ users: { ...doc().users, 'u-cy': { name: 'Cy New', site: 's1', extension: '102' } } }), ends: 'failed' })
     renderApp(<UsersPage />, { routes })
     await userEvent.click(await screen.findByRole('button', { name: 'Publish' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed Version 2 did not go to the phones: the engine refused it. The Overview has the details.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed Version 2 did not go to the phones: publish failed: the engine did not take the change (Photon has been told); version 1 restored. The Overview has the details.')
     expect(screen.getByText('Not yet on the phones')).toBeInTheDocument()                           // still not there
   })
 
@@ -506,6 +508,16 @@ it('Tab wraps from a message the dialog moved the focus to, when no control come
   expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
 })
 
+it('Shift+Tab from a message with controls before it and after it steps back to the one before, not round to the last', async () => {
+  renderApp(<Modal title="Test" onClose={() => {}}><button>Before</button><p tabIndex={-1}>News</p><button>After</button></Modal>, { routes: {}, bare: true })
+  screen.getByText('News').focus()
+  await userEvent.tab({ shift: true })
+  expect(screen.getByRole('button', { name: 'Before' })).toHaveFocus()                               // wrapping to the last control would be After
+  screen.getByText('News').focus()
+  await userEvent.tab()
+  expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+})
+
 it('Tab goes back into the dialog when the focused control went away, and Shift+Tab to its last', async () => {
   renderApp(<><button>Behind</button><Modal title="Test" onClose={() => {}}><button>Two</button></Modal></>, { routes: {}, bare: true })
   screen.getByRole('button', { name: 'Behind' }).focus()                                            // as when the focused button was switched off or removed: the page has it
@@ -665,7 +677,7 @@ describe('the keyboard stays in a dialog while it works', () => {
     expect(working).toHaveTextContent('Sending it to the phones. You can close this: it keeps going, and the page shows how it ended.')
     expect(working).toHaveFocus()
     await userEvent.tab()
-    expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus()                     // the trap holds: the only controls are in the dialog
+    expect(within(dialog).getByRole('button', { name: 'Close, keep going' })).toHaveFocus()          // the trap holds: the only controls are in the dialog
     expect(screen.getByRole('button', { name: 'Add user' })).toBeDisabled()                          // and no second change is started meanwhile
     await userEvent.keyboard('{Escape}')                                                             // closing it does not stop it
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -845,10 +857,11 @@ describe('when the phones do not take it', () => {
     await press(dialog, 'Add user')
     const failed = await within(dialog).findByRole('alert')
     expect(failed).toHaveTextContent('Not on the phones It didn’t go through; the phones are as they were.')
-    expect(failed).toHaveTextContent('the engine refused it.')
+    expect(failed).toHaveTextContent('The phone system did not take the change. Photon has been told.')
+    expect(failed).not.toHaveTextContent('version 1 restored')
     expect(failed).toHaveTextContent('Cy is kept in your list, waiting to go to the phones.')
     expect(failed).toHaveFocus()
-    expect(within(failed).getByRole('link', { name: 'Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    expect(within(failed).getByRole('link', { name: 'Open the Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
     expect(s.draft.users!['u-cy']).toBeDefined()
     expect(screen.getAllByRole('alert')).toHaveLength(1)                                             // not also on the page behind
     s.ends = 'ready'
@@ -867,7 +880,7 @@ describe('when the phones do not take it', () => {
     const failed = await within(dialog).findByRole('alert')
     expect(failed).toHaveTextContent('It didn’t go through, and putting the phones back may not have worked. Photon has been told.')
     expect(failed).not.toHaveTextContent('the phones are as they were')
-    expect(failed).toHaveTextContent('publish failed: the engine did not take the change (Photon has been told).')
+    expect(failed).toHaveTextContent('The phone system did not take the change. Photon has been told.')
     expect(s.draft.users!['u-cy']).toBeDefined()
   })
 
@@ -880,7 +893,7 @@ describe('when the phones do not take it', () => {
     await press(dialog, 'Save')
     const failed = await within(dialog).findByRole('alert')
     expect(failed).toHaveTextContent('The change to Ada Front is kept, waiting to go to the phones.')
-    expect(failed.querySelectorAll('p')).toHaveLength(2)                                             // the headline and the next step: no empty reason
+    expect(failed.querySelectorAll('p')).toHaveLength(3)                                             // the headline, the next step and the Overview: no empty reason
     await press(dialog, 'Done')
     cleanup()
     const again = backend({ ends: 'failed', removal: { 'u-ben': OK } }).routes
@@ -996,7 +1009,7 @@ describe('when the phones do not take it', () => {
     renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/versions`]: [V(1, 'ready')] } })
     const dialog = await openAdd()
     await press(dialog, 'Add user')
-    expect(await within(dialog).findByRole('status')).toHaveTextContent('Waiting its turn to go to the phones.')
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('Waiting to hear how it went.')
   })
 })
 
@@ -1112,3 +1125,354 @@ function Where() {
   const l = useLocation()
   return <p data-testid="where">{l.pathname}{l.search}</p>
 }
+
+// ---- the review's findings on the one-step flow (2026-12-14) ----
+
+describe('when someone changed the phones by hand on the engine', () => {
+  const HAND = { status: 'changed' as const, drift: { changed: 3, missing: 1 } }
+  const PUT_BACK = 'The phones were changed by hand on the engine (3 changes, 1 removed). Publishing puts PhotonVox’s saved version back over them.'
+
+  it('asks before an add, naming the hand changes, and sends nothing until the person chooses', async () => {
+    const { routes, s } = backend({ ...HAND })
+    const { calls } = renderApp(<UsersPage />, { routes })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('status')).toHaveTextContent(PUT_BACK)
+    expect(calls.some((c) => c.method === 'PUT' || c.method === 'POST')).toBe(false)
+    expect(s.draft.users!['u-cy']).toBeUndefined()
+    await press(dialog, 'Publish anyway')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    expect(s.published).toBe(s.draft)
+  })
+
+  it('"Save only" keeps the change and does not publish over the hand changes', async () => {
+    const { routes, s } = backend({ ...HAND })
+    const { calls } = renderApp(<UsersPage />, { routes })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    await within(dialog).findByRole('status')
+    await press(dialog, 'Save only (publish later)')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('It goes to the phones when you publish')
+    expect(s.draft.users!['u-cy']).toBeDefined()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('asks the same way for an edit and a removal, and says both when other changes wait too', async () => {
+    const { routes } = backend({ ...HAND, draft: WAITING(), published: doc(), removal: { 'u-ben': OK } })
+    renderApp(<UsersPage />, { routes })
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Ada Front' }))
+    const edit = await screen.findByRole('dialog', { name: 'Edit Ada Front' })
+    await press(edit, 'Save')
+    const asking = await within(edit).findByRole('status')
+    expect(asking).toHaveTextContent('Publishing this also puts 2 other waiting changes on the phones')
+    expect(asking).toHaveTextContent(PUT_BACK)
+    await press(edit, 'Back')
+    await press(edit, 'Cancel')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Ben Office' }))
+    const rm = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
+    await userEvent.click(await within(rm).findByRole('button', { name: 'Remove Ben Office' }))
+    expect(await within(rm).findByRole('status')).toHaveTextContent(PUT_BACK)
+  })
+
+  it('a hand change that turned up while it was saving is told and asked about, not sent', async () => {
+    const { routes } = backend()
+    const put = routes[`PUT ${B}/phone-system/draft`] as (b: unknown) => PhoneSystemSummary
+    const { calls } = renderApp(<UsersPage />, { routes: { ...routes, [`PUT ${B}/phone-system/draft`]: (b: unknown) => ({ ...put(b), status: 'changed' as const, drift: { checked_at: null, changed: 2, missing: 0, extra: [] } }) } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The phones were changed by hand on the engine (2 changes). Nothing was sent to the phones.')
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+
+  it('says nothing about it when the phones are as PhotonVox left them', async () => {
+    const { routes } = backend()
+    renderApp(<UsersPage />, { routes })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()
+    expect(screen.queryByText(/changed by hand/)).toBeNull()
+  })
+})
+
+describe('a publish refused because the draft changed', () => {
+  it('reads the page again, so Publish now asks about what is there now and then sends it', async () => {
+    const { routes, s } = backend()
+    const post = routes[`POST ${B}/phone-system/publish`] as (b: unknown) => unknown
+    let once = true
+    const { calls } = renderApp(<UsersPage />, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: (b: unknown) => {
+      if (once) { once = false; s.draft = { ...s.draft, menus: { main: { greeting: 'Hi', options: {} } } }; s.stamp++ }          // another admin saved a menu right after this save
+      return post(b)
+    } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    const kept = await within(dialog).findByRole('alert')
+    expect(kept).toHaveTextContent('changed by someone else a moment ago')
+    const reads = calls.filter((c) => c.method === 'GET' && c.path === `${B}/phone-system`).length
+    expect(reads).toBeGreaterThanOrEqual(3)                                                           // the page read it again after the refusal
+    await press(dialog, 'Publish now')
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('Publishing this also puts 1 other waiting change on the phones: changes to menus.')
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)                                  // asked first: nothing sent unseen
+    await press(dialog, 'Publish everything')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2)
+    expect(s.published).toBe(s.draft)
+  })
+
+  it('a second Publish now press while it reads does not ask twice', async () => {
+    const { routes, s } = backend()
+    const post = routes[`POST ${B}/phone-system/publish`] as (b: unknown) => unknown
+    let once = true
+    renderApp(<UsersPage />, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: (b: unknown) => {
+      if (once) { once = false; s.stamp++ }
+      return post(b)
+    } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    await within(dialog).findByRole('alert')
+    await press(dialog, 'Publish now')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()
+  })
+})
+
+describe('a version the page cannot see right after it was sent', () => {
+  it('is looked for again, and the page does not stay locked or waiting when one read failed', async () => {
+    const { routes } = backend()
+    const versions = routes[`GET ${B}/phone-system/versions`] as () => Version[]
+    let reads = 0
+    renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/versions`]: () => {
+      reads++
+      if (reads === 2) return new Response(JSON.stringify({ detail: 'busy' }), { status: 503 })           // the read right after the publish was queued
+      return versions()
+    } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()            // found by the next look, with no reload
+    expect(reads).toBeGreaterThanOrEqual(3)
+  })
+
+  it('does not lock the page while it is unknown, and after a while says it was sent but cannot be seen, with the Overview', async () => {
+    const { routes } = backend()
+    renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/versions`]: [V(1, 'ready')] } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('Waiting to hear how it went.')
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Add user' })).toBeEnabled()                               // not locked behind a change that cannot be seen
+    const banner = await screen.findByText(/can’t see how it went/)
+    expect(banner.closest('[role]')).toHaveTextContent('Cy was sent to the phones')
+    expect(within(banner.closest('[role]') as HTMLElement).getByRole('link', { name: 'Overview' })).toHaveAttribute('href', '/org/t1/phone-system')
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByText(/can’t see how it went/)).toBeNull()
+  })
+
+  it('a change that is being published says so in the dialog when the server cannot be reached, and can be closed by a button', async () => {
+    const { routes } = backend()
+    const versions = routes[`GET ${B}/phone-system/versions`] as () => Version[]
+    let down = false
+    renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/versions`]: () => (down ? new Response('nope', { status: 502 }) : versions()),
+      [`POST ${B}/phone-system/publish`]: () => { down = true; return V(2, 'queued') } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByText(/can’t reach the server just now/)).toBeInTheDocument()
+    expect(dialog.querySelector('.ph-spinner')).not.toBeNull()
+    await press(dialog, 'Close, keep going')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('Adding Cy to the phone system…')               // the page keeps showing it
+  })
+})
+
+describe('what a failed version says about the phones', () => {
+  const failing = (error: string) => {
+    const { routes } = backend({ ends: 'failed', error })
+    return renderApp(<UsersPage />, { routes })
+  }
+  it('an interrupted publish is not reported as the phones being as they were', async () => {
+    failing('publish interrupted (PhotonVox stopped while publishing it); the engine may hold part of it: publish again or undo')
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    const failed = await within(dialog).findByRole('alert')
+    expect(failed).toHaveTextContent('It may not have gone through, and the phones may hold part of it.')
+    expect(failed).toHaveTextContent('PhotonVox was restarted while this was going to the phones.')
+    expect(failed).not.toHaveTextContent('the phones are as they were')
+    expect(failed).not.toHaveTextContent('the engine may hold')
+    expect(within(dialog).getByRole('button', { name: 'Publish again' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the engine wrote nothing', '1 of 6 checks failed; the first: inbound +17245550110; refused before anything was written to the engine'],
+    ['the previous version was put back', 'publish failed: the engine did not take the change (Photon has been told); version 3 restored'],
+    ['it removed what it wrote', 'publish failed: a number is already in use on the engine by another organization (Photon has been told); removed what it had written'],
+    ['it failed before the engine', 'not publishable: the app’s gateway was turned off'],
+    ['it could not even prepare it', 'publish failed: PhotonVox could not prepare it (Photon has been told)'],
+  ])('says the phones are as they were only when %s', async (_why, error) => {
+    failing(error)
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('It didn’t go through; the phones are as they were.')
+  })
+
+  it('an error nobody recognized is not reported as the phones being as they were', async () => {
+    failing('something new')
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('It may not have gone through, and the phones may hold part of it.')
+  })
+
+  it('says a failed test call in plain words, with a capital and a full stop', async () => {
+    failing('1 of 6 checks failed; the first: inbound +17245550110; refused before anything was written to the engine')
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    const failed = await within(dialog).findByRole('alert')
+    expect(failed).toHaveTextContent('1 of 6 test calls did not ring where they should; the first was a call in to (724) 555-0110.')
+    expect(failed).not.toHaveTextContent('checks failed')
+    expect(failed).not.toHaveTextContent('inbound')
+  })
+
+  it('turns the engine’s sentences into plain ones', () => {
+    expect(reasonOf('publish failed: the engine did not take the change (Photon has been told); version 2 restored')).toBe('The phone system did not take the change. Photon has been told.')
+    expect(reasonOf('not publishable: the app’s gateway was turned off.')).toBe('The app’s gateway was turned off.')
+    expect(reasonOf('')).toBe('')
+    expect(reasonOf('2 of 4 checks failed; the first: outbound 9115550100')).toContain('the first was the outbound call to')
+    expect(outcomeOf('')).toBe('unsure')
+    expect(outcomeOf('x; putting the previous version back failed too (Photon has been told)')).toBe('stuck')
+  })
+})
+
+describe('"Also set up a phone" when the dialog was closed meanwhile', () => {
+  it('does not say it is opening Add phones, and offers a link to it on the page', async () => {
+    const { routes } = backend()
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => { release = r })
+    const post = routes[`POST ${B}/phone-system/publish`] as () => unknown
+    renderApp(<><UsersPage /><Where /></>, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: async () => { await held; return post() } } })
+    const dialog = await openAdd('Cy New')
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Also set up a phone for them' }))
+    await press(dialog, 'Add user')
+    await within(dialog).findByText(/Adding Cy New to the phone system…/)
+    await userEvent.keyboard('{Escape}')
+    release()
+    const done = await screen.findByText('Cy New is on the phone system')
+    const banner = done.closest('[role]') as HTMLElement
+    expect(banner).not.toHaveTextContent('Opening Add phones')
+    expect(within(banner).getByRole('link', { name: 'Add a phone for Cy New' })).toHaveAttribute('href', '/org/t1/phones/add?site=s1&user=u-cy-new')
+  })
+
+  it('a person who cannot add phones is offered no link', async () => {
+    const { routes } = backend()
+    renderApp(<UsersPage />, { routes, me: view('vox.phone_system.build') })
+    const dialog = await openAdd('Cy New')
+    await press(dialog, 'Add user')
+    await within(dialog).findByText('Cy New is on the phone system')
+    expect(screen.queryByRole('link', { name: /Add a phone for/ })).toBeNull()
+  })
+})
+
+describe('the second question after a failed publish', () => {
+  it('has no Back: the change is already saved, so it cannot fall back to an empty form', async () => {
+    const { routes, s } = backend({ draft: WAITING(), published: doc(), ends: 'failed' })
+    renderApp(<UsersPage />, { routes })
+    const dialog = await openAdd('Dee Newhire')
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByRole('button', { name: 'Back' })).toBeInTheDocument()            // the first question: nothing saved yet
+    await press(dialog, 'Publish everything')
+    await within(dialog).findByRole('alert')
+    s.ends = 'failed'
+    await press(dialog, 'Publish again')
+    const again = await within(dialog).findByRole('status')
+    expect(again).toHaveTextContent('Publishing this also puts')
+    expect(within(dialog).queryByRole('button', { name: 'Back' })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Not now' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('textbox', { name: 'Name' })).toBeNull()                       // never the entry form again
+    expect(Object.values(s.draft.users!).filter((u) => u.name === 'Dee Newhire')).toHaveLength(1)
+  })
+
+  it('asks again when something else turned up between the question and the answer', async () => {
+    const { routes, s } = backend()
+    const put = routes[`PUT ${B}/phone-system/draft`] as (b: unknown) => PhoneSystemSummary
+    const { calls } = renderApp(<UsersPage />, { routes: { ...routes, [`PUT ${B}/phone-system/draft`]: (b: unknown) => {
+      const out = put(b)
+      s.draft = { ...s.draft, menus: { main: { greeting: 'Hi', options: {} } } }
+      return { ...out, unpublished: { ...out.unpublished!, other: ['menus'] } }
+    } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    await within(dialog).findByRole('alert')
+    await press(dialog, 'Publish now')
+    await within(dialog).findByRole('status')
+    s.draft = { ...s.draft, groups: { everyone: { members: ['u-ada', 'u-cy'], strategy: 'sequence' } } }       // and one more, while the question is on the screen
+    await press(dialog, 'Publish everything')
+    const more = await within(dialog).findByRole('status')
+    expect(more).toHaveTextContent('Publishing this also puts 2 other waiting changes')
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+})
+
+describe('a problem that this change fixed', () => {
+  it('does not hold the publish: it is saved first, and sent when the saved phone system has no problems', async () => {
+    const o = { problems: [{ path: 'users.u-ben.extension', code: 'x', message: 'Ben’s extension clashes' }] as PhoneSystemSummary['problems'], removal: { 'u-ben': OK } }
+    const { routes, s } = backend(o)
+    const del = routes[`DELETE ${B}/phone-system/users/u-ben`] as () => unknown
+    const { calls } = renderApp(<UsersPage />, { routes: { ...routes, [`DELETE ${B}/phone-system/users/u-ben`]: () => { o.problems = []; return del() } } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Ben Office' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Remove Ben Office' }))
+    expect(await within(dialog).findByText('Ben Office is off the phone system')).toBeInTheDocument()
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1)
+    expect(s.published).toBe(s.draft)
+  })
+
+  it('a problem the change did not fix is still said, after the save, with nothing sent', async () => {
+    const { routes, s } = backend({ problems: [{ path: 'users.u-ben.extension', code: 'x', message: 'Ben’s extension clashes' }] })
+    const { calls } = renderApp(<UsersPage />, { routes })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    const kept = await within(dialog).findByRole('alert')
+    expect(kept).toHaveTextContent('It can’t be published yet. One thing needs fixing first: Ben’s extension clashes')
+    expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()
+    expect(s.draft.users!['u-cy']).toBeDefined()
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+  })
+})
+
+describe('the PhotonVox app column after a change reaches the phones', () => {
+  it('shows the user as on the phones, not "Publish first"', async () => {
+    const { routes, s } = backend()
+    const row = (user: string, name: string, extension: string) => ({ user, name, extension, site_id: 's1', email: null, link: null, suggested: [] })
+    const links = () => ({ users: [row('u-ada', 'Ada Front', '100'), row('u-ben', 'Ben Office', '101'), ...(s.published?.users?.['u-cy'] ? [row('u-cy', 'Cy', '102')] : [])], people: [] })
+    renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/links`]: links, [`GET ${B}/devices`]: { devices: [] }, [`GET ${B}/phone-system/pairing-codes`]: { codes: [] },
+      [`GET ${B}/phone-system`]: () => ({ ...(routes[`GET ${B}/phone-system`] as () => PhoneSystemSummary)(), published_version: s.versions.filter((v) => v.state === 'ready').length }) } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    expect(await within(dialog).findByText('Cy is on the phone system')).toBeInTheDocument()
+    await press(dialog, 'Done')
+    const cy = (await screen.findByText('Cy')).closest('tr') as HTMLElement
+    await waitFor(() => expect(cy).not.toHaveTextContent('Publish first'))
+    expect(within(cy).getByRole('button', { name: 'Manage the PhotonVox app for Cy' })).toBeInTheDocument()
+  })
+})
+
+describe('where the keyboard goes when a dialog closes', () => {
+  it('goes to the page’s news when the button it came from is switched off, and to the heading when its row is gone', async () => {
+    const { routes } = backend({ removal: { 'u-ben': OK } })
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => { release = r })
+    const post = routes[`POST ${B}/phone-system/publish`] as () => unknown
+    renderApp(<UsersPage />, { routes: { ...routes, [`POST ${B}/phone-system/publish`]: async () => { await held; return post() } } })
+    const dialog = await openAdd()
+    await press(dialog, 'Add user')
+    await within(dialog).findByText(/Adding Cy to the phone system…/)
+    await userEvent.keyboard('{Escape}')
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(screen.getByRole('status'))                                      // the news on the page, which reads it out
+    release()
+    await screen.findByText('Cy is on the phone system')
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Ben Office' }))
+    const rm = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
+    await userEvent.click(await within(rm).findByRole('button', { name: 'Remove Ben Office' }))
+    await within(rm).findByText('Ben Office is off the phone system')
+    await press(rm, 'Done')
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Users' }))                  // their row is gone: the heading, not the top of the document
+  })
+})

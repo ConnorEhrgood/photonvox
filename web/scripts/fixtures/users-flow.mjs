@@ -25,7 +25,6 @@ export function usersFlowFixtures(ps) {
     page: { '/tenants/t1/phone-system': [200, withDee] },
     // Add: a fresh dialog; its errors; the success state with the user not on the phones yet; the same once they are, with the phone button on.
     add: () => publishing(clean, afterAdd(false), afterAdd(true)),
-    addPublishing: () => publishing(clean, afterAdd(false), afterAdd(true)),
     edit: { '/tenants/t1/phone-system': [200, withDee] },
     removeOk: { '/tenants/t1/phone-system': [200, withDee], '/tenants/t1/phone-system/users/u-ben/removal': [200, { ok: true, code: '', reason: '' }] },
     removeNew: { '/tenants/t1/phone-system': [200, withDee], '/tenants/t1/phone-system/users/u-dee-newhire/removal': [200, { ok: true, code: '', reason: '' }] },

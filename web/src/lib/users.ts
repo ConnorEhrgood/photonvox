@@ -115,6 +115,16 @@ export function otherChanges(ps: PhoneSystemSummary, except?: string, own = fals
   return { items, words: list([...people, ...(parts.length ? [`changes to ${list(parts)}`] : [])]) }
 }
 
+/** Whether someone changed the phone system on the engine by hand (the Overview warns about it): the sentence that says so, or null. A publish puts PhotonVox's saved
+ *  version back over those changes, so a person is told before it goes. */
+export function handEdits(ps: PhoneSystemSummary): string | null {
+  const changed = ps.drift?.changed ?? 0
+  const missing = ps.drift?.missing ?? 0
+  if (ps.status !== 'changed' && !changed && !missing) return null
+  const counts = [changed > 0 && `${changed} change${changed === 1 ? '' : 's'}`, missing > 0 && `${missing} removed`].filter(Boolean).join(', ')
+  return `The phones were changed by hand on the engine${counts ? ` (${counts})` : ''}`
+}
+
 /** Where calls still go to this user's voicemail box (a number, a menu, a ring group's next step, a door station), in words. A box that is switched off
  *  answers nothing, so the person who switches it off is told first. */
 export function voicemailUses(d: Draft, user: string): string[] {
