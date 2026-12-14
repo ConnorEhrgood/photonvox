@@ -273,7 +273,7 @@ describe('users', () => {
     await userEvent.selectOptions(ada, 'everywhere')
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
     expect(await screen.findByText('Ada Front')).toBeInTheDocument()
-    await screen.findByText(/the phones don’t get it until you publish: the Publish button above, or the Overview\./)
+    await screen.findByText(/goes to the phones when you publish: the Publish button above, or the Overview\./)
     expect(screen.queryByRole('combobox')).toBeNull()                                 // all everywhere again: the column goes
   })
 

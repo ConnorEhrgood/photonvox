@@ -1,4 +1,4 @@
-import type { Draft, DraftUser, Unpublished } from '../api/types'
+import type { Draft, DraftUser, PhoneSystemSummary, Unpublished } from '../api/types'
 import { phone } from './format'
 
 // The rules a user must meet, as the document's validation states them (api/app/document/validate.py, model.py and importer.py), so the Add and Edit
@@ -94,6 +94,35 @@ export function alsoSent(u: Unpublished | undefined, except?: string): string {
   const parts = (u.other ?? []).map((k) => PARTS[k] ?? k)
   const bits = [users.size ? `${users.size} other user ${users.size === 1 ? 'change' : 'changes'}` : '', parts.length ? `changes to ${list(parts)}` : ''].filter(Boolean)
   return bits.join(', and ')
+}
+
+/** What else waits to go to the phones besides the change a person is making to `except` (a publish sends the whole phone system), by name: who was added, changed
+ *  or removed, and which other parts differ. `items` is one entry per thing, so a count of them says how many; `words` is them as a phrase ("Dee Newhire added, and
+ *  changes to menus and numbers"). `own`: the user's own earlier waiting change counts too (an edit of someone who already had one). Null: nothing else waits. */
+export function otherChanges(ps: PhoneSystemSummary, except?: string, own = false): { items: string[]; words: string } | null {
+  const u = ps.unpublished
+  if (!u) return null
+  const name = (k: string) => ps.draft.users?.[k]?.name ?? k
+  const added = new Set(u.added)
+  const people = [
+    ...u.users.filter((k) => k !== except).map((k) => `${name(k)} ${added.has(k) ? 'added' : 'changed'}`),
+    ...u.removed.filter((r) => r.key !== except).map((r) => `${r.name} removed`),
+    ...(own && except && u.users.includes(except) ? [`earlier changes to ${name(except)}`] : []),
+  ]
+  const parts = (u.other ?? []).map((k) => PARTS[k] ?? k)
+  const items = [...people, ...parts]
+  if (!items.length) return null
+  return { items, words: list([...people, ...(parts.length ? [`changes to ${list(parts)}`] : [])]) }
+}
+
+/** Whether someone changed the phone system on the engine by hand (the Overview warns about it): the sentence that says so, or null. A publish puts PhotonVox's saved
+ *  version back over those changes, so a person is told before it goes. */
+export function handEdits(ps: PhoneSystemSummary): string | null {
+  const changed = ps.drift?.changed ?? 0
+  const missing = ps.drift?.missing ?? 0
+  if (ps.status !== 'changed' && !changed && !missing) return null
+  const counts = [changed > 0 && `${changed} change${changed === 1 ? '' : 's'}`, missing > 0 && `${missing} removed`].filter(Boolean).join(', ')
+  return `The phones were changed by hand on the engine${counts ? ` (${counts})` : ''}`
 }
 
 /** Where calls still go to this user's voicemail box (a number, a menu, a ring group's next step, a door station), in words. A box that is switched off

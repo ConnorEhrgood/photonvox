@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import compare, fusionpbx, importer
-from app.models import HeldNumber, PbxInstance, PhoneSystem, Site
+from app.models import HeldNumber, PbxInstance, PhoneSystem, Site, utcnow
 
 DENY = {
     "v_extensions": {"password"}, "v_voicemails": {"voicemail_password"}, "v_ivr_menus": {"ivr_menu_pin_number"},
@@ -146,7 +146,7 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
     managed = set(kept.get("kept") or {}) | {f"v_dialplans:{u}" for u in kept.get("retire") or []}
     extras = {k: v for k, v in proof["adoption"]["extras"].items() if k not in managed}
     document = with_draft_settings(ps.draft, proof["document"])
-    ps.adoption, ps.draft = {**proof["adoption"], "extras": extras, **kept}, document
+    ps.adoption, ps.draft, ps.draft_updated_at = {**proof["adoption"], "extras": extras, **kept}, document, utcnow()     # a publish in flight for the page sees the stamp move
     db.flush()
     return {"objects": proof["objects"], "rows": proof["rows"], "extras": proof["extras"], "understanding": proof["understanding"],
             "report": proof["report"]}
@@ -391,7 +391,7 @@ def protect_apply(ps: PhoneSystem, export: Mapping[str, Any], names: List[str], 
     if directory_assistance is not None:
         draft = with_directory_assistance(draft, directory_assistance)
     ps.adoption = _retiring(ps.adoption or {}, export, ids)
-    ps.draft = {**draft, "protections": True}
+    ps.draft, ps.draft_updated_at = {**draft, "protections": True}, utcnow()
     return {"protections": True, "retire": names,
             **({"outside_prefix": {"site": changed_site, "was": was, "now": None if outside_prefix == "none" else outside_prefix}}
                if outside_prefix is not None else {}),

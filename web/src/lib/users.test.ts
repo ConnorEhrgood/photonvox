@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Draft } from '../api/types'
-import { alsoSent, directNumbers, emailProblem, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
+import type { Draft, PhoneSystemSummary, Unpublished } from '../api/types'
+import { alsoSent, directNumbers, handEdits, emailProblem, otherChanges, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
 
 const S1 = 's1'
 const D = (users: Record<string, { name: string; extension: string; site?: string; direct_number?: string }> = {}, over: Partial<Draft> = {}): Draft => ({
@@ -118,6 +118,32 @@ describe('what else a publish sends', () => {
   })
 })
 
+describe('what else waits besides one user’s change, by name', () => {
+  const ps = (u: Partial<Unpublished> | undefined, users: Record<string, { name: string; extension: string }> = { 'u-cy': { name: 'Cy', extension: '120' }, 'u-ada': { name: 'Ada', extension: '100' } }) =>
+    ({ draft: D(users), unpublished: u && { changed: true, users: [], added: [], removed: [], ...u } }) as unknown as PhoneSystemSummary
+  it('is nothing when nothing else waits, for an API that does not say, and for the user’s own change', () => {
+    expect(otherChanges(ps(undefined))).toBeNull()
+    expect(otherChanges(ps({}))).toBeNull()
+    expect(otherChanges(ps({ users: ['u-cy'], added: ['u-cy'], other: [] }), 'u-cy')).toBeNull()
+    expect(otherChanges(ps({ removed: [{ key: 'u-cy', name: 'Cy', extension: '120' }] }), 'u-cy')).toBeNull()
+  })
+  it('names users added, changed and removed, then the parts, and counts each', () => {
+    const got = otherChanges(ps({ users: ['u-cy', 'u-ada', 'u-gone'], added: ['u-ada'], removed: [{ key: 'u-old', name: 'Old Hand', extension: '150' }], other: ['menus', 'numbers'] }), 'u-cy')!
+    expect(got.items).toEqual(['Ada added', 'u-gone changed', 'Old Hand removed', 'menus', 'numbers'])      // a user the draft no longer has is named by their key
+    expect(got.words).toBe('Ada added, u-gone changed, Old Hand removed and changes to menus and numbers')
+    expect(otherChanges(ps({ other: ['hours'] }))!.words).toBe('changes to hours')
+    expect(otherChanges(ps({ users: ['u-ada'] }))!.words).toBe('Ada changed')
+    expect(otherChanges(ps({ other: ['weird'] }))!.items).toEqual(['weird'])
+  })
+  it('counts the user’s own earlier waiting change only when asked to (an edit of someone who already has one)', () => {
+    const waiting = ps({ users: ['u-cy'] })
+    expect(otherChanges(waiting, 'u-cy')).toBeNull()
+    expect(otherChanges(waiting, 'u-cy', true)!.items).toEqual(['earlier changes to Cy'])
+    expect(otherChanges(ps({ users: ['u-ada'] }), 'u-cy', true)!.items).toEqual(['Ada changed'])        // not theirs: no "earlier"
+    expect(otherChanges(waiting, undefined, true)!.items).toEqual(['Cy changed'])
+  })
+})
+
 describe('where calls still go to a voicemail box', () => {
   const d = D({ 'u-ben': { name: 'Ben', extension: '101' } }, {
     numbers: { '+17245550100': { site: S1, open: { group: 'everyone' }, closed: { voicemail: 'u-ben' } } },
@@ -137,5 +163,21 @@ describe('a save error’s field in words', () => {
     expect(fieldWords('users.u-cy.direct_number')).toBe('Direct number')
     expect(fieldWords('users.u-cy.email')).toBe('Email')
     expect(fieldWords('numbers.+1')).toBe('')
+  })
+})
+
+describe('changes made by hand on the engine', () => {
+  const base = { id: 'p', status: 'ready', domain: 'd', instance: 'i', published_version: 1, adopted: false, apps: false, draft: D(), draft_updated_at: '', problems: [] } as unknown as PhoneSystemSummary
+  const drift = (changed: number, missing: number) => ({ checked_at: null, changed, missing, extra: [] })
+  it('says nothing when the phones are as PhotonVox left them (hand-added extras are left alone and not news)', () => {
+    expect(handEdits({ ...base, drift: drift(0, 0) })).toBeNull()
+    expect(handEdits({ ...base, drift: { ...drift(0, 0), extra: [{ table: 't', uuid: 'u', label: 'x' }] } })).toBeNull()
+  })
+  it('counts what changed and what was removed, and still says it when the status is changed with no counts', () => {
+    expect(handEdits({ ...base, status: 'changed', drift: drift(3, 1) })).toBe('The phones were changed by hand on the engine (3 changes, 1 removed)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(1, 0) })).toBe('The phones were changed by hand on the engine (1 change)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(0, 2) })).toBe('The phones were changed by hand on the engine (2 removed)')
+    expect(handEdits({ ...base, status: 'changed', drift: drift(0, 0) })).toBe('The phones were changed by hand on the engine')
+    expect(handEdits({ ...base, drift: drift(2, 0) })).toBe('The phones were changed by hand on the engine (2 changes)')
   })
 })

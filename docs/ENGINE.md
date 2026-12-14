@@ -1177,23 +1177,23 @@ which things held), `engine/scratch/hfm.py down` (everything removed). It refuse
 ## The Users page: add, edit and remove one user (2026-12-13, branch `ui/users-flow`)
 
 Connor, using Hickory Church's organization: "it doesn't seem there's an easy add user flow." Before this the Users page only imported rows pasted from a spreadsheet;
-the one-at-a-time path was hidden in Phones > Add phones ("A new user"). Nothing here reaches the engine by itself: a person changes the **draft**, and the phones get it
-at the next **publish**. The page says so (a "Not yet on the phones" mark on each user added ("Not yet on the phones") or changed ("Change not yet on the phones") since the last publish, a banner counting what waits, and a Publish
-button in the header).
+the one-at-a-time path was hidden in Phones > Add phones ("A new user"). A person changes the **draft**, and the phones get it at a **publish**. Since 2026-12-14 (branch
+`ui/users-autopublish`, "Putting a user's change on the phones itself" below) adding, editing and removing one user publishes by itself; anything else waits for the Publish
+button as before. The page says what waits (a "Not yet on the phones" mark on each user added or "Change not yet on the phones" changed since the last publish, a banner
+counting what waits, and a Publish button in the header).
 
 - **Add user** (primary button, also in the empty page; for `vox.phone_system.build`): Name, Site (chosen already when there is one), Extension (the next free number in the
   pattern the site already uses: Hickory's 100-108 and 701 suggest 109), Email, Direct number (the phone system's numbers nobody else shows), "Also add them to" a ring group
   (as the import does; `everyone` by default), voicemail box on by default. The extension is checked as it is typed against the compiler's own rules (`web/src/lib/users.ts`
   mirrors `document/validate.py` and the importer: 2-5 digits, never 0 or 9 first, no service code or 8/9 plus one, not the site's outside-line prefix, not taken by a user,
   door station or paging group) and said in words; the API checks again on save. The save is the Users page's usual draft save (`PUT /phone-system/draft`): no parallel route.
-  Then, in the same dialog: **Publish to the phones now** (the same publish as the Overview, `components/publish.tsx`, with its progress read every 3 seconds and its result:
-  waiting, publishing, on the phones with its test calls, or failed with why) and **Add a phone for <name>**, which opens Phones > Add phones with the site and the person chosen
-  (`phones/add?site=<id>&user=<key>`). That button waits for the publish: Add phones lists only users in the published phone system. A person without `vox.phone.enroll`
-  is told an admin adds the phone; a phone system with problems says why it cannot be published and links to the Overview.
-- **Edit** (row action): name, email, direct number, voicemail on or off. **The extension is not changeable here**, on purpose: a phone enrolled or adopted for it is set up
+  Then, in the same dialog, the change goes to the phones itself (below). "Also set up a phone for them" (off; shown to a person with `vox.phone.enroll`) goes on to Phones > Add
+  phones with the site and the person chosen (`phones/add?site=<id>&user=<key>`) as soon as the user is on the phones (Add phones lists only users in the published phone system,
+  so it waits for the publish, with nothing to press); without the tick, the result offers **Add a phone for <name>**.
+- **Edit** (row action; Save is the one confirm): name, email, direct number, voicemail on or off. **The extension is not changeable here**, on purpose: a phone enrolled or adopted for it is set up
   for that number and would have to be re-provisioned; the dialog says to add a new user and remove this one.
-- **Remove** (row action): the dialog first asks `GET /phone-system/users/{key}/removal`, then says what the next publish does (the extension and voicemail box are deleted
-  and the number can be used again; for a user never published, nothing on the phones changes). `DELETE /phone-system/users/{key}` takes the user out of the draft and refuses
+- **Remove** (row action; the button in the dialog is the one confirm): the dialog first asks `GET /phone-system/users/{key}/removal`, then says what pressing it does (the extension and
+  voicemail box are deleted from the phones and the number can be used again; for a user never put on the phones, nothing on the phones changes). `DELETE /phone-system/users/{key}` takes the user out of the draft and refuses
   (409, with a sentence; `phones/rules.py` `user_removal_refusal`, a critical module): an extension that was there before PhotonVox (`enroll.original_extension`: Hickory's
   100-108 and 701), a safety line (`is_safety`), a user with a phone (added here or adopted: "Remove the phone first", linking to Phones), a user the draft still names (the
   compiler's own `unknown_user` and `unknown_voicemail` for the draft without them, minus what it already found, said as "the ring group “everyone”", "the number “+1…”", "the menu",
@@ -1203,5 +1203,28 @@ button in the header).
   published), `protections` left out as it is Photon staff's.
 - **A publish asks again** (`service.dropped_refusal`, in `_queue` and in the worker's `_publish`): a version that drops a user the live one has is refused while a phone (not being removed) is on them or their box holds messages;
   a phone is not added for a user taken off the page and not yet published. A draft save may carry `based_on` and is refused (409) when the draft changed since. A user never published leaves their ring groups with Remove.
+- **Putting a user's change on the phones itself** (2026-12-14, `ui/users-autopublish`; Connor: "it would be nice if adding a user and phone didn't have this seemingly extra step of
+  actually publishing"). Add, Edit and Remove save and then publish, in the same dialog (`components/userChange.tsx`, a hook the page owns, `useUserChange`): the same publish as the
+  header button and the Overview (`usePublish`, never a second path), the same refusals, the same automatic put-back. No new setting. The one API change is that `POST /phone-system/publish`
+  takes an optional `{based_on}` (the draft's `draft_updated_at`), refused 409 `draft_changed` if the draft moved since, so a change someone else saves between the page's save and its publish is
+  never sent unseen (the save already carries `based_on`: two people cannot overwrite each other; tests in `tests/api/test_users_flow.py`, role and organization checks included). Every change to the draft moves `draft_updated_at`, the operator paths too (readopt, protect-apply, the app gateway's ring reset, undo, the demo seed); only the transient in-memory draft of a dry run does not.
+  - **Progress and result are said in the dialog** in words (no "publish", "draft" or "compile" for this path): "Adding Dee to the phone system…" with what it is doing (saving, waiting its turn,
+    sending to the phones and checking with test calls), then "Dee is on the phone system" with the extension and the test calls, or a failure. The news takes the focus and is a
+    `role=status`; a failure is a `role=alert`. Buttons are 44px on a phone. While it works the dialog shows a spinner and a **Close, keep going** button, and says "can't reach the server just
+    now" if reading the versions fails. A version the page does not see in the list right after the publish was queued is looked for again (the publish polls while its version is unknown), the page is not locked meanwhile, and after about
+    30 seconds it says it was sent but cannot be seen, with the Overview. When the page's change reaches the phones the app column is read again ("Publish first" goes away).
+  - **A failure** says "It didn't go through; the phones are as they were." only when the version's error carries what `_fail` records: "version N restored", "removed what it had written",
+    "refused before anything was written", or a failure before the engine was reached (`not publishable`, `not published`, `publish failed`). When putting them back failed too it says so ("putting the phones back may not
+    have worked. Photon has been told."). An interrupted publish (`recover_interrupted`: PhotonVox stopped while it ran; nothing was put back) and any sentence nobody recognized say "It may not have gone through, and the phones may hold part of it", never "as they were".
+    The reason is in plain words (a failed test call is "1 of 6 test calls did not ring where they should; the first was a call in to (724) 555-0110."). The change is kept in the list as waiting, with **Publish again**
+    and a link to the Overview. A publish the API refuses before it starts (a version already running, a phone or messages under a removed user, access limited to some sites, `draft_changed`) is "saved, but not on the phones yet" with the
+    API's own sentence and **Publish now** where it can help; after `draft_changed` the page reads the phone system again, and **Publish now** reads it again once more and asks about what is there now.
+  - **Other waiting changes are never sent silently.** Before saving, the page reads `unpublished` (other users added, changed or removed, by name; `other`: menus, numbers, ring groups...; for an
+    edit, the user's own earlier waiting change) and, if anything besides this change waits, asks: "Publishing this also puts N other waiting changes on the phones: ..." with **Publish everything**,
+    **Save only (publish later)** and **Back**. After the save the same is read again from its answer: anything not agreed to stops the publish. A phone system with problems, or a version
+    running, saves and says why it cannot go yet (a problem found on the page as it was does not hold it: the publish decides on the phone system as the save leaves it, so a change that fixes the problem goes). **Hand changes on the engine** (`status: changed`, or drift changed or missing, the Overview's own warning) are asked about the same way: "The phones were changed by hand on the engine (3 changes, 1 removed). Publishing puts PhotonVox's saved version back over them." with **Publish anyway**, **Save only** and **Back**; a publish never overwrites them unasked. The second question (a saved change being published after all) has no Back, since the change is saved, and reads the phone system again when answered, so anything new since the question is asked about too. A person limited to some sites whose publish the API refuses (`not_allowed_change`) is told to ask an admin of the whole organization.
+  - **Closing the dialog does not stop it.** The change lives on the page, not the dialog: Escape or Close while it runs leaves a status on the page (and Edit, Remove, Add and Publish off meanwhile);
+    a save refused after the dialog closed is a banner too. The phone tick does not take a person away from the page they closed.
+  - **Still by hand:** where calls ring (the selector in the table), imports, and everything outside the Users page; the header Publish and the Overview's keep working, and a "Not yet on the phones" banner says what waits.
 - **Not done:** removing a published user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
   extension; the removal of a published user whose box cannot be read is allowed (as in a phone's removal).

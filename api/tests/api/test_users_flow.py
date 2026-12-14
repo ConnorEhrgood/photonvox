@@ -276,6 +276,33 @@ def test_a_save_from_a_page_that_is_out_of_date_is_refused_and_one_that_is_curre
     assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200      # without it: as before
 
 
+def test_a_publish_that_names_the_draft_it_was_shown_is_refused_when_the_draft_changed_since(client, world, built, connect):
+    """The Users page saves a user and publishes in one go: a change someone else saved between the two must not go to the phones unseen."""
+    mine = add(client, built, "u-cy", "Cy New", "120", world.a1)
+    add(client, built, "u-dee", "Dee Two", "121", world.a1)                      # someone else's change, after the page's save
+    late = client.post(f"{built}/phone-system/publish", headers=auth("tech"), json={"based_on": mine["draft_updated_at"]})
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "draft_changed" and "Nothing was published" in late.json()["detail"]["detail"]
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json() == []                  # nothing was queued
+    fresh = summary(client, built)
+    ok = client.post(f"{built}/phone-system/publish", headers=auth("tech"), json={"based_on": fresh["draft_updated_at"]})
+    assert ok.status_code == 202 and run(connect) == 1
+    assert {"u-cy", "u-dee"} <= set(summary(client, built)["draft"]["users"]) and summary(client, built)["unpublished"]["changed"] is False
+    again = add(client, built, "u-eve", "Eve Three", "122", world.a1)
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech"), json={"based_on": None}).status_code == 202       # none named: as it always was
+    assert again["unpublished"]["added"] == ["u-eve"]
+
+
+def test_a_publish_naming_a_draft_is_for_people_who_may_build_in_their_own_organization(client, world, built):
+    stamp = summary(client, built)["draft_updated_at"]
+    body = {"based_on": stamp}
+    assert client.post(f"{built}/phone-system/publish", headers=auth("a-user"), json=body).status_code == 403            # not a builder
+    assert client.post(f"{built}/phone-system/publish", headers=auth("b-owner"), json=body).status_code in (403, 404)      # another organization
+    assert client.post(f"{built}/phone-system/publish", headers=auth("stranger"), json=body).status_code in (403, 404)
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json() == []
+    limited = client.post(f"{built}/phone-system/publish", headers=auth("a-admin-s1"), json=body)           # limited to one site: the draft also holds the whole organization's parts
+    assert limited.status_code == 403 and limited.json()["detail"]["code"] == "not_allowed_change"
+
+
 def test_a_stale_page_cannot_bring_back_a_user_removed_elsewhere(client, world, built, through):
     add(client, built, "u-cy", "Cy New", "120", world.a1)
     page = summary(client, built)

@@ -1293,3 +1293,27 @@ The review of the branch (confirmed findings: 3 medium for correctness, 4 medium
 
 Merged `ui/users-flow` into main at d3d50e4 (`photonvox-wt/uflowland`). Nothing deployed. Tests: the whole API suite **2746 passed, 10 skipped** (`VOX_TEST_PROJECT=photonvox-test-uflowland`, with coverage), every critical module at 100%;
 the web suite 688 passed, `tsc -b` and `npm run build` clean. Two existing tests set up a published user who was not in the draft (now the Remove state, which the Phones page refuses); they put the user in the draft too.
+
+## 2026-12-14 - A user's change puts itself on the phones (branch `ui/users-autopublish`, from main at 9f7de83; not merged, not deployed)
+
+Connor: "it would be nice if adding a user and phone didn't have this seemingly extra step of actually publishing. Is there some way to make that seamless?" then "Please do". Built in
+`photonvox-wt/uauto`. Production (CT 600, the production Vox app, PhotonID, DNS, GDMS, CT 610) was not touched; LXC 800 got only the test project `photonvox-test-uauto`. Design: ENGINE.md
+"The Users page", "Putting a user's change on the phones itself".
+
+- **Web:** Add user, Edit and Remove save and publish in the one dialog with progress and a plain result (`components/userChange.tsx`; the state lives on the page so a closed dialog does not abandon
+  it). "Also set up a phone for them" (off) goes on to Add phones with the site and user chosen. Other waiting changes (users by name, menus, numbers...) are asked about before anything is sent:
+  Publish everything, Save only, or Back. A failure says the phones are as they were. The header Publish, the banner and the Overview stay for everything else. `useDraft` gains `save`
+  (the summary or the sentence), `usePublish.publish` takes `{basedOn, quiet}` and answers, and the dialog's Tab trap now wraps from a message the focus was moved to.
+- **API:** one change, `POST /phone-system/publish` takes an optional `{based_on}` and refuses 409 `draft_changed` when the draft moved (closes the window between the page's save and its publish);
+  nothing else, no setting. Tests: `tests/api/test_users_flow.py` (the refusal, the fresh stamp going through, no stamp as before, role and organization checks).
+- **Screenshots** (`node scripts/screenshots.mjs uauto`, fixtures `web/scripts/fixtures/users-autopublish.mjs`, `SHOT_SIZES=desktop,tablet,phone`) in `web/screenshots/` (git-ignored).
+- **Decisions for Connor:** Edit and Remove ask nothing extra (Save and the Remove button are the one confirm); a failed publish keeps the change in the list rather than undoing it (Publish again is offered);
+  where calls ring on the table stays save-then-publish.
+
+### 2026-12-14 - the review's fixes to `ui/users-autopublish`
+
+Confirmed findings (1 high, 6 medium, 8 low) fixed on the branch (`photonvox-wt/uauto`): the page now asks before publishing over hand changes on the engine (Publish anyway / Save only / Back); a refused `draft_changed` reads the page again
+(`useLoad.read` answers what it read) so Publish now asks about what is there; a version the list does not show is looked for again, never locks the page and times out into "sent, cannot see how it went"; "the phones are as they were" is said only when the
+error says so (an interrupted publish is "may hold part of it"); problems found on the page as it was no longer hold a change that fixes them; the banner offers "Add a phone for X" instead of promising "Opening Add phones…"; the second question has no Back; the
+app column is read again after a publish; focus goes to the page's news or heading when the opener is off or gone; the banner's buttons have layout and 44px on a phone; plain reasons ("test calls did not ring where they should"); a spinner, "Close, keep going"
+and an offline note while it works; `draft_updated_at` moves on the operator paths too (readopt, protect-apply, ring reset, undo, demo seed). The screenshot script lost its stale `users-flow-add-publishing/published/add-done` rows; a Shift+Tab test that could not fail now can.

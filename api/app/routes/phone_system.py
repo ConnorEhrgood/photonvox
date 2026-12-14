@@ -194,10 +194,20 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
     return _summary(db, ps)
 
 
+class PublishIn(BaseModel):
+    # The draft's `draft_updated_at` as the page last saw it: when it is sent and the draft has changed since, nothing is queued (409 `draft_changed`). The Users page
+    # saves a user and publishes in one go, and a change someone else saved between the two must not go to the phones unseen. Absent: publishes the draft as it is.
+    based_on: Optional[str] = None
+
+
 @router.post("/phone-system/publish", status_code=202)
-def publish_draft(ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+def publish_draft(body: Optional[PublishIn] = None, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
+                  connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """Queue the draft for publishing. Refused while it has problems or another version is still being published."""
     ps = _ps(db, ctx)
+    if body is not None and body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else a moment ago. "
+                            "Nothing was published: look at what is waiting, then publish again."})
     return _queue(db, ctx, ps, ps.draft, "", connect)
 
 

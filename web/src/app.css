@@ -60,6 +60,12 @@
 .pv-row-actions .ph-btn + .ph-btn { margin-top: 0.25rem; }
 .pv-publish { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.75rem 0; }
 .pv-notyet-banner { margin: 0.75rem 0; }
+/* What a change to a user says on the page, when its dialog was closed meanwhile (components/userChange.tsx). */
+.pv-change .pv-change-head { margin: 0 0 0.5rem; }
+.pv-change .pv-change-head .ph-spinner { vertical-align: -0.15em; margin-right: 0.35rem; }
+.pv-change p { margin: 0 0 0.5rem; }
+.pv-change-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.ph-page-header h1:focus, .ph-page-header h2:focus { outline: none; }
 
 /* Where a user's calls ring (pages/Users.tsx): a compact select in its table cell, and the app-only note on its own line under it. */
 .pv-ring { padding: 0.3rem 0.5rem; font-size: 0.9rem; max-width: 10.5rem; }
@@ -83,6 +89,9 @@
   /* A dialog's buttons stack, the main one on top, instead of squeezing into columns of four short lines. */
   .ph-modal-footer { flex-direction: column-reverse; align-items: stretch; }
   .ph-modal-footer .ph-btn { width: 100%; }
+  /* The page's own news about a change, with the same size of buttons and links as the dialog. */
+  .pv-change-actions .ph-btn { min-height: 44px; }
+  .pv-change-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* The customer dashboard (pages/Dashboard.tsx). Calls are coloured by kind; status uses photon-ui's severities and edges. */

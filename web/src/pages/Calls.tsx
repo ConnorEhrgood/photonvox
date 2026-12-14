@@ -296,7 +296,7 @@ function Keypad({ onKey }: { onKey: (k: string) => void }) {
 
 type Directory = Loaded<{ people: DirectoryEntry[] } | null>
 /** A call on another organization's line (a person linked in two) transfers by number only: this page has this organization's people. */
-const NO_DIRECTORY: Directory = { data: null, error: null, loading: false, reload: async () => undefined }
+const NO_DIRECTORY: Directory = { data: null, error: null, loading: false, reload: async () => undefined, read: async () => null }
 
 function CallCard({ c, calling, now, onTransfer }: { c: LiveCall; calling: Calling; now: number; onTransfer: () => void }) {
   const hub = calling.hub
