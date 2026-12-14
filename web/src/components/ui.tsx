@@ -24,8 +24,11 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       const last = items[items.length - 1]
       const at = document.activeElement
       if (!first) { e.preventDefault(); box.focus(); return }
-      if (!box.contains(at) || (e.shiftKey && (at === first || at === box))) { e.preventDefault(); (e.shiftKey ? last : first).focus() }
-      else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus() }
+      // Where focus is, there may be no control after it (or before it): it is on the last (first) one, or on a part of the dialog that takes focus but is not
+      // itself reached by Tab (a message the dialog moved the focus to). Then Tab wraps.
+      const none = (where: number) => !items.some((i) => at !== i && !!(at!.compareDocumentPosition(i) & where))
+      if (!box.contains(at) || (e.shiftKey && (at === first || at === box || none(Node.DOCUMENT_POSITION_PRECEDING)))) { e.preventDefault(); (e.shiftKey ? last : first).focus() }
+      else if (!e.shiftKey && (at === last || none(Node.DOCUMENT_POSITION_FOLLOWING))) { e.preventDefault(); first.focus() }
     }
     document.addEventListener('keydown', trap)
     return () => document.removeEventListener('keydown', trap)

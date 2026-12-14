@@ -23,6 +23,7 @@ import { phonesAddFixtures } from './fixtures/phones-add.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
+import { usersAutoFixtures } from './fixtures/users-autopublish.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
 const API = 'http://api.test'
@@ -81,6 +82,7 @@ const PHONE_SYSTEM = {
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } } },
   problems: [], drift: { checked_at: new Date().toISOString(), changed: 0, missing: 0, extra: [] },
 }
+const UA = usersAutoFixtures(PHONE_SYSTEM)                            // a user's change putting itself on the phones (BUILD-LOG 2026-12-14)
 const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user (BUILD-LOG 2026-12-13)
 const ver = (number, state, o = {}) => ({ number, state, note: '', error: '', created_by: 'Tom Tech', created_at: '2026-11-13T12:00:00Z',
   published_at: '2026-11-13T12:01:00Z', checks: { passed: 6, total: 6, failed: [] }, ...o })
@@ -146,6 +148,7 @@ const LINKS = {
 const ENROLLED = { enrolled: [['t1', 'u-ben', THIS_BROWSER]], presence: QUIET }
 const DANA = { number: '+17245550199', name: 'Dana Whitfield' }
 
+const ADDU = ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['clicklast', 'button', 'Add user']]     // Add user, filled in and pressed
 // [file name, route, who]
 const PAGES = [
   ['login', '/login', 'signedout'], ['pending', '/', 'pending'], ['noaccess', '/', 'noaccess'],
@@ -179,6 +182,28 @@ const PAGES = [
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   // The Users page's own flow (BUILD-LOG 2026-12-13): the list with what is not on the phones yet; Add user empty, with its errors, done (not on the phones,
   // then on them, then publishing); Edit; Remove (allowed, for one never published, and refused four ways); the add-phone page arrived at from the dialog.
+  // A user's change puts itself on the phones (BUILD-LOG 2026-12-14): Add user in each state (form, adding, on the phone system, did not go through, other changes
+  // waiting: asked, sent, saved only; cannot be published yet; the phone tick going on to Add phones; the dialog closed meanwhile), then Edit and Remove.
+  ['uauto-page', '/org/cedar-works/users', 'owner', [], {}, UA.done],
+  ['uauto-add-form', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1']], {}, UA.adding],
+  ['uauto-add-adding', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 500]], {}, UA.adding],
+  ['uauto-add-done', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 500]], {}, UA.done],
+  ['uauto-add-failed', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 500]], {}, UA.failed],
+  ['uauto-add-others', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 300]], {}, UA.others],
+  ['uauto-add-others-sent', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 300], ['clicklast', 'button', 'Publish everything'], ['wait', 500]], {}, UA.others],
+  ['uauto-add-others-saved', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 300], ['clicklast', 'button', 'Save only (publish later)'], ['wait', 500]], {}, UA.others],
+  ['uauto-add-blocked', '/org/cedar-works/users', 'owner', [...ADDU, ['wait', 500]], {}, UA.blocked],
+  ['uauto-add-phone-tick', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['click', 'checkbox', 'Also set up a phone for them']], {}, UA.phone],
+  ['uauto-add-phone', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's1'], ['click', 'checkbox', 'Also set up a phone for them'],
+    ['clicklast', 'button', 'Add user'], ['wait', 1500], ['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {}, UA.phone],
+  ['uauto-add-closed', '/org/cedar-works/users', 'owner', [...ADDU, ['key', 'Escape'], ['wait', 400]], {}, UA.adding],
+  ['uauto-edit-form', '/org/cedar-works/users', 'owner', ['Edit Ada Front'], {}, UA.edit],
+  ['uauto-edit-done', '/org/cedar-works/users', 'owner', ['Edit Ada Front', ['fill', 'Name', 'Ada Lovelace'], ['clicklast', 'button', 'Save'], ['wait', 500]], {}, UA.edit],
+  ['uauto-edit-failed', '/org/cedar-works/users', 'owner', ['Edit Ada Front', ['fill', 'Name', 'Ada Lovelace'], ['clicklast', 'button', 'Save'], ['wait', 500]], {}, UA.editFailed],
+  ['uauto-remove-confirm', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300]], {}, UA.remove],
+  ['uauto-remove-done', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 500]], {}, UA.remove],
+  ['uauto-remove-others', '/org/cedar-works/users', 'owner', ['Remove Ben Office', ['wait', 300], ['clicklast', 'button', 'Remove Ben Office'], ['wait', 300]], {}, UA.removeOthers],
+  ['uauto-remove-phone', '/org/cedar-works/users', 'owner', ['Remove Pat Pastor', ['wait', 300]], {}, UA.removePhone],
   ['users-flow-page', '/org/cedar-works/users', 'owner', [], {}, UF.page],
   ['users-flow-add-empty', '/org/cedar-works/users', 'owner', ['Add user'], {}, UF.add],
   ['users-flow-add-error', '/org/cedar-works/users', 'owner', ['Add user', ['fill', 'Extension', '911'], ['clicklast', 'button', 'Add user']], {}, UF.add],
@@ -261,6 +286,7 @@ try {
       await page.waitForTimeout(700)
       for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
         if (Array.isArray(step) && step[0] === 'wait') await page.waitForTimeout(step[1])
+        else if (Array.isArray(step) && step[0] === 'key') { await page.keyboard.press(step[1]); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'clicklast') { await page.getByRole(step[1], { name: step[2], exact: true }).last().click(); await page.waitForTimeout(300) }
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }

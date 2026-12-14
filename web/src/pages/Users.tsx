@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath, useTenant } from '../auth/TenantContext'
-import type { DraftSite, DraftUser, ImportRow, LinkBody, Linked, Ring, Site, Unpublished } from '../api/types'
+import type { DraftSite, DraftUser, ImportRow, LinkBody, Linked, PhoneSystemSummary, Ring, Site, Unpublished } from '../api/types'
 import { useDraft } from '../components/draft'
 import { PublishStatus, usePublish, whyNotPublishable } from '../components/publish'
+import { ChangeStatus, useUserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { plural } from '../lib/format'
 import { alsoSent } from '../lib/users'
@@ -32,15 +33,16 @@ export function UsersPage() {
   const { api } = useAuth()
   const { current, can } = useTenant()
   const base = `/tenants/${current!.id}`
-  const { ps, change, saving, error, canBuild } = useDraft()
+  const { ps, change, save, saving, error, canBuild } = useDraft()
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
   const path = useOrgPath()
   const pub = usePublish(base, ps)
+  const uc = useUserChange(ps, pub)
   const [importing, setImporting] = useState(false)
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  // The user being removed, as they were when Remove was pressed: the dialog goes on showing the change after they are out of the list.
+  const [removing, setRemoving] = useState<{ id: string; user: DraftUser; published: boolean } | null>(null)
   const admin = useAppAdmin(can('vox.phone.enroll'), base)
   const [managing, setManaging] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
@@ -73,6 +75,18 @@ export function UsersPage() {
   const changed = new Set(waiting?.users ?? [])
   const whyNot = ps.data ? whyNotPublishable(ps.data, pub.inFlight) : null
   const dialog = adding || importing || editing !== null || removing !== null
+  // The dialog of a change that is still going can be closed: the change carries on and the page shows how it goes (below), so nothing is abandoned silently.
+  const closeDialog = () => { uc.close(); setAdding(false); setEditing(null); setRemoving(null) }
+  const open = (go: () => void) => { uc.reset(); go() }
+  /** Taking a user out of the draft, and the phone system as it is then (the DELETE answers with it, but not through the client's `del`). */
+  const removeUser = (key: string) => async (): Promise<{ summary: PhoneSystemSummary } | { error: string }> => {
+    try {
+      await api.del(`${base}/phone-system/users/${key}`)
+      const summary = await api.get<PhoneSystemSummary>(`${base}/phone-system`)
+      await ps.reload()
+      return { summary }
+    } catch (e) { return { error: e instanceof Error ? e.message : String(e) } }
+  }
   const setRing = (id: string, u: DraftUser, ring: Ring) => change((d) => ({ ...d, users: { ...d.users, [id]: { ...u, ring } } }))
   return (
     <>
@@ -84,22 +98,22 @@ export function UsersPage() {
         )}
         {ps.data && canBuild && <button className="ph-btn ph-btn-secondary" onClick={() => setImporting(true)}>Import users</button>}
         {ps.data && canBuild && waiting?.changed && (
-          <button className="ph-btn ph-btn-secondary" disabled={pub.busy || !!whyNot} onClick={() => void pub.publish()}>{pub.busy ? 'Publishing…' : 'Publish'}</button>
+          <button className="ph-btn ph-btn-secondary" disabled={pub.busy || uc.working || !!whyNot} onClick={() => void pub.publish()}>{pub.busy ? 'Publishing…' : 'Publish'}</button>
         )}
-        {ps.data && canBuild && <button className="ph-btn" onClick={() => setAdding(true)}>Add user</button>}
+        {ps.data && canBuild && <button className="ph-btn" disabled={uc.working} onClick={() => open(() => setAdding(true))}>Add user</button>}
       </PageHeader>
       <ErrorText>{ps.error}</ErrorText>
       <ErrorText>{linkError}</ErrorText>
       <ErrorText>{pub.error}</ErrorText>
-      <PublishStatus version={pub.last} onDismiss={pub.dismiss} />
-      {notice && <div className="ph-banner ph-banner-info pv-notice" role="status">{notice} <button className="ph-btn ph-btn-ghost ph-btn-sm" onClick={() => setNotice(null)}>Dismiss</button></div>}
-      {ps.data && waiting?.changed && !pub.last && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} overview={path('/phone-system')} />}
+      {!dialog && uc.view && <ChangeStatus uc={uc} variant="banner" overview={path('/phone-system')} onDone={uc.reset} />}
+      <PublishStatus version={uc.owns(pub.last) ? null : pub.last} onDismiss={pub.dismiss} />
+      {ps.data && waiting?.changed && !pub.last && !uc.working && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} overview={path('/phone-system')} />}
       {ps.loading && !ps.data && <Loading what="users" />}
       {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
       {ps.data && users.length === 0 && (
         <div className="ph-empty">
           <p>No users yet. {canBuild ? 'Add the first one, or import them by pasting rows from a spreadsheet.' : 'Someone who can build the phone system adds them.'}</p>
-          {canBuild && <button className="ph-btn" onClick={() => setAdding(true)}>Add user</button>}
+          {canBuild && <button className="ph-btn" disabled={uc.working} onClick={() => open(() => setAdding(true))}>Add user</button>}
         </div>
       )}
       {users.length > 0 && (
@@ -133,8 +147,8 @@ export function UsersPage() {
                   {canBuild && (
                     <td data-label="" className="pv-row-actions">
                       {reaches(current!.scope, u.site) ? <>
-                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Edit ${u.name}`} onClick={() => { setNotice(null); setEditing(id) }}>Edit</button>
-                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving} aria-label={`Remove ${u.name}`} onClick={() => { setNotice(null); setRemoving(id) }}>Remove</button>
+                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving || uc.working} aria-label={`Edit ${u.name}`} onClick={() => open(() => setEditing(id))}>Edit</button>
+                        <button className="ph-btn ph-btn-sm ph-btn-ghost" disabled={saving || uc.working} aria-label={`Remove ${u.name}`} onClick={() => open(() => setRemoving({ id, user: u, published: !added.has(id) }))}>Remove</button>
                       </> : <span className="ph-hint">Not at your sites</span>}
                     </td>
                   )}
@@ -143,27 +157,22 @@ export function UsersPage() {
             </tbody>
           </table>
           {!dialog && <ErrorText>{error}</ErrorText>}
-          <p className="ph-hint">What you change here is saved, but the phones don’t get it until you publish: the Publish button above, or the Overview.
-            {ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
+          <p className="ph-hint">Adding, editing or removing a user goes to the phones as soon as you confirm it. Where calls ring is saved, and goes to the phones when you publish:
+            the Publish button above, or the Overview.{ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
           {waiting && waiting.removed.length > 0 && (
             <p className="ph-hint">Removed, and still on the phones until you publish: {waiting.removed.map((r) => `${r.name} (${r.extension})`).join(', ')}.</p>
           )}
         </div>
       )}
       {adding && ps.data && (
-        <AddUserModal ps={ps.data} sites={sites.data ?? []} change={change} saving={saving} error={error} pub={pub} canEnroll={can('vox.phone.enroll')}
-          reaches={(site) => reaches(current!.scope, site)} wholeOrg={'all' in current!.scope} onClose={() => setAdding(false)} />
+        <AddUserModal ps={ps.data} sites={sites.data ?? []} save={save} saving={saving} uc={uc} canEnroll={can('vox.phone.enroll')}
+          reaches={(site) => reaches(current!.scope, site)} wholeOrg={'all' in current!.scope} onClose={closeDialog} />
       )}
       {editing !== null && ps.data?.draft.users?.[editing] && (
-        <EditUserModal id={editing} user={ps.data.draft.users[editing]} draft={ps.data.draft} change={change} saving={saving} error={error}
-          onClose={() => setEditing(null)} />
+        <EditUserModal id={editing} user={ps.data.draft.users[editing]} draft={ps.data.draft} save={save} saving={saving} uc={uc} onClose={closeDialog} />
       )}
-      {removing !== null && ps.data?.draft.users?.[removing] && (
-        <RemoveUserModal base={base} id={removing} user={ps.data.draft.users[removing]} published={!added.has(removing)} onClose={() => setRemoving(null)}
-          onRemoved={async () => {
-            setNotice(`${ps.data!.draft.users![removing].name} is taken off this list. ${added.has(removing) ? 'Nothing on the phones changes.' : 'Their extension is deleted from the phones when you publish.'}`)
-            setRemoving(null); await ps.reload()
-          }} />
+      {removing !== null && (
+        <RemoveUserModal base={base} id={removing.id} user={removing.user} published={removing.published} uc={uc} remove={removeUser(removing.id)} onClose={closeDialog} />
       )}
       {managed && <AppModal admin={admin} base={base} row={managed} pairable={ringable} onClose={() => setManaging(null)} />}
       {importing && ps.data && (

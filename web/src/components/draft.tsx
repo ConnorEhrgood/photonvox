@@ -33,23 +33,30 @@ export function useDraft() {
   }, [api, base])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const change = async (fn: (d: Draft) => Draft): Promise<boolean> => {
-    if (!ps.data) return false
+  /** Saves a change to a copy of the draft and says how it went: the summary the API answered with, or the sentence to show (the caller shows it). */
+  const save = async (fn: (d: Draft) => Draft): Promise<{ summary: PhoneSystemSummary } | { error: string }> => {
+    if (!ps.data) return { error: 'The phone system is not loaded yet.' }
     setSaving(true); setError(null)
     try {
       // `based_on`: the draft as this page loaded it. If someone else changed it since (another admin, another tab, a removal), the save is refused rather
       // than putting this page's older copy over theirs.
-      await api.put(`${base}/phone-system/draft`, { document: fn(structuredClone(ps.data.draft)), based_on: ps.data.draft_updated_at })
+      const summary = await api.put<PhoneSystemSummary>(`${base}/phone-system/draft`, { document: fn(structuredClone(ps.data.draft)), based_on: ps.data.draft_updated_at })
       await ps.reload()
-      return true
+      return { summary }
     } catch (e) {
       const errs = e instanceof ApiError ? (e.data?.errors as { path: string; message: string }[] | undefined) : undefined
-      setError(errs?.length ? errs.map((x) => (fieldWords(x.path) ? `${fieldWords(x.path)}: ${x.message}` : x.message)).join('; ') : e instanceof Error ? e.message : String(e))
+      const message = errs?.length ? errs.map((x) => (fieldWords(x.path) ? `${fieldWords(x.path)}: ${x.message}` : x.message)).join('; ') : e instanceof Error ? e.message : String(e)
       if (e instanceof ApiError && e.data?.code === 'draft_changed') await ps.reload()         // so the page shows what is there now
-      return false
+      return { error: message }
     } finally { setSaving(false) }
   }
-  return { ps, draft: ps.data?.draft ?? null, change, saving, error, canBuild: can('vox.phone_system.build'), base }
+  /** `save`, for a change the page itself shows the failure of (`error`). */
+  const change = async (fn: (d: Draft) => Draft): Promise<boolean> => {
+    const r = await save(fn)
+    if ('error' in r) setError(r.error)
+    return 'summary' in r
+  }
+  return { ps, draft: ps.data?.draft ?? null, change, save, saving, error, canBuild: can('vox.phone_system.build'), base }
 }
 
 /** Where a call goes: a user, a ring group, a menu or a mailbox from this draft. */

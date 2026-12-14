@@ -933,6 +933,7 @@ Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash
 1. vox.photonind.com → Hickory Church → **Phones → Add phones**. The site is Hickory's. Read the amber note: it names the church's address and says
    the phone must be there. Scan the boxed GRP2602G (or type its MAC and serial). Choose **A new user**, type a name (extension 109 is suggested,
    the next free), tick **I confirm this phone will be at …**, **Add**.
+   (Or start on **Users → Add user**: fill the name and site, tick **Also set up a phone for them**, **Add user**. It puts the user on the phones itself, a minute or so, then opens Add phones with the user chosen; there is no Publish to press. If it says other changes are waiting, **Publish everything** or **Save only** is the person's call, not the demo's.)
 2. The card says "Adding the user first…" (the publish, a few seconds), then **Added** (GDMS has the device and the account), then plug the phone
    into a network with internet: **Online** (GDMS sees it), then **Registered** (the phone system sees it), a minute or two.
 3. Optional: call the new extension from a desk phone; call a desk phone from it. **Do not dial 911 from it** away from the church.

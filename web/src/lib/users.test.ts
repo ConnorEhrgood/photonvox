@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Draft } from '../api/types'
-import { alsoSent, directNumbers, emailProblem, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
+import type { Draft, PhoneSystemSummary, Unpublished } from '../api/types'
+import { alsoSent, directNumbers, emailProblem, otherChanges, fieldWords, extensionProblem, nameProblem, newUserKey, nextExtension, RESERVED, voicemailUses, withDirect } from './users'
 
 const S1 = 's1'
 const D = (users: Record<string, { name: string; extension: string; site?: string; direct_number?: string }> = {}, over: Partial<Draft> = {}): Draft => ({
@@ -115,6 +115,32 @@ describe('what else a publish sends', () => {
     expect(alsoSent(U({ other: ['menus'] }))).toBe('changes to menus')
     expect(alsoSent(U({ other: ['menus', 'numbers'] }))).toBe('changes to menus and numbers')
     expect(alsoSent(U({ users: ['u-ada'], other: ['groups', 'hours', 'sites', 'weird'] }))).toBe('1 other user change, and changes to ring groups, hours, site settings and weird')
+  })
+})
+
+describe('what else waits besides one user’s change, by name', () => {
+  const ps = (u: Partial<Unpublished> | undefined, users: Record<string, { name: string; extension: string }> = { 'u-cy': { name: 'Cy', extension: '120' }, 'u-ada': { name: 'Ada', extension: '100' } }) =>
+    ({ draft: D(users), unpublished: u && { changed: true, users: [], added: [], removed: [], ...u } }) as unknown as PhoneSystemSummary
+  it('is nothing when nothing else waits, for an API that does not say, and for the user’s own change', () => {
+    expect(otherChanges(ps(undefined))).toBeNull()
+    expect(otherChanges(ps({}))).toBeNull()
+    expect(otherChanges(ps({ users: ['u-cy'], added: ['u-cy'], other: [] }), 'u-cy')).toBeNull()
+    expect(otherChanges(ps({ removed: [{ key: 'u-cy', name: 'Cy', extension: '120' }] }), 'u-cy')).toBeNull()
+  })
+  it('names users added, changed and removed, then the parts, and counts each', () => {
+    const got = otherChanges(ps({ users: ['u-cy', 'u-ada', 'u-gone'], added: ['u-ada'], removed: [{ key: 'u-old', name: 'Old Hand', extension: '150' }], other: ['menus', 'numbers'] }), 'u-cy')!
+    expect(got.items).toEqual(['Ada added', 'u-gone changed', 'Old Hand removed', 'menus', 'numbers'])      // a user the draft no longer has is named by their key
+    expect(got.words).toBe('Ada added, u-gone changed, Old Hand removed and changes to menus and numbers')
+    expect(otherChanges(ps({ other: ['hours'] }))!.words).toBe('changes to hours')
+    expect(otherChanges(ps({ users: ['u-ada'] }))!.words).toBe('Ada changed')
+    expect(otherChanges(ps({ other: ['weird'] }))!.items).toEqual(['weird'])
+  })
+  it('counts the user’s own earlier waiting change only when asked to (an edit of someone who already has one)', () => {
+    const waiting = ps({ users: ['u-cy'] })
+    expect(otherChanges(waiting, 'u-cy')).toBeNull()
+    expect(otherChanges(waiting, 'u-cy', true)!.items).toEqual(['earlier changes to Cy'])
+    expect(otherChanges(ps({ users: ['u-ada'] }), 'u-cy', true)!.items).toEqual(['Ada changed'])        // not theirs: no "earlier"
+    expect(otherChanges(waiting, undefined, true)!.items).toEqual(['Cy changed'])
   })
 })
 

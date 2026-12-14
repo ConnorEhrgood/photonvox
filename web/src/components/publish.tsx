@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
+import { ApiError } from '../api/client'
 import type { PhoneSystemSummary, Version } from '../api/types'
 import { useLoad, type Loaded } from '../lib/useLoad'
 import { usePolling } from '../lib/usePolling'
@@ -18,13 +19,20 @@ export function usePublish(base: string, ps: Loaded<PhoneSystemSummary | null>, 
   const [started, setStarted] = useState<number | null>(null)
   const inFlight = !!versions.data?.some((v) => v.state === 'queued' || v.state === 'publishing')
   usePolling(async () => { await versions.reload(); await ps.reload() }, pollMs, inFlight)
-  const publish = async () => {
+  /** Starts a publish. `basedOn`: the draft's `draft_updated_at` as the caller last saw it, so a draft someone else changed since is refused, not sent unseen.
+   *  `quiet`: the caller shows a refusal itself (it is the answer, not also `error`). */
+  const publish = async (opts: { basedOn?: string; quiet?: boolean } = {}): Promise<{ version: Version } | { error: string; code: string }> => {
     setBusy(true); setError(null)
     try {
-      const v = await api.post<Version>(`${base}/phone-system/publish`)
+      const v = await api.post<Version>(`${base}/phone-system/publish`, opts.basedOn ? { based_on: opts.basedOn } : undefined)
       setStarted(v.number)
       await ps.reload(); await versions.reload()
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+      return { version: v }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      if (!opts.quiet) setError(message)
+      return { error: message, code: e instanceof ApiError ? String(e.data?.code ?? '') : '' }
+    } finally { setBusy(false) }
   }
   return { versions, inFlight, busy, error, publish, last: versions.data?.find((v) => v.number === started) ?? null, dismiss: () => setStarted(null) }
 }
