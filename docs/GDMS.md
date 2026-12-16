@@ -58,7 +58,7 @@ from its sample inputs under any reading tried; the real API, not the sample, is
 |---|---|---|
 | site | `POST site/add` {siteName, parentId, applyParentSiteConfig false, siteDesc, orgId} → `{id}` | One node per organization (under `GDMS_ROOT_SITE_ID`, or top level), one per site under it. `20008` (a sibling of that name exists): found again through `GET site/list` |
 | server | `POST sip/server/list`, else `POST sip/server/add` {serverName, sipServer = the phone system's SIP domain, outboundProxy, sipTransport "0"/"1"/"2" (UDP/TCP/TLS), source 1, orgId} | Outbound proxy and transport from the instance's `sip_access` (`manage set-sip-access`). With an outbound proxy the SIP domain need not resolve in DNS |
-| account | `POST sip/account/add/single` {sipServerId, sipUserId = sipAuthenticationId = the extension, sipAuthenticationPassword, displayName, accountName, orgId} → `{id}`; `POST sip/account/edit` when the password or name changed | The password is the one PhotonVox's adapter gave the extension (`engine_secret`, sealed); PhotonVox keeps only its SHA-256 beside the GDMS id to notice a change. `31004` (exists): found through `sip/account/list` and edited |
+| account | `POST sip/account/add/single` {sipServerId, sipUserId = sipAuthenticationId = the extension, sipAuthenticationPassword, displayName, accountName, voiceMailAccessNumber `*97`, orgId} → `{id}`; `POST sip/account/edit` when the password or name changed | The password is the one PhotonVox's adapter gave the extension (`engine_secret`, sealed); PhotonVox keeps only its SHA-256 beside the GDMS id to notice a change. `31004` (exists): found through `sip/account/list` and edited |
 | device | `POST device/add` [{mac, sn, siteId, deviceName, orgId}] (a list, up to 100) | A device's refusal comes **inside a successful answer** (`retCode` 0, `errorDeviceList[].errorMsg`). `30007` (MAC exists) when `device/list` finds it in Photon's organization counts as done (an earlier try) |
 | line | `POST device/account/configuration` {mac, sipAccountDeviceList [{sipAccountId, accountIndex 1}], orgId} | `31018` (already assigned) counts as done; `31019` (line 1 holds another account) is said plainly |
 | line status | `POST device/account/status` {mac, orgId} → `sipAccountInfoList[]` {account (the line), sipUserId, serverName, sipServer, accountStatus "Up"/"Disabled"/"exception", callStatus} | Verified on the real API for HUEPC's moved phones (the shape PhotonVox's adoption matches on) |
@@ -125,6 +125,19 @@ counts as registered when GDMS also says its own line 1 is `Up` (`device/account
 account on the lines of two devices (the reference's error 31018 says "the same device repeatedly", which suggests it does; if it refuses, the card
 fails with GDMS's own words and nothing else was touched); that `sip/account/delete` behaves as the reference says; and whether deleting a device
 leaves its account assigned anywhere (the account is deleted by id either way).
+
+### The voicemail code on a new account (2026-12-16)
+
+A SIP account PhotonVox creates (a new user's, or an existing user's whose GDMS account was missing) is sent with `voiceMailAccessNumber` `*97`
+(`VOICEMAIL_ACCESS_NUMBER` in `app/gdms/client.py`). The reference documents the field on `sip/account/add/single` v1.0.0 (an optional string)
+and on `sip/account/add` and `sip/account/edit` v1.1.0, so the one add call carries it; no edit follows. Without it a phone shows "configure
+voicemail" on its voicemail key, as Hickory's Main Office did on 2026-12-14. On the FusionPBX engine `*97` checks the caller's own box with its PIN
+(dial plan `vmain_user`); `*98` is the main voicemail menu. **GDMS cannot read it back:** `sip/account/info` (v1.0.0 and v1.1.0) and `sip/account/list`
+do not return the field (checked read-only on the real API, 2026-12-16), so PhotonVox cannot tell whether an account has it. An account GDMS
+already had (adopted, or found for a hand-built extension) is not edited here. If a phone still asks to configure voicemail, set the account's
+voicemail access number to `*97` through `sip/account/edit` v1.1.0, sending every field of the account (as was done by hand for Hickory's six, with the operator's
+`set_vm.py <extension>`); a partial edit is not proven safe. Not proven: whether PhotonVox's own `sip/account/edit` (v1.0.0, which does
+not document the field) keeps a number set at creation; the first real password change on a created account will show it.
 
 ## 4c. Taking over a hand-built extension's password (stage 2; decision 35, 2026-12-13)
 

@@ -199,7 +199,8 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
       its own: a record lost after a try): edited to that password and recorded `created`;
     - not recorded, GDMS has one and PhotonVox holds no password (the extension was hand-built, taken over in place): recorded `existing`, returned
       as it is: the phone it already serves is untouched, and the new phone goes on the same account;
-    - GDMS has none: created with the extension's password, recorded `created`."""
+    - GDMS has none: created with the extension's password and the voicemail code (gdms.client.VOICEMAIL_ACCESS_NUMBER), recorded `created`.
+    An account GDMS already had is never given the code here (it is not edited)."""
     row = db.get(GdmsSipAccount, (ps.id, extension, conn.id))
     if row is not None and row.origin == "existing":
         return row.gdms_account_id

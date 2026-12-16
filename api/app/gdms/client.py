@@ -23,6 +23,10 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 Transport = Callable[[str, str, Mapping[str, str], Optional[bytes], float], Tuple[int, Any]]
 PAGE = 50
 REFRESH_EARLY_S = 120          # a token is renewed this long before GDMS says it ends
+VOICEMAIL_ACCESS_NUMBER = "*97"
+"""What a SIP account PhotonVox creates dials to reach voicemail (GDMS's `voiceMailAccessNumber`, which the phone's voicemail key and its "configure
+voicemail" prompt use). On the FusionPBX engine `*97` is the caller's own box with its PIN (dial plan vmain_user); `*98` is the main voicemail menu.
+Without it a new phone asks to be set up for voicemail. Only accounts PhotonVox creates carry it: an account GDMS already had is left as it is."""
 
 
 @dataclass(frozen=True)
@@ -173,10 +177,12 @@ class GdmsClient:
                                                               "sipTransport": str(transport), "source": 1}))
         return int(data["id"])
 
-    def sip_account_add(self, server_id: int, user_id: str, password: str, display: str) -> int:
+    def sip_account_add(self, server_id: int, user_id: str, password: str, display: str, voicemail: str = VOICEMAIL_ACCESS_NUMBER) -> int:
+        """Create one SIP account (reference: `sip/account/add/single`, v1.0.0, which takes `voiceMailAccessNumber`, a string). `voicemail` is the
+        number the phone dials for voicemail (VOICEMAIL_ACCESS_NUMBER)."""
         data = self.call("POST", "sip/account/add/single", self._org({
             "sipServerId": server_id, "sipUserId": user_id, "sipAuthenticationId": user_id, "sipAuthenticationPassword": password,
-            "displayName": display[:64], "accountName": f"{user_id} {display}"[:64]}))
+            "displayName": display[:64], "accountName": f"{user_id} {display}"[:64], "voiceMailAccessNumber": voicemail}))
         return int(data["id"])
 
     def sip_account_edit(self, account_id: int, server_id: int, user_id: str, password: str, display: str, account_name: Optional[str] = None) -> None:

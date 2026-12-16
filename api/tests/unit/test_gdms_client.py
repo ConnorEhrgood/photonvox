@@ -119,6 +119,15 @@ def test_without_orgid_in_the_body_gdms_refuses_an_organizations_call(fake):
     assert fake.subscription == {"device": {"voip": {"orgType": 0, "contents": ["deviceStatus", "accountStatus"]}}}
 
 
+def test_an_account_made_by_photonvox_carries_the_voicemail_code_unless_another_is_given(fake):
+    from app.gdms.client import VOICEMAIL_ACCESS_NUMBER
+    c = make(fake)
+    server = c.sip_server_add("k3x9q2.sip.photoninfra.xyz", "k3x9q2.sip.photoninfra.xyz", None, 0)
+    assert VOICEMAIL_ACCESS_NUMBER == "*97"
+    assert fake.accounts[c.sip_account_add(server, "101", "pw", "Ada Front")]["voiceMailAccessNumber"] == "*97"
+    assert fake.accounts[c.sip_account_add(server, "102", "pw", "Bo Side", voicemail="*98")]["voiceMailAccessNumber"] == "*98"
+
+
 def test_the_calls_enrollment_makes(fake):
     c = make(fake)
     top = c.site_add("Cedar Works", None)
@@ -129,6 +138,7 @@ def test_the_calls_enrollment_makes(fake):
     acct = c.sip_account_add(server, "101", "pw-1", "Ada Front")
     c.sip_account_edit(acct, server, "101", "pw-2", "Ada Front")
     assert fake.accounts[acct]["sipAuthenticationPassword"] == "pw-2" and c.sip_account_list()[0]["sipUserId"] == "101"
+    assert fake.accounts[acct]["voiceMailAccessNumber"] == "*97"                  # checks the fake only (it keeps keys an edit omits); that the real v1.0.0 edit does too is unproven, see docs/GDMS.md
     c.device_add(MAC, SN, site, "101 Ada Front")
     assert fake.devices[MAC]["deviceType"] == "GRP2602"
     c.assign_line(MAC, acct)
