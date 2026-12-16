@@ -138,7 +138,7 @@ def test_the_calls_enrollment_makes(fake):
     acct = c.sip_account_add(server, "101", "pw-1", "Ada Front")
     c.sip_account_edit(acct, server, "101", "pw-2", "Ada Front")
     assert fake.accounts[acct]["sipAuthenticationPassword"] == "pw-2" and c.sip_account_list()[0]["sipUserId"] == "101"
-    assert fake.accounts[acct]["voiceMailAccessNumber"] == "*97"                  # an edit that does not send it leaves it as it was
+    assert fake.accounts[acct]["voiceMailAccessNumber"] == "*97"                  # checks the fake only (it keeps keys an edit omits); that the real v1.0.0 edit does too is unproven, see docs/GDMS.md
     c.device_add(MAC, SN, site, "101 Ada Front")
     assert fake.devices[MAC]["deviceType"] == "GRP2602"
     c.assign_line(MAC, acct)
