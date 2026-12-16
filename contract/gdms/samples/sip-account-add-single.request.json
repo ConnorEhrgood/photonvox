@@ -8,5 +8,6 @@
  "sipAuthenticationPassword": "(the extension's SIP password)",
  "displayName": "Ada Front",
  "accountName": "101 Ada Front",
+ "voiceMailAccessNumber": "*97",
  "orgId": 196883
 }

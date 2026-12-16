@@ -204,14 +204,14 @@ class FakeGdms:
             raise _Refuse(31004)
         i = self._id()
         self.accounts[i] = {k: d.get(k, "") for k in ("sipServerId", "sipUserId", "sipAuthenticationId", "sipAuthenticationPassword",
-                                                       "displayName", "accountName")}
+                                                       "displayName", "accountName", "voiceMailAccessNumber")}
         return {"id": i, **{k: v for k, v in self.accounts[i].items()}}
 
     def op_sip_account_edit(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         if d.get("id") not in self.accounts:
             raise _Refuse(50025)
         self.accounts[d["id"]].update({k: d[k] for k in ("sipServerId", "sipUserId", "sipAuthenticationId", "sipAuthenticationPassword",
-                                                          "displayName", "accountName") if k in d})
+                                                          "displayName", "accountName", "voiceMailAccessNumber") if k in d})
         for mac, dev in self.devices.items():
             if d["id"] in dev["lines"].values():
                 if self.push_mode == "immediate":

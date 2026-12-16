@@ -1317,3 +1317,18 @@ Confirmed findings (1 high, 6 medium, 8 low) fixed on the branch (`photonvox-wt/
 error says so (an interrupted publish is "may hold part of it"); problems found on the page as it was no longer hold a change that fixes them; the banner offers "Add a phone for X" instead of promising "Opening Add phones…"; the second question has no Back; the
 app column is read again after a publish; focus goes to the page's news or heading when the opener is off or gone; the banner's buttons have layout and 44px on a phone; plain reasons ("test calls did not ring where they should"); a spinner, "Close, keep going"
 and an offline note while it works; `draft_updated_at` moves on the operator paths too (readopt, protect-apply, ring reset, undo, demo seed). The screenshot script lost its stale `users-flow-add-publishing/published/add-done` rows; a Shift+Tab test that could not fail now can.
+
+## 2026-12-16 - New SIP accounts carry the voicemail code (branch `gdms/new-account-voicemail`, from main at 18f8365; not merged, not deployed)
+
+Connor: "Please proceed with steps 1 and 2" (step 1: new accounts get `*97` by themselves). Built in `photonvox-wt/vm`. Production, CT 600/610 and every real GDMS write were not touched; the real GDMS was only read
+(`sip/account/list` and `sip/account/info`, both versions); LXC 800 got only the test project `photonvox-test-vm`.
+
+- **Why:** the phone's "configure voicemail" prompt (Hickory's Main Office, 2026-12-14) comes from the account's `voiceMailAccessNumber`, which enrollment never sent. Every account PhotonVox creates now carries `*97`
+  (`VOICEMAIL_ACCESS_NUMBER` in `app/gdms/client.py`; the engine's own-box voicemail code, `*98` is the main menu). A constant, not a setting: the instance has no per-engine voicemail code to use.
+- **Which call:** the reference (`api_data.js`, parsed as data) documents `voiceMailAccessNumber` (optional string, top level) on `sip/account/add/single` v1.0.0, the call enrollment already uses, as well as on `add` and `edit`
+  v1.1.0. So the one add carries it; no follow-up edit. Reused accounts (adopted, or one GDMS already had) are not edited. The same field is not documented on the v1.0.0 `edit` PhotonVox uses for password changes.
+- **Not knowable:** GDMS does not return the field (`sip/account/info` and `list` have no such key, checked on the real API), so PhotonVox cannot confirm it later; and it is not proven that PhotonVox's own v1.0.0 edit of a
+  created account keeps it. The first real password change on a created account will show it (docs/GDMS.md, "The voicemail code on a new account").
+- **Tests:** the fake GDMS stores the field on add and edit; the contract sample for the add carries it; new unit tests (client default and override, contract body) and, on the taken-over phone system, a new user's account
+  holds `*97`, a reused account is not edited (its hand-built accounts are made with none and stay so), and an existing user's missing account is created with `*97`. Whole API suite 2750 passed, 10 skipped
+  (`VOX_TEST_PROJECT=photonvox-test-vm`, with coverage); critical modules at 100%, `app/gdms/client.py` fully covered.

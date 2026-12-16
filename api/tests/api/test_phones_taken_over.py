@@ -105,7 +105,7 @@ def taken(client, world, instance, eng, connect, gdms, factory):
     partner = c.site_add("Photon", None)
     customer = c.site_add("Hickory United EPC", partner)
     server = c.sip_server_add("HUEPC", F.DOMAIN, None, 0)
-    accounts = {ext: c.sip_account_add(server, ext, pw(ext), name) for ext, name in (("100", "Main Office"), ("101", "Pastor"), ("102", "Office Direct"),
+    accounts = {ext: c.sip_account_add(server, ext, pw(ext), name, voicemail="") for ext, name in (("100", "Main Office"), ("101", "Pastor"), ("102", "Office Direct"),
                                                                                     ("701", "Elevator"))}
     for ext, (mac, sn) in MACS.items():
         c.device_add(mac, sn, customer, ext)
@@ -178,6 +178,7 @@ def test_a_new_user_gets_a_phone_on_a_taken_over_phone_system_and_nothing_existi
         secret = s.get(EngineSecret, (uuid.UUID(s.execute(select(PhoneSystem.id)).scalar_one().hex), "extension:103"))
         from app import crypto
         assert acct["sipAuthenticationPassword"] == crypto.unseal(secret.sealed) == row["password"]
+        assert acct["voiceMailAccessNumber"] == "*97"                            # the phone's voicemail key works from the first power-up (docs/GDMS.md)
         dev = gdms.devices["000B82ED16CF"]
         assert dev["siteId"] == taken["customer"] and dev["lines"] == {1: next(i for i, a in gdms.accounts.items() if a["sipUserId"] == "103")}
         assert s.execute(select(GdmsSite).where(GdmsSite.site_id == uuid.UUID(world.a1))).scalar_one().gdms_site_id == taken["customer"]
@@ -239,6 +240,7 @@ def test_a_second_phone_for_an_existing_user_reuses_the_account_and_never_reads_
     assert "sip/account/edit" not in ops and "sip/account/add/single" not in ops and "sip/server/add" not in ops and "site/add" not in ops
     assert gdms.devices["000B82ED16CF"]["lines"] == {1: taken["accounts"]["101"]} and gdms.devices[MACS["101"][0].replace(":", "")]["lines"] == {1: taken["accounts"]["101"]}
     assert len(gdms.accounts) == 4 and gdms.accounts[taken["accounts"]["101"]]["sipAuthenticationPassword"] == pw("101")
+    assert gdms.accounts[taken["accounts"]["101"]]["voiceMailAccessNumber"] == ""   # the account GDMS already had is left exactly as it was
     assert snapshot(eng) == taken["before"]                                       # the engine is not touched at all
     with SystemSession() as s:
         row = s.execute(select(GdmsSipAccount).where(GdmsSipAccount.extension == "101")).scalar_one()
@@ -253,6 +255,7 @@ def test_an_existing_user_whose_account_gdms_lacks_gets_one_with_the_engines_pas
     assert card(client, taken, got["id"])["state"] == "ready"
     acct = next(a for a in gdms.accounts.values() if a["sipUserId"] == "102")
     assert acct["sipAuthenticationPassword"] == pw("102")                        # the engine's own, as read through the one function
+    assert acct["voiceMailAccessNumber"] == "*97"                                # made by PhotonVox, so it carries the voicemail code
     assert snapshot(eng) == taken["before"]
     with SystemSession() as s:
         row = s.execute(select(GdmsSipAccount).where(GdmsSipAccount.extension == "102")).scalar_one()

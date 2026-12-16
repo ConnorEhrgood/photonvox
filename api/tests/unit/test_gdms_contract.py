@@ -79,6 +79,14 @@ def test_each_request_is_the_samples_method_path_and_fields(path):
     assert set(query) == {"access_token", "timestamp", "signature"}
 
 
+def test_the_add_sample_carries_the_voicemail_code_the_client_sends_by_default():
+    from app.gdms.client import VOICEMAIL_ACCESS_NUMBER
+    assert sample("sip-account-add-single.request.json")["voiceMailAccessNumber"] == VOICEMAIL_ACCESS_NUMBER == "*97"
+    c, rec = client({"sip/account/add/single": sample("sip-account-add-single.response.json")})
+    c.sip_account_add(67275, "101", "pw", "Ada Front")
+    assert rec.sent["sip/account/add/single"][1]["voiceMailAccessNumber"] == "*97"
+
+
 def test_device_add_sends_a_list_of_the_samples_fields():
     c, rec = client({"device/add": sample("device-add.response.json")})
     c.device_add("000B82ED16CF", "20EYZK0JA0ED16CF", 2234, "101 Ada Front")
