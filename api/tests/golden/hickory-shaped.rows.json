@@ -1,0 +1,741 @@
+{
+ "adopted": [
+  "extension:100",
+  "extension:101",
+  "extension:102",
+  "extension:701",
+  "ivr:main",
+  "inbound:+17245550100",
+  "inbound:+17245550101",
+  "inbound:+17245550102"
+ ],
+ "cache": [],
+ "features": {},
+ "manifest": [
+  {
+   "hash": "2e462aaab9c01654f5dacf8585bd43e5aed94546e38ba650c85ffa72fd4e2118",
+   "table": "v_extensions",
+   "uuid": "5c0a0000-0000-4000-8000-000000000001"
+  },
+  {
+   "hash": "8a845d308b90f1ae1290b2d47011f5ca8b384c9f879fa07d62c76878461c5c48",
+   "table": "v_extensions",
+   "uuid": "5c0a0000-0000-4000-8000-000000000002"
+  },
+  {
+   "hash": "15c6a79ea3bea8047b500533b498e47b9e71ad7a02f118fcba37bc151d4c6f43",
+   "table": "v_extensions",
+   "uuid": "5c0a0000-0000-4000-8000-000000000003"
+  },
+  {
+   "hash": "5cbb7d8edd06d306ddda1a63cd216b231291a459538005392a63808a0fbf185a",
+   "table": "v_extensions",
+   "uuid": "5c0a0000-0000-4000-8000-000000000004"
+  },
+  {
+   "hash": "6d8b7a213b3ee83cf980b8528313ccaa8e8c819d7ae139fcbfd750fe7b25b172",
+   "table": "v_voicemails",
+   "uuid": "5c0a0000-0000-4000-8000-000000000011"
+  },
+  {
+   "hash": "37d47aabfa15861984eeb3e5bed8986dbc492465d69cac47a56213474ed8554a",
+   "table": "v_voicemails",
+   "uuid": "5c0a0000-0000-4000-8000-000000000012"
+  },
+  {
+   "hash": "f73bf62c2f07a78521b1927613861a98a22a226aff31b9955897cb7e74ef53b2",
+   "table": "v_voicemails",
+   "uuid": "5c0a0000-0000-4000-8000-000000000013"
+  },
+  {
+   "hash": "4e24d08ba210ce33fa3c85e99b8b57ba7699201621e080fbf731ff124d518e87",
+   "table": "v_voicemails",
+   "uuid": "5c0a0000-0000-4000-8000-000000000014"
+  },
+  {
+   "hash": "4112ae23d33ccabd90f1a58fc5407568824d3d04edb4de21cee7e43c578cc8f8",
+   "table": "v_ivr_menus",
+   "uuid": "5c0a0000-0000-4000-8000-0000000000b1"
+  },
+  {
+   "hash": "803eee8e86b88d463e648b55bd239a0935047432931dcc9027601bbe7b703dea",
+   "table": "v_ivr_menu_options",
+   "uuid": "5c0a0000-0000-4000-8000-000000000041"
+  },
+  {
+   "hash": "ee03a80685b6668da9ff8cd0e81a4248fff1373c0a1fe23fdbf0be80c908ec5f",
+   "table": "v_ivr_menu_options",
+   "uuid": "5c0a0000-0000-4000-8000-000000000042"
+  },
+  {
+   "hash": "763f0f1849c1b0a90c14d6799b1443a55647f797c6bdfeec0b3a3ccbbb982369",
+   "table": "v_ivr_menu_options",
+   "uuid": "5c0a0000-0000-4000-8000-000000000043"
+  },
+  {
+   "hash": "53d7d9f3c62508c1e4d0e7ffc88c689c372c168dd7c12c9d07cf1b3d07992a7c",
+   "table": "v_dialplans",
+   "uuid": "5c0a0000-0000-4000-8000-000000000031"
+  },
+  {
+   "hash": "60d535fda83d211fc660938181beee4041dd2cdecafb3e016dd52780f8ac0dba",
+   "table": "v_dialplans",
+   "uuid": "5c0a0000-0000-4000-8000-000000000032"
+  },
+  {
+   "hash": "28ad292a74d8f8d0fb524d550bdd4bfa358f431c64dfe846c728713b2131dadb",
+   "table": "v_dialplans",
+   "uuid": "5c0a0000-0000-4000-8000-000000000033"
+  },
+  {
+   "hash": "0920fe69330af4a0893ad8a6eb4b3fc7de46dce9c785209b0889b87d14bb1355",
+   "table": "v_dialplans",
+   "uuid": "5c0a0000-0000-4000-8000-000000000034"
+  },
+  {
+   "hash": "c7655f42b351cb9f2ce10701020374b247ec916dd5d8c7df69cf9ea416b3f1d9",
+   "table": "v_dialplan_details",
+   "uuid": "5c0a0000-0000-4000-8000-000000000051"
+  },
+  {
+   "hash": "d3f90362c56daae8652f7e1c7e08a28c4289124d437c11dbd2e1a8213ffd88fe",
+   "table": "v_dialplan_details",
+   "uuid": "5c0a0000-0000-4000-8000-000000000052"
+  },
+  {
+   "hash": "f06dd460cef8e7e5fc46e934108cadeeb75d92c15dbbab52e9a6c25975a0271a",
+   "table": "v_destinations",
+   "uuid": "5c0a0000-0000-4000-8000-000000000021"
+  },
+  {
+   "hash": "9ae20a29ec70734e210a8b35cdbc526877ef74e9100e9fb4be404043399a6efb",
+   "table": "v_destinations",
+   "uuid": "5c0a0000-0000-4000-8000-000000000022"
+  },
+  {
+   "hash": "173f1c62325f002803ef38c03cd5ac62f78238eda4a42fd177538dd6fe4a7c4c",
+   "table": "v_destinations",
+   "uuid": "5c0a0000-0000-4000-8000-000000000023"
+  }
+ ],
+ "meanings": {
+  "extension:100": "e7c6db7b1cc051dd622ed08b9e3c5522e5bbef6c7384375b0a14598d7c26b776",
+  "extension:101": "6aeb63ae9defd03d4f7e90d2b8f9175d5369e8b8fbd8a6f20b769ea7d08dc4b9",
+  "extension:102": "0eceb27f11576a69716bf1bf7dd058e9d3e0fbc643258684c687c6b23e9c123c",
+  "extension:701": "5cfb5549d9f406882e8d0fd04bbebad46eacacfb95f3a15f3fb61570e30f740a",
+  "inbound:+17245550100": "addd7e4f29edf15f13856230e32b103efd88f838bca14d3a3459ac3c4607ab63",
+  "inbound:+17245550101": "c4164e7bda53f43405077926aa2d22997e06329b3cc9f586c00cb372d04612cb",
+  "inbound:+17245550102": "38f3bec6a71b74c0d4c0762cc7fc4ac4b3c5313ca775986765c3799122a424ad",
+  "ivr:main": "51e05c7dffbd337c3409cf285342eb8b03d71fb22336fc1c1cce0f42c3158df9"
+ },
+ "row_cache": {
+  "v_destinations:5c0a0000-0000-4000-8000-000000000021": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_destinations:5c0a0000-0000-4000-8000-000000000022": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_destinations:5c0a0000-0000-4000-8000-000000000023": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:006083c6-859f-5550-87ce-dde38ede454a": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:0b420e20-fff3-50c3-931b-c024b39a2a6b": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplan_details:142e0324-c221-53e8-abab-26d089679d8d": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:238a0d53-7195-5462-ae6a-af0ec5be26f4": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:38b99e0e-0984-5a72-a6e7-fd3b71c87622": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:3b397560-4777-5a04-a73f-4e2a433828e3": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplan_details:3f43dcdd-d1d3-5b2c-9815-ba4609d7a237": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:4652bc11-bd64-5dbe-ac37-dd2c39cc8946": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplan_details:5c0a0000-0000-4000-8000-000000000051": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:5c0a0000-0000-4000-8000-000000000052": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplan_details:7fbf405f-2caf-544c-8654-4a1079adff52": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplan_details:88cfe3a0-dafb-55e6-94a6-36d555be52d1": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:aaee9b92-83a6-5c81-b236-c6b9325a8a77": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:bdf6f2b9-a264-5877-92d0-2ce25ac3a0da": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:e74d6e50-5d60-5da6-bc24-a828f0ce4737": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplan_details:fb562b1f-782d-5e98-a992-60bfa348d55d": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplan_details:fbd3e8d3-e8b4-5475-8a59-cc04360635b9": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplans:5c0a0000-0000-4000-8000-000000000031": [
+   "dialplan.public.+17245550100",
+   "dialplan.public.17245550100",
+   "dialplan.public.7245550100"
+  ],
+  "v_dialplans:5c0a0000-0000-4000-8000-000000000032": [
+   "dialplan.public.+17245550101",
+   "dialplan.public.17245550101",
+   "dialplan.public.7245550101"
+  ],
+  "v_dialplans:5c0a0000-0000-4000-8000-000000000033": [
+   "dialplan.public.+17245550102",
+   "dialplan.public.17245550102",
+   "dialplan.public.7245550102"
+  ],
+  "v_dialplans:5c0a0000-0000-4000-8000-000000000034": [
+   "configuration.ivr.conf.5c0a0000-0000-4000-8000-0000000000b1"
+  ],
+  "v_extensions:5c0a0000-0000-4000-8000-000000000001": [
+   "directory.100@church.example.test"
+  ],
+  "v_extensions:5c0a0000-0000-4000-8000-000000000002": [
+   "directory.101@church.example.test"
+  ],
+  "v_extensions:5c0a0000-0000-4000-8000-000000000003": [
+   "directory.102@church.example.test"
+  ],
+  "v_extensions:5c0a0000-0000-4000-8000-000000000004": [
+   "directory.701@church.example.test"
+  ],
+  "v_ivr_menu_options:5c0a0000-0000-4000-8000-000000000041": [
+   "configuration.ivr.conf.5c0a0000-0000-4000-8000-0000000000b1"
+  ],
+  "v_ivr_menu_options:5c0a0000-0000-4000-8000-000000000042": [
+   "configuration.ivr.conf.5c0a0000-0000-4000-8000-0000000000b1"
+  ],
+  "v_ivr_menu_options:5c0a0000-0000-4000-8000-000000000043": [
+   "configuration.ivr.conf.5c0a0000-0000-4000-8000-0000000000b1"
+  ],
+  "v_ivr_menus:5c0a0000-0000-4000-8000-0000000000b1": [
+   "configuration.ivr.conf.5c0a0000-0000-4000-8000-0000000000b1"
+  ],
+  "v_voicemails:5c0a0000-0000-4000-8000-000000000011": [
+   "directory.100@church.example.test"
+  ],
+  "v_voicemails:5c0a0000-0000-4000-8000-000000000012": [
+   "directory.101@church.example.test"
+  ],
+  "v_voicemails:5c0a0000-0000-4000-8000-000000000013": [
+   "directory.102@church.example.test"
+  ],
+  "v_voicemails:5c0a0000-0000-4000-8000-000000000014": [
+   "directory.701@church.example.test"
+  ]
+ },
+ "rows": {
+  "v_destinations": [
+   {
+    "destination_actions": [
+     {
+      "destination_app": "transfer",
+      "destination_data": "900 XML church.example.test"
+     }
+    ],
+    "destination_app": "transfer",
+    "destination_caller_id_name": null,
+    "destination_caller_id_number": null,
+    "destination_conditions": null,
+    "destination_context": "public",
+    "destination_data": "900 XML church.example.test",
+    "destination_description": null,
+    "destination_enabled": true,
+    "destination_hold_music": "/church.example.test/Menu.wav",
+    "destination_number": "7245550100",
+    "destination_number_regex": "^(7245550100)$",
+    "destination_order": 100,
+    "destination_prefix": null,
+    "destination_record": false,
+    "destination_type": "inbound",
+    "destination_uuid": "5c0a0000-0000-4000-8000-000000000021",
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000031",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "destination_actions": [
+     {
+      "destination_app": "transfer",
+      "destination_data": "900 XML church.example.test"
+     }
+    ],
+    "destination_app": "transfer",
+    "destination_caller_id_name": null,
+    "destination_caller_id_number": null,
+    "destination_conditions": null,
+    "destination_context": "public",
+    "destination_data": "900 XML church.example.test",
+    "destination_description": null,
+    "destination_enabled": true,
+    "destination_hold_music": null,
+    "destination_number": "7245550101",
+    "destination_number_regex": "^(7245550101)$",
+    "destination_order": 100,
+    "destination_prefix": null,
+    "destination_record": false,
+    "destination_type": "inbound",
+    "destination_uuid": "5c0a0000-0000-4000-8000-000000000022",
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000032",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "destination_actions": [
+     {
+      "destination_app": "transfer",
+      "destination_data": "102 XML church.example.test"
+     }
+    ],
+    "destination_app": "transfer",
+    "destination_caller_id_name": null,
+    "destination_caller_id_number": null,
+    "destination_conditions": null,
+    "destination_context": "public",
+    "destination_data": "102 XML church.example.test",
+    "destination_description": null,
+    "destination_enabled": true,
+    "destination_hold_music": null,
+    "destination_number": "7245550102",
+    "destination_number_regex": "^(7245550102)$",
+    "destination_order": 100,
+    "destination_prefix": null,
+    "destination_record": false,
+    "destination_type": "inbound",
+    "destination_uuid": "5c0a0000-0000-4000-8000-000000000023",
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000033",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   }
+  ],
+  "v_dialplan_details": [
+   {
+    "dialplan_detail_break": null,
+    "dialplan_detail_data": "^(7245550100)$",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 10,
+    "dialplan_detail_tag": "condition",
+    "dialplan_detail_type": "destination_number",
+    "dialplan_detail_uuid": "5c0a0000-0000-4000-8000-000000000051",
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000031",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "dialplan_detail_break": null,
+    "dialplan_detail_data": "900 XML church.example.test",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 20,
+    "dialplan_detail_tag": "action",
+    "dialplan_detail_type": "transfer",
+    "dialplan_detail_uuid": "5c0a0000-0000-4000-8000-000000000052",
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000031",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   }
+  ],
+  "v_dialplans": [
+   {
+    "app_uuid": "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4",
+    "dialplan_context": "public",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "7245550100",
+    "dialplan_number": "7245550100",
+    "dialplan_order": 100,
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000031",
+    "dialplan_xml": "<extension name=\"7245550100\" continue=\"false\">\n\t<condition field=\"destination_number\" expression=\"^(7245550100)$\">\n\t\t<action application=\"transfer\" data=\"900 XML church.example.test\"/>\n\t</condition>\n</extension>",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "hostname": null,
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "app_uuid": "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4",
+    "dialplan_context": "public",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "7245550101",
+    "dialplan_number": "7245550101",
+    "dialplan_order": 100,
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000032",
+    "dialplan_xml": "<extension name=\"7245550101\" continue=\"false\">\n\t<condition field=\"destination_number\" expression=\"^(7245550101)$\">\n\t\t<action application=\"transfer\" data=\"900 XML church.example.test\"/>\n\t</condition>\n</extension>",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "hostname": null,
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "app_uuid": "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4",
+    "dialplan_context": "public",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "7245550102",
+    "dialplan_number": "7245550102",
+    "dialplan_order": 100,
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000033",
+    "dialplan_xml": "<extension name=\"7245550102\" continue=\"false\">\n\t<condition field=\"destination_number\" expression=\"^(7245550102)$\">\n\t\t<action application=\"transfer\" data=\"102 XML church.example.test\"/>\n\t</condition>\n</extension>",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "hostname": null,
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "app_uuid": "a5788e9b-58bc-bd1b-df59-fff5d51253ab",
+    "dialplan_context": "church.example.test",
+    "dialplan_continue": false,
+    "dialplan_description": null,
+    "dialplan_destination": null,
+    "dialplan_enabled": true,
+    "dialplan_name": "Main Menu",
+    "dialplan_number": "900",
+    "dialplan_order": 101,
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000034",
+    "dialplan_xml": "<extension name=\"Main Menu\"><condition field=\"destination_number\" expression=\"^900$\"><action application=\"ivr\" data=\"5c0a0000-0000-4000-8000-0000000000b1\"/></condition></extension>",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "hostname": null,
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   }
+  ],
+  "v_extensions": [
+   {
+    "accountcode": "church.example.test",
+    "call_group": null,
+    "call_screen_enabled": false,
+    "call_timeout": 25,
+    "description": null,
+    "directory_exten_visible": false,
+    "directory_first_name": "Main Office",
+    "directory_last_name": null,
+    "directory_visible": false,
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "effective_caller_id_name": "Main Office",
+    "effective_caller_id_number": "100",
+    "emergency_caller_id_name": null,
+    "emergency_caller_id_number": null,
+    "enabled": true,
+    "extension": "100",
+    "extension_dialect": "us",
+    "extension_type": "default",
+    "extension_uuid": "5c0a0000-0000-4000-8000-000000000001",
+    "extension_voice": "callie",
+    "force_ping": false,
+    "forward_user_not_registered_destination": null,
+    "forward_user_not_registered_enabled": null,
+    "hold_music": "/church.example.test/Music.wav",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "insert_user": null,
+    "limit_destination": "!USER_BUSY",
+    "limit_max": "5",
+    "number_alias": null,
+    "outbound_caller_id_name": "Grace Church",
+    "outbound_caller_id_number": "7245550100",
+    "toll_allow": null,
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "update_user": null,
+    "user_context": "church.example.test"
+   },
+   {
+    "accountcode": "church.example.test",
+    "call_group": null,
+    "call_screen_enabled": false,
+    "call_timeout": 45,
+    "description": null,
+    "directory_exten_visible": false,
+    "directory_first_name": "Pastor",
+    "directory_last_name": null,
+    "directory_visible": false,
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "effective_caller_id_name": "Pastor",
+    "effective_caller_id_number": "101",
+    "emergency_caller_id_name": null,
+    "emergency_caller_id_number": null,
+    "enabled": true,
+    "extension": "101",
+    "extension_dialect": "us",
+    "extension_type": "default",
+    "extension_uuid": "5c0a0000-0000-4000-8000-000000000002",
+    "extension_voice": "callie",
+    "force_ping": false,
+    "forward_user_not_registered_destination": null,
+    "forward_user_not_registered_enabled": null,
+    "hold_music": "/church.example.test/Music.wav",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "insert_user": null,
+    "limit_destination": "!USER_BUSY",
+    "limit_max": "5",
+    "number_alias": null,
+    "outbound_caller_id_name": "Grace Church",
+    "outbound_caller_id_number": "7245550100",
+    "toll_allow": null,
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "update_user": null,
+    "user_context": "church.example.test"
+   },
+   {
+    "accountcode": "church.example.test",
+    "call_group": null,
+    "call_screen_enabled": false,
+    "call_timeout": 30,
+    "description": null,
+    "directory_exten_visible": false,
+    "directory_first_name": "Office Direct",
+    "directory_last_name": null,
+    "directory_visible": false,
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "effective_caller_id_name": "Office Direct",
+    "effective_caller_id_number": "102",
+    "emergency_caller_id_name": null,
+    "emergency_caller_id_number": null,
+    "enabled": true,
+    "extension": "102",
+    "extension_dialect": "us",
+    "extension_type": "default",
+    "extension_uuid": "5c0a0000-0000-4000-8000-000000000003",
+    "extension_voice": "callie",
+    "force_ping": false,
+    "forward_user_not_registered_destination": null,
+    "forward_user_not_registered_enabled": null,
+    "hold_music": "/church.example.test/Music.wav",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "insert_user": null,
+    "limit_destination": "!USER_BUSY",
+    "limit_max": "5",
+    "number_alias": null,
+    "outbound_caller_id_name": "Grace Church",
+    "outbound_caller_id_number": "7245550102",
+    "toll_allow": null,
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "update_user": null,
+    "user_context": "church.example.test"
+   },
+   {
+    "accountcode": "church.example.test",
+    "call_group": null,
+    "call_screen_enabled": false,
+    "call_timeout": 120,
+    "description": null,
+    "directory_exten_visible": false,
+    "directory_first_name": "Elevator",
+    "directory_last_name": null,
+    "directory_visible": false,
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "effective_caller_id_name": "Elevator",
+    "effective_caller_id_number": "701",
+    "emergency_caller_id_name": null,
+    "emergency_caller_id_number": null,
+    "enabled": true,
+    "extension": "701",
+    "extension_dialect": "us",
+    "extension_type": "default",
+    "extension_uuid": "5c0a0000-0000-4000-8000-000000000004",
+    "extension_voice": "callie",
+    "force_ping": false,
+    "forward_user_not_registered_destination": null,
+    "forward_user_not_registered_enabled": null,
+    "hold_music": "/church.example.test/Music.wav",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "insert_user": null,
+    "limit_destination": "!USER_BUSY",
+    "limit_max": "5",
+    "number_alias": null,
+    "outbound_caller_id_name": "Grace Church",
+    "outbound_caller_id_number": "7245550101",
+    "toll_allow": null,
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "update_user": null,
+    "user_context": "church.example.test"
+   }
+  ],
+  "v_ivr_menu_options": [
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "ivr_menu_option_action": "menu-exec-app",
+    "ivr_menu_option_digits": "1",
+    "ivr_menu_option_enabled": true,
+    "ivr_menu_option_order": 0,
+    "ivr_menu_option_param": "transfer 100 XML church.example.test",
+    "ivr_menu_option_uuid": "5c0a0000-0000-4000-8000-000000000041",
+    "ivr_menu_uuid": "5c0a0000-0000-4000-8000-0000000000b1",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "ivr_menu_option_action": "menu-exec-app",
+    "ivr_menu_option_digits": "2",
+    "ivr_menu_option_enabled": true,
+    "ivr_menu_option_order": 0,
+    "ivr_menu_option_param": "transfer 101 XML church.example.test",
+    "ivr_menu_option_uuid": "5c0a0000-0000-4000-8000-000000000042",
+    "ivr_menu_uuid": "5c0a0000-0000-4000-8000-0000000000b1",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   },
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "ivr_menu_option_action": "menu-top",
+    "ivr_menu_option_digits": "*",
+    "ivr_menu_option_enabled": true,
+    "ivr_menu_option_order": 0,
+    "ivr_menu_option_param": "",
+    "ivr_menu_option_uuid": "5c0a0000-0000-4000-8000-000000000043",
+    "ivr_menu_uuid": "5c0a0000-0000-4000-8000-0000000000b1",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   }
+  ],
+  "v_ivr_menus": [
+   {
+    "dialplan_uuid": "5c0a0000-0000-4000-8000-000000000034",
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "ivr_menu_context": "church.example.test",
+    "ivr_menu_description": null,
+    "ivr_menu_digit_len": 3,
+    "ivr_menu_direct_dial": true,
+    "ivr_menu_enabled": true,
+    "ivr_menu_exit_app": null,
+    "ivr_menu_exit_data": null,
+    "ivr_menu_extension": "900",
+    "ivr_menu_greet_long": "MainMenu.wav",
+    "ivr_menu_greet_short": "MenuShort.wav",
+    "ivr_menu_max_failures": 3,
+    "ivr_menu_max_timeouts": 3,
+    "ivr_menu_name": "Main Menu",
+    "ivr_menu_ringback": "${us-ring}",
+    "ivr_menu_timeout": 5000,
+    "ivr_menu_uuid": "5c0a0000-0000-4000-8000-0000000000b1",
+    "update_date": "2026-10-01T12:00:00+00:00"
+   }
+  ],
+  "v_ring_group_destinations": [],
+  "v_ring_groups": [],
+  "v_voicemails": [
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "voicemail_description": null,
+    "voicemail_enabled": true,
+    "voicemail_file": "attach",
+    "voicemail_id": "100",
+    "voicemail_local_after_email": true,
+    "voicemail_mail_to": null,
+    "voicemail_uuid": "5c0a0000-0000-4000-8000-000000000011"
+   },
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "voicemail_description": null,
+    "voicemail_enabled": true,
+    "voicemail_file": "attach",
+    "voicemail_id": "101",
+    "voicemail_local_after_email": true,
+    "voicemail_mail_to": null,
+    "voicemail_uuid": "5c0a0000-0000-4000-8000-000000000012"
+   },
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "voicemail_description": null,
+    "voicemail_enabled": true,
+    "voicemail_file": "attach",
+    "voicemail_id": "102",
+    "voicemail_local_after_email": true,
+    "voicemail_mail_to": null,
+    "voicemail_uuid": "5c0a0000-0000-4000-8000-000000000013"
+   },
+   {
+    "domain_uuid": "5c0a0000-0000-4000-8000-0000000000d1",
+    "insert_date": "2026-10-01T12:00:00+00:00",
+    "update_date": "2026-10-01T12:00:00+00:00",
+    "voicemail_description": null,
+    "voicemail_enabled": false,
+    "voicemail_file": "attach",
+    "voicemail_id": "701",
+    "voicemail_local_after_email": true,
+    "voicemail_mail_to": null,
+    "voicemail_uuid": "5c0a0000-0000-4000-8000-000000000014"
+   }
+  ]
+ }
+}

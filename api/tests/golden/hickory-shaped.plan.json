@@ -1,0 +1,179 @@
+{
+ "adopted": true,
+ "domain": "church.example.test",
+ "extensions": [
+  {
+   "caller_id_number": "+17245550100",
+   "email": null,
+   "emergency_caller_id_number": "+17245550100",
+   "extension": "100",
+   "name": "Main Office",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "toll_allow": [
+    "national",
+    "service",
+    "toll_free"
+   ],
+   "unreachable": "voicemail:100",
+   "user": "u-100"
+  },
+  {
+   "caller_id_number": "+17245550100",
+   "email": null,
+   "emergency_caller_id_number": "+17245550100",
+   "extension": "101",
+   "name": "Pastor",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "toll_allow": [
+    "national",
+    "service",
+    "toll_free"
+   ],
+   "unreachable": "voicemail:101",
+   "user": "u-101"
+  },
+  {
+   "caller_id_number": "+17245550102",
+   "email": null,
+   "emergency_caller_id_number": "+17245550100",
+   "extension": "102",
+   "name": "Office Direct",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "toll_allow": [
+    "national",
+    "service",
+    "toll_free"
+   ],
+   "unreachable": "voicemail:102",
+   "user": "u-102"
+  },
+  {
+   "caller_id_number": "+17245550101",
+   "email": null,
+   "emergency_caller_id_number": "+17245550101",
+   "extension": "701",
+   "name": "Elevator",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "toll_allow": [
+    "national",
+    "service",
+    "toll_free"
+   ],
+   "unreachable": "voicemail:701",
+   "user": "u-701",
+   "voicemail": false
+  }
+ ],
+ "features": {
+  "eavesdrop": false,
+  "intercept": false
+ },
+ "inbound": [
+  {
+   "number": "+17245550100",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "to": "ivr:main"
+  },
+  {
+   "number": "+17245550101",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "to": "ivr:main"
+  },
+  {
+   "number": "+17245550102",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "to": "extension:102"
+  }
+ ],
+ "ivr_menus": [
+  {
+   "greeting": "recording:MainMenu.wav",
+   "key": "main",
+   "options": {
+    "1": "extension:100",
+    "2": "extension:101"
+   },
+   "timeout": "hangup"
+  }
+ ],
+ "outbound_routes": [
+  {
+   "caller_id": "emergency_caller_id_number",
+   "gateways": [
+    "htc"
+   ],
+   "key": "emergency",
+   "locked": true,
+   "pattern": "^(911|933)$",
+   "requires": null,
+   "send": "$1"
+  },
+  {
+   "categories": [
+    {
+     "category": "premium",
+     "pattern": "^(?:\\+1|1)?(?:900\\d{7}|[2-9]\\d{2}976\\d{4})$"
+    },
+    {
+     "category": "high_cost_nanp",
+     "pattern": "^(?:\\+1|1)?(?:242\\d{7}|246\\d{7}|264\\d{7}|268\\d{7}|284\\d{7}|345\\d{7}|441\\d{7}|473\\d{7}|649\\d{7}|658\\d{7}|664\\d{7}|721\\d{7}|758\\d{7}|767\\d{7}|784\\d{7}|809\\d{7}|829\\d{7}|849\\d{7}|868\\d{7}|869\\d{7}|876\\d{7})$"
+    },
+    {
+     "category": "satellite",
+     "pattern": "^(?:011|\\+)(?:870|881|882|883)\\d*$"
+    },
+    {
+     "category": "international",
+     "pattern": "^(?:011|\\+(?!1))\\d{4,}$"
+    }
+   ],
+   "except": null,
+   "gateways": [],
+   "key": "block",
+   "list_version": "2026-11-13",
+   "locked": true,
+   "reject": true,
+   "requires": null
+  },
+  {
+   "caller_id": "caller_id_number",
+   "gateways": [
+    "htc"
+   ],
+   "key": "service",
+   "locked": true,
+   "pattern": "^(988|711|311)$",
+   "requires": "service",
+   "send": "$1"
+  },
+  {
+   "caller_id": "caller_id_number",
+   "gateways": [
+    "htc"
+   ],
+   "key": "national",
+   "locked": false,
+   "pattern": "^(?:\\+1|1)?((?!900|800|833|844|855|866|877|888)[2-9]\\d{2}(?!976)[2-9]\\d{6})$",
+   "requires": "national",
+   "send": "+1$1"
+  },
+  {
+   "caller_id": "caller_id_number",
+   "gateways": [
+    "htc"
+   ],
+   "key": "toll_free",
+   "locked": false,
+   "pattern": "^(?:\\+1|1)?((?:800|833|844|855|866|877|888)[2-9]\\d{6})$",
+   "requires": "toll_free",
+   "send": "+1$1"
+  }
+ ],
+ "outside_prefixes": [],
+ "protected": false,
+ "ring_groups": [],
+ "spend_limit_usd": 50,
+ "time_conditions": [],
+ "voice": "en-US-Chirp3-HD-Kore",
+ "voicemail_boxes": []
+}
