@@ -343,13 +343,16 @@ def expectation_json(x: Expectation, e: Optional[Endpoint]) -> Dict[str, Any]:
             "choices": list(rules.EXPECT)}
 
 
-def offline_calls(kind: str, unreachable: str, voicemail: bool, ring: str, e: Optional[Endpoint]) -> Optional[Dict[str, Any]]:
+def offline_calls(kind: str, unreachable: str, voicemail: bool, ring: str, e: Optional[Endpoint], routed: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Where calls to a user's extension go while its phone is offline (§3.12's action): the PhotonVox app where it is connected and rings
     (the user's `ring` is not desk), then the user's voicemail; else the site's `unreachable` (voicemail or none) with the user's own
-    voicemail. A door station takes no calls: None."""
+    voicemail. A door station takes no calls: None. `routed`: where a call rule sends calls to this phone while it is off, in words (the document's
+    `calls.offline_words`), which then says so (the app still rings first where it is connected)."""
     if kind == "door":
         return None
-    if e is not None and e.app_devices and ring != "desk":
+    if routed and not (e is not None and e.app_devices and ring != "desk"):
+        words = f"While this phone is offline, calls to it {routed}." if routed != "end" else CALLS_UNANSWERED
+    elif e is not None and e.app_devices and ring != "desk":
         words = CALLS_APP_VOICEMAIL if voicemail else CALLS_APP
     else:
         words = CALLS_VOICEMAIL if unreachable == "voicemail" and voicemail else CALLS_UNANSWERED

@@ -35,6 +35,7 @@ from app import alerts, mail
 from app.access import Grant, is_active
 from app.config import settings
 from app.db import SystemSession
+from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, EndpointStatus, MonitorProblem, PbxInstance,
                         Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
@@ -210,7 +211,7 @@ class Outbox:
             EndpointStatus.tenant_id == uuid.UUID(tenant_id), EndpointStatus.kind == "user")).scalars()
             if e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
         return pane.meanwhile(wanted, {k: s.unreachable for k, s in doc.sites.items()},  # type: ignore[arg-type]
-                              {u.extension: u.voicemail for u in doc.users.values()}, apps)
+                              {u.extension: u.voicemail for u in doc.users.values()}, apps, *calls.offline_by_extension(doc))
 
     @staticmethod
     def _went(db: Session, items: Sequence[alerts.Item], event: str) -> Set[Tuple[str, str]]:

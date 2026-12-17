@@ -194,7 +194,11 @@ def where_used(path: str) -> str:
     """Where in the document a path points, in words: "groups.everyone.members.2" is "the ring group “everyone”". Any other path is read as it is."""
     kind, _, rest = path.partition(".")
     name = rest.split(".")[0]
+    if kind == "call_rules":
+        return "the organization’s call settings"
     words = {"numbers": "the number", "menus": "the menu", "groups": "the ring group", "doors": "the door station", "pages": "the paging group"}
+    if kind in ("users", "sites") and rest.partition(".")[2].startswith("call_rules"):       # a call rule that sends calls to this person
+        return f"the call settings of {'the site ' if kind == 'sites' else ''}“{name}”"
     return f"{words[kind]} “{name}”" if kind in words else path
 
 

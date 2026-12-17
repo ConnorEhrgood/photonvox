@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from app import audit
 from app.db import get_db
 from app.deps import Ctx, require
+from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.engine import service
 from app.engine.agent import ReadAgent
@@ -150,7 +151,7 @@ def get_extension(extension: str = EXTENSION, ctx: Ctx = Depends(require(VIEW, s
     ring = {u.extension: u.ring for u in doc.users.values()}
     apps = {x.extension: x.site_id for x in lv.st.endpoints if x.kind == "user" and x.app_devices and ring.get(x.extension, "everywhere") != "desk"}
     meanwhile = pane.meanwhile(own.problems, {k: s.unreachable for k, s in doc.sites.items()},
-                               {u.extension: u.voicemail for u in doc.users.values()}, apps)
+                               {u.extension: u.voicemail for u in doc.users.values()}, apps, *calls.offline_by_extension(doc))
     troubles = alert_routes.decorate(db, ctx, pane.troubles(own, [(spec.site_id, site.name)],
                                                             reads.people(p.acknowledged_by for p in own.problems), meanwhile))
     caps = phone_level.capabilities_at(lambda c: ctx.can(c, site.id))
@@ -160,7 +161,8 @@ def get_extension(extension: str = EXTENSION, ctx: Ctx = Depends(require(VIEW, s
                         .order_by(StatusEvent.at.desc(), StatusEvent.id.desc()).limit(phone_level.EVENTS_MAX)).scalars()
     out.update({"published": True, "site": {"id": str(site.id), "slug": site.slug, "name": site.name, "timezone": site.timezone or "America/New_York"},
                 "problems": troubles, "events": [phone_level.event_json(ev.at, ev.from_state, ev.to_state, ev.detail) for ev in events],
-                "offline_calls": phone_level.offline_calls(spec.kind, unreachable, user.voicemail if user else False, user.ring if user else "desk", e),
+                "offline_calls": phone_level.offline_calls(spec.kind, unreachable, user.voicemail if user else False, user.ring if user else "desk", e,
+                                                      calls.offline_words(doc, spec.doc_key) if user else None),
                 "sources": _sources(lv)})
     return out
 

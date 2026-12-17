@@ -193,7 +193,9 @@ def test_the_phone_and_the_groups_are_named_in_the_sentences():
 @pytest.mark.parametrize("path,want", [
     ("groups.everyone.members.2", "the ring group “everyone”"), ("groups.everyone.then", "the ring group “everyone”"),
     ("numbers.+17245550100.open", "the number “+17245550100”"), ("menus.main.options.1", "the menu “main”"), ("menus.main.timeout", "the menu “main”"),
-    ("doors.front.open", "the door station “front”"), ("pages.all.members.0", "the paging group “all”"), ("sites.x.caller_id", "sites.x.caller_id")])
+    ("doors.front.open", "the door station “front”"), ("pages.all.members.0", "the paging group “all”"), ("sites.x.caller_id", "sites.x.caller_id"),
+    ("call_rules.no_answer", "the organization’s call settings"), ("users.ana.call_rules.busy", "the call settings of “ana”"),
+    ("sites.s1.call_rules.no_answer", "the call settings of the site “s1”"), ("users.ana.site", "users.ana.site")])
 def test_where_a_user_is_still_named_is_said_in_words(path, want):
     assert rules.where_used(path) == want
 

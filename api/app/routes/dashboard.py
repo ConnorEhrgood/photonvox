@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app import dashboard
 from app.db import get_db
 from app.deps import Ctx, require
+from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.engine import service, upstreams
 from app.models import EmergencyLocation, PhoneSystem, PhoneSystemVersion
@@ -154,7 +155,7 @@ def _monitored(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Document, sites: Lis
     # users whose calls ring the PhotonVox app, connected now (A1): what callers get while their desk phone is offline is the app
     apps = {e.extension: e.site_id for e in st.endpoints if e.kind == "user" and e.app_devices and ring.get(e.extension, "everywhere") != "desk"}
     meanwhile = pane.meanwhile(st.problems, {k: s.unreachable for k, s in doc.sites.items()},
-                               {u.extension: u.voicemail for u in doc.users.values()}, apps)
+                               {u.extension: u.voicemail for u in doc.users.values()}, apps, *calls.offline_by_extension(doc))
     troubles = pane.troubles(st, sites, reads.people(p.acknowledged_by for p in st.problems), meanwhile)
     return {"phones": card, "problems": alert_routes.decorate(db, ctx, troubles) if actions else troubles,
             "sources": {"engine": {"state": card["state"], "since": card["since"], "as_of": card["as_of"]}, "gdms": _gdms()}}

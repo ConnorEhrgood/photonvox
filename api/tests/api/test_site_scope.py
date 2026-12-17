@@ -16,6 +16,8 @@ T = "/tenants/{tenant_id}"
 SITE_AWARE = {
     ("GET", T + "/phone-system"): "the document, read whole (the builder needs it); every change is checked per site",
     ("PUT", T + "/phone-system/draft"): "policy.refusal with the sites where the person may build",
+    ("GET", T + "/phone-system/call-rules"): "the people at the sites where the person may view (the organization's default and each site's, as the document has them)",
+    ("PUT", T + "/phone-system/call-rules"): "policy.refusal: the organization's default is organization-wide, so only a person who may build everywhere changes it",
     ("POST", T + "/phone-system/publish"): "refused unless the version changes only their sites against the live one",
     ("GET", T + "/phone-system/versions"): "the version list (numbers, states, check counts)",
     ("POST", T + "/phone-system/versions/{number}/restore"): "policy.refusal, then the same live comparison as publishing",

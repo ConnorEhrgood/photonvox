@@ -19,7 +19,7 @@ def test_there_are_tenant_routes_to_check():
                                    "/tenants/{tenant_id}/integrations/console-tokens", "/tenants/{tenant_id}/integrations/entry-tokens",
                                    "/tenants/{tenant_id}/me/directory", "/tenants/{tenant_id}/me/lines",
                                    "/tenants/{tenant_id}/members", "/tenants/{tenant_id}/numbers",
-                                   "/tenants/{tenant_id}/phone-system", "/tenants/{tenant_id}/phone-system/links",
+                                   "/tenants/{tenant_id}/phone-system", "/tenants/{tenant_id}/phone-system/call-rules", "/tenants/{tenant_id}/phone-system/links",
                                    "/tenants/{tenant_id}/phone-system/pairing-codes", "/tenants/{tenant_id}/phone-system/templates",
                                    "/tenants/{tenant_id}/phone-system/users/{key}/removal", "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/ext",
                                    "/tenants/{tenant_id}/phones/ext/{extension}", "/tenants/{tenant_id}/phones/removed", "/tenants/{tenant_id}/phones/setup",

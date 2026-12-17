@@ -18,9 +18,9 @@ from app import audit
 from app.compiler.compile import CompileError, compile_plan
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
-from app.document import clone as cloning, importer, policy, templates
+from app.document import calls, clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
-from app.document.validate import problems
+from app.document.validate import notes, problems
 from app.engine import service
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
@@ -115,6 +115,8 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             "published_version": ps.published_version, "draft": draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
             "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),
+            # What is worth knowing and does not stop publishing (decision 5): an existing target that sends callers to a voicemail box that is switched off.
+            "notes": [{"path": n.path, "code": n.code, "message": n.message} for n in notes(doc)],
             "drift": {"checked_at": drift.get("checked_at"), "changed": len(drift.get("changed", [])), "missing": len(drift.get("missing", [])),
                       "extra": drift.get("extra", [])}}
 
@@ -192,6 +194,72 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
     _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.draft_saved", target_type="phone_system", target_id=ps.id)
+    db.commit()
+    return _summary(db, ps)
+
+
+# ---- call handling (docs/CALL-HANDLING-PLAN.md): the organization's default, and every person's resolved settings ----
+
+def _engine_ring(ps: PhoneSystem, extension: str) -> Optional[int]:
+    """The ring time the engine has on an extension of a phone system taken over in place, when it is not FusionPBX's 30 (the Elevator's 120): what the
+    first publish leaves as it is until someone sets it. None: not adopted, or the default."""
+    a = ps.adoption or {}
+    row = (a.get("rows") or {}).get(f"v_extensions:{(a.get('ids') or {}).get('extension:' + extension)}") or {}
+    try:
+        n = int(float(row.get("call_timeout")))
+    except (TypeError, ValueError):
+        return None
+    return n if n != calls.BUILT_IN_RING else None
+
+
+@router.get("/phone-system/call-rules")
+def get_call_rules(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """The draft's call settings as the web app shows them: the organization's default, each site's, and for each person (at the sites this person sees)
+    their own settings, what they resolve to and where each comes from, the sentence, the ring time the engine already has (a phone system taken over in
+    place: "not set here"), and what the next publish would change from the version running now."""
+    ps = _ps(db, ctx)
+    doc = _document(service.numbered(db, ps, ps.draft))
+    live = _live(db, ps)
+    before = _document(live.document) if live else None
+    reach = ctx.reach(BUILD)
+
+    def own(r: Any) -> Optional[Dict[str, Any]]:
+        return r.model_dump(mode="json", exclude_none=True) if r is not None else None
+    users: Dict[str, Any] = {}
+    changes: List[Dict[str, Any]] = []
+    for uid, u in sorted(doc.users.items()):
+        if not ctx.can(VIEW, uuid.UUID(u.site)):
+            continue
+        engine = _engine_ring(ps, u.extension)
+        built_in = engine or calls.BUILT_IN_RING
+        view = calls.document_view(doc, uid, built_in)
+        users[uid] = {"name": u.name, "extension": u.extension, "site": u.site, "voicemail": u.voicemail, "own": own(u.call_rules),
+                      "engine_ring_seconds": engine if (engine and (u.call_rules is None or u.call_rules.ring_seconds is None)) else None, **view}
+        if before is not None and uid in before.users and calls.plan_calls(before, uid) != calls.plan_calls(doc, uid):
+            changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_in)["text"],
+                            "after": view["sentence"]["text"]})
+    return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all,
+            "sites": {k: own(s.call_rules) for k, s in sorted(doc.sites.items()) if ctx.can(VIEW, uuid.UUID(k))}, "users": users, "changes": changes}
+
+
+class OrganizationCallRulesIn(BaseModel):
+    call_rules: Optional[Dict[str, Any]] = None       # null: no default (everyone as they were)
+    based_on: Optional[str] = None                    # the draft's draft_updated_at as the page loaded it, as for the draft save
+
+
+@router.put("/phone-system/call-rules")
+def save_organization_call_rules(body: OrganizationCallRulesIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Save the organization's default for unanswered calls into the draft (owners and admins of the whole organization: it is organization-wide, as
+    hours, menus and groups are). A person's own settings ride on the draft save (their `call_rules`). Saved, not published."""
+    ps = _ps(db, ctx)
+    if body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
+                            "Nothing was saved: the page now shows their version. Make your change again."})
+    served = service.numbered(db, ps, ps.draft)
+    doc = _kept(_document({**served, "call_rules": body.call_rules}), _stored(ps.draft))
+    _allowed(ctx, served, doc)
+    ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
+    audit.record(db, **_who(ctx), action="phone_system.call_rules_saved", target_type="phone_system", target_id=ps.id)
     db.commit()
     return _summary(db, ps)
 

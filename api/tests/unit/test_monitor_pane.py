@@ -435,3 +435,20 @@ def test_every_kind_of_line_fits_the_summary_contract():
                              "summary": ln.summary, "sites": [{"site_id": i, "state": s, "summary": w} for i, s, w in ln.sites]}, schema)
     st, words = across(lines, len(lines), 3)
     jsonschema.validate({"product": "vox", "organization_id": None, "as_of": T0.isoformat(), "state": st, "summary": words, "sites": []}, schema)
+
+
+def test_where_a_call_rule_sends_calls_to_an_offline_phone_is_said_in_the_rules_words():
+    """docs/CALL-HANDLING-PLAN.md: the monitor reads the same resolution the phones are built from (app/document/calls.py `offline_by_extension`)."""
+    probs = [problem("site_offline", f"site:{A}", site=A), problem("site_offline", f"site:{B}", site=B),
+             problem("phone_offline", "endpoint:e101", site=A, data={"extension": "101"}),
+             problem("phone_offline", "endpoint:e102", site=A, data={"extension": "102"}),
+             problem("phone_offline", "endpoint:e200", site=B, data={"extension": "200"})]
+    got = meanwhile(probs, {A: "voicemail", B: "none"}, {"101": True, "102": True, "200": True}, None,
+                    {"101": "go to the General mailbox", "102": "end", "200": "ring Pat"}, {A: "go to the General mailbox"})
+    assert got == {f"site:{A}": "Meanwhile, calls to these phones go to the General mailbox.", f"site:{B}": pane.SITE_UNANSWERED,
+                   "endpoint:e101": "Meanwhile, calls to this phone go to the General mailbox.", "endpoint:e102": "Meanwhile, calls to this phone go unanswered.",
+                   "endpoint:e200": "Meanwhile, calls to this phone ring Pat."}
+    assert pane.routed_words("end", True) == "Meanwhile, calls to these phones go unanswered."
+    # the app connected on the extension still rings first: the words stay the app's
+    app = meanwhile(probs[2:3], {A: "voicemail"}, {"101": True}, {"101": A}, {"101": "go to the General mailbox"})
+    assert app == {"endpoint:e101": pane.PHONE_APP_VOICEMAIL}

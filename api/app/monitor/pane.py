@@ -238,20 +238,33 @@ SITE_APP_VOICEMAIL = "Meanwhile, calls to these phones ring the PhotonVox app wh
 SITE_APP_UNANSWERED = "Meanwhile, calls to these phones ring the PhotonVox app where it is connected, and otherwise go unanswered."
 
 
+def routed_words(words: str, whole_site: bool) -> str:
+    """What callers get while a phone (or a site's phones) is offline, where a call rule sends them: `words` is the rule's outcome as
+    app/document/calls.py says it ("go to the General mailbox", "ring Pat", "end")."""
+    what = "this phone" if not whole_site else "these phones"
+    return f"Meanwhile, calls to {what} {words}." if words != "end" else f"Meanwhile, calls to {what} go unanswered."
+
+
 def meanwhile(problems: Sequence[Problem], unreachable: Mapping[str, str], voicemail: Mapping[str, bool],
-              apps: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+              apps: Optional[Mapping[str, str]] = None, routed: Optional[Mapping[str, str]] = None,
+              site_routed: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """subject -> what callers get while the phones are offline (§3.7's "what callers get meanwhile"), from the published document: the
     site's `unreachable` (voicemail or none) and, for one user's phone, that user's own voicemail (`voicemail`: extension -> on). `apps`:
     extension -> its site, for the users whose calls ring the PhotonVox app, connected now. A door station has no voicemail and no such
-    line."""
-    apps = apps or {}
+    line. `routed` (extension -> words) and `site_routed` (site -> words): where a call rule sends calls to an offline phone (the document's
+    `calls.offline_by_extension`), which then says so in its words instead."""
+    apps, routed, site_routed = apps or {}, routed or {}, site_routed or {}
     out = {}
     for p in problems:
         how = unreachable.get(p.site_id or "")
         if how is None:
             continue
         ext = str(p.data.get("extension"))
-        if p.kind == "site_offline":
+        if p.kind == "site_offline" and p.site_id in site_routed:
+            out[p.subject] = routed_words(site_routed[str(p.site_id)], True)
+        elif p.kind == "phone_offline" and ext in routed and ext not in apps:
+            out[p.subject] = routed_words(routed[ext], False)
+        elif p.kind == "site_offline":
             app = p.site_id in apps.values()
             out[p.subject] = ((SITE_APP_VOICEMAIL if app else SITE_VOICEMAIL) if how == "voicemail"
                               else SITE_APP_UNANSWERED if app else SITE_UNANSWERED)

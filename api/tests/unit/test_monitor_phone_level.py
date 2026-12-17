@@ -361,6 +361,16 @@ def test_where_calls_go_while_the_phone_is_offline_is_what_the_dashboard_says_me
     assert said[p.subject].replace("Meanwhile, calls to this phone", "") == want.replace("While this phone is offline, calls to it", "")
 
 
+def test_where_a_call_rule_sends_calls_to_an_offline_phone_is_its_rules_words_unless_the_app_rings_first():
+    desk, app = ep("101"), ep("101", app_devices=(APP,))
+    assert pl.offline_calls("user", "voicemail", True, "everywhere", desk, "go to the General mailbox")["words"] == \
+        "While this phone is offline, calls to it go to the General mailbox."
+    assert pl.offline_calls("user", "none", True, "everywhere", None, "end")["words"] == pl.CALLS_UNANSWERED
+    assert pl.offline_calls("user", "voicemail", True, "everywhere", app, "go to the General mailbox")["words"] == pl.CALLS_APP_VOICEMAIL
+    assert pl.offline_calls("user", "voicemail", True, "desk", app, "ring Pat")["words"] == "While this phone is offline, calls to it ring Pat."
+    assert pl.offline_calls("door", "voicemail", False, "desk", None, "ring Pat") is None
+
+
 def test_a_door_station_takes_no_calls_and_an_extension_not_listed_yet_uses_its_site():
     assert pl.offline_calls("door", "voicemail", False, "desk", None) is None
     assert pl.offline_calls("user", "voicemail", True, "everywhere", None)["words"] == pl.CALLS_VOICEMAIL
