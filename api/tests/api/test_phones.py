@@ -328,7 +328,7 @@ def test_removing_a_phone_deletes_it_in_gdms_and_records_it(client, world, conne
     r = client.delete(f"{base}/phones/{pid}", headers=auth("tech"))
     assert r.status_code == 202 and phone_row(pid).state == "removed" and gdms.devices == {}
     assert client.get(f"{base}/phones", headers=auth("tech")).json() == []
-    assert len(gdms.accounts) == 1                  # the extension's account stays (the user may have other phones)
+    assert gdms.accounts == {}                      # the user is dissociated: the account PhotonVox made is deleted (a new phone for them makes a new one)
     assert client.delete(f"{base}/phones/{pid}", headers=auth("tech")).status_code == 409
     # The MAC is free again.
     assert add(client, base, site=world.a1).status_code == 202

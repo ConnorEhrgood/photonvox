@@ -97,7 +97,7 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
     case 'adopted': case 'not_enrolled': case 'safety_user':
       return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
     default:
-      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password.`
+      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password, and its Grandstream account is deleted: a new phone for this user gets a new one.`
   }
 }
 

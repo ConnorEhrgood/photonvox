@@ -421,7 +421,7 @@ describe('what Remove says it will do, and what it did', () => {
   it('says plainly what will happen to the phone and its password, in each case, with no choice to make', () => {
     const phone = card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })
     expect(removeSentence(phone, false)).toBe('Remove the phone 00:0B:82:ED:16:CF? The phone will be factory reset, and its password will stop working, so it can’t be used '
-      + 'with this extension again. This can take up to a minute. Its user and extension stay. The extension gets a new password.')
+      + 'with this extension again. This can take up to a minute. Its user and extension stay. The extension gets a new password, and its Grandstream account is deleted: a new phone for this user gets a new one.')
     expect(removeSentence({ ...phone, gdms: { ...online, status: 'offline' } }, false)).toContain('This phone is offline, so the reset may only happen when it next connects, if at all. Its password stops working either way.')
     const shared = removeSentence(card({ gdms: { ...online, status: 'offline' }, removal: { reset: true, password: 'original', others: 1 } }), false)
     expect(shared).toContain('if at all. If the reset does not happen, reset the phone by hand')               // its password is not changed here, so it does not say it stops working
@@ -443,7 +443,7 @@ describe('what Remove says it will do, and what it did', () => {
     let phones = [card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })]
     let polls = 0
     const finished = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
-      reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'rotated', text: 'Its password no longer works.' } } } })
+      reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'rotated', text: 'Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one.' } } } })
     let recent: PhoneCard[] = []
     const routes = {
       ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [], [`GET ${B}/phones/removed`]: () => recent,
@@ -458,7 +458,7 @@ describe('what Remove says it will do, and what it did', () => {
     const result = await screen.findByTestId('removal-result')
     expect(result).toHaveTextContent('Phone 00:0B:82:ED:16:CF was removed.')
     expect(result).toHaveTextContent('The phone was reset.')
-    expect(result).toHaveTextContent('Its password no longer works.')
+    expect(result).toHaveTextContent('Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one.')
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.getByRole('status', { name: 'Removed phones' })).toContainElement(result)             // the live region, so the result is read out
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))

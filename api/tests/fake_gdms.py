@@ -12,6 +12,9 @@ Tasks (task/add types 1 and 2, task/list): a reboot is applied at once; a factor
                              above, still reaches the phone when it connects
   reset_latency_s            how long an online phone takes to apply a reset task
   fail_reset                 the task ends with status 4 and the phone is untouched
+Deleting a SIP account (`sip/account/delete`, the only way PhotonVox has to dissociate a user from an extension: no "unassign" form of
+device/account/configuration is known) removes it from every device's lines at once, and a device's line is then empty (its status no longer lists it); an account
+GDMS does not have is 50025 in the batch's errorIdList, an empty list 31000, and `account_delete_refusals` makes one account's deletion refused (it stays).
 A deleted device's hardware is kept in `graveyard` (a test's view of the phone in the drawer): what it still holds for its lines, and whether it was reset.
 task/list rows are as the real API answered (2026-12-17): {id, taskType, status, startTime, endTime, orgId, name, creator}; status 3 finished (the only one
 seen); 0 waiting, 1 running and 4 failed or expired are this fake's own and undocumented.
@@ -68,6 +71,7 @@ class FakeGdms:
         self.delete_cancels_pending = True
         self.reset_latency_s = 5
         self.fail_reset = False
+        self.account_delete_refusals: Dict[int, int] = {}   # account id -> the code GDMS answers for it in the batch's errorIdList (the account stays)
 
     # ---- helpers for tests ----
 
@@ -298,6 +302,9 @@ class FakeGdms:
             raise _Refuse(31000)
         errors = []
         for i in ids:
+            if i in self.account_delete_refusals:
+                errors.append({"id": i, "errorMsg": str(self.account_delete_refusals[i])})
+                continue
             if self.accounts.pop(i, None) is None:
                 errors.append({"id": i, "errorMsg": "50025"})
                 continue
