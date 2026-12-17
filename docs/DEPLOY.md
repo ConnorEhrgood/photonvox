@@ -909,7 +909,8 @@ EPC" (836356): it needs this record, which the 2026-12-13 adoption made.)*
 
 **H4 (optional, Connor's go per command) The engine's one password-reading function** [tonight; no restart, no phone, one `create function`]. **Needed only
 for an existing user whose GDMS account does not exist** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
-demo does not need it) **and for stage 2 below.** It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
+demo does not need it), **for stage 2 below, and for a removal's new password on an extension PhotonVox holds no password for** (a converted extension is held; so is every new user's: since 2026-12-17 the removal of their phone changes the
+password without it, `fix/removal-held-password`, but then only if nobody edited the extension in FusionPBX since PhotonVox wrote it: an edited row is refused with a sentence saying the engine needs this one-time setup. Before that fix every removal that re-keys an extension needed it, and 207's did not finish.) It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
 in `photonvox_managed_domain` (HUEPC, "adopted", once step 8's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
 with FusionPBX 5.5.12 and the live engine's roles (`engine/scratch/hfm.py up`: eight checks `ok`).
 
@@ -1057,7 +1058,7 @@ must still answer no rows except for phones converted by this branch's `manage-p
 
 **Before the first one** (everything under "Before the first one" above, and):
 
-1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo, and again at a removal (it writes a new password). Each command needs Connor's approval: copy
+1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo. (A removal of a converted phone no longer needs it: PhotonVox holds the password, so the removal's compare is the sealed password or, without the function, the row's edit stamps; with it the compare is exact, so it is still worth having.) Each command needs Connor's approval: copy
    `engine/live/gate-ext-password.sh` and `.sql` to `py:/tmp`, push them to CT 600 `/root/photon-changes` (mode 0700), compare `sha256sum` with the local files, then `pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz`
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
 2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.

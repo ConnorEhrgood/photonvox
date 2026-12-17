@@ -242,8 +242,16 @@ both; app/phones/enroll.py runs them as steps of the removal, each recorded and 
 
 **The password** (`rules.credential_plan`): when the enrollment created the user, the user's removal deletes the extension and the GDMS account, so the password dies with them
 (`user_removed`). When the extension stays and **no other live phone uses it** (a phone that is itself being removed does not count), a new 24-character password is
-written to the engine (the adapter's compare-and-set through `photonvox_extension_password`, the directory cache cleared: `convert._engine_to`), and the
-extension's stored password is the new one (`rotated`). **The new password is not put into GDMS** (Connor, 2026-12-17: there is no reason to until a new phone is registered to the user). There is no phone to
+written to the engine (the adapter's compare-and-set, the directory cache cleared: `convert._engine_to`), and the
+extension's stored password is the new one (`rotated`). **The old password is the one PhotonVox holds** (`engine_secret`: every extension it created, a new user's, and every one the
+operator converted), so nothing is read from the engine for it (2026-12-17: removing the phone on extension 207, a new user's, stopped with "PhotonVox cannot read this extension's password" because
+the removal read it through `photonvox_extension_password` (engine/live/gate-ext-password.sql, H4), which was never applied on live-a). With the function installed the compare is the password itself, as before. Without it
+(`passwords.NO_FUNCTION`: not installed, or not allowed) the write role cannot compare a password it cannot read (an `UPDATE ... WHERE password = x` needs SELECT on the column, which gate-1c withholds), so the change is
+made only if the row shows nobody edited it since PhotonVox wrote the password (`passwords.change_untouched`: `update_user` empty and `update_date` empty or not older than the rotation's start; every FusionPBX edit stamps them and
+PhotonVox's inserts do not). That is **weaker** than the compare: a direct SQL edit that leaves the stamps alone is not seen, and a row PhotonVox's own earlier change or a later publish stamped is refused (the removal then says
+so and that the engine needs the one-time setup, H4). An extension PhotonVox holds no password for is read through the function, and without it the removal says the engine needs a one-time setup by Photon. The sentences:
+"Someone changed extension N's password in FusionPBX, so PhotonVox did not change it..." (the function is there and the engine holds another password than PhotonVox's), "Extension N was edited in FusionPBX after PhotonVox set its password, and the
+phone system's engine needs a one-time setup by Photon..." (no function, row edited), "PhotonVox holds no password for extension N, and the phone system's engine needs a one-time setup by Photon..." (neither). None of them is followed by "Remove it again to finish": they say what has to happen first. **The new password is not put into GDMS** (Connor, 2026-12-17: there is no reason to until a new phone is registered to the user). There is no phone to
 wait for (it is leaving) and nothing to put back, so none of stage 2's registration wait, restore or undo applies; what it keeps is the order: the **device is deleted first** (so GDMS cannot push anything to the phone it is meant to lock out), then
 the engine (this is what kills the credential). The new password is sealed in `password_rotation` (purpose `removal`) before the engine is written; a rotation that has begun is always finished by the next try, whoever else is on the
 extension by then. If the engine cannot be read or changed, the removal stops ("Removal stopped", Remove again), because that is the guarantee. Passwords appear in no result, audit record, log or answer.
@@ -258,7 +266,7 @@ PhotonVox's record of it with it. The next phone enrolled to that user then find
   either way. The next phone for the user edits that account to the new password (the recorded hash differs), which is the path of every changed password; **if Photon has deleted the account by hand as the card asks, GDMS answers `50025`/`31000` to that edit, and `enroll._account` drops the stale record and makes a new account** (an unreachable GDMS is not that answer: the record stays and the add is tried again).
 - No record of an account (a lost record): PhotonVox deletes only what it recorded as made, so nothing is deleted, but GDMS is read: an account found for the extension is reported ("PhotonVox had lost its record of the extension's Grandstream account, so it did not delete it: it still holds the old password, which no longer works. Ask Photon to delete it.", `result.account` `unrecorded`), none found is `none` and adds nothing. The next phone's enrollment edits it (it holds the extension's password, so the account is its own), as before.
 - Another live phone on the extension: **who else is on it is asked again right before the password changes** (a phone added during the reset wait, the publish or a retry makes the extension `shared`: the password is left alone and the result says so). A phone whose add finished in the instant between that look and the engine's write holds the old password in its account; the account step then finds it in use (`in_use`), keeps the account for it and **brings it up to the extension's password** (`enroll._account`: an edit only when the recorded hash differs; a refusal GDMS will not take back is recorded as `gdms_code` on the result, an unreachable GDMS is tried again). Not closed: a phone added after that edit is not affected (it reads the new password itself).
-- A removal that stopped after the engine changed (or at the account step) and is pressed again takes over the outcome it recorded (`retire.inherit`: the steps `reset_requested`, `reset_checked` and, for a `rotated` password, `credential_done` with its `credential`), so a phone added in between does not turn it into `shared` ("reset it by hand" for a password that was in fact changed). The account step then runs as the first try would have.
+- A removal that stopped after the engine changed (or at the account step) and is pressed again takes over the outcome it recorded (`retire.inherit`: the steps `reset_requested`, `reset_checked`, `device_deleted` (GDMS is not asked to delete the device a second time) and, for a `rotated` password, `credential_done` with its `credential`), so a phone added in between does not turn it into `shared` ("reset it by hand" for a password that was in fact changed). The account step then runs as the first try would have.
 - Known narrow window, not closed: a phone added for the user between the check for other phones and the deletion could find its account gone; its add then stops at the line step and its retry makes a new one.
 - The card's plan (`removal` in `GET /phones`) is decided by the same function as the removal (`rules.with_account`): an account GDMS had before PhotonVox is `account_not_ours` ("the password is not changed and the account is not deleted"), and the Remove dialog promises an account deletion only when a record of one PhotonVox made exists (`removal.account` `delete`).
 - Result sentences added to "Its password no longer works.": "Its Grandstream account was deleted; a new phone for this user gets a new one." (`deleted`), the `in_use`, `kept` and `unrecorded` sentences above; `none` adds nothing.
@@ -279,6 +287,30 @@ registration is refused, within the registration's own lifetime, which is the ca
 
 **The operator** (`python -m app.manage gdms remove-phone <org> <MAC> [--with-user] [--dry-run] [--reset-timeout <s>] [--no-reset]`): the same removal. `--no-reset` is the emergency escape (the reset is not asked for; the password still stops working); it is kept on the
 enrollment, is not a parameter of the web API (a test sends it and sees it ignored), and a worker that finishes the removal honours it. `--reset-timeout` is 5-300 s.
+
+### The first real observation (2026-12-17, extension 207)
+
+Connor removed the phone he had enrolled for a new user on extension 207 (MAC EC74D76CE70E, online). The result of that removal shows `task/add` (type 2, immediate) **accepted** a reset (task id **21213744**), `phone_online` true, and
+`task/list` said status **2** shortly after (inside the 45 s wait; never 3). The removal then deleted the device from GDMS and stopped at the credential step (the bug above). Read read-only on the same evening (`task/list`, `device/list`):
+
+| task | type | status | startTime (UTC) | endTime (UTC) | name |
+|---|---|---|---|---|---|
+| 21213744 | 2 (factory reset) | **4** | 2026-12-17 22:04:11 | 22:09:11 | PhotonVox reset |
+| 20782805 | 1 (reboot, made by hand in GDMS) | **3** | 2026-12-12 01:29:00 | 01:34:00 | reboot Youth Director - 103 after move |
+
+Both windows are exactly five minutes (`endTime` is the window's end, not the moment a phone finished). Read at 22:29 UTC, after the window, the reset task is **4**. What the numbers appear to mean (inference, not documented):
+**2** = dispatched and under way inside its window, not finished; **3** = finished (the reboot, read days later); **4** = ended without GDMS recording a finish (failed, expired, or its device gone). The phone's MAC is **not in GDMS** any more (the
+organization lists seven devices, all Hickory's desk phones; the device was deleted by the removal), and **nothing else can show the phone**: its registration lives only in the engine's memory (not read: no engine command was run), and the engine's
+call records show no call from or to 207 since the extension was created (21:59 UTC; read-only `select` on `v_xml_cdr`). **Until Remove is pressed again, extension 207's engine password is still the one the phone was given**, so a phone that was not actually wiped and is still plugged in could register as 207.
+
+**What this proves:** GDMS takes a factory-reset task for an online phone and returns its id; the task moved to a running status (2) within seconds, so GDMS did hand it to the phone; a task whose device was deleted inside its window does not end as 3.
+**What it does not prove:**
+- Whether the phone was wiped. Nobody looked at it, and GDMS no longer knows it. Status 2 is "under way", not "the phone restarted".
+- **Offline reset (question 1): not touched at all.** The phone was online.
+- **Delete cancels the task (question 2): suggestive only.** The task ended 4, not 3, after the device was deleted at about 45 s, which fits "the delete orphaned it" (GDMS never heard the phone finish), but equally fits "4 is what every reset ends as when read after its window",
+  or the phone never confirming. A control separates them: an online phone reset with its device **kept**, `task/list` read after five minutes (3 or 4?).
+- **Whether the 45 s wait can ever see 3.** If a task only reads 3 once its window has closed (the reboot's `endTime` is its window's end), `reset_checked` will never see "reset" in 45 s and every removal says "requested, not confirmed". That is safe (the password is the guarantee) but the
+  card would always sound unsure; the control above also answers it (does an online phone's reset read 3 within a minute with the device kept?).
 
 ### What is unproven, and the rehearsal that settles it
 

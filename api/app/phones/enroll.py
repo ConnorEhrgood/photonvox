@@ -87,9 +87,12 @@ class Waiting(Exception):
 
 
 class StepFailed(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    """A step stopped, said plainly. `retry` false: the message already says what has to happen before the person presses the button again, so a removal does
+    not add its own "Remove it again to finish." (see `_fail`)."""
+
+    def __init__(self, code: str, message: str, retry: bool = True) -> None:
         super().__init__(message)
-        self.code, self.message = code, message
+        self.code, self.message, self.retry = code, message, retry
 
 
 def secret_hash(value: str) -> str:
@@ -525,10 +528,11 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     who_id, who_label, who_source = _requester(e, phone)
     if "device_deleted" not in done:                # the phone's memory first, while the device still exists in GDMS and may be online; the removal never waits on how it ends
         retire.reset(e, phone, client, leave, mark)
-    code = client.device_delete(phone.mac)
-    if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
-        raise StepFailed(f"gdms_{code}", errors.plain(code))
-    mark("device_deleted")
+    if "device_deleted" not in done:                # (a removal pressed again takes the earlier one's step over: `retire.inherit`: GDMS is not asked a second time)
+        code = client.device_delete(phone.mac)
+        if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
+            raise StepFailed(f"gdms_{code}", errors.plain(code))
+        mark("device_deleted")
     extension, user_key = phone.extension, phone.user_key
     if e.with_user:
         _unpublish_user(db, e, ps, phone, connect)
@@ -557,11 +561,11 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
 
 # ---- running them ----
 
-def _fail(phone: Phone, e: Enrollment, code: str, message: str) -> None:
+def _fail(phone: Phone, e: Enrollment, code: str, message: str, retry: bool = True) -> None:
     if e.kind == "remove" and phone.state == "removed":     # the removal is already recorded (another run finished it): a late failure never brings the phone back
         return
     e.state, e.error_code, e.error = "failed", code[:40], message
-    phone.error_code, phone.error = code[:40], message if e.kind == "add" else f"Removal stopped: {message} Remove it again to finish."
+    phone.error_code, phone.error = code[:40], message if e.kind == "add" else f"Removal stopped: {message}{' Remove it again to finish.' if retry else ''}"
     phone.state = "failed" if e.kind == "add" else "ready"
 
 
@@ -603,7 +607,7 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
     except StepFailed as err:
         db.rollback()
         e, phone = db.get(Enrollment, enrollment_id), db.get(Phone, phone.id)
-        _fail(phone, e, err.code, err.message)
+        _fail(phone, e, err.code, err.message, err.retry)
     except GdmsError as err:
         db.rollback()
         e, phone = db.get(Enrollment, enrollment_id), db.get(Phone, phone.id)
