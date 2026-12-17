@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from sqlalchemy.engine import Engine
@@ -18,9 +19,15 @@ from app.engine import domains, fusionpbx, writer
 from app.engine.agent import Agent
 
 
+def with_managed(target: fusionpbx.Target, previous: Sequence[Mapping[str, Any]]) -> fusionpbx.Target:
+    """The target with the columns call handling wrote last time, read from the previous record: a column no longer named is put back (writer.py)."""
+    managed = {f"{m['table']}:{m['uuid']}": m["managed"] for m in previous if m.get("managed")}
+    return dataclasses.replace(target, managed=managed) if managed else target
+
+
 def publish(engine: Engine, agent: Agent, plan: Mapping[str, Any], target: fusionpbx.Target,
-            previous: Sequence[Mapping[str, str]] = (), on_written: Optional[Callable[[writer.Result], None]] = None) -> writer.Result:
-    built = fusionpbx.build(plan, target)
+            previous: Sequence[Mapping[str, Any]] = (), on_written: Optional[Callable[[writer.Result], None]] = None) -> writer.Result:
+    built = fusionpbx.build(plan, with_managed(target, previous))
     with engine.connect() as conn:
         now = domains.state(conn, target.domain_uuid, plan["domain"])
     if now != "present":

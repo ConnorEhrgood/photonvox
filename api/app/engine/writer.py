@@ -52,7 +52,7 @@ class Result:
     cache: List[str] = field(default_factory=list)
 
 
-def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mapping[str, str]] = (),
+def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mapping[str, Any]] = (),
           generate: Callable[[str], str] = new_secret) -> Result:
     for table in TABLES:
         for r in b.rows[table]:
@@ -79,6 +79,11 @@ def write(conn: Connection, b: Build, domain_uuid: str, previous: Sequence[Mappi
         have = _existing(conn, table, b.rows[table], domain_uuid)
         for r in b.rows[table]:
             h = have.get(r[KEYS[table]])
+            back = b.conditional.get((table, r[KEYS[table]]))
+            if back:
+                # A call-handling column put back to what it was is written only where the engine still holds what PhotonVox wrote there: a value
+                # someone set by hand in between is theirs, and is left alone.
+                r = {c: v for c, v in r.items() if c not in back or (h is not None and norm(h.get(c)) == norm(back[c]))}
             if h is not None and _same(h, r):
                 res.unchanged += 1
                 continue

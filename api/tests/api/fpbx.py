@@ -12,7 +12,10 @@ from tests.unit.test_compiler import plan
 
 SCHEMA = "fpbx_test"
 EXTRA = {"v_extensions": "forward_all_enabled boolean, do_not_disturb text, number_alias text"}   # set by phone users (feature codes) or by
-# hand (an alias), never by PhotonVox
+# hand (an alias), never by PhotonVox on their own. The forwards on no answer and on busy are PhotonVox's only for an extension whose call rules name them
+# (docs/CALL-HANDLING-PLAN.md); they are columns of every FusionPBX extension.
+for _c in ("forward_no_answer_enabled boolean", "forward_no_answer_destination text", "forward_busy_enabled boolean", "forward_busy_destination text"):
+    EXTRA["v_extensions"] += ", " + _c
 
 
 def _type(col, values):

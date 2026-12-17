@@ -34,6 +34,8 @@ def norm(v: Any) -> Any:
             return v
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return str(v)
+    if isinstance(v, str) and v in ("true", "false", "t", "f"):       # FusionPBX keeps some switches as text: "true" is the True PhotonVox builds
+        return v in ("true", "t")
     return v
 
 

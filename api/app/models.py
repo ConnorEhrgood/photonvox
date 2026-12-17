@@ -233,6 +233,9 @@ class EngineObject(Base):
     object_uuid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     hash: Mapped[str] = mapped_column(String(64))
+    # The columns call handling manages on this row and the values written (docs/CALL-HANDLING-PLAN.md §5): so a setting that is cleared puts back
+    # what it changed, and only where the engine still holds what was written. None for every row that exists today.
+    managed: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
 
 class EngineSecret(Base):

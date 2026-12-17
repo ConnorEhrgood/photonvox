@@ -53,6 +53,8 @@ def norm(v: Any) -> Any:
             return json.loads(v)
         except ValueError:
             return v
+    if isinstance(v, str) and v in ("true", "false", "t", "f"):       # FusionPBX keeps some switches as text: "true" is the True PhotonVox builds
+        return v in ("true", "t")
     return v
 
 
@@ -65,6 +67,31 @@ USER_STATE = {"v_extensions": frozenset({"forward_all_enabled", "forward_all_des
                                          "forward_no_answer_enabled", "forward_no_answer_destination", "follow_me_enabled", "follow_me_uuid",
                                          "follow_me_destinations", "do_not_disturb"}),
               "v_voicemails": frozenset({"greeting_id"})}
+# The columns call handling writes on an extension (docs/CALL-HANDLING-PLAN.md): a plan's `calls` key names them, and only then. A phone user's own
+# settings (forward all, follow-me, Do Not Disturb) are never among them. What a column holds when nothing names it (a put-back on a row PhotonVox built).
+CALL_KINDS = {"no_answer": ("forward_no_answer_enabled", "forward_no_answer_destination"),
+              "busy": ("forward_busy_enabled", "forward_busy_destination"),
+              "offline": ("forward_user_not_registered_enabled", "forward_user_not_registered_destination")}
+NEUTRAL = {"call_timeout": 30, **{c: None for cols in CALL_KINDS.values() for c in cols}}
+# Where a forward goes: only these shapes, built from the document's own keys (a person's extension, their box or a shared one, a ring group, a menu,
+# the hang-up plan). Never a number typed by anyone, so 911 and 933 can never be a destination (an extension starts 1 to 8).
+FORWARD = re.compile(r"^(?:[1-8][0-9]{1,4}|\*99[0-9]{2,5}|group-[a-z0-9][a-z0-9_-]{0,39}|menu-[a-z0-9][a-z0-9_-]{0,39}|" + re.escape("photonvox-hangup") + r")$")
+
+
+# What a taken-over domain's own ring group or menu is dialed as (its extension on the engine, whatever the hand-built domain calls it): digits, never an
+# emergency or service number or one dialed after an outside-line digit.
+LIVE_EXTENSION = re.compile(r"^[0-9]{2,6}$")
+SERVICE = frozenset(p + c for p in ("", "8", "9") for c in ("211", "311", "411", "511", "611", "711", "811", "911", "933", "988"))
+
+
+def check_forward(number: str, live: bool = False) -> str:
+    """The only destinations a call rule's forward may name (the C1 rule, as `check_dial_string`): one of the six shapes above; with `live`, also the
+    extension a taken-over domain's own ring group or menu has (read from the adoption, never typed), unless it is a service number."""
+    if not FORWARD.fullmatch(number) and not (live and LIVE_EXTENSION.fullmatch(number) and number not in SERVICE):
+        raise ValueError(f"not a destination a call rule may forward to: {number!r}")
+    return number
+
+
 TABLES = ("v_extensions", "v_voicemails", "v_ring_groups", "v_ring_group_destinations", "v_ivr_menus", "v_ivr_menu_options", "v_dialplans",
           "v_dialplan_details", "v_destinations")
 KEYS = {"v_extensions": "extension_uuid", "v_voicemails": "voicemail_uuid", "v_ring_groups": "ring_group_uuid",
@@ -113,6 +140,9 @@ class Target:
     gateways: Mapping[str, str]          # upstream key -> v_gateways.gateway_uuid
     speech: bool = False                 # greetings were spoken and put on the engine (app/speech): menus name their files
     adoption: Optional["Adoption"] = None   # a hand-built domain taken over in place (decision 32)
+    # What the previous publish wrote in the columns call handling manages: "table:id" -> {column: the value written}. A column that was managed and is
+    # no longer named goes back to what it was (the adoption day's value on an adopted row), unless someone changed it by hand meanwhile.
+    managed: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -151,15 +181,20 @@ class Build:
     row_cache: Dict[Tuple[str, str], List[str]] = field(default_factory=dict)   # (table, uuid) -> its object's cache entries, for a row rewritten alone
     features: Dict[str, bool] = field(default_factory=dict)             # standard dial plan app_uuid -> enabled
     cache: List[str] = field(default_factory=list)                      # /var/cache/fusionpbx file names to delete
+    managed: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)       # (table, uuid) -> the call-handling columns this build names, as written
+    # (table, uuid) -> {column: the value the previous publish wrote} for managed columns this build no longer names: they are put back, and only where
+    # the engine still holds what was written (the writer; a hand edit meanwhile is left alone)
+    conditional: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)
 
-    def manifest(self) -> List[Dict[str, str]]:
+    def manifest(self) -> List[Dict[str, Any]]:
         """What was written, for PhotonVox's engine_object records: table, id and a hash of the columns (secrets excluded), sorted."""
         out = []
         for table in TABLES:
             for r in self.rows[table]:
                 body = {k: v for k, v in r.items() if not isinstance(v, Secret)}
                 digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
-                out.append({"table": table, "uuid": r[KEYS[table]], "hash": digest})
+                out.append({"table": table, "uuid": r[KEYS[table]], "hash": digest,
+                            **({"managed": dict(self.managed[(table, r[KEYS[table]])])} if self.managed.get((table, r[KEYS[table]])) else {})})
         return sorted(out, key=lambda m: (TABLES.index(m["table"]), m["uuid"]))
 
 
@@ -303,6 +338,7 @@ class _Builder:
         self.obj: Optional[str] = None                     # the object being built: its rows and cache entries are recorded under it
         self.obj_rows: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
         self.obj_cache: Dict[str, List[str]] = {}
+        self.explicit: Dict[Tuple[str, str], frozenset] = {}   # (table, id) -> the columns the plan names on purpose: written even when they equal the adoption day's
 
     # ---- helpers ----
     def uid(self, name: str) -> str:
@@ -329,6 +365,24 @@ class _Builder:
             if isinstance(v, Secret):
                 self.b.secrets[(table, cols[KEYS[table]])] = k
         return cols
+
+    def live_number(self, kind: str, key: str) -> Optional[str]:
+        """The extension a taken-over domain's own ring group or menu has on the engine (hand-built, so not `group-<key>` or `menu-<key>`), else None."""
+        table, column = {"ring_group": ("v_ring_groups", "ring_group_extension"), "ivr": ("v_ivr_menus", "ivr_menu_extension")}[kind]
+        for t, uid in (self.a.objects.get(f"{kind}:{key}", ()) if self.a else ()):
+            if t == table and self.a.rows.get(f"{t}:{uid}", {}).get(column):
+                return str(self.a.rows[f"{t}:{uid}"][column])
+        return None
+
+    def number_of(self, kind: str, key: str) -> Tuple[str, bool]:
+        """The number a plan destination is dialed as within the domain, and whether it is a taken-over domain's own extension for a ring group or menu.
+        An unknown kind gives "" (nothing a forward may name)."""
+        if kind == "voicemail_box":
+            return (f"*99{self.box_id[key]}" if key in self.box_id else ""), False
+        if kind in ("ring_group", "ivr"):
+            live = self.live_number(kind, key)
+            return live or (f"group-{key}" if kind == "ring_group" else f"menu-{key}"), bool(live)
+        return {"extension": key, "voicemail": f"*99{key}", "time_condition": f"hours-{key}"}.get(kind, ""), False
 
     def transfer(self, dest: str) -> Tuple[str, str]:
         """An engine destination from the plan as a FusionPBX (application, data) pair."""
@@ -372,6 +426,8 @@ class _Builder:
             self.synthetic()
             for r in self.p["outbound_routes"]:
                 self.block(r) if r.get("reject") else self.route(r)
+        elif any(v == "hangup" for x in self.p["extensions"] for v in (x.get("calls") or {}).values()):
+            self.hangup()          # a call rule ends calls by forwarding to it: the one dial plan an adopted domain gets before its protections
         for g in self.p["ring_groups"]:
             self.begin("ring_group:" + g["key"], g)
             self.ring_group(g)
@@ -424,6 +480,8 @@ class _Builder:
                     self.b.rows[table].remove(cols)
                 for table, uid in live:
                     row = {c: v for c, v in self.a.rows[f"{table}:{uid}"].items() if c not in USER_STATE.get(table, ())}
+                    for c in self.b.conditional.get((table, uid), {}):            # a call-handling column no longer named: what it was when adopted
+                        row[c] = self.a.rows[f"{table}:{uid}"].get(c, NEUTRAL[c])
                     for c in prot.get(table, ()):
                         if (table, uid) in by_id and norm(row.get(c)) != norm(by_id[(table, uid)].get(c)):
                             row[c] = by_id[(table, uid)][c]
@@ -436,9 +494,14 @@ class _Builder:
                 if base:
                     fresh = self.a.fresh.get(f"{table}:{cols[KEYS[table]]}")
                     merged = {k: v for k, v in base.items() if k not in AUDIT and k not in USER_STATE.get(table, ())}
+                    key = (table, cols[KEYS[table]])
                     for c, v in cols.items():
-                        if fresh is None or c not in fresh or c in prot.get(table, ()) or norm(fresh[c]) != norm(v) or isinstance(v, Secret):
+                        # An explicit call-handling value always writes, even one the adoption day's build gave too (a ring time of 30 set on purpose).
+                        if (fresh is None or c not in fresh or c in prot.get(table, ()) or c in self.explicit.get(key, ()) or norm(fresh[c]) != norm(v)
+                                or isinstance(v, Secret)):
                             merged[c] = v
+                    for c in self.b.conditional.get(key, {}):                       # no longer named: what it was when adopted
+                        merged[c] = base.get(c, NEUTRAL[c])
                     cols.clear()
                     cols.update(merged)
             keep += self.obj_cache.get(obj, [])
@@ -465,17 +528,44 @@ class _Builder:
         # columns a row names). Never on an adopted domain (D11): it keeps the dial string the engine has, and adopt() would write a column
         # missing from the adoption's fresh rows over a hand-set one.
         ring = {} if self.a else {"dial_string": dial}
-        self.row("v_extensions", extension_uuid=self.uid("extension:" + ext), extension=ext, password=Secret("sip"), accountcode=self.domain,
-                 effective_caller_id_name=x["name"], effective_caller_id_number=ext, outbound_caller_id_name=None,
-                 outbound_caller_id_number=x["caller_id_number"], emergency_caller_id_name=None,
-                 emergency_caller_id_number=x["emergency_caller_id_number"], directory_first_name=x["name"], directory_visible=False,
-                 directory_exten_visible=False, limit_max="5", limit_destination="!USER_BUSY", user_context=self.domain,
-                 toll_allow=f"door:{ext}" if x.get("door") else ":".join(x["toll_allow"]), call_timeout=30, call_screen_enabled=False, extension_dialect="us",
-                 extension_voice="callie", extension_type="default", enabled=True, description="PhotonVox", force_ping=False,
-                 forward_user_not_registered_enabled=none, forward_user_not_registered_destination=HANGUP if none else None, **ring)
+        cols: Dict[str, Any] = dict(
+            extension_uuid=self.uid("extension:" + ext), extension=ext, password=Secret("sip"), accountcode=self.domain,
+            effective_caller_id_name=x["name"], effective_caller_id_number=ext, outbound_caller_id_name=None,
+            outbound_caller_id_number=x["caller_id_number"], emergency_caller_id_name=None,
+            emergency_caller_id_number=x["emergency_caller_id_number"], directory_first_name=x["name"], directory_visible=False,
+            directory_exten_visible=False, limit_max="5", limit_destination="!USER_BUSY", user_context=self.domain,
+            toll_allow=f"door:{ext}" if x.get("door") else ":".join(x["toll_allow"]), call_timeout=30, call_screen_enabled=False, extension_dialect="us",
+            extension_voice="callie", extension_type="default", enabled=True, description="PhotonVox", force_ping=False,
+            forward_user_not_registered_enabled=none, forward_user_not_registered_destination=HANGUP if none else None, **ring)
+        # Call handling (docs/CALL-HANDLING-PLAN.md): the columns the plan's `calls` names, only those (an unset setting writes nothing, so a
+        # hand-set ring time survives), and the ones a previous publish wrote that nothing names now, put back where the engine still holds them.
+        calls = x.get("calls") or {}
+        named: Dict[str, Any] = {"call_timeout": calls["ring_seconds"]} if "ring_seconds" in calls else {}
+        for kind, (enabled, destination) in CALL_KINDS.items():
+            if kind in calls:
+                named[enabled], named[destination] = True, self.forward_number(calls[kind])
+        cols.update(named)
+        was = self.t.managed.get(f"v_extensions:{cols['extension_uuid']}", {})
+        back = {c: v for c, v in was.items() if c not in named}
+        for c in back:
+            cols.setdefault(c, NEUTRAL[c])
+        self.row("v_extensions", **cols)
+        if named:
+            self.b.managed[("v_extensions", cols["extension_uuid"])] = named
+        if back:
+            self.b.conditional[("v_extensions", cols["extension_uuid"])] = back
+        self.explicit[("v_extensions", cols["extension_uuid"])] = frozenset(named)
         if not x.get("door"):                       # a door station has no voicemail box at all
             self.voicemail(ext, x["name"], x.get("email"), "extension:" + ext, x.get("voicemail", True))
         self.cache(f"directory.{ext}@{self.domain}")
+
+    def forward_number(self, dest: str) -> str:
+        """A call rule's destination from the plan, as the number FusionPBX's forward column holds (built from the document's own keys; `check_forward`)."""
+        kind, _, key = dest.partition(":")
+        if kind == "hangup":
+            return check_forward(HANGUP)
+        number, live = self.number_of(kind, key)
+        return check_forward(number, live)
 
     def voicemail(self, box: str, name: str, email: Optional[str], key: str, enabled: bool = True) -> None:
         self.row("v_voicemails", voicemail_uuid=self.uid("voicemail:" + key), voicemail_id=box, voicemail_password=Secret("pin"),

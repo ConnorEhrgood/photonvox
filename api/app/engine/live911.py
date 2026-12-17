@@ -16,7 +16,7 @@ from app.engine import compare, fusionpbx
 Written = Tuple[fusionpbx.Build, Set[Tuple[str, str]]]
 
 
-def written(plan: Mapping[str, Any], target: fusionpbx.Target, previous: Sequence[Mapping[str, str]]) -> Written:
+def written(plan: Mapping[str, Any], target: fusionpbx.Target, previous: Sequence[Mapping[str, Any]]) -> Written:
     """What a publish of this plan would write: the build, and the (table, id) pairs the previous publish recorded (`previous`, the manifest)
     that the build no longer has, which the write deletes. Writes nothing."""
     built = fusionpbx.build(plan, target)

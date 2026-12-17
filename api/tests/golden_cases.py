@@ -69,14 +69,16 @@ def hickory_context(doc: PhoneSystem) -> Context:
                    assigned_numbers=set(doc.numbers), adopted=True)
 
 
-def hickory_build(document: Mapping[str, Any]) -> fusionpbx.Build:
+def hickory_build(document: Mapping[str, Any], previous=()) -> fusionpbx.Build:
     """The adopted domain's build of `document`, as the next publish makes it: over the adoption of the takeover's proof, so an object `document`
     changes is rebuilt over its live columns and every other one is emitted exactly as the engine has it."""
     a = hickory_proof()["adoption"]
     adoption = fusionpbx.Adoption(objects={k: [tuple(x) for x in v] for k, v in a["objects"].items()}, rows=a["rows"], ids=a["ids"], meanings=a["meanings"],
                                   fresh=a["fresh"])
     doc = PhoneSystem.model_validate(document)
-    return fusionpbx.build(compile_plan(doc, hickory_context(doc)), fusionpbx.Target(HICKORY_PS, F.D, {"htc": F.GATEWAY}, adoption=adoption))
+    from app.engine import publish
+    t = publish.with_managed(fusionpbx.Target(HICKORY_PS, F.D, {"htc": F.GATEWAY}, adoption=adoption), previous)
+    return fusionpbx.build(compile_plan(doc, hickory_context(doc)), t)
 
 
 def _doc(name: str) -> Dict[str, Any]:

@@ -351,13 +351,14 @@ def speak(db: Session, provider: Speech, agent: Agent, plan: Mapping[str, Any]) 
 
 def manifest(db: Session, ps: PhoneSystem) -> List[Dict[str, str]]:
     rows = db.execute(select(EngineObject).where(EngineObject.phone_system_id == ps.id)).scalars()
-    return [{"table": r.table_name, "uuid": str(r.object_uuid), "hash": r.hash} for r in rows]
+    return [{"table": r.table_name, "uuid": str(r.object_uuid), "hash": r.hash, **({"managed": r.managed} if r.managed else {})} for r in rows]
 
 
 def _record(db: Session, ps: PhoneSystem, res: writer.Result) -> None:
     db.execute(delete(EngineObject).where(EngineObject.phone_system_id == ps.id))
     for m in res.manifest:
-        db.add(EngineObject(phone_system_id=ps.id, table_name=m["table"], object_uuid=uuid.UUID(m["uuid"]), tenant_id=ps.tenant_id, hash=m["hash"]))
+        db.add(EngineObject(phone_system_id=ps.id, table_name=m["table"], object_uuid=uuid.UUID(m["uuid"]), tenant_id=ps.tenant_id, hash=m["hash"],
+                            managed=m.get("managed")))
     for label, value in res.new_secrets.items():
         db.merge(EngineSecret(phone_system_id=ps.id, label=label, tenant_id=ps.tenant_id, sealed=crypto.seal(value)))
 
