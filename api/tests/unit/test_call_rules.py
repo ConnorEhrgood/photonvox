@@ -127,6 +127,8 @@ def test_only_what_differs_from_fusionpbx_is_in_the_plan_and_an_explicit_value_a
     assert calls.plan_calls(own, ADA) == {}                                   # their own box, which is on, with nothing above to opt out of: nothing to write
     over = D(call_rules={"no_answer": GENERAL}, **{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}}})
     assert calls.plan_calls(over, ADA) == {"no_answer": "voicemail:100", "busy": "voicemail:100", "offline": "voicemail:100"}     # chosen over the organization's: written
+    named = D(call_rules={"no_answer": {"voicemail": ADA}})                 # a default that names a person's box: Ada's own box is what she has already
+    assert calls.plan_calls(named, ADA) == {} and calls.plan_calls(named, BEN)["no_answer"] == "voicemail:100"
     part = D(call_rules={"busy": GENERAL}, **{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}}})
     assert calls.plan_calls(part, ADA) == {"busy": "voicemail:100"}               # only the kind the opt-out is over (the organization says nothing for the others)
     assert calls.plan_calls(D(**{f"users__{CY}__call_rules": {"offline": {"voicemail": CY}}}), CY) == {"offline": "voicemail:200"}   # not the annex's own behavior: it hangs up
