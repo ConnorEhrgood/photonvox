@@ -387,3 +387,65 @@ def test_a_shared_box_number_may_not_be_the_number_of_a_person_a_door_or_a_pagin
     assert ("boxes.general.number", "box_number_extension") in found
     assert ("boxes.general.number", "box_number_extension") not in codes(D(boxes__general=box))
     assert ("boxes.general.number", "box_number_extension") in codes(D(boxes__general={**box, "number": 30000}, pages__p={"name": "All", "site": S1, "extension": "30000", "members": [ADA]}))
+
+
+# ---- the default of the organization or a site, said by the same resolver (wave 2: the screens' sentence) ----
+
+def test_the_organizations_default_is_said_for_a_person_who_has_nothing_of_their_own():
+    nothing = calls.layer_view(D())
+    assert nothing["sentence"]["text"] == "Calls ring for 30 seconds, then go to their own voicemail." and nothing["no_answer"] is None and nothing["ring_source"] is None
+    assert nothing["follow"] == sorted([ADA, BEN, PAT, CY]) and nothing["own"] == [] and nothing["keep"] == [] and nothing["sites"] == []
+    d = D(call_rules={"ring_seconds": 25, "no_answer": GENERAL})
+    v = calls.layer_view(d)
+    assert v["sentence"] == {"text": "Calls ring for 25 seconds, then go to the General mailbox.", "seconds": 25, "warning": ""}
+    assert (v["ring_seconds"], v["ring_source"], v["no_answer"]["source"]) == (25, "organization", "organization")
+    chained = calls.layer_view(D(call_rules={"no_answer": {"user": PAT}, "ring_seconds": 20}, **{f"users__{PAT}__call_rules": {"ring_seconds": 15, "no_answer": GENERAL}}))
+    assert chained["sentence"]["text"] == "Calls ring for 20 seconds, then ring Pat Pastor for up to 15 seconds, then go to the General mailbox." and chained["sentence"]["seconds"] == 35
+
+
+def test_the_organizations_default_is_said_without_any_sites_rules_and_a_sites_default_with_them():
+    d = D(call_rules={"ring_seconds": 25}, **{f"sites__{S1}__call_rules": {"ring_seconds": 40, "no_answer": GENERAL}})
+    assert calls.layer_view(d)["sentence"]["text"] == "Calls ring for 25 seconds, then go to their own voicemail." and calls.layer_view(d)["sites"] == [S1]
+    site = calls.layer_view(d, S1)
+    assert site["sentence"]["text"] == "Calls ring for 40 seconds, then go to the General mailbox." and (site["ring_source"], site["no_answer"]["source"]) == ("site", "site")
+    assert site["sites"] == [] and set(site["follow"]) == {ADA, BEN, PAT}                                  # only the people at that site
+    other = calls.layer_view(d, S2)                                                                      # the annex has no rules of its own: the organization's, and its old "offline" setting
+    assert other["sentence"]["text"] == "Calls ring for 25 seconds, then go to their own voicemail. If the phone has been disconnected for a while, the call ends."
+    assert other["follow"] == [CY]
+
+
+def test_who_follows_the_default_who_has_their_own_and_which_safety_lines_keep_what_they_have():
+    d = D(call_rules={"ring_seconds": 25}, **{f"users__{ADA}__name": "Elevator", f"users__{BEN}__call_rules": {"no_answer": {"user": PAT}},
+                                              f"users__{PAT}__call_rules": {"busy": GENERAL}, f"users__{CY}__call_rules": {}})
+    v = calls.layer_view(d)
+    assert (v["keep"], v["own"], v["follow"]) == ([ADA], [BEN, PAT], [CY])           # an empty block of rules is no setting of their own
+    assert calls.layer_view(d, S2)["follow"] == [CY]
+
+
+def test_a_persons_view_says_whether_they_are_a_safety_line_and_what_they_get_with_nothing_of_their_own():
+    d = D(call_rules={"ring_seconds": 25, "no_answer": GENERAL}, **{f"users__{BEN}__call_rules": {"ring_seconds": 10, "no_answer": {"hangup": True}},
+                                                                     f"users__{ADA}__name": "Elevator"})
+    ben = calls.document_view(d, BEN)
+    assert ben["safety"] is False and ben["ring_seconds"] == 10 and ben["ring_source"] == "user"
+    assert ben["inherited"] == {"ring_seconds": 25, "ring_source": "organization", "no_answer": {"outcome": GENERAL, "source": "organization", "path": "call_rules.no_answer"}}
+    lift = calls.document_view(d, ADA, 120)
+    assert lift["safety"] is True and lift["inherited"] == {"ring_seconds": 120, "ring_source": None, "no_answer": None}
+    assert calls.document_view(D(), PAT)["inherited"] == {"ring_seconds": 30, "ring_source": None, "no_answer": None}
+
+
+def test_a_default_says_what_the_same_choice_stands_for_one_level_up():
+    d = D(call_rules={"ring_seconds": 25, "no_answer": GENERAL}, **{f"sites__{S1}__call_rules": {"ring_seconds": 40}})
+    assert calls.layer_view(d)["inherited"] == {"ring_seconds": 30, "ring_source": None, "no_answer": None}                    # the organization's: the phones' own
+    site = calls.layer_view(d, S1)
+    assert site["inherited"] == {"ring_seconds": 25, "ring_source": "organization", "no_answer": {"outcome": GENERAL, "source": "organization", "path": "call_rules.no_answer"}}
+    assert site["ring_seconds"] == 40 and calls.layer_view(d, S2)["inherited"]["ring_seconds"] == 25
+
+
+def test_a_sentence_is_said_even_for_a_rule_that_names_something_that_is_not_there():
+    """The page shows the problem; the sentence beside it must not fail (a box removed while a rule still pointed at it)."""
+    box = D(call_rules={"no_answer": {"voicemail": "gone"}})
+    assert calls.sentence(box, ADA)["text"] == "Calls ring here for 30 seconds, then go to a voicemail box that is not there."
+    person = D(**{f"users__{ADA}__call_rules": {"no_answer": {"user": "u-gone"}}})
+    assert calls.sentence(person, ADA)["text"] == "Calls ring here for 30 seconds, then ring someone who is not there."
+    assert calls.layer_view(box)["sentence"]["text"].endswith("then go to a voicemail box that is not there.")
+    assert calls.offline_words(box, ADA) == "go to a voicemail box that is not there"

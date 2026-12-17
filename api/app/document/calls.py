@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from app.document.model import CallRules, Outcome, PhoneSystem, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail
+from app.document.model import CallRules, Outcome, PhoneSystem, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail, User
 from app.phones.rules import SAFETY_NAME
 
 BUILT_IN_RING = 30          # FusionPBX's `call_timeout` as PhotonVox writes it
@@ -53,7 +53,7 @@ class Effective:
 def _layers(doc: PhoneSystem, uid: str) -> List[Tuple[str, str, Optional[CallRules]]]:
     u = doc.users[uid]
     site = doc.sites.get(u.site)
-    safety = bool(SAFETY_NAME.search(u.name))
+    safety = is_safety(doc, uid)
     return [("user", f"users.{uid}.call_rules", u.call_rules),
             ("site", f"sites.{u.site}.call_rules", None if safety or not site else site.call_rules),
             ("organization", "call_rules", None if safety else doc.call_rules)]
@@ -132,6 +132,8 @@ def plan_calls(doc: PhoneSystem, uid: str) -> Dict[str, Any]:
 def _box_words(doc: PhoneSystem, key: str) -> str:
     if key in doc.users:
         return f"{doc.users[key].name}’s voicemail"
+    if key not in doc.boxes:          # a draft may hold a rule whose box was removed (a problem the page shows; the sentence must still be said)
+        return "a voicemail box that is not there"
     name = doc.boxes[key].name
     return f"the {name}" if any(w in name.lower() for w in ("mailbox", "voicemail")) else f"the {name} mailbox"
 
@@ -143,7 +145,7 @@ def outcome_words(doc: PhoneSystem, o: Optional[Outcome], uid: str) -> str:
     if isinstance(o, ToHangup):
         return "end"
     if isinstance(o, ToUser):
-        return f"ring {doc.users[o.user].name}"
+        return f"ring {doc.users[o.user].name}" if o.user in doc.users else "ring someone who is not there"
     if isinstance(o, ToGroup):
         return f"ring the group “{o.group}”"
     if isinstance(o, ToMenu):
@@ -151,13 +153,10 @@ def outcome_words(doc: PhoneSystem, o: Optional[Outcome], uid: str) -> str:
     return f"go to {_box_words(doc, o.voicemail)}"
 
 
-def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_ins: Mapping[str, int]) -> Tuple[str, int]:
-    """The clause after the ring time ("then go to ...") and the seconds a caller can wait in all (the ring times along the chain). `built_ins`: the ring
-    time each person has when nothing sets one (user key -> seconds; FusionPBX's 30 for a key it does not name)."""
-    e = effective_calls(doc, uid, built_ins.get(uid, BUILT_IN_RING))
-    o = e.choice(kind).outcome
-    ring = e.ring_seconds
-    if isinstance(o, ToUser) and o.user not in seen and len(seen) < 4:
+def _after(doc: PhoneSystem, o: Optional[Outcome], uid: str, ring: int, seen: Tuple[str, ...], built_ins: Mapping[str, int]) -> Tuple[str, int]:
+    """What comes after `ring` seconds of ringing when the call goes to `o` ("then go to ..."), and the seconds a caller can wait in all (the ring times
+    along the chain). `built_ins`: the ring time each person has when nothing sets one (user key -> seconds; FusionPBX's 30 for a key it does not name)."""
+    if isinstance(o, ToUser) and o.user in doc.users and o.user not in seen and len(seen) < 4:
         rest, more = _then(doc, o.user, "no_answer", seen + (o.user,), built_ins)
         return f"then ring {doc.users[o.user].name} for up to {effective_calls(doc, o.user, built_ins.get(o.user, BUILT_IN_RING)).ring_seconds} seconds, {rest}", ring + more
     if isinstance(o, ToGroup) and o.group in doc.groups:
@@ -165,6 +164,12 @@ def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_in
         return f"then ring the group “{o.group}” for up to {g.ring_seconds} seconds", ring + g.ring_seconds
     words = outcome_words(doc, o, uid)
     return ("then " + words if words != "end" else "then the call ends"), ring
+
+
+def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_ins: Mapping[str, int]) -> Tuple[str, int]:
+    """The clause after this person's ring time, and the seconds a caller can wait in all."""
+    e = effective_calls(doc, uid, built_ins.get(uid, BUILT_IN_RING))
+    return _after(doc, e.choice(kind).outcome, uid, e.ring_seconds, seen, built_ins)
 
 
 def sentence(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING, built_ins: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
@@ -206,11 +211,59 @@ def offline_by_extension(doc: PhoneSystem) -> Tuple[Dict[str, str], Dict[str, st
     return by_ext, sites
 
 
-def document_view(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING, built_ins: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
-    """One person's resolved call settings for the web app: each setting, where it comes from, and the sentence."""
-    e = effective_calls(doc, uid, built_in)
+def _shown(c: Choice) -> Optional[Dict[str, Any]]:
+    return None if c.outcome is None else {"outcome": c.outcome.model_dump(mode="json"), "source": c.source, "path": c.path}
 
-    def show(c: Choice) -> Optional[Dict[str, Any]]:
-        return None if c.outcome is None else {"outcome": c.outcome.model_dump(mode="json"), "source": c.source, "path": c.path}
-    return {"ring_seconds": e.ring_seconds, "ring_source": e.ring_source, "no_answer": show(e.no_answer), "busy": show(e.busy),
-            "offline": show(e.offline), "sentence": sentence(doc, uid, built_in, built_ins)}
+
+def is_safety(doc: PhoneSystem, uid: str) -> bool:
+    """A user named for what it is (the Elevator, an alarm): it never takes the site's or the organization's rules (see `_layers`)."""
+    return bool(SAFETY_NAME.search(doc.users[uid].name))
+
+
+def document_view(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING, built_ins: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
+    """One person's resolved call settings for the web app: each setting, where it comes from, the sentence, whether this is a safety line, and what they
+    would have with no settings of their own (`inherited`: the ring time and where unanswered calls go, from the site, the organization or the phones'
+    own: what "Use the organization setting" means on this person)."""
+    e = effective_calls(doc, uid, built_in)
+    bare = doc.model_copy(update={"users": {**doc.users, uid: doc.users[uid].model_copy(update={"call_rules": None})}})
+    i = effective_calls(bare, uid, built_in)
+    return {"ring_seconds": e.ring_seconds, "ring_source": e.ring_source, "no_answer": _shown(e.no_answer), "busy": _shown(e.busy),
+            "offline": _shown(e.offline), "sentence": sentence(doc, uid, built_in, built_ins), "safety": is_safety(doc, uid),
+            "inherited": {"ring_seconds": i.ring_seconds, "ring_source": i.ring_source, "no_answer": _shown(i.no_answer)}}
+
+
+# ---- the organization's and a site's default, as the screens say it ----
+
+PROBE = "(someone)"          # the key of the person the layer's sentence is made for: not a key a document can hold
+
+
+def layer_view(doc: PhoneSystem, site: Optional[str] = None) -> Dict[str, Any]:
+    """The default set on the organization (`site` None) or on one site, said for a person who has no settings of their own: the sentence, the resolved ring
+    time and where unanswered calls go (and where each comes from), and who follows it, who has their own, and which safety lines keep what they have.
+    The sentence is made by the same resolver for a made-up person (a person with a voicemail box and nothing of their own, at that site; for the
+    organization, at no site, so no site's rules count), so it can never say something the phones would not do."""
+    probe = doc.model_copy(update={"users": {**doc.users, PROBE: User.model_construct(name="Someone", site=site or "", extension="100", voicemail=True, call_rules=None)}})
+    e = effective_calls(probe, PROBE)
+    text = sentence(probe, PROBE)
+    main = text["text"].replace("Calls ring here for", "Calls ring for", 1)
+    if e.no_answer.outcome is None:
+        main = main.replace("then go to voicemail", "then go to their own voicemail", 1)
+    follow: List[str] = []
+    own: List[str] = []
+    keep: List[str] = []
+    for uid, u in sorted(doc.users.items()):
+        if site is not None and u.site != site:
+            continue
+        if is_safety(doc, uid):
+            keep.append(uid)
+        elif u.call_rules is not None and any(getattr(u.call_rules, f) is not None for f in ("ring_seconds",) + KINDS):
+            own.append(uid)
+        else:
+            follow.append(uid)
+    # What the same person would have with nothing set at this level: the setting this one's "same as ..." choice stands for.
+    bare = doc.model_copy(update={"call_rules": None}) if site is None else doc.model_copy(update={"sites": {**doc.sites, site: doc.sites[site].model_copy(update={"call_rules": None})}})
+    i = effective_calls(bare.model_copy(update={"users": {**bare.users, PROBE: probe.users[PROBE]}}), PROBE)
+    return {"sentence": {**text, "text": main}, "ring_seconds": e.ring_seconds, "ring_source": e.ring_source, "no_answer": _shown(e.no_answer),
+            "inherited": {"ring_seconds": i.ring_seconds, "ring_source": i.ring_source, "no_answer": _shown(i.no_answer)},
+            "follow": follow, "own": own, "keep": keep,
+            "sites": [] if site is not None else [k for k, s in sorted(doc.sites.items()) if s.call_rules is not None]}

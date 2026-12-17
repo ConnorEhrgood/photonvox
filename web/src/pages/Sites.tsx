@@ -1,11 +1,16 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { useTenant } from '../auth/TenantContext'
-import type { Draft, EmergencyState, Site } from '../api/types'
+import { useOrgPath, useTenant } from '../auth/TenantContext'
+import type { CallRulesView, Draft, EmergencyState, PhoneSystemSummary, Site } from '../api/types'
 import { useDraft } from '../components/draft'
 import { DIRECTORY_URL } from '../components/Layout'
+import { LayerRules, useCallRules } from '../components/LayerRules'
+import { PublishStatus, usePublish } from '../components/publish'
+import { ChangeStatus, useUserChange, type UserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
+import { reaches } from './UsersApp'
 
 const LOCATION = { pending: ['info', 'Waiting for Photon to check'], validated: ['ok', 'Validated'], rejected: ['error', 'Not valid'] } as const
 const EMPTY = { street: '', unit: '', city: '', state: '', zip: '' }
@@ -20,7 +25,13 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
   const { current, can } = useTenant()
   const base = `/tenants/${current!.id}`
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
-  const { draft, change, saving, error, ps } = useDraft()
+  const { draft, change, save, saving, error, ps } = useDraft()
+  const path = useOrgPath()
+  // "When nobody answers" for a site: saved and put on the phones in one step, through the same change flow as a user's (components/userChange.tsx).
+  const pub = usePublish(base, ps)
+  const uc = useUserChange(ps, pub)
+  const rules = useCallRules(base, ps)
+  const [calling, setCalling] = useState<Site | null>(null)
   const e911 = useLoad(() => (ps.data ? api.get<EmergencyState>(`${base}/emergency`) : Promise.resolve(null)), [api, base, ps.data?.id])
   const [setup, setSetup] = useState<Site | null>(null)
   const build = !!draft && can('vox.phone_system.build')
@@ -31,6 +42,8 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
         <a className="ph-btn ph-btn-secondary" href={DIRECTORY_URL} target="_blank" rel="noopener noreferrer">Manage sites</a>
       </PageHeader>
       {status}
+      {!calling && uc.view && <ChangeStatus uc={uc} variant="banner" overview={path('/phone-system')} onDone={uc.reset} />}
+      <PublishStatus version={uc.owns(pub.last) ? null : pub.last} onDismiss={pub.dismiss} />
       <ErrorText>{sites.error}</ErrorText>
       {sites.loading && !sites.data && <Loading what="sites" />}
       {only && shown && shown.length === 0 && <div className="ph-empty"><p>This organization has no site at this address.</p></div>}
@@ -39,8 +52,8 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
       )}
       {shown && shown.length > 0 && (
         <div className="ph-table-wrap">
-          <table className="ph-table pv-table">
-            <thead><tr><th>Site</th><th>Address</th><th>Time zone</th><th>Emergency address</th><th>Phones</th><th><span className="ph-sr-only">Set up</span></th></tr></thead>
+          <table className="ph-table pv-table pv-table-wide">
+            <thead><tr><th>Site</th><th>Address</th><th>Time zone</th><th>Emergency address</th><th>Phones</th><th>When nobody answers</th><th><span className="ph-sr-only">Set up</span></th></tr></thead>
             <tbody>
               {shown.map((s) => {
                 const inDraft = draft?.sites?.[s.id]
@@ -53,6 +66,11 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
                     <td data-label="Time zone">{s.timezone} <a className="ph-hint" href={DIRECTORY_URL} target="_blank" rel="noopener noreferrer" aria-label={`Change the time zone of ${s.name}`}>Change</a></td>
                     <td data-label="Emergency address"><StatusBadge tone={tone}>{text}</StatusBadge>{loc?.note && loc.status !== 'validated' && <><br /><small className={loc.status === 'rejected' ? 'ph-error' : 'ph-hint'}>{loc.note}</small></>}</td>
                     <td data-label="Phones">{inDraft ? <>911 shows {inDraft.emergency_number}<br /><small className="ph-hint">calls show {inDraft.caller_id}</small></> : '—'}</td>
+                    <td data-label="When nobody answers">{inDraft && rules.data?.site_views[s.id]
+                      ? <>{rules.data.sites[s.id] ? 'Its own setting' : 'Same as the organization'}<br /><small className="ph-hint">{rules.data.site_views[s.id].sentence.text}</small>
+                        {build && current && reaches(current.scope, s.id) && <><br /><button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Change when nobody answers at ${s.name}`}
+                          disabled={uc.working} onClick={() => { uc.reset(); setCalling(s) }}>Change</button></>}</>
+                      : '—'}</td>
                     <td data-label="">{build && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Set up ${s.name} for phones`} onClick={() => setSetup(s)}>
                       {inDraft ? 'Change' : 'Set up for phones'}</button>}</td>
                   </tr>
@@ -62,6 +80,10 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
           </table>
           <p className="ph-hint">Sites are edited in Manage sites, for every Photon product at once. A site needs a validated emergency address before it can have phones.</p>
         </div>
+      )}
+      {calling && draft && rules.data && (
+        <SiteCalls site={calling} draft={draft} view={rules.data} base={base} uc={uc} save={save} names={Object.fromEntries((sites.data ?? []).map((x) => [x.id, x.name]))}
+          onClose={() => { uc.close(); setCalling(null) }} />
       )}
       {setup && draft && (
         <SiteSetup site={setup} draft={draft} known={e911.data?.locations.find((l) => l.site_id === setup.id) ?? null} saving={saving} error={error}
@@ -78,6 +100,27 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
 }
 
 type Unreachable = 'voicemail' | 'none'
+
+/** One site's "When nobody answers": the organization's setting, or its own. Saving puts it on the phones in this same dialog; the form stays (hidden) while the change shows how it
+ *  goes, so a refusal brings back what was typed. */
+function SiteCalls({ site, draft, view, base, uc, save, names, onClose }: {
+  site: Site; draft: Draft; view: CallRulesView; base: string; uc: UserChange; names: Record<string, string>; onClose: () => void
+  save: (fn: (d: Draft) => Draft) => Promise<{ summary: PhoneSystemSummary } | { error: string }>
+}) {
+  const path = useOrgPath()
+  const going = !!uc.flow && uc.view?.kind !== 'refused'
+  return (
+    <Modal title={`${site.name}: when nobody answers`} onClose={onClose}>
+      {going && <ChangeStatus uc={uc} variant="dialog" overview={path('/phone-system')} onDone={onClose} />}
+      <div hidden={going}>
+        <p className="ph-hint">How long the phones here ring, and where a call goes after that. “Same as the whole organization” follows <Link to={path('/call-flows')}>the organization’s setting</Link>.</p>
+        <LayerRules key={JSON.stringify(view.sites[site.id])} id="pv-site-calls" scope="site" site={site.id} label={`the unanswered-call setting for ${site.name}`} draft={draft} view={view} base={base}
+          canEdit uc={uc} save={save} siteNames={names} />
+        <ErrorText>{uc.view?.kind === 'refused' ? uc.view.error : null}</ErrorText>
+      </div>
+    </Modal>
+  )
+}
 
 function SiteSetup({ site, draft, known, saving, error, onClose, onSave }: {
   site: Site; draft: Draft; known: { key: string } | null; saving: boolean; error: string | null; onClose: () => void

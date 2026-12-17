@@ -1,12 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { useOrgPath } from '../auth/TenantContext'
+import { useOrgPath, useTenant } from '../auth/TenantContext'
 import type { Draft, DraftUser, PhoneSystemSummary, Site, UserRemoval } from '../api/types'
+import { CallRulesFields } from '../components/CallRulesFields'
 import { ChangeStatus, type UserChange } from '../components/userChange'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { phone } from '../lib/format'
 import { directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, voicemailUses, withDirect } from '../lib/users'
+import { formOf, formProblem, rulesOf } from '../lib/callrules'
+import { useCallPreview } from '../lib/useCallPreview'
 import { useLoad } from '../lib/useLoad'
 
 type Save = (fn: (d: Draft) => Draft) => Promise<{ summary: PhoneSystemSummary } | { error: string }>
@@ -174,6 +177,15 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
   const [direct, setDirect] = useState(user.direct_number ?? '')
   const [voicemail, setVoicemail] = useState(user.voicemail !== false)
   const [tried, setTried] = useState(false)
+  const { current } = useTenant()
+  // "When someone calls": the person's own ring time and where a call goes when nobody answers. The API says what the form's settings would do (its sentence is made by the
+  // same resolution the phones are built from), and what would stop them going to the phones.
+  const [calls, setCalls] = useState(() => formOf(user.call_rules, id))
+  const callsProblem = formProblem(calls)
+  const newRules = callsProblem ? null : rulesOf(calls, user.call_rules, id)
+  const preview = useCallPreview(`/tenants/${current!.id}`, 'user', id, newRules, voicemail, !!callsProblem)
+  const callsRef = useRef<HTMLFieldSetElement>(null)
+  const callsBlocked = !!callsProblem || (preview.fresh && (preview.preview?.problems.length ?? 0) > 0)
   const problem = { name: nameProblem(name), email: emailProblem(email) }
   const first = problem.name ? nameRef : problem.email ? emailRef : null
   const numbers = [...new Set([...directNumbers(draft, id), ...(user.direct_number ? [user.direct_number] : [])])].sort()
@@ -189,10 +201,12 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
     if (saving) return
     if (uses.length) { setTried(true); voicemailRef.current?.focus(); return }
     if (first) { setTried(true); first.current?.focus(); return }
-    const { email: _email, ...rest } = withDirect({ ...user, name: name.trim(), voicemail }, direct)
+    // A call setting that is not complete, or that the phones would refuse, is said here and not saved.
+    if (callsBlocked) { setTried(true); callsRef.current?.querySelector('select')?.focus(); return }
+    const { email: _email, call_rules: _rules, ...rest } = withDirect({ ...user, name: name.trim(), voicemail }, direct)
     await uc.start({
       verb: 'edit', key: id, name: name.trim(), extension: user.extension,
-      save: () => save((doc) => ({ ...doc, users: { ...doc.users, [id]: { ...rest, ...(email.trim() ? { email: email.trim() } : {}) } } })),
+      save: () => save((doc) => ({ ...doc, users: { ...doc.users, [id]: { ...rest, ...(email.trim() ? { email: email.trim() } : {}), ...(newRules ? { call_rules: newRules } : user.call_rules ? { call_rules: null } : {}) } } })),
     })
   }
   return (
@@ -213,11 +227,19 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
           <DirectSelect id={`${uid}-direct`} value={direct} onChange={setDirect} numbers={numbers} />
         </Field>
         <label className="ph-check"><input ref={voicemailRef} type="checkbox" checked={voicemail} onChange={(e) => setVoicemail(e.target.checked)}
-          aria-describedby={uses.length ? `${uid}-vm-problem` : undefined} /> Their voicemail box answers</label>
+          aria-describedby={`${uid}-vm-hint${uses.length ? ` ${uid}-vm-problem` : ''}`} /> Their voicemail box answers</label>
+        <small className="ph-hint" id={`${uid}-vm-hint`}>{voicemail ? 'A caller who gets no answer can leave a message.'
+          : 'Callers can’t leave a message. Their saved messages are kept. A call nobody answers goes where “If they don’t answer” says below, or the call ends.'}</small>
         {uses.length > 0 && <small className="ph-error" id={`${uid}-vm-problem`} role={tried ? 'alert' : undefined}>Callers are still sent to their voicemail by {uses.join(', ')}. Change where those calls go first
           (<Link to={path('/call-flows')}>Call flows</Link>), then switch their voicemail off.</small>}
+        <fieldset className="pv-cr-set" ref={callsRef}>
+          <legend>When someone calls</legend>
+          <CallRulesFields id={`${uid}-calls`} scope="user" draft={draft} self={id} voicemail={voicemail} form={calls} onChange={setCalls} preview={preview.preview} fresh={preview.fresh}
+            failed={preview.failed} tried={tried} />
+          <small className="ph-hint">This applies when someone calls this person directly. Ring groups use their own time.</small>
+        </fieldset>
         <p className="ph-hint">Saving puts the change on the phones.</p>
-        <ErrorText>{view?.kind === 'refused' ? view.error : tried && first ? 'Fix the marked fields, then save.' : null}</ErrorText>
+        <ErrorText>{view?.kind === 'refused' ? view.error : tried && first ? 'Fix the marked fields, then save.' : tried && callsBlocked ? 'Fix the call settings, then save.' : null}</ErrorText>
         <div className="ph-modal-footer">
           <button type="button" className="ph-btn ph-btn-ghost" onClick={onClose}>Cancel</button>
           <button type="submit" ref={submitRef} className="ph-btn" aria-disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>

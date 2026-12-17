@@ -24,8 +24,11 @@ import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
 import { usersAutoFixtures } from './fixtures/users-autopublish.mjs'
+import { callRulesFixtures } from './fixtures/callrules.mjs'
 
 const PORT = Number(process.env.SHOT_PORT || 5183)
+/** What a request sent, as JSON, for a fixture that answers by it (undefined when it sent nothing or something that is not JSON: an SDP offer). */
+const sent = (req) => { try { return req.postDataJSON() ?? undefined } catch { return undefined } }
 const API = 'http://api.test'
 // The three sizes every page is reviewed at, and the two where a wide table first runs out of room (a small laptop and a half-screen window).
 const ALL_SIZES = { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 }, small: { width: 1024, height: 768 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
@@ -82,6 +85,7 @@ const PHONE_SYSTEM = {
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } } },
   problems: [], drift: { checked_at: new Date().toISOString(), changed: 0, missing: 0, extra: [] },
 }
+const CR = callRulesFixtures(PHONE_SYSTEM)                           // "When someone calls" and "When nobody answers" (BUILD-LOG 2026-12-18)
 const UA = usersAutoFixtures(PHONE_SYSTEM)                            // a user's change putting itself on the phones (BUILD-LOG 2026-12-14)
 const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user (BUILD-LOG 2026-12-13)
 const ver = (number, state, o = {}) => ({ number, state, note: '', error: '', created_by: 'Tom Tech', created_at: '2026-11-13T12:00:00Z',
@@ -230,6 +234,29 @@ const PAGES = [
   ['users-flow-remove-original', '/org/cedar-works/users', 'owner', ['Remove Ada Front', ['wait', 300]], {}, UF.removeOriginal],
   ['users-flow-add-phone', '/org/cedar-works/phones/add?site=s1&user=u-102', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {},
     { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  // Call handling (BUILD-LOG 2026-12-18): "When someone calls" in Edit user (the organization's setting followed, Pat's own, a choice the phones would refuse, the Elevator, and the change put on
+  // the phones), "When nobody answers" on Call flows (alone, with people who have their own, going out, and asked about other waiting changes), and a site's own.
+  ['calls-edit-inherit', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editInherit],
+  ['calls-edit-own', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editOwn],
+  ['calls-edit-choosing', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '20'],
+    ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'office'], ['wait', 800], ['scroll']], {}, CR.editInherit],
+  ['calls-edit-problem', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'If they don’t answer', 'own-voicemail'], ['wait', 400],
+    ['click', 'checkbox', 'Their voicemail box answers'], ['wait', 800], ['scroll']], {}, CR.editInherit],
+  ['calls-edit-elevator', '/org/cedar-works/users', 'owner', ['Edit Elevator', ['wait', 600], ['scroll']], {}, CR.editLift],
+  ['calls-edit-done', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '20'],
+    ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'office'], ['wait', 800], ['scroll'], ['clicklast', 'button', 'Save'], ['wait', 600]], {}, CR.editDone],
+  ['calls-edit-failed', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '20'], ['wait', 800],
+    ['clicklast', 'button', 'Save'], ['wait', 600]], {}, CR.editFailed],
+  ['calls-org', '/org/cedar-works/call-flows', 'owner', [['wait', 600]], {}, CR.org],
+  ['calls-org-none', '/org/cedar-works/call-flows', 'owner', [['wait', 600]], {}, CR.orgNone],
+  ['calls-org-choosing', '/org/cedar-works/call-flows', 'owner', [['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '25'],
+    ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'general'], ['wait', 800]], {}, CR.orgNone],
+  ['calls-org-done', '/org/cedar-works/call-flows', 'owner', [['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '25'],
+    ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'general'], ['wait', 800], ['clicklast', 'button', 'Save and put on the phones'], ['wait', 600]], {}, CR.orgDone],
+  ['calls-org-others', '/org/cedar-works/call-flows', 'owner', [['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '25'], ['wait', 800],
+    ['clicklast', 'button', 'Save and put on the phones'], ['wait', 600]], {}, CR.orgOthers],
+  ['calls-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, CR.sites],
+  ['calls-site-dialog', '/org/cedar-works/sites', 'owner', ['Change when nobody answers at Main office', ['wait', 600]], {}, CR.sites],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].
@@ -285,7 +312,7 @@ try {
         const hit = table[`${r.request().method()} ${url.pathname}`] ?? table[url.pathname + url.search] ?? table[url.pathname]
         if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } })
         const [status, answer] = hit ?? [404, { detail: 'no fixture' }]
-        const body = typeof answer === 'function' ? answer() : answer          // a fixture that changes with what was asked before (a publish started)
+        const body = typeof answer === 'function' ? answer(sent(r.request())) : answer          // a fixture that changes with what was asked before (a publish started), and with what was sent
         return r.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
       })
       await ctx.route(`${DIRECTORY_API}/**`, async (r) => r.request().method() === 'OPTIONS'
@@ -298,7 +325,10 @@ try {
       await page.waitForTimeout(700)
       for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
         if (Array.isArray(step) && step[0] === 'wait') await page.waitForTimeout(step[1])
-        else if (Array.isArray(step) && step[0] === 'key') { await page.keyboard.press(step[1]); await page.waitForTimeout(200) }
+        else if (Array.isArray(step) && step[0] === 'scroll') {          // a long dialog: its end (the part that was written last)
+          await page.evaluate(() => { for (const e of document.querySelectorAll('.ph-modal-backdrop')) e.scrollTop = e.scrollHeight })
+          await page.waitForTimeout(150)
+        } else if (Array.isArray(step) && step[0] === 'key') { await page.keyboard.press(step[1]); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'clicklast') { await page.getByRole(step[1], { name: step[2], exact: true }).last().click(); await page.waitForTimeout(300) }
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }

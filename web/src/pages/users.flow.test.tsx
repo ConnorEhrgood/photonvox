@@ -1001,7 +1001,7 @@ describe('when the phones do not take it', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Edit Ada Front' })
     await press(dialog, 'Save')
     expect(await within(dialog).findByRole('status')).toHaveTextContent('SavedNothing is different from what is on the phones, so nothing was sent.')
-    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    expect(calls.some((c) => c.method === 'POST' && c.path.endsWith('/publish'))).toBe(false)
   })
 
   it('a version the list does not show yet is waited for, not shown as done', async () => {

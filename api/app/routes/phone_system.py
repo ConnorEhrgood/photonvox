@@ -90,6 +90,9 @@ def _unpublished(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
 
     def parts(d: Dict[str, Any]) -> Dict[str, Any]:
         out = {k: v for k, v in d.items() if k not in ("users", "version")}
+        # The sites' call settings are a part of their own (the page says "the unanswered-call settings of sites"), so a change to one is not "changes to site settings".
+        out["sites"] = {k: {f: x for f, x in v.items() if f != "call_rules"} for k, v in d["sites"].items()}
+        out["site_call_rules"] = {k: v.get("call_rules") for k, v in d["sites"].items()}
         for part in ("groups", "pages"):
             out[part] = {k: {**v, "members": [m for m in v["members"] if m not in edge]} for k, v in d[part].items()}
         return out
@@ -212,6 +215,20 @@ def _engine_ring(ps: PhoneSystem, extension: str) -> Optional[int]:
     return n if n != calls.BUILT_IN_RING else None
 
 
+def _view_of(doc: Document, uid: str, ps: PhoneSystem, built_ins: Dict[str, int]) -> Dict[str, Any]:
+    """One person's resolved call settings, as the web app shows them (the engine's own ring time, when it is not 30, for a phone system taken over in place)."""
+    u = doc.users[uid]
+    engine = _engine_ring(ps, u.extension)
+    own = u.call_rules.model_dump(mode="json", exclude_none=True) if u.call_rules is not None else None
+    return {"name": u.name, "extension": u.extension, "site": u.site, "voicemail": u.voicemail, "own": own,
+            "engine_ring_seconds": engine if (engine and (u.call_rules is None or u.call_rules.ring_seconds is None)) else None,
+            **calls.document_view(doc, uid, built_ins[uid], built_ins)}
+
+
+def _built_ins(ps: PhoneSystem, doc: Document) -> Dict[str, int]:
+    return {k: _engine_ring(ps, x.extension) or calls.BUILT_IN_RING for k, x in doc.users.items()}       # what each phone rings when nothing sets it
+
+
 @router.get("/phone-system/call-rules")
 def get_call_rules(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The draft's call settings as the web app shows them: the organization's default, each site's, and for each person (at the sites this person sees)
@@ -227,20 +244,65 @@ def get_call_rules(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = 
         return r.model_dump(mode="json", exclude_none=True) if r is not None else None
     users: Dict[str, Any] = {}
     changes: List[Dict[str, Any]] = []
-    built_ins = {k: _engine_ring(ps, x.extension) or calls.BUILT_IN_RING for k, x in doc.users.items()}       # what each phone rings when nothing sets it
+    built_ins = _built_ins(ps, doc)
     for uid, u in sorted(doc.users.items()):
         if not ctx.can(VIEW, uuid.UUID(u.site)):
             continue
-        engine = _engine_ring(ps, u.extension)
-        built_in = built_ins[uid]
-        view = calls.document_view(doc, uid, built_in, built_ins)
-        users[uid] = {"name": u.name, "extension": u.extension, "site": u.site, "voicemail": u.voicemail, "own": own(u.call_rules),
-                      "engine_ring_seconds": engine if (engine and (u.call_rules is None or u.call_rules.ring_seconds is None)) else None, **view}
+        users[uid] = _view_of(doc, uid, ps, built_ins)
         if before is not None and uid in before.users and calls.plan_calls(before, uid) != calls.plan_calls(doc, uid):
-            changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_in, built_ins)["text"],
-                            "after": view["sentence"]["text"]})
-    return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all,
-            "sites": {k: own(s.call_rules) for k, s in sorted(doc.sites.items()) if ctx.can(VIEW, uuid.UUID(k))}, "users": users, "changes": changes}
+            changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_ins[uid], built_ins)["text"],
+                            "after": users[uid]["sentence"]["text"]})
+    sites = {k: s for k, s in sorted(doc.sites.items()) if ctx.can(VIEW, uuid.UUID(k))}
+    return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all, "organization_view": calls.layer_view(doc),
+            "sites": {k: own(s.call_rules) for k, s in sites.items()}, "site_views": {k: calls.layer_view(doc, k) for k in sites}, "users": users, "changes": changes}
+
+
+class PreviewIn(BaseModel):
+    scope: str = Field(pattern="^(user|site|organization)$")
+    key: Optional[str] = None                          # the user's or the site's key (not for the organization)
+    call_rules: Optional[Dict[str, Any]] = None        # the settings as the form holds them now (null: none)
+    voicemail: Optional[bool] = None                   # a user's voicemail switch as the form holds it (absent: as saved)
+
+
+def _new_problems(db: Session, ps: PhoneSystem, before: Document, after: Document) -> Dict[str, List[Dict[str, str]]]:
+    """What this change would add: the problems (they stop publishing) and notes (they do not) the draft would have that it does not have now."""
+    ctx = service.context(db, ps, _instance(ps))
+    def found(d: Document) -> set:
+        return {(p.path, p.code, p.message) for p in problems(d, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)}
+    def noted(d: Document) -> set:
+        return {(p.path, p.code, p.message) for p in notes(d)}
+    new = lambda a, b: [{"path": p, "code": c, "message": m} for p, c, m in sorted(a - b)]
+    return {"problems": new(found(after), found(before)), "notes": new(noted(after), noted(before))}
+
+
+@router.post("/phone-system/call-rules/preview")
+def preview_call_rules(body: PreviewIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """What a call setting would do, before it is saved: the same resolution the phones are built from, run over the draft with these settings put in
+    (nothing is saved). For a person: their resolved settings and sentence; for a site or the organization: its default's sentence and who follows it.
+    `problems` are what this change would add and `notes` what it would say (a shared mailbox nobody is emailed about); a setting that would be refused
+    when saved or published shows here first, in words. A voicemail switch the form holds is put in too."""
+    ps = _ps(db, ctx)
+    before = _document(service.numbered(db, ps, ps.draft))
+    raw = before.model_dump(mode="json", exclude_defaults=False)
+    if body.scope == "organization":
+        raw["call_rules"] = body.call_rules
+    elif body.scope == "site":
+        if body.key not in raw["sites"] or not ctx.can(BUILD, uuid.UUID(body.key)):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_such_site", "detail": "This phone system has no such site."})
+        raw["sites"][body.key]["call_rules"] = body.call_rules
+    else:
+        if body.key not in raw["users"] or not ctx.can(BUILD, uuid.UUID(raw["users"][body.key]["site"])):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_such_user", "detail": "This phone system has no such user."})
+        raw["users"][body.key]["call_rules"] = body.call_rules
+        if body.voicemail is not None:
+            raw["users"][body.key]["voicemail"] = body.voicemail
+    after = _document(raw)
+    out: Dict[str, Any] = _new_problems(db, ps, before, after)
+    if body.scope == "user":
+        out["view"] = _view_of(after, str(body.key), ps, _built_ins(ps, after))
+    else:
+        out["layer"] = calls.layer_view(after, body.key if body.scope == "site" else None)
+    return out
 
 
 class OrganizationCallRulesIn(BaseModel):

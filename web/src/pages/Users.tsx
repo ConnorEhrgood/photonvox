@@ -168,6 +168,7 @@ export function UsersPage() {
           {!dialog && <ErrorText>{error}</ErrorText>}
           <p className="ph-hint">Adding, editing or removing a user goes to the phones as soon as you confirm it. Where calls ring is saved, and goes to the phones when you publish:
             the Publish button above, or the Overview.{ringShown && !ringable && ' Where calls ring can’t be changed on this phone system yet.'}</p>
+          <p className="ph-hint">How long someone’s phone rings and where a call goes when they don’t answer: Edit them. For everyone at once: <Link to={path('/call-flows')}>Call flows, When nobody answers</Link>.</p>
           {waiting && waiting.removed.length > 0 && (
             <p className="ph-hint">Removed, and still on the phones until you publish: {waiting.removed.map((r) => `${r.name} (${r.extension})`).join(', ')}.</p>
           )}

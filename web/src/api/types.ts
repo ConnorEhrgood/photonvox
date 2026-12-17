@@ -423,20 +423,42 @@ export interface RemovalResult {
 }
 export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }
 
+/** One resolved setting of a person or a default: what it is, and which level it comes from. */
+export interface CallSetting { outcome: CallOutcome; source: 'user' | 'site' | 'organization' | 'site-unreachable'; path: string }
+/** What a person or a default has with nothing set at its own level: what "Use the organization setting" stands for. */
+export interface CallInherited { ring_seconds: number; ring_source: 'site' | 'organization' | null; no_answer: CallSetting | null }
+/** One person's call settings, resolved (api/app/document/calls.py `document_view`, with the person's own fields around it). */
+export interface CallPerson {
+  name: string; extension: string; site: string; voicemail: boolean; own: CallRules | null
+  ring_seconds: number; ring_source: 'user' | 'site' | 'organization' | null
+  no_answer: CallSetting | null; busy: CallSetting | null; offline: CallSetting | null
+  /** The ring time a phone system taken over in place already has on this extension (the Elevator's 120), when not set here: "The phone system has 120 s; not set here". */
+  engine_ring_seconds: number | null
+  sentence: { text: string; seconds: number; warning: string }
+  /** A line named for what it is (the Elevator, an alarm): the site's and the organization's settings never apply to it. */
+  safety: boolean
+  inherited: CallInherited
+}
+/** The organization's or a site's default, said for someone with nothing of their own (`calls.layer_view`): who follows it, who has their own, which safety lines keep what they have. */
+export interface CallLayer {
+  sentence: { text: string; seconds: number; warning: string }
+  ring_seconds: number; ring_source: 'user' | 'site' | 'organization' | null; no_answer: CallSetting | null
+  inherited: CallInherited
+  follow: string[]; own: string[]; keep: string[]
+  /** For the organization: the sites that have a setting of their own. */
+  sites: string[]
+}
 /** GET /phone-system/call-rules: the draft's call settings resolved for the page (docs/CALL-HANDLING-PLAN.md). */
 export interface CallRulesView {
   organization: CallRules | null
   can_edit_organization: boolean
+  organization_view: CallLayer
   sites: Record<string, CallRules | null>
-  users: Record<string, {
-    name: string; extension: string; site: string; voicemail: boolean; own: CallRules | null
-    ring_seconds: number; ring_source: 'user' | 'site' | 'organization' | null
-    no_answer: CallSetting | null; busy: CallSetting | null; offline: CallSetting | null
-    /** The ring time a phone system taken over in place already has on this extension (the Elevator's 120), when not set here: "The phone system has 120 s; not set here". */
-    engine_ring_seconds: number | null
-    sentence: { text: string; seconds: number; warning: string }
-  }>
+  site_views: Record<string, CallLayer>
+  users: Record<string, CallPerson>
   /** The phones the next publish would change, in words. */
   changes: { user: string; name: string; extension: string; before: string; after: string }[]
 }
-export interface CallSetting { outcome: CallOutcome; source: 'user' | 'site' | 'organization' | 'site-unreachable'; path: string }
+/** POST /phone-system/call-rules/preview: what a setting would do before it is saved. `problems` stop publishing and are what this change would add; `notes` do not. */
+export interface CallPreviewBody { scope: 'user' | 'site' | 'organization'; key?: string; call_rules: CallRules | null; voicemail?: boolean }
+export interface CallPreview { problems: Problem[]; notes: Problem[]; view?: CallPerson; layer?: CallLayer }

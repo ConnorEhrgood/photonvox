@@ -1,8 +1,11 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
-import { useTenant } from '../auth/TenantContext'
+import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { VOICES, type Draft, type DraftDoor, type DraftGroup, type DraftHours, type DraftMenu, type DraftPage } from '../api/types'
 import { rename, slug, TargetPicker, targetText, targetValue, toTarget, useDraft, useSiteNames } from '../components/draft'
+import { LayerRules, useCallRules } from '../components/LayerRules'
+import { PublishStatus, usePublish } from '../components/publish'
+import { ChangeStatus, useUserChange } from '../components/userChange'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 
 type Kind = 'group' | 'menu' | 'box' | 'hours' | 'door' | 'page'
@@ -13,9 +16,14 @@ const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']
 /** Call flows (ARCHITECTURE §8): ring groups, menus, shared mailboxes and office hours, as outcomes. Every change is saved to the draft at once;
  *  what it breaks (a number pointing at a removed group) is listed on the Overview and stops publishing, never saving. */
 export function CallFlowsPage() {
-  const { ps, draft, change, saving, error, canBuild } = useDraft()
+  const { ps, draft, change, save: saveDraft, saving, error, canBuild, base } = useDraft()
   const names = useSiteNames()
+  const path = useOrgPath()
   const [editing, setEditing] = useState<{ kind: Kind; key: string } | null>(null)
+  // "When nobody answers": the organization's default is saved and put on the phones in one step, through the same change flow as a user's (components/userChange.tsx).
+  const pub = usePublish(base, ps)
+  const uc = useUserChange(ps, pub)
+  const rules = useCallRules(base, ps)
   if (ps.loading && !ps.data) return <><PageHeader title="Call flows" /><Loading what="call flows" /></>
   if (!draft) return <><PageHeader title="Call flows" /><ErrorText>{ps.error}</ErrorText><div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div></>
   const save = async (fn: (d: Draft) => Draft) => { if (await change(fn)) setEditing(null) }
@@ -31,6 +39,17 @@ export function CallFlowsPage() {
     <>
       <PageHeader title="Call flows">{canBuild && <CloneFrom onDone={() => ps.reload()} />}</PageHeader>
       <ErrorText>{error}</ErrorText>
+      {uc.view && <ChangeStatus uc={uc} variant="banner" overview={path('/phone-system')} onDone={uc.reset} />}
+      <PublishStatus version={uc.owns(pub.last) ? null : pub.last} onDismiss={pub.dismiss} />
+      <section aria-label="When nobody answers" className="pv-orgcard">
+        <h2>When nobody answers</h2>
+        <p className="ph-hint">How long people’s phones ring, and where a call goes after that. It applies to everyone, unless a person (or a site) has a setting of their own.</p>
+        <ErrorText>{rules.error}</ErrorText>
+        {rules.data
+          ? <LayerRules key={JSON.stringify(rules.data.organization)} id="pv-org-calls" scope="organization" label="the unanswered-call setting" draft={draft} view={rules.data} base={base}
+              canEdit={canBuild && rules.data.can_edit_organization} uc={uc} save={saveDraft} siteNames={names} />
+          : !rules.error && <Loading what="call settings" />}
+      </section>
       <section aria-label="Ring groups">
         <div className="ph-page-header"><h2>Ring groups</h2><div className="ph-actions">{add('group')}</div></div>
         {groups.length === 0 ? <p className="ph-hint">None yet.</p> : (
@@ -170,7 +189,7 @@ function DoorForm({ draft, k, saving, error, onClose, save, siteNames }: FormPro
       </div>
       <TargetPicker id="pv-door-open" label="Rings" draft={draft} value={open} onChange={setOpen} peopleOnly />
       <TargetPicker id="pv-door-closed" label="After hours (the site's office hours)" draft={draft} value={closed} onChange={setClosed} allowNone="the same" peopleOnly />
-      <p className="ph-hint">The door's intercom is set up in PhotonEntry, which reads this door once the phone system is published.</p>
+      <p className="ph-hint">The door's intercom is set up in PhotonEntry, which reads this door once the phone system is published. A door never follows “When nobody answers”: it rings who you choose here.</p>
       <ErrorText>{error}</ErrorText>
       <Footer k={k} saving={saving} ok={ok} onSave={() => void save((d) => ({ ...d, doors: put(d.doors, k, key, value) }))}
         onRemove={() => void save((d) => ({ ...d, doors: put(d.doors, k, k, null) }))} />

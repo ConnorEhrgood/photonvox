@@ -24,6 +24,9 @@ export interface ChangeSpec {
   phoneAt?: string
   /** The person ticked "Also set up a phone": the dialog goes straight on to `phoneAt` once they are on the phone system. */
   phone?: boolean
+  /** A change to the unanswered-call setting of the organization or of a site (not of a person): `verb` is 'edit', `key` is '' and `name` says whose ("the unanswered-call
+   *  setting"). `part` is the part of the phone system the change is (as `unpublished.other` names it), which is not "another change" to the question that comes before it. */
+  rules?: { part: 'call_rules' | 'site_call_rules' }
 }
 
 type Others = { items: string[]; words: string }
@@ -56,6 +59,9 @@ export type View =
   | { kind: 'lost' }
   | { kind: 'nothing' }
   | { kind: 'refused'; error: string }
+
+/** The part of the phone system a change to the unanswered-call setting is: not "another change" (see `ChangeSpec.rules`). */
+const skipOf = (spec: ChangeSpec): string[] => (spec.rules ? [spec.rules.part] : [])
 
 /** What the engine adds to a failed version's sentence about the phones (service._fail), which the page says in words instead. */
 const NOTE = /;\s*(version \d+ restored|removed what it had written|refused before anything was written(?: to the engine)?|putting the previous version back failed too[^;]*)\.?$/
@@ -116,7 +122,7 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
 
   /** What turned up that the person was not asked about (see `Asked`), in words, or null. */
   const unasked = (summary: PhoneSystemSummary, spec: ChangeSpec, asked: Asked): string | null => {
-    const now = otherChanges(summary, spec.key)        // this user's own change is the one just saved: not an "other" any more
+    const now = otherChanges(summary, spec.key, false, skipOf(spec))        // this user's own change is the one just saved: not an "other" any more
     const more = now?.items.filter((i) => !asked.items.includes(i)) ?? []
     const hand = asked.hand ? null : handEdits(summary)
     if (!more.length && !hand) return null
@@ -142,7 +148,7 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
 
   /** The question before a publish, when something else would go with it: other waiting changes, or hand changes the publish would put back. */
   const ask = (spec: ChangeSpec, p: PhoneSystemSummary, own: boolean, again: boolean): boolean => {
-    const others = otherChanges(p, spec.key, own)
+    const others = otherChanges(p, spec.key, own, skipOf(spec))
     const hand = handEdits(p)
     if (!others && !hand) return false
     setFlow({ stage: 'asking', spec, others, hand, again })
@@ -270,7 +276,7 @@ export function ChangeStatus({ uc, variant, overview, onDone }: { uc: UserChange
       : spec.verb === 'edit' ? <><StatusBadge tone="ok">On the phones</StatusBadge> The change to {name} is on the phones</>
       : <><StatusBadge tone="ok">Removed</StatusBadge> {name} is off the phone system</>
     const goesOn = variant === 'dialog' && spec.verb === 'add' && !!spec.phone && !!spec.phoneAt          // the dialog takes them on to Add phones by itself
-    body = <p>{spec.verb === 'add' ? `Their extension is ${spec.extension}.` : spec.verb === 'edit' ? `Their extension is still ${spec.extension}.`
+    body = <p>{spec.rules ? 'Everyone who has no setting of their own follows it now.' : spec.verb === 'add' ? `Their extension is ${spec.extension}.` : spec.verb === 'edit' ? `Their extension is still ${spec.extension}.`
       : `Extension ${spec.extension} and ${name}’s voicemail box are deleted from the phones, and the number can be used again.`}{view.tests ? ` ${view.tests}` : ''}
       {goesOn ? ' Opening Add phones…' : ''}</p>
     actions = <>

@@ -1427,3 +1427,16 @@ Fixes for the review's 14 confirmed findings; no production, GDMS or deploy. LXC
 - **Builder.** `check_forward` refuses every service number (911, 933, 988, 811, and after an 8 or a 9) in every mode; the "property-tested" claim is now an exhaustive test over the extension shapes.
 - **Tests added.** The site filter of `GET /phone-system/call-rules`; the Dashboard, the extension page and the alert email each with a real rule; readopt refusal; the dry-run's put-backs; sentence boundaries (60/61 seconds, four hops, voicemail off with a rule).
 - **Scratch proofs re-run on the fixed code** (`callrules.py run`, all 12 proofs, real publishes and calls): 39 checks ok, 0 failed, 2 not run (as before: `limit_max` with `!USER_BUSY`, the `*72` code itself). Proof 5's unplugged case now uses distinct rules and is recorded in `results.json` (outcome: 408 at 3.9 s, neither rule applied); proof 10 shows the Elevator staying at 120.
+
+## 2026-12-18 - Call handling wave 2: the screens (branch `callrules/w2`, from main at e680711; not merged, not deployed)
+
+Edit user's "When someone calls", Call flows' "When nobody answers" (the organization) and a site's own, all through the existing auto-publish flow; Connor's answers (decisions 1 to 10 in `docs/CALL-HANDLING-PLAN.md`) held. Details and the list of what is not here: `docs/ENGINE.md`, "Call handling, wave 2". Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the API suite (`VOX_TEST_PROJECT=photonvox-test-cr2`).
+
+- **Screens**: `CallRulesFields` (the two fields, the live sentence, Why, problems, notes), `LayerRules` (organization and site), the Edit user section, the Call flows card, the Sites column and dialog, the voicemail checkbox's plain words, "Keep 120 seconds", the door note.
+- **One path**: a default's change is a `ChangeSpec` with `rules`, through `useUserChange` and `ChangeStatus` (same progress, same question, same failure words). `unpublished.other` names the two parts so a change is not asked about as "another".
+- **API**: the preview route, the layer views, `safety` and `inherited`; wave 1's `KeyError` for a rule naming something removed fixed.
+- **Decision 6**: the site layer was in wave 1's resolver, so the Sites control is in this wave (small).
+- **Deviation**: the sentence stays "Calls ring here for 20 seconds, then go to the Office voicemail." (one wording, from the API, also used by the monitor), not "If Pat doesn't answer in 20 seconds, the call goes to ...".
+- **Docs**: `docs/DEPLOY.md` H5 step 7 is the call-handling demo ("set Pat to ring 20 seconds then go to the Office voicemail; call her; do not answer"), with its undo and Hickory's cautions.
+- **Not run**: a real call; the screens against the real API in a browser.
+

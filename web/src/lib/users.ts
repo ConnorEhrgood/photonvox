@@ -81,7 +81,8 @@ export function withDirect(u: DraftUser, direct: string): DraftUser {
 
 /** The parts of the phone system a publish sends besides users, in words (the keys the API names in `unpublished.other`). */
 const PARTS: Record<string, string> = { sites: 'site settings', hours: 'hours', numbers: 'numbers', menus: 'menus', groups: 'ring groups', boxes: 'voicemail boxes', doors: 'door stations',
-  pages: 'paging groups', calling: 'calling rules', features: 'features', voice: 'the menu voice' }
+  pages: 'paging groups', calling: 'calling rules', features: 'features', voice: 'the menu voice', call_rules: 'the unanswered-call setting',
+  site_call_rules: 'the unanswered-call settings of sites' }
 
 const list = (xs: string[]): string => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`)
 
@@ -99,7 +100,7 @@ export function alsoSent(u: Unpublished | undefined, except?: string): string {
 /** What else waits to go to the phones besides the change a person is making to `except` (a publish sends the whole phone system), by name: who was added, changed
  *  or removed, and which other parts differ. `items` is one entry per thing, so a count of them says how many; `words` is them as a phrase ("Dee Newhire added, and
  *  changes to menus and numbers"). `own`: the user's own earlier waiting change counts too (an edit of someone who already had one). Null: nothing else waits. */
-export function otherChanges(ps: PhoneSystemSummary, except?: string, own = false): { items: string[]; words: string } | null {
+export function otherChanges(ps: PhoneSystemSummary, except?: string, own = false, skip: string[] = []): { items: string[]; words: string } | null {
   const u = ps.unpublished
   if (!u) return null
   const name = (k: string) => ps.draft.users?.[k]?.name ?? k
@@ -109,7 +110,7 @@ export function otherChanges(ps: PhoneSystemSummary, except?: string, own = fals
     ...u.removed.filter((r) => r.key !== except).map((r) => `${r.name} removed`),
     ...(own && except && u.users.includes(except) ? [`earlier changes to ${name(except)}`] : []),
   ]
-  const parts = (u.other ?? []).map((k) => PARTS[k] ?? k)
+  const parts = (u.other ?? []).filter((k) => !skip.includes(k)).map((k) => PARTS[k] ?? k)          // `skip`: the part this change itself is
   const items = [...people, ...parts]
   if (!items.length) return null
   return { items, words: list([...people, ...(parts.length ? [`changes to ${list(parts)}`] : [])]) }
@@ -138,6 +139,6 @@ export function voicemailUses(d: Draft, user: string): string[] {
 }
 
 /** A save error's field path in words ("users.u-cy.direct_number" is "Direct number"), or '' for a path with no plain name. */
-const FIELDS: Record<string, string> = { name: 'Name', extension: 'Extension', email: 'Email', direct_number: 'Direct number', site: 'Site', voicemail: 'Voicemail', ring: 'Where calls ring',
+const FIELDS: Record<string, string> = { call_rules: 'Call settings', ring_seconds: 'Ring time', name: 'Name', extension: 'Extension', email: 'Email', direct_number: 'Direct number', site: 'Site', voicemail: 'Voicemail', ring: 'Where calls ring',
   show: 'Number shown' }
 export const fieldWords = (path: string): string => FIELDS[path.split('.').pop() ?? ''] ?? ''
