@@ -92,12 +92,14 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
       return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}`
     case 'original':
       return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
+    case 'account_not_ours':
+      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). Grandstream had this extension’s account before PhotonVox, so its password is not changed and the account is not deleted.${tail}${byHand}${stays}`
     case 'none':
       return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). It has no extension, so there is no password to change.${tail}`
     case 'adopted': case 'not_enrolled': case 'safety_user':
       return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
     default:
-      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password.`
+      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password.${fx?.account === 'delete' ? ' Its Grandstream account is deleted: a new phone for this user gets a new one.' : ''}`
   }
 }
 

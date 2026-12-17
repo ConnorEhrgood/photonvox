@@ -409,11 +409,13 @@ export interface PhoneCard {
   /** What Remove will do to this phone, said before it is asked for (null for a phone that is not removable here). */
   removal?: RemovalEffects | null
 }
-/** `reset`: whether a factory reset is asked for; `password`: what becomes of the password the phone holds; `others`: the other live phones on its extension. */
+/** `reset`: whether a factory reset is asked for; `password`: what becomes of the password the phone holds; `others`: the other live phones on its extension;
+ *  `account`: `delete` when the extension's Grandstream account (the one PhotonVox made) is deleted along with the new password. */
 export interface RemovalEffects {
   reset: boolean
-  password: 'rotate' | 'shared' | 'original' | 'none' | 'user_removed' | 'adopted' | 'not_enrolled' | 'safety_user'
+  password: 'rotate' | 'shared' | 'original' | 'account_not_ours' | 'none' | 'user_removed' | 'adopted' | 'not_enrolled' | 'safety_user'
   others: number
+  account?: 'delete' | ''
 }
 export interface RemovalResult {
   reset?: { code: 'reset' | 'requested' | 'not_reset'; text: string }

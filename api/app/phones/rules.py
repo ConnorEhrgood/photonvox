@@ -262,7 +262,8 @@ def leaving_refusal(l: Leaving) -> Optional[Refusal]:
 def credential_plan(l: Leaving) -> str:
     """What happens to the password the phone holds: the refusal's own code (`adopted`, `not_enrolled`, `safety_user`: a phone PhotonVox may not touch), `none`
     (no extension), `user_removed` (the extension goes with the user), `original` (the extension was there before PhotonVox: never changed), `shared` (another
-    live phone uses the extension: changing the password would interrupt it, so it is not changed), or `rotate` (a new password, in the engine and in GDMS)."""
+    live phone uses the extension: changing the password would interrupt it, so it is not changed), or `rotate` (a new password in the engine; the GDMS account PhotonVox
+    made is then deleted, and the new password reaches GDMS only with a new phone for the user)."""
     refused = leaving_refusal(l)
     if refused:
         return refused[1]
@@ -275,6 +276,13 @@ def credential_plan(l: Leaving) -> str:
     if l.others > 0:
         return "shared"
     return "rotate"
+
+
+def with_account(plan: str, origin: str) -> str:
+    """`rotate` where the GDMS account recorded for the extension is PhotonVox's (`origin` "created") or none is recorded (""); `account_not_ours` where the record
+    says GDMS had the account before PhotonVox (`existing`): nothing is changed then, not the password, not the account. One decision for the removal itself
+    (retire.credential), the card's Remove dialog and the operator's plan, so they never say different things. Every other plan stays as it is."""
+    return "account_not_ours" if plan == "rotate" and origin not in ("", "created") else plan
 
 
 def reset_words(code: str, why: str = "") -> str:
@@ -305,11 +313,27 @@ def _kept(reset: str) -> str:
     return "The removed phone may still hold the password. Reset it by hand."
 
 
-def credential_words(code: str, others: int = 0, reset: str = "") -> str:
+def _account_words(account: str) -> str:
+    """What is added to "Its password no longer works." about the extension's GDMS account (Connor, 2026-12-17: the user is dissociated from it after a removal, and
+    the new password goes into GDMS only with a new phone)."""
+    if account == "deleted":
+        return " Its Grandstream account was deleted; a new phone for this user gets a new one."
+    if account == "in_use":
+        return " Another phone was added for this user meanwhile, so its Grandstream account was kept for that phone."
+    if account == "kept":
+        return " Grandstream would not delete the extension's account, so it still holds the old password, which no longer works. Ask Photon to delete it."
+    if account == "unrecorded":
+        return (" PhotonVox had lost its record of the extension's Grandstream account, so it did not delete it: it still holds the old password, which no longer works. "
+                "Ask Photon to delete it.")
+    return ""
+
+
+def credential_words(code: str, others: int = 0, reset: str = "", account: str = "") -> str:
     """The sentence for what happened to the password the phone holds. `reset`: the reset's code (`reset_words`), which changes what is said where the password
-    stays."""
+    stays. `account`: what became of the extension's GDMS account after a new password (`retire.account`: deleted, none, in_use, kept, unrecorded; "" when not recorded yet,
+    or in a result written before the account was deleted)."""
     if code == "rotated":
-        return "Its password no longer works."
+        return "Its password no longer works." + _account_words(account)
     if code == "user_removed":
         return "Its password no longer works: the user's extension was removed."
     if code == "none":
@@ -328,7 +352,9 @@ def credential_words(code: str, others: int = 0, reset: str = "") -> str:
     return "PhotonVox did not add this phone, so its password was not changed."
 
 
-def removal_effects(l: Leaving) -> Dict[str, object]:
-    """What removing this phone will do, before it is asked for (the Remove dialog and the card say it): whether a reset is requested, and the password's fate."""
-    refused = leaving_refusal(l)
-    return {"reset": refused is None, "password": credential_plan(l), "others": l.others}
+def removal_effects(l: Leaving, account: str = "") -> Dict[str, object]:
+    """What removing this phone will do, before it is asked for (the Remove dialog and the card say it): whether a reset is requested, the password's fate, and
+    `account`: "delete" when the extension's GDMS account (the record's `origin` is `account`: "created", "existing" or "" for none recorded) is PhotonVox's and is
+    deleted with the new password, "" otherwise (nothing in GDMS changes, or no account of ours is recorded)."""
+    plan = with_account(credential_plan(l), account)
+    return {"reset": leaving_refusal(l) is None, "password": plan, "others": l.others, "account": "delete" if plan == "rotate" and account == "created" else ""}

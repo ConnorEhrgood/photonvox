@@ -25,6 +25,7 @@ PAGE = 50
 TASK_REBOOT, TASK_FACTORY_RESET = 1, 2      # task/add's taskType (reference: 1 reboot, 2 factory reset, 3 upgrade)
 TASK_FINISHED = 3                           # task/list's status for a finished task (seen for a reboot; the other values are undocumented)
 TASK_PAGES = 10                             # a task is looked for in the first 10 pages (500 tasks); one not found reads as "not known", never as finished
+UNREADABLE_REFUSAL = 0                      # sip_account_delete's answer for a refusal whose message is not a number: not None (deleted), not a code GDMS has (none is 0)
 REFRESH_EARLY_S = 120          # a token is renewed this long before GDMS says it ends
 VOICEMAIL_ACCESS_NUMBER = "*97"
 """What a SIP account PhotonVox creates dials to reach voicemail (GDMS's `voiceMailAccessNumber`, which the phone's voicemail key and its "configure
@@ -196,10 +197,12 @@ class GdmsClient:
 
     def sip_account_delete(self, account_id: int) -> Optional[int]:
         """Delete one SIP account (reference: `sip/account/delete`, `idList`); returns the account's own error code if GDMS refused it (None when
-        deleted). 50025 and 31000 mean there is no such account."""
+        deleted). 50025 and 31000 mean there is no such account. A refusal whose `errorMsg` is not a number (the reference does not rule that out) is answered as
+        UNREADABLE_REFUSAL: a refusal all the same, never the None that means deleted."""
         data = self.call("POST", "sip/account/delete", self._org({"idList": [account_id]})) or {}
         for bad in data.get("errorIdList") or []:
-            return _int(bad.get("errorMsg"))
+            code = _int(bad.get("errorMsg"))
+            return UNREADABLE_REFUSAL if code is None else code
         return None
 
     def reboot(self, mac: str, name: str = "PhotonVox") -> None:

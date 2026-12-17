@@ -241,7 +241,18 @@ def test_only_a_phone_photonvox_enrolled_is_ever_reset_or_re_keyed():
                                      ({"has_extension": False, "others": 2}, "none")])
 def test_what_becomes_of_the_password_the_phone_holds(kw, plan):
     assert rules.credential_plan(leaving(**kw)) == plan
-    assert rules.removal_effects(leaving(**kw)) == {"reset": True, "password": plan, "others": kw.get("others", 0)}
+    assert rules.removal_effects(leaving(**kw)) == {"reset": True, "password": plan, "others": kw.get("others", 0), "account": ""}      # no account recorded: nothing to delete
+
+
+@pytest.mark.parametrize("kw,origin,plan,account", [({}, "created", "rotate", "delete"), ({}, "", "rotate", ""), ({}, "existing", "account_not_ours", ""),
+                                                    ({"others": 1}, "existing", "shared", ""), ({"others": 1}, "created", "shared", ""),
+                                                    ({"original_extension": True}, "existing", "original", ""), ({"with_user": True}, "created", "user_removed", ""),
+                                                    ({"has_extension": False}, "existing", "none", "")])
+def test_the_account_phone_systems_gdms_account_comes_from_changes_what_removal_will_do_not_what_it_says_otherwise(kw, origin, plan, account):
+    """One decision for the removal, the card and the operator's plan: an account GDMS had before PhotonVox is never changed or deleted, so the card must not
+    promise either (rules.with_account); only `rotate` is turned into `account_not_ours`, and only a created account is said to be deleted."""
+    assert rules.with_account(rules.credential_plan(leaving(**kw)), origin) == plan
+    assert rules.removal_effects(leaving(**kw), origin) == {"reset": True, "password": plan, "others": kw.get("others", 0), "account": account}
 
 
 def test_the_results_are_said_in_plain_words():
@@ -256,6 +267,16 @@ def test_the_results_are_said_in_plain_words():
         words = rules.reset_words("not_reset", why)
         assert words.startswith("The phone was not reset: ") and said in words and "resets it by hand" in words
     assert rules.credential_words("rotated") == "Its password no longer works."
+    assert rules.credential_words("rotated", 0, "reset", "none") == rules.credential_words("rotated", 0, "reset", "") == "Its password no longer works."      # no account of ours: nothing to add
+    assert rules.credential_words("rotated", 0, "", "deleted") == "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."
+    assert rules.credential_words("rotated", 0, "", "in_use") == ("Its password no longer works. Another phone was added for this user meanwhile, so its Grandstream account "
+                                                                   "was kept for that phone.")
+    lost = rules.credential_words("rotated", 0, "", "unrecorded")
+    assert lost.startswith("Its password no longer works. PhotonVox had lost its record") and "it did not delete it" in lost and "old password, which no longer works" in lost
+    kept = rules.credential_words("rotated", 0, "", "kept")
+    assert kept.startswith("Its password no longer works. Grandstream would not delete") and "still holds the old password, which no longer works" in kept
+    for code in ("shared", "original", "account_not_ours", "user_removed", "none", "adopted", "safety_user", "not_enrolled"):                   # the account is said only after a rotation
+        assert rules.credential_words(code, 1, "", "deleted") == rules.credential_words(code, 1, "", "")
     assert rules.credential_words("user_removed") == "Its password no longer works: the user's extension was removed."
     assert "no password to change" in rules.credential_words("none")
     held = "The removed phone may still hold the password. Reset it by hand."

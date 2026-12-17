@@ -257,10 +257,11 @@ def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[D
 
 def _effects(db: Session, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Optional[Dict[str, Any]]:
     """What removing this phone (alone) will do to its memory and its password, said before it is asked for (the Remove dialog tells the person): `reset`
-    (whether a factory reset is asked of GDMS) and `password` (rules.credential_plan), with `others` (the other phones on its extension)."""
+    (whether a factory reset is asked of GDMS) and `password` (rules.credential_plan, as the removal itself judges it: an account GDMS had before PhotonVox is
+    `account_not_ours`), with `others` (the other phones on its extension) and `account` ("delete": the extension's GDMS account is deleted after the new password)."""
     if ps is None or p.state not in ("ready", "failed") or p.adopted:
         return None
-    return rules.removal_effects(retire.leaving(db, ps, p, False, doc))
+    return rules.removal_effects(retire.leaving(db, ps, p, False, doc), retire.account_origin(db, ps, p))
 
 
 def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool, finishing: bool = False) -> rules.Removal:
