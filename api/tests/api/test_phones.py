@@ -235,12 +235,14 @@ def test_a_new_user_whose_publish_fails_fails_the_phone_plainly(client, world, c
     (lambda g: g.models.__setitem__("000B82ED16CF", "GXP1000"), "gdms_30012", "does not support this model")])
 def test_gdms_refusals_are_said_plainly_and_a_retry_continues(client, world, connected, gdms, setup, code, words):
     setup(gdms)
-    sn = "20EYZK0JA0AAAAAA" if code == "gdms_30010" else SN
+    sn = "34C04Y06FC" if code == "gdms_30010" else SN
+    if code == "gdms_30010":
+        gdms.serials["000B82ED16CF"] = SN         # GDMS knows another serial for this MAC
     r = add(client, f"/tenants/{world.a}", sn=sn, site=world.a1, kind="user", user="u-ada-front")
     got = client.get(f"/tenants/{world.a}/phones/{r.json()['id']}", headers=auth("tech")).json()
     assert got["state"] == "failed" and got["error_code"] == code and words in got["error"]
     if code == "gdms_30010":
-        assert "does not end with the MAC" in got["warnings"][0]
+        assert got["warnings"] == []      # the serial is not compared with the MAC here: only GDMS knows
         return
     gdms.foreign.clear()
     gdms.models.clear()
@@ -443,6 +445,17 @@ def test_the_default_client_is_the_real_one():
     from app.gdms.client import Credentials
     assert phone_routes.get_client_factory() is enroll.default_client
     assert isinstance(enroll.default_client(Credentials(host="www.gdms.cloud", client_id="x", client_secret="y")), GdmsClient)
+
+
+@pytest.mark.parametrize("mac,sn", [("EC:74:D7:6C:E7:0E", "34C04Y06FC"), ("ec74d76ce584", "34c04yf9b4"), ("EC74D74005BC", "34702F8407")])
+def test_a_real_phone_whose_serial_has_nothing_to_do_with_its_mac_is_added_without_a_warning(client, world, connected, gdms, mac, sn):
+    """The GRP2602G box label (2026-12-17) and two of Hickory's devices in GDMS: ten-character serials that do not end with the MAC's tail."""
+    base = f"/tenants/{world.a}"
+    r = add(client, base, mac=mac, sn=sn, site=world.a1, kind="user", user="u-ada-front")
+    assert r.status_code == 202 and r.json()["warnings"] == []
+    got = client.get(f"{base}/phones/{r.json()['id']}", headers=auth("tech")).json()
+    assert got["state"] == "ready" and got["warnings"] == []
+    assert got["serial"] == sn.upper() and gdms.devices[mac.replace(":", "").upper()]["sn"] == sn.upper()
 
 
 def test_a_mac_that_is_not_grandstreams_is_taken_with_a_warning(client, world, connected):

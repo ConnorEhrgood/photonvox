@@ -1,15 +1,23 @@
 /**
  * Reading a Grandstream box or phone label: from whatever barcodes the camera decoded (each one's text), the MAC, the serial number and, if
  * present, the model. ARCHITECTURE §13. The rules live here and only here (api/app/phones/rules.py holds the server's copy of the MAC and
- * serial checks), so a photo of a real GRP2602G label can tighten them in one place.
+ * serial checks).
  *
- * Known (2026-12-12):
+ * The real GRP2602G box label (Connor's photo, 2026-12-17), top to bottom:
+ * - "GRANDSTREAM" and the model "GRP2602G": printed text only, no barcode (the model comes from GDMS once the phone is added).
+ * - "S/N 34C04Y06FC" with a Code 128 barcode above it, and "MAC EC74D76CE70E" with a Code 128 barcode above it. The barcodes are assumed to
+ *   carry the bare values (no "S/N:" or "MAC:"); prefixed forms are read too.
+ * - "P/N 962-00146-12A": printed text only.
+ * - A large EAN-13 barcode, 6947273704133: the product's retail barcode. It is all digits, so it is never a serial, and at 13 digits it is not a MAC.
+ *
+ * Known:
  * - Grandstream's MAC prefixes in the IEEE registry (MA-L): 00:0B:82, 14:4C:FF, C0:74:AD, EC:74:D7. A MAC with another prefix is still taken
  *   when its barcode says "MAC", with a warning.
- * - The GDMS reference's examples show 16-character serials ending with the MAC's last six hex digits (MAC 00:0B:82:ED:16:CF, serial
- *   20EYZK0JA0ED16CF). Used to pick the serial among several candidates, and as a warning when they disagree; never as a refusal.
- * Not known until Connor sends a photo of a GRP2602G box: which symbologies the labels use (Code 128 is assumed for MAC and serial; a QR code
- * holding several fields is read too), and whether the barcodes carry prefixes such as "MAC:" or "S/N:". Each barcode may be bare or prefixed.
+ * - Real serials are letters and digits, 10 characters (the seven devices in Hickory's GDMS account and this label: 34C04Y06FC, 34C04YF9B4,
+ *   34702F8407, ...). They do NOT end with the MAC's last six digits: that was an assumption from GDMS's reference examples (16-character
+ *   serials) and is wrong for real phones, so nothing here compares a serial with a MAC. A serial is 8-24 letters and digits with at least one of
+ *   each; pure-digit strings (EAN-13, UPC-A, a 12-digit decimal) are never serials, and an unlabelled 12-digit decimal is never a MAC.
+ * - Several serial-like strings: the one labelled "S/N" wins, else the first one read.
  */
 
 export const GRANDSTREAM_OUIS = ['000B82', '144CFF', 'C074AD', 'EC74D7']
@@ -35,7 +43,6 @@ export function normalizeSerial(raw: string): string | null {
 }
 
 export const isGrandstream = (mac: string) => GRANDSTREAM_OUIS.includes(mac.slice(0, 6))
-export const serialMatchesMac = (serial: string, mac: string) => serial.endsWith(mac.slice(-6))
 export const formatMac = (mac: string) => mac.match(/.{2}/g)!.join(':')
 
 const MAC_LABEL = /^(?:MAC(?:\s*ADDR(?:ESS)?)?|ETH(?:ERNET)?\s*MAC)\s*[:#=]?\s*/i
@@ -52,15 +59,16 @@ function field(part: string): Finding | null {
   }
   if (SN_LABEL.test(t)) {
     const sn = normalizeSerial(t.replace(SN_LABEL, ''))
-    return sn ? { kind: 'serial', value: sn, labelled: true } : null
+    return sn && /[A-Z]/.test(sn) ? { kind: 'serial', value: sn, labelled: true } : null
   }
   if (MODEL_LABEL.test(t)) {
     const m = MODEL.exec(t.replace(MODEL_LABEL, '').toUpperCase())
     return m ? { kind: 'model', value: m[1], labelled: true } : null
   }
-  // Exactly 12 hex digits: a MAC (Grandstream's serials are longer); another vendor's prefix is warned about later.
+  // Exactly 12 hex digits: a MAC (Grandstream's serials are 10 characters); another vendor's prefix is warned about later. Twelve decimal digits with
+  // no separator are a UPC-A retail barcode, not a MAC (no Grandstream prefix is all digits).
   const mac = normalizeMac(t)
-  if (mac) return { kind: 'mac', value: mac, labelled: false }
+  if (mac) return /^\d{12}$/.test(t) ? null : { kind: 'mac', value: mac, labelled: false }
   const model = MODEL.exec(t.toUpperCase())
   if (model && model[1].length === t.replace(/\s/g, '').length) return { kind: 'model', value: model[1], labelled: false }
   const sn = normalizeSerial(t)
@@ -79,16 +87,14 @@ export function readLabel(texts: string[]): Label {
   const macs = found.filter((f) => f.kind === 'mac')
   const mac = (macs.find((f) => f.labelled && isGrandstream(f.value)) ?? macs.find((f) => isGrandstream(f.value)) ?? macs.find((f) => f.labelled) ?? macs[0])?.value
   const serials = found.filter((f) => f.kind === 'serial' && f.value !== mac)
-  const matching = mac ? serials.find((f) => serialMatchesMac(f.value, mac)) : undefined
-  const serial = (matching ?? serials.find((f) => f.labelled) ?? serials[0])?.value
+  const serial = (serials.find((f) => f.labelled) ?? serials[0])?.value
   const model = found.find((f) => f.kind === 'model')?.value
-  return { mac, serial, model, warnings: warnings(mac, serial) }
+  return { mac, serial, model, warnings: warnings(mac) }
 }
 
-export function warnings(mac?: string, serial?: string): string[] {
+export function warnings(mac?: string): string[] {
   const out: string[] = []
   if (mac && !isGrandstream(mac)) out.push('This MAC is not one of Grandstream’s. Check it against the label.')
-  if (mac && serial && !serialMatchesMac(serial, mac)) out.push('The serial number does not end with the MAC’s last six characters, as Grandstream’s usually do. Check both.')
   return out
 }
 

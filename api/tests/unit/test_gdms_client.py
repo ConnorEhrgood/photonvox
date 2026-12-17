@@ -156,9 +156,22 @@ def test_a_device_gdms_refuses_is_raised_with_its_code(fake, serial, code):
     site = c.site_add("S", None)
     if code == 30011:
         fake.foreign.add(MAC)
+    else:
+        fake.serials["000B82ED16CF"] = "20EYZK0JA0ED16CF"      # GDMS knows another serial for this MAC
     with pytest.raises(GdmsError) as e:
         c.device_add(MAC, serial, site, "x")
     assert e.value.code == code and not e.value.transient
+
+
+def test_gdms_takes_a_real_ten_character_serial_unrelated_to_the_mac_and_refuses_a_malformed_one(fake):
+    c = make(fake)
+    site = c.site_add("S", None)
+    c.device_add("EC74D76CE70E", "34C04Y06FC", site, "x")        # the GRP2602G box label of 2026-12-17
+    assert fake.devices["EC74D76CE70E"]["sn"] == "34C04Y06FC"
+    for bad in ("", "short", "34C04Y-06FC"):
+        with pytest.raises(GdmsError) as e:
+            c.device_add("EC74D76CE584", bad, site, "x")
+        assert e.value.code == 30010
 
 
 def test_an_unsupported_model_and_an_unreadable_code(fake):

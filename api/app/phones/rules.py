@@ -22,8 +22,10 @@ by the worker); (3) a removal never touches an extension that was there before P
 
 MAC prefixes: Grandstream's assignments in the IEEE registry (MA-L, read 2026-12-12: 00-0B-82, 14-4C-FF, C0-74-AD, EC-74-D7; none in MA-M or
 MA-S). Another prefix is not refused here (a new assignment must not block a real phone): the screen warns and GDMS decides.
-Serial: Grandstream's reference shows 16 letters and digits whose last six are the MAC's last six (e.g. MAC 00:0B:82:ED:16:CF, serial
-20EYZK0JA0ED16CF); a mismatch is a warning, since only GDMS knows (its error 30010). web/src/phones/label.ts holds the same rules for the scanner.
+Serial: letters and digits, 8-24 long. Real ones are 10 characters and are NOT related to the MAC (the GRP2602G box label of 2026-12-17: serial 34C04Y06FC,
+MAC EC74D76CE70E; Hickory's devices in GDMS: 34C04YF9B4 / EC74D76CE584, 34702F8407 / EC74D74005BC). GDMS's reference examples (16 characters ending with the
+MAC's last six) misled an earlier version of these rules, so a serial is never compared with its MAC; only GDMS knows whether they belong together (its error
+30010). web/src/phones/label.ts holds the same rules for the scanner.
 """
 from __future__ import annotations
 
@@ -56,11 +58,6 @@ def is_safety(name: str, models: Iterable[str]) -> bool:
 def normalize_serial(raw: str) -> Optional[str]:
     s = re.sub(r"[\s\-]", "", raw or "").upper()
     return s if SERIAL.fullmatch(s) else None
-
-
-def serial_matches_mac(serial: str, mac: str) -> bool:
-    """The reference's examples: a serial ends with the MAC's last six hex digits."""
-    return serial.endswith(mac[-6:])
 
 
 @dataclass(frozen=True)

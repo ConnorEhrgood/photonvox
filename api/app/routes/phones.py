@@ -147,7 +147,7 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
            "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
            "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
            "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
-           "warnings": _warnings(p.mac, p.serial)}
+           "warnings": _warnings(p.mac)}
     if enrollment is not None:
         out["enrollment"] = {"state": enrollment.state, "kind": enrollment.kind, "steps": list(enrollment.steps or []), "retrying": enrollment.error_code == "retrying",
                              "waiting_for_publish": enrollment.wait_version is not None and enrollment.state == "queued"
@@ -156,13 +156,8 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
     return out
 
 
-def _warnings(mac: str, serial: str) -> List[str]:
-    out = []
-    if not rules.is_grandstream(mac):
-        out.append("This MAC is not one of Grandstream's. Check it against the label.")
-    if not rules.serial_matches_mac(serial, mac):
-        out.append("The serial number does not end with the MAC's last six characters, as Grandstream's usually do. Check both.")
-    return out
+def _warnings(mac: str) -> List[str]:
+    return [] if rules.is_grandstream(mac) else ["This MAC is not one of Grandstream's. Check it against the label."]
 
 
 def _latest(db: Session, phone_id: uuid.UUID) -> Optional[Enrollment]:

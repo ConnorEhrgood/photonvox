@@ -27,9 +27,17 @@ def test_a_serial_is_letters_and_digits(raw, want):
     assert rules.normalize_serial(raw) == want
 
 
-def test_a_serial_usually_ends_with_the_macs_last_six():
-    assert rules.serial_matches_mac("20EYZK0JA0ED16CF", "000B82ED16CF")
-    assert not rules.serial_matches_mac("20EYZK0JA0ED16CE", "000B82ED16CF")
+@pytest.mark.parametrize("sn", ["34C04Y06FC", "34C04YF9B4", "34702F8407", "357089F977", "34C04Y7D16"])
+def test_real_ten_character_serials_are_valid_whatever_their_mac(sn):
+    """The GRP2602G box label (2026-12-17) and Hickory's devices in GDMS: none ends with its MAC's last six digits, and nothing compares them."""
+    assert rules.normalize_serial(sn) == sn
+    assert rules.normalize_serial(sn.lower()) == sn
+    assert not hasattr(rules, "serial_matches_mac")
+
+
+@pytest.mark.parametrize("raw,ok", [("A" * 8, True), ("A1" * 12, True), ("A" * 7, False), ("A" * 25, False), ("34C04Y06F!", False)])
+def test_a_serial_is_8_to_24_letters_and_digits(raw, ok):
+    assert (rules.normalize_serial(raw) is not None) == ok
 
 
 @pytest.mark.parametrize("kw,code", [
