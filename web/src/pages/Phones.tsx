@@ -38,6 +38,13 @@ export function nextHint(card: PhoneCard): string {
   return 'Ready: it can make and take calls.'
 }
 
+/** Why a phone offers no action here, in words a church's staff can act on (the API says which: `locked`; an older API that does not says only `adopted`). */
+export const LOCKED_WORDS = {
+  adopted: 'This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here.',
+  safety: 'Changed only by Photon staff because it carries a safety line, such as the elevator’s emergency line.',
+} as const
+export const lockOf = (p: PhoneCard): '' | 'adopted' | 'safety' => p.locked ?? (p.adopted ? 'adopted' : '')
+
 /** Remove: the phone alone (its user and extension stay), and, for a user this phone was added with that nothing else uses, the phone and the user. */
 function RemoveButtons({ card, busy, onRemove }: { card: PhoneCard; busy: boolean; onRemove: (withUser: boolean) => void }) {
   if (card.state !== 'ready' && card.state !== 'failed') return null
@@ -87,9 +94,10 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
   const tail = fx?.reset && offline ? ` This phone is offline, so the reset may only happen when it next connects, if at all.${changes ? ' Its password stops working either way.' : ''}` : ''
   const byHand = ' If the reset does not happen, reset the phone by hand before it goes anywhere else.'
   const stays = ' Its user and extension stay.'
+  const taken = card.converted ? ' It was set up by hand before PhotonVox took it over, so any settings made on the phone itself are lost.' : ''
   switch (fx?.password) {
     case 'shared':
-      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}`
+      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}${taken}`
     case 'original':
       return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
     case 'account_not_ours':
@@ -99,7 +107,7 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
     case 'adopted': case 'not_enrolled': case 'safety_user':
       return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
     default:
-      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password.${fx?.account === 'delete' ? ' Its Grandstream account is deleted: a new phone for this user gets a new one.' : ''}`
+      return `Remove the phone ${card.mac}? ${reset}${tail}${stays}${taken} The extension gets a new password.${fx?.account === 'delete' ? ' Its Grandstream account is deleted: a new phone for this user gets a new one.' : ''}`
   }
 }
 
@@ -242,13 +250,13 @@ function AllPhones({ pollMs }: { pollMs: number }) {
               <tbody>
                 {shown.map((p) => (
                   <tr key={p.id}>
-                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{p.adopted && <> <StatusBadge tone="info">Adopted</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
+                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{lockOf(p) === 'safety' && <> <StatusBadge tone="warning">Safety line</StatusBadge></>}{lockOf(p) === 'adopted' && <> <StatusBadge tone="info">Not taken over yet</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
                     <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
                     <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
                     <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
                     {can(ENROLL) && (
                       <td data-label="">
-                        {p.adopted ? <small className="ph-hint">Changed only by Photon</small> : <>
+                        {lockOf(p) ? <small className="ph-hint pv-locked">{LOCKED_WORDS[lockOf(p) as 'adopted' | 'safety']}</small> : <>
                         {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
                         <RemoveButtons card={p} busy={actions.busy} onRemove={(withUser) => actions.remove(p, withUser)} />
                         </>}
@@ -274,7 +282,7 @@ export interface ScanDeps {
 export const DEFAULT_SCAN: ScanDeps = { detector: () => pickDetector(), camera: () => openCamera(), beep: () => beep(), everyMs: 200 }
 
 /** Why a user cannot be chosen for a new phone (PhoneUser.restricted). */
-const RESTRICTED: Record<string, string> = { safety: 'ask Photon (a safety line)', address_unknown: 'ask Photon (911 address unknown)', leaving: 'being removed' }
+const RESTRICTED: Record<string, string> = { safety: 'a safety line: changed only by Photon staff', address_unknown: 'ask Photon (911 address unknown)', leaving: 'being removed' }
 
 const remembered = (tid: string) => localStorage.getItem(`pv.phones.site.${tid}`)
 

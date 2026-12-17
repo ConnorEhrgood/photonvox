@@ -1167,6 +1167,38 @@ as they were. The command assumes none of it: it **verifies, and restores when i
 | **A call in progress** on the extension refused the run (`nobody is on a call on this extension`, 2 call legs) and the call stayed up; 0 rows differ. The Elevator (701) is refused without `--elevator`, also with nothing changed | yes |
 | **Converted for good** (then `--finalize`): 1 row of 120 tables differs from before the whole proof, that password column; the old password is refused; the managed password registers on a **new phone** (200); the phone is no longer adopted, so Remove deleted it through the normal flow and Add put a phone back on the same user **reusing the account PhotonVox now holds, with no GDMS edit**; drift all empty after every step | yes |
 
+### Stage 2, result: a converted phone is a normal phone (2026-12-17, branch `hickory/normal-tenant`; nothing run on live-a or in the real GDMS)
+
+Decision 35 said that after a conversion "the normal flows apply". The audit of `f8e4a90` found that was half true: `adopted` was cleared, so the badge and the refusal went, but the phone was still "not enrolled" (a
+Remove deleted the device only: no reset, no new password, the GDMS account left behind), the extension still read "original" (no user removal), and the page's other restrictions keyed off the whole phone system.
+Now (code: `phones/convert.py`, `retire.py`, `enroll.py`, `rules.py`, `routes/phones.py`; migration 0022 `phone.converted_at`; tests `tests/api/test_converted.py`, the unit rules, `web/src/pages/phones.test.tsx`):
+
+- **The representation**: `Phone.converted_at`, set by `--apply` in the transaction that clears `adopted`, cleared by `--undo`, set by nothing else. Nothing converts on deploy or migration; an unconverted phone is unchanged (adopted,
+  409). `retire.enrolled` = enrolled by PhotonVox **or** converted. `enroll.original_extension` = hand-built **and** no `engine_secret`.
+- **A converted phone's Remove**: factory reset (before the device is deleted), device deleted, a new random password for the extension in the engine only, the GDMS account PhotonVox now owns deleted; the user stays.
+  The takeover's rotation row is closed first (old password forgotten) because the table allows one live rotation per extension.
+- **A safety line stays Photon's**, converted or not (`rules.kept_safety_line`, `locked: "safety"`, 409 `safety_line`): see GDMS.md section 4b/4c. `--elevator` is still the operator's choice; nothing in the web can then remove or reset it.
+
+**What was relaxed (it was only conservatism), and what stays (it protects something real).** Every restriction Hickory staff can meet, with its reason in the words they are told:
+
+| Restriction | Now | Why |
+|---|---|---|
+| "Changed only by Photon" on every phone | Gone for a converted phone; for one not converted: "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here." | Relaxed by conversion. For an adopted phone it is real: PhotonVox holds none of the hand-built extension's SIP passwords, so it could neither reset it nor stop a removed phone's password working |
+| Remove without reset or new password after a conversion | Reset + new password + GDMS account deleted | Was conservatism (decision 35 said "normal flows"); the password is PhotonVox's now |
+| Users > Remove refused for a hand-built extension | Allowed once converted (still: no phone, nothing naming them, no messages, not a safety line); the dialog says what PhotonVox cannot see | Relaxed: PhotonVox holds the password. **Kept for an extension not converted** (and for the three of ten with no GDMS phone, which `manage-phones` cannot convert: it needs exactly one adopted phone) |
+| Safety lines (Elevator, alarms, HT adapters): no second phone, no user removal, no web removal or reset, an organization or site default never applies | Kept, in plain words ("changed only by Photon staff because it carries a safety line") | Real: one registration per extension, and a mistaken Remove would silence the emergency line |
+| 911: validated addresses change only through Photon; protections switched only by Photon staff; a publish that would leave 911 on another dial plan is refused; a user with a 911 number of their own whose address PhotonVox cannot name gets no phone | Kept | Real, for every tenant |
+| "When nobody answers" asks you to tick before overwriting a hand-set ring time or forward | Kept | Real friction, not a block |
+| Hand-built dial plans, menus' direct dial and timeouts, recordings, caller-ID names, hold music, users' own forwarding: kept and watched, never written | Kept | Real: PhotonVox cannot describe them, so writing would lose them |
+| "Where calls ring" (Everywhere / app only / desk phone only) and the PhotonVox app's pairing codes unavailable on Hickory | Kept (the page does not offer them; the API says "isn't available on this phone system yet") | Real for now: they need the engine's app gateway (not on live-a) and must not overwrite a hand-set dial string (A1-PLAN D11). Not lifted by a conversion: the rule is the phone system's, not the extension's |
+| Start again from a template (Overview, `POST /phone-system/draft/template`) | **New: refused on a phone system taken over in place**, button hidden ("would replace everything set up so far") | A gap the audit found: it would have replaced Hickory's draft with a fresh one. A protection added, none weakened |
+| A voicemail box that holds messages blocks its user's removal | Kept | Real, every tenant: the adapter never deletes messages |
+| Reboot, Re-provision, Factory reset, Move to another user on the extension page are listed disabled | Unchanged | Not built, for every tenant (not a takeover rule) |
+| 911 carrier registration skipped for adopted domains (`service.py`) | Unchanged, **not checked against production** | The comment says "until the protections version"; Connor/Photon should confirm |
+
+**Not done here**: the three extensions without a phone cannot be taken over by `manage-phones` (an operator command to mark a phone-less extension PhotonVox's would be a separate, designed step); replacing a phone or
+reassigning a person is not built for any tenant; the real GDMS and the real phone are unproven (docs/DEPLOY.md, the runbook for converting one phone).
+
 **Where each part was proved (stage 2):** the engine and the calls on the scratch engine as above; every branch of the checks, the order, the restore, the stops part way and their continuation, the undo and finalize, the
 engine function's compare-and-set and the error cutting, and the operator's command in `tests/api/test_convert.py` and `test_passwords.py` (100% branch coverage of `convert.py` and `passwords.py`) against a model of
 a phone (it counts its registration down, fetches what GDMS holds, registers with it) and the fake GDMS in both push modes. **Not provable offline:** GDMS's real push behavior (above).

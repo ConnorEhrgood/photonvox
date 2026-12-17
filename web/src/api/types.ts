@@ -121,7 +121,7 @@ export interface Unpublished {
 }
 
 /** GET /phone-system/users/{key}/removal: whether the user may be taken out of the draft and, if not, the API's own sentence (and its code, for the next step to offer). */
-export interface UserRemoval { ok: boolean; code: '' | 'user_not_removable' | 'safety_user' | 'user_has_phone' | 'user_in_use' | 'voicemail_not_empty' | 'not_allowed_change'; reason: string }
+export interface UserRemoval { ok: boolean; code: '' | 'user_not_removable' | 'safety_user' | 'user_has_phone' | 'user_in_use' | 'voicemail_not_empty' | 'not_allowed_change'; reason: string; note?: string }
 
 export interface PhoneSystemSummary {
   id: string
@@ -389,8 +389,12 @@ export interface PhoneCard {
   site_id: string
   user: { key: string; name: string; extension: string } | null
   state: PhoneState
-  /** Found in GDMS as it was set up (HUEPC's phones): shown, never changed or removed from here. */
+  /** Found in GDMS as it was set up (HUEPC's phones) and not taken over yet: shown, never changed or removed from here. */
   adopted?: boolean
+  /** Taken over by Photon's conversion (the operator's `manage-phones`): PhotonVox's own phone from then on, changed, reset and removed like any other. */
+  converted?: boolean
+  /** Why the page offers no action on this phone: `safety` (a safety line that was there before PhotonVox: changed only by Photon staff, converted or not), `adopted` (not taken over yet), or '' (it can be changed). */
+  locked?: '' | 'adopted' | 'safety'
   /** This phone's enrollment also added its user (their extension, voicemail box and GDMS account). */
   created_user?: boolean
   /** Whether Remove may take that user with the phone, and if not why (empty when there is nothing to say). */

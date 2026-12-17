@@ -389,6 +389,22 @@ describe('removing a user', () => {
     expect(screen.queryByText(/Not yet on the phones/)).toBeNull()
   })
 
+  it('tells a user whose extension was set up by hand, and that PhotonVox took over, what it cannot see (the API’s note), and says nothing of the sort otherwise', async () => {
+    const note = 'This extension was set up by hand before PhotonVox managed the phone system. PhotonVox cannot see what else was set up by hand on the engine (a dial plan that sends calls to this extension, for example), so ask whoever set it up if you are not sure.'
+    const { routes } = backend({ removal: { 'u-ben': { ...OK, note }, 'u-ada': OK } })
+    const { unmount } = renderApp(<UsersPage />, { routes })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Ben Office' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove Ben Office' })
+    expect(await within(dialog).findByText(note)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Remove Ben Office' })).toBeEnabled()
+    unmount()
+    renderApp(<UsersPage />, { routes })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Ada Front' }))
+    const plain = await screen.findByRole('dialog', { name: 'Remove Ada Front' })
+    expect(await within(plain).findByRole('button', { name: 'Remove Ada Front' })).toBeEnabled()
+    expect(within(plain).queryByText(/set up by hand/)).toBeNull()
+  })
+
   it('for a user never published, says nothing on the phones changes', async () => {
     const draft = doc()
     const { routes } = backend({ draft, published: doc({ users: { 'u-ada': draft.users!['u-ada'] } }), removal: { 'u-ben': OK } })

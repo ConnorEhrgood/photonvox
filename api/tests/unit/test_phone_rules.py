@@ -133,7 +133,7 @@ def removal(**kw):
 
 
 @pytest.mark.parametrize("kw,code", [
-    ({"adopted_phone": True}, "adopted"), ({"state": "enrolling"}, "busy"), ({"with_user": True, "can_build": False}, "not_allowed"), ({"state": "removing"}, "busy"), ({"state": "removed"}, "busy"),
+    ({"adopted_phone": True}, "adopted"), ({"safety_line": True}, "safety_line"), ({"state": "enrolling"}, "busy"), ({"with_user": True, "can_build": False}, "not_allowed"), ({"state": "removing"}, "busy"), ({"state": "removed"}, "busy"),
     ({"with_user": True, "original_extension": True}, "user_not_removable"), ({"with_user": True, "created_user": False}, "user_not_removable"),
     ({"with_user": True, "other_phones": True}, "user_in_use"), ({"with_user": True, "user_problem": "group main names them"}, "user_in_use")])
 def test_a_removal_is_refused_for_each_reason_in_turn(kw, code):
@@ -149,7 +149,28 @@ def test_removing_the_phone_alone_is_always_allowed_when_it_is_idle_and_not_adop
 def test_removing_the_user_too_is_allowed_only_for_a_user_the_enrollment_added_nobody_else_uses_and_the_document_can_do_without():
     assert rules.removal_refusal(removal(with_user=True)) is None
     assert rules.removal_refusal(removal(with_user=True, user_in_document=False, user_problem="stale")) is None       # already out of the document
-    assert "never removed" in rules.removal_refusal(removal(with_user=True, original_extension=True))[2]
+    said = rules.removal_refusal(removal(with_user=True, original_extension=True))[2]
+    assert "set up by hand" in said and "does not hold its password yet" in said and "Remove the phone alone" in said
+
+
+def test_the_refusals_a_person_reads_say_why_and_what_to_do():
+    """The same two sentences are the API's refusals, the worker's and what the Phones page says (web/src/pages/Phones.tsx LOCKED_WORDS): one place for each."""
+    adopted = rules.removal_refusal(removal(adopted_phone=True))
+    assert adopted == (409, "adopted", rules.ADOPTED_SENTENCE) and "set up before PhotonVox took over" in adopted[2] and "take it over once" in adopted[2]
+    safety = rules.removal_refusal(removal(safety_line=True))
+    assert safety == (409, "safety_line", rules.SAFETY_LINE_SENTENCE) and "only by Photon staff" in safety[2] and "emergency line" in safety[2]
+    assert rules.removal_refusal(removal(adopted_phone=True, safety_line=True))[1] == "adopted"            # an adopted safety phone keeps the code it always had
+    assert rules.removal_refusal(removal(safety_line=True, with_user=True, state="removing"))[1] == "safety_line"   # before anything about its state or its user
+
+
+def test_a_safety_line_that_was_there_before_is_kept_converted_or_not_and_one_staff_enrolled_is_not():
+    for adopted, converted, name, models, kept in (
+            (True, False, "Elevator", ["HT801"], True), (False, True, "Elevator", ["HT801"], True),          # the elevator: adopted, or converted by the operator
+            (True, False, "Alarm panel", ["GRP2602"], True), (False, True, "Lobby", ["ht802"], True),         # by its name, by its model
+            (True, False, "Main Office", ["GRP2650"], False), (False, True, "Main Office", ["GRP2602"], False),   # an ordinary desk phone is not
+            (False, False, "Elevator", ["HT801"], False)):                                                      # enrolled through the add screen: its adder removes it
+        assert rules.kept_safety_line(name, models, adopted, converted) is kept
+    assert [rules.locked(a, s) for a, s in ((False, False), (True, False), (True, True), (False, True))] == ["", "adopted", "safety", "safety"]
 
 
 # ---- taking a user out of the draft (the Users page's Remove) ----

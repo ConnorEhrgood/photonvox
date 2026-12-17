@@ -485,18 +485,26 @@ def _removed(ctx: Ctx, ps: PhoneSystem, key: str, db: Session) -> Document:
     return doc
 
 
+HAND_BUILT_NOTE = ("This extension was set up by hand before PhotonVox managed the phone system. PhotonVox cannot see what else was set up by hand on the engine (a dial plan "
+                   "that sends calls to this extension, for example), so ask whoever set it up if you are not sure.")
+
+
 @router.get("/phone-system/users/{key}/removal")
 def user_removal(key: str, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db),
                  connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """Whether this user may be removed now and, if not, why (the Remove dialog asks before it offers the button). Changes nothing."""
     ps = _ps(db, ctx)
-    refused = rules.user_removal_refusal(_removal(db, ps, key, _user_of(ctx, ps, key), connect))
+    user = _user_of(ctx, ps, key)
+    refused = rules.user_removal_refusal(_removal(db, ps, key, user, connect))
     if refused is None:
         try:
             _removed(ctx, ps, key, db)
         except HTTPException as e:
             refused = (e.status_code, e.detail["code"], e.detail["detail"])
-    return {"ok": refused is None, "code": refused[1] if refused else "", "reason": refused[2] if refused else ""}
+    # A hand-built extension PhotonVox has taken over (the operator's conversion) may go, but PhotonVox cannot read the hand-built rows of the engine it does not manage
+    # (a dial plan that names the extension, say): the dialog says so before the button.
+    return {"ok": refused is None, "code": refused[1] if refused else "", "reason": refused[2] if refused else "",
+            **({"note": HAND_BUILT_NOTE} if refused is None and enroll.hand_built(ps, user.extension) else {})}
 
 
 @router.delete("/phone-system/users/{key}")
@@ -536,8 +544,13 @@ class TemplateIn(BaseModel):
 
 @router.post("/phone-system/draft/template")
 def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Replace the draft with a template built from the answers (and the pasted users). Only rows without problems are taken; the rest come back."""
+    """Replace the draft with a template built from the answers (and the pasted users). Only rows without problems are taken; the rest come back. Never on a phone system
+    taken over in place: its draft is the hand-built system PhotonVox manages (Hickory's), and a template would replace it with a fresh one (a publish would then
+    be stopped only where a phone or voicemail holds a user)."""
     ps = _ps(db, ctx)
+    if ps.adoption is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "adopted", "detail": "This phone system was built by hand before PhotonVox managed it, and "
+                            "starting again from a template would replace everything set up so far, so it is not offered here. Ask Photon."})
     if body.template not in templates.TEMPLATES:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_template", "detail": "There is no such template."})
     sites = {str(s.id): s.name for s in visible_sites(db, ctx, BUILD)}

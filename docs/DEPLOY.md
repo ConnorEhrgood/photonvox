@@ -1017,7 +1017,7 @@ What happens, in order: the new password is made and sealed with the old one; **
 Expected on success: `"state": "done"`, `"steps": ["engine_changed", "gdms_changed", "verified"]`, `"verification"` with `"back": true` and `"fresh_registration": true` and `"seconds"` (how long it took; the
 phone may flicker for a few seconds while it re-registers), exit 0. Then **look at the phone**: its line has a green light; make a call to and from it.
 Then, read only: `… manage drift $HUEPC` → all six lists `[]` (`changed`, `missing`, `extra`, `hand_built_changed`, `standard_changed`, `outside_changed`; the password column is invisible to it, as it should be); `… manage gdms adopt $HUEPC 836356 <site id>` now lists that phone among `unmatched`
-("already a phone PhotonVox added, or another organization's"): expected, it is no longer adopted. Nothing in the output is a password.
+("already taken over by PhotonVox (converted …)"; before 2026-12-17 "already a phone PhotonVox added, or another organization's"): expected, it is no longer adopted. Nothing in the output is a password.
 
 **If it does not end `done`** (nothing is ever left half done silently):
 
@@ -1037,6 +1037,32 @@ extension's own; `--undo` then has nothing to put back (it says so).
 re-registers once. It changes no dial plan, number, voicemail box, PIN or other extension, and it leaves every table of the engine as it was except that one password (proved on a copy: 1 row of 120 tables
 differs, that column). **The Elevator** (701, an HT801): do not convert it as part of the demo. If Connor decides to, run the dry run with `--elevator`, in a quiet hour with someone at the elevator's phone,
 and keep `--undo` ready.
+
+### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOTHING in it has been run). Connor's go per command.
+
+Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here." A phone converted by the steps below is PhotonVox's own: Phones > Remove
+resets it and changes the extension's password, Try again works, no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
+adds one nullable column (`phone.converted_at`, empty for every phone); no command runs on deploy.
+
+**Before the first one** (everything under "Before the first one" above, and):
+
+1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo, and again at a removal (it writes a new password). Each command needs Connor's approval: copy
+   `engine/live/gate-ext-password.sh` and `.sql` to `py:/tmp`, push them to CT 600 `/root/photon-changes` (mode 0700), compare `sha256sum` with the local files, then `pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz`
+   (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
+2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
+3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on, not 100 and not the Elevator.
+
+**What the phone does**: the line blips for about 5 seconds (up to the bound, 180 s, if the phone is slow to apply the push): it stays registered and still rings, but a call placed **from** it (911 included) is refused until it applies the new
+password. The phone is **not reset** by the conversion. If it does not come back, the old password is put back by itself and the command exits 1.
+
+**Steps**, one extension per run:
+`manage gdms manage-phones $HUEPC --extension N --dry-run` (thirteen checks `ok`), then `... --extension N --apply --other-line-ready` (exit 0 only if `done`).
+**What to check**: the phone's line is lit; call to and from it; `manage drift $HUEPC` all six lists empty; Phones page: the phone has **no badge and a Remove button**, its row shows "Remove" and not the sentence; its user's Remove on Users
+says "Remove the phone first". Also check the voicemail key on the phone (GDMS's account edit might drop the `*97` access number set by hand: fix with `~/keys/gdms-tools set_vm.py N`).
+**Undo** (any time before the phone is removed or `--finalize`): `... --extension N --undo` puts the old password back everywhere, the phone adopted again, the mark cleared. **Finalize** after a few days: `--finalize`.
+**A removal ends the undo**: Remove on a converted phone resets it, changes the extension's password, deletes its GDMS account and closes the conversion (`--undo` then says "nothing"). Say so to staff before the first Remove, and that the
+phone must be set up again (a new Add phones) if it is wanted back. **The Elevator** (701) stays Photon's even if converted with `--elevator`: staff will still see "Changed only by Photon staff".
+Rollback of the deploy: the column is harmless; a fix-forward, as for any deploy past a migration.
 
 ## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
 

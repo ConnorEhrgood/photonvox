@@ -341,14 +341,9 @@ def test_a_removal_never_takes_a_user_who_was_there_before_or_whom_another_phone
         s.commit()
         assert enroll.run_one(s, e.id, factory, connect) == "failed" and e.error_code == "user_not_removable"
     assert "000B82ED16CF" in gdms.devices and snapshot(eng) == taken["before"]        # nothing was touched, not even the device
-    assert enroll.original_extension(ps_of(), "100") and not enroll.original_extension(ps_of(), "103")
-
-
-def ps_of():
     with SystemSession() as s:
         ps = s.execute(select(PhoneSystem)).scalar_one()
-        s.expunge(ps)
-        return ps
+        assert enroll.hand_built(ps, "100") and enroll.original_extension(ps, "100") and not enroll.original_extension(ps, "103") and not enroll.hand_built(ps, "103")
 
 
 def test_a_user_a_ring_group_names_is_not_removed_with_their_phone(client, world, taken, gdms, factory, connect, eng):

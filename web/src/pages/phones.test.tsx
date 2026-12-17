@@ -1,11 +1,12 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { PhoneCard, PhonesSetup } from '../api/types'
 import { meWith, OWNER, renderApp, USER } from '../test/helpers'
-import { AddPhonesPage, DEFAULT_SCAN, nextHint, PhoneProgress, PhonesPage, removeSentence, type ScanDeps } from './Phones'
+import { AddPhonesPage, DEFAULT_SCAN, LOCKED_WORDS, nextHint, PhoneProgress, PhonesPage, removeSentence, type ScanDeps } from './Phones'
 
 const B = '/tenants/t1'
+const online = { status: 'online', account_status: 'normal', firmware: '' }
 const card = (o: Partial<PhoneCard> = {}): PhoneCard => ({
   id: 'p1', mac: '00:0B:82:ED:16:CF', serial: '20EYZK0JA0ED16CF', model: 'GRP2602G', site_id: 's1', user: { key: 'u-ada', name: 'Ada Front', extension: '100' },
   state: 'ready', steps: { added: true, online: false, registered: false }, gdms: { status: 'offline', account_status: 'none', firmware: '' },
@@ -45,8 +46,10 @@ describe('the phones list', () => {
     expect(screen.getByText('The serial number does not match this MAC.')).toBeInTheDocument()
     expect(screen.getByText('Adding the user first…')).toBeInTheDocument()
     expect(screen.getAllByText('Main office')).toHaveLength(4)
-    expect(screen.getByText('Adopted')).toBeInTheDocument()
-    expect(screen.getByText('Changed only by Photon')).toBeInTheDocument()
+    expect(screen.getByText('Not taken over yet')).toBeInTheDocument()
+    expect(screen.getByText('This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here.')).toBeInTheDocument()
+    expect(screen.queryByText('Adopted')).toBeNull()
+    expect(screen.queryByText('Changed only by Photon')).toBeNull()
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2)          // not the adopted phone
     expect(screen.getByRole('link', { name: 'Add phones' })).toHaveAttribute('href', '/add')
     await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])        // cancelled
@@ -55,6 +58,40 @@ describe('the phones list', () => {
     await waitFor(() => expect(screen.queryByText('Ada Front (100)')).toBeNull())
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByText('The serial number does not match this MAC.')).toBeNull())
+  })
+
+  it('shows an adopted phone with its reason, a converted phone as any other, and the safety line as Photon staff’s, converted or not', async () => {
+    const phones = [
+      card({ id: 'a1', mac: '00:0B:82:00:01:01', adopted: true, locked: 'adopted', user: { key: 'u-pat', name: 'Pat Pastor', extension: '101' } }),
+      card({ id: 'c1', mac: '00:0B:82:00:01:00', adopted: false, converted: true, locked: '', gdms: online,
+        removal: { reset: true, password: 'rotate', others: 0, account: 'delete' }, user: { key: 'u-main', name: 'Main Office', extension: '100' } }),
+      card({ id: 's1', mac: '00:0B:82:00:07:01', model: 'HT801', adopted: true, locked: 'safety', user: { key: 'u-lift', name: 'Elevator', extension: '701' } }),
+      card({ id: 's2', mac: '00:0B:82:00:07:02', model: 'HT801', adopted: false, converted: true, locked: 'safety', user: { key: 'u-lift2', name: 'Elevator', extension: '702' } })]
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: { ...NO_EXTENSIONS, [`GET ${B}/phones`]: phones, [`GET ${B}/sites`]: [] } })
+    const rows = await screen.findAllByRole('row')
+    const row = (mac: string) => rows.find((r) => r.textContent?.includes(mac))!
+    const adopted = row('00:0B:82:00:01:01')
+    expect(within(adopted).getByText('Not taken over yet')).toBeInTheDocument()
+    expect(within(adopted).getByText(LOCKED_WORDS.adopted)).toBeInTheDocument()
+    expect(within(adopted).queryByRole('button')).toBeNull()
+    const converted = row('00:0B:82:00:01:00')
+    expect(within(converted).queryByText('Not taken over yet')).toBeNull()
+    expect(within(converted).queryByText(/Photon needs to take it over|Changed only by/)).toBeNull()
+    expect(within(converted).getByRole('button', { name: 'Remove' })).toBeEnabled()
+    for (const mac of ['00:0B:82:00:07:01', '00:0B:82:00:07:02']) {                  // the elevator's adapter, adopted or converted: the same plain words, no button
+      const lift = row(mac)
+      expect(within(lift).getByText('Safety line')).toBeInTheDocument()
+      expect(within(lift).getByText('Changed only by Photon staff because it carries a safety line, such as the elevator’s emergency line.')).toBeInTheDocument()
+      expect(within(lift).queryByRole('button')).toBeNull()
+      expect(within(lift).queryByText('Not taken over yet')).toBeNull()
+    }
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1)
+  })
+
+  it('falls back on adopted for an API that does not say why (no `locked`)', async () => {
+    renderApp(<PhonesPage />, { me: meWith(OWNER), routes: { ...NO_EXTENSIONS, [`GET ${B}/phones`]: [card({ adopted: true })], [`GET ${B}/sites`]: [] } })
+    expect(await screen.findByText(LOCKED_WORDS.adopted)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
   })
 
   it('says when there are none, and offers adding only to those who may; a user is told the page isn’t theirs', async () => {
@@ -417,7 +454,6 @@ describe('removing a phone whose removal stopped', () => {
 })
 
 describe('what Remove says it will do, and what it did', () => {
-  const online = { status: 'online', account_status: 'normal', firmware: '' }
   it('says plainly what will happen to the phone and its password, in each case, with no choice to make', () => {
     const phone = card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0, account: 'delete' } })
     expect(removeSentence(phone, false)).toBe('Remove the phone 00:0B:82:ED:16:CF? The phone will be factory reset, and its password will stop working, so it can’t be used '
@@ -441,6 +477,13 @@ describe('what Remove says it will do, and what it did', () => {
     for (const password of ['adopted', 'not_enrolled', 'safety_user'] as const) {
       expect(removeSentence(card({ gdms: online, removal: { reset: false, password, others: 0 } }), false)).toContain('PhotonVox did not set this phone up, so it will not be reset and its password is not changed.')
     }
+    const handBuilt = ' It was set up by hand before PhotonVox took it over, so any settings made on the phone itself are lost.'
+    const convertedPhone = removeSentence(card({ converted: true, gdms: online, removal: { reset: true, password: 'rotate', others: 0, account: 'delete' } }), false)
+    expect(convertedPhone).toContain('The phone will be factory reset, and its password will stop working')
+    expect(convertedPhone).toContain(handBuilt)
+    expect(convertedPhone).toContain('The extension gets a new password. Its Grandstream account is deleted')
+    expect(removeSentence(card({ converted: true, gdms: online, removal: { reset: true, password: 'shared', others: 1 } }), false)).toContain(handBuilt)
+    expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } }), false)).not.toContain('set up by hand')       // a phone PhotonVox added is not
     const withUser = removeSentence(card({ user: { key: 'u-x', name: 'Xan New', extension: '103' } }), true)
     expect(withUser).toContain('The phone will be factory reset, and its password will stop working')
     expect(withUser).toContain('the extension number can be used again')

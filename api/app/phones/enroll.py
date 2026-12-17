@@ -23,7 +23,7 @@ Removing a phone (the steps are recorded as they are done; every one is safe to 
                      account already gone counts as done, a refusal leaves it and the result says it still holds the old (dead) password; never an account
                      GDMS had before PhotonVox, never on a shared extension
 and the phone is recorded removed. The outcome of both (`enrollment.result`: `reset`, `credential`) is what the card tells the person. The user and their
-extension stay for a phone alone; the GDMS account does not (a new password dissociates the user from it, above), and a new phone for them gets a new one. A phone that was adopted, or never enrolled by PhotonVox, or is a safety line, is removed without a
+extension stay for a phone alone; the GDMS account does not (a new password dissociates the user from it, above), and a new phone for them gets a new one. A phone that is adopted, or that PhotonVox neither enrolled nor took over (`Phone.converted_at`, the operator's conversion), or is a safety line, is removed without a
 reset and without a new password (rules.leaving_refusal). Whether GDMS applies a reset to a phone that is offline is unproven (docs/GDMS.md section 9),
 which is why the password, not the reset, is the guarantee.
 
@@ -55,6 +55,7 @@ from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.compiler.compile import CompileError, compile_plan
+from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import passwords, service
 from app.gdms import credentials, errors
@@ -62,6 +63,7 @@ from app.gdms.client import Credentials, GdmsClient
 from app.gdms.errors import GdmsError
 from app.models import (EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, GdmsSipServer, GdmsSite, PbxInstance, Phone, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
+from app.phones import rules
 
 log = logging.getLogger("photonvox.phones")
 ClientFactory = Callable[[Credentials], GdmsClient]
@@ -360,12 +362,28 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
                  tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac, site=phone.site_id, user=phone.user_key)
 
 
-def original_extension(ps: PhoneSystem, extension: str) -> bool:
-    """Whether the extension is a hand-built row taken over in place (the takeover bound the live row's own id), as opposed to one PhotonVox
-    created (its id is the one the builder derives from the phone system and the extension). A readoption that sees PhotonVox's own extension
-    binds its derived id, so it still reads as PhotonVox's."""
+def hand_built(ps: PhoneSystem, extension: str) -> bool:
+    """Whether the extension's engine row is a hand-built one the takeover bound (its adoption id is not the one the builder derives from the phone system and the
+    extension), as opposed to one PhotonVox created. A readoption that sees PhotonVox's own extension binds its derived id, so it still reads as PhotonVox's. Says
+    nothing about whose password it holds: `original_extension` does."""
     bound = ((ps.adoption or {}).get("ids") or {}).get(f"extension:{extension}")
     return bound is not None and str(bound) != str(uuid.uuid5(ps.id, f"extension:{extension}"))
+
+
+def holds_password(ps: PhoneSystem, extension: str) -> bool:
+    """Whether PhotonVox holds a password for the extension: its `engine_secret` ("extension:<n>", sealed: generated for an extension PhotonVox built, or sealed by the
+    operator's `manage-phones --apply`). Read as the system, in a session of its own, because the API's role has no grant on the table (the same read routes/devices.py
+    makes for the app's credentials): a route asks it as much as the worker does. Only the label is read, never the value."""
+    with SystemSession() as s:
+        return s.get(EngineSecret, (ps.id, f"extension:{extension}")) is not None
+
+
+def original_extension(ps: PhoneSystem, extension: str) -> bool:
+    """Whether the extension was there before PhotonVox managed the phone system and PhotonVox still holds no password for it: a hand-built row (`hand_built`) with no
+    sealed password (`holds_password`). The operator's `manage-phones --apply` seals the new password, so a converted extension is no longer original: its password is
+    PhotonVox's, a removal re-keys it, and (no phone on it, nothing naming it) its user may be removed. The record is the evidence, never the absence of anything
+    else; the operator's `--undo` deletes it and the extension is original again."""
+    return hand_built(ps, extension) and not holds_password(ps, extension)
 
 
 def user_removal_problem(db: Session, ps: PhoneSystem, phone: Phone, doc: Optional[Document], instance: Optional[PbxInstance] = None) -> str:
@@ -564,7 +582,7 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         return e.state
     phone = db.get(Phone, e.phone_id, populate_existing=True)
     if phone.adopted:       # the routes never queue one: a second line, since nothing may be pushed to an adopted phone, and the phone is untouched
-        e.state, e.error_code, e.error = "failed", "adopted", "This phone was adopted as it was set up: PhotonVox changes nothing on it."
+        e.state, e.error_code, e.error = "failed", "adopted", rules.ADOPTED_SENTENCE
         db.commit()
         return e.state
     try:

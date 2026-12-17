@@ -31,8 +31,12 @@ Hickory's ten extensions were built by hand: PhotonVox does not hold their passw
      holds which password and what to run next, and stays `applying`. A run that stopped part way is continued by `--apply` again or put back by
      `--undo`: every step reads what is there and does what is left. A restored rotation keeps no password: both sealed copies are cleared.
   6. **Done:** the new password is sealed as the extension's `engine_secret` (the way PhotonVox keeps every password it generated), GDMS's account is recorded as
-     PhotonVox's (`origin` created, with the hash of the new password), and the phone is no longer "adopted": remove, reassign and replace work through the normal
-     flow. `--undo` puts the old password back everywhere and the phone back to "adopted"; `--finalize` forgets the old password (a done rotation only).
+     PhotonVox's (`origin` created, with the hash of the new password), and the phone is no longer "adopted" but **converted** (`Phone.converted_at`, set here and
+     nowhere else, in the one transaction that clears `adopted`): from then on it is PhotonVox's own phone for every rule (phones/retire.py `enrolled`): Remove
+     and Try again work in the web, a removal asks GDMS for a factory reset and re-keys the extension (the extension is no longer `original`: PhotonVox holds its
+     password, enroll.original_extension), and its GDMS account is deleted with the new password. A safety phone converted with `--elevator` keeps its protection:
+     the web never removes or resets it (rules.kept_safety_line). `--undo` puts the old password back everywhere and the phone back to "adopted" (the mark is
+     cleared); `--finalize` forgets the old password (a done rotation only).
 
 Never printed or logged: a password, in any form but its length. The engine's own function (app/engine/passwords.py) reads it and every error is cut to its
 kind there. The drift check never sees the column (the read-only login cannot read it, and the manifest hashes no secret).
@@ -56,7 +60,7 @@ from app.engine.writer import new_secret
 from app.gdms import credentials
 from app.gdms.client import GdmsClient
 from app.gdms.errors import GdmsError
-from app.models import EngineSecret, GdmsConnection, GdmsSipAccount, GdmsSipServer, PasswordRotation, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion
+from app.models import EngineSecret, GdmsConnection, GdmsSipAccount, GdmsSipServer, PasswordRotation, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, utcnow
 from app.phones import enroll, rules
 
 OPERATOR = "operator (app.manage)"
@@ -199,7 +203,7 @@ def gather(db: Session, ps: PhoneSystem, extension: str, elevator: bool, client:
     add = f.checks.append
     add(Check("the phone system was taken over in place and is published", ps.adoption is not None and doc is not None))
     add(Check(f"extension {extension} is a user of the published phone system", user is not None, f.user_name))
-    add(Check("its extension is a hand-built one (PhotonVox holds no password for it yet)", enroll.original_extension(ps, extension)
+    add(Check("its extension is a hand-built one (PhotonVox holds no password for it yet)", enroll.hand_built(ps, extension)
               and (resuming or db.get(EngineSecret, (ps.id, f"extension:{extension}")) is None)))
     add(Check("it is not a safety phone (an analog adapter, or the Elevator): refused unless --elevator is given", elevator or not is_safety(f.user_name, f.phones)))
     add(Check("exactly one live phone is on it, adopted from GDMS", len(f.phones) == 1 and (resuming or f.phones[0].adopted), f"{len(f.phones)} phone(s)"))
@@ -254,7 +258,8 @@ def _would(f: Facts, wait_s: int, reboot: bool) -> List[str]:
         + ("; once, halfway, ask GDMS to reboot it" if reboot else ""),
         "if it does not: read the engine, and if it still holds one of the two passwords put the old one back at once (GDMS, then the engine), look at the phone "
         "again, and say what was seen (exit 1)",
-        "if it does: seal the new password as the extension's own, record GDMS's account as PhotonVox's, and clear the phone's 'adopted' mark",
+        "if it does: seal the new password as the extension's own, record GDMS's account as PhotonVox's, clear the phone's 'adopted' mark and mark it converted (from then "
+        "on a removal resets it and re-keys the extension; a safety phone stays removable only by Photon staff)",
     ]
 
 
@@ -430,7 +435,7 @@ def _record_done(db: Session, ps: PhoneSystem, row: PasswordRotation, f: Facts, 
     acct.display_name = str(f.account.get("displayName") or "")[:100]
     cleared = [p for p in f.phones if p.adopted]
     for p in cleared:
-        p.adopted = False
+        p.adopted, p.converted_at = False, utcnow()      # the one place a phone is marked converted: with the password sealed above, never separately
     row.phones = [p.mac for p in cleared]
     row.state, row.error = "done", ""
     audit.record(db, actor_id=None, actor_label=operator, actor_source="platform", action="phones.password_taken_over", tenant_id=ps.tenant_id,
@@ -550,7 +555,9 @@ def undo(db: Session, ps: PhoneSystem, extension: str, *, wait_s: int = WAIT_S, 
     if was_done:                                    # PhotonVox's own record of the password goes; GDMS's account is as it was found; the phones are adopted again
         db.execute(delete(EngineSecret).where(EngineSecret.phone_system_id == ps.id, EngineSecret.label == f"extension:{extension}"))
         db.execute(update(GdmsSipAccount).where(GdmsSipAccount.phone_system_id == ps.id, GdmsSipAccount.extension == extension).values(origin="existing", secret_hash=""))
-        db.execute(update(Phone).where(Phone.phone_system_id == ps.id, Phone.mac.in_(row.phones or [])).values(adopted=True))
+        # only the phones this conversion marked, still live: a removed phone stays removed, and a phone added later on the same MAC is never made adopted
+        db.execute(update(Phone).where(Phone.phone_system_id == ps.id, Phone.mac.in_(row.phones or []), Phone.converted_at.is_not(None), Phone.state != "removed")
+                   .values(adopted=True, converted_at=None))
     _restored(db, ps, row, extension, operator, "undo")
     return {"extension": extension, "state": "restored", "steps": list(row.steps or []), "verification": verdict, "phone_registered": bool(verdict["back"]),
             "note": "the old password is back in the engine and in GDMS; " + _after(verdict)}
@@ -561,8 +568,15 @@ def finalize(db: Session, ps: PhoneSystem, extension: str, operator: str = OPERA
     row = _rotation(db, ps, extension)
     if row is None or row.state != "done":
         return {"extension": extension, "state": row.state if row else "nothing", "note": "only a done rotation can be finalized"}
+    forget_old(db, ps, row, operator)
+    return {"extension": extension, "state": "forgotten", "note": "the old password is forgotten; the new one is the extension's own"}
+
+
+def forget_old(db: Session, ps: PhoneSystem, row: PasswordRotation, operator: str, why: str = "") -> None:
+    """The old password of a done rotation forgotten, so the rotation is no longer live and `--undo` has nothing to put back: by `--finalize`, or by a removal that
+    changes the extension's password again (phones/retire.py: the old password could never be put back over a newer one, and one live rotation per extension is
+    the table's rule). Commits."""
     row.old_sealed, row.state = "", "forgotten"
     audit.record(db, actor_id=None, actor_label=operator, actor_source="platform", action="phones.password_old_forgotten", tenant_id=ps.tenant_id,
-                 target_type="phone_system", target_id=ps.id, extension=extension)
+                 target_type="phone_system", target_id=ps.id, extension=row.extension, **({"why": why} if why else {}))
     db.commit()
-    return {"extension": extension, "state": "forgotten", "note": "the old password is forgotten; the new one is the extension's own"}

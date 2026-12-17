@@ -1444,3 +1444,18 @@ Edit user's "When someone calls", Call flows' "When nobody answers" (the organiz
 ## 2026-12-17 - Call handling wave 2: review fixes (branch `callrules/w2`)
 
 The confirmed findings of the wave 2 review, all fixed (details: `docs/ENGINE.md`, "Wave 2 review fixes"). The one high (the organization view and preview listed people and sites the caller may not see) and the 500 on a rule that rings a missing person are fixed with tests; "their voicemail" chosen over a default is now written, proved on a scratch engine (proof 13); a default saved on a phone system taken over in place lists the phones whose hand-set settings it writes over and asks for a tick; Save waits for the preview; the sentence is hidden while the form is incomplete or the answer failed; labels are short enough for a phone; test gaps closed (mutants killed); DEPLOY step 7 and the dates corrected. Not done: the group's own "then" in a group sentence; `routes/phone_system.py` is not in the critical list.
+
+## 2026-12-17 - Hickory as a normal tenant: a converted phone is PhotonVox's own (branch `hickory/normal-tenant`, from main at f8e4a90; not merged, not deployed)
+
+Connor: Hickory's phone list says "Changed only by Photon" on every phone and staff can change nothing; "we need HUEPC to be a completely normal tenant". Why: the seven phones are `adopted` (PhotonVox holds none of the hand-built
+extensions' passwords, so it cannot reset, re-key or remove one). The audit's correction: conversion (`manage-phones`) already cleared `adopted`, but the phone stayed "not enrolled" and its extension "original". No production, CT 600/610,
+GDMS write or deploy; tests on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-nt`).
+
+- **Marker**: migration 0022, `phone.converted_at` (nullable, no default, no backfill), set only by `convert._record_done`, cleared only by `--undo`.
+- **Rules**: `retire.enrolled` counts a converted phone (reset, rotation, GDMS account deleted on Remove); `enroll.original_extension` is now "hand-built and no `engine_secret`" (read as the system; the API's role cannot read the table); a removal closes the
+  takeover's rotation first (`convert.forget_old`; the one-live-rotation index would otherwise have failed the removal); `--undo` re-adopts only the phones it marked and that are still live.
+- **Safety line**: `rules.kept_safety_line` (adopted or converted and `is_safety`): `locked: "safety"`, web Remove refused (409 `safety_line`), reset and re-key refused as before; conversion with `--elevator` stays the operator's choice.
+- **Words**: one sentence each for adopted (`rules.ADOPTED_SENTENCE`) and safety (`SAFETY_LINE_SENTENCE`) in the API, the worker and the Phones page ("Not taken over yet" / "Safety line" badges); the Users remove dialog says a hand-built extension has things PhotonVox cannot see.
+- **Also**: template start-again refused on a taken-over phone system (API and button); `gdms adopt` says a converted phone is PhotonVox's own.
+- **Kept, with reasons**: the table in docs/ENGINE.md "Stage 2, result". **Not done**: the three phone-less extensions cannot be converted; ring choice/app pairing stay off (need the gateway and D11); 911 carrier registration skipped for adopted domains was not checked against production.
+- **Docs**: GDMS.md 4c, ENGINE.md stage 2 result, DEPLOY.md "Converting one Hickory phone". Screenshots `web/screenshots/phones-normal-tenant*` at 1440, 820, 390 (git-ignored).

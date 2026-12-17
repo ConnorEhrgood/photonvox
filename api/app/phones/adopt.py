@@ -73,7 +73,8 @@ def adopt(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSystem
             ext = line["sipUserId"]
         row = db.execute(select(Phone).where(Phone.mac == mac, Phone.state != "removed")).scalar_one_or_none()
         if row is not None and (row.tenant_id != ps.tenant_id or not row.adopted):
-            unmatched.append({"mac": mac, "model": d.get("deviceType") or "", "reason": "already a phone PhotonVox added, or another organization's"})
+            unmatched.append({"mac": mac, "model": d.get("deviceType") or "", "reason": "already taken over by PhotonVox (converted: it is PhotonVox's own phone now)"
+                              if row.tenant_id == ps.tenant_id and row.converted_at is not None else "already a phone PhotonVox added, or another organization's"})
             continue
         if row is None:
             row = Phone(tenant_id=ps.tenant_id, phone_system_id=ps.id, mac=mac, adopted=True, state="ready", created_by_label=actor[:320])

@@ -40,7 +40,7 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
         user_in_document=bool(doc is not None and phone.user_key in doc.users),
         user_problem=enroll.user_removal_problem(db, ps, phone, doc) if with_user and phone.created_user else "", can_build=True))        # the operator may
     user = doc.users.get(phone.user_key) if doc is not None and phone.user_key else None
-    out: Dict[str, Any] = {"phone": colon(phone.mac), "state": phone.state, "adopted": bool(phone.adopted), "user": {"name": user.name, "extension": user.extension} if user else None,
+    out: Dict[str, Any] = {"phone": colon(phone.mac), "state": phone.state, "adopted": bool(phone.adopted), "converted": phone.converted_at is not None, "user": {"name": user.name, "extension": user.extension} if user else None,
                            "with_user": with_user, "refused": {"code": refused[1], "detail": refused[2]} if refused else None}
     if refused:
         return out

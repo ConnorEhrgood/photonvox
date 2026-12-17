@@ -59,6 +59,23 @@ def is_safety(name: str, models: Iterable[str]) -> bool:
     return bool(SAFETY_NAME.search(name)) or any((m or "").upper().startswith("HT") for m in models)
 
 
+# The two sentences a person is told when a phone cannot be changed here (the API's refusals, the worker's, and the Phones page's own words agree with them).
+ADOPTED_SENTENCE = ("This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon.")
+SAFETY_LINE_SENTENCE = ("This phone carries a safety line (such as the elevator's emergency line), so it is changed only by Photon staff. Ask Photon.")
+
+
+def kept_safety_line(name: str, models: Iterable[str], adopted: bool, converted: bool) -> bool:
+    """A safety phone that was there before PhotonVox added anything: found in GDMS as it was (`adopted`) or taken over by the operator's conversion (`converted`).
+    Church staff never remove or reset it from the web, converted or not: a converted safety line is the same elevator line, and a mistaken Remove would silence it.
+    A safety phone that someone enrolled here through the add screen is theirs to remove, as it always was."""
+    return (adopted or converted) and is_safety(name, models)
+
+
+def locked(adopted: bool, safety_line: bool) -> str:
+    """Why the Phones page offers no action on a phone, as a code the page words: `safety` (kept_safety_line), `adopted` (not taken over yet), or "" (the phone can be changed)."""
+    return "safety" if safety_line else "adopted" if adopted else ""
+
+
 def normalize_serial(raw: str) -> Optional[str]:
     s = re.sub(f"[{SPACE}\\-]", "", raw or "").upper()
     return s if SERIAL.fullmatch(s) and re.search("[A-Z]", s) else None
@@ -149,17 +166,20 @@ class Removal:
     with_user: bool             # also remove the user, their extension and voicemail, and the GDMS account the enrollment made
     created_user: bool          # the enrollment that added this phone also added the user
     other_phones: bool          # another live phone is on the same user
-    original_extension: bool    # the extension was there before PhotonVox (taken over from the hand-built domain)
+    original_extension: bool    # the extension was there before PhotonVox and PhotonVox holds no password for it (enroll.original_extension: a converted extension is not)
     user_in_document: bool      # the user is still in the published phone system
     user_problem: str           # why the document without the user cannot be published ("" when it can), e.g. a ring group that names them
     can_build: bool             # the person holds vox.phone_system.build at the phone's site (taking a user out is a change to the phone system)
+    safety_line: bool = False   # a safety phone that was there before PhotonVox (kept_safety_line): the web never removes it, converted or not. Photon's own command does not set it
 
 
 def removal_refusal(r: Removal) -> Optional[Refusal]:
     """Whether this phone may be removed now, and the user with it. Every refusal here is about not hurting something that was there before, or
     that someone else still uses."""
     if r.adopted_phone:
-        return (409, "adopted", "This phone was adopted as it was set up: PhotonVox shows it but changes nothing on it. Ask Photon to change or remove it.")
+        return (409, "adopted", ADOPTED_SENTENCE)
+    if r.safety_line:
+        return (409, "safety_line", SAFETY_LINE_SENTENCE)
     if r.state not in ("ready", "failed"):
         return (409, "busy", "This phone is still being added or removed.")
     if not r.with_user:
@@ -167,8 +187,8 @@ def removal_refusal(r: Removal) -> Optional[Refusal]:
     if not r.can_build:
         return (403, "not_allowed", "Your role does not include removing users at this site.")
     if r.original_extension:
-        return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. "
-                "Remove the phone alone.")
+        return (409, "user_not_removable", "This user's extension was set up by hand before PhotonVox managed the phone system, and PhotonVox does not hold its password "
+                "yet, so it is not removed together with the phone. Remove the phone alone.")
     if not r.created_user:
         return (409, "user_not_removable", "This user was not added together with this phone, so removing the phone leaves them in place. "
                 "Remove the phone alone, or remove the user from the phone system's users.")
@@ -183,7 +203,7 @@ def removal_refusal(r: Removal) -> Optional[Refusal]:
 class UserRemoval:
     """What the Users page's Remove found about one user of the draft (the user is only taken out of the draft: the extension and voicemail leave the
     engine when the phone system is next published)."""
-    original_extension: bool        # the extension was there before PhotonVox (taken over from the hand-built domain)
+    original_extension: bool        # the extension was there before PhotonVox and PhotonVox holds no password for it (enroll.original_extension: a converted one is not)
     safety_user: bool               # a safety line (is_safety): an elevator or alarm adapter, or a user named for what it is
     has_phone: bool                 # a phone (added here or adopted) is on this user and not removed yet
     used_by: Tuple[str, ...]        # where the rest of the draft still names them, in words ("the ring group “everyone”")
@@ -206,7 +226,8 @@ def user_removal_refusal(r: UserRemoval) -> Optional[Refusal]:
     """Whether this user may be taken out of the draft, and if not why. Every refusal is about not hurting something that was there before, that
     a phone is using, or that the rest of the phone system still names (the same rules a phone's removal with its user applies, `removal_refusal`)."""
     if r.original_extension:
-        return (409, "user_not_removable", "This user's extension was there before PhotonVox managed the phone system, so it is never removed here. Ask Photon.")
+        return (409, "user_not_removable", "This user's extension was set up by hand before PhotonVox managed the phone system, and PhotonVox does not hold its password yet, "
+                "so it is not removed here until Photon has taken it over. Ask Photon.")
     if r.safety_user:
         return (409, "safety_user", "This is a safety line (an elevator or alarm adapter). Taking it off the phone system could silence it, so it is not removed here. Ask Photon.")
     if r.has_phone:
@@ -239,11 +260,11 @@ def dropped_user_refusal(name: str, has_phone: bool, messages: Optional[int]) ->
 class Leaving:
     """What is known about a phone that is being removed, for what happens to its memory (a factory reset) and to the password it holds."""
     adopted: bool               # found in GDMS as it was (`gdms adopt`): PhotonVox changes nothing on it
-    enrolled: bool              # PhotonVox's own enrollment added it (an enrollment of kind "add" exists): Hickory's own phones were never enrolled
+    enrolled: bool              # PhotonVox's own: its enrollment added it, or the operator's conversion took it over (retire.enrolled): Hickory's own phones are neither until converted
     safety: bool                # a safety line (an elevator or alarm adapter, or a user named for what it is)
     has_extension: bool         # the phone is on an extension
     with_user: bool             # the user and their extension leave the phone system with the phone (the password dies with the extension)
-    original_extension: bool    # the extension was there before PhotonVox managed the phone system
+    original_extension: bool    # the extension was there before PhotonVox managed the phone system and PhotonVox holds no password for it (a converted one does)
     others: int                 # other live phones on the same extension
 
 

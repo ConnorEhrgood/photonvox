@@ -77,6 +77,18 @@ describe('the overview', () => {
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
   })
 
+  it('offers a template to start again only on a phone system PhotonVox built, never on one taken over in place', async () => {
+    const routes = (adopted: boolean) => ({
+      [`GET ${B}/phone-system`]: PS({ adopted, published_version: 1, draft: { version: 1, users: { 'u-ada': { name: 'Ada Front', extension: '100', site: 's1' } } } as PhoneSystemSummary['draft'] }),
+      [`GET ${B}/phone-system/versions`]: [], [`GET ${B}/emergency`]: { locations: [], numbers: [], requests: [] }, [`GET ${B}/sites`]: SITES, [`GET ${B}/phone-system/templates`]: [] })
+    const { unmount } = renderApp(<OverviewPage />, { routes: routes(false) })
+    expect(await screen.findByRole('button', { name: 'Start again from a template' })).toBeInTheDocument()
+    unmount()
+    renderApp(<OverviewPage />, { routes: routes(true) })
+    expect(await screen.findByRole('button', { name: 'Publish' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /template/ })).toBeNull()
+  })
+
   it('shows problems that stop publishing, and the wizard reports errors', async () => {
     renderApp(<OverviewPage />, { routes: {
       [`GET ${B}/phone-system`]: PS({ problems: [{ path: 'sites.s1.emergency_location', code: 'emergency_location_unvalidated', message: 'The emergency address is not validated yet.' }] }),

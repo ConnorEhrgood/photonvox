@@ -12,16 +12,16 @@ export function phonesAddFixtures() {
       { key: 'u-102', name: 'Office Direct', extension: '102', has_phone: false }, { key: 'u-701', name: 'Elevator', extension: '701', has_phone: true }],
   }
   const card = (o) => ({ id: 'p', mac: '00:0B:82:00:01:00', serial: '20EYZK0JA0000100', model: 'GRP2602', site_id: 's1', user: { key: 'u-100', name: 'Main Office', extension: '100' },
-    state: 'ready', adopted: true, created_user: false, user_removable: { ok: false, reason: '' }, steps: { added: true, online: true, registered: true },
+    state: 'ready', adopted: true, converted: false, locked: 'adopted', created_user: false, user_removable: { ok: false, reason: '' }, steps: { added: true, online: true, registered: true },
     gdms: { status: 'online', account_status: 'normal', firmware: '1.0.5.68' }, error_code: '', error: '', created_at: ago(60 * 20), warnings: [],
     enrollment: { state: 'done', kind: 'add', steps: [], waiting_for_publish: false, retrying: false }, ...o })
   const VISITOR = { key: 'u-visiting-speaker', name: 'Visiting Speaker', extension: '103' }
-  const NEW = card({ id: 'pn', mac: '00:0B:82:ED:16:CF', serial: '20EYZK0JA0ED16CF', adopted: false, user: VISITOR, created_user: true, created_at: ago(2),
+  const NEW = card({ id: 'pn', mac: '00:0B:82:ED:16:CF', serial: '20EYZK0JA0ED16CF', adopted: false, locked: '', user: VISITOR, created_user: true, created_at: ago(2),
     user_removable: { ok: true, reason: '' }, steps: { added: true, online: true, registered: false } })
   const PHONES = [NEW, card({ id: 'p1', mac: '00:0B:82:00:01:00' }),
     card({ id: 'p2', mac: '00:0B:82:00:01:01', user: { key: 'u-101', name: 'Pastor', extension: '101' } }),
-    card({ id: 'p3', mac: '00:0B:82:00:07:01', model: 'HT801', user: { key: 'u-701', name: 'Elevator', extension: '701' } }),
-    card({ id: 'p4', mac: '00:0B:82:A1:B2:C3', adopted: false, user: { key: 'u-101', name: 'Pastor', extension: '101' }, created_at: ago(5),
+    card({ id: 'p3', mac: '00:0B:82:00:07:01', model: 'HT801', locked: 'safety', user: { key: 'u-701', name: 'Elevator', extension: '701' } }),
+    card({ id: 'p4', mac: '00:0B:82:A1:B2:C3', adopted: false, locked: '', user: { key: 'u-101', name: 'Pastor', extension: '101' }, created_at: ago(5),
       steps: { added: true, online: true, registered: true } })]
   return {
     '/tenants/t1/phones/setup': [200, SETUP], '/tenants/t1/phones/setup?site_id=s1': [200, SETUP], 'POST /tenants/t1/phones': [202, NEW],
@@ -60,4 +60,18 @@ export function phonesRemoveFixtures(how) {
         enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) }
         : { ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) })],
   }
+}
+
+// Hickory after Photon converted one desk phone (hickory/normal-tenant; the operator's `manage-phones`): the Pastor's phone is still adopted (not taken over yet), the Main Office
+// phone is converted (a normal phone: Remove resets it and changes the extension's password), and the elevator's adapter is a safety line Photon staff change, converted or not.
+// `GET /phones` answers as phones.py does: `adopted`, `converted`, `locked` ('', 'adopted' or 'safety') and `removal` (what Remove will do; null where it is refused).
+export function phonesConvertedFixtures() {
+  const base = phonesAddFixtures()
+  const ago = (min) => new Date(Date.now() - min * 60e3).toISOString().replace(/\.\d+Z$/, 'Z')
+  const card = (o) => ({ ...base.LIST[1][1], ...o })
+  const phones = [
+    card({ id: 'p1', mac: '00:0B:82:00:01:00', adopted: false, converted: true, locked: '', created_at: ago(60 * 20), removal: { reset: true, password: 'rotate', others: 0, account: 'delete' } }),
+    card({ id: 'p2', mac: '00:0B:82:00:01:01', user: { key: 'u-101', name: 'Pastor', extension: '101' } }),
+    card({ id: 'p3', mac: '00:0B:82:00:07:01', model: 'HT801', locked: 'safety', user: { key: 'u-701', name: 'Elevator', extension: '701' } })]
+  return { ...base, 'LIST': undefined, '/tenants/t1/phones': [200, phones] }
 }

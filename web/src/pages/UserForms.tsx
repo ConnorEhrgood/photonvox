@@ -288,6 +288,7 @@ export function RemoveUserModal({ base, id, user, published, uc, remove, onClose
         {verdict?.ok && (
           <>
             <p>This takes <strong>{user.name}</strong> (extension {user.extension}) out of the phone system.</p>
+            {verdict.note && <p className="ph-hint">{verdict.note}</p>}
             {published
               ? <p>Extension {user.extension} and {user.name}’s voicemail box are deleted from the phones as soon as you press the button, and the number can be used again.</p>
               : <p>They have not been put on the phones, so nothing on the phones changes. They just come off this list.</p>}

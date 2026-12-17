@@ -155,6 +155,32 @@ Not documented by the reference and so **not assumed**: when an edit reaches the
 (online, synchronized, line Up, a fresh registration on the engine) and restores the old password when it cannot; the first real extension is the first real answer to each. After a conversion the account
 is recorded `origin = created` with the hash of the new password, so a later enrollment on that extension finds it ours and changes nothing.
 
+### A converted phone is PhotonVox's own phone (2026-12-17, branch `hickory/normal-tenant`)
+
+Connor, 2026-12-17: every phone on Hickory's list said "Changed only by Photon", and nobody on staff could change anything: "We need HUEPC to be a completely normal tenant". Why it was so: Hickory was
+taken over in place, its phones were found in GDMS as they were (`adopted`), and PhotonVox holds none of their extensions' SIP passwords, so it cannot reset, re-key or remove one safely. The conversion above is
+what changes that, one extension at a time, by the operator's command only. **What a successful `--apply` now does to the phone** (nothing runs on deploy or on migration; migration 0022 only adds a
+nullable column):
+
+- `Phone.adopted` becomes false **and `Phone.converted_at` is set**, in the one transaction that seals the new password (`convert._record_done`). That mark is the whole representation: no enrollment is invented and
+  nothing is guessed from the password or the GDMS account. `--undo` clears it with the flag (only for the phones that conversion marked and that are still live: a removed phone stays removed, a phone enrolled later on the
+  same MAC is never made adopted). A phone converted by earlier code carries no mark and is treated as before (not enrolled); none exists on production.
+- `retire.enrolled()` is true for a converted phone, so **Remove asks GDMS for a factory reset, then deletes the device, writes a new random password for the extension (engine only) and deletes the GDMS account** (recorded
+  `origin = created` by the conversion), exactly as for a phone PhotonVox added. Retry and Remove work in the web; there is no "Changed only by Photon" and no "Adopted" badge. The dialog adds that settings made on the
+  phone by hand are lost.
+- **The extension is no longer "original"**: `enroll.original_extension` is "a hand-built row the takeover bound **and** PhotonVox holds no password for it" (`engine_secret`, read as the system: the API's role has no
+  grant on that table). So the removal's plan is `rotate`, not `original`; `account_not_ours` and `existing` still apply to an account GDMS had before (a converted extension's account is `created`; after `--undo` it is
+  `existing` again, and the extension original again). Removing the phone **closes the conversion** (`phones.password_old_forgotten`, why `removal`): the table allows one live rotation per extension and the old password
+  could never be put back over a newer one, so a later `--undo` says "nothing". A conversion that is not `done` stops the removal (`rotation_pending`; it cannot happen for a phone that is no longer adopted).
+- **The user** of a converted extension may be removed on the Users page once nothing else holds them (no phone, nothing naming them, no voicemail messages, not a safety line). The dialog says the extension was hand-built and
+  that PhotonVox cannot see hand-built rows elsewhere on the engine (a dial plan naming it). "Remove phone and user" is still only for users that phone's enrollment added (`created_user`).
+- **Safety lines stay Photon's.** A safety phone (an HT-series adapter, or a user named elevator, alarm, fire, panic, life-safety) that was there before PhotonVox, adopted **or converted with `--elevator`**, is
+  `locked: "safety"`: the page says "Changed only by Photon staff because it carries a safety line, such as the elevator's emergency line", the web refuses Remove (409 `safety_line`; an adopted one keeps its code
+  `adopted`), and the steps themselves never reset it or change its password (`leaving_refusal`). The operator's `remove-phone` can still remove it from GDMS (no reset, no new password). A safety phone staff enrolled themselves
+  through the add screen is theirs to remove, as before.
+- Whatever is not converted behaves exactly as before: adopted, refused (409 `adopted`), the worker fails anything queued for it. Only the sentence changed: "This phone was set up before PhotonVox took over. Photon needs to take it
+  over once before it can be changed here. Ask Photon." (the API, the worker and the page).
+
 ## 5. Push, then pull
 
 The reference shows the callback unsigned (`{"messages": [{type 1, mac, statusType 0, deviceStatus} | {type 1, mac, statusType 1,

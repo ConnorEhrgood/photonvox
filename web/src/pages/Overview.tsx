@@ -63,7 +63,7 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader title={current!.name}>
-        {build && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
+        {build && !p.adopted && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
         {build && !empty && (
           <button className="ph-btn" disabled={busy || pub.busy || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
         )}

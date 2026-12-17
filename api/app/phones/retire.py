@@ -36,9 +36,12 @@ removal itself never waits on either of them:
      reset is hygiene, the rotation is the guarantee. Whether GDMS applies a reset to a phone that was offline when it was asked for, and whether deleting the
      device cancels a task still waiting for it, are unproven (docs/GDMS.md section 9, with the rehearsal that settles them).
 
-**Only a phone PhotonVox enrolled itself is ever touched** (`rules.leaving_refusal`, decided from facts read here, re-checked at each step): not an adopted phone
-(Hickory's six desk phones, the elevator's HT801), not one that was never enrolled (a converted one), not a safety line. The removal of such a phone goes on
-without a reset and without a new password, and says so. Accidentally wiping or re-keying a live office phone is the worst outcome of a removal.
+**Only a phone PhotonVox enrolled itself, or took over, is ever touched** (`rules.leaving_refusal`, decided from facts read here, re-checked at each step): not an
+adopted phone (Hickory's six desk phones, the elevator's HT801: PhotonVox holds none of their passwords), not one that was never enrolled and never converted, not a
+safety line. A phone the operator **converted** (`manage-phones --apply`, `Phone.converted_at`) is PhotonVox's own from then on: its extension's password is sealed
+here (`engine_secret`) and its GDMS account is recorded as PhotonVox's, so its removal is reset first and the extension is re-keyed like an enrolled phone's (the
+extension is no longer `original` for this: PhotonVox holds its password, `enroll.original_extension`). The removal of any other phone goes on without a reset and
+without a new password, and says so. Accidentally wiping or re-keying a live office phone is the worst outcome of a removal.
 
 Never printed, logged or returned: a password, in any form. The sealed copies live in `password_rotation` (the system's own table) and nowhere else readable.
 """
@@ -70,14 +73,21 @@ Mark = Callable[[str], None]
 
 # ---- what is known about the phone ----
 
-def enrolled(db: Session, phone: Phone) -> bool:
+def added(db: Session, phone: Phone) -> bool:
     """Whether PhotonVox itself put this phone in GDMS: an enrollment of kind `add` that got as far as the device (step `device`) and did not find it already
-    there (`preexisting`, enroll._preexisting). A phone adopted from GDMS has none (`gdms adopt` records the phone and no enrollment), neither has one whose
-    extension was taken over by `manage-phones`, and an add that stopped before the device was added made nothing in GDMS to reset."""
-    if phone.adopted:
-        return False
+    there (`preexisting`, enroll._preexisting). An add that stopped before the device was added made nothing in GDMS to reset."""
     adds = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add")).scalars()
     return any("device" in (x.steps or []) and not (x.result or {}).get("preexisting") for x in adds)
+
+
+def enrolled(db: Session, phone: Phone) -> bool:
+    """Whether PhotonVox may treat this phone as its own: it enrolled it (`added`), or the operator's `manage-phones --apply` took it over and PhotonVox now holds its
+    extension's password (`Phone.converted_at`, set only by that command, in the transaction that clears `adopted`). A phone adopted from GDMS has neither (`gdms adopt`
+    records the phone and no enrollment, and an adopted phone is refused first), and neither has one that is no longer adopted but was never converted (a mark it
+    does not carry is never guessed from the password or the account: it stays as it was). Only the two explicit records count."""
+    if phone.adopted:
+        return False
+    return phone.converted_at is not None or added(db, phone)
 
 
 def others_on(db: Session, ps: PhoneSystem, phone: Phone) -> int:
@@ -215,12 +225,25 @@ def _live_rotation(db: Session, ps: PhoneSystem, extension: str) -> Optional[Pas
                                                      PasswordRotation.purpose == "removal", PasswordRotation.state == "applying")).scalar_one_or_none()
 
 
+def _after_takeover(db: Session, ps: PhoneSystem, ext: str, e: Enrollment) -> None:
+    """A converted phone's removal changes the extension's password again, and the table holds one live rotation per extension: the operator's conversion of it
+    (`done`, until `--finalize`) is closed first, its old password forgotten (an undo could never put that password back over a newer one, and the removal is the
+    point of no return). A conversion that is not `done` (it cannot be, for a phone that is no longer adopted) stops the removal with its reason."""
+    takeover = convert._rotation(db, ps, ext)
+    if takeover is None:
+        return
+    if takeover.state != "done":
+        raise enroll.StepFailed("rotation_pending", "An operator's conversion of this extension has not finished. Photon has to finish it or undo it before the phone can be removed.")
+    convert.forget_old(db, ps, takeover, (e.requested_by_label or "PhotonVox")[:80], "removal")
+
+
 def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect, row: Optional[PasswordRotation]) -> None:
     """The extension's password changed to a new random one, in the engine only (see the module's words: GDMS gets the extension's password when a new phone
     is enrolled). The new password is sealed beside the record before the engine is written; the extension's stored password (`engine_secret`) is the new one
     from the moment the engine holds it. Raises StepFailed when the engine cannot be read or changed."""
     ext = phone.extension or ""
     if row is None:
+        _after_takeover(db, ps, ext, e)
         held = convert._engine_password(db, ps, ext, connect)
         if held is None:
             raise enroll.StepFailed("engine_password", "PhotonVox cannot read this extension's password on the phone system's engine, so it cannot change it "

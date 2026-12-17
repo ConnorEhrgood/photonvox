@@ -547,6 +547,11 @@ class Phone(Base):
     # Found in GDMS as it was (`gdms adopt`: HUEPC's phones, moved into Photon's GDMS organization by hand). PhotonVox only reads them: it
     # never removes, re-provisions or changes one, and no enrollment step runs for it.
     adopted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Taken over by the operator's `gdms manage-phones --apply` (app/phones/convert.py): the phone was adopted, and PhotonVox then took over its extension's SIP
+    # password in a verified rotation, so it is no longer adopted and is treated like a phone PhotonVox enrolled (a removal resets it and re-keys the extension).
+    # Set only by that conversion, in the same transaction that clears `adopted`; cleared only by its `--undo`. NULL for every other phone, a phone converted before
+    # this column existed included (nothing sets it implicitly: such a phone stays "not enrolled", as it was).
+    converted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # The enrollment that added this phone also added its user (a new user: the extension, its voicemail and its GDMS account). Removing the
     # phone may then remove them too (`with_user`), and only then: a user that was there before, or that someone else's phone also uses, never.
     created_user: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

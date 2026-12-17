@@ -1,6 +1,7 @@
 """What a removal may never do (app/phones/retire.py, CRITICAL), on Hickory's shape (a taken-over phone system, test_phones_taken_over.py): its six desk phones and
 the elevator's HT801 are adopted and never reset or re-keyed; an extension that was there before PhotonVox keeps its password when a phone of PhotonVox's own is
-removed from it; a phone whose password was taken over (converted) was not enrolled by PhotonVox and is not reset or re-keyed either; a safety line never is.
+removed from it; a phone that is neither enrolled nor marked converted is not reset or re-keyed either (a converted one, marked by the operator's command, is PhotonVox's own:
+tests/api/test_converted.py); a safety line never is.
 Accidentally wiping or re-keying a live office phone is the worst outcome of a removal, so each way it could happen is a test here."""
 from __future__ import annotations
 
@@ -92,13 +93,20 @@ def test_a_phone_added_on_an_extension_that_was_there_before_keeps_that_extensio
         assert s.execute(select(EngineSecret)).first() is None
 
 
-def test_a_phone_whose_password_was_taken_over_was_not_enrolled_and_is_not_reset_or_re_keyed(client, world, taken, gdms, factory, connect, eng, agent):
+def test_a_phone_that_is_no_longer_adopted_but_was_never_marked_converted_is_still_not_enrolled_and_is_not_reset_or_re_keyed(client, world, taken, gdms, factory, connect, eng, agent):
+    """Nothing is guessed: a phone whose `adopted` flag is gone but that carries no conversion mark (one converted before the mark existed; none is, on production) is
+    treated exactly as before: removed in GDMS only, no reset, no new password. Only `Phone.converted_at`, set by the operator's conversion, makes it PhotonVox's own."""
     sim = PhoneSim(gdms, eng, agent)
     out = run_apply(world, taken, sim, factory, connect)
     assert out["state"] == "done"
+    with SystemSession() as s:
+        p = s.execute(select(Phone).where(Phone.mac == MAC100)).scalar_one()
+        assert p.adopted is False and p.converted_at is not None
+        p.converted_at = None                                       # as if it had been converted by the code that had no mark
+        s.commit()
     pid = next(p["id"] for p in client.get(f"{taken['base']}/phones", headers=auth("a-owner")).json() if p["mac"].replace(":", "") == MAC100)
     c = card(client, taken, pid)
-    assert c["adopted"] is False and c["removal"] == {"reset": False, "password": "not_enrolled", "others": 0, "account": ""}      # said before it is asked for
+    assert c["adopted"] is False and c["converted"] is False and c["locked"] == "" and c["removal"] == {"reset": False, "password": "not_enrolled", "others": 0, "account": ""}
     held = gdms.held(MAC100)
     new = engine_password(eng, "100")
     gdms.calls.clear()
