@@ -115,6 +115,22 @@ describe('call flows', () => {
     expect(screen.getByText(/Mon 08:00-17:00; Fri 08:00-12:00, 13:00-17:00; closed on US federal holidays/)).toBeInTheDocument()
   })
 
+  it('keeps a shared mailbox’s number when it is edited, and sends none for a new one (the server numbers it)', async () => {
+    const { saved } = withServer(<CallFlowsPage />, { ...DRAFT, boxes: { general: { name: 'General mailbox', email: 'office@example.com', number: 9901 } } })
+    const add = async (section: string) => userEvent.click(within(await screen.findByRole('region', { name: section })).getByRole('button', { name: 'Add' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Change general' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Mailbox General mailbox' })
+    await userEvent.clear(within(dialog).getByLabelText('Name'))
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Main mailbox')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(saved[0].boxes!.general).toEqual({ name: 'Main mailbox', email: 'office@example.com', number: 9901 })
+    await add('Shared mailboxes')
+    dialog = await screen.findByRole('dialog', { name: 'New shared mailbox' })
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Billing')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(saved[1].boxes).toEqual({ general: { name: 'Main mailbox', email: 'office@example.com', number: 9901 }, billing: { name: 'Billing', email: null } })
+  })
+
   it('renames a ring group, changes who it rings, and the menu follows', async () => {
     const { saved } = withServer(<CallFlowsPage />)
     await userEvent.click(await screen.findByRole('button', { name: 'Change everyone' }))

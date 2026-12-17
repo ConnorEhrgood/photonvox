@@ -477,17 +477,20 @@
   {
    "email": "billing@example.com",
    "key": "billing",
-   "name": "Billing"
+   "name": "Billing",
+   "number": 9901
   },
   {
    "email": "office@example.com",
    "key": "general",
-   "name": "General mailbox"
+   "name": "General mailbox",
+   "number": 9902
   },
   {
    "email": null,
    "key": "sales",
-   "name": "Sales"
+   "name": "Sales",
+   "number": 9903
   }
  ]
 }

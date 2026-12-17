@@ -12,6 +12,7 @@ from typing import Any, List
 
 import pytest
 
+from app.compiler.compile import compile_plan
 from app.document.model import PhoneSystem
 from app.document.validate import problems
 from app.engine import compare, fusionpbx
@@ -67,10 +68,16 @@ def test_the_hickory_shaped_document_is_what_the_takeover_keeps_for_the_hand_bui
 
 
 def test_a_document_of_the_old_shape_without_box_numbers_builds_the_same_rows():
-    """The three documents with shared boxes (the samples and `everything`) are stored without box numbers, as every document was: each is read as it
-    always was, so the frozen rows are the rows the engine already has."""
-    for name in ("small-office", "everything"):
-        assert all("number" not in b for b in g._doc(name)["boxes"].values())
+    """Every document stored before boxes carried a number says none: each is read as it always was (9901, 9902... in the order of the box keys),
+    so the rows the engine already has are the rows built."""
+    assert all("number" not in b for b in g._doc("everything")["boxes"].values())          # frozen in the old shape
+    old = copy.deepcopy(g._doc("small-office"))
+    for b in old["boxes"].values():
+        del b["number"]
+    plan = compile_plan(PhoneSystem.model_validate(old), g.CTX)
+    assert plan == g.render("small-office")["plan"] and fusionpbx.build(plan, fusionpbx.Target(g.PS, g.DOMAIN_UUID, g.GATEWAYS)).manifest() == \
+        json.loads(g.path("small-office", "rows").read_text())["manifest"]
+    assert [(b["key"], b["number"]) for b in g.render("everything")["plan"]["voicemail_boxes"]] == [("billing", 9901), ("general", 9902), ("sales", 9903)]
 
 
 # ---- the takeover's zero-row publish: a Hickory-shaped domain adopted, a publish that says nothing new ----

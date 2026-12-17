@@ -40,7 +40,7 @@
     },
     "Box": {
       "additionalProperties": false,
-      "description": "A shared voicemail box (\"general\"), separate from users' own.",
+      "description": "A shared voicemail box (\"general\"), separate from users' own. `number` is the box's own number on the engine (the voicemail id, what a\nforward or a person dials as *99<number>, *98<number> to listen): stored, so adding or removing another box never changes it (it used to be\nthe box's place in the sorted list of keys). A document that does not say gets it on read (`with_box_numbers`).",
       "properties": {
         "name": {
           "maxLength": 100,
@@ -62,10 +62,17 @@
           ],
           "default": null,
           "title": "Email"
+        },
+        "number": {
+          "maximum": 99999,
+          "minimum": 9901,
+          "title": "Number",
+          "type": "integer"
         }
       },
       "required": [
-        "name"
+        "name",
+        "number"
       ],
       "title": "Box",
       "type": "object"

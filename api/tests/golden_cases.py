@@ -126,8 +126,9 @@ def write_all() -> None:
         got = render(name)
         for kind in ("plan", "rows"):
             old = json.loads(path(name, kind).read_text()) if path(name, kind).exists() else None
-            if old != got[kind]:          # a file that is already right is left as it is (the samples' plans were frozen by test_compiler first)
-                path(name, kind).write_text(json.dumps(got[kind], indent=1, sort_keys=True) + "\n")
+            if old != got[kind]:          # a file that is already right is left as it is; one that changes keeps its indentation (the samples' plans were frozen by test_compiler first)
+                indent = len(path(name, kind).read_text().splitlines()[1]) - len(path(name, kind).read_text().splitlines()[1].lstrip()) if old is not None else 1
+                path(name, kind).write_text(json.dumps(got[kind], indent=indent, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

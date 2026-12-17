@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from app import audit, crypto
 from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
-from app.document.model import PhoneSystem as Document
+from app.document.model import PhoneSystem as Document, keep_box_numbers, with_box_numbers
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
 from app.engine.compare import norm
 from app.phones import rules
@@ -592,11 +592,21 @@ def _plain(e: Exception) -> str:
     return "publish failed: the engine did not take the change (Photon has been told)"
 
 
+def numbered(db: Session, ps: PhoneSystem, document: Mapping[str, Any]) -> Dict[str, Any]:
+    """A raw document with every shared box numbered: the number the running version gives a box of the same key where the document says none
+    (a draft saved before boxes carried a number, or by a page that leaves it out), else as `with_box_numbers` reads it. So a box added to
+    a draft never renumbers one the engine already holds."""
+    live = db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                                PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none() \
+        if ps.published_version is not None else None
+    return dict(with_box_numbers(keep_box_numbers(dict(document), live)))
+
+
 def queue(db: Session, ps: PhoneSystem, document: Mapping[str, Any], who_id: Optional[uuid.UUID], who_label: str, note: str = "") -> PhoneSystemVersion:
-    """A new version to publish (the API's side). Numbered after the last one."""
+    """A new version to publish (the API's side). Numbered after the last one. Its shared boxes carry their numbers (`numbered`)."""
     last = db.execute(select(PhoneSystemVersion.number).where(PhoneSystemVersion.phone_system_id == ps.id)
                       .order_by(PhoneSystemVersion.number.desc())).scalars().first() or 0
-    v = PhoneSystemVersion(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=last + 1, document=dict(document), note=note[:200],
+    v = PhoneSystemVersion(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=last + 1, document=numbered(db, ps, document), note=note[:200],
                            created_by=who_id, created_by_label=who_label[:320])
     db.add(v)
     return v

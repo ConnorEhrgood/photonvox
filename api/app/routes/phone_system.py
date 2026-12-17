@@ -19,7 +19,7 @@ from app.compiler.compile import CompileError, compile_plan
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
 from app.document import clone as cloning, importer, policy, templates
-from app.document.model import PhoneSystem as Document
+from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import problems
 from app.engine import service
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
@@ -84,7 +84,7 @@ def _unpublished(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
     changed (`added`: the new ones among them), which were taken out (still on the phones until the next publish), and `other`: which other parts of the
     document differ (a publish sends the whole draft, so the Users page says so). A version being published does not count until it is running."""
     live = _live(db, ps)
-    now, then = _as_published(ps.draft), _as_published(live.document if live else None)
+    now, then = _as_published(service.numbered(db, ps, ps.draft)), _as_published(live.document if live else None)
     before = then["users"]
     edge = set(now["users"]) ^ set(before)          # added or removed: their place in a ring group or paging group is their own change, not another one
 
@@ -103,7 +103,8 @@ def _unpublished(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
 
 
 def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
-    doc = Document.model_validate(ps.draft)
+    draft = service.numbered(db, ps, ps.draft)          # the boxes' numbers as the engine holds them, for a draft saved before they were stored
+    doc = Document.model_validate(draft)
     drift = ps.drift or {}
     instance = _instance(ps)
     return {"id": str(ps.id), "status": ps.status, "domain": ps.domain_name, "instance": instance.name,
@@ -111,7 +112,7 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             "adopted": ps.adoption is not None,
             # The engine serves the PhotonVox app (it has a gateway): only then is where calls ring a choice (D10; A1 lands dormant, §1).
             "apps": service.serves_apps(instance),
-            "published_version": ps.published_version, "draft": ps.draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
+            "published_version": ps.published_version, "draft": draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
             "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),
             "drift": {"checked_at": drift.get("checked_at"), "changed": len(drift.get("changed", [])), "missing": len(drift.get("missing", [])),
@@ -186,8 +187,9 @@ def save_draft(body: DraftIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db
     if body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else since this page loaded. "
                             "Nothing was saved: the page now shows their version. Make your change again."})
-    doc = _kept(_document(body.document), _stored(ps.draft))
-    _allowed(ctx, ps.draft, doc)
+    served = service.numbered(db, ps, ps.draft)          # what the page was shown: its boxes' numbers are kept where it sends none back
+    doc = _kept(_document(keep_box_numbers(body.document, served)), _stored(ps.draft))
+    _allowed(ctx, served, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json", exclude_defaults=False), utcnow()
     audit.record(db, **_who(ctx), action="phone_system.draft_saved", target_type="phone_system", target_id=ps.id)
     db.commit()

@@ -37,7 +37,6 @@ IVR_APP = "a5788e9b-58bc-bd1b-df59-fff5d51253ab"
 FEATURE_APPS = {"eavesdrop": ("e944af7e-8fcc-429b-a32f-0dcdce1585d8",),
                 "intercept": ("2b7b2f82-edfe-4339-8cc5-7d0cf36e1e68", "15332e83-12f5-44d3-8472-633736eb4b9b")}
 CONTINUE_ON_FAIL = "1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809"
-SHARED_BOX_BASE = 9900          # shared voicemail boxes are 9901, 9902, … (extensions start 1-8, so they never collide)
 HANGUP = "photonvox-hangup"     # where "unreachable: none" forwards: a one-line dial plan that hangs up
 
 # FusionPBX's route orders run 100–300 (after its standard dial plans, before call forwarding's loop guard).
@@ -298,8 +297,8 @@ class _Builder:
         self.p, self.t, self.b = plan, target, Build()
         self.domain = plan["domain"]
         self.ns = uuid.UUID(target.phone_system_id)
-        boxes = [x["key"] for x in plan["voicemail_boxes"]]
-        self.box_id = {k: str(SHARED_BOX_BASE + i + 1) for i, k in enumerate(boxes)}
+        # A shared box's voicemail id is the number the document stores for it (9901 and up; extensions start 1-8, so they never collide).
+        self.box_id = {x["key"]: str(x["number"]) for x in plan["voicemail_boxes"]}
         self.a = target.adoption
         self.obj: Optional[str] = None                     # the object being built: its rows and cache entries are recorded under it
         self.obj_rows: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}

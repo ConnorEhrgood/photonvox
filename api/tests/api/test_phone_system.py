@@ -989,3 +989,57 @@ def test_a_failed_cache_clear_leaves_a_record_that_matches_the_engine(client, wo
     assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready"
     with eng.connect() as c:
         assert c.execute(text("select count(*) from v_extensions where extension = '130'")).scalar() == 0
+
+
+# ---- shared mailboxes keep their number (docs/CALL-HANDLING-PLAN.md, phase 0) ----
+
+def test_a_shared_mailbox_keeps_its_number_when_others_are_added_or_removed_even_by_a_page_that_sends_none(client, world, built, connect, eng):
+    def boxes_of(doc):
+        return {k: b["number"] for k, b in doc["boxes"].items()}
+
+    def draft():
+        return client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+
+    def save(doc):
+        r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": doc})
+        assert r.status_code == 200, r.text
+        return r.json()["draft"]
+
+    def engine_boxes():
+        with eng.connect() as c:
+            return {r.voicemail_description: r.voicemail_id for r in c.execute(text("select voicemail_description, voicemail_id from v_voicemails "
+                                                                                   "where voicemail_id like '99%'"))}
+
+    d = draft()
+    assert boxes_of(d) == {"general": 9901}                                    # the template's box, numbered as it always was
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert engine_boxes() == {"General mailbox": "9901"}
+    # An older page: it sends the boxes without their numbers, and adds two that sort before and after the existing one.
+    sent = {**d, "boxes": {"general": {"name": "General mailbox", "email": None}, "aaa": {"name": "Alpha"}, "zzz": {"name": "Zulu"}}}
+    assert boxes_of(save(sent)) == {"general": 9901, "aaa": 9902, "zzz": 9903}            # the new ones follow: no number moved
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert engine_boxes() == {"General mailbox": "9901", "Alpha": "9902", "Zulu": "9903"}
+    # Removing one, the same way: the others keep theirs.
+    sent = {**draft(), "boxes": {"general": {"name": "General mailbox"}, "zzz": {"name": "Zulu"}}}
+    assert boxes_of(save(sent)) == {"general": 9901, "zzz": 9903}
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert engine_boxes() == {"General mailbox": "9901", "Zulu": "9903"}
+    with SystemSession() as s:         # every version holds its boxes' numbers
+        last = s.execute(select(PhoneSystemVersion.document).order_by(PhoneSystemVersion.number.desc())).scalars().first()
+    assert boxes_of(last) == {"general": 9901, "zzz": 9903}
+
+
+def test_a_draft_saved_before_boxes_had_numbers_takes_the_running_versions_numbers_and_never_renumbers_a_box(client, world, built, connect, eng):
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    with SystemSession() as s:         # the old shape: a draft with a box added before "general" (it used to take 9901 and push "general" to 9902)
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        doc = {**ps.draft, "boxes": {"aaa": {"name": "Alpha", "email": None}, "general": {"name": "General mailbox", "email": None}}}
+        ps.draft = doc
+        s.commit()
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert {k: b["number"] for k, b in got["draft"]["boxes"].items()} == {"aaa": 9902, "general": 9901}
+    assert got["unpublished"]["other"] == ["boxes"]
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    with eng.connect() as c:
+        assert {r.voicemail_description: r.voicemail_id for r in c.execute(text("select voicemail_description, voicemail_id from v_voicemails "
+                                                                                "where voicemail_id like '99%'"))} == {"General mailbox": "9901", "Alpha": "9902"}
