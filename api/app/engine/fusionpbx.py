@@ -481,8 +481,7 @@ class _Builder:
                 for table, uid in live:
                     row = {c: v for c, v in self.a.rows[f"{table}:{uid}"].items() if c not in USER_STATE.get(table, ())}
                     for c in self.b.conditional.get((table, uid), {}):            # a call-handling column no longer named: what it was when adopted
-                        if self.put_back(table, uid, c, by_id.get((table, uid))):
-                            row[c] = self.a.rows[f"{table}:{uid}"].get(c, NEUTRAL[c])
+                        row[c] = self.a.rows[f"{table}:{uid}"].get(c, NEUTRAL[c])       # (the object's plan is the adoption's, so the build gives what the adoption day's did)
                     for c in prot.get(table, ()):
                         if (table, uid) in by_id and norm(row.get(c)) != norm(by_id[(table, uid)].get(c)):
                             row[c] = by_id[(table, uid)][c]

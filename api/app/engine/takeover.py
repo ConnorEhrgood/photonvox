@@ -135,17 +135,17 @@ def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> D
     still a no-op, or nothing changes. For a domain adopted by an earlier importer (one without the regenerated rows, or a document field
     it lacked). Its protections, if any were set, stay set. Refused while call rules are in the draft or still written on the engine: the importer reads
     none, and the engine's rows already hold what they wrote (clear them and publish first, then readopt)."""
+    export = read_domain(conn, ps.domain_name)
+    site = next(iter((ps.draft or {}).get("sites") or {}), None)
+    upstream = instance.emergency_upstream or (instance.routing or {}).get("national", [None])[0]
+    if not site or not upstream:
+        raise TakeoverError("the phone system has no site, or the instance no upstream")
     d = ps.draft or {}
     ruled = bool(d.get("call_rules")) or any(x.get("call_rules") for k in ("sites", "users") for x in (d.get(k) or {}).values())
     written = any(db.execute(select(EngineObject.managed).where(EngineObject.phone_system_id == ps.id)).scalars())      # (a JSON null is not a record)
     if ruled or written:
         raise TakeoverError("the phone system has call rules (ring times or what happens when nobody answers), and a readoption would read the engine's "
                             "current values as the original ones: clear the rules and publish, then readopt; nothing changed")
-    export = read_domain(conn, ps.domain_name)
-    site = next(iter((ps.draft or {}).get("sites") or {}), None)
-    upstream = instance.emergency_upstream or (instance.routing or {}).get("national", [None])[0]
-    if not site or not upstream:
-        raise TakeoverError("the phone system has no site, or the instance no upstream")
     proof = prove(export, str(ps.id), site, upstream)
     kept = {k: v for k, v in (ps.adoption or {}).items() if k in ("retire", "retired_rows", "outside", "kept")}
     # A hand-built dial plan PhotonVox keeps (import-routes-apply) is managed, not a watched extra, whatever the importer finds; one it
