@@ -505,6 +505,9 @@ class PasswordRotation(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     phone_system_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     extension: Mapped[str] = mapped_column(String(10))
+    # takeover: the operator's controlled change of a hand-built extension's password (phones/convert.py, with an undo); removal: the new password of an
+    # extension whose phone was removed (phones/retire.py: no phone to wait for, no put back). One live rotation per extension, whichever it is for.
+    purpose: Mapped[str] = mapped_column(String(10), default="takeover", server_default="takeover")
     # applying (a step is under way, or stopped part way: `--apply` again resumes or `--undo` restores) | done (verified: the phone is back on
     # the new password) | restored (the old password is back, everywhere) | forgotten (done, and the old password discarded: `--finalize`)
     state: Mapped[str] = mapped_column(String(20), default="applying")
@@ -579,6 +582,9 @@ class Enrollment(Base):
     # Who asked for a removal (the route's person, or the operator's command): the removal's publish and audit records are theirs, not the phone's adder's.
     requested_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
     requested_by_label: Mapped[str] = mapped_column(String(320), default="", server_default="")
+    # A removal's outcome, kept as it happens (app/phones/retire.py): `reset` {code, why, task_id, ...} and `credential` {code, others}; and the operator's own
+    # options for it (`no_reset`, `reset_wait_s`: only `gdms remove-phone` sets them, never a route). No password, ever.
+    result: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_try_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     error_code: Mapped[str] = mapped_column(String(40), default="")

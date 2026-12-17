@@ -4,6 +4,18 @@ enrollment uses, with GDMS's refusals: 30010 (a serial that is not the one GDMS 
 model GDMS does not support), 30007, 31004, 31018, 31019, 40000-40003. Push notices are produced the way GDMS sends them ({"messages": [...]},
 unsigned) for a test to post to PhotonVox's receiver.
 
+Tasks (task/add types 1 and 2, task/list): a reboot is applied at once; a factory reset is modeled with the three things the reference does not say
+(docs/GDMS.md section 9), each a switch, so PhotonVox is proven correct under every combination:
+  apply_pending_on_connect   (Connor's hypothesis) a reset asked for while the phone was offline is applied when the phone next connects, within the task's
+                             window; off: it is never applied (the task ends at the window's end, status 4)
+  delete_cancels_pending     deleting the device from GDMS cancels a task still waiting for it; off: the task survives the delete and, with the switch
+                             above, still reaches the phone when it connects
+  reset_latency_s            how long an online phone takes to apply a reset task
+  fail_reset                 the task ends with status 4 and the phone is untouched
+A deleted device's hardware is kept in `graveyard` (a test's view of the phone in the drawer): what it still holds for its lines, and whether it was reset.
+task/list rows are as the real API answered (2026-12-17): {id, taskType, status, startTime, endTime, orgId, name, creator}; status 3 finished (the only one
+seen); 0 waiting, 1 running and 4 failed or expired are this fake's own and undocumented.
+
 It is a transport (app/gdms/client.py `Transport`): no sockets. Not production code.
 """
 from __future__ import annotations
@@ -17,7 +29,9 @@ from urllib.parse import urlparse
 from app.gdms import signing
 
 WINDOW_MS = 5 * 60 * 1000
+HARDWARE = ("lines", "held", "connected_at")        # what the phone has, not what GDMS answers
 ACCOUNT_WIDE = {"org/list", "callback/set_url", "subscribe/save"}       # calls that name no organization
+TASK_WINDOW_MS = 5 * 60 * 1000          # an instant task's start and end were 5 minutes apart on the real API (a reboot, 2026-12-12)
 
 
 class FakeGdms:
@@ -47,25 +61,44 @@ class FakeGdms:
         # What GDMS does when an account's password is edited: "immediate" pushes it to every phone holding the account at once; "delayed" leaves
         # them unsynchronized (isSynchronized 0) until `sync` or a reboot task. The reference does not say which (docs/GDMS.md): both are modeled.
         self.push_mode = "immediate"
+        self.tasks: Dict[int, Dict[str, Any]] = {}
+        self.graveyard: Dict[str, Dict[str, Any]] = {}      # bare MAC -> the hardware of a device deleted from GDMS (what the phone still holds)
+        self.reset_log: List[str] = []                      # bare MACs of phones that were factory reset (in order)
+        self.apply_pending_on_connect = False
+        self.delete_cancels_pending = True
+        self.reset_latency_s = 5
+        self.fail_reset = False
 
     # ---- helpers for tests ----
 
     def clock(self) -> float:
         return self.now_ms / 1000
 
-    def advance(self, seconds: float) -> None:
-        self.now_ms += int(seconds * 1000)
-
     def _id(self) -> int:
         self._ids += 1
         return self._ids
 
+    def _hw(self, mac: str) -> Dict[str, Any]:
+        """The phone's hardware as a test sees it: its device in GDMS, or what is left of it after GDMS deleted it."""
+        m = _bare(mac)
+        return self.devices[m] if m in self.devices else self.graveyard[m]
+
     def power_on(self, mac: str, registered: bool = True) -> Dict[str, Any]:
-        """The phone was plugged in: GDMS sees it online (and its line registered); returns the push GDMS would send."""
-        d = self.devices[_bare(mac)]
+        """The phone was plugged in: GDMS sees it online (and its line registered); returns the push GDMS would send. A phone GDMS still has fetches its
+        configuration (its lines' passwords); one that was deleted from GDMS gets nothing. A reset task waiting for it is looked at (`_tick`)."""
+        d = self._hw(mac)
         d["status"], d["accountStatus"] = 1, 1 if registered else -1
         d["firmwareVersion"], d["publicIp"], d["lastTime"] = "1.0.5.68", "203.0.113.7", "2026-12-12 10:00:00"
+        d["connected_at"] = self.now_ms
+        if _bare(mac) in self.devices and d["lines"]:
+            self.sync(mac)
+        self._tick()
         return self.notice(mac, 1)
+
+    def power_off(self, mac: str) -> None:
+        """The phone was unplugged: GDMS sees it offline."""
+        d = self._hw(mac)
+        d["status"], d["accountStatus"] = 0, 0
 
     def sync(self, mac: str) -> None:
         """The phone fetched its configuration: it now holds its accounts' current passwords (what a reboot or GDMS's own sync does)."""
@@ -75,7 +108,42 @@ class FakeGdms:
 
     def held(self, mac: str, line: int = 1) -> Optional[str]:
         """The password the phone holds for a line (a test's view of the phone; never in any answer GDMS gives)."""
-        return self.devices[_bare(mac)]["held"].get(line)
+        return self._hw(mac)["held"].get(line)
+
+    def was_reset(self, mac: str) -> bool:
+        return _bare(mac) in self.reset_log
+
+    def advance(self, seconds: float) -> None:
+        self.now_ms += int(seconds * 1000)
+        self._tick()
+
+    def _hw_or_none(self, mac: str) -> Optional[Dict[str, Any]]:
+        m = _bare(mac)
+        return self.devices.get(m) or self.graveyard.get(m)
+
+    def _tick(self) -> None:
+        """Time passed or a phone connected: a reset waiting for its phone is applied once the phone is online (and, if it was offline when the task was
+        made, only under `apply_pending_on_connect`), and any task ends when its window does."""
+        for t in self.tasks.values():
+            if t["status"] in (3, 4):
+                continue
+            for mac in t["macs"]:
+                hw = self._hw_or_none(mac)
+                if hw is None or hw["status"] != 1 or not (t["online_at_add"] or self.apply_pending_on_connect):
+                    continue
+                if self.now_ms >= max(t["start"], hw.get("connected_at", 0)) + self.reset_latency_s * 1000:
+                    t["status"] = 4 if self.fail_reset else 3
+                    if t["status"] == 3:
+                        self._wipe(mac, hw)
+                else:
+                    t["status"] = 1                              # running: the phone has it, not done yet
+            if t["status"] in (0, 1) and self.now_ms >= t["end"]:
+                t["status"] = 4                                  # the window ended without the phone taking it
+
+    def _wipe(self, mac: str, hw: Dict[str, Any]) -> None:
+        """A factory reset reached the phone: it forgets every account (its memory is blank) and restarts (offline until it is plugged in or reconnects)."""
+        hw["held"], hw["status"], hw["accountStatus"], hw["isSynchronized"] = {}, 0, 0, 0
+        self.reset_log.append(mac)
 
     def notice(self, mac: str, status: int) -> Dict[str, Any]:
         return {"messages": [{"type": 1, "enterpriseId": 48, "projectId": 1, "orgId": self.org_id, "mac": _colon(mac), "statusType": 0,
@@ -239,13 +307,34 @@ class FakeGdms:
         return {"total": len(ids), "success": len(ids) - len(errors), "failure": len(errors), "errorIdList": errors}
 
     def op_task_add(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
-        if d.get("taskType") != 1:
+        kind = d.get("taskType")
+        if kind not in (1, 2):
             raise _Refuse(80013)
-        for m in d.get("macList") or []:
-            if _bare(m) not in self.devices:
+        if d.get("execType") != 1:
+            raise _Refuse(80022)
+        macs = [_bare(m) for m in d.get("macList") or []]
+        if not macs:
+            raise _Refuse(80016)
+        for m in macs:
+            if m not in self.devices:
                 raise _Refuse(30050)
-            self.sync(m)
-        return {"taskId": self._id(), "orgId": self.org_id, "taskName": d.get("taskName"), "taskType": 1, "macList": d.get("macList"), "execType": 1}
+        task_id = self._id()
+        task = {"id": task_id, "type": kind, "macs": macs, "name": d.get("taskName", ""), "start": self.now_ms, "end": self.now_ms + TASK_WINDOW_MS,
+                "status": 0, "online_at_add": all(self.devices[m]["status"] == 1 for m in macs)}
+        self.tasks[task_id] = task
+        if kind == 1:
+            for m in macs:
+                self.sync(m)
+            task["status"] = 3
+        else:
+            self._tick()
+        return {"taskId": task_id, "orgId": self.org_id, "taskName": d.get("taskName"), "taskType": kind, "macList": d.get("macList"), "execType": 1}
+
+    def op_task_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        self._tick()
+        rows = [{"id": t["id"], "taskType": t["type"], "status": t["status"], "startTime": t["start"], "endTime": t["end"], "orgId": self.org_id,
+                 "name": t["name"], "creator": "API"} for t in sorted(self.tasks.values(), key=lambda x: x["id"])]
+        return self._page(rows, d)
 
     def _serial_ok(self, mac: str, sn: str) -> bool:
         return bool(re.fullmatch(r"[0-9A-Za-z]{8,24}", sn)) and sn.upper() == self.serials.get(mac, sn).upper()
@@ -279,15 +368,22 @@ class FakeGdms:
         return {"total": len(d), "success": len(d) - len(errors), "failure": len(errors), "errorDeviceList": errors}
 
     def op_device_list(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
+        self._tick()
         want = _bare(d["mac"]) if d.get("mac") else None
-        rows = [{k: v for k, v in dev.items() if k not in ("lines", "held")} for m, dev in sorted(self.devices.items()) if want in (None, m)]
+        rows = [{k: v for k, v in dev.items() if k not in HARDWARE} for m, dev in sorted(self.devices.items()) if want in (None, m)]
         return self._page(rows, d)
 
     def op_device_delete(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         errors = []
         for m in d.get("macList") or []:
-            if self.devices.pop(_bare(m), None) is None:
+            dev = self.devices.pop(_bare(m), None)
+            if dev is None:
                 errors.append({"mac": _bare(m), "errorMsg": "30000"})
+                continue
+            self.graveyard[_bare(m)] = dev                  # the phone itself is still in its owner's hands, holding what it held
+            if self.delete_cancels_pending:
+                for i in [i for i, t in self.tasks.items() if t["status"] in (0, 1) and _bare(m) in t["macs"]]:
+                    del self.tasks[i]
         return {"total": len(d.get("macList") or []), "success": len(d.get("macList") or []) - len(errors), "failure": len(errors),
                 "errorMacList": errors}
 

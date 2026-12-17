@@ -221,3 +221,109 @@ def test_a_reboot_task_is_asked_for_one_device_and_a_phone_gdms_does_not_have_is
     with pytest.raises(GdmsError) as e:
         c.reboot("000B82FFFFFF")
     assert e.value.code == 30050
+
+
+# ---- factory reset tasks, as the fake models them (and the three things nobody knows yet) ----
+
+def phone(fake, c, mac=MAC, sn=SN, online=True):
+    site = c.site_add("Hickory", None) if not fake.sites else next(iter(fake.sites))
+    c.device_add(mac, sn, site, "Visitor")
+    if online:
+        fake.power_on(mac)
+
+
+def test_a_reset_of_an_online_phone_finishes_after_its_latency_and_the_phone_forgets_what_it_held(fake):
+    c = make(fake)
+    server = c.sip_server_add("d.example.test", "d.example.test", None, 0)
+    account = c.sip_account_add(server, "103", "pw-103", "Visitor")
+    phone(fake, c)
+    c.assign_line(MAC, account, 1)
+    assert fake.held(MAC) == "pw-103"
+    task = c.factory_reset(MAC)
+    assert c.task_status(task) == 1 and not fake.was_reset(MAC)            # running: the phone has it, not done
+    fake.advance(6)
+    assert c.task_status(task) == 3 and fake.was_reset(MAC) and fake.held(MAC) is None
+    assert c.device_list(MAC)[0]["status"] == 0 and c.device_list(MAC)[0]["isSynchronized"] == 0     # restarting, blank
+
+
+def test_a_reset_that_fails_leaves_the_phone_as_it_was(fake):
+    c = make(fake)
+    phone(fake, c)
+    fake.fail_reset = True
+    task = c.factory_reset(MAC)
+    fake.advance(6)
+    assert c.task_status(task) == 4 and not fake.was_reset(MAC) and c.device_list(MAC)[0]["status"] == 1
+
+
+def test_a_reset_for_a_phone_that_was_offline_waits_for_it_only_if_gdms_applies_it_on_connect(fake):
+    c = make(fake)
+    phone(fake, c, online=False)
+    task = c.factory_reset(MAC)
+    fake.advance(60)
+    assert c.task_status(task) == 0
+    fake.power_on(MAC)
+    fake.advance(6)
+    assert c.task_status(task) == 0 and not fake.was_reset(MAC)             # off: the task is never applied, and ends with its window
+    fake.advance(300)
+    assert c.task_status(task) == 4
+    fake.apply_pending_on_connect = True                                    # Connor's hypothesis: a pending reset is applied as soon as the phone connects
+    fake.power_on(MAC)
+    other = c.factory_reset(MAC)
+    assert c.task_status(other) in (1, 3)
+    c.device_delete(MAC)
+    phone_two = "000B82A1B2C3"
+    c.device_add(phone_two, "20EYZK0JA0A1B2C3", next(iter(fake.sites)), "Two")
+    late = c.factory_reset(phone_two)
+    fake.advance(1)
+    fake.power_on(phone_two)
+    fake.advance(6)
+    assert c.task_status(late) == 3 and fake.was_reset(phone_two)
+
+
+@pytest.mark.parametrize("cancels", [True, False])
+def test_deleting_the_device_cancels_a_pending_task_or_the_task_survives_it(fake, cancels):
+    c = make(fake)
+    phone(fake, c, online=False)
+    fake.delete_cancels_pending = cancels
+    fake.apply_pending_on_connect = True
+    task = c.factory_reset(MAC)
+    assert c.device_delete(MAC) is None and MAC.replace(":", "") in fake.graveyard
+    fake.power_on(MAC)                                                      # the phone in the drawer connects (GDMS no longer manages it)
+    fake.advance(6)
+    assert (c.task_status(task) is None) == cancels and fake.was_reset(MAC) == (not cancels)
+
+
+def test_task_status_is_found_on_a_later_page_and_a_task_the_list_does_not_hold_is_not_known(fake):
+    c = make(fake)
+    phone(fake, c)
+    ids = [c.factory_reset(MAC) for _ in range(120)]
+    assert c.task_status(ids[0]) in (0, 1, 3, 4) and c.task_status(ids[-1]) is not None and c.task_status(1) is None
+    assert sum(1 for x in fake.calls if x[1] == "task/list") == 1 + 3 + 3          # the first is on page 1; the last and the missing one read pages 1-3
+
+
+def test_a_task_beyond_the_pages_looked_at_is_not_known(fake, monkeypatch):
+    from app.gdms import client as gdms_client
+    monkeypatch.setattr(gdms_client, "TASK_PAGES", 2)
+    c = make(fake)
+    phone(fake, c)
+    ids = [c.factory_reset(MAC) for _ in range(120)]
+    assert c.task_status(ids[0]) is not None and c.task_status(ids[-1]) is None                  # on page 3 of 3: only 2 pages are read
+
+
+def test_the_fake_refuses_what_gdms_does(fake):
+    c = make(fake)
+    phone(fake, c)
+    with pytest.raises(GdmsError) as e:
+        c.factory_reset("000B82FFFFFF")
+    assert e.value.code == 30050
+    with pytest.raises(GdmsError) as e:
+        c.call("POST", "task/add", {"taskName": "x", "taskType": 3, "macList": [MAC], "execType": 1, "orgId": fake.org_id})
+    assert e.value.code == 80013
+    with pytest.raises(GdmsError) as e:
+        c.call("POST", "task/add", {"taskName": "x", "taskType": 2, "macList": [MAC], "execType": 2, "orgId": fake.org_id})
+    assert e.value.code == 80022
+    with pytest.raises(GdmsError) as e:
+        c.call("POST", "task/add", {"taskName": "x", "taskType": 2, "macList": [], "execType": 1, "orgId": fake.org_id})
+    assert e.value.code == 80016
+    fake.power_off(MAC)
+    assert c.device_list(MAC)[0]["status"] == 0

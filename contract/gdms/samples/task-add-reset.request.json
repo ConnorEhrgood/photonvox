@@ -1,0 +1,12 @@
+{
+ "_source": "reference",
+ "_method": "POST",
+ "_path": "task/add",
+ "taskName": "PhotonVox reset",
+ "taskType": 2,
+ "macList": [
+  "00:0B:82:ED:16:CF"
+ ],
+ "execType": 1,
+ "orgId": 196883
+}

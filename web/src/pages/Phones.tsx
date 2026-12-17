@@ -74,13 +74,58 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
   )
 }
 
-/** The cards' own actions: remove (after a confirm) and try again. */
-function useCardActions(onChanged: (card: PhoneCard) => void) {
+/** What the Remove dialog says will happen (plain words; the API's `removal` says which case it is, and the result afterwards says what did happen). */
+export function removeSentence(card: PhoneCard, withUser: boolean): string {
+  const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again.'
+  if (withUser && card.user) {
+    return `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? ${reset} The user, their extension, voicemail box and Grandstream account `
+      + 'are removed from the phone system, and the extension number can be used again.'
+  }
+  const fx = card.removal
+  const offline = card.gdms?.status !== 'online'
+  const changes = !fx || fx.password === 'rotate'                       // the password stops working only when it is changed: not for a shared or a hand-built extension
+  const tail = fx?.reset && offline ? ` This phone is offline, so the reset may only happen when it next connects, if at all.${changes ? ' Its password stops working either way.' : ''}` : ''
+  const byHand = ' If the reset does not happen, reset the phone by hand before it goes anywhere else.'
+  const stays = ' Its user and extension stay.'
+  switch (fx?.password) {
+    case 'shared':
+      return `Remove the phone ${card.mac}? It will be factory reset. This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}`
+    case 'original':
+      return `Remove the phone ${card.mac}? It will be factory reset. This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
+    case 'none':
+      return `Remove the phone ${card.mac}? It will be factory reset. It has no extension, so there is no password to change.${tail}`
+    case 'adopted': case 'not_enrolled': case 'safety_user':
+      return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
+    default:
+      return `Remove the phone ${card.mac}? ${reset}${tail}${stays} The extension gets a new password.`
+  }
+}
+
+/** What each removal came to, said once it has finished: the phone's memory, and the password it held. */
+function RemovalResults({ done, onDismiss }: { done: PhoneCard[]; onDismiss: (id: string) => void }) {
+  return (
+    <>
+      {done.map((c) => (
+        <div key={c.id} className="ph-banner ph-banner-info pv-removed" role="status" data-testid="removal-result">
+          <strong>Phone {c.mac} was removed.</strong>
+          {c.enrollment?.result?.reset && <p>{c.enrollment.result.reset.text}</p>}
+          {c.enrollment?.result?.credential && <p>{c.enrollment.result.credential.text}</p>}
+          <button className="ph-btn ph-btn-sm ph-btn-ghost" onClick={() => onDismiss(c.id)}>Dismiss</button>
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** The cards' own actions: remove (after a confirm; then watched until it has finished, and what it came to is said) and try again. */
+function useCardActions(onChanged: (card: PhoneCard) => void, pollMs = POLL_MS) {
   const { api } = useAuth()
   const { current } = useTenant()
   const base = `/tenants/${current!.id}`
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [watching, setWatching] = useState<string[]>([])
+  const [done, setDone] = useState<PhoneCard[]>([])
   const run = async (fn: () => Promise<PhoneCard>) => {
     setBusy(true); setError(null)
     try { onChanged(await fn()) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
@@ -88,27 +133,43 @@ function useCardActions(onChanged: (card: PhoneCard) => void) {
   const remove = (card: PhoneCard, askedWithUser = false) => {
     // A removal with the user that stopped after the user left the phone system is finished with the user, whichever button is pressed (the API does the same).
     const withUser = askedWithUser || !!(card.enrollment?.removal_stopped && card.enrollment.steps.includes('user_unpublished'))
-    const sure = withUser && card.user
-      ? `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? The phone is deleted from Grandstream's device management; the user, `
-        + 'their extension, voicemail box and Grandstream account are removed from the phone system, and the extension number can be used again.'
-      : `Remove the phone ${card.mac}? It is deleted from Grandstream's device management; its user and extension stay. Its password stays too: unplug the phone, `
-        + 'and factory reset it before it goes anywhere else. Until then it can still sign in as this extension, and a 911 call from it would send this site’s address.'
-    if (!window.confirm(sure)) return
-    void run(async () => { await api.del(`${base}/phones/${card.id}${withUser ? '?with_user=true' : ''}`); return { ...card, state: 'removing' } })
+    if (!window.confirm(removeSentence(card, withUser))) return
+    void run(async () => {
+      await api.del(`${base}/phones/${card.id}${withUser ? '?with_user=true' : ''}`)
+      setWatching((w) => (w.includes(card.id) ? w : [...w, card.id]))
+      return { ...card, state: 'removing' }
+    })
   }
   const retry = (card: PhoneCard) => void run(() => api.post<PhoneCard>(`${base}/phones/${card.id}/retry`))
-  return { busy, error, remove, retry }
+  // A removal can take up to a minute (the reset is waited for): each one asked for is read again until it is removed (its result is shown) or stopped (its card says why).
+  const ids = watching.join(',')
+  useEffect(() => {
+    if (!ids) return
+    const timer = window.setInterval(() => {
+      for (const id of ids.split(',')) {
+        void api.get<PhoneCard>(`${base}/phones/${id}`).then((c) => {
+          if (c.state === 'removing') return
+          setWatching((w) => w.filter((x) => x !== id))
+          if (c.state === 'removed') setDone((d) => [...d.filter((x) => x.id !== id), c])
+          onChanged(c)
+        }, () => {})
+      }
+    }, pollMs)
+    return () => window.clearInterval(timer)
+  }, [api, base, ids, onChanged, pollMs])
+  const dismiss = (id: string) => setDone((d) => d.filter((c) => c.id !== id))
+  return { busy, error, remove, retry, done, dismiss }
 }
 
 /** The organization's phones (docs/STEP5-PLAN.md §3.12, WP8; ARCHITECTURE §13): every extension with its status from the phone system
  *  and Grandstream, worst first (components/Extensions.tsx), then the phones added through Grandstream GDMS with their progress; "Add
  *  phones" opens the scanner. The admins' and owners' (a user is told it isn't theirs, and nothing is asked of the API). */
-export function PhonesPage() {
+export function PhonesPage({ pollMs = POLL_MS }: { pollMs?: number }) {
   const { can } = useTenant()
-  return can('vox.phone_system.view') ? <AllPhones /> : <NotForYou />
+  return can('vox.phone_system.view') ? <AllPhones pollMs={pollMs} /> : <NotForYou />
 }
 
-function AllPhones() {
+function AllPhones({ pollMs }: { pollMs: number }) {
   const { api } = useAuth()
   const { current, can } = useTenant()
   const [params] = useSearchParams()
@@ -118,7 +179,9 @@ function AllPhones() {
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
   const chosen = (sites.data ?? []).find((s) => [s.slug, s.id].includes(params.get('site') ?? ''))?.id
   const shown = (phones.data ?? []).filter((p) => !chosen || p.site_id === chosen)
-  const actions = useCardActions(() => void phones.reload())
+  const reloadPhones = phones.reload
+  const reload = useCallback(() => void reloadPhones(), [reloadPhones])
+  const actions = useCardActions(reload, pollMs)
   return (
     <>
       <PageHeader title="Phones">
@@ -128,6 +191,7 @@ function AllPhones() {
       <section className="pv-added" aria-labelledby="added">
         <h2 id="added" className="pv-h">Added through Grandstream GDMS</h2>
         <ErrorText>{phones.error ?? actions.error}</ErrorText>
+        <RemovalResults done={actions.done} onDismiss={actions.dismiss} />
         {phones.loading && !phones.data && <Loading what="phones" />}
         {phones.data && shown.length === 0 && (
           <div className="ph-empty"><p>No phones added yet. {can(ENROLL) ? 'Add one by scanning the barcode on its box, or type its MAC and serial.' : ''}</p></div>
@@ -221,7 +285,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
   const confirmed = fresh && confirmKey !== '' && confirmedFor === confirmKey
 
   const replace = useCallback((card: PhoneCard) => setCards((cs) => cs.map((c) => (c.id === card.id ? card : c))), [])
-  const actions = useCardActions(replace)
+  const actions = useCardActions(replace, pollMs)
 
   const add = async () => {
     if (!site || !phone?.mac || !phone.serial || !confirmed) return
@@ -339,6 +403,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
             </>
           )}
           <ErrorText>{actions.error}</ErrorText>
+          <RemovalResults done={actions.done} onDismiss={actions.dismiss} />
           {cards.length > 0 && (
             <section className="pv-cards" aria-label="Phones added">
               <h2>Added just now</h2>

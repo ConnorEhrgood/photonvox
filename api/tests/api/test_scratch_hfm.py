@@ -256,7 +256,7 @@ def test_hickory_fully_managed(client, world, monkeypatch):
     assert client.delete(f"{base}/phones/{again['id']}", params={"with_user": "true"}, headers=auth("a-owner")).status_code == 202
     settle()
     stopped = card(again["id"])
-    assert stopped["state"] == "ready" and stopped["error"].startswith("Removal stopped") and stopped["enrollment"]["steps"] == ["device_deleted", "user_unpublished"]
+    assert stopped["state"] == "ready" and stopped["error"].startswith("Removal stopped") and stopped["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished"]
     dump("a5-stopped-card", stopped)
     sync("a5")                                                      # snapshot: the engine part is done (every table as at h0); the account is what is left
     assert client.delete(f"{base}/phones/{again['id']}", params={"with_user": "true"}, headers=auth("a-owner")).status_code == 202

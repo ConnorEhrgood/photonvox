@@ -12,14 +12,14 @@
 // ("/tenants/t1/dashboard/phones?site=cw-annex"), then by path alone.
 // Chromium comes from Playwright's cache (~/.cache/ms-playwright); no Playwright test runner is needed.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
-import { phonesAddFixtures } from './fixtures/phones-add.mjs'
+import { phonesAddFixtures, phonesRemoveFixtures } from './fixtures/phones-add.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
@@ -180,6 +180,10 @@ const PAGES = [
     ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500]], {},
   { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  // Removing a phone (BUILD-LOG 2026-12-17): the Remove dialog's words are a browser dialog (its text is written beside the shot, `<name>-<size>.dialog.txt`); the page then says what the removal came to.
+  ['phones-remove-reset', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
+  ['phones-remove-offline', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('offline')],
+  ['phones-remove-stopped', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('stopped')],
   // A user's change puts itself on the phones (BUILD-LOG 2026-12-14): Add user in each state (form, adding, on the phone system, did not go through, other changes
   // waiting: asked, sent, saved only; cannot be published yet; the phone tick going on to Add phones; the dialog closed meanwhile), then Edit and Remove.
   ['uauto-page', '/org/cedar-works/users', 'owner', [], {}, UA.done],
@@ -284,6 +288,8 @@ try {
         ? r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
         : r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(APPS) }))
       const page = await ctx.newPage()
+      const said = []
+      page.on('dialog', (d) => { said.push(d.message()); void d.accept() })                // a confirm (Remove): accepted, and its words kept
       await page.goto(`http://localhost:${PORT}${route}`)
       await page.waitForTimeout(700)
       for (const step of Array.isArray(click) ? click : click ? [click] : []) {     // a dialog opened from the page, a call answered…
@@ -296,6 +302,7 @@ try {
         else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }
       }
       await page.screenshot({ path: `screenshots/${name}-${size}.png`, fullPage: true })
+      if (said.length) writeFileSync(`screenshots/${name}-${size}.dialog.txt`, said.join('\n') + '\n')
       // A page must not scroll sideways at any size (the layout rule); report it rather than hide it.
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       if (overflow > 0) console.log(`HORIZONTAL SCROLL ${name} ${size}: ${overflow}px`)

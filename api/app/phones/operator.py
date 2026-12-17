@@ -14,7 +14,7 @@ from app.document.model import PhoneSystem as Document
 from app.engine import service
 from app.gdms.client import colon
 from app.models import EngineSecret, Enrollment, GdmsSipAccount, Phone, PhoneSystem, PhoneSystemVersion, utcnow
-from app.phones import enroll, rules
+from app.phones import enroll, retire, rules
 
 OPERATOR = "operator (app.manage)"
 WAIT_S, LIMIT_S = 5, 900          # how often a waiting removal is looked at again, and how long the command waits for it
@@ -28,7 +28,7 @@ def _phone(db: Session, ps: PhoneSystem, mac: str) -> Phone:
     return row
 
 
-def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: service.Connect) -> Dict[str, Any]:
+def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: service.Connect, no_reset: bool = False, reset_wait_s: int = retire.RESET_WAIT_S) -> Dict[str, Any]:
     """What removing the phone (and the user) would do, from what is recorded and what the engine and the document say now; and why not, if not."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
     doc = Document.model_validate(v.document) if v else None
@@ -44,7 +44,20 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
                            "with_user": with_user, "refused": {"code": refused[1], "detail": refused[2]} if refused else None}
     if refused:
         return out
-    steps: List[str] = ["delete the phone in GDMS (already gone counts as done)"]
+    leave = retire.leaving(db, ps, phone, with_user, doc)
+    why_not = rules.leaving_refusal(leave)
+    steps: List[str] = []
+    last = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "remove").order_by(Enrollment.created_at.desc())).scalars().first()
+    if last is not None and last.state == "failed" and "reset_requested" in (last.steps or []):
+        pass                            # a removal that stopped already asked for the reset (its outcome is kept): running again does not ask twice
+    elif why_not is not None:
+        steps.append(f"NOT reset, password NOT changed: {why_not[2]}")
+    elif no_reset:
+        steps.append("the phone is NOT reset (--no-reset: an operator's escape; the password still stops working)")
+    else:
+        steps.append(f"ask GDMS for a factory reset of the phone (task type 2, immediate), then wait up to {reset_wait_s} s for the task to finish "
+                     "(an offline phone: looked at once); the removal goes on whatever is seen")
+    steps.append("delete the phone in GDMS (already gone counts as done)")
     if with_user and user is not None:
         account = db.execute(select(GdmsSipAccount).where(GdmsSipAccount.phone_system_id == ps.id, GdmsSipAccount.extension == user.extension)).scalar_one_or_none()
         secrets = db.execute(select(EngineSecret.label).where(EngineSecret.phone_system_id == ps.id, EngineSecret.label.in_(
@@ -56,21 +69,33 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
         out["voicemail_messages"] = messages if messages is not None else "not readable with this login"
         if messages:
             out["refused"] = {"code": "voicemail_not_empty", "detail": f"the box holds {messages} message(s) the adapter cannot remove"}
+    plan_code = rules.credential_plan(leave)
+    out["credential"] = {"plan": plan_code, "others": leave.others}
+    if plan_code in ("rotate", "shared", "original", "none"):
+        steps.append({"rotate": f"change extension {phone.extension}'s SIP password to a new random one, in the engine (compare-and-set, cache cleared) and in the GDMS account",
+                      "shared": f"leave extension {phone.extension}'s password as it is: {leave.others} other live phone(s) use it (the result says so)",
+                      "original": f"leave extension {phone.extension}'s password as it is: it was there before PhotonVox managed the phone system",
+                      "none": "no extension, so no password to change"}[plan_code])
     out["would"] = steps
     return out
 
 
 def remove_phone(db: Session, ps: PhoneSystem, mac: str, with_user: bool, dry_run: bool, client_factory: enroll.ClientFactory, connect: service.Connect,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
-    """The removal, step by step, until it is done or stops (then what is left and how to go on). A dry run changes nothing."""
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic, no_reset: bool = False,
+                 reset_wait_s: int = retire.RESET_WAIT_S) -> Dict[str, Any]:
+    """The removal, step by step, until it is done or stops (then what is left and how to go on). A dry run changes nothing. Like the Remove button it asks GDMS
+    for a factory reset of a phone PhotonVox enrolled and changes the password the phone held; `no_reset` (`--no-reset`) is the operator's escape for an emergency
+    (the reset is not asked for; the password still stops working) and `reset_wait_s` (`--reset-timeout`) how long the reset is waited for. Neither can be set
+    from the web app: they are kept on the enrollment, where the worker finds them if this command stops."""
     phone = _phone(db, ps, mac)
     with_user = with_user or enroll.stopped_with_user(db, phone)       # a removal with the user that stopped after the user left is finished with the user, as Remove does
-    out = plan(db, ps, phone, with_user, connect)
+    out = plan(db, ps, phone, with_user, connect, no_reset, reset_wait_s)
     if dry_run or out["refused"]:
         out["dry_run"] = dry_run
         return out
     phone.state = "removing"
-    e = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", with_user=with_user, requested_by_label=OPERATOR)
+    e = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", with_user=with_user, requested_by_label=OPERATOR,
+                   result={**({"no_reset": True} if no_reset else {}), "reset_wait_s": reset_wait_s})
     db.add(e)
     audit.record(db, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone.remove_requested", tenant_id=phone.tenant_id, target_type="phone",
                  target_id=phone.id, mac=phone.mac, with_user=with_user)
@@ -86,5 +111,5 @@ def remove_phone(db: Session, ps: PhoneSystem, mac: str, with_user: bool, dry_ru
         db.commit()
         sleep(WAIT_S)
     e, phone = db.get(Enrollment, e.id), db.get(Phone, phone.id)
-    out.update({"state": e.state, "steps": list(e.steps or []), "phone_state": phone.state, "error": e.error if e.state != "done" else ""})
+    out.update({"state": e.state, "steps": list(e.steps or []), "phone_state": phone.state, "error": e.error if e.state != "done" else "", "result": retire.words(e.result or {})})
     return out

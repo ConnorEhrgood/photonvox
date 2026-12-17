@@ -28,3 +28,34 @@ export function phonesAddFixtures() {
     '/tenants/t1/phones/pn': [200, NEW], 'LIST': [200, PHONES],
   }
 }
+
+// A removal as it goes (phones.py's DELETE, then GET /phones/{id} until the phone is removed, with the outcome the API's own sentences give): the list before and after, the
+// card read while it is "removing", and then removed with `enrollment.result`. `how` is one of `reset` (a new user's phone, online: reset, the extension goes), `offline` (a second phone
+// on a hand-built extension, unplugged: reset requested, password kept because the extension was there before PhotonVox) or `stopped` (the engine did not answer: Removal stopped).
+// Each call makes a table of its own, so the state it keeps starts again for each screenshot size.
+export function phonesRemoveFixtures(how) {
+  const base = phonesAddFixtures()
+  const phones = base.LIST[1].map((p) => ({ ...p }))
+  const target = how === 'reset' ? 'pn' : 'p4'
+  const row = phones.find((p) => p.id === target)
+  row.removal = how === 'reset' ? { reset: true, password: 'rotate', others: 0 } : { reset: true, password: 'original', others: 1 }
+  if (how === 'offline') row.gdms = { status: 'offline', account_status: 'none', firmware: '1.0.5.68' }
+  const outcome = {
+    reset: { reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'user_removed', text: 'Its password no longer works: the user’s extension was removed.' } },
+    offline: { reset: { code: 'requested', text: 'A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else.' },
+      credential: { code: 'original', text: 'This extension was there before PhotonVox managed the phone system, so its password was not changed. Reset the phone by hand if it goes anywhere else.' } },
+  }[how]
+  const enrollment = (o) => ({ state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, ...o })
+  let asked = 0
+  return {
+    ...base,
+    'LIST': undefined,
+    [`DELETE /tenants/t1/phones/${target}`]: [202, () => { asked = 1; return { ...row, state: 'removing' } }],
+    '/tenants/t1/phones': [200, () => (asked && how !== 'stopped' ? phones.filter((p) => p.id !== target)
+      : asked ? phones.map((p) => (p.id === target ? { ...p, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
+        enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) } : p)) : phones)],
+    [`/tenants/t1/phones/${target}`]: [200, () => (how === 'stopped' ? { ...row, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
+        enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) }
+        : { ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) })],
+  }
+}

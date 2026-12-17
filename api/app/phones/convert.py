@@ -156,7 +156,9 @@ def is_safety(name: str, phones: List[Phone]) -> bool:
 
 
 def _rotation(db: Session, ps: PhoneSystem, extension: str) -> Optional[PasswordRotation]:
+    """The extension's live takeover (a removal's new password, phones/retire.py, is another purpose of the same table and is never continued or undone here)."""
     return db.execute(select(PasswordRotation).where(PasswordRotation.phone_system_id == ps.id, PasswordRotation.extension == extension,
+                                                     PasswordRotation.purpose == "takeover",
                                                      PasswordRotation.state.in_(("applying", "done")))).scalar_one_or_none()
 
 

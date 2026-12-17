@@ -62,6 +62,8 @@ CALLS = {
     "device/account/configuration": (lambda c: c.assign_line("000B82ED16CF", 888, 1), "account-configuration.request.json"),
     "subscribe/save": (lambda c: c.subscribe(), "subscribe-save.request.json"),
     "device/account/status": (lambda c: c.account_status("EC74D7000001"), "account-status.request.json"),
+    "task/add": (lambda c: c.factory_reset("000B82ED16CF"), "task-add-reset.request.json"),
+    "task/list": (lambda c: c.task_status(20700000), "task-list.request.json"),
     "callback/set_url": (lambda c: c.set_callback("https://api.vox.photonind.com/integrations/gdms/v1/notify/(token)"), "callback-set.request.json"),
 }
 
@@ -70,7 +72,8 @@ CALLS = {
 def test_each_request_is_the_samples_method_path_and_fields(path):
     call, name = CALLS[path]
     c, rec = client({"site/add": sample("site-add.response.json"), "sip/server/add": sample("sip-server-add.response.json"),
-                     "sip/account/add/single": sample("sip-account-add-single.response.json")})
+                     "sip/account/add/single": sample("sip-account-add-single.response.json"), "task/add": sample("task-add.response.json"),
+                     "task/list": sample("task-list.response.json")})
     call(c)
     method, body, query = rec.sent[path]
     want = meta(name)
@@ -112,6 +115,16 @@ def test_the_sample_answers_are_read_as_photonvox_expects():
     assert e.value.code == 14007
 
 
+def test_the_reset_is_asked_for_and_followed_as_the_samples_show():
+    c, rec = client({"task/add": sample("task-add.response.json"), "task/list": sample("task-list.response.json")})
+    assert c.factory_reset("000B82ED16CF") == 10324 and rec.sent["task/add"][1]["taskType"] == 2 and rec.sent["task/add"][1]["execType"] == 1
+    assert c.task_status(20700000) == 3 and c.task_status(1) is None          # the only status seen is 3; a task the list does not hold is not known
+    c, _ = client({"task/add": {"data": {}, "msg": "", "retCode": 0}})
+    assert c.factory_reset("000B82ED16CF") is None                          # no id in the answer: the task cannot be followed
+    c, _ = client({"task/add": {"data": "", "msg": "", "retCode": 0}})
+    assert c.factory_reset("000B82ED16CF") is None
+
+
 def test_the_fake_answers_with_at_least_the_samples_fields():
     g = FakeGdms()
     creds = Credentials(host="www.gdms.cloud", client_id=g.client_id, client_secret=g.client_secret, username=g.username,
@@ -121,6 +134,12 @@ def test_the_fake_answers_with_at_least_the_samples_fields():
     server = c.sip_server_add("d.sip.photoninfra.xyz", "d.sip.photoninfra.xyz", None, 0)
     c.sip_account_add(server, "101", "pw", "Ada")
     c.device_add("000B82ED16CF", "20EYZK0JA0ED16CF", site, "x")
+    c.device_add("000B82A1B2C3", "20EYZK0JA0A1B2C3", site, "y")
+    tid = c.factory_reset("000B82A1B2C3")
+    assert set(sample("task-add.response.json")["data"]) - {"firmwareDownloadUrl", "startTimestamp", "endTimestamp"} <= set(g.op_task_add(
+        {"taskType": 2, "taskName": "x", "macList": ["000B82A1B2C3"], "execType": 1, "orgId": g.org_id}, {})) and tid is not None
+    rows = g.op_task_list({"pageNum": 1, "pageSize": 50}, {})["result"]
+    assert set(sample("task-list.response.json")["data"]["result"][0]) == set(rows[0])
     for got, name in ((c.org_list()[0], "org-list.response.json"), (c.site_list()[0], "site-list.response.json"),
                       (c.device_list()[0], "device-list.response.json"), (c.sip_server_list()[0], "sip-server-list.response.json"),
                       (c.sip_account_list()[0], "sip-account-list.response.json")):

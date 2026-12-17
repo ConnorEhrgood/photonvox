@@ -393,6 +393,22 @@ export interface PhoneCard {
   error: string
   created_at: string | null
   warnings: string[]
-  enrollment?: { state: string; kind?: 'add' | 'remove'; steps: string[]; waiting_for_publish: boolean; retrying: boolean; removal_stopped?: boolean }
+  enrollment?: {
+    state: string; kind?: 'add' | 'remove'; steps: string[]; waiting_for_publish: boolean; retrying: boolean; removal_stopped?: boolean
+    /** What a removal came to (the API's own sentences): what happened to the phone's memory, and to the password it held. */
+    result?: RemovalResult
+  }
+  /** What Remove will do to this phone, said before it is asked for (null for a phone that is not removable here). */
+  removal?: RemovalEffects | null
+}
+/** `reset`: whether a factory reset is asked for; `password`: what becomes of the password the phone holds; `others`: the other live phones on its extension. */
+export interface RemovalEffects {
+  reset: boolean
+  password: 'rotate' | 'shared' | 'original' | 'none' | 'user_removed' | 'adopted' | 'not_enrolled' | 'safety_user'
+  others: number
+}
+export interface RemovalResult {
+  reset?: { code: 'reset' | 'requested' | 'not_reset'; text: string }
+  credential?: { code: string; text: string }
 }
 export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }

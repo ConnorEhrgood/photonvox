@@ -1,0 +1,18 @@
+{
+ "_source": "reference",
+ "data": {
+  "taskId": 10324,
+  "orgId": 196883,
+  "taskName": "PhotonVox reset",
+  "taskType": 2,
+  "firmwareDownloadUrl": null,
+  "macList": [
+   "000B82ED16CF"
+  ],
+  "execType": 1,
+  "startTimestamp": 1797038940000,
+  "endTimestamp": 1797039240000
+ },
+ "msg": "",
+ "retCode": 0
+}

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { PhoneCard, PhonesSetup } from '../api/types'
 import { meWith, OWNER, renderApp, USER } from '../test/helpers'
-import { AddPhonesPage, DEFAULT_SCAN, nextHint, PhoneProgress, PhonesPage, type ScanDeps } from './Phones'
+import { AddPhonesPage, DEFAULT_SCAN, nextHint, PhoneProgress, PhonesPage, removeSentence, type ScanDeps } from './Phones'
 
 const B = '/tenants/t1'
 const card = (o: Partial<PhoneCard> = {}): PhoneCard => ({
@@ -411,7 +411,79 @@ describe('removing a phone whose removal stopped', () => {
     expect(asked[0]).toMatch(/and its user Ada Front/)
     await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[1])                 // the other phone's
     await waitFor(() => expect(asked).toHaveLength(2))
-    expect(asked[1]).toMatch(/factory reset it/)                                                // a phone alone: its password stays, and the words say so
-    expect(asked[1]).toMatch(/911 call from it would send this site/)
+    expect(asked[1]).toContain('The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again.')   // a phone alone
+    expect(asked[1]).toContain('Its user and extension stay.')
+  })
+})
+
+describe('what Remove says it will do, and what it did', () => {
+  const online = { status: 'online', account_status: 'normal', firmware: '' }
+  it('says plainly what will happen to the phone and its password, in each case, with no choice to make', () => {
+    const phone = card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })
+    expect(removeSentence(phone, false)).toBe('Remove the phone 00:0B:82:ED:16:CF? The phone will be factory reset, and its password will stop working, so it can’t be used '
+      + 'with this extension again. Its user and extension stay. The extension gets a new password.')
+    expect(removeSentence({ ...phone, gdms: { ...online, status: 'offline' } }, false)).toContain('This phone is offline, so the reset may only happen when it next connects, if at all. Its password stops working either way.')
+    const shared = removeSentence(card({ gdms: { ...online, status: 'offline' }, removal: { reset: true, password: 'original', others: 1 } }), false)
+    expect(shared).toContain('if at all. If the reset does not happen, reset the phone by hand')               // its password is not changed here, so it does not say it stops working
+    expect(shared).not.toContain('stops working')
+    expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'shared', others: 1 } }), false)).toContain('shared with 1 other phone, so its password is not changed (that would interrupt them)')
+    expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'shared', others: 2 } }), false)).toContain('shared with 2 other phones, so')
+    expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'original', others: 1 } }), false)).toContain('was there before PhotonVox managed the phone system, so its password is not changed')
+    expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'none', others: 0 } }), false)).toContain('It has no extension, so there is no password to change.')
+    for (const password of ['adopted', 'not_enrolled', 'safety_user'] as const) {
+      expect(removeSentence(card({ gdms: online, removal: { reset: false, password, others: 0 } }), false)).toContain('PhotonVox did not set this phone up, so it will not be reset and its password is not changed.')
+    }
+    const withUser = removeSentence(card({ user: { key: 'u-x', name: 'Xan New', extension: '103' } }), true)
+    expect(withUser).toContain('The phone will be factory reset, and its password will stop working')
+    expect(withUser).toContain('the extension number can be used again')
+    expect(removeSentence(card({ user: null }), true)).toContain('Its user and extension stay')                      // "with the user" for a phone with no user: the phone alone
+  })
+
+  it('watches a removal until it has finished and then says what happened to the phone and its password; there is nothing to tick', async () => {
+    let phones = [card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })]
+    let polls = 0
+    const finished = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
+      reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'rotated', text: 'Its password no longer works.' } } } })
+    const routes = {
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [],
+      [`DELETE ${B}/phones/p1`]: () => { phones = []; return null },
+      [`GET ${B}/phones/p1`]: () => (++polls < 2 ? card({ state: 'removing' }) : finished),
+    }
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    expect(confirm.mock.calls[0][0]).toContain('The phone will be factory reset, and its password will stop working')
+    const result = await screen.findByTestId('removal-result')
+    expect(result).toHaveTextContent('Phone 00:0B:82:ED:16:CF was removed.')
+    expect(result).toHaveTextContent('The phone was reset.')
+    expect(result).toHaveTextContent('Its password no longer works.')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('removal-result')).toBeNull()
+  })
+
+  it('says a reset that was only requested, and what a removal that stopped needs, without a result', async () => {
+    let phones = [card({ gdms: online, removal: { reset: true, password: 'shared', others: 1 } }), card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })]
+    const done = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
+      reset: { code: 'requested', text: 'A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else.' },
+      credential: { code: 'shared', text: 'This extension is shared with 1 other phone, so its password was not changed. The removed phone will be wiped when GDMS reaches it, or reset it by hand.' } } } })
+    const stopped = card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', error: 'Removal stopped: The phone system’s engine did not answer. Remove it again to finish.',
+      enrollment: { state: 'failed', kind: 'remove', steps: ['reset_requested', 'reset_checked', 'device_deleted'], waiting_for_publish: false, retrying: false, removal_stopped: true } })
+    const routes = {
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [],
+      [`DELETE ${B}/phones/p1`]: () => { phones = phones.filter((p) => p.id !== 'p1'); return null }, [`GET ${B}/phones/p1`]: done,
+      [`DELETE ${B}/phones/p2`]: () => { phones = [stopped]; return null }, [`GET ${B}/phones/p2`]: stopped,
+    }
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
+    await screen.findAllByRole('button', { name: 'Remove' })
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    const result = await screen.findByTestId('removal-result')
+    expect(result).toHaveTextContent('the phone is offline; GDMS may apply it when the phone reconnects')
+    expect(result).toHaveTextContent('shared with 1 other phone')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))                                    // the second phone: its removal stops
+    expect(await screen.findByText(/Removal stopped: The phone system’s engine did not answer/)).toBeInTheDocument()
+    expect(screen.getAllByTestId('removal-result')).toHaveLength(1)                                           // no result for a removal that has not finished
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument()                                // Remove again
   })
 })

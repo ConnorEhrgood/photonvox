@@ -22,6 +22,9 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 # (method, url, query, body bytes or None, timeout s) -> (HTTP status, parsed JSON or None)
 Transport = Callable[[str, str, Mapping[str, str], Optional[bytes], float], Tuple[int, Any]]
 PAGE = 50
+TASK_REBOOT, TASK_FACTORY_RESET = 1, 2      # task/add's taskType (reference: 1 reboot, 2 factory reset, 3 upgrade)
+TASK_FINISHED = 3                           # task/list's status for a finished task (seen for a reboot; the other values are undocumented)
+TASK_PAGES = 10                             # a task is looked for in the first 10 pages (500 tasks); one not found reads as "not known", never as finished
 REFRESH_EARLY_S = 120          # a token is renewed this long before GDMS says it ends
 VOICEMAIL_ACCESS_NUMBER = "*97"
 """What a SIP account PhotonVox creates dials to reach voicemail (GDMS's `voiceMailAccessNumber`, which the phone's voicemail key and its "configure
@@ -201,7 +204,27 @@ class GdmsClient:
 
     def reboot(self, mac: str, name: str = "PhotonVox") -> None:
         """An immediate reboot task for one device (reference: `task/add`, type 1, now). Only the operator's explicit `--reboot` asks for it."""
-        self.call("POST", "task/add", self._org({"taskName": name[:64], "taskType": 1, "macList": [colon(mac)], "execType": 1}))
+        self.call("POST", "task/add", self._org({"taskName": name[:64], "taskType": TASK_REBOOT, "macList": [colon(mac)], "execType": 1}))
+
+    def factory_reset(self, mac: str, name: str = "PhotonVox reset") -> Optional[int]:
+        """An immediate factory reset task for one device (reference: `task/add`, type 2, execType 1: now). Returns the task's id (the reference names it
+        `taskId`; None when the answer carries none, in which case the task cannot be followed). The reference does not say when a phone that is offline
+        applies it, or whether it ever does: docs/GDMS.md section 9. A refusal (30050: the device is not in Photon's organization) is the call's own error."""
+        data = self.call("POST", "task/add", self._org({"taskName": name[:64], "taskType": TASK_FACTORY_RESET, "macList": [colon(mac)], "execType": 1})) or {}
+        return _int(data.get("taskId", data.get("id"))) if isinstance(data, dict) else None
+
+    def task_status(self, task_id: int) -> Optional[int]:
+        """The `status` of one task (`task/list`: rows `{id, taskType, status, startTime, endTime, orgId, name, creator}`, read on the real API 2026-12-17), or None
+        when the list does not hold it (gone, or older than the pages looked at). **3 is the only status seen so far (a finished reboot)**; every other value is
+        undocumented, so a caller treats 3 as "finished" and anything else as "not finished", never as a failure."""
+        for page in range(1, TASK_PAGES + 1):
+            data = self.call("POST", "task/list", self._org({"pageNum": page, "pageSize": PAGE})) or {}
+            for row in data.get("result") or []:
+                if _int(row.get("id")) == task_id:
+                    return _int(row.get("status"))
+            if page >= int(data.get("pages") or 1):
+                break
+        return None
 
     def device_add(self, mac: str, serial: str, site_id: int, name: str) -> None:
         """Add one device. A refusal for the device itself comes inside a successful answer (`errorDeviceList`): raised as its code."""

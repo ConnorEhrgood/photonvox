@@ -28,7 +28,7 @@ from app.engine import service
 from app.gdms import credentials
 from app.gdms.client import colon
 from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
-from app.phones import enroll, rules
+from app.phones import enroll, retire, rules
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
@@ -138,12 +138,14 @@ def _user_view(doc: Optional[Document], key: Optional[str]) -> Optional[Dict[str
     return {"key": key, "name": u.name, "extension": u.extension} if u else None
 
 
-def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = None, removable: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = None, removable: Optional[Dict[str, Any]] = None,
+          effects: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     g = p.gdms or {}
     out = {"id": str(p.id), "mac": colon(p.mac), "serial": p.serial, "model": p.model or g.get("model", ""), "site_id": str(p.site_id),
            "user": _user_view(doc, p.user_key) or ({"key": p.user_key, "name": "", "extension": p.extension or ""} if p.user_key else None),
            "state": p.state, "adopted": bool(p.adopted), "created_user": bool(p.created_user),
            "user_removable": removable or {"ok": False, "reason": ""},
+           "removal": effects,
            "steps": {"added": p.state in ("ready", "removing"), "online": g.get("status") == "online", "registered": bool(p.registered)},
            "gdms": {"status": g.get("status", "unknown"), "account_status": g.get("account_status", "unknown"), "firmware": g.get("firmware", "")},
            "error_code": p.error_code, "error": p.error, "created_at": p.created_at.isoformat() if p.created_at else None,
@@ -152,7 +154,8 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
         out["enrollment"] = {"state": enrollment.state, "kind": enrollment.kind, "steps": list(enrollment.steps or []), "retrying": enrollment.error_code == "retrying",
                              "waiting_for_publish": enrollment.wait_version is not None and enrollment.state == "queued"
                              and not ({"published", "user_unpublished"} & set(enrollment.steps or [])),
-                             "removal_stopped": enrollment.kind == "remove" and enrollment.state == "failed"}
+                             "removal_stopped": enrollment.kind == "remove" and enrollment.state == "failed",
+                             "result": retire.words(enrollment.result or {}) if enrollment.kind == "remove" else {}}
     return out
 
 
@@ -228,7 +231,7 @@ def list_phones(site: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(requ
     rows = db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state != "removed", Phone.site_id.in_(sites or {uuid.UUID(int=0)}))
                       .order_by(Phone.created_at.desc())).scalars().all()
     ps = _ps(db, ctx)
-    return [_view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p)) for p in rows]
+    return [_view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p), _effects(db, ps, doc, p)) for p in rows]
 
 
 def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Dict[str, Any]:
@@ -237,6 +240,14 @@ def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[D
         return {"ok": False, "reason": ""}
     refused = rules.removal_refusal(_removal(db, ctx, ps, doc, p, True))
     return {"ok": refused is None, "reason": refused[2] if refused else ""}
+
+
+def _effects(db: Session, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Optional[Dict[str, Any]]:
+    """What removing this phone (alone) will do to its memory and its password, said before it is asked for (the Remove dialog tells the person): `reset`
+    (whether a factory reset is asked of GDMS) and `password` (rules.credential_plan), with `others` (the other phones on its extension)."""
+    if ps is None or p.state not in ("ready", "failed") or p.adopted:
+        return None
+    return rules.removal_effects(retire.leaving(db, ps, p, False, doc))
 
 
 def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool, finishing: bool = False) -> rules.Removal:
@@ -268,7 +279,7 @@ def _not_adopted(p: Phone) -> None:
 def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, VIEW)
     ps, doc = _ps(db, ctx), _published(db, _ps(db, ctx))
-    return _view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p))
+    return _view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p), _effects(db, ps, doc, p))
 
 
 class Assign(BaseModel):
@@ -385,13 +396,17 @@ def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(r
 def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, with_user: bool = Query(False), ctx: Ctx = Depends(require(ENROLL, sites=True)),
                  db: Session = Depends(get_db), factory: enroll.ClientFactory = Depends(get_client_factory),
                  connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
-    """Delete the phone in GDMS and record it removed; its user and extension stay. With `with_user`, and only for a user this phone's own
+    """Factory reset the phone, delete it in GDMS and record it removed; its user and extension stay, and the password it held stops working. A phone PhotonVox
+    enrolled is always asked to reset (before it is deleted, while GDMS still has it; a short wait for evidence, never blocking the removal) and its password
+    always stops working: a new one when the extension stays and no other phone uses it, the extension's removal when the user goes too; an extension shared with
+    another phone, or one that was there before PhotonVox, keeps its password and the result says so (docs/GDMS.md section 9). There is no option here to skip
+    either: the operator's `gdms remove-phone --no-reset` is the only escape. With `with_user`, and only for a user this phone's own
     enrollment added (never one that was there before, never one another phone uses), the user goes too: the extension and its voicemail
     leave the engine through a publish, the GDMS account the enrollment made is deleted, the stored password and PIN are dropped (the number is
     free to use again). Every step is recorded and safe to run again: Remove again after a failure continues where it stopped, and a removal with the
     user that stopped after the user left the phone system is finished with the user by either button (no account or record is left behind). A box with
     voicemail messages is refused here, before anything is queued or deleted.
-    (Rotating the extension's password when only the phone goes is deferred: docs/GDMS.md section 8.)"""
+    The outcome is on the phone's enrollment (`enrollment.result` in the card, GET /phones/{id} after the phone is removed)."""
     p = _phone(db, ctx, phone_id, ENROLL)
     ps = _ps(db, ctx)
     doc = _published(db, ps)

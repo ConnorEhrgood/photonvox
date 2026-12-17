@@ -10,19 +10,26 @@ Adding, in order, each step recorded when done so a retry continues where it sto
   line       the account is on line 1
 Then the phone is ready, and the status job shows it come online in GDMS and register on the engine.
 
-Removing a phone only: the device is deleted in GDMS (already gone counts as done) and the phone is recorded removed. The user, their extension
-and the GDMS account stay (the phone's password is still the user's, and any other phone of theirs uses it). **Deferred: rotating the
-extension's SIP password on removal** (decision 13; for an extension PhotonVox now holds the password of, the rotation of the operator's
-`gdms manage-phones` could be run after): until then a removed phone keeps a working password in its own memory until it is factory reset.
+Removing a phone (the steps are recorded as they are done; every one is safe to run again; the memory and the password are app/phones/retire.py's):
+  reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), BEFORE the device is deleted, while GDMS still has it
+  reset_checked      a short bounded wait (45 s; an offline phone is looked at once) for evidence that it took effect: never blocks the removal
+  device_deleted     the device is deleted in GDMS (already gone counts as done)
+  credential_done    the password the phone holds stops working: a new random password for the extension when it stays and no other live phone uses it (the
+                     engine, then the GDMS account; the removal's own retry finishes it); the user's removal below when the user goes too; otherwise nothing is
+                     changed and the result says why (a shared extension, one that was there before PhotonVox)
+and the phone is recorded removed. The outcome of both (`enrollment.result`: `reset`, `credential`) is what the card tells the person. The user, their
+extension and the GDMS account stay for a phone alone. A phone that was adopted, or never enrolled by PhotonVox, or is a safety line, is removed without a
+reset and without a new password (rules.leaving_refusal). Whether GDMS applies a reset to a phone that is offline is unproven (docs/GDMS.md section 9),
+which is why the password, not the reset, is the guarantee.
 
 Removing a phone and the user it was added with (`with_user`; only a user that enrollment created, never one that was there before, and only when
-no other phone uses them), each step recorded and each one safe to run again:
-  device_deleted     the phone is deleted in GDMS
+no other phone uses them), after the reset steps and the device:
   user_unpublished   a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
                      last publish wrote and this one does not), so the number is free and the password dies with the extension
   account_deleted    the GDMS SIP account that enrollment created is deleted (an account GDMS already had is never touched)
   records            the stored password and PIN (engine_secret), the account's record and the phone's user link are cleaned up
-A failure part way leaves the phone in its last state with the reason shown; Remove again continues where it stopped.
+A failure part way leaves the phone in its last state with the reason shown; Remove again (a new enrollment, which takes over the reset the earlier one
+already asked for) continues where it stopped.
 
 A phone system taken over in place (decision 32, docs/GDMS.md section 4b): its extensions are not PhotonVox's. A new user's extension is created
 by the publish like any other. For an existing user, the extension's GDMS account is reused as it is (found by SIP user id on the phone system's
@@ -440,6 +447,8 @@ def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: P
 
 
 def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect) -> None:
+    from app.phones import retire       # here, not at the top: retire imports convert, which imports this module
+    retire.inherit(db, e, phone)        # a Remove again (a new enrollment) goes on from the reset an earlier one already asked for
     done: List[str] = list(e.steps or [])
 
     def mark(step: str) -> None:
@@ -457,6 +466,10 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
             raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
         if "device_deleted" not in done:        # nothing irreversible before every refusal the user's removal can meet has been looked at (the phone is deleted next)
             check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
+    leave = retire.leaving(db, ps, phone, bool(e.with_user), _published_doc(db, ps) if "user_unpublished" not in done else None)
+    who_id, who_label, who_source = _requester(e, phone)
+    if "device_deleted" not in done:                # the phone's memory first, while the device still exists in GDMS and may be online; the removal never waits on how it ends
+        retire.reset(e, phone, client, leave, mark)
     code = client.device_delete(phone.mac)
     if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
         raise StepFailed(f"gdms_{code}", errors.plain(code))
@@ -472,11 +485,13 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
             if secret is not None:
                 db.delete(secret)
         mark("records")
+    if "credential_done" not in done:               # the guarantee: whatever the reset came to, the password the phone holds stops working (or the result says why not)
+        retire.credential(db, e, ps, phone, conn, client, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
     e.state = "done"
     phone.state, phone.removed_at, phone.error_code, phone.error = "removed", utcnow(), "", ""
-    who_id, who_label, who_source = _requester(e, phone)
     audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.removed_in_gdms",
-                 tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac)
+                 tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac,
+                 reset=(e.result or {}).get("reset", {}).get("code", ""), password=(e.result or {}).get("credential", {}).get("code", ""))
     if e.with_user:
         audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.user_removed",
                      tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, user=user_key, extension=extension)

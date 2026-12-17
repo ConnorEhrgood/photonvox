@@ -77,7 +77,9 @@ retries with backoff (10 s doubling, at most 10 minutes) up to 8 times.
 
 - `POST device/detail` {mac, isFirst "1"} answers the device's `rebootTime` (in local time) and its network fields (the reference: only while
   the device is online; later reads carry `isFirst` "0" for up to a minute).
-- `POST task/list` reports a finished reboot with **status 3**, a value the reference does not document.
+- `POST task/list` reports a finished reboot with **status 3**, a value the reference does not document. Read on 2026-12-17 (`{orgId, pageNum, pageSize}`; the reference's own description of the call is a
+  copy of task/add's and does not match): `data.result[]` rows of `{id, taskType, status, startTime, endTime, orgId, name, creator}` (the task's id is `id` here, `taskId` in task/add's answer, per the reference), and the
+  only task in the organization, a reboot of 2026-12-12, had `status` 3 and an `endTime` exactly five minutes after its `startTime`. Used since 2026-12-17 to follow a factory reset (section 9); samples in `contract/gdms/samples/task-*.json`.
 - `sip/account/info` returns `sipAuthenticationPassword` null: **GDMS never returns a password**, so PhotonVox cannot learn one from it.
 
 ## 4a. Adopting phones already in GDMS (HUEPC)
@@ -188,11 +190,66 @@ is the one place to tighten.
 
 ## 8. Not done, or not known
 
-- **Rotating the extension's password when only a phone is removed (decision 13) is deferred.** A user removed with their phone loses the
-  password with the extension (it dies with the row), but a phone removed alone keeps a working password in its own memory until it is factory
-  reset (a factory-reset task before the delete is the planned mitigation; also not built). Since 2026-12-13 PhotonVox can change a hand-built
-  extension's password in a controlled way (§4c), which a later rotation-on-removal can reuse.
-- Moving a phone to another user, model templates and per-phone XML, tasks (reboot, factory reset), the phone-model table, the periodic full
+- ~~Rotating the extension's password when only a phone is removed~~ and ~~a factory-reset task before the delete~~: built 2026-12-17 (section 9).
+- Moving a phone to another user, model templates and per-phone XML, tasks other than reboot and factory reset (firmware upgrade), the phone-model table, the periodic full
   `device/list`, the push subscription in production: not built.
 - How a factory-new GRP2602G finds GDMS (Grandstream's zero-touch redirect at first boot is expected; proven only with the real phone).
 - Rate limits: not documented, not measured.
+
+## 9. Removing a phone: its memory and the password it holds (2026-12-17)
+
+A phone removed from PhotonVox still holds the extension's SIP password in its own memory. Connor's rule (2026-12-17): the guarantee is that **the password
+it holds stops working**; the factory reset is best effort, and **the removal itself never waits on either**. App/phones/retire.py (a critical module) does
+both; app/phones/enroll.py runs them as steps of the removal, each recorded and safe to run again.
+
+**What a removal does to a phone PhotonVox enrolled** (no tick box, no option; the Remove dialog says it):
+
+| step | what | result when it cannot |
+|---|---|---|
+| `reset_requested` | `task/add` {taskName, taskType **2**, macList, execType **1**, orgId}, asked **before** the device is deleted (while GDMS has it and it may be online). The task's id is recorded at once | GDMS refuses (30050...): `not_reset`, the removal goes on. GDMS unreachable: the removal is tried again like any step (the device's deletion needs GDMS too) |
+| `reset_checked` | up to **45 s**, every 3 s, `task/list` for the task: status **3** means finished. An offline phone is looked at once (nothing can happen before it connects). The phone going offline or unsynchronized is noted (`went_offline`: a reset restarts it) but is only "requested", never "reset" | not finished: `requested`; a look that fails is not evidence either way |
+| `device_deleted` | `device/delete`, as before | |
+| `credential_done` | the password: see below | |
+
+**The password** (`rules.credential_plan`): when the enrollment created the user, the user's removal deletes the extension and the GDMS account, so the password dies with them
+(`user_removed`). When the extension stays and **no other live phone uses it** (a phone that is itself being removed does not count), a new 24-character password is
+written to the engine (the adapter's compare-and-set through `photonvox_extension_password`, the directory cache cleared: `convert._engine_to`) and to the GDMS account, and the
+extension's stored password is the new one (`rotated`). There is no phone to wait for (it is leaving) and nothing to put back, so none of stage 2's registration wait, restore or undo
+applies; what it keeps is the order: the **device is deleted first** (so GDMS cannot push the new password to the phone it is meant to lock out), then the engine (this is what kills the credential), then
+the GDMS account. The new password is sealed in `password_rotation` (purpose `removal`) before the engine is written; a rotation that has begun is always finished by the next try, whoever else is on the
+extension by then, and a phone added meanwhile finds the extension's stored password already the new one and edits GDMS's account to it as it does for any changed password. If the engine cannot be read or changed, the removal
+stops ("Removal stopped", Remove again), because that is the guarantee. Passwords appear in no result, audit record, log or answer.
+
+**What is never rotated or reset**, and the result says so in words:
+- **an extension shared with other live phones** (`shared`): rotating would interrupt them, and a call placed from the extension in that moment (911 included) would be refused. The result: "This extension is shared with N other
+  phones, so its password was not changed. The removed phone will be wiped when GDMS reaches it, or reset it by hand." The reset is still asked for. **Known limit**: there is no "also change the password" button, because it cannot be made safe: the
+  engine changes first and the other phones learn the new password only when GDMS pushes it to them, and what that takes is the unknown of section 4c. The last phone removed from an extension is the one that changes the password.
+- **an extension that was there before PhotonVox managed the phone system** (`original`): never touched, a taken-over domain's hand-built extensions included, even after `manage-phones` made one PhotonVox's.
+- **an account GDMS had before PhotonVox** (`account_not_ours`), **a phone with no extension** (`none`).
+- **a phone PhotonVox did not enroll** (`adopted`, `not_enrolled`: it has no enrollment of kind "add", which is also true of a phone `manage-phones` took over; or a safety line, `safety_user`): not reset, password not changed. Hickory's six desk phones and the
+  HT801 elevator adapter are adopted: their removal is refused outright (409 `adopted`), and the worker, `retire.ask` and `retire.credential` refuse them again. A phone is removed from GDMS without a reset only if it was never PhotonVox's to wipe.
+
+**The words** (`rules.reset_words`, `rules.credential_words`; on the card, `enrollment.result`, and in `manage gdms remove-phone`'s answer): "The phone was reset." / "A reset was requested but the phone is offline; GDMS may apply it when the phone
+reconnects." / "A reset was requested but GDMS has not confirmed that the phone finished it; the phone may still be restarting." / "The phone was not reset: <why>. It keeps its settings until someone resets it by hand."; and, apart, "Its password no longer works." /
+"Its password no longer works: the user's extension was removed." / the shared sentence above / the other cases. A registration that already exists on the engine lasts until it expires (the cache entry is cleared; docs/ENGINE.md), so "no longer works" means the next
+registration is refused, within the registration's own lifetime, which is the case for a phone that was removed and unplugged.
+
+**The operator** (`python -m app.manage gdms remove-phone <org> <MAC> [--with-user] [--dry-run] [--reset-timeout <s>] [--no-reset]`): the same removal. `--no-reset` is the emergency escape (the reset is not asked for; the password still stops working); it is kept on the
+enrollment, is not a parameter of the web API (a test sends it and sees it ignored), and a worker that finishes the removal honours it. `--reset-timeout` is 5-300 s.
+
+### What is unproven, and the rehearsal that settles it
+
+Nobody has seen a real factory reset task yet; nothing in GDMS was written to learn this section. The fake GDMS (`tests/fake_gdms.py`) models the unknowns as switches, every combination is tested, and the flow is correct under all of them **because the credential does not depend on the reset**:
+
+1. **Does GDMS apply a reset to a phone that was offline when it was asked, when the phone connects?** (Connor's suspicion: it resets "the instant GDMS sees it".) Switch `apply_pending_on_connect`. The one real task seen had a window of five minutes between `startTime` and `endTime`, which suggests an instant task is not kept forever; if so a phone plugged in later than that is not reset.
+2. **Does deleting the device from GDMS cancel a task still waiting for it?** Switch `delete_cancels_pending`. PhotonVox deletes the device right after asking (and after a bounded wait), so a pending reset might never reach an offline phone; the password is changed regardless.
+3. **How long does an online phone take, and when does `task/list` say 3?** `reset_latency_s` (5 s in the fake); the wait is 45 s. Whether status 3 comes before or after the phone goes offline is not known, which is why the phone going offline alone is only "requested".
+4. The task statuses other than 3 (the fake's 0 waiting, 1 running, 4 failed or expired are its own); whether task/add's answer carries `taskId` as the reference says (without it the task cannot be followed: the result is "requested").
+5. What a reset phone does if its device is still in GDMS when it boots (it may fetch its accounts again: the reason the device is deleted after the reset and the password is changed), and what it does when GDMS no longer has it.
+
+**The first things to test on the next real rehearsal** (a spare phone, a throwaway user; Connor present; GDMS writes are the point of it). Read each task with `~/keys/gdms-tools/gdms.py` (`POST task/list`, read only) and the card's result sentences; keep the times.
+- **A. online.** Add a phone for a new user, plug it in until "Registered", then Remove it. Expect "The phone was reset." Note: seconds until `task/list` shows the task with status 3; whether the phone's screen shows its factory setup; the task's `startTime` and `endTime`. The same removal's password: the old phone, put back on the network, is refused by the engine (its registration fails) and shows no account.
+- **B. offline, device deleted** (what a real removal of an unplugged phone does): add a phone, wait for "Registered", **unplug it**, wait until GDMS shows it offline, Remove it (the card says "A reset was requested but the phone is offline"). Then plug it back in **within the five minutes**, and look: is it wiped (setup screen, no account)? Repeat with a second phone and plug it back in **after ten minutes**. This answers questions 1 and 2 together; if it was wiped, the task survived the delete and was applied on connect.
+- **C. offline, device kept** (question 1 alone): with a third phone, unplug it and create the reset task by hand in GDMS (Tasks, Factory reset) **without** deleting the device; plug it back in within five minutes and look. If B was not wiped and C was, deleting the device cancels the task (2); if neither, an offline phone is not reset on connect (1).
+- **D. the password.** After A and B, confirm that the extension's password changed (the Phones page and `fs_cli` show the old phone failing to register; the new phone for the same user gets the new password and registers) and that an extension shared by two phones was left alone (the other phone never dropped its registration).
+Write what was seen in the BUILD-LOG, and turn the three answers into the fake's defaults (`apply_pending_on_connect`, `delete_cancels_pending`) and, if the reset can be relied on, into a better word than "may" in the sentence a person reads.

@@ -211,3 +211,55 @@ def test_a_version_that_drops_a_user_is_refused_under_a_phone_or_over_messages_a
     assert one[1] == many[1] == "voicemail_not_empty" and "has 1 message." in one[2] and "has 3 messages." in many[2]
     assert "adapter" not in one[2]
     assert rules.dropped_user_refusal("Cy", False, 0) is None and rules.dropped_user_refusal("Cy", False, None) is None
+
+
+# ---- what a removal does to the phone's memory and to the password it holds ----
+
+def leaving(**kw):
+    base = dict(adopted=False, enrolled=True, safety=False, has_extension=True, with_user=False, original_extension=False, others=0)
+    return rules.Leaving(**{**base, **kw})
+
+
+def test_only_a_phone_photonvox_enrolled_is_ever_reset_or_re_keyed():
+    assert rules.leaving_refusal(leaving()) is None
+    adopted = rules.leaving_refusal(leaving(adopted=True, enrolled=False))
+    assert adopted[:2] == (409, "adopted") and "never resets it" in adopted[2]
+    assert rules.leaving_refusal(leaving(adopted=True))[1] == "adopted"                      # adopted wins even if something enrolled it
+    never = rules.leaving_refusal(leaving(enrolled=False))
+    assert never[:2] == (409, "not_enrolled") and "did not add this phone" in never[2]
+    safety = rules.leaving_refusal(leaving(safety=True))
+    assert safety[:2] == (409, "safety_user") and "elevator" in safety[2]
+    for refused in (leaving(adopted=True), leaving(enrolled=False), leaving(safety=True)):
+        assert rules.credential_plan(refused) == rules.leaving_refusal(refused)[1] and rules.removal_effects(refused)["reset"] is False
+
+
+@pytest.mark.parametrize("kw,plan", [({}, "rotate"), ({"has_extension": False}, "none"), ({"with_user": True}, "user_removed"),
+                                     ({"original_extension": True}, "original"), ({"others": 1}, "shared"), ({"others": 3}, "shared"),
+                                     ({"with_user": True, "others": 2}, "user_removed"), ({"original_extension": True, "others": 2}, "original"),
+                                     ({"has_extension": False, "others": 2}, "none")])
+def test_what_becomes_of_the_password_the_phone_holds(kw, plan):
+    assert rules.credential_plan(leaving(**kw)) == plan
+    assert rules.removal_effects(leaving(**kw)) == {"reset": True, "password": plan, "others": kw.get("others", 0)}
+
+
+def test_the_results_are_said_in_plain_words():
+    assert rules.reset_words("reset") == "The phone was reset."
+    offline = rules.reset_words("requested", "offline")
+    assert offline.startswith("A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects.")
+    unconfirmed = rules.reset_words("requested", "unconfirmed")
+    assert "has not confirmed" in unconfirmed and rules.reset_words("requested", "restarting") == unconfirmed
+    for why, said in (("refused", "GDMS would not take the request"), ("gone", "GDMS no longer had the phone"), ("not_enrolled", "never resets it"),
+                      ("adopted", "adopted as it was set up"), ("safety_user", "safety line"),
+                      ("skipped", "the operator chose not to reset it"), ("anything", "GDMS could not do it")):
+        words = rules.reset_words("not_reset", why)
+        assert words.startswith("The phone was not reset: ") and said in words and "resets it by hand" in words
+    assert rules.credential_words("rotated") == "Its password no longer works."
+    assert rules.credential_words("user_removed") == "Its password no longer works: the user's extension was removed."
+    assert "no password to change" in rules.credential_words("none")
+    assert rules.credential_words("shared", 2) == ("This extension is shared with 2 other phones, so its password was not changed. The removed phone will be wiped "
+                                                   "when GDMS reaches it, or reset it by hand.")
+    assert "shared with 1 other phone, so" in rules.credential_words("shared", 1)
+    assert "before PhotonVox managed the phone system" in rules.credential_words("original")
+    assert "account before PhotonVox" in rules.credential_words("account_not_ours")
+    assert rules.credential_words("not_enrolled") == "PhotonVox did not add this phone, so its password was not changed."
+    assert "adopted" in rules.credential_words("adopted") and "safety line" in rules.credential_words("safety_user")

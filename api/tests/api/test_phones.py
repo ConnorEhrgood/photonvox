@@ -17,6 +17,7 @@ from app.gdms.client import GdmsClient
 from app.models import AuditLog, EngineSecret, Enrollment, GdmsConnection, Phone, PhoneSystemVersion
 from app.phones import enroll
 from app.routes import phones as phone_routes
+from app.routes import platform
 from tests.api.conftest import auth
 from tests.api.test_phone_system import MAIN, FakeAgent, built, eng, ps_row, run   # noqa: F401 - fixtures
 from tests.fake_gdms import FakeGdms
@@ -38,6 +39,16 @@ class LiveAgent(FakeAgent):
         if self.live_fails:
             raise RuntimeError("agent down")
         return {"registrations": list(self.regs)}
+
+
+@pytest.fixture(autouse=True)
+def extension_password_reader(eng):
+    """The engine's one function that reads an extension's password (engine/live/gate-ext-password.sql), as the test schema's own: a removal that changes the
+    password of an extension that stays reads it (app/phones/retire.py), compares and writes it (app/engine/passwords.py)."""
+    with eng.begin() as c:
+        c.execute(text("create function photonvox_extension_password(p_domain uuid, p_extension text) returns text language sql stable as "
+                       "$f$ select password from v_extensions where domain_uuid = p_domain and extension = p_extension $f$"))
+    yield
 
 
 @pytest.fixture()
@@ -70,6 +81,7 @@ def published(client, world, built, connect, factory):
     assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
     assert run(connect) == 1 and ps_row(world).published_version == 1
     client.app.dependency_overrides[phone_routes.get_client_factory] = lambda: factory
+    client.app.dependency_overrides[platform.get_connect] = lambda: connect          # a removal reads and changes the extension's password on the engine
     return built
 
 
@@ -493,8 +505,10 @@ def test_a_changed_password_is_sent_to_gdms_again(client, world, connected, gdms
     assert acct["sipAuthenticationPassword"] == "rotated-password-0123456789"
 
 
-def test_an_extension_photonvox_holds_no_password_for_gets_no_phone(client, world, connected):
+def test_an_extension_photonvox_holds_no_password_for_gets_no_phone(client, world, connected, eng):
     ps = ps_row(world)
+    with eng.begin() as c:                  # the engine's reader is not installed here (engine/live/gate-ext-password.sh not applied)
+        c.execute(text("drop function photonvox_extension_password(uuid, text)"))
     with SystemSession() as s:
         s.delete(s.get(EngineSecret, (ps.id, "extension:100")))
         s.commit()

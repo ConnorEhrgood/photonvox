@@ -1,0 +1,24 @@
+{
+ "_source": "verified",
+ "_note": "Read from the real API on 2026-12-17 (a finished reboot, the only task in the organization); the id and the name were replaced. The reference's own description of this call is a copy of task/add's and does not match. Status 3 is the only value seen; a task's startTime and endTime were five minutes apart.",
+ "data": {
+  "result": [
+   {
+    "id": 20700000,
+    "taskType": 1,
+    "status": 3,
+    "startTime": 1797038940000,
+    "endTime": 1797039240000,
+    "orgId": 196883,
+    "name": "reboot after move",
+    "creator": "API"
+   }
+  ],
+  "total": 1,
+  "pages": 1,
+  "pageSize": 10,
+  "pageNum": 1
+ },
+ "msg": "",
+ "retCode": 0
+}

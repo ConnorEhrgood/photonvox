@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Optional, Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 GRANDSTREAM_OUIS = ("000B82", "144CFF", "C074AD", "EC74D7")
 SAFETY_NAME = re.compile(r"\b(elevator|alarm|fire|panic|life.?safety)\b", re.I)
@@ -229,3 +229,94 @@ def dropped_user_refusal(name: str, has_phone: bool, messages: Optional[int]) ->
     if messages:
         return (409, "voicemail_not_empty", box_not_empty(name, messages))
     return None
+
+
+@dataclass(frozen=True)
+class Leaving:
+    """What is known about a phone that is being removed, for what happens to its memory (a factory reset) and to the password it holds."""
+    adopted: bool               # found in GDMS as it was (`gdms adopt`): PhotonVox changes nothing on it
+    enrolled: bool              # PhotonVox's own enrollment added it (an enrollment of kind "add" exists): Hickory's own phones were never enrolled
+    safety: bool                # a safety line (an elevator or alarm adapter, or a user named for what it is)
+    has_extension: bool         # the phone is on an extension
+    with_user: bool             # the user and their extension leave the phone system with the phone (the password dies with the extension)
+    original_extension: bool    # the extension was there before PhotonVox managed the phone system
+    others: int                 # other live phones on the same extension
+
+
+def leaving_refusal(l: Leaving) -> Optional[Refusal]:
+    """Whether PhotonVox may reset this phone or change its extension's password at all. Accidentally wiping or re-keying a live office phone is the worst
+    thing a removal could do, so only a phone PhotonVox itself enrolled, that is not adopted and not a safety line, is ever touched; the removal itself goes on."""
+    if l.adopted:
+        return (409, "adopted", "This phone was adopted as it was set up: PhotonVox never resets it or changes its password.")
+    if not l.enrolled:
+        return (409, "not_enrolled", "PhotonVox did not add this phone, so it never resets it or changes its password.")
+    if l.safety:
+        return (409, "safety_user", "This is a safety line (an elevator or alarm adapter): PhotonVox never resets it or changes its password.")
+    return None
+
+
+def credential_plan(l: Leaving) -> str:
+    """What happens to the password the phone holds: the refusal's own code (`adopted`, `not_enrolled`, `safety_user`: a phone PhotonVox may not touch), `none`
+    (no extension), `user_removed` (the extension goes with the user), `original` (the extension was there before PhotonVox: never changed), `shared` (another
+    live phone uses the extension: changing the password would interrupt it, so it is not changed), or `rotate` (a new password, in the engine and in GDMS)."""
+    refused = leaving_refusal(l)
+    if refused:
+        return refused[1]
+    if not l.has_extension:
+        return "none"
+    if l.with_user:
+        return "user_removed"
+    if l.original_extension:
+        return "original"
+    if l.others > 0:
+        return "shared"
+    return "rotate"
+
+
+def reset_words(code: str, why: str = "") -> str:
+    """The sentence for what happened to the phone's memory: `reset` (GDMS finished the task), `requested` (asked, not confirmed: `why` offline or
+    unconfirmed), or `not_reset` (`why`: refused, gone, not_enrolled, skipped)."""
+    if code == "reset":
+        return "The phone was reset."
+    if code == "requested":
+        if why == "offline":
+            return "A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else."
+        return ("A reset was requested but GDMS has not confirmed that the phone finished it; the phone may still be restarting. "
+                "Reset it by hand if it goes anywhere else.")
+    reasons = {"refused": "GDMS would not take the request",
+               "gone": "GDMS no longer had the phone",
+               "adopted": "this phone was adopted as it was set up, and PhotonVox never resets it",
+               "not_enrolled": "PhotonVox did not add this phone, so it never resets it",
+               "safety_user": "this is a safety line, and PhotonVox never resets it",
+               "skipped": "the operator chose not to reset it"}
+    return f"The phone was not reset: {reasons.get(why, 'GDMS could not do it')}. It keeps its settings until someone resets it by hand."
+
+
+def credential_words(code: str, others: int = 0) -> str:
+    """The sentence for what happened to the password the phone holds."""
+    if code == "rotated":
+        return "Its password no longer works."
+    if code == "user_removed":
+        return "Its password no longer works: the user's extension was removed."
+    if code == "none":
+        return "The phone had no extension, so there was no password to change."
+    if code == "shared":
+        n = f"{others} other phone{'' if others == 1 else 's'}"
+        return (f"This extension is shared with {n}, so its password was not changed. The removed phone will be wiped when GDMS reaches it, "
+                "or reset it by hand.")
+    if code == "original":
+        return ("This extension was there before PhotonVox managed the phone system, so its password was not changed. "
+                "Reset the phone by hand if it goes anywhere else.")
+    if code == "account_not_ours":
+        return ("GDMS had this extension's account before PhotonVox, so its password was not changed. Reset the phone by hand if it goes anywhere else.")
+    if code == "adopted":
+        return "This phone was adopted as it was set up, so PhotonVox never changes its password."
+    if code == "safety_user":
+        return "This is a safety line, so PhotonVox never changes its password."
+    return "PhotonVox did not add this phone, so its password was not changed."
+
+
+def removal_effects(l: Leaving) -> Dict[str, object]:
+    """What removing this phone will do, before it is asked for (the Remove dialog and the card say it): whether a reset is requested, and the password's fate."""
+    refused = leaving_refusal(l)
+    return {"reset": refused is None, "password": credential_plan(l), "others": l.others}
