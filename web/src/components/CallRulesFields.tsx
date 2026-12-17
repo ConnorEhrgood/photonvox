@@ -51,6 +51,8 @@ export interface CallFieldsProps {
   lead?: string
 }
 
+const lowerFirst = (t: string) => t.replace(/^./, (c) => c.toLowerCase())
+
 /** What the answer says about the settings whatever the level: the resolved setting, and what "same as above" stands for. */
 const shown = (p: CallPreview): { s: CallPerson | CallLayer; inherited: CallInherited } | null => {
   const s = p.view ?? p.layer
@@ -80,6 +82,12 @@ export function CallRulesFields({ id, scope, draft, self, voicemail = true, form
     : ringFrom === whereFrom ? `${ringFrom.replace(/^./, (c) => c.toUpperCase())} decides both.`
       : `The ring time comes from ${ringFrom}; where unanswered calls go comes from ${whereFrom}.`
   const inheriting = person?.safety ? !person.own : s.ring_source !== 'user' || s.no_answer?.source !== 'user'
+  // The reason for each part is told where it is not obvious: on a person, and on a site where something comes from above it (never on the organization, whose own setting it is).
+  const here = scope === 'organization' ? 'organization' : scope === 'site' ? 'site' : null
+  const showWhy = inheriting && (scope === 'user' || [s.ring_source, s.no_answer?.source ?? null].some((x) => x !== null && x !== here))
+  // The sentence is for what the form says now: while the form is incomplete, or the last question got no answer, a sentence from an earlier state is not shown.
+  const sentence = missing ? (ring ? 'Fix the ring time to see what happens.' : `${missing.replace(/\.$/, '')} to see what happens.`) : failed ? 'Can’t check this change just now.' : null
+  const targetProblem = missing && !ring ? missing : null
   return (
     <div className="pv-cr">
       <div className="ph-field">
@@ -107,7 +115,7 @@ export function CallRulesFields({ id, scope, draft, self, voicemail = true, form
       </div>
       <div className="ph-field">
         <label htmlFor={`${id}-where`}>If they don’t answer</label>
-        <select id={`${id}-where`} className="ph-input" value={form.kind} onChange={(e) => onChange({ ...form, kind: e.target.value as OutcomeKind, target: '' })}>
+        <select id={`${id}-where`} className="ph-input" value={form.kind} aria-invalid={problems.length > 0} onChange={(e) => onChange({ ...form, kind: e.target.value as OutcomeKind, target: '' })}>
           {offered.map((k) => (
             <option key={k} value={k} disabled={k === 'own-voicemail' && !voicemail}>
               {k === 'inherit' ? inheritWhere(draft, inherited, scope, self, voicemail) : `${KIND_LABEL[k]}${k === 'own-voicemail' && !voicemail ? ' (switched off)' : ''}`}
@@ -115,23 +123,25 @@ export function CallRulesFields({ id, scope, draft, self, voicemail = true, form
           ))}
         </select>
         {options.length > 0 && (
-          <select id={`${id}-target`} className="ph-input pv-cr-target" aria-label={TARGET_LABEL[form.kind]} value={form.target}
-            onChange={(e) => onChange({ ...form, target: e.target.value })}>
+          <select id={`${id}-target`} className="ph-input pv-cr-target" aria-label={TARGET_LABEL[form.kind]} value={form.target} aria-invalid={tried && !!targetProblem}
+            aria-describedby={tried && targetProblem ? `${id}-target-problem` : undefined} onChange={(e) => onChange({ ...form, target: e.target.value })}>
             <option value="">Choose…</option>
             {options.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
         )}
-        {tried && missing && !ring && <small className="ph-error">{missing}</small>}
-        <small className="ph-hint">This also covers a busy line, Do Not Disturb and a phone that is off.</small>
+        {tried && targetProblem && <small className="ph-error" id={`${id}-target-problem`}>{targetProblem}</small>}
+        <small className="ph-hint">This also covers a busy line and Do Not Disturb.</small>
       </div>
       {person?.safety && <p className="ph-hint">This is a safety line: the organization’s and the site’s settings never apply to it. Only what is set here counts.</p>}
-      <p className="pv-cr-sentence" aria-live="polite" aria-busy={!fresh}>
-        {lead && <span className="pv-cr-lead">{lead} </span>}{s.sentence.text}
-      </p>
-      {s.sentence.warning && <small className="ph-hint">{s.sentence.warning}</small>}
-      {inheriting && <small className="ph-hint pv-why"><strong>Why:</strong> {why}</small>}
-      {problems.map((p) => <small key={`${p.path}:${p.code}`} className="ph-error" role="alert">{p.message}</small>)}
-      {preview!.notes.map((p) => <small key={`${p.path}:${p.code}`} className="ph-hint">{p.message}</small>)}
+      {sentence
+        ? <p className="pv-cr-sentence pv-cr-unsure" role="status">{sentence}</p>
+        : <p className="pv-cr-sentence" aria-live="polite" data-stale={!fresh || undefined}>
+          {lead && <span className="pv-cr-lead">{lead} </span>}{lead ? lowerFirst(s.sentence.text) : s.sentence.text}
+        </p>}
+      {!sentence && s.sentence.warning && <small className="ph-hint">{s.sentence.warning}</small>}
+      {showWhy && !sentence && <small className="ph-hint pv-why"><strong>Why:</strong> {why}</small>}
+      {!sentence && problems.map((p) => <small key={`${p.path}:${p.code}`} className="ph-error" role="alert">{p.message}</small>)}
+      {!sentence && preview!.notes.map((p) => <small key={`${p.path}:${p.code}`} className="ph-hint">{p.message}</small>)}
     </div>
   )
 }

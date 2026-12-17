@@ -123,18 +123,20 @@ describe('the form as a document: words in, call_rules out', () => {
     expect(sourceWords('organization')).toBe('the organization setting')
     expect(sourceWords('site-unreachable')).toBe('the site’s offline setting')
     expect(sourceWords(null)).toBe('the phone system’s standard')
-    expect(inheritRing(INHERITED, 'user')).toBe('Use the organization setting (25 seconds)')
-    expect(inheritRing(INHERITED, 'site')).toBe('Same as the organization (25 seconds)')
-    expect(inheritRing({ ring_seconds: 40, ring_source: 'site', no_answer: null }, 'user')).toBe('Use the site setting (40 seconds)')
-    expect(inheritRing(undefined, 'organization')).toBe('Use the standard time (30 seconds)')
-    expect(inheritRing(INHERITED, 'user', 120)).toBe('Not set here (the phone system has 120 seconds)')
-    expect(inheritWhere(DRAFT, INHERITED, 'user', 'u-pat', true)).toBe('Use the organization setting (the General mailbox)')
-    expect(inheritWhere(DRAFT, INHERITED, 'site', undefined, true)).toBe('Same as the organization (the General mailbox)')
-    expect(inheritWhere(DRAFT, { ring_seconds: 30, ring_source: null, no_answer: { outcome: { user: 'u-ada' }, source: 'site', path: '' } }, 'user', 'u-pat', true)).toBe('Use the site setting (Ada Front (100))')
-    expect(inheritWhere(DRAFT, undefined, 'user', 'u-pat', true)).toBe('Their voicemail (the standard)')
-    expect(inheritWhere(DRAFT, undefined, 'user', 'u-pat', false)).toBe('The call ends (they have no voicemail)')
-    expect(inheritWhere(DRAFT, undefined, 'site', undefined, true)).toBe('Same as the organization (their own voicemail)')
-    expect(inheritWhere(DRAFT, undefined, 'organization', undefined, true)).toBe('Their own voicemail, if they have one (the standard)')
+    // short enough for a phone's select to show whole: the number or the box comes first after the colon
+    expect(inheritRing(INHERITED, 'user')).toBe('Organization: 25 seconds')
+    expect(inheritRing(INHERITED, 'site')).toBe('Organization: 25 seconds')
+    expect(inheritRing({ ring_seconds: 40, ring_source: 'site', no_answer: null }, 'user')).toBe('Site: 40 seconds')
+    expect(inheritRing(undefined, 'organization')).toBe('Standard: 30 seconds')
+    expect(inheritRing(INHERITED, 'user', 120)).toBe('Not set (phone has 120 s)')
+    expect(inheritWhere(DRAFT, INHERITED, 'user', 'u-pat', true)).toBe('Organization: the General mailbox')
+    expect(inheritWhere(DRAFT, INHERITED, 'site', undefined, true)).toBe('Organization: the General mailbox')
+    expect(inheritWhere(DRAFT, { ring_seconds: 30, ring_source: null, no_answer: { outcome: { user: 'u-ada' }, source: 'site', path: '' } }, 'user', 'u-pat', true)).toBe('Site: Ada Front (100)')
+    expect(inheritWhere(DRAFT, undefined, 'user', 'u-pat', true)).toBe('Their voicemail (standard)')
+    expect(inheritWhere(DRAFT, undefined, 'user', 'u-pat', false)).toBe('The call ends (no voicemail)')
+    expect(inheritWhere(DRAFT, undefined, 'site', undefined, true)).toBe('Organization: their voicemail')
+    expect(inheritWhere(DRAFT, undefined, 'organization', undefined, true)).toBe('Their own voicemail (standard)')
+    for (const label of [inheritRing(INHERITED, 'user', 120), inheritWhere(DRAFT, INHERITED, 'user', 'u-pat', true), inheritWhere(DRAFT, undefined, 'site', undefined, true)]) expect(label.length).toBeLessThanOrEqual(34)
   })
 
   it('names the unanswered-call settings among the other changes that wait, unless the change is that setting itself', () => {
@@ -152,14 +154,14 @@ describe('"When someone calls" in Edit user', () => {
     const dialog = await edit()
     const ring = within(dialog).getByRole('combobox', { name: 'Ring for' })
     expect(ring).toHaveValue('inherit')
-    expect(within(ring).getAllByRole('option').map((o) => o.textContent)).toEqual(['Use the organization setting (25 seconds)', 'A number of seconds'])
+    expect(within(ring).getAllByRole('option').map((o) => o.textContent)).toEqual(['Organization: 25 seconds', 'A number of seconds'])
     const where = within(dialog).getByRole('combobox', { name: 'If they don’t answer' })
     expect(where).toHaveValue('inherit')
-    expect(within(where).getAllByRole('option').map((o) => o.textContent)).toEqual(['Use the organization setting (the General mailbox)', 'Their voicemail', 'Another extension',
+    expect(within(where).getAllByRole('option').map((o) => o.textContent)).toEqual(['Organization: the General mailbox', 'Their voicemail', 'Another extension',
       'A shared voicemail box', 'A ring group', 'A menu', 'The call ends'])
     expect(within(dialog).getByText('Calls ring here for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
     expect(within(dialog).getByText('The organization setting decides both.')).toBeInTheDocument()
-    expect(within(dialog).getByText('This also covers a busy line, Do Not Disturb and a phone that is off.')).toBeInTheDocument()
+    expect(within(dialog).getByText('This also covers a busy line and Do Not Disturb.')).toBeInTheDocument()
     expect(within(dialog).getByText('This applies when someone calls this person directly. Ring groups use their own time.')).toBeInTheDocument()
     expect(within(dialog).getByText('A caller who gets no answer can leave a message.')).toBeInTheDocument()
   })
@@ -208,7 +210,7 @@ describe('"When someone calls" in Edit user', () => {
     renderApp(<UsersPage />, { routes })
     const dialog = await edit()
     const where = within(dialog).getByRole('combobox', { name: 'If they don’t answer' })
-    expect(within(where).getAllByRole('option').map((o) => o.textContent)).toEqual(['Their voicemail (the standard)', 'Another extension', 'A shared voicemail box', 'A ring group', 'A menu', 'The call ends'])
+    expect(within(where).getAllByRole('option').map((o) => o.textContent)).toEqual(['Their voicemail (standard)', 'Another extension', 'A shared voicemail box', 'A ring group', 'A menu', 'The call ends'])
     expect(within(dialog).getByText('The phone system’s standard decides both.')).toBeInTheDocument()
   })
 
@@ -274,7 +276,7 @@ describe('"When someone calls" in Edit user', () => {
     const { routes, s } = backend({ puts, preview: (b) => ({ problems: [], notes: [], view: b.call_rules?.ring_seconds ? { ...lift, own: b.call_rules, engine_ring_seconds: null, ring_source: 'user' } : lift }) })
     renderApp(<UsersPage />, { routes })
     const dialog = await edit('Elevator')
-    expect(within(dialog).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Not set here (the phone system has 120 seconds)')
+    expect(within(dialog).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Not set (phone has 120 s)')
     expect(within(dialog).getByText('The phone system has 120 seconds for this phone; it is not set here.')).toBeInTheDocument()
     expect(within(dialog).getByText(/This is a safety line: the organization’s and the site’s settings never apply to it/)).toBeInTheDocument()
     expect(within(dialog).getByText('A safety line keeps what the phone system has; the organization and site settings never apply to it.')).toBeInTheDocument()
@@ -299,9 +301,6 @@ describe('"When someone calls" in Edit user', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(puts).toHaveLength(1))
     expect(puts[0].users!['u-pat'].call_rules).toEqual({ busy: { user: 'u-ada' } })
-    const bare: Draft = { ...DRAFT, users: { ...DRAFT.users!, 'u-pat': { ...DRAFT.users!['u-pat'], call_rules: { no_answer: GENERAL } } } }
-    const again = backend({ draft: bare, puts })
-    renderApp(<UsersPage />, { routes: again.routes })
   })
 
   it('writes no call settings at all when the person had none and sets none', async () => {
@@ -358,7 +357,8 @@ describe('"When nobody answers" on Call flows', () => {
     const { routes } = backend({ rules })
     renderApp(<CallFlowsPage />, { routes })
     const card = await screen.findByRole('region', { name: 'When nobody answers' })
-    expect(await within(card).findByText('Calls ring for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    expect(await within(card).findByText('calls ring for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    expect(within(card).queryByText(/Why:/)).toBeNull()                                  // it is the organization's own setting: nothing to explain
     expect(within(card).getByText('For everyone with no setting of their own:')).toBeInTheDocument()
     expect(within(card).getByRole('combobox', { name: 'Ring for' })).toHaveValue('custom')
     expect(within(card).getByRole('spinbutton', { name: 'Seconds to ring' })).toHaveValue(25)
@@ -388,9 +388,9 @@ describe('"When nobody answers" on Call flows', () => {
     const { routes, s } = backend({ rules, puts, part: 'call_rules', preview: (b) => ({ problems: [], notes: [], layer: layer({ sentence: { text: `Calls ring for ${b.call_rules?.ring_seconds} seconds, then go to the General mailbox.`, seconds: 25, warning: '' } }) }) })
     const { calls } = renderApp(<CallFlowsPage />, { routes })
     const card = await screen.findByRole('region', { name: 'When nobody answers' })
-    await within(card).findByText('Calls ring for 30 seconds, then go to their own voicemail.')
-    expect(within(card).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Use the standard time (30 seconds)')
-    expect(within(card).getByRole('combobox', { name: 'If they don’t answer' })).toHaveDisplayValue('Their own voicemail, if they have one (the standard)')
+    await within(card).findByText('calls ring for 30 seconds, then go to their own voicemail.')
+    expect(within(card).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Standard: 30 seconds')
+    expect(within(card).getByRole('combobox', { name: 'If they don’t answer' })).toHaveDisplayValue('Their own voicemail (standard)')
     expect(within(card).queryByRole('option', { name: 'Their voicemail' })).toBeNull()                   // that is the standard here: a default has no "their own" to name
     await userEvent.selectOptions(within(card).getByRole('combobox', { name: 'Ring for' }), 'custom')
     const secs = within(card).getByRole('spinbutton', { name: 'Seconds to ring' })
@@ -398,7 +398,7 @@ describe('"When nobody answers" on Call flows', () => {
     await userEvent.type(secs, '25')
     await userEvent.selectOptions(within(card).getByRole('combobox', { name: 'If they don’t answer' }), 'box')
     await userEvent.selectOptions(within(card).getByRole('combobox', { name: 'Which box' }), 'general')
-    expect(await within(card).findByText('Calls ring for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    expect(await within(card).findByText('calls ring for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
     await waitFor(() => expect(asked(s)).toEqual({ scope: 'organization', call_rules: { ring_seconds: 25, no_answer: GENERAL } }))
     await userEvent.click(within(card).getByRole('button', { name: 'Save and put on the phones' }))
     expect(await screen.findByText(/The change to the unanswered-call setting is on the phones/, undefined, { timeout: 3000 })).toBeInTheDocument()
@@ -413,7 +413,7 @@ describe('"When nobody answers" on Call flows', () => {
     const { routes } = backend({ rules, puts, waiting: ['menus', 'call_rules'] })
     const { calls } = renderApp(<CallFlowsPage />, { routes })
     const card = await screen.findByRole('region', { name: 'When nobody answers' })
-    await within(card).findByText('Calls ring for 25 seconds, then go to the General mailbox.')
+    await within(card).findByText('calls ring for 25 seconds, then go to the General mailbox.')
     await userEvent.selectOptions(within(card).getByRole('combobox', { name: 'Ring for' }), 'custom')
     await waitFor(() => expect(within(card).getByRole('button', { name: 'Save and put on the phones' })).toHaveAttribute('aria-disabled', 'false'))
     await userEvent.click(within(card).getByRole('button', { name: 'Save and put on the phones' }))
@@ -470,9 +470,9 @@ describe('a site’s own setting on Sites', () => {
     const { routes, s } = backend({ draft, rules, puts, part: 'site_call_rules', preview: (b) => ({ problems: [], notes: [], layer: layer({ ring_source: 'site', sentence: { text: `Calls ring for ${b.call_rules?.ring_seconds} seconds, then go to the General mailbox.`, seconds: 40, warning: '' } }) }) })
     const { calls } = renderApp(<SitesPage />, { routes: { ...routes, [`GET ${B}/emergency`]: { locations: [], requests: [], numbers: [] } } })
     expect(await screen.findByText('Same as the organization')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Change when nobody answers at Main office' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit when nobody answers at Main office' }))
     const dialog = await screen.findByRole('dialog', { name: 'Main office: when nobody answers' })
-    expect(within(dialog).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Same as the organization (25 seconds)')
+    expect(within(dialog).getByRole('combobox', { name: 'Ring for' })).toHaveDisplayValue('Organization: 25 seconds')
     expect(within(dialog).getByText('For people here with no setting of their own:')).toBeInTheDocument()
     await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'custom')
     const secs = within(dialog).getByRole('spinbutton', { name: 'Seconds to ring' })
@@ -493,6 +493,178 @@ describe('a site’s own setting on Sites', () => {
     renderApp(<SitesPage />, { routes: { ...routes, [`GET ${B}/emergency`]: { locations: [], requests: [], numbers: [] } }, me })
     expect(await screen.findByText('Its own setting')).toBeInTheDocument()
     expect(screen.getByText('Calls ring for 40 seconds, then go to their own voicemail.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Change when nobody answers/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /when nobody answers/ })).toBeNull()
+  })
+})
+
+
+// ---- the review's findings (wave 2) ----
+
+describe('the sentence is never left standing for a form it no longer describes', () => {
+  it('says what is missing instead of the last good sentence, and the sentence returns when the form is whole', async () => {
+    const { routes } = backend()
+    renderApp(<UsersPage />, { routes })
+    const dialog = await edit()
+    expect(within(dialog).getByText('Calls ring here for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'user')
+    expect(within(dialog).getByText('Choose who the call rings to see what happens.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/then go to the General mailbox/)).toBeNull()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'inherit')
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'custom')
+    const secs = within(dialog).getByRole('spinbutton', { name: 'Seconds to ring' })
+    await userEvent.clear(secs)
+    expect(within(dialog).getByText('Fix the ring time to see what happens.')).toBeInTheDocument()
+    await userEvent.type(secs, '500')
+    expect(within(dialog).getByText('Fix the ring time to see what happens.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Calls ring here for/)).toBeNull()
+    await userEvent.clear(secs)
+    await userEvent.type(secs, '30')
+    expect(await within(dialog).findByText('Calls ring here for 25 seconds, then go to the General mailbox.')).toBeInTheDocument()
+  })
+
+  it('says it can’t check when the answer fails after an earlier one, and does not save the call setting on a guess', async () => {
+    const puts: Draft[] = []
+    let down = false
+    const { routes } = backend({ puts, preview: () => (down ? new Response(JSON.stringify({ detail: 'down' }), { status: 500 }) : { problems: [], notes: [], view: person() }) })
+    renderApp(<UsersPage />, { routes })
+    const dialog = await edit()
+    down = true
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'custom')
+    expect(await within(dialog).findByText('Can’t check this change just now.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Calls ring here for/)).toBeNull()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByText('Can’t check the call settings just now, so nothing was saved. Try again.')).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+    down = false
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(puts).toHaveLength(1))
+  })
+
+  it('waits for the answer to what the form says now before saving, so a setting the phones refuse is not saved', async () => {
+    const puts: Draft[] = []
+    const { routes } = backend({ puts, preview: (b) => (b.call_rules?.no_answer
+      ? new Promise((done) => setTimeout(() => done({ problems: [{ path: 'users.u-pat.call_rules.no_answer', code: 'rule_voicemail_off', message: 'Their voicemail is switched off.' }], notes: [], view: person() }), 800))
+      : { problems: [], notes: [], view: person() }) })
+    renderApp(<UsersPage />, { routes })
+    const dialog = await edit()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'own-voicemail')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))            // before the answer is in
+    expect(await within(dialog).findByText('Their voicemail is switched off.', undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+    expect(within(dialog).getByText('Fix the call settings, then save.')).toBeInTheDocument()
+  })
+})
+
+describe('where the keyboard goes when Save is refused', () => {
+  it('goes to the field the problem is in: the ring time, then the missing choice, then the choice the phones refuse', async () => {
+    const { routes } = backend({ preview: (b) => ({ problems: b.call_rules?.no_answer && 'voicemail' in b.call_rules.no_answer ? [{ path: 'p', code: 'rule_voicemail_off', message: 'No.' }] : [], notes: [], view: person() }) })
+    renderApp(<UsersPage />, { routes })
+    const dialog = await edit()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'custom')
+    const secs = within(dialog).getByRole('spinbutton', { name: 'Seconds to ring' })
+    await userEvent.clear(secs)
+    await userEvent.type(secs, '500')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(secs).toHaveFocus())
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'inherit')
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'user')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'Which extension' })).toHaveFocus())
+    expect(within(dialog).getByRole('combobox', { name: 'Which extension' })).toBeInvalid()
+    expect(within(dialog).getByText('Choose who the call rings.')).toBeInTheDocument()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'If they don’t answer' }), 'own-voicemail')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(within(dialog).getByRole('combobox', { name: 'If they don’t answer' })).toHaveFocus())
+  })
+})
+
+describe('the review’s finds in the pieces', () => {
+  it('a ring time that differs is a change to save', () => {
+    expect(sameForm({ custom: true, ring: '25', kind: 'inherit', target: '' }, { custom: true, ring: '30', kind: 'inherit', target: '' })).toBe(false)
+  })
+
+  const props = { id: 'x', form: { custom: false, ring: '', kind: 'inherit' as const, target: '' }, onChange: () => {}, fresh: true, failed: false, tried: false }
+  const kindsIn = (draft: Draft, scope: 'user' | 'site' | 'organization') => {
+    const { unmount } = render(<CallRulesFields {...props} draft={draft} scope={scope} self="u-pat" preview={{ problems: [], notes: [], view: person() }} />)
+    const out = within(screen.getByRole('combobox', { name: 'If they don’t answer' })).getAllByRole('option').map((o) => o.textContent)
+    unmount()
+    return out
+  }
+  it('offers a kind only when there is something to choose from, and "their voicemail" only for a person', () => {
+    const alone: Draft = { version: 1, sites: { s1: SITE }, users: { 'u-pat': DRAFT.users!['u-pat'] } }
+    expect(kindsIn(alone, 'user').slice(1)).toEqual(['Their voicemail', 'The call ends'])      // no other person, box, ring group or menu to choose
+    expect(kindsIn({ ...alone, boxes: DRAFT.boxes }, 'user')).toContain('A shared voicemail box')
+    expect(kindsIn({ ...alone, groups: DRAFT.groups }, 'user')).toContain('A ring group')
+    expect(kindsIn({ ...alone, menus: DRAFT.menus }, 'user')).toContain('A menu')
+    expect(kindsIn(DRAFT, 'user')).toContain('Another extension')
+    expect(kindsIn(DRAFT, 'site')).not.toContain('Their voicemail')
+    expect(kindsIn(DRAFT, 'organization')).not.toContain('Their voicemail')
+  })
+
+  it('names a box that is not a shared one (a person’s voicemail) when it is the chosen target', () => {
+    const form = { custom: false, ring: '', kind: 'box' as const, target: 'u-ada' }
+    render(<CallRulesFields {...props} form={form} draft={DRAFT} scope="user" self="u-pat" preview={{ problems: [], notes: [], view: person() }} />)
+    expect(within(screen.getByRole('combobox', { name: 'Which box' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose…', 'General mailbox', 'Office voicemail', 'Ada Front’s voicemail'])
+  })
+})
+
+describe('a site and an organization default', () => {
+  it('a site never offers "their voicemail" when the organization sets where calls go', async () => {
+    const { routes } = backend({ draft: DRAFT, rules: view({ site_views: { s1: layer({ inherited: INHERITED }) } }) })
+    renderApp(<SitesPage />, { routes: { ...routes, [`GET ${B}/emergency`]: { locations: [], requests: [], numbers: [] } } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit when nobody answers at Main office' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Main office: when nobody answers' })
+    const where = within(dialog).getByRole('combobox', { name: 'If they don’t answer' })
+    expect(within(where).queryByRole('option', { name: 'Their voicemail' })).toBeNull()
+    expect(within(where).getAllByRole('option')[0]).toHaveTextContent('Organization: the General mailbox')
+  })
+
+  it('a person who may only look has no button for a site’s setting', async () => {
+    const { routes } = backend({ draft: DRAFT })
+    const me = meWith({ ...OWNER, capabilities: ['vox.phone_system.view'] })
+    renderApp(<SitesPage />, { routes: { ...routes, [`GET ${B}/emergency`]: { locations: [], requests: [], numbers: [] } }, me })
+    expect(await screen.findByText('Same as the organization')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /when nobody answers/ })).toBeNull()
+  })
+
+  it('an answer that arrives after a newer question is ignored', async () => {
+    const { routes } = backend({ preview: (b) => {
+      const text = `Calls ring here for ${b.call_rules?.ring_seconds ?? 25} seconds, then go to the General mailbox.`
+      const answer = { problems: [], notes: [], view: person({ sentence: { text, seconds: 25, warning: '' } }) }
+      return b.call_rules?.ring_seconds === 20 ? new Promise((done) => setTimeout(() => done(answer), 900)) : answer
+    } })
+    renderApp(<UsersPage />, { routes })
+    const dialog = await edit()
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Ring for' }), 'custom')
+    const secs = within(dialog).getByRole('spinbutton', { name: 'Seconds to ring' })
+    await userEvent.clear(secs)
+    await userEvent.type(secs, '20')                                  // a slow answer is on its way...
+    await new Promise((r) => setTimeout(r, 400))
+    await userEvent.clear(secs)
+    await userEvent.type(secs, '30')                                  // ...and a newer question gets its answer first
+    expect(await within(dialog).findByText('Calls ring here for 30 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 1200))
+    expect(within(dialog).getByText('Calls ring here for 30 seconds, then go to the General mailbox.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/for 20 seconds/)).toBeNull()
+  })
+})
+
+describe('a default that would write over settings made by hand', () => {
+  const replaces = [{ user: 'u-ada', name: 'Ada Front', extension: '100', was: 'rings 25 seconds, unanswered calls go to 102' }]
+  it('lists the phones, and does not save until the person agrees to that list', async () => {
+    const puts: Draft[] = []
+    const rules = view({ organization: null, organization_view: layer({ inherited: { ring_seconds: 30, ring_source: null, no_answer: null } }) })
+    const { routes } = backend({ rules, puts, part: 'call_rules', preview: (b) => ({ problems: [], notes: [], layer: layer(), replaces: b.call_rules ? replaces : [] }) })
+    renderApp(<CallFlowsPage />, { routes })
+    const card = await screen.findByRole('region', { name: 'When nobody answers' })
+    await userEvent.selectOptions(await within(card).findByRole('combobox', { name: 'Ring for' }), 'custom')
+    const box = await within(card).findByRole('group', { name: 'Phones this would change' })
+    expect(within(box).getByText('Ada Front (100): rings 25 seconds, unanswered calls go to 102')).toBeInTheDocument()
+    await userEvent.click(within(card).getByRole('button', { name: 'Save and put on the phones' }))
+    expect(await within(card).findByText('Tick the box to replace what is set by hand, or change the setting.')).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+    await userEvent.click(within(box).getByRole('checkbox', { name: 'Replace them and put this on the phones' }))
+    await userEvent.click(within(card).getByRole('button', { name: 'Save and put on the phones' }))
+    await waitFor(() => expect(puts).toHaveLength(1))
   })
 })

@@ -186,6 +186,32 @@ def proofs() -> None:
         return d
     U = lambda ext: {"user": key[ext]}          # noqa: E731
 
+    # ---- 13: "their voicemail" chosen over a default replaces a forward set by hand, and clearing it leaves the extension as it was ----
+    def proof13() -> None:
+        columns13 = ("call_timeout", "forward_no_answer_enabled", "forward_no_answer_destination", "forward_busy_enabled", "forward_busy_destination")
+        lit = lambda v: "null" if v is None else repr(v)          # noqa: E731
+        was13 = {c: ext_row("106").get(c) for c in columns13}
+        sql_edit("106", "forward_no_answer_enabled = true, forward_no_answer_destination = '103', forward_busy_enabled = true, forward_busy_destination = '*99103'")
+        org13 = {"ring_seconds": 10, "no_answer": {"voicemail": "general"}}
+        try:
+            publish(doc(org=org13, boxes={"general": general}), "proof 13: the organization's default over a forward set by hand")
+            c = call("default-over-hand-forward", "106")
+            say(13, "the organization's default (the General mailbox) replaces the forward to 103 set by hand on 106: the General mailbox answers", box_answered(c, "9901"), c["outcome"])
+            publish(doc({"106": {"no_answer": {"voicemail": key["106"]}}}, org=org13, boxes={"general": general}), "proof 13: their own voicemail over the default")
+            got13 = columns("106", "forward_no_answer_destination", "forward_busy_destination")
+            c = call("own-voicemail-over-default", "106")
+            say(13, "'their voicemail' chosen over the default is written (forward to *99106): 106's own box answers, not the General mailbox and not 103",
+                box_answered(c, "106") and got13["forward_no_answer_destination"] == "*99106", {"outcome": c["outcome"], "columns": got13})
+            publish(doc(), "proof 13: cleared")
+            after13 = columns("106", "forward_no_answer_destination", "forward_busy_destination")
+            say(13, "cleared: the forward is no longer the default's or the opt-out's (what held what was written goes back)", after13["forward_no_answer_destination"] not in ("*99106", "*999901"), after13)
+        finally:
+            sql_edit("106", ", ".join(f"{c} = {lit(was13[c])}" for c in columns13))
+        say(13, "the extension is as it was before the proof", {c: ext_row("106").get(c) for c in columns13} == was13, {c: ext_row("106").get(c) for c in columns13})
+
+    if os.environ.get("VOX_CRR_ONLY") == "13":          # a re-run of this one proof (the review's finding), after the full run has been made
+        proof13()
+        return
     start_rows = {e: ext_row(e) for e in key}
     start_prints = fingerprint()
     # ---- 9: Hickory's first publish writes zero rows ----
@@ -341,6 +367,8 @@ def proofs() -> None:
     got = columns("104", "call_timeout", "forward_all_enabled", "forward_all_destination")
     say(11, "the publish puts the named column back (10) and leaves the one nobody named (a person's own forward all) alone", str(got["call_timeout"]) == "10" and got["forward_all_destination"] == "103", got)
     sql_edit("104", "forward_all_enabled = null, forward_all_destination = null")
+    publish(doc(), "back to the replayed domain's own document")
+    proof13()
     publish(doc(), "back to the replayed domain's own document")
     # 12: boxes
     publish(doc(boxes={"general": general, "sales": {"name": "Sales", "email": None, "number": 9902}}), "proof 12: two shared boxes")

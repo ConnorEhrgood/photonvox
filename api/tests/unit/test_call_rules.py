@@ -124,7 +124,11 @@ def test_everyones_calls_going_to_one_person_does_not_send_that_persons_back_to_
 def test_only_what_differs_from_fusionpbx_is_in_the_plan_and_an_explicit_value_always_is():
     assert calls.plan_calls(D(**{f"users__{ADA}__call_rules": {"ring_seconds": 30}}), ADA) == {"ring_seconds": 30}
     own = D(**{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}}})
-    assert calls.plan_calls(own, ADA) == {}                                   # their own box, which is on: nothing to write
+    assert calls.plan_calls(own, ADA) == {}                                   # their own box, which is on, with nothing above to opt out of: nothing to write
+    over = D(call_rules={"no_answer": GENERAL}, **{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}}})
+    assert calls.plan_calls(over, ADA) == {"no_answer": "voicemail:100", "busy": "voicemail:100", "offline": "voicemail:100"}     # chosen over the organization's: written
+    part = D(call_rules={"busy": GENERAL}, **{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}}})
+    assert calls.plan_calls(part, ADA) == {"busy": "voicemail:100"}               # only the kind the opt-out is over (the organization says nothing for the others)
     assert calls.plan_calls(D(**{f"users__{CY}__call_rules": {"offline": {"voicemail": CY}}}), CY) == {"offline": "voicemail:200"}   # not the annex's own behavior: it hangs up
     assert calls.plan_calls(D(**{f"users__{ADA}__call_rules": {"no_answer": {"voicemail": ADA}, "offline": {"voicemail": ADA}}}), ADA) == {}
     full = D(**{f"users__{ADA}__call_rules": {"ring_seconds": 12, "no_answer": {"user": PAT}, "busy": {"group": "office"}, "offline": {"menu": "main"}}})
@@ -326,7 +330,8 @@ def test_the_contracts_call_rules_sample_is_publishable_and_says_what_it_means()
     d = PhoneSystem.model_validate(sample)
     assert problems(d, VALID) == []
     by = {x["user"]: x.get("calls") for x in compile_plan(d, CTX)["extensions"]}
-    assert by[ADA] == {"ring_seconds": 25}                       # the opt-out is whole: their own voicemail is what FusionPBX does, for busy and offline too
+    own = "voicemail:100"
+    assert by[ADA] == {"ring_seconds": 25, "no_answer": own, "busy": own, "offline": own}      # the opt-out is whole, busy and offline too, and written: it replaces what is there
     assert by[BEN] == {"ring_seconds": 15, "no_answer": "extension:100", "busy": "extension:100", "offline": "voicemail_box:general"}
     general = "voicemail_box:general"
     assert by[PAT] == {"ring_seconds": 25, "no_answer": general, "busy": general, "offline": general}      # the site's busy rule names Pat, so it is not Pat's
@@ -420,6 +425,8 @@ def test_who_follows_the_default_who_has_their_own_and_which_safety_lines_keep_w
     v = calls.layer_view(d)
     assert (v["keep"], v["own"], v["follow"]) == ([ADA], [BEN, PAT], [CY])           # an empty block of rules is no setting of their own
     assert calls.layer_view(d, S2)["follow"] == [CY]
+    ring = calls.layer_view(D(**{f"users__{CY}__call_rules": {"ring_seconds": 20}}))
+    assert (ring["own"], CY in ring["follow"]) == ([CY], False)                      # a ring time alone is a setting of their own
 
 
 def test_a_persons_view_says_whether_they_are_a_safety_line_and_what_they_get_with_nothing_of_their_own():
@@ -449,3 +456,4 @@ def test_a_sentence_is_said_even_for_a_rule_that_names_something_that_is_not_the
     assert calls.sentence(person, ADA)["text"] == "Calls ring here for 30 seconds, then ring someone who is not there."
     assert calls.layer_view(box)["sentence"]["text"].endswith("then go to a voicemail box that is not there.")
     assert calls.offline_words(box, ADA) == "go to a voicemail box that is not there"
+    assert calls.plan_calls(person, ADA)["no_answer"] == "hangup"            # reading the plan never fails on it (a problem stops the publish, not this)

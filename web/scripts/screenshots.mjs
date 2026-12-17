@@ -85,7 +85,7 @@ const PHONE_SYSTEM = {
   boxes: { general: { name: 'General mailbox', email: 'office@example.com' } } },
   problems: [], drift: { checked_at: new Date().toISOString(), changed: 0, missing: 0, extra: [] },
 }
-const CR = callRulesFixtures(PHONE_SYSTEM)                           // "When someone calls" and "When nobody answers" (BUILD-LOG 2026-12-18)
+const CR = callRulesFixtures(PHONE_SYSTEM)                           // "When someone calls" and "When nobody answers" (BUILD-LOG 2026-12-17)
 const UA = usersAutoFixtures(PHONE_SYSTEM)                            // a user's change putting itself on the phones (BUILD-LOG 2026-12-14)
 const UF = usersFlowFixtures(PHONE_SYSTEM)                            // adding, editing and removing one user (BUILD-LOG 2026-12-13)
 const ver = (number, state, o = {}) => ({ number, state, note: '', error: '', created_by: 'Tom Tech', created_at: '2026-11-13T12:00:00Z',
@@ -234,7 +234,7 @@ const PAGES = [
   ['users-flow-remove-original', '/org/cedar-works/users', 'owner', ['Remove Ada Front', ['wait', 300]], {}, UF.removeOriginal],
   ['users-flow-add-phone', '/org/cedar-works/phones/add?site=s1&user=u-102', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF']], {},
     { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
-  // Call handling (BUILD-LOG 2026-12-18): "When someone calls" in Edit user (the organization's setting followed, Pat's own, a choice the phones would refuse, the Elevator, and the change put on
+  // Call handling (BUILD-LOG 2026-12-17): "When someone calls" in Edit user (the organization's setting followed, Pat's own, a choice the phones would refuse, the Elevator, and the change put on
   // the phones), "When nobody answers" on Call flows (alone, with people who have their own, going out, and asked about other waiting changes), and a site's own.
   ['calls-edit-inherit', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editInherit],
   ['calls-edit-own', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 600], ['scroll']], {}, CR.editOwn],
@@ -242,6 +242,7 @@ const PAGES = [
     ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'office'], ['wait', 800], ['scroll']], {}, CR.editInherit],
   ['calls-edit-problem', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'If they don’t answer', 'own-voicemail'], ['wait', 400],
     ['click', 'checkbox', 'Their voicemail box answers'], ['wait', 800], ['scroll']], {}, CR.editInherit],
+  ['calls-edit-incomplete', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'If they don’t answer', 'user'], ['wait', 800], ['scroll']], {}, CR.editInherit],
   ['calls-edit-elevator', '/org/cedar-works/users', 'owner', ['Edit Elevator', ['wait', 600], ['scroll']], {}, CR.editLift],
   ['calls-edit-done', '/org/cedar-works/users', 'owner', ['Edit Pat Pastor', ['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '20'],
     ['select', 'If they don’t answer', 'box'], ['select', 'Which box', 'office'], ['wait', 800], ['scroll'], ['clicklast', 'button', 'Save'], ['wait', 600]], {}, CR.editDone],
@@ -256,7 +257,7 @@ const PAGES = [
   ['calls-org-others', '/org/cedar-works/call-flows', 'owner', [['wait', 400], ['select', 'Ring for', 'custom'], ['fill', 'Seconds to ring', '25'], ['wait', 800],
     ['clicklast', 'button', 'Save and put on the phones'], ['wait', 600]], {}, CR.orgOthers],
   ['calls-sites', '/org/cedar-works/sites', 'owner', [['wait', 600]], {}, CR.sites],
-  ['calls-site-dialog', '/org/cedar-works/sites', 'owner', ['Change when nobody answers at Main office', ['wait', 600]], {}, CR.sites],
+  ['calls-site-dialog', '/org/cedar-works/sites', 'owner', ['Edit when nobody answers at Main office', ['wait', 600]], {}, CR.sites],
   ['users', '/users', 'owner'], ['numbers', '/numbers', 'owner'], ['call-flows', '/call-flows', 'owner'], ['menu-form', '/call-flows', 'owner', 'Change main'], ['setup-wizard', '/overview', 'owner', 'Start again from a template'], ['platform-911', '/platform/911', 'staff'],
   // The browser softphone (docs/A1-PLAN.md §13.6): [name, route, who, clicks, scenario, fixtures]. A click is a button's name, or
   // ['fill', label, text], or ['wait', ms].

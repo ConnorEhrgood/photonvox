@@ -68,8 +68,8 @@ export function SitesPage({ only, status }: { only?: string; status?: ReactNode 
                     <td data-label="Phones">{inDraft ? <>911 shows {inDraft.emergency_number}<br /><small className="ph-hint">calls show {inDraft.caller_id}</small></> : '—'}</td>
                     <td data-label="When nobody answers">{inDraft && rules.data?.site_views[s.id]
                       ? <>{rules.data.sites[s.id] ? 'Its own setting' : 'Same as the organization'}<br /><small className="ph-hint">{rules.data.site_views[s.id].sentence.text}</small>
-                        {build && current && reaches(current.scope, s.id) && <><br /><button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Change when nobody answers at ${s.name}`}
-                          disabled={uc.working} onClick={() => { uc.reset(); setCalling(s) }}>Change</button></>}</>
+                        {build && current && reaches(current.scope, s.id) && <><br /><button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Edit when nobody answers at ${s.name}`}
+                          disabled={uc.working} onClick={() => { uc.reset(); setCalling(s) }}>Edit</button></>}</>
                       : '—'}</td>
                     <td data-label="">{build && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Set up ${s.name} for phones`} onClick={() => setSetup(s)}>
                       {inDraft ? 'Change' : 'Set up for phones'}</button>}</td>

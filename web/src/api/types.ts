@@ -457,8 +457,12 @@ export interface CallRulesView {
   site_views: Record<string, CallLayer>
   users: Record<string, CallPerson>
   /** The phones the next publish would change, in words. */
-  changes: { user: string; name: string; extension: string; before: string; after: string }[]
+  changes: { user: string; name: string; extension: string; before: string; after: string; set_by_hand: string[] }[]
 }
 /** POST /phone-system/call-rules/preview: what a setting would do before it is saved. `problems` stop publishing and are what this change would add; `notes` do not. */
 export interface CallPreviewBody { scope: 'user' | 'site' | 'organization'; key?: string; call_rules: CallRules | null; voicemail?: boolean }
-export interface CallPreview { problems: Problem[]; notes: Problem[]; view?: CallPerson; layer?: CallLayer }
+/** `replaces` (a default, on a phone system taken over in place): the phones whose hand-set ring time or forward the new default would write over, and what each has now. */
+export interface CallPreview {
+  problems: Problem[]; notes: Problem[]; view?: CallPerson; layer?: CallLayer
+  replaces?: { user: string; name: string; extension: string; was: string }[]
+}

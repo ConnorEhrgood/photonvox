@@ -8,7 +8,7 @@ import { ChangeStatus, type UserChange } from '../components/userChange'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { phone } from '../lib/format'
 import { directNumbers, emailProblem, extensionProblem, nameProblem, newUserKey, nextExtension, voicemailUses, withDirect } from '../lib/users'
-import { formOf, formProblem, rulesOf } from '../lib/callrules'
+import { formOf, formProblem, rulesOf, sameForm } from '../lib/callrules'
 import { useCallPreview } from '../lib/useCallPreview'
 import { useLoad } from '../lib/useLoad'
 
@@ -177,15 +177,17 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
   const [direct, setDirect] = useState(user.direct_number ?? '')
   const [voicemail, setVoicemail] = useState(user.voicemail !== false)
   const [tried, setTried] = useState(false)
+  const [noCheck, setNoCheck] = useState(false)
   const { current } = useTenant()
   // "When someone calls": the person's own ring time and where a call goes when nobody answers. The API says what the form's settings would do (its sentence is made by the
   // same resolution the phones are built from), and what would stop them going to the phones.
   const [calls, setCalls] = useState(() => formOf(user.call_rules, id))
   const callsProblem = formProblem(calls)
+  const callsDirty = !sameForm(calls, formOf(user.call_rules, id))
   const newRules = callsProblem ? null : rulesOf(calls, user.call_rules, id)
   const preview = useCallPreview(`/tenants/${current!.id}`, 'user', id, newRules, voicemail, !!callsProblem)
   const callsRef = useRef<HTMLFieldSetElement>(null)
-  const callsBlocked = !!callsProblem || (preview.fresh && (preview.preview?.problems.length ?? 0) > 0)
+  const callsBlocked = !!callsProblem || (callsDirty && preview.fresh && (preview.preview?.problems.length ?? 0) > 0)
   const problem = { name: nameProblem(name), email: emailProblem(email) }
   const first = problem.name ? nameRef : problem.email ? emailRef : null
   const numbers = [...new Set([...directNumbers(draft, id), ...(user.direct_number ? [user.direct_number] : [])])].sort()
@@ -201,8 +203,17 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
     if (saving) return
     if (uses.length) { setTried(true); voicemailRef.current?.focus(); return }
     if (first) { setTried(true); first.current?.focus(); return }
-    // A call setting that is not complete, or that the phones would refuse, is said here and not saved.
-    if (callsBlocked) { setTried(true); callsRef.current?.querySelector('select')?.focus(); return }
+    // A call setting that is not complete, or that the phones would refuse, is said here and not saved. The answer for what the form says now is waited for: a setting
+    // the phones would refuse is never saved on a guess (a change typed a moment ago, or an answer that did not come).
+    setNoCheck(false)
+    const answer = callsProblem || !callsDirty ? null : await preview.check()           // settings left as they were are not asked about again
+    if (!callsProblem && callsDirty && !answer) { setNoCheck(true); return }
+    if (callsProblem || (answer?.problems.length ?? 0) > 0) {
+      setTried(true)
+      // To the field the problem is about: the one marked, else the first.
+      window.setTimeout(() => (callsRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? callsRef.current?.querySelector<HTMLElement>('select'))?.focus(), 0)
+      return
+    }
     const { email: _email, call_rules: _rules, ...rest } = withDirect({ ...user, name: name.trim(), voicemail }, direct)
     await uc.start({
       verb: 'edit', key: id, name: name.trim(), extension: user.extension,
@@ -239,7 +250,7 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
           <small className="ph-hint">This applies when someone calls this person directly. Ring groups use their own time.</small>
         </fieldset>
         <p className="ph-hint">Saving puts the change on the phones.</p>
-        <ErrorText>{view?.kind === 'refused' ? view.error : tried && first ? 'Fix the marked fields, then save.' : tried && callsBlocked ? 'Fix the call settings, then save.' : null}</ErrorText>
+        <ErrorText>{view?.kind === 'refused' ? view.error : tried && first ? 'Fix the marked fields, then save.' : noCheck ? 'Can’t check the call settings just now, so nothing was saved. Try again.' : tried && callsBlocked ? 'Fix the call settings, then save.' : null}</ErrorText>
         <div className="ph-modal-footer">
           <button type="button" className="ph-btn ph-btn-ghost" onClick={onClose}>Cancel</button>
           <button type="submit" ref={submitRef} className="ph-btn" aria-disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>

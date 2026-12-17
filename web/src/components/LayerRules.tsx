@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useOrgPath } from '../auth/TenantContext'
@@ -46,6 +46,9 @@ export function LayerRules({ id, scope, site, label, draft, view, base, canEdit,
   const layer = scope === 'organization' ? view.organization_view : view.site_views[site!]
   const [form, setForm] = useState(() => formOf(saved))
   const [tried, setTried] = useState(false)
+  const [unsaid, setUnsaid] = useState<string | null>(null)
+  const [agreed, setAgreed] = useState('')
+  const fields = useRef<HTMLFieldSetElement>(null)
   const problem = formProblem(form)
   const dirty = !sameForm(form, formOf(saved))
   const rules = problem ? null : rulesOf(form, saved)
@@ -54,9 +57,24 @@ export function LayerRules({ id, scope, site, label, draft, view, base, canEdit,
   const first = { problems: [], notes: [], layer }
   const answer = dirty ? asked.preview : first
   const fresh = dirty ? asked.fresh : true
-  const blocked = !!problem || (dirty && asked.fresh && (asked.preview?.problems.length ?? 0) > 0)
+  // Phones set up by hand that this would write over: said first, and the person agrees to that list (a different list is a new question).
+  const replaces = dirty && asked.fresh ? (asked.preview?.replaces ?? []) : []
+  const listed = JSON.stringify(replaces)
+  const refused = (p: { problems: unknown[] } | null) => !!problem || (p !== null && p.problems.length > 0)
+  const blocked = refused(dirty && asked.fresh ? asked.preview : null)
   const go = async () => {
-    if (blocked || !dirty) { setTried(true); return }
+    setUnsaid(null)
+    if (!dirty) { setTried(true); return }
+    // Save waits for the answer to what the form says now: a setting the phones would refuse is not saved on a guess.
+    const p = problem ? null : await asked.check()
+    if (!problem && !p) { setUnsaid('Can’t check this change just now, so it was not saved. Try again.'); return }
+    const need = (p?.replaces ?? []).length > 0 && agreed !== JSON.stringify(p?.replaces ?? [])
+    if (refused(p) || need) {
+      setTried(true)
+      const at = fields.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? fields.current?.querySelector<HTMLElement>('select')
+      at?.focus()
+      return
+    }
     await uc.start({
       verb: 'edit', key: '', name: label, extension: '', rules: { part: scope === 'organization' ? 'call_rules' : 'site_call_rules' },
       save: () => save((d) => (scope === 'organization' ? { ...d, call_rules: rules } : { ...d, sites: { ...d.sites, [site!]: { ...d.sites![site!], call_rules: rules } } })),
@@ -65,9 +83,16 @@ export function LayerRules({ id, scope, site, label, draft, view, base, canEdit,
   return (
     <div>
       {!canEdit && <p className="ph-hint">{scope === 'organization' ? 'Only an owner or an admin of the whole organization changes this.' : 'You can’t change the settings of this site.'}</p>}
-      <fieldset disabled={!canEdit || uc.working} className="pv-layer-fields">
+      <fieldset disabled={!canEdit || uc.working} className="pv-layer-fields" ref={fields}>
         <CallRulesFields id={id} scope={scope} draft={draft} form={form} onChange={setForm} preview={answer} fresh={fresh} failed={asked.failed} tried={tried}
           lead={scope === 'organization' ? 'For everyone with no setting of their own:' : 'For people here with no setting of their own:'} />
+        {replaces.length > 0 && (
+          <div className="pv-cr-replaces" role="group" aria-label="Phones this would change">
+            <p><strong>This writes over settings made by hand on {plural(replaces.length, 'phone')}.</strong> Putting it on the phones replaces what they have now:</p>
+            <ul>{replaces.map((r) => <li key={r.user}>{r.name} ({r.extension}): {r.was}</li>)}</ul>
+            <label className="ph-check"><input type="checkbox" checked={agreed === listed} onChange={(e) => setAgreed(e.target.checked ? listed : '')} /> Replace them and put this on the phones</label>
+          </div>
+        )}
       </fieldset>
       <People layer={answer?.layer ?? layer} view={view} scope={scope} siteNames={siteNames} />
       {canEdit && (
@@ -75,6 +100,8 @@ export function LayerRules({ id, scope, site, label, draft, view, base, canEdit,
           <button type="button" className="ph-btn" aria-disabled={!dirty || blocked || uc.working} onClick={() => void go()}>Save and put on the phones</button>
           {!dirty && <small className="ph-hint">Nothing is changed.</small>}
           {tried && blocked && <small className="ph-error" role="alert">Fix the call settings first.</small>}
+          {tried && !blocked && replaces.length > 0 && agreed !== listed && <small className="ph-error" role="alert">Tick the box to replace what is set by hand, or change the setting.</small>}
+          {unsaid && <small className="ph-error" role="alert">{unsaid}</small>}
         </div>
       )}
     </div>

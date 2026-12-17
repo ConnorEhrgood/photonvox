@@ -79,6 +79,10 @@ def publish(e, document, previous=()):
 
 def test_a_publish_of_the_adopted_document_with_no_new_setting_writes_not_one_row(eng):
     document = json.loads((g.GOLDEN / "docs/hickory-shaped.document.json").read_text())
+    # The build is the frozen one: this test builds over an adoption the same code makes, so without this a change to what the plan writes would move both
+    # sides together and the publish would still write nothing (the frozen files are the contract with the phone system as it is today).
+    frozen = json.loads(g.path("hickory-shaped", "rows").read_text())
+    assert g.rows_of(g.hickory_build(document)) == frozen and g._plain(g.hickory_proof()["adoption"]["meanings"]) == frozen["meanings"]
     before = snapshot(eng)
     first = publish(eng, document)
     total = sum(len(g.hickory_build(document).rows[t]) for t in TABLES)

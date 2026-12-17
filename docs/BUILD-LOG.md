@@ -1428,7 +1428,7 @@ Fixes for the review's 14 confirmed findings; no production, GDMS or deploy. LXC
 - **Tests added.** The site filter of `GET /phone-system/call-rules`; the Dashboard, the extension page and the alert email each with a real rule; readopt refusal; the dry-run's put-backs; sentence boundaries (60/61 seconds, four hops, voicemail off with a rule).
 - **Scratch proofs re-run on the fixed code** (`callrules.py run`, all 12 proofs, real publishes and calls): 39 checks ok, 0 failed, 2 not run (as before: `limit_max` with `!USER_BUSY`, the `*72` code itself). Proof 5's unplugged case now uses distinct rules and is recorded in `results.json` (outcome: 408 at 3.9 s, neither rule applied); proof 10 shows the Elevator staying at 120.
 
-## 2026-12-18 - Call handling wave 2: the screens (branch `callrules/w2`, from main at e680711; not merged, not deployed)
+## 2026-12-17 - Call handling wave 2: the screens (branch `callrules/w2`, from main at e680711; not merged, not deployed)
 
 Edit user's "When someone calls", Call flows' "When nobody answers" (the organization) and a site's own, all through the existing auto-publish flow; Connor's answers (decisions 1 to 10 in `docs/CALL-HANDLING-PLAN.md`) held. Details and the list of what is not here: `docs/ENGINE.md`, "Call handling, wave 2". Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the API suite (`VOX_TEST_PROJECT=photonvox-test-cr2`).
 
@@ -1440,3 +1440,7 @@ Edit user's "When someone calls", Call flows' "When nobody answers" (the organiz
 - **Docs**: `docs/DEPLOY.md` H5 step 7 is the call-handling demo ("set Pat to ring 20 seconds then go to the Office voicemail; call her; do not answer"), with its undo and Hickory's cautions.
 - **Not run**: a real call; the screens against the real API in a browser.
 
+
+## 2026-12-17 - Call handling wave 2: review fixes (branch `callrules/w2`)
+
+The confirmed findings of the wave 2 review, all fixed (details: `docs/ENGINE.md`, "Wave 2 review fixes"). The one high (the organization view and preview listed people and sites the caller may not see) and the 500 on a rule that rings a missing person are fixed with tests; "their voicemail" chosen over a default is now written, proved on a scratch engine (proof 13); a default saved on a phone system taken over in place lists the phones whose hand-set settings it writes over and asks for a tick; Save waits for the preview; the sentence is hidden while the form is incomplete or the answer failed; labels are short enough for a phone; test gaps closed (mutants killed); DEPLOY step 7 and the dates corrected. Not done: the group's own "then" in a group sentence; `routes/phone_system.py` is not in the critical list.

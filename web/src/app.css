@@ -391,13 +391,16 @@
 .pv-cr-target { margin-top: 0.4rem; }
 .pv-cr-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; margin-top: 0.4rem; }
 .pv-cr-sentence { margin: 0.25rem 0 0.1rem; padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius) var(--radius) 0; overflow-wrap: anywhere; }
-.pv-cr-sentence[aria-busy="true"] { opacity: 0.6; }
+.pv-cr-sentence[data-stale] { opacity: 0.6; }
+.pv-cr-unsure { color: var(--text-dim); border-left-color: var(--border); background: transparent; }
+.pv-cr-replaces { border: 1px solid var(--warning, var(--border)); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin: 0.75rem 0; }
+.pv-cr-replaces ul { margin: 0.25rem 0 0.5rem; padding-left: 1.25rem; }
 .pv-cr-lead { color: var(--text-dim); }
 .pv-cr .pv-why, .pv-cr small { display: block; }
 .pv-orgcard { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem 1rem 1rem; margin: 0.5rem 0 1.25rem; max-width: 46rem; }
 .pv-orgcard h3 { margin: 0 0 0.25rem; }
 .pv-orgcard ul { margin: 0.25rem 0 0.75rem; padding-left: 1.25rem; }
-@media (max-width: 640px) { .pv-cr-set .ph-btn, .pv-orgcard .ph-btn { min-height: 44px; } .pv-cr-set select, .pv-cr-set input { min-height: 44px; } }
+@media (max-width: 640px) { .pv-cr .ph-btn, .pv-cr-set .ph-btn, .pv-orgcard .ph-btn { min-height: 44px; } .pv-cr select, .pv-cr input[type="number"], .pv-cr-set select, .pv-cr-set input { min-height: 44px; } }
 .pv-cr .pv-why { margin-top: 0.15rem; } .pv-cr-set > .ph-hint { margin-top: 0.5rem; display: block; }
 .pv-layer-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .pv-orgcard h2 { font-size: 1.15rem; margin: 0 0 0.25rem; }

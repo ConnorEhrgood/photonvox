@@ -97,7 +97,8 @@ def dest(doc: PhoneSystem, o: Outcome) -> str:
     if isinstance(o, ToHangup):
         return "hangup"
     if isinstance(o, ToUser):
-        return f"extension:{doc.users[o.user].extension}"
+        # A rule that rings someone who is not there is a problem the page shows (it stops publishing); reading the plan must not fail on it.
+        return f"extension:{doc.users[o.user].extension}" if o.user in doc.users else "hangup"
     if isinstance(o, ToGroup):
         return f"ring_group:{o.group}"
     if isinstance(o, ToMenu):
@@ -120,10 +121,21 @@ def plan_calls(doc: PhoneSystem, uid: str) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     if e.ring_source is not None:
         out["ring_seconds"] = e.ring_seconds
+    above: Optional[Effective] = None
     for kind in KINDS:
         c = e.choice(kind)
-        if c.outcome is not None and c.source != "site-unreachable" and not _is_built_in(doc, uid, kind, c.outcome):
-            out[kind] = dest(doc, c.outcome)
+        if c.outcome is None or c.source == "site-unreachable":
+            continue
+        if _is_built_in(doc, uid, kind, c.outcome):
+            # "Their own voicemail" is nothing to write, unless the person chose it over a setting from their site or the organization: then it is written,
+            # so on a phone system taken over in place it also replaces a forward someone set by hand (and clearing it puts that back).
+            if c.source != "user":
+                continue
+            if above is None:
+                above = effective_calls(doc.model_copy(update={"users": {**doc.users, uid: doc.users[uid].model_copy(update={"call_rules": None})}}), uid)
+            if above.choice(kind).outcome is None:
+                continue
+        out[kind] = dest(doc, c.outcome)
     return out
 
 

@@ -174,3 +174,22 @@ def test_the_hang_up_dial_plan_comes_with_the_first_rule_that_needs_it_and_goes_
     assert hangups(hickory) == 1 and arow(hickory, "102")["forward_no_answer_destination"] == fusionpbx.HANGUP
     off = adopted_publish(hickory, adopted_doc(), on.manifest)
     assert hangups(hickory) == 0 and off.removed >= 1
+
+
+def test_their_voicemail_chosen_over_a_default_replaces_a_forward_set_by_hand_and_clearing_it_puts_that_back(hickory):
+    """Review finding: the opt-out was dropped as "built in", so on an extension with a hand-set forward it did nothing. It is written now when it is
+    chosen over a setting from the site or the organization; the Elevator keeps its 120 throughout."""
+    zero = adopted_publish(hickory, adopted_doc())
+    adoption_day = {e: arow(hickory, e) for e in ("100", "101", "701")}
+    org = {"ring_seconds": 20, "no_answer": {"user": "u-101"}}
+    on = adopted_publish(hickory, adopted_doc(rules=org), zero.manifest)
+    assert arow(hickory, "100")["forward_no_answer_destination"] == "101" and str(arow(hickory, "100")["call_timeout"]) == "20"          # the default, over the hand-set 102
+    assert arow(hickory, "701") == adoption_day["701"]                                                                                      # a safety line never takes it
+    own = adopted_publish(hickory, adopted_doc(rules=org, user_rules={"u-100": {"no_answer": {"voicemail": "u-100"}}}), on.manifest)
+    got = arow(hickory, "100")
+    assert got["forward_no_answer_enabled"] is True and got["forward_no_answer_destination"] == "*99100" and got["forward_busy_destination"] == "*99100"
+    assert arow(hickory, "701") == adoption_day["701"] and arow(hickory, "101")["forward_no_answer_destination"] is None          # 101 is the one the others ring
+    off = adopted_publish(hickory, adopted_doc(), own.manifest)
+    assert {e: arow(hickory, e) for e in ("100", "101", "701")} == adoption_day
+    again = adopted_publish(hickory, adopted_doc(), off.manifest)
+    assert (again.inserted, again.updated, again.removed) == (0, 0, 0)

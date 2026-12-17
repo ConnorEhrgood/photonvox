@@ -7,7 +7,7 @@ import re
 import secrets
 import string
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
@@ -220,9 +220,32 @@ def _view_of(doc: Document, uid: str, ps: PhoneSystem, built_ins: Dict[str, int]
     u = doc.users[uid]
     engine = _engine_ring(ps, u.extension)
     own = u.call_rules.model_dump(mode="json", exclude_none=True) if u.call_rules is not None else None
+    view = calls.document_view(doc, uid, built_ins[uid], built_ins)
+    # "Not set here": only while nothing sets a ring time for this person (their own, their site's or the organization's); else the next publish writes that one.
     return {"name": u.name, "extension": u.extension, "site": u.site, "voicemail": u.voicemail, "own": own,
-            "engine_ring_seconds": engine if (engine and (u.call_rules is None or u.call_rules.ring_seconds is None)) else None,
-            **calls.document_view(doc, uid, built_ins[uid], built_ins)}
+            "engine_ring_seconds": engine if (engine and view["ring_source"] is None) else None, **view}
+
+
+def _hand_set(ps: PhoneSystem, extension: str, plan: Mapping[str, Any]) -> List[str]:
+    """What the engine holds on an extension of a phone system taken over in place (as it was on the day) for the settings this plan would write over: a ring time
+    that is not the standard 30, and a forward for unanswered or busy calls that someone set by hand in FusionPBX. In words; empty when nothing would be replaced."""
+    a = ps.adoption or {}
+    row = (a.get("rows") or {}).get(f"v_extensions:{(a.get('ids') or {}).get('extension:' + extension)}") or {}
+    out: List[str] = []
+    engine = _engine_ring(ps, extension)
+    if "ring_seconds" in plan and engine is not None and engine != plan["ring_seconds"]:
+        out.append(f"rings {engine} seconds")
+    for kind, words, on, to in (("no_answer", "unanswered calls go to", "forward_no_answer_enabled", "forward_no_answer_destination"),
+                                ("busy", "calls to a busy line go to", "forward_busy_enabled", "forward_busy_destination")):
+        if kind in plan and str(row.get(on)).lower() in ("true", "t", "1") and row.get(to):
+            out.append(f"{words} {row[to]}")
+    return out
+
+
+def _seen(ctx: Ctx, doc: Document, layer: Dict[str, Any]) -> Dict[str, Any]:
+    """A default's view as this person may see it: the people and sites at sites they may not see are left out (their names are in the keys)."""
+    mine = lambda uid: ctx.can(VIEW, uuid.UUID(doc.users[uid].site))       # noqa: E731
+    return {**layer, **{k: [u for u in layer[k] if mine(u)] for k in ("follow", "own", "keep")}, "sites": [k for k in layer["sites"] if ctx.can(VIEW, uuid.UUID(k))]}
 
 
 def _built_ins(ps: PhoneSystem, doc: Document) -> Dict[str, int]:
@@ -251,10 +274,11 @@ def get_call_rules(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = 
         users[uid] = _view_of(doc, uid, ps, built_ins)
         if before is not None and uid in before.users and calls.plan_calls(before, uid) != calls.plan_calls(doc, uid):
             changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_ins[uid], built_ins)["text"],
-                            "after": users[uid]["sentence"]["text"]})
+                            "after": users[uid]["sentence"]["text"], "set_by_hand": _hand_set(ps, u.extension, calls.plan_calls(doc, uid))})
     sites = {k: s for k, s in sorted(doc.sites.items()) if ctx.can(VIEW, uuid.UUID(k))}
-    return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all, "organization_view": calls.layer_view(doc),
-            "sites": {k: own(s.call_rules) for k, s in sites.items()}, "site_views": {k: calls.layer_view(doc, k) for k in sites}, "users": users, "changes": changes}
+    return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all, "organization_view": _seen(ctx, doc, calls.layer_view(doc)),
+            "sites": {k: own(s.call_rules) for k, s in sites.items()}, "site_views": {k: _seen(ctx, doc, calls.layer_view(doc, k)) for k in sites},
+            "users": users, "changes": changes}
 
 
 class PreviewIn(BaseModel):
@@ -301,7 +325,12 @@ def preview_call_rules(body: PreviewIn, ctx: Ctx = Depends(require(BUILD, sites=
     if body.scope == "user":
         out["view"] = _view_of(after, str(body.key), ps, _built_ins(ps, after))
     else:
-        out["layer"] = calls.layer_view(after, body.key if body.scope == "site" else None)
+        out["layer"] = _seen(ctx, after, calls.layer_view(after, body.key if body.scope == "site" else None))
+        # On a phone system taken over in place: the phones whose hand-set ring time or forward this default would write over, so the page asks first.
+        out["replaces"] = [{"user": uid, "name": u.name, "extension": u.extension, "was": ", ".join(hand)}
+                           for uid, u in sorted(after.users.items())
+                           if ctx.can(VIEW, uuid.UUID(u.site)) and calls.plan_calls(before, uid) != (plan := calls.plan_calls(after, uid))
+                           and (hand := _hand_set(ps, u.extension, plan))]
     return out
 
 

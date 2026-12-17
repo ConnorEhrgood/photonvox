@@ -8,8 +8,10 @@ import types
 
 from sqlalchemy import text
 
+from app.db import SystemSession
+from app.models import PhoneSystem
 from tests.api.conftest import auth
-from tests.api.test_phone_system import agent, built, connect, eng, run  # noqa: F401  (the fixtures of the phone system's own tests)
+from tests.api.test_phone_system import agent, built, connect, eng, ps_row, run  # noqa: F401  (the fixtures of the phone system's own tests)
 
 GENERAL = {"voicemail": "general"}
 
@@ -81,6 +83,16 @@ def test_a_site_limited_viewer_sees_only_the_people_and_sites_they_may_see(clien
     assert "u-cy-annex" not in narrow["users"] and "u-ada-front" in narrow["users"] and "u-ben-office" in narrow["users"]
     assert set(narrow["sites"]) == {world.a1}
     assert "Cy Annex" not in str(narrow)
+    # The organization's and the sites' defaults say who follows them: no name or key of a person or a site the caller may not see (review finding).
+    assert whole["organization_view"]["own"] == ["u-cy-annex"] and whole["organization_view"]["sites"] == [world.a2]
+    assert "u-cy-annex" not in str(narrow["organization_view"]) and narrow["organization_view"]["own"] == [] and narrow["organization_view"]["sites"] == []
+    assert set(narrow["site_views"]) == {world.a1} and "u-cy-annex" not in str(narrow["site_views"])
+    asked = preview(client, built, "a-admin-s1", scope="organization", call_rules={"ring_seconds": 20}).json()["layer"]
+    assert asked["own"] == [] and "u-cy-annex" not in str(asked) and asked["sites"] == []
+    # ...and a person or site at another site is no more theirs to preview than to read.
+    assert preview(client, built, "a-admin-s1", scope="user", key="u-cy-annex", call_rules=None).status_code == 404
+    assert preview(client, built, "a-admin-s1", scope="site", key=world.a2, call_rules=None).status_code == 404
+    assert preview(client, built, "a-admin-s1", scope="site", key=world.a1, call_rules={"ring_seconds": 20}).status_code == 200
 
 
 def test_a_rule_with_a_problem_saves_and_says_so_and_a_malformed_one_is_refused(client, world, built):
@@ -149,7 +161,6 @@ def test_get_also_says_what_each_person_has_with_nothing_of_their_own_and_the_de
 
 
 def test_a_preview_says_what_a_setting_would_do_and_saves_nothing(client, world, built):
-    stamp = client.get(f"{built}/phone-system", headers=auth("a-admin")).json()["draft_updated_at"]
     put_org(client, built, {"ring_seconds": 25, "no_answer": GENERAL})
     stamp = client.get(f"{built}/phone-system", headers=auth("a-admin")).json()["draft_updated_at"]
     r = preview(client, built, scope="user", key="u-ben-office", call_rules={"ring_seconds": 20, "no_answer": {"user": "u-ada-front"}})
@@ -224,3 +235,68 @@ def test_a_change_to_a_default_is_named_as_that_part_and_not_as_a_change_to_site
     d["sites"][world.a1]["unreachable"] = "none"
     assert client.put(f"{built}/phone-system/draft", headers=auth("a-admin"), json={"document": d}).status_code == 200
     assert "sites" in other()                                                                                    # a change to the site's other settings still is one
+
+
+def test_a_saved_rule_that_rings_a_person_who_is_not_there_is_a_problem_the_page_shows_and_never_a_500(client, world, built, connect):
+    assert client.post(f"{built}/phone-system/publish", headers=auth("a-admin")).status_code == 202 and run(connect) == 1
+    r = put_org(client, built, {"no_answer": {"user": "u-nobody"}})
+    assert r.status_code == 200 and [p["code"] for p in r.json()["problems"]] == ["unknown_user"]
+    got = client.get(f"{built}/phone-system/call-rules", headers=auth("a-admin"))
+    assert got.status_code == 200, got.text
+    assert "ring someone who is not there" in got.json()["users"]["u-ben-office"]["sentence"]["text"] and got.json()["changes"]
+
+
+def test_a_preview_leaves_out_the_notes_the_draft_already_has(client, world, built):
+    d = client.get(f"{built}/phone-system", headers=auth("a-admin")).json()["draft"]
+    d["users"]["u-ben-office"]["voicemail"] = False
+    d["numbers"]["+17245550100"]["closed"] = {"voicemail": "u-ben-office"}
+    assert [n["code"] for n in client.put(f"{built}/phone-system/draft", headers=auth("a-admin"), json={"document": d}).json()["notes"]] == ["voicemail_off"]
+    got = preview(client, built, scope="user", key="u-ada-front", call_rules={"ring_seconds": 20}).json()
+    assert got["notes"] == [] and got["problems"] == []                                       # the note was there before this change
+
+
+def adopt(world, rows):
+    """The phone system taken over in place, with these live rows on the adoption day (ring times and forwards someone set by hand)."""
+    with SystemSession() as s:
+        s.get(PhoneSystem, ps_row(world).id).adoption = {"ids": {f"extension:{x}": f"x{x}" for x in rows}, "rows": {f"v_extensions:x{x}": r for x, r in rows.items()}}
+        s.commit()
+
+
+HAND = {"100": {"call_timeout": 25, "forward_no_answer_enabled": True, "forward_no_answer_destination": "102", "forward_busy_enabled": True, "forward_busy_destination": "*99102"},
+        "101": {"call_timeout": 45}}
+
+
+def test_the_phones_ring_time_is_not_set_here_only_while_nothing_above_sets_one(client, world, built):
+    adopt(world, HAND)
+    ben = get(client, built)["users"]["u-ben-office"]
+    assert ben["engine_ring_seconds"] == 45 and ben["ring_seconds"] == 45                          # nothing sets it: the phone's own stays
+    put_org(client, built, {"ring_seconds": 20})
+    ben = get(client, built)["users"]["u-ben-office"]
+    assert ben["engine_ring_seconds"] is None and ben["ring_seconds"] == 20 and ben["ring_source"] == "organization"      # the next publish writes 20
+    draft = client.get(f"{built}/phone-system", headers=auth("a-admin")).json()["draft"]
+    draft["users"]["u-ben-office"]["call_rules"] = {"ring_seconds": 45}                              # "Keep 45 seconds"
+    assert client.put(f"{built}/phone-system/draft", headers=auth("a-admin"), json={"document": draft}).status_code == 200
+    kept = get(client, built)["users"]["u-ben-office"]
+    assert kept["engine_ring_seconds"] is None and kept["ring_seconds"] == 45 and kept["ring_source"] == "user"
+    assert preview(client, built, scope="user", key="u-ada-front", call_rules=None).json()["view"]["engine_ring_seconds"] is None      # 25 is the organization's now
+
+
+def test_a_default_that_would_write_over_hand_set_values_says_which_phones_and_what_they_have(client, world, built):
+    adopt(world, HAND)
+    got = preview(client, built, scope="organization", call_rules={"ring_seconds": 20, "no_answer": GENERAL}).json()
+    assert got["replaces"] == [
+        {"user": "u-ada-front", "name": "Ada Front", "extension": "100", "was": "rings 25 seconds, unanswered calls go to 102, calls to a busy line go to *99102"},
+        {"user": "u-ben-office", "name": "Ben Office", "extension": "101", "was": "rings 45 seconds"}]
+    only_ring = preview(client, built, scope="site", key=world.a1, call_rules={"ring_seconds": 25}).json()["replaces"]
+    assert [r["extension"] for r in only_ring] == ["101"]                                          # 100 already rings 25: nothing of its own is replaced
+    assert preview(client, built, scope="organization", call_rules=None).json()["replaces"] == []
+    adopt(world, {"100": {"call_timeout": 30}, "101": {"call_timeout": 30}})                       # nothing set by hand: nothing to ask about
+    assert preview(client, built, scope="organization", call_rules={"ring_seconds": 20}).json()["replaces"] == []
+
+
+def test_what_the_publish_would_change_names_what_was_set_by_hand(client, world, built, connect):
+    assert client.post(f"{built}/phone-system/publish", headers=auth("a-admin")).status_code == 202 and run(connect) == 1
+    adopt(world, HAND)
+    put_org(client, built, {"ring_seconds": 20, "no_answer": GENERAL})
+    by = {c["extension"]: c for c in get(client, built)["changes"]}
+    assert by["100"]["set_by_hand"] == ["rings 25 seconds", "unanswered calls go to 102", "calls to a busy line go to *99102"] and by["101"]["set_by_hand"] == ["rings 45 seconds"]

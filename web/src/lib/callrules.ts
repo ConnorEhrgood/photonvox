@@ -97,25 +97,23 @@ export function sourceWords(source: 'user' | 'site' | 'organization' | 'site-unr
   return 'the phone system’s standard'
 }
 
-/** The first choice of "Ring for": what a person gets when nothing is set here, said with its number. */
-export function inheritRing(i: CallInherited | undefined, scope: Scope, engine?: number | null): string {
-  if (engine) return `Not set here (the phone system has ${engine} seconds)`
+/** The first choice of "Ring for": what a person gets when nothing is set here, said with its number. Short, so a phone's select shows all of it. */
+export function inheritRing(i: CallInherited | undefined, _scope: Scope, engine?: number | null): string {
+  if (engine) return `Not set (phone has ${engine} s)`
   const n = i?.ring_seconds ?? 30
-  const where = i?.ring_source === 'organization' ? (scope === 'user' ? 'Use the organization setting' : 'Same as the organization')
-    : i?.ring_source === 'site' ? 'Use the site setting' : 'Use the standard time'
-  return `${where} (${n} seconds)`
+  const where = i?.ring_source === 'organization' ? 'Organization' : i?.ring_source === 'site' ? 'Site' : 'Standard'
+  return `${where}: ${n} seconds`
 }
 
 /** The first choice of "If they don't answer": what happens when nothing is set here. `voicemail`: the person's box is on. */
 export function inheritWhere(d: Draft, i: CallInherited | undefined, scope: Scope, self: string | undefined, voicemail: boolean): string {
   const o = i?.no_answer
   if (!o) {
-    if (scope === 'organization') return 'Their own voicemail, if they have one (the standard)'
-    if (scope === 'site') return 'Same as the organization (their own voicemail)'
-    return voicemail ? 'Their voicemail (the standard)' : 'The call ends (they have no voicemail)'
+    if (scope === 'organization') return 'Their own voicemail (standard)'
+    if (scope === 'site') return 'Organization: their voicemail'
+    return voicemail ? 'Their voicemail (standard)' : 'The call ends (no voicemail)'
   }
-  const what = outcomeNoun(d, o.outcome, self)
-  return `${o.source === 'organization' ? (scope === 'user' ? 'Use the organization setting' : 'Same as the organization') : 'Use the site setting'} (${what})`
+  return `${o.source === 'organization' ? 'Organization' : 'Site'}: ${outcomeNoun(d, o.outcome, self)}`
 }
 
 /** What each kind is called in the picker. */
