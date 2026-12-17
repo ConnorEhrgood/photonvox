@@ -664,3 +664,13 @@ def test_recent_removals_are_listed_with_what_they_came_to_for_the_people_who_ma
         s.commit()
     assert got().json() == [] and [r["id"] for r in got(hours=48).json()] == [ada]
     assert got(hours=0).status_code == 422 and got(hours=1000).status_code == 422
+
+
+def test_an_adopted_phone_is_never_one_photonvox_enrolled_whatever_its_enrollments_say(client, world, ada, gdms):
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada))
+        assert retire.enrolled(s, p) is True
+        p.adopted = True
+        s.flush()
+        assert retire.enrolled(s, p) is False
+        s.rollback()
