@@ -22,8 +22,12 @@ by the worker); (3) a removal never touches an extension that was there before P
 
 MAC prefixes: Grandstream's assignments in the IEEE registry (MA-L, read 2026-12-12: 00-0B-82, 14-4C-FF, C0-74-AD, EC-74-D7; none in MA-M or
 MA-S). Another prefix is not refused here (a new assignment must not block a real phone): the screen warns and GDMS decides.
-Serial: Grandstream's reference shows 16 letters and digits whose last six are the MAC's last six (e.g. MAC 00:0B:82:ED:16:CF, serial
-20EYZK0JA0ED16CF); a mismatch is a warning, since only GDMS knows (its error 30010). web/src/phones/label.ts holds the same rules for the scanner.
+Serial: letters and digits, 8-24 long, at least one letter (a string of digits only is a retail barcode such as the box's EAN-13, never a serial). Real ones are 10 characters and are NOT related to the MAC (the GRP2602G box label of 2026-12-17: serial 34C04Y06FC,
+MAC EC74D76CE70E; Hickory's devices in GDMS: 34C04YF9B4 / EC74D76CE584, 34702F8407 / EC74D74005BC). GDMS's reference examples (16 characters ending with the
+MAC's last six) misled an earlier version of these rules, so a serial is never compared with its MAC; only GDMS knows whether they belong together (its error
+30010). web/src/phones/label.ts holds the scanner's rules; this module checks the same two shapes again, and one table of cases
+(tests/fixtures/phone_label_rules.json) is read by both test suites. The server checks shape only: whether a 12-digit MAC came from a UPC-A barcode
+is the camera reader's call (typed, it is a person's MAC).
 """
 from __future__ import annotations
 
@@ -35,11 +39,13 @@ GRANDSTREAM_OUIS = ("000B82", "144CFF", "C074AD", "EC74D7")
 SAFETY_NAME = re.compile(r"\b(elevator|alarm|fire|panic|life.?safety)\b", re.I)
 HEX12 = re.compile(r"^[0-9A-F]{12}$")
 SERIAL = re.compile(r"^[0-9A-Z]{8,24}$")
+# The same white space as web/src/phones/label.ts: Python's \s and JavaScript's differ at the edges (BOM, U+0085, U+001C-U+001F).
+SPACE = "\t\n\v\f\r \u00a0"
 
 
 def normalize_mac(raw: str) -> Optional[str]:
     """12 hex digits, upper case, separators (colons, dashes, dots, spaces) removed; None when it is not a MAC."""
-    m = re.sub(r"[\s:.\-]", "", raw or "").upper()
+    m = re.sub(f"[{SPACE}:.\\-]", "", raw or "").upper()
     return m if HEX12.fullmatch(m) else None
 
 
@@ -54,13 +60,8 @@ def is_safety(name: str, models: Iterable[str]) -> bool:
 
 
 def normalize_serial(raw: str) -> Optional[str]:
-    s = re.sub(r"[\s\-]", "", raw or "").upper()
-    return s if SERIAL.fullmatch(s) else None
-
-
-def serial_matches_mac(serial: str, mac: str) -> bool:
-    """The reference's examples: a serial ends with the MAC's last six hex digits."""
-    return serial.endswith(mac[-6:])
+    s = re.sub(f"[{SPACE}\\-]", "", raw or "").upper()
+    return s if SERIAL.fullmatch(s) and re.search("[A-Z]", s) else None
 
 
 @dataclass(frozen=True)

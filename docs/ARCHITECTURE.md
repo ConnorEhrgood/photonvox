@@ -528,8 +528,9 @@ Guide" (updated 2024-03-15). Nothing was called; there is no GDMS API account ye
 
 1. The integrator opens PhotonVox on a phone or tablet, chooses the customer and site (remembered), and taps **Add phones**.
 2. **Scan:** the camera reads every barcode in view continuously; PhotonVox picks out the **MAC** (12 hex digits; a Grandstream prefix) and
-   the **serial** (Grandstream's format) from the box label or the phone's own label, in one pass. Model comes from GDMS once added, or from
-   the label's model code if present. A beep and a card: "GRP2602 · MAC …:16:CF · SN 20EY…".
+   the **serial** (10 letters and digits, unrelated to the MAC) from the box label or the phone's own label, in one pass. The real GRP2602G box
+   label (photo, 2026-12-17) has bare Code 128 barcodes for the S/N and the MAC and an EAN-13 retail barcode, which is ignored; the model is
+   printed text only, so it comes from GDMS once added. A beep and a card: "GRP2602 · MAC …:E7:0E · SN 34C0…".
 3. **Assign:** pick a user (search as you type), or **New user** (name; extension filled in), or **Unassigned** (a lobby phone on a new
    extension, or assign later). One tap: **Add**.
 4. PhotonVox does, in order, each step idempotent by MAC and recorded so a retry continues where it stopped:

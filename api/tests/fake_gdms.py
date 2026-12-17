@@ -1,6 +1,6 @@
 """A stand-in for Grandstream's GDMS API, as its reference describes it (docs/GDMS.md; samples in contract/gdms/): the OAuth2 password grant
 and refresh, the signature check (app/gdms/signing.py's `verify`: one definition on both sides), a time window on `timestamp`, and the calls
-enrollment uses, with GDMS's refusals: 30010 (a serial that does not match its MAC), 30011 (a device in another company's account), 30012 (a
+enrollment uses, with GDMS's refusals: 30010 (a serial that is not the one GDMS knows for the MAC, or is not 8-24 letters and digits), 30011 (a device in another company's account), 30012 (a
 model GDMS does not support), 30007, 31004, 31018, 31019, 40000-40003. Push notices are produced the way GDMS sends them ({"messages": [...]},
 unsigned) for a test to post to PhotonVox's receiver.
 
@@ -9,6 +9,7 @@ It is a transport (app/gdms/client.py `Transport`): no sockets. Not production c
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
@@ -34,6 +35,9 @@ class FakeGdms:
         self.foreign: set = set()                   # MACs held by another company's account (30011)
         self.models: Dict[str, str] = {}            # bare MAC -> model; GRP2602 when not set (what GDMS reported for the GRP2602G, 2026-12-12)
         self.unsupported = {"GXP1000"}
+        # bare MAC -> the serial GDMS knows for it. Real serials have nothing to do with the MAC (34C04Y06FC / EC74D76CE70E), so a MAC with an entry here refuses any other
+        # serial (30010); a MAC without one takes any serial of 8-24 letters and digits.
+        self.serials: Dict[str, str] = {}
         self.calls: List[Tuple[str, str]] = []      # (method, path) in order
         self.fail: List[Tuple[str, Any]] = []       # (path, retCode | "down" | 500): the next call to that path fails so
         self.callback: Optional[str] = None
@@ -243,6 +247,9 @@ class FakeGdms:
             self.sync(m)
         return {"taskId": self._id(), "orgId": self.org_id, "taskName": d.get("taskName"), "taskType": 1, "macList": d.get("macList"), "execType": 1}
 
+    def _serial_ok(self, mac: str, sn: str) -> bool:
+        return bool(re.fullmatch(r"[0-9A-Za-z]{8,24}", sn)) and sn.upper() == self.serials.get(mac, sn).upper()
+
     def op_device_add(self, d: Any, _q: Mapping[str, str]) -> Any:
         assert isinstance(d, list) and 0 < len(d) <= 100
         errors = []
@@ -254,7 +261,7 @@ class FakeGdms:
                 code = 50007
             elif mac in self.foreign:
                 code = 30011
-            elif not x.get("sn") or not str(x["sn"]).upper().endswith(mac[-6:]) or len(str(x["sn"])) != 16:
+            elif not self._serial_ok(mac, str(x.get("sn") or "")):
                 code = 30010
             elif model in self.unsupported:
                 code = 30012

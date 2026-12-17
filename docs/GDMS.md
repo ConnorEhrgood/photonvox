@@ -168,11 +168,23 @@ this needs the new domain in `VOX_AGENT_DOMAINS` (docs/DEPLOY.md).
 
 ## 7. Labels and MACs
 
-Grandstream's MAC prefixes in the IEEE registry (MA-L, read 2026-12-12): **00-0B-82, 14-4C-FF, C0-74-AD, EC-74-D7**; none in MA-M or MA-S. The
-reference's examples show 16-character serials ending with the MAC's last six hex digits (00:0B:82:ED:16:CF → 20EYZK0JA0ED16CF), and its 30010
-example is a 17-character serial. PhotonVox warns, never refuses, when a MAC has another prefix or the serial does not end with the MAC's last
-six. The GRP2602G label's symbologies are unknown until a photo: the scanner reads Code 128, Code 39, QR, Data Matrix, EAN-13 and UPC-A, bare or
-prefixed ("MAC:", "S/N:"), and a QR code holding several fields; `web/src/phones/label.ts` is the one place to tighten.
+Grandstream's MAC prefixes in the IEEE registry (MA-L, read 2026-12-12): **00-0B-82, 14-4C-FF, C0-74-AD, EC-74-D7**; none in MA-M or MA-S. PhotonVox
+warns, never refuses, when a MAC has another prefix.
+
+**Serials do not end with the MAC's last six digits.** The reference's examples (16-character serials such as 20EYZK0JA0ED16CF for MAC
+00:0B:82:ED:16:CF, and a 17-character one for error 30010) suggested they do; real devices say otherwise. Seen 2026-12-17: the GRP2602G box
+label (S/N 34C04Y06FC, MAC EC74D76CE70E) and the seven devices in Hickory's GDMS account, read with `device/list` (34C04YF9B4 / EC:74:D7:6C:E5:84,
+34C04Y7D16 / EC:74:D7:6C:E5:A0, 34702F8407 / EC:74:D7:40:05:BC on an HT801V2, 357089F977 / EC:74:D7:B1:0B:4A on a GRP2650, and others): all 10 letters and
+digits, none related to its MAC. PhotonVox therefore checks a serial's shape only (8-24 letters and digits) and never compares it with the MAC; an earlier
+warning that said so was false on every real phone and was removed (web and API). Whether GDMS's 30010 compares anything is not known: it is shown as it comes.
+
+**The real box label** (Connor's photo, 2026-12-17), read by eye: "GRANDSTREAM", the model "GRP2602G" (text only), "S/N 34C04Y06FC" with a Code 128-looking
+barcode above it, "MAC EC74D76CE70E" with a Code 128-looking barcode above it, "P/N 962-00146-12A" (text only) and a large EAN-13 at the bottom
+(6947273704133, the retail barcode). The barcodes are assumed to carry the bare values; the scanner also reads prefixed ones ("MAC:", "S/N:"), Code 39,
+QR, Data Matrix and UPC-A, and a QR code holding several fields. The EAN-13 and any all-digit barcode are ignored (never a serial; from the camera an unlabelled 12-digit
+decimal is a UPC-A, not a MAC; typed or pasted it is taken as a MAC, with the non-Grandstream warning). A text holding "MAC SN" separated by a space is read as two fields.
+A label word ("S/N", "P/N", "MAC", "Model") counts only with a colon, "=", "#" or a space after it, so a serial that starts with "SN" is still a serial. What the camera actually decodes from the real label is not yet proven (the headless test draws it). `web/src/phones/label.ts`
+is the one place to tighten.
 
 ## 8. Not done, or not known
 

@@ -1,7 +1,12 @@
 """Who may add a phone where (app/phones/rules.py, CRITICAL): the 911 rule first, and the label's MAC and serial."""
+import json
+from pathlib import Path
+
 import pytest
 
 from app.phones import rules
+
+LABEL_CASES = json.loads((Path(__file__).parent.parent / "fixtures" / "phone_label_rules.json").read_text())
 
 OK = rules.Facts(site_reached=True, gdms=True, published=True, simulated=False, address_validated=True)
 
@@ -16,20 +21,39 @@ def test_a_mac_is_twelve_hex_digits_whatever_the_separators(raw, want):
     assert rules.normalize_mac(raw) == want
 
 
+@pytest.mark.parametrize("raw,want", LABEL_CASES["mac"])
+def test_the_servers_mac_check_agrees_with_the_scanners_table(raw, want):
+    """The same table web/src/phones/label.test.ts reads: the two copies of the rule cannot drift apart."""
+    assert rules.normalize_mac(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", LABEL_CASES["serial"])
+def test_the_servers_serial_check_agrees_with_the_scanners_table(raw, want):
+    assert rules.normalize_serial(raw) == want
+
+
 def test_grandstreams_prefixes_from_the_ieee_registry():
     assert all(rules.is_grandstream(p + "000000") for p in ("000B82", "144CFF", "C074AD", "EC74D7"))
     assert not rules.is_grandstream("001565000000")      # Yealink's
 
 
-@pytest.mark.parametrize("raw,want", [("20eyzk0ja0ed16cf", "20EYZK0JA0ED16CF"), ("20EY ZK0J-A0ED16CF", "20EYZK0JA0ED16CF"), ("short", None),
+@pytest.mark.parametrize("raw,want", [("20eyzk0ja0ed16cf", "20EYZK0JA0ED16CF"), ("20EY ZK0J-A0ED16CF", "20EYZK0JA0ED16CF"), ("short", None), ("6947273704133", None),
                                       ("20EYZK0JA0ED16C!", None), ("", None), (None, None)])
 def test_a_serial_is_letters_and_digits(raw, want):
     assert rules.normalize_serial(raw) == want
 
 
-def test_a_serial_usually_ends_with_the_macs_last_six():
-    assert rules.serial_matches_mac("20EYZK0JA0ED16CF", "000B82ED16CF")
-    assert not rules.serial_matches_mac("20EYZK0JA0ED16CE", "000B82ED16CF")
+@pytest.mark.parametrize("sn", ["34C04Y06FC", "34C04YF9B4", "34702F8407", "357089F977", "34C04Y7D16"])
+def test_real_ten_character_serials_are_valid_whatever_their_mac(sn):
+    """The GRP2602G box label (2026-12-17) and Hickory's devices in GDMS: none ends with its MAC's last six digits, and nothing compares them."""
+    assert rules.normalize_serial(sn) == sn
+    assert rules.normalize_serial(sn.lower()) == sn
+    assert not hasattr(rules, "serial_matches_mac")
+
+
+@pytest.mark.parametrize("raw,ok", [("A" * 8, True), ("A1" * 12, True), ("A" * 7, False), ("A" * 25, False), ("34C04Y06F!", False)])
+def test_a_serial_is_8_to_24_letters_and_digits(raw, ok):
+    assert (rules.normalize_serial(raw) is not None) == ok
 
 
 @pytest.mark.parametrize("kw,code", [

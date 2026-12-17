@@ -1332,3 +1332,25 @@ Connor: "Please proceed with steps 1 and 2" (step 1: new accounts get `*97` by t
 - **Tests:** the fake GDMS stores the field on add and edit; the contract sample for the add carries it; new unit tests (client default and override, contract body) and, on the taken-over phone system, a new user's account
   holds `*97`, a reused account is not edited (its hand-built accounts are made with none and stay so), and an existing user's missing account is created with `*97`. Whole API suite 2750 passed, 10 skipped
   (`VOX_TEST_PROJECT=photonvox-test-vm`, with coverage); critical modules at 100%, `app/gdms/client.py` fully covered.
+
+## 2026-12-17 - The real GRP2602G label: serials do not end with the MAC (branch `scan/real-label`, from main at 8be9b8e; not merged, not deployed)
+
+Connor sent a photo of a real GRP2602G box label. Read by eye: "GRANDSTREAM", "GRP2602G" (text only), "S/N 34C04Y06FC" over a Code 128-looking barcode, "MAC EC74D76CE70E" over a Code 128-looking barcode, "P/N 962-00146-12A" (text
+only) and an EAN-13 retail barcode, 6947273704133. Built in `photonvox-wt/lbl`. Production, CT 600/610 and every GDMS write were not touched; GDMS was only read (`device/list`, org 196883).
+
+- **The finding:** the rules assumed a serial ends with the MAC's last six digits (from GDMS's 16-character reference examples). Real serials are 10 characters and do not: this label (34C04Y06FC / EC74D76CE70E) and all seven devices in Hickory's
+  GDMS account (e.g. 34C04YF9B4 / EC74D76CE584, 34702F8407 / EC74D74005BC on the HT801V2, 357089F977 / EC74D7B10B4A on the GRP2650). Every real phone would have shown "The serial number does not end with the MAC's last six characters".
+- **Fixed:** that warning is deleted, in the scanner (`web/src/phones/label.ts`), on the server (`rules.serial_matches_mac` removed; `routes/phones.py` warns only about a non-Grandstream MAC) and in the docs (GDMS.md section 7, ARCHITECTURE §13).
+  The serial tie-break is gone: a labelled ("S/N") serial wins, else the first one read. Pure-digit strings are never serials (the EAN-13 is ignored), a bare 12-digit decimal is a UPC-A and not a MAC, and a labelled serial needs a letter.
+  A serial stays 8-24 letters and digits; Grandstream's MAC prefixes (EC74D7 included) are still checked and still only warn.
+- **The fake GDMS** (`tests/fake_gdms.py`) refused a serial that did not end with the MAC's tail and was not 16 characters (error 30010). It now takes any 8-24 letters and digits and refuses another serial only for a MAC whose real serial a test sets (`serials`).
+- **Tests:** web `label.test.ts` (the label's three barcodes in all 6 orders, repeated, prefixed, with the EAN, and four more real pairs; pasted lines in both orders; the EAN and a UPC-A ignored); API rules and route tests (a real pair is added
+  with no warning; the old warning is gone; `rules.py` stays at 100% branch).
+- **Headless camera** (`web/scripts/scanner-camera.mjs`): two new labels drawn like the box label (S/N and MAC Code 128 with their text, P/N as print, the EAN-13), one with all three barcodes and one with only the two Code 128, at 1440x900, 820x1180
+  and 390x844. The page reads MAC EC:74:D7:6C:E7:0E and serial 34C04Y06FC from each, with no warnings, and adds the phone. A probe in the same run runs the page's own ZXing pipeline over the video and shows it decodes the EAN-13 too and
+  the label rules still ignore it. The script also had gone stale (the 911 confirmation tick); fixed.
+- **Not proven:** that a real phone camera decodes the real label's barcodes (the headless run draws them with bwip-js; the label's symbology and bare values are read from a photo by eye); what GDMS's 30010 actually compares.
+- **Review fixes (same branch):** (1) a barcode text with "MAC SERIAL" separated by a space is two fields, not one 22-character serial (an unlabelled serial never holds a space); (2) the server's `normalize_serial` now refuses a serial of digits only (the EAN-13), both sides use the
+  same explicit white-space set (the BOM, U+0085 and U+001C-U+001F differed), and one table of cases (`api/tests/fixtures/phone_label_rules.json`) is read by both the vitest and pytest suites; the server still checks shape only (a UPC-A is the camera reader's call), and the comments say so;
+  (3) a label word needs a separator after it, so a bare serial such as `SN1A2B3C4D5E` or `SERIAL12345` is kept whole; (4) a typed or pasted 12-digit MAC (another vendor, a test unit) is kept with the non-Grandstream warning, and only a camera read drops it as a UPC-A;
+  (5) a test pins that a serial ending with the MAC's tail gets no preference; (6) `scanner-camera.mjs` writes its 27 MB videos to a folder of its own and removes it on exit (nothing is left in /tmp); (7) the header of `label.ts` states the labelled/unlabelled serial rule correctly.
