@@ -11,7 +11,7 @@ from app.engine.fusionpbx import KEYS, TABLES, Target
 from tests.unit.test_compiler import plan
 
 SCHEMA = "fpbx_test"
-EXTRA = {"v_extensions": "forward_all_enabled boolean, do_not_disturb text, number_alias text"}   # set by phone users (feature codes) or by
+EXTRA = {"v_extensions": "forward_all_enabled boolean, do_not_disturb text, number_alias text, update_user uuid"}   # set by phone users (feature codes) or by
 # hand (an alias), never by PhotonVox on their own. The forwards on no answer and on busy are PhotonVox's only for an extension whose call rules name them
 # (docs/CALL-HANDLING-PLAN.md); they are columns of every FusionPBX extension.
 for _c in ("forward_no_answer_enabled boolean", "forward_no_answer_destination text", "forward_busy_enabled boolean", "forward_busy_destination text"):
@@ -97,6 +97,17 @@ def reader(e, name: str, password: str = "readerpassword0123456789") -> str:
             c.execute(text(f"revoke select on {table} from {name}"))
             c.execute(text(f"grant select ({', '.join(cols)}) on {table} to {name}"))
     return make_url(os.environ["MIGRATE_DATABASE_URL"]).set(username=name, password=password).render_as_string(hide_password=False)
+
+
+def writer(e, name: str, password: str = "writerpassword0123456789") -> str:
+    """A login that reads as `reader` does and may also update `v_extensions`: what photonvox_rw is on an engine where the password-read function is not installed
+    (gate-rw.sql grants updates, gate-1c.sql withholds the password column). A statement that reads the password column fails for it, so a test run as this login
+    proves the statement needs no such read. Returns its URL."""
+    create_call_records(e)                                      # (`reader` withholds a column of it too)
+    url = reader(e, name, password)
+    with e.begin() as c:
+        c.execute(text(f"grant update on v_extensions to {name}"))
+    return url
 
 
 def drop(e):

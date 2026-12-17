@@ -909,7 +909,8 @@ EPC" (836356): it needs this record, which the 2026-12-13 adoption made.)*
 
 **H4 (optional, Connor's go per command) The engine's one password-reading function** [tonight; no restart, no phone, one `create function`]. **Needed only
 for an existing user whose GDMS account does not exist** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
-demo does not need it) **and for stage 2 below.** It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
+demo does not need it), **for stage 2 below, and for a removal's new password on an extension PhotonVox holds no password for** (a converted extension is held; so is every new user's: since 2026-12-17 the removal of their phone changes the
+password without it, `fix/removal-held-password`, but then only if nobody edited the extension in FusionPBX since PhotonVox wrote it: an edited row is refused with a sentence saying the engine needs this one-time setup. Before that fix every removal that re-keys an extension needed it, and 207's did not finish.) It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
 in `photonvox_managed_domain` (HUEPC, "adopted", once step 8's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
 with FusionPBX 5.5.12 and the live engine's roles (`engine/scratch/hfm.py up`: eight checks `ok`).
 

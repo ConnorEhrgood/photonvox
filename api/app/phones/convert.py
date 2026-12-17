@@ -43,6 +43,7 @@ import signal
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -280,18 +281,33 @@ def _mark(db: Session, row: PasswordRotation, step: str) -> None:
     db.commit()      # recorded at once: a later failure must not forget what the engine and GDMS now hold
 
 
-def _engine_to(db: Session, ps: PhoneSystem, extension: str, want: str, other: str, connect: service.Connect) -> None:
-    """The engine's password for the extension becomes `want` (it is `other` now, or already `want`), its cache entry cleared."""
+def _engine_to(db: Session, ps: PhoneSystem, extension: str, want: str, other: str, connect: service.Connect, untouched_since: Optional[datetime] = None) -> None:
+    """The engine's password for the extension becomes `want` (it is `other` now, or already `want`), its cache entry cleared.
+    `untouched_since`: only a removal's rotation of an extension whose password PhotonVox holds sealed (phones/retire.py) gives it. When the engine's read function
+    is not installed (passwords.NO_FUNCTION) the password cannot be compared, so it is written only if the row shows no edit since then (passwords.change_untouched);
+    with the function, or without this argument, nothing differs: the compare is the password itself."""
     eng, agent = connect(db.get(PbxInstance, ps.instance_id))
+    blind = False
     try:
-        now = passwords.read(eng, str(ps.domain_uuid), extension)
-        if now == want:                 # an earlier try got this far (its cache clear is asked again: harmless)
-            entry = passwords.cache_entry(eng, str(ps.domain_uuid), extension)
-        elif now != other:
-            raise ConvertError("engine_changed", "The engine holds a password that is neither of the two this rotation knows: someone changed it. Nothing was written.")
+        try:
+            now = passwords.read(eng, str(ps.domain_uuid), extension)
+        except passwords.PasswordError as err:
+            if untouched_since is None or err.kind not in passwords.NO_FUNCTION:
+                raise
+            blind = True
+            entry = passwords.change_untouched(eng, str(ps.domain_uuid), extension, want, untouched_since)
         else:
-            entry = passwords.change(eng, str(ps.domain_uuid), extension, want, other)
+            if now == want:             # an earlier try got this far (its cache clear is asked again: harmless)
+                entry = passwords.cache_entry(eng, str(ps.domain_uuid), extension)
+            elif now != other:
+                raise ConvertError("engine_changed", "The engine holds a password that is neither of the two this rotation knows: someone changed it. Nothing was written.")
+            else:
+                entry = passwords.change(eng, str(ps.domain_uuid), extension, want, other)
     except passwords.PasswordError as err:
+        if err.kind == "changed" and blind:
+            raise ConvertError("engine_edited", "The extension was edited since the rotation began, and the password cannot be read to check it. Nothing was written.") from None
+        if err.kind == "changed" and untouched_since is not None:      # a removal's: the row was edited between the look and the write, the same answer as above
+            raise ConvertError("engine_changed", "The engine holds a password that is neither of the two this rotation knows: someone changed it. Nothing was written.") from None
         raise ConvertError("engine_refused", f"The engine would not change the password ({err.kind}).") from None
     finally:
         eng.dispose()
