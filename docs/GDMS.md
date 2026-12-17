@@ -181,8 +181,9 @@ warning that said so was false on every real phone and was removed (web and API)
 **The real box label** (Connor's photo, 2026-12-17), read by eye: "GRANDSTREAM", the model "GRP2602G" (text only), "S/N 34C04Y06FC" with a Code 128-looking
 barcode above it, "MAC EC74D76CE70E" with a Code 128-looking barcode above it, "P/N 962-00146-12A" (text only) and a large EAN-13 at the bottom
 (6947273704133, the retail barcode). The barcodes are assumed to carry the bare values; the scanner also reads prefixed ones ("MAC:", "S/N:"), Code 39,
-QR, Data Matrix and UPC-A, and a QR code holding several fields. The EAN-13 and any all-digit barcode are ignored (never a serial; an unlabelled 12-digit
-decimal is a UPC-A, not a MAC). What the camera actually decodes from the real label is not yet proven (the headless test draws it). `web/src/phones/label.ts`
+QR, Data Matrix and UPC-A, and a QR code holding several fields. The EAN-13 and any all-digit barcode are ignored (never a serial; from the camera an unlabelled 12-digit
+decimal is a UPC-A, not a MAC; typed or pasted it is taken as a MAC, with the non-Grandstream warning). A text holding "MAC SN" separated by a space is read as two fields.
+A label word ("S/N", "P/N", "MAC", "Model") counts only with a colon, "=", "#" or a space after it, so a serial that starts with "SN" is still a serial. What the camera actually decodes from the real label is not yet proven (the headless test draws it). `web/src/phones/label.ts`
 is the one place to tighten.
 
 ## 8. Not done, or not known

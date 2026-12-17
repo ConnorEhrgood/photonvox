@@ -1,7 +1,12 @@
 """Who may add a phone where (app/phones/rules.py, CRITICAL): the 911 rule first, and the label's MAC and serial."""
+import json
+from pathlib import Path
+
 import pytest
 
 from app.phones import rules
+
+LABEL_CASES = json.loads((Path(__file__).parent.parent / "fixtures" / "phone_label_rules.json").read_text())
 
 OK = rules.Facts(site_reached=True, gdms=True, published=True, simulated=False, address_validated=True)
 
@@ -16,12 +21,23 @@ def test_a_mac_is_twelve_hex_digits_whatever_the_separators(raw, want):
     assert rules.normalize_mac(raw) == want
 
 
+@pytest.mark.parametrize("raw,want", LABEL_CASES["mac"])
+def test_the_servers_mac_check_agrees_with_the_scanners_table(raw, want):
+    """The same table web/src/phones/label.test.ts reads: the two copies of the rule cannot drift apart."""
+    assert rules.normalize_mac(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", LABEL_CASES["serial"])
+def test_the_servers_serial_check_agrees_with_the_scanners_table(raw, want):
+    assert rules.normalize_serial(raw) == want
+
+
 def test_grandstreams_prefixes_from_the_ieee_registry():
     assert all(rules.is_grandstream(p + "000000") for p in ("000B82", "144CFF", "C074AD", "EC74D7"))
     assert not rules.is_grandstream("001565000000")      # Yealink's
 
 
-@pytest.mark.parametrize("raw,want", [("20eyzk0ja0ed16cf", "20EYZK0JA0ED16CF"), ("20EY ZK0J-A0ED16CF", "20EYZK0JA0ED16CF"), ("short", None),
+@pytest.mark.parametrize("raw,want", [("20eyzk0ja0ed16cf", "20EYZK0JA0ED16CF"), ("20EY ZK0J-A0ED16CF", "20EYZK0JA0ED16CF"), ("short", None), ("6947273704133", None),
                                       ("20EYZK0JA0ED16C!", None), ("", None), (None, None)])
 def test_a_serial_is_letters_and_digits(raw, want):
     assert rules.normalize_serial(raw) == want

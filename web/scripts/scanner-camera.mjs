@@ -10,7 +10,7 @@
 // real GRP2602G box label (Connor's photo, 2026-12-17: Code 128 for S/N 34C04Y06FC and MAC EC74D76CE70E, each with its text under it, "P/N" as text
 // only, and an EAN-13 retail barcode, 6947273704133, that must be ignored); "real-grp2602g-two" is the same label with only the two Code 128 in view.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -19,6 +19,9 @@ const PORT = 5183
 const API = 'http://api.test'
 const SIZES = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
 const only = process.argv[2]
+// The videos (27 MB each) go in a folder of their own that is removed when the script ends, however it ends.
+const scratch = mkdtempSync(join(tmpdir(), 'vox-label-'))
+process.on('exit', () => rmSync(scratch, { recursive: true, force: true }))
 const cache = join(homedir(), '.cache/ms-playwright')
 const shellDir = readdirSync(cache).find((d) => d.startsWith('chromium_headless_shell'))
 const executablePath = join(cache, shellDir, 'chrome-headless-shell-linux64/chrome-headless-shell')
@@ -103,7 +106,7 @@ async function makeVideo(browser, label) {
   await page.close()
   const parts = [Buffer.from('YUV4MPEG2 W1280 H720 F10:1 Ip A1:1 C420jpeg\n')]
   for (let n = 0; n < 20; n++) { parts.push(Buffer.from('FRAME\n')); parts.push(Buffer.from(frames[n % frames.length], 'base64')) }
-  const file = join(tmpdir(), `vox-label-${label[0]}.y4m`)
+  const file = join(scratch, `${label[0]}.y4m`)
   writeFileSync(file, Buffer.concat(parts))
   return file
 }

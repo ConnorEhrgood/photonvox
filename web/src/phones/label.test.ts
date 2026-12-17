@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { formatMac, isGrandstream, normalizeMac, normalizeSerial, parsePasted, parseText, readLabel, warnings } from './label'
 
@@ -10,6 +12,9 @@ const REAL = [
   { mac: 'EC74D7B10B4A', serial: '357089F977', where: 'Hickory GRP2650' },
 ]
 const EAN = '6947273704133'
+/** The table api/tests/unit/test_phone_rules.py reads too: the server's checks and these must give the same answers. */
+const CASES: { mac: [string, string | null][]; serial: [string, string | null][] } = JSON.parse(
+  readFileSync(resolve(process.cwd(), '../api/tests/fixtures/phone_label_rules.json'), 'utf8'))
 const permutations = <T,>(a: T[]): T[][] => (a.length <= 1 ? [a] : a.flatMap((x, i) => permutations([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r])))
 
 describe('a Grandstream label', () => {
@@ -20,6 +25,12 @@ describe('a Grandstream label', () => {
     expect(normalizeSerial('20ey-zk0j a0ed16cf')).toBe('20EYZK0JA0ED16CF')
     expect(normalizeSerial('short')).toBeNull()
     expect(formatMac('000B82ED16CF')).toBe('00:0B:82:ED:16:CF')
+  })
+
+  it("gives the same answers as the server's checks (one shared table)", () => {
+    expect(CASES.mac.length).toBeGreaterThan(10)
+    for (const [raw, want] of CASES.mac) expect([raw, normalizeMac(raw)]).toEqual([raw, want])
+    for (const [raw, want] of CASES.serial) expect([raw, normalizeSerial(raw)]).toEqual([raw, want])
   })
 
   it("knows Grandstream's IEEE prefixes", () => {
@@ -73,6 +84,41 @@ describe('a Grandstream label', () => {
     expect(readLabel(['EC74D76CE70E', '34C04Y06FC']).warnings).toEqual([])
   })
 
+  it('reads one text that holds the MAC and the serial separated by a space, in either order', () => {
+    for (const { mac, serial } of REAL) {
+      for (const text of [`${mac} ${serial}`, `${serial} ${mac}`, `${mac}  ${serial}`, `${formatMac(mac)} ${serial}`]) {
+        expect(parseText(text).map((f) => [f.kind, f.value]).sort()).toEqual([['mac', mac], ['serial', serial]])
+        expect(readLabel([text])).toEqual({ mac, serial, model: undefined, warnings: [] })
+      }
+    }
+    expect(readLabel([`EC74D76CE70E ${EAN}`])).toMatchObject({ mac: 'EC74D76CE70E', serial: undefined })
+    expect(parseText('EC 74 D7 6C E7 0E')).toEqual([{ kind: 'mac', value: 'EC74D76CE70E', labelled: false }])   // a spaced MAC is still one MAC
+    expect(parseText('34C04 Y06FC')).toEqual([])                                                            // a camera read never glues pieces into a serial
+    expect(parseText('S/N 34C04 Y06FC')).toEqual([{ kind: 'serial', value: '34C04Y06FC', labelled: true }])  // after "S/N" the person's spaces are kept out
+  })
+
+  it('does not cut or drop a bare serial that starts with a label word', () => {
+    for (const sn of ['SN1A2B3C4D5E', 'SERIAL12345', 'SER1A2B3C4D', 'PN1A2B3C4D5E', 'MODEL12345']) {
+      expect(parseText(sn)).toEqual([{ kind: 'serial', value: sn, labelled: false }])
+    }
+    expect(parseText('SN 1A2B3C4D5E')).toEqual([{ kind: 'serial', value: '1A2B3C4D5E', labelled: true }])
+    expect(parseText('S/N:1A2B3C4D5E')).toEqual([{ kind: 'serial', value: '1A2B3C4D5E', labelled: true }])
+    expect(parseText('SN=1A2B3C4D5E')).toEqual([{ kind: 'serial', value: '1A2B3C4D5E', labelled: true }])
+    expect(parseText('Serial No. 1A2B3C4D5E')).toEqual([{ kind: 'serial', value: '1A2B3C4D5E', labelled: true }])
+    expect(parseText('P/N: GRP2602G')).toEqual([{ kind: 'model', value: 'GRP2602G', labelled: true }])
+    expect(parseText('PN GRP2602G')).toEqual([{ kind: 'model', value: 'GRP2602G', labelled: true }])
+  })
+
+  it('gives no preference to a serial by how it ends: the labelled one, else the first one read, whatever the MAC', () => {
+    const mac = 'EC74D76CE70E'
+    const tail = `XYZ1${mac.slice(-6)}`      // 10 characters ending with the MAC's last six
+    expect(tail.endsWith(mac.slice(-6))).toBe(true)
+    expect(readLabel(['34C04Y06FC', tail, mac]).serial).toBe('34C04Y06FC')
+    expect(readLabel([tail, '34C04Y06FC', mac]).serial).toBe(tail)
+    expect(readLabel([tail, 'S/N 34C04Y06FC', mac]).serial).toBe('34C04Y06FC')
+    expect(readLabel([mac, '34C04Y06FC', tail]).warnings).toEqual([])
+  })
+
   it('picks the labelled serial, else the one read first', () => {
     const l = readLabel(['6947273701234', '34C04Y06FC', 'GRP2602G', 'EC74D76CE70E', '34C04Y06FC', 'ABCD1234EFGH'])
     expect(l).toEqual({ mac: 'EC74D76CE70E', serial: '34C04Y06FC', model: 'GRP2602G', warnings: [] })
@@ -90,6 +136,14 @@ describe('a Grandstream label', () => {
     expect(readLabel(['001565A1B2C3', '34C04Y06FC']).warnings).toHaveLength(1)
     expect(warnings('EC74D76CE70E')).toEqual([])
     expect(warnings(undefined)).toEqual([])
+  })
+
+  it('keeps a typed or pasted MAC of digits only (another vendor or a test unit), with the warning; a camera read of the same digits is a UPC-A', () => {
+    const rows = parsePasted('001565123456 34C04Y06FC')
+    expect(rows).toEqual([{ mac: '001565123456', serial: '34C04Y06FC', model: undefined, warnings: ['This MAC is not one of Grandstream’s. Check it against the label.'] }])
+    expect(parsePasted('34C04Y06FC 036000291452')[0].mac).toBe('036000291452')
+    expect(parsePasted(`${EAN} 34C04Y06FC`)).toEqual([{ mac: undefined, serial: '34C04Y06FC', model: undefined, warnings: [] }])
+    expect(readLabel(['001565123456', '34C04Y06FC']).mac).toBeUndefined()      // the camera: a UPC-A
   })
 
   it('reads typed or pasted phones, one per line, in either order', () => {
