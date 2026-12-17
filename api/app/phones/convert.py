@@ -302,6 +302,8 @@ def _engine_to(db: Session, ps: PhoneSystem, extension: str, want: str, other: s
             blind = True
             entry = passwords.change_untouched(eng, str(ps.domain_uuid), extension, want, untouched_since)
         else:
+            if now is None:             # not a changed password: the extension is not there (deleted, or not in a domain PhotonVox manages)
+                raise ConvertError("engine_missing", f"The engine has no extension {extension} in a domain PhotonVox manages. Nothing was written.")
             if now == want:             # an earlier try got this far (its cache clear is asked again: harmless)
                 entry = passwords.cache_entry(eng, str(ps.domain_uuid), extension)
             elif now != other:
@@ -309,6 +311,8 @@ def _engine_to(db: Session, ps: PhoneSystem, extension: str, want: str, other: s
             else:
                 entry = passwords.change(eng, str(ps.domain_uuid), extension, want, other)
     except passwords.PasswordError as err:
+        if err.kind == "missing":           # the row went (or was never there) between the look and the write, or the write cannot see it: nothing was written
+            raise ConvertError("engine_missing", f"The engine has no extension {extension} in a domain PhotonVox manages. Nothing was written.") from None
         if err.kind == "changed" and blind:
             raise ConvertError("engine_edited", "The extension was edited since the rotation began, and the password cannot be read to check it. Nothing was written.") from None
         if err.kind == "changed" and untouched_since is not None:      # a removal's: the row was edited between the look and the write, the same answer as above

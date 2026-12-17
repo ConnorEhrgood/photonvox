@@ -270,7 +270,7 @@ def test_without_the_engines_reader_an_account_gdms_lacks_cannot_be_made_and_the
     got = post(client, world, taken, kind="user", user="u-102")
     settle(connect, factory)
     c = card(client, taken, got["id"])
-    assert c["state"] == "failed" and c["error_code"] == "no_credential" and "cannot read this extension's SIP password" in c["error"]
+    assert c["state"] == "failed" and c["error_code"] == "no_credential" and "needs a one-time setup by Photon" in c["error"] and "Photon has been told" not in c["error"]
     assert pw("102") not in caplog.text and pw("102") not in json.dumps(c)
 
 

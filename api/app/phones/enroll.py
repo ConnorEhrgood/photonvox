@@ -193,16 +193,23 @@ def sip_password(db: Session, ps: PhoneSystem, extension: str, connect: service.
     if row is not None:
         return crypto.unseal(row.sealed)
     eng, _agent = connect(db.get(PbxInstance, ps.instance_id))
+    why = ""
     try:
         value = passwords.read(eng, str(ps.domain_uuid), extension)
     except passwords.PasswordError as err:
         log.warning("the engine's password for an extension of %s was not readable: %s", ps.id, err.kind)
-        value = None
+        value, why = None, err.kind
     finally:
         eng.dispose()
     if value is None:
-        raise StepFailed("no_credential", "PhotonVox cannot read this extension's SIP password from the phone system's engine, so it cannot set up a "
-                         "GDMS account for it (Photon has been told).")
+        if why in passwords.NO_FUNCTION:
+            raise StepFailed("no_credential", f"PhotonVox holds no password for extension {extension}, and the phone system's engine needs a one-time setup by Photon before PhotonVox "
+                             "can read it, so it cannot set up a GDMS account for it. Ask Photon to do the setup; try again after that.")
+        if why:
+            raise StepFailed("no_credential", f"PhotonVox cannot read extension {extension}'s SIP password from the phone system's engine ({why}), so it cannot set up a GDMS account for it. "
+                             "Try again in a few minutes; if it keeps happening, ask Photon.")
+        raise StepFailed("no_credential", f"PhotonVox cannot find extension {extension} on the phone system's engine (or it is not one PhotonVox manages), so it cannot set up "
+                         "a GDMS account for it. Ask Photon to look at it; try again after that.")
     return value
 
 
