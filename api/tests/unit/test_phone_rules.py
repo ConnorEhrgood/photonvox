@@ -256,10 +256,16 @@ def test_the_results_are_said_in_plain_words():
     assert rules.credential_words("rotated") == "Its password no longer works."
     assert rules.credential_words("user_removed") == "Its password no longer works: the user's extension was removed."
     assert "no password to change" in rules.credential_words("none")
-    assert rules.credential_words("shared", 2) == ("This extension is shared with 2 other phones, so its password was not changed. The removed phone will be wiped "
-                                                   "when GDMS reaches it, or reset it by hand.")
+    held = "The removed phone may still hold the password. Reset it by hand."
+    assert rules.credential_words("shared", 2) == f"This extension is shared with 2 other phones, so its password was not changed. {held}"
     assert "shared with 1 other phone, so" in rules.credential_words("shared", 1)
-    assert "before PhotonVox managed the phone system" in rules.credential_words("original")
-    assert "account before PhotonVox" in rules.credential_words("account_not_ours")
+    assert rules.credential_words("original").endswith(held) and "before PhotonVox managed the phone system" in rules.credential_words("original")
+    assert rules.credential_words("account_not_ours").endswith(held) and "account before PhotonVox" in rules.credential_words("account_not_ours")
+    # Where the password stays, a finished reset is never taken as the end of it, and nothing says GDMS will wipe the phone later (the device is deleted).
+    for code in ("shared", "original", "account_not_ours"):
+        for reset in ("reset", "requested", "not_reset", ""):
+            said = rules.credential_words(code, 1, reset)
+            assert "Reset it by hand" in said and "wiped" not in said and "when GDMS reaches" not in said
+    assert rules.credential_words("shared", 1, "reset").endswith("The phone was reset, but it may have loaded its settings again before it was removed. Reset it by hand to be sure.")
     assert rules.credential_words("not_enrolled") == "PhotonVox did not add this phone, so its password was not changed."
     assert "adopted" in rules.credential_words("adopted") and "safety line" in rules.credential_words("safety_user")

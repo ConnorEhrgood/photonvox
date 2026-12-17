@@ -55,9 +55,13 @@ Mark = Callable[[str], None]
 # ---- what is known about the phone ----
 
 def enrolled(db: Session, phone: Phone) -> bool:
-    """Whether PhotonVox's own enrollment added this phone: it has an enrollment of kind `add`. A phone adopted from GDMS has none (`gdms adopt` records the phone and
-    no enrollment), and neither has one whose extension was taken over by `manage-phones` (that clears its `adopted` mark but did not add it)."""
-    return not phone.adopted and db.execute(select(Enrollment.id).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add")).first() is not None
+    """Whether PhotonVox itself put this phone in GDMS: an enrollment of kind `add` that got as far as the device (step `device`) and did not find it already
+    there (`preexisting`, enroll._preexisting). A phone adopted from GDMS has none (`gdms adopt` records the phone and no enrollment), neither has one whose
+    extension was taken over by `manage-phones`, and an add that stopped before the device was added made nothing in GDMS to reset."""
+    if phone.adopted:
+        return False
+    adds = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add")).scalars()
+    return any("device" in (x.steps or []) and not (x.result or {}).get("preexisting") for x in adds)
 
 
 def others_on(db: Session, ps: PhoneSystem, phone: Phone) -> int:
@@ -100,7 +104,7 @@ def words(result: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
         out["reset"] = {"code": r["code"], "text": rules.reset_words(r["code"], r.get("why", ""))}
     if result.get("credential"):
         c = result["credential"]
-        out["credential"] = {"code": c["code"], "text": rules.credential_words(c["code"], int(c.get("others") or 0))}
+        out["credential"] = {"code": c["code"], "text": rules.credential_words(c["code"], int(c.get("others") or 0), (result.get("reset") or {}).get("code", ""))}
     return out
 
 

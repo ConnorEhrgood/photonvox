@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -206,6 +207,8 @@ def test_a_gdms_that_cannot_be_reached_for_the_reset_is_retried_and_the_reset_is
     with SystemSession() as s:
         e = last_removal()
         e = s.get(Enrollment, e.id)
+        calls = len(gdms.calls)
+        assert enroll.run_one(s, e.id, factory, connect) == "queued" and len(gdms.calls) == calls and enroll.run_due(s, factory, connect) == 0      # not due: not touched
         e.next_try_at = enroll.utcnow()
         s.commit()
         assert enroll.run_due(s, factory, connect) == 1
@@ -232,7 +235,9 @@ def test_an_extension_another_phone_uses_keeps_its_password_and_the_result_says_
     assert "sip/account/edit" not in ops(gdms) and gdms.was_reset(MAC) and not gdms.was_reset(MAC2)
     r = card(client, base, ada)["enrollment"]["result"]
     assert r["reset"]["code"] == "reset" and r["credential"] == {"code": "shared", "text": (
-        "This extension is shared with 1 other phone, so its password was not changed. The removed phone will be wiped when GDMS reaches it, or reset it by hand.")}
+        "This extension is shared with 1 other phone, so its password was not changed. The phone was reset, but it may have loaded its settings again before it "
+        "was removed. Reset it by hand to be sure.")}
+    assert "wiped" not in json.dumps(r)
     with SystemSession() as s:
         assert s.execute(select(PasswordRotation)).first() is None
     # The last phone on it, removed later, is the one that changes the password.
@@ -476,3 +481,186 @@ class _Slow:
                 return attr(task_id)
             return slow
         return attr
+
+
+# ---- one run of a removal at a time (the reset wait is long enough for the worker's tick to land inside it) ----
+
+def test_a_worker_tick_inside_the_reset_wait_does_not_run_the_removal_a_second_time(client, world, ada, gdms, eng, factory, connect):
+    base = f"/tenants/{world.a}"
+    gdms.fail_reset = True                                                                          # the wait runs its whole 45 s
+    ticks = []
+
+    def tick(seconds):
+        gdms.advance(seconds)
+        with SystemSession() as s:
+            ticks.append(enroll.run_due(s, factory, connect))                                       # the worker, every few seconds of the wait
+
+    ticking = lambda creds: GdmsClient(creds, transport=gdms, clock=gdms.clock, sleep=tick)         # noqa: E731
+    client.app.dependency_overrides[phone_routes.get_client_factory] = lambda: ticking
+    old = engine_password(eng)
+    assert remove(client, base, ada).status_code == 202
+    assert len(ticks) >= 10 and set(ticks) == {0}                                                   # nothing was due for the worker
+    assert phone_row(ada).state == "removed" and ops(gdms).count("task/add") == 1 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
+    with SystemSession() as s:
+        assert len(s.execute(select(PasswordRotation)).scalars().all()) == 1
+        assert [a.action for a in s.execute(select(AuditLog)).scalars() if a.action == "phone.removed_in_gdms"] == ["phone.removed_in_gdms"]
+    e = last_removal()
+    assert e.state == "done" and e.next_try_at > enroll.utcnow()                                    # held for the lease, which a run that died would let run out
+
+
+def test_a_run_that_died_leaves_the_removal_to_the_worker_when_its_lease_runs_out(client, world, ada, gdms, factory, connect):
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada))
+        p.state = "removing"
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech")
+        s.add(e)
+        s.commit()
+        eid = e.id
+        assert enroll.run_one(s, eid, factory, connect) == "done"
+        e = s.get(Enrollment, eid)
+        e.state, e.next_try_at = "queued", enroll.utcnow() + timedelta(seconds=enroll.LEASE_REMOVE_S)       # as if a run claimed it and then died
+        s.commit()
+        assert enroll.run_due(s, factory, connect) == 0 and enroll.run_one(s, eid, factory, connect) == "queued"
+        e.next_try_at = enroll.utcnow() - timedelta(seconds=1)
+        s.commit()
+        assert enroll.run_due(s, factory, connect) == 1
+
+
+def test_a_late_failure_never_brings_a_removed_phone_back():
+    p = Phone(state="removed", error_code="", error="")
+    e = Enrollment(kind="remove", state="done", error_code="", error="")
+    enroll._fail(p, e, "gdms_30050", "boom")
+    assert (p.state, p.error, e.state, e.error_code) == ("removed", "", "done", "")
+    enroll._fail(p, Enrollment(kind="add", state="queued", error_code="", error=""), "gdms_30050", "boom")      # an add is not what the guard is about
+    assert p.state == "failed"
+    q, f = Phone(state="removing", error_code="", error=""), Enrollment(kind="remove", state="queued", error_code="", error="")
+    enroll._fail(q, f, "gdms_30050", "boom")
+    assert (q.state, f.state) == ("ready", "failed")
+
+
+def test_two_presses_of_remove_at_once_are_one_removal(client, world, ada, gdms):
+    """The phone's row is locked while the first request decides, so the second waits for it and finds the phone 'removing'."""
+    import threading
+    base = f"/tenants/{world.a}"
+    got = {}
+    with SystemSession() as holder:
+        holder.execute(select(Phone).where(Phone.id == uuid.UUID(ada)).with_for_update()).scalar_one()     # another request has the phone's row
+        t = threading.Thread(target=lambda: got.setdefault("r", remove(client, base, ada)))
+        t.start()
+        t.join(1.5)
+        assert t.is_alive() and "r" not in got                                                      # waiting for the row, not acting on a stale state
+        holder.get(Phone, uuid.UUID(ada)).state = "removing"
+        holder.commit()
+        t.join(20)
+    assert not t.is_alive() and got["r"].status_code == 409 and got["r"].json()["detail"]["code"] == "busy"
+    assert ops(gdms).count("task/add") == 0
+
+
+# ---- the reset wait is bounded whatever a stored enrollment says ----
+
+@pytest.mark.parametrize("asked,low,high", [(99999, 290, 310), (1, 3, 6)])
+def test_the_reset_wait_is_clamped_to_what_the_operator_may_ask_for(client, world, ada, gdms, factory, connect, asked, low, high):
+    gdms.fail_reset = True
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada))
+        p.state = "removing"
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech", result={"reset_wait_s": asked})
+        s.add(e)
+        s.commit()
+        before = gdms.now_ms
+        assert enroll.run_one(s, e.id, factory, connect) == "done"
+    assert low <= (gdms.now_ms - before) / 1000 <= high
+
+
+# ---- only a phone PhotonVox put in GDMS is ever reset ----
+
+def forget(pid):
+    """PhotonVox's own records of a phone gone (its device stays in GDMS): as a device that was in the organization before PhotonVox came to add it."""
+    with SystemSession() as s:
+        s.execute(text("delete from enrollment where phone_id = :p"), {"p": pid})
+        s.execute(text("delete from phone where id = :p"), {"p": pid})
+        s.commit()
+
+
+def test_a_device_gdms_already_had_is_not_reset_when_it_is_removed(client, world, ada, gdms, eng):
+    base = f"/tenants/{world.a}"
+    forget(ada)
+    old = engine_password(eng)
+    again = add(client, base, site=world.a1, kind="user", user="u-ada-front")                    # 30007: GDMS already had it; the add reuses it
+    assert again.status_code == 202 and card(client, base, again.json()["id"])["state"] == "ready"
+    with SystemSession() as s:
+        e = s.execute(select(Enrollment).where(Enrollment.kind == "add")).scalar_one()
+        assert e.result.get("preexisting") is True and "device" in e.steps
+    pid = again.json()["id"]
+    assert card(client, base, pid)["removal"]["reset"] is False
+    assert remove(client, base, pid).status_code == 202 and phone_row(pid).state == "removed"
+    assert "task/add" not in ops(gdms) and not gdms.was_reset(MAC) and engine_password(eng) == old
+    r = card(client, base, pid)["enrollment"]["result"]
+    assert r["reset"]["code"] == "not_reset" and "did not add this phone" in r["reset"]["text"] and r["credential"]["code"] == "not_enrolled"
+
+
+def test_a_later_try_for_a_phone_that_was_already_in_gdms_is_still_not_ours(client, world, ada, gdms):
+    base = f"/tenants/{world.a}"
+    forget(ada)
+    pid = add(client, base, site=world.a1, kind="user", user="u-ada-front").json()["id"]
+    with SystemSession() as s:
+        s.get(Phone, uuid.UUID(pid)).state = "failed"                                                # (as if a later step had failed)
+        s.commit()
+    assert client.post(f"{base}/phones/{pid}/retry", headers=auth("tech")).status_code == 202
+    with SystemSession() as s:
+        adds = s.execute(select(Enrollment).where(Enrollment.kind == "add").order_by(Enrollment.created_at)).scalars().all()
+        assert [bool(a.result.get("preexisting")) for a in adds] == [True, True]
+        assert not retire.enrolled(s, s.get(Phone, uuid.UUID(pid)))
+
+
+def test_a_retry_after_our_own_device_add_does_not_take_the_device_for_a_stranger_s(client, world, connected, gdms):
+    base = f"/tenants/{world.a}"
+    gdms.foreign.add(BARE)                                                                           # the add stops at the device
+    pid = add(client, base, site=world.a1, kind="user", user="u-ada-front").json()["id"]
+    assert phone_row(pid).state == "failed"
+    with SystemSession() as s:
+        (e,) = s.execute(select(Enrollment)).scalars().all()
+        assert e.result.get("device_asked") and "device" not in e.steps and not e.result.get("preexisting")
+        assert not retire.enrolled(s, s.get(Phone, uuid.UUID(pid)))
+    gdms.foreign.clear()
+    assert client.post(f"{base}/phones/{pid}/retry", headers=auth("tech")).status_code == 202 and card(client, base, pid)["state"] == "ready"
+    with SystemSession() as s:
+        assert retire.enrolled(s, s.get(Phone, uuid.UUID(pid)))
+    gdms.power_on(MAC)
+    assert remove(client, base, pid).status_code == 202 and gdms.was_reset(MAC)
+
+
+def test_a_phone_whose_add_failed_before_its_device_was_made_is_not_reset_by_remove(client, world, connected, gdms):
+    """The add stopped before the device step, so PhotonVox put nothing in GDMS; a device of that MAC (someone else's) is not asked to reset."""
+    base = f"/tenants/{world.a}"
+    gdms.fail += [("sip/account/add/single", 31002)]
+    pid = add(client, base, site=world.a1, kind="user", user="u-ada-front").json()["id"]
+    got = card(client, base, pid)
+    assert got["state"] == "failed" and got["removal"]["reset"] is False
+    with SystemSession() as s:
+        (e,) = s.execute(select(Enrollment)).scalars().all()
+        assert not e.result.get("device_asked")
+    gdms.devices[BARE] = {"orgId": gdms.org_id, "deviceName": "someone's", "deviceType": "GRP2602", "mac": MAC, "sn": SN, "status": 0, "accountStatus": 0, "siteId": 1,
+                          "siteName": "x", "isSynchronized": 1, "lines": {}, "held": {}}
+    assert remove(client, base, pid).status_code == 202 and "task/add" not in ops(gdms) and not gdms.was_reset(MAC)
+
+
+# ---- the last removals stay readable (the one instruction a removal can leave must not depend on the page that asked for it) ----
+
+def test_recent_removals_are_listed_with_what_they_came_to_for_the_people_who_may_look(client, world, ada, gdms):
+    base = f"/tenants/{world.a}"
+    got = lambda who="tech", **q: client.get(f"{base}/phones/removed", params=q, headers=auth(who))   # noqa: E731
+    assert got().status_code == 200 and got().json() == []
+    second_phone(client, world, gdms)
+    assert remove(client, base, ada).status_code == 202
+    (row,) = got().json()
+    assert row["id"] == ada and row["state"] == "removed" and row["enrollment"]["result"]["credential"]["code"] == "shared"
+    assert "Reset it by hand" in row["enrollment"]["result"]["credential"]["text"]
+    assert got("a-admin-s1").json()[0]["id"] == ada and got("a-user-s2").status_code == 403
+    assert client.get(f"/tenants/{world.b}/phones/removed", headers=auth("b-owner")).json() == []     # another organization's removals are not here
+    assert got("stranger").status_code == 404
+    with SystemSession() as s:
+        s.get(Phone, uuid.UUID(ada)).removed_at = enroll.utcnow() - timedelta(hours=30)
+        s.commit()
+    assert got().json() == [] and [r["id"] for r in got(hours=48).json()] == [ada]
+    assert got(hours=0).status_code == 422 and got(hours=1000).status_code == 422

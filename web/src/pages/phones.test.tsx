@@ -18,7 +18,7 @@ const SETUP = (o: Partial<PhonesSetup> = {}): PhonesSetup => ({
 const confirmAddress = () => userEvent.click(screen.getByRole('checkbox', { name: /I confirm this phone will be at 1 Mill Road, Asheville, NC 28801/ }))
 const refuse = (status: number, detail: string) => new Response(JSON.stringify({ detail: { code: 'x', detail } }), { status })
 /** The extensions above Step 4's list (STEP5-PLAN WP8; pages/phonelevel.test.tsx tests them): before the phone system runs. */
-const NO_EXTENSIONS = { [`GET ${B}/phones/ext`]: { published: false, site: null, sites: [] } }
+const NO_EXTENSIONS = { [`GET ${B}/phones/ext`]: { published: false, site: null, sites: [] }, [`GET ${B}/phones/removed`]: [] }
 
 function fakeScan(texts: string[][], over: Partial<ScanDeps> = {}) {
   const stop = vi.fn()
@@ -224,7 +224,7 @@ describe('adding phones', () => {
     const { scan, stop } = fakeScan([[]])
     renderApp(<AddPhonesPage scan={scan} />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP() } })
     await userEvent.click(await screen.findByRole('button', { name: 'Start camera' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('PhotonVox’s barcode reader')
+    expect(await screen.findByText(/PhotonVox’s barcode reader/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(stop).toHaveBeenCalled()
     scan.camera = async () => { throw new Error('The camera was not allowed.') }
@@ -236,7 +236,7 @@ describe('adding phones', () => {
     const { scan } = fakeScan([[]], { detector: async () => ({ kind: 'native', detect: async () => [] }) })
     renderApp(<AddPhonesPage scan={scan} />, { me: meWith(OWNER), routes: { [`GET ${B}/phones/setup`]: SETUP(), [`GET ${B}/phones/setup?site_id=s1`]: SETUP() } })
     await userEvent.click(await screen.findByRole('button', { name: 'Start camera' }))
-    expect(await screen.findByRole('status')).toHaveTextContent('the browser’s barcode reader')
+    expect(await screen.findByText(/the browser’s barcode reader/)).toBeInTheDocument()
   })
 
   it('takes typed or pasted phones one by one, for a new user or nobody, and shows the API’s refusal', async () => {
@@ -421,7 +421,7 @@ describe('what Remove says it will do, and what it did', () => {
   it('says plainly what will happen to the phone and its password, in each case, with no choice to make', () => {
     const phone = card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })
     expect(removeSentence(phone, false)).toBe('Remove the phone 00:0B:82:ED:16:CF? The phone will be factory reset, and its password will stop working, so it can’t be used '
-      + 'with this extension again. Its user and extension stay. The extension gets a new password.')
+      + 'with this extension again. This can take up to a minute. Its user and extension stay. The extension gets a new password.')
     expect(removeSentence({ ...phone, gdms: { ...online, status: 'offline' } }, false)).toContain('This phone is offline, so the reset may only happen when it next connects, if at all. Its password stops working either way.')
     const shared = removeSentence(card({ gdms: { ...online, status: 'offline' }, removal: { reset: true, password: 'original', others: 1 } }), false)
     expect(shared).toContain('if at all. If the reset does not happen, reset the phone by hand')               // its password is not changed here, so it does not say it stops working
@@ -444,34 +444,73 @@ describe('what Remove says it will do, and what it did', () => {
     let polls = 0
     const finished = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
       reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'rotated', text: 'Its password no longer works.' } } } })
+    let recent: PhoneCard[] = []
     const routes = {
-      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [],
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [], [`GET ${B}/phones/removed`]: () => recent,
       [`DELETE ${B}/phones/p1`]: () => { phones = []; return null },
-      [`GET ${B}/phones/p1`]: () => (++polls < 2 ? card({ state: 'removing' }) : finished),
+      [`GET ${B}/phones/p1`]: () => { if (++polls < 2) return card({ state: 'removing' }); recent = [finished]; return finished },
     }
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     expect(confirm.mock.calls[0][0]).toContain('The phone will be factory reset, and its password will stop working')
+    expect(confirm.mock.calls[0][0]).toContain('This can take up to a minute.')
     const result = await screen.findByTestId('removal-result')
     expect(result).toHaveTextContent('Phone 00:0B:82:ED:16:CF was removed.')
     expect(result).toHaveTextContent('The phone was reset.')
     expect(result).toHaveTextContent('Its password no longer works.')
     expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Removed phones' })).toContainElement(result)             // the live region, so the result is read out
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByTestId('removal-result')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Added through Grandstream GDMS' })).toHaveFocus()      // focus is not left on the page body
+  })
+
+  describe('what a removal came to, after the page that asked for it is gone', () => {
+    const finished = (text = 'This extension is shared with 1 other phone, so its password was not changed. The removed phone may still hold the password. Reset it by hand.') =>
+      card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
+        reset: { code: 'requested', text: 'A reset was requested but the phone is offline.' }, credential: { code: 'shared', text } } } })
+    const routesWith = (recent: () => PhoneCard[], phones: () => PhoneCard[] = () => []) => ({
+      ...NO_EXTENSIONS, [`GET ${B}/phones`]: phones, [`GET ${B}/sites`]: [], [`GET ${B}/phones/removed`]: recent })
+
+    it('shows the recent removals when the page opens, a removal this page did not ask for included, until each is dismissed (and stays dismissed)', async () => {
+      localStorage.clear()
+      const first = renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes: routesWith(() => [finished()]) })
+      const result = await screen.findByTestId('removal-result')
+      expect(result).toHaveTextContent('Reset it by hand.')
+      expect(document.body).toHaveFocus()                                                                  // opening the page does not move focus
+      await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+      first.unmount()
+      renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes: routesWith(() => [finished()]) })
+      await screen.findByText('No phones added yet.', { exact: false })
+      expect(screen.queryByTestId('removal-result')).toBeNull()
+    })
+
+    it('follows a removal someone else started, and puts focus on its result when the button that was pressed has gone', async () => {
+      localStorage.clear()
+      let state: 'removing' | 'removed' = 'removing'
+      renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER),
+        routes: routesWith(() => (state === 'removed' ? [finished()] : []), () => (state === 'removing' ? [card({ state: 'removing' })] : [])) })
+      expect(await screen.findByText('Removing…')).toBeInTheDocument()
+      expect(screen.queryByTestId('removal-result')).toBeNull()
+      state = 'removed'
+      expect(await screen.findByTestId('removal-result')).toHaveTextContent('Reset it by hand.')
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Removed phones' })).toHaveFocus())
+    })
   })
 
   it('says a reset that was only requested, and what a removal that stopped needs, without a result', async () => {
     let phones = [card({ gdms: online, removal: { reset: true, password: 'shared', others: 1 } }), card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })]
     const done = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
       reset: { code: 'requested', text: 'A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else.' },
-      credential: { code: 'shared', text: 'This extension is shared with 1 other phone, so its password was not changed. The removed phone will be wiped when GDMS reaches it, or reset it by hand.' } } } })
+      credential: { code: 'shared', text: 'This extension is shared with 1 other phone, so its password was not changed. The removed phone may still hold the password. Reset it by hand.' } } } })
+    let recent: PhoneCard[] = []
     const stopped = card({ id: 'p2', mac: '00:0B:82:A1:B2:C3', error: 'Removal stopped: The phone system’s engine did not answer. Remove it again to finish.',
       enrollment: { state: 'failed', kind: 'remove', steps: ['reset_requested', 'reset_checked', 'device_deleted'], waiting_for_publish: false, retrying: false, removal_stopped: true } })
     const routes = {
       ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [],
-      [`DELETE ${B}/phones/p1`]: () => { phones = phones.filter((p) => p.id !== 'p1'); return null }, [`GET ${B}/phones/p1`]: done,
+      [`GET ${B}/phones/removed`]: () => recent,
+      [`DELETE ${B}/phones/p1`]: () => { phones = phones.filter((p) => p.id !== 'p1'); recent = [done]; return null }, [`GET ${B}/phones/p1`]: done,
       [`DELETE ${B}/phones/p2`]: () => { phones = [stopped]; return null }, [`GET ${B}/phones/p2`]: stopped,
     }
     vi.spyOn(window, 'confirm').mockReturnValue(true)

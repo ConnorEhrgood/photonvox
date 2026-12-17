@@ -25,7 +25,7 @@ export function phonesAddFixtures() {
       steps: { added: true, online: true, registered: true } })]
   return {
     '/tenants/t1/phones/setup': [200, SETUP], '/tenants/t1/phones/setup?site_id=s1': [200, SETUP], 'POST /tenants/t1/phones': [202, NEW],
-    '/tenants/t1/phones/pn': [200, NEW], 'LIST': [200, PHONES],
+    '/tenants/t1/phones/pn': [200, NEW], 'LIST': [200, PHONES], '/tenants/t1/phones/removed': [200, []],
   }
 }
 
@@ -43,7 +43,7 @@ export function phonesRemoveFixtures(how) {
   const outcome = {
     reset: { reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'user_removed', text: 'Its password no longer works: the user’s extension was removed.' } },
     offline: { reset: { code: 'requested', text: 'A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else.' },
-      credential: { code: 'original', text: 'This extension was there before PhotonVox managed the phone system, so its password was not changed. Reset the phone by hand if it goes anywhere else.' } },
+      credential: { code: 'original', text: 'This extension was there before PhotonVox managed the phone system, so its password was not changed. The removed phone may still hold the password. Reset it by hand.' } },
   }[how]
   const enrollment = (o) => ({ state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, ...o })
   let asked = 0
@@ -54,6 +54,8 @@ export function phonesRemoveFixtures(how) {
     '/tenants/t1/phones': [200, () => (asked && how !== 'stopped' ? phones.filter((p) => p.id !== target)
       : asked ? phones.map((p) => (p.id === target ? { ...p, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
         enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) } : p)) : phones)],
+    // The last day's removals (GET /phones/removed): the one just asked for, once it has finished.
+    '/tenants/t1/phones/removed': [200, () => (asked && how !== 'stopped' ? [{ ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) }] : [])],
     [`/tenants/t1/phones/${target}`]: [200, () => (how === 'stopped' ? { ...row, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
         enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) }
         : { ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) })],

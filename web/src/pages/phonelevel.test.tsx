@@ -126,7 +126,11 @@ describe('the Phones page’s extensions', () => {
   ] as const)('%s: the status is said once, and no counts', async (state, words, since, banner, shown) => {
     renderApp(<PhonesPage />, { me: meWith(OWNER), routes: listRoutes(LIST({ summary: summary({ state, words, since, online: null, offline: null, unknown: null,
       no_phone: 0, apps: 0 }), rows: [row({ verdict: verdict({ code: 'unknown', tone: 'neutral', words, since }), engine: { registered: null, words: null, devices: [] } })] })) })
-    const status = await screen.findByRole('status')
+    const status = await waitFor(() => {                                                                  // (the removed phones' own live region is on the page too)
+      const found = screen.getAllByRole('status').find((el) => !el.classList.contains('pv-removals'))
+      if (!found) throw new Error('no status yet')
+      return found
+    })
     expect(status).toHaveClass(banner)
     expect(status).toHaveTextContent(`${words}${shown ? ` ${shown}` : ''}`)
     expect(screen.queryByText(/phones online/)).toBeNull()

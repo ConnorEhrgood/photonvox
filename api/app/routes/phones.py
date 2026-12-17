@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
@@ -234,6 +235,18 @@ def list_phones(site: Optional[uuid.UUID] = Query(None), ctx: Ctx = Depends(requ
     return [_view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p), _effects(db, ps, doc, p)) for p in rows]
 
 
+@router.get("/phones/removed")
+def recently_removed(hours: int = Query(24, ge=1, le=168), ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    """The phones removed in the last `hours` (a day by default), newest first, each with what its removal came to (`enrollment.result`: the phone's memory and
+    its password, in words). The Phones page keeps showing them, so the one instruction a removal can leave ("reset the phone by hand") does not depend on the
+    page that asked for the removal still being open. Declared before `/phones/{phone_id}`, which would take "removed" for an id."""
+    sites = {s.id for s in visible_sites(db, ctx, VIEW)}
+    doc = _published(db, _ps(db, ctx))
+    rows = db.execute(select(Phone).where(Phone.tenant_id == ctx.tenant_id, Phone.state == "removed", Phone.removed_at >= utcnow() - timedelta(hours=hours),
+                                          Phone.site_id.in_(sites or {uuid.UUID(int=0)})).order_by(Phone.removed_at.desc()).limit(50)).scalars().all()
+    return [_view(p, doc, _latest(db, p.id)) for p in rows]
+
+
 def _removable(db: Session, ctx: Ctx, ps: Optional[PhoneSystem], doc: Optional[Document], p: Phone) -> Dict[str, Any]:
     """Whether Remove may take the user with this phone, and if not why (the card offers the second button only when it may)."""
     if ps is None or not p.created_user or p.state not in ("ready", "failed"):
@@ -379,6 +392,7 @@ def retry(phone_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = Depends(r
           factory: enroll.ClientFactory = Depends(get_client_factory), connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     p = _phone(db, ctx, phone_id, ENROLL)
     _not_adopted(p)
+    db.refresh(p, with_for_update=True)     # as in remove_phone: one request at a time moves the phone's state
     if p.state != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed", "detail": "Only a phone that could not be added can be tried again."})
     last = _latest(db, p.id)
@@ -408,6 +422,7 @@ def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, with_user: bo
     voicemail messages is refused here, before anything is queued or deleted.
     The outcome is on the phone's enrollment (`enrollment.result` in the card, GET /phones/{id} after the phone is removed)."""
     p = _phone(db, ctx, phone_id, ENROLL)
+    db.refresh(p, with_for_update=True)     # the phone's row is held until this request commits: a second press (or a double click) waits, then finds it 'removing' and is refused
     ps = _ps(db, ctx)
     doc = _published(db, ps)
     finishing = enroll.stopped_with_user(db, p)         # a removal with the user stopped after the user left: Remove (either button) finishes it, the user included

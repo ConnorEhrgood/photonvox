@@ -292,8 +292,18 @@ def reset_words(code: str, why: str = "") -> str:
     return f"The phone was not reset: {reasons.get(why, 'GDMS could not do it')}. It keeps its settings until someone resets it by hand."
 
 
-def credential_words(code: str, others: int = 0) -> str:
-    """The sentence for what happened to the password the phone holds."""
+def _kept(reset: str) -> str:
+    """The end of every sentence where the password was not changed (shared, original, account_not_ours): a phone that holds a live password is only safe once
+    someone resets it by hand. A finished reset (`reset`) does not settle it: the device was still in GDMS, with its line, when the phone restarted, so the phone
+    may have loaded its settings again (docs/GDMS.md section 9 leaves that open). Nothing here says GDMS will wipe it later: the device is deleted."""
+    if reset == "reset":
+        return "The phone was reset, but it may have loaded its settings again before it was removed. Reset it by hand to be sure."
+    return "The removed phone may still hold the password. Reset it by hand."
+
+
+def credential_words(code: str, others: int = 0, reset: str = "") -> str:
+    """The sentence for what happened to the password the phone holds. `reset`: the reset's code (`reset_words`), which changes what is said where the password
+    stays."""
     if code == "rotated":
         return "Its password no longer works."
     if code == "user_removed":
@@ -302,13 +312,11 @@ def credential_words(code: str, others: int = 0) -> str:
         return "The phone had no extension, so there was no password to change."
     if code == "shared":
         n = f"{others} other phone{'' if others == 1 else 's'}"
-        return (f"This extension is shared with {n}, so its password was not changed. The removed phone will be wiped when GDMS reaches it, "
-                "or reset it by hand.")
+        return f"This extension is shared with {n}, so its password was not changed. {_kept(reset)}"
     if code == "original":
-        return ("This extension was there before PhotonVox managed the phone system, so its password was not changed. "
-                "Reset the phone by hand if it goes anywhere else.")
+        return f"This extension was there before PhotonVox managed the phone system, so its password was not changed. {_kept(reset)}"
     if code == "account_not_ours":
-        return ("GDMS had this extension's account before PhotonVox, so its password was not changed. Reset the phone by hand if it goes anywhere else.")
+        return f"GDMS had this extension's account before PhotonVox, so its password was not changed. {_kept(reset)}"
     if code == "adopted":
         return "This phone was adopted as it was set up, so PhotonVox never changes its password."
     if code == "safety_user":

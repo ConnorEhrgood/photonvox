@@ -180,6 +180,10 @@ const PAGES = [
     ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500]], {},
   { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
+  // The same removal from the Add page's card (its buttons are as tall as the page's others on a phone), and the result there.
+  ['phones-add-remove', '/org/cedar-works/phones/add', 'owner', [['click', 'tab', 'Type or paste'], ['fill', 'MAC and serial, one phone per line', '00:0B:82:ED:16:CF 20EYZK0JA0ED16CF'],
+    ['click', 'radio', 'A new user'], ['fill', 'New user’s name', 'Visiting Speaker'], ['click', 'checkbox', /I confirm this phone will be at/], 'Add', ['wait', 500],
+    ['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
   // Removing a phone (BUILD-LOG 2026-12-17): the Remove dialog's words are a browser dialog (its text is written beside the shot, `<name>-<size>.dialog.txt`); the page then says what the removal came to.
   ['phones-remove-reset', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove phone and user'], ['wait', 4500]], {}, () => phonesRemoveFixtures('reset')],
   ['phones-remove-offline', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove'], ['wait', 4500]], {}, () => phonesRemoveFixtures('offline')],

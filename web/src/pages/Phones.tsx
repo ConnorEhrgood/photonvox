@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
@@ -76,7 +76,7 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
 
 /** What the Remove dialog says will happen (plain words; the API's `removal` says which case it is, and the result afterwards says what did happen). */
 export function removeSentence(card: PhoneCard, withUser: boolean): string {
-  const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again.'
+  const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again. This can take up to a minute.'
   if (withUser && card.user) {
     return `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? ${reset} The user, their extension, voicemail box and Grandstream account `
       + 'are removed from the phone system, and the extension number can be used again.'
@@ -89,11 +89,11 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
   const stays = ' Its user and extension stay.'
   switch (fx?.password) {
     case 'shared':
-      return `Remove the phone ${card.mac}? It will be factory reset. This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}`
+      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}`
     case 'original':
-      return `Remove the phone ${card.mac}? It will be factory reset. This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
+      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
     case 'none':
-      return `Remove the phone ${card.mac}? It will be factory reset. It has no extension, so there is no password to change.${tail}`
+      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). It has no extension, so there is no password to change.${tail}`
     case 'adopted': case 'not_enrolled': case 'safety_user':
       return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
     default:
@@ -101,20 +101,37 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
   }
 }
 
-/** What each removal came to, said once it has finished: the phone's memory, and the password it held. */
-function RemovalResults({ done, onDismiss }: { done: PhoneCard[]; onDismiss: (id: string) => void }) {
+/** What each removal came to, said once it has finished: the phone's memory, and the password it held. The live region is always on the page (a region that
+ *  appears with its text already in it is not reliably read out), and a result is read as it is put in. `onDismiss` is told which result went. */
+const RemovalResults = forwardRef<HTMLDivElement, { done: PhoneCard[]; onDismiss: (id: string) => void }>(function RemovalResults({ done, onDismiss }, ref) {
   return (
-    <>
+    <div ref={ref} tabIndex={-1} className="pv-removals" role="status" aria-live="polite" aria-label="Removed phones">
       {done.map((c) => (
-        <div key={c.id} className="ph-banner ph-banner-info pv-removed" role="status" data-testid="removal-result">
+        <div key={c.id} className="ph-banner ph-banner-info pv-removed" data-testid="removal-result">
           <strong>Phone {c.mac} was removed.</strong>
           {c.enrollment?.result?.reset && <p>{c.enrollment.result.reset.text}</p>}
           {c.enrollment?.result?.credential && <p>{c.enrollment.result.credential.text}</p>}
           <button className="ph-btn ph-btn-sm ph-btn-ghost" onClick={() => onDismiss(c.id)}>Dismiss</button>
         </div>
       ))}
-    </>
+    </div>
   )
+})
+
+/** The removals of the last day that this person has not dismissed, from the API (so a result is still there after the page was left or reloaded, and for a
+ *  second person who opens the page), and what to do about them. Dismissed ones are remembered in this browser. */
+function useRecentRemovals(base: string, tenantId: string) {
+  const { api } = useAuth()
+  const recent = useLoad(() => api.get<PhoneCard[]>(`${base}/phones/removed`), [api, base])
+  const key = `pv.phones.dismissed.${tenantId}`
+  const [gone, setGone] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(key) ?? '[]') as string[] } catch { return [] } })
+  const shown = (recent.data ?? []).filter((c) => !gone.includes(c.id))
+  const dismiss = (id: string) => {
+    const next = [...gone, id].slice(-100)
+    setGone(next)
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* not remembered: it comes back on a reload */ }
+  }
+  return { shown, dismiss, reload: recent.reload, loaded: recent.data !== null }
 }
 
 /** The cards' own actions: remove (after a confirm; then watched until it has finished, and what it came to is said) and try again. */
@@ -179,9 +196,29 @@ function AllPhones({ pollMs }: { pollMs: number }) {
   const siteName = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
   const chosen = (sites.data ?? []).find((s) => [s.slug, s.id].includes(params.get('site') ?? ''))?.id
   const shown = (phones.data ?? []).filter((p) => !chosen || p.site_id === chosen)
+  const removals = useRecentRemovals(base, current!.id)
   const reloadPhones = phones.reload
-  const reload = useCallback(() => void reloadPhones(), [reloadPhones])
+  const reloadRemovals = removals.reload
+  const reload = useCallback(() => { void reloadPhones(); void reloadRemovals() }, [reloadPhones, reloadRemovals])
   const actions = useCardActions(reload, pollMs)
+  // A removal started by someone else, or on another page, is followed too: while any phone is being removed the list is read again.
+  const removing = (phones.data ?? []).some((p) => p.state === 'removing')
+  useEffect(() => {
+    if (!removing) return
+    const timer = window.setInterval(reload, pollMs)
+    return () => window.clearInterval(timer)
+  }, [removing, reload, pollMs])
+  // The button that was pressed leaves the page with its phone: focus goes to the result when it arrives (if it was not put somewhere else meanwhile), and to the
+  // heading when a result is dismissed, so a keyboard or screen reader person is never left at the top of the page.
+  const region = useRef<HTMLDivElement>(null)
+  const seen = useRef<Set<string> | null>(null)
+  useEffect(() => {
+    if (!removals.loaded) return
+    const ids = new Set(removals.shown.map((c) => c.id))
+    if (seen.current && [...ids].some((i) => !seen.current!.has(i)) && (!document.activeElement || document.activeElement === document.body)) region.current?.focus()
+    seen.current = ids
+  }, [removals.loaded, removals.shown])
+  const dismiss = (id: string) => { removals.dismiss(id); document.getElementById('added')?.focus() }
   return (
     <>
       <PageHeader title="Phones">
@@ -189,9 +226,9 @@ function AllPhones({ pollMs }: { pollMs: number }) {
       </PageHeader>
       <Extensions />
       <section className="pv-added" aria-labelledby="added">
-        <h2 id="added" className="pv-h">Added through Grandstream GDMS</h2>
+        <h2 id="added" className="pv-h" tabIndex={-1}>Added through Grandstream GDMS</h2>
         <ErrorText>{phones.error ?? actions.error}</ErrorText>
-        <RemovalResults done={actions.done} onDismiss={actions.dismiss} />
+        <RemovalResults ref={region} done={removals.shown} onDismiss={dismiss} />
         {phones.loading && !phones.data && <Loading what="phones" />}
         {phones.data && shown.length === 0 && (
           <div className="ph-empty"><p>No phones added yet. {can(ENROLL) ? 'Add one by scanning the barcode on its box, or type its MAC and serial.' : ''}</p></div>
@@ -286,6 +323,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
 
   const replace = useCallback((card: PhoneCard) => setCards((cs) => cs.map((c) => (c.id === card.id ? card : c))), [])
   const actions = useCardActions(replace, pollMs)
+  const results = useRef<HTMLDivElement>(null)
 
   const add = async () => {
     if (!site || !phone?.mac || !phone.serial || !confirmed) return
@@ -403,7 +441,7 @@ export function AddPhonesPage({ scan = DEFAULT_SCAN, pollMs = POLL_MS }: { scan?
             </>
           )}
           <ErrorText>{actions.error}</ErrorText>
-          <RemovalResults done={actions.done} onDismiss={actions.dismiss} />
+          <RemovalResults ref={results} done={actions.done} onDismiss={(id) => { actions.dismiss(id); results.current?.focus() }} />
           {cards.length > 0 && (
             <section className="pv-cards" aria-label="Phones added">
               <h2>Added just now</h2>

@@ -44,7 +44,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -62,6 +62,7 @@ log = logging.getLogger("photonvox.phones")
 ClientFactory = Callable[[Credentials], GdmsClient]
 MAX_ATTEMPTS = 8
 WAIT_S = 10                 # how soon a step waiting for a publish looks again
+LEASE_ADD_S, LEASE_REMOVE_S = 120, 600     # how long a run holds its enrollment (run_one's claim): a removal waits up to 300 s for the reset (retire.RESET_WAIT_MAX), then publishes
 TRANSPORTS = {"udp": 0, "tcp": 1, "tls": 2}
 STATUS = {1: "online", 0: "offline", -1: "abnormal"}
 ACCOUNT_STATUS = {1: "normal", 0: "none", -1: "abnormal"}
@@ -262,6 +263,22 @@ def _device(client: GdmsClient, phone: Phone, site_gid: int, label: str) -> None
         raise StepFailed(f"gdms_{err.code}", errors.plain(err.code))
 
 
+def _earlier_adds(db: Session, e: Enrollment, phone: Phone) -> List[Enrollment]:
+    return list(db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add", Enrollment.id != e.id)).scalars())
+
+
+def _preexisting(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> bool:
+    """Whether GDMS already had this phone when PhotonVox first came to add it (not adopted, and in no site `gdms adopt` was pointed at): then PhotonVox did not
+    put it there, and a Remove must never reset it (the phone may be a live office phone). Carried to every later try for the phone. Asked once per phone: an
+    earlier try that got as far as adding the device makes any device found since its own."""
+    earlier = _earlier_adds(db, e, phone)
+    if any((x.result or {}).get("preexisting") for x in earlier):
+        return True
+    if any((x.result or {}).get("device_asked") or "device" in (x.steps or []) for x in earlier):
+        return False
+    return any(_bare(d.get("mac", "")) == phone.mac for d in client.device_list(phone.mac))
+
+
 def _line(client: GdmsClient, phone: Phone, account_id: int) -> None:
     try:
         client.assign_line(phone.mac, account_id, 1)
@@ -312,6 +329,9 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
         account_id = _account(db, client, conn, ps, server_id, user.extension, user.name, connect)
         phone.extension = user.extension
         mark("account")
+    if not (e.result or {}).get("device_asked"):
+        e.result = {**(e.result or {}), "device_asked": True, **({"preexisting": True} if _preexisting(db, e, phone, client) else {})}
+        db.commit()                 # recorded before the device is added: from here on, a device found in GDMS is the one this enrollment made
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
     mark("device")
     if account_id is not None:
@@ -500,6 +520,8 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
 # ---- running them ----
 
 def _fail(phone: Phone, e: Enrollment, code: str, message: str) -> None:
+    if e.kind == "remove" and phone.state == "removed":     # the removal is already recorded (another run finished it): a late failure never brings the phone back
+        return
     e.state, e.error_code, e.error = "failed", code[:40], message
     phone.error_code, phone.error = code[:40], message if e.kind == "add" else f"Removal stopped: {message} Remove it again to finish."
     phone.state = "failed" if e.kind == "add" else "ready"
@@ -510,8 +532,17 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
     e = db.get(Enrollment, enrollment_id)
     if e is None or e.state != "queued":
         return e.state if e else "missing"
-    phone = db.get(Phone, e.phone_id)
     now = utcnow()
+    # The claim: the one run that moves the enrollment's next_try_at out past the longest it can take owns it (the API's background task, the worker's tick and the
+    # operator's command all come here, and a removal now waits for the reset for up to a minute). A run that dies leaves the lease to run out, then the worker goes on.
+    lease = timedelta(seconds=LEASE_REMOVE_S if e.kind == "remove" else LEASE_ADD_S)
+    claimed = db.execute(update(Enrollment).where(Enrollment.id == enrollment_id, Enrollment.state == "queued", Enrollment.next_try_at <= now)
+                         .values(next_try_at=now + lease)).rowcount
+    db.commit()
+    e = db.get(Enrollment, enrollment_id, populate_existing=True)
+    if claimed != 1:
+        return e.state
+    phone = db.get(Phone, e.phone_id, populate_existing=True)
     if phone.adopted:       # the routes never queue one: a second line, since nothing may be pushed to an adopted phone, and the phone is untouched
         e.state, e.error_code, e.error = "failed", "adopted", "This phone was adopted as it was set up: PhotonVox changes nothing on it."
         db.commit()

@@ -83,6 +83,8 @@
   .pv-table .pv-row-actions .ph-btn + .ph-btn { margin-top: 0; }
   .pv-table .pv-ring { max-width: none; }
   .pv-table .ph-btn, .pv-table .pv-ring { min-height: 44px; }
+  /* The Add page's phone cards and the removal results are not in a table: their buttons are as tall. */
+  .pv-removed .ph-btn, .pv-phone-card .ph-btn { min-height: 44px; }
   .ph-modal .ph-btn, .ph-modal .ph-input, .ph-modal .ph-check { min-height: 44px; }
   .ph-modal-header .ph-btn { min-width: 44px; }
   .ph-modal .ph-check input { width: 1.25rem; height: 1.25rem; flex: none; }
