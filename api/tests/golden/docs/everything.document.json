@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "voice": "en-US-Chirp3-HD-Kore",
+  "sites": {
+    "11111111-1111-4111-8111-111111111111": {"emergency_location": "loc-main", "emergency_number": "+17245550100", "caller_id": "+17245550100", "hours": "office", "outside_prefix": "9"},
+    "22222222-2222-4222-8222-222222222222": {"emergency_location": "loc-annex", "emergency_number": "+17245550110", "caller_id": "+17245550110", "hours": "annex", "unreachable": "none", "outside_prefix": "8"}
+  },
+  "hours": {
+    "office": {"week": {"mon": ["08:00-17:00"], "tue": ["08:00-17:00"], "wed": ["08:00-17:00"], "thu": ["08:00-17:00"], "fri": ["08:00-12:00", "13:00-17:00"], "sat": ["09:00-24:00"]}, "holidays": "us-federal"},
+    "annex": {"week": {"mon": ["00:00-24:00"], "sun": ["10:00-12:30"]}, "holidays": "none"}
+  },
+  "numbers": {
+    "+17245550100": {"site": "11111111-1111-4111-8111-111111111111", "open": {"menu": "main"}, "closed": {"voicemail": "general"}},
+    "+17245550110": {"site": "22222222-2222-4222-8222-222222222222", "open": {"group": "annex"}, "closed": {"voicemail": "u-cy"}, "hours": "office"},
+    "+17245550123": {"site": "11111111-1111-4111-8111-111111111111", "open": {"user": "u-pastor"}},
+    "+17245550124": {"site": "11111111-1111-4111-8111-111111111111", "open": {"voicemail": "billing"}},
+    "+17245550125": {"site": "22222222-2222-4222-8222-222222222222", "open": {"group": "office"}},
+    "+17245550126": {"site": "11111111-1111-4111-8111-111111111111", "open": {"user": "u-elevator"}}
+  },
+  "menus": {
+    "main": {"greeting": "Thank you for calling Cedar Works. For the office, press 1. For the pastor, press 2. For billing, press 3.",
+             "options": {"1": {"group": "office"}, "2": {"user": "u-pastor"}, "3": {"voicemail": "billing"}, "9": {"menu": "after"}}, "timeout": {"group": "office"}},
+    "after": {"greeting": "recording:AfterHours.wav", "options": {"1": {"voicemail": "general"}}}
+  },
+  "groups": {
+    "office": {"members": ["u-ada", "u-ben"], "then": {"voicemail": "general"}},
+    "annex": {"members": ["u-cy", "u-dee"], "strategy": "sequence", "ring_seconds": 20, "then": {"voicemail": "u-cy"}},
+    "all": {"members": ["u-ada", "u-ben", "u-pastor", "u-cy", "u-dee"], "ring_seconds": 60, "then": {"menu": "after"}},
+    "lonely": {"members": ["u-ben"]}
+  },
+  "users": {
+    "u-ada": {"name": "Ada Front", "site": "11111111-1111-4111-8111-111111111111", "extension": "100", "email": "ada@example.com"},
+    "u-ben": {"name": "Ben Office", "site": "11111111-1111-4111-8111-111111111111", "extension": "101", "ring": "app"},
+    "u-pastor": {"name": "Pat Pastor", "site": "11111111-1111-4111-8111-111111111111", "extension": "102", "direct_number": "+17245550123", "show": "direct", "email": "pat@example.com"},
+    "u-cy": {"name": "Cy Annex", "site": "22222222-2222-4222-8222-222222222222", "extension": "200", "ring": "desk"},
+    "u-dee": {"name": "Dee Annex", "site": "22222222-2222-4222-8222-222222222222", "extension": "201", "voicemail": false},
+    "u-elevator": {"name": "Elevator", "site": "11111111-1111-4111-8111-111111111111", "extension": "701", "caller_id": "+17245550126", "voicemail": false}
+  },
+  "boxes": {
+    "billing": {"name": "Billing", "email": "billing@example.com"},
+    "general": {"name": "General mailbox", "email": "office@example.com"},
+    "sales": {"name": "Sales"}
+  },
+  "doors": {
+    "front": {"name": "Front door", "site": "11111111-1111-4111-8111-111111111111", "extension": "801", "open": {"group": "office"}, "closed": {"user": "u-pastor"}},
+    "annex-gate": {"name": "Annex gate", "site": "22222222-2222-4222-8222-222222222222", "extension": "702", "open": {"user": "u-cy"}}
+  },
+  "pages": {
+    "all-call": {"name": "All call", "site": "11111111-1111-4111-8111-111111111111", "extension": "700", "members": ["u-ada", "u-ben", "u-pastor"]}
+  },
+  "calling": {"national": true, "toll_free": true, "international": ["44", "1876"], "information": true, "directory_assistance": true, "spend_limit_usd": 75,
+              "blocking": {"allow": ["satellite"], "block": ["+1212555"], "allow_numbers": ["+1809555"]}},
+  "features": {"eavesdrop": true, "intercept": true}
+}

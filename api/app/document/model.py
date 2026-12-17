@@ -7,9 +7,9 @@ nothing else does. Ids are PhotonVox's own: sites are the directory's site ids, 
 from __future__ import annotations
 
 import re
-from typing import Annotated, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 E164 = r"^\+1[2-9][0-9]{2}[2-9][0-9]{6}$"          # North American numbers only in R1
 NAME = r"^[a-z0-9][a-z0-9_-]{0,39}$"
@@ -153,10 +153,48 @@ class Page(Strict):
     members: List[Key] = Field(min_length=1, max_length=100)
 
 
+BOX_BASE = 9900         # shared voicemail boxes are numbered 9901 and up (extensions start 1-8, so a box number never collides with one)
+BOX_LAST = 99999
+
+
 class Box(Strict):
-    """A shared voicemail box ("general"), separate from users' own."""
+    """A shared voicemail box ("general"), separate from users' own. `number` is the box's own number on the engine (the voicemail id, what a
+    forward or a person dials as *99<number>, *98<number> to listen): stored, so adding or removing another box never changes it (it used to be
+    the box's place in the sorted list of keys). A document that does not say gets it on read (`with_box_numbers`)."""
     name: Label
     email: Optional[Email] = None
+    number: int = Field(ge=BOX_BASE + 1, le=BOX_LAST)
+
+
+def with_box_numbers(data: Any) -> Any:
+    """A raw document with every box numbered, the document's own meaning unchanged (docs/CALL-HANDLING-PLAN.md, phase 0). A box that has a
+    number keeps it. A document that numbers none of its boxes is read as it always was: 9901, 9902... in the order of the box keys, the
+    number the engine already holds for each. A box without a number among numbered ones is a new box: the highest number plus one, in key
+    order. Never changes its argument; anything that is not a document with boxes in it comes back as it was (validation then says what is wrong)."""
+    boxes = data.get("boxes") if isinstance(data, dict) else None
+    if not isinstance(boxes, dict) or not all(isinstance(b, dict) for b in boxes.values()):
+        return data
+    lacking = sorted(k for k, b in boxes.items() if "number" not in b)
+    if not lacking:
+        return data
+    numbered = [b["number"] for b in boxes.values() if "number" in b]
+    if not numbered:
+        given = {k: BOX_BASE + 1 + i for i, k in enumerate(sorted(boxes))}
+    else:
+        top = max([n for n in numbered if isinstance(n, int) and not isinstance(n, bool)], default=BOX_BASE)
+        given = {k: top + 1 + i for i, k in enumerate(lacking)}
+    return {**data, "boxes": {k: ({**b, "number": given[k]} if k in given else b) for k, b in boxes.items()}}
+
+
+def keep_box_numbers(new: Any, old: Any) -> Any:
+    """A raw document about to be saved, with the numbers its boxes already have in the stored one (`old`) filled in where it left them out: a
+    page that does not send a box's number back (an older one, or an edit that rebuilt the box) never renumbers it, nor any other box."""
+    nb = new.get("boxes") if isinstance(new, dict) else None
+    ob = with_box_numbers(old).get("boxes") if isinstance(old, dict) else None
+    if not isinstance(nb, dict) or not isinstance(ob, dict):
+        return new
+    return {**new, "boxes": {k: ({**b, "number": ob[k]["number"]} if isinstance(b, dict) and "number" not in b and isinstance(ob.get(k), dict)
+                                 and "number" in ob[k] else b) for k, b in nb.items()}}
 
 
 # a number or prefix in + form ("+1212555", "+44"); a North American one has at most 10 digits after +1 (more would match nothing)
@@ -214,6 +252,11 @@ class PhoneSystem(Strict):
     pages: Dict[Key, Page] = Field(default_factory=dict, max_length=100)
     calling: Calling = Field(default_factory=Calling)
     features: Features = Field(default_factory=Features)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _numbered_boxes(cls, data: Any) -> Any:
+        return with_box_numbers(data)
 
     @field_validator("voice")
     @classmethod

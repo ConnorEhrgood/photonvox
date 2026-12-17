@@ -1,0 +1,123 @@
+{
+ "boxes": {},
+ "calling": {
+  "blocking": {
+   "allow": [],
+   "allow_numbers": [],
+   "block": []
+  },
+  "directory_assistance": false,
+  "information": false,
+  "international": [],
+  "national": true,
+  "spend_limit_usd": 50,
+  "toll_free": true
+ },
+ "doors": {},
+ "features": {
+  "eavesdrop": false,
+  "intercept": false
+ },
+ "groups": {},
+ "hours": {},
+ "menus": {
+  "main": {
+   "greeting": "recording:MainMenu.wav",
+   "options": {
+    "1": {
+     "user": "u-100"
+    },
+    "2": {
+     "user": "u-101"
+    }
+   },
+   "timeout": null
+  }
+ },
+ "numbers": {
+  "+17245550100": {
+   "closed": null,
+   "hours": null,
+   "open": {
+    "menu": "main"
+   },
+   "site": "5c0a0000-0000-4000-8000-0000000000a1"
+  },
+  "+17245550101": {
+   "closed": null,
+   "hours": null,
+   "open": {
+    "menu": "main"
+   },
+   "site": "5c0a0000-0000-4000-8000-0000000000a1"
+  },
+  "+17245550102": {
+   "closed": null,
+   "hours": null,
+   "open": {
+    "user": "u-102"
+   },
+   "site": "5c0a0000-0000-4000-8000-0000000000a1"
+  }
+ },
+ "pages": {},
+ "protections": false,
+ "sites": {
+  "5c0a0000-0000-4000-8000-0000000000a1": {
+   "caller_id": "+17245550100",
+   "emergency_location": "main",
+   "emergency_number": "+17245550100",
+   "hours": null,
+   "outside_prefix": null,
+   "unreachable": "voicemail"
+  }
+ },
+ "users": {
+  "u-100": {
+   "caller_id": null,
+   "direct_number": null,
+   "email": null,
+   "extension": "100",
+   "name": "Main Office",
+   "ring": "everywhere",
+   "show": "site",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "voicemail": true
+  },
+  "u-101": {
+   "caller_id": null,
+   "direct_number": null,
+   "email": null,
+   "extension": "101",
+   "name": "Pastor",
+   "ring": "everywhere",
+   "show": "site",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "voicemail": true
+  },
+  "u-102": {
+   "caller_id": null,
+   "direct_number": "+17245550102",
+   "email": null,
+   "extension": "102",
+   "name": "Office Direct",
+   "ring": "everywhere",
+   "show": "direct",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "voicemail": true
+  },
+  "u-701": {
+   "caller_id": "+17245550101",
+   "direct_number": null,
+   "email": null,
+   "extension": "701",
+   "name": "Elevator",
+   "ring": "everywhere",
+   "show": "site",
+   "site": "5c0a0000-0000-4000-8000-0000000000a1",
+   "voicemail": false
+  }
+ },
+ "version": 1,
+ "voice": "en-US-Chirp3-HD-Kore"
+}

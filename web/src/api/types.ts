@@ -100,7 +100,7 @@ export interface Draft {
   menus?: Record<string, DraftMenu>
   groups?: Record<string, DraftGroup>
   users?: Record<string, DraftUser>
-  boxes?: Record<string, { name: string; email?: string | null }>
+  boxes?: Record<string, { name: string; email?: string | null; number?: number }>   // the number is the server's: a box keeps it for as long as it exists
   doors?: Record<string, DraftDoor>
   pages?: Record<string, DraftPage>
   calling?: Record<string, unknown>

@@ -114,7 +114,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
                            "caller_id_number": site.caller_id, "emergency_caller_id_number": site.emergency_number, "toll_allow": [],
                            "unreachable": "hangup", "voicemail": False})
     extensions.sort(key=lambda x: x["extension"])
-    boxes = [{"key": k, "name": b.name, "email": b.email} for k, b in sorted(doc.boxes.items())]
+    boxes = [{"key": k, "name": b.name, "email": b.email, "number": b.number} for k, b in sorted(doc.boxes.items())]
     groups = [{"key": k, "strategy": g.strategy, "ring_seconds": g.ring_seconds, "members": [doc.users[m].extension for m in g.members],
                "then": _dest(doc, g.then) if g.then else "hangup"} for k, g in sorted(doc.groups.items())]
     menus = [{"key": k, "greeting": m.greeting, "options": {d: _dest(doc, t) for d, t in sorted(m.options.items())},

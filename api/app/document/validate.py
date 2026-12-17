@@ -144,6 +144,13 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
             if prob:
                 out.append(prob)
 
+    by_box: Dict[int, str] = {}
+    for bid, b in sorted(doc.boxes.items()):
+        if b.number in by_box:
+            out.append(Problem(f"boxes.{bid}.number", "box_number_taken", f"Voicemail box number {b.number} is already {by_box[b.number]}'s."))
+        else:
+            by_box[b.number] = bid
+
     by_ext: Dict[str, str] = {}
     by_direct: Dict[str, str] = {}
     called_back = _called_back_in_the_app_only(doc)

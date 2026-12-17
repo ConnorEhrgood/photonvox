@@ -1,0 +1,645 @@
+{
+ "cases": {
+  "answered": {
+   "callee": "104",
+   "callee_phone": {
+    "answered": true,
+    "rang_s": null,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [],
+    "bridges": [
+     "user/104@<domain>"
+    ],
+    "handlers": [],
+    "hangups": [
+     "callee: NORMAL_CLEARING",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "104"
+    ]
+   },
+   "knobs": {},
+   "outcome": "the phone of 104 answered",
+   "phone": "answer",
+   "tolerance_ms": 2000,
+   "what": "the phone is picked up at once"
+  },
+  "busy-box-off": {
+   "callee": "107",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": 486,
+    "was_called": true
+   },
+   "caller": {
+    "final": 486,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "USER_BUSY"
+    ],
+    "bridges": [
+     "user/107@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: USER_BUSY",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "107"
+    ]
+   },
+   "knobs": {},
+   "outcome": "the call was refused with 486",
+   "phone": "busy",
+   "tolerance_ms": 2000,
+   "what": "the phone refuses the call as busy (486); the box is off"
+  },
+  "busy-box-on": {
+   "callee": "104",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": 486,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "USER_BUSY"
+    ],
+    "bridges": [
+     "user/104@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: USER_BUSY",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "104"
+    ]
+   },
+   "knobs": {},
+   "outcome": "voicemail box 104 answered",
+   "phone": "busy",
+   "tolerance_ms": 2000,
+   "what": "the phone refuses the call as busy (486); the box is on"
+  },
+  "declined-box-on": {
+   "callee": "104",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": 603,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "CALL_REJECTED"
+    ],
+    "bridges": [
+     "user/104@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: CALL_REJECTED",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "104"
+    ]
+   },
+   "knobs": {},
+   "outcome": "voicemail box 104 answered",
+   "phone": "decline",
+   "tolerance_ms": 2000,
+   "what": "the person presses Reject on the phone (603); the box is on"
+  },
+  "do-not-disturb": {
+   "callee": "106",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": null,
+    "was_called": false
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "USER_BUSY"
+    ],
+    "bridges": [
+     "user/106@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [],
+    "transfers": [],
+    "voicemail_ids": [
+     "106"
+    ]
+   },
+   "knobs": {
+    "do_not_disturb": true
+   },
+   "outcome": "voicemail box 106 answered",
+   "phone": "answer",
+   "tolerance_ms": 2000,
+   "what": "Do Not Disturb set on the extension; its phone is registered and would answer"
+  },
+  "elevator-no-answer": {
+   "callee": "701",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 119.9,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 480,
+    "final_s": 120.0,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/701@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     120
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "701"
+    ]
+   },
+   "knobs": {},
+   "outcome": "the call was refused with 480",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "the Elevator (701: ring time 120, box off) rings and nobody picks up"
+  },
+  "forward-busy": {
+   "callee": "106",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": 486,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.2,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "USER_BUSY"
+    ],
+    "bridges": [
+     "user/106@<domain>",
+     "user/102@<domain>"
+    ],
+    "handlers": [
+     "failure_handler"
+    ],
+    "hangups": [
+     "callee: NORMAL_CLEARING",
+     "callee: USER_BUSY",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "106",
+     "102"
+    ]
+   },
+   "knobs": {
+    "forward_busy_destination": "102",
+    "forward_busy_enabled": true
+   },
+   "outcome": "the phone of 102 answered",
+   "phone": "busy",
+   "tolerance_ms": 2000,
+   "what": "forward-on-busy to 102 (which answers) set on the extension; the phone is busy"
+  },
+  "forward-no-answer": {
+   "callee": "103",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 9.3,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 9.5,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/103@<domain>",
+     "user/102@<domain>"
+    ],
+    "handlers": [
+     "failure_handler"
+    ],
+    "hangups": [
+     "callee: NORMAL_CLEARING",
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     10,
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "102"
+    ]
+   },
+   "knobs": {
+    "call_timeout": 10,
+    "forward_no_answer_destination": "102",
+    "forward_no_answer_enabled": true
+   },
+   "outcome": "the phone of 102 answered",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "ring time 10 and forward-on-no-answer to 102 (which answers) set on the extension; nobody picks up"
+  },
+  "forward-not-registered": {
+   "callee": "108",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": null,
+    "was_called": false
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 0.1,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [],
+    "bridges": [
+     "user/102@<domain>"
+    ],
+    "handlers": [],
+    "hangups": [
+     "callee: NORMAL_CLEARING",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [
+     "102 XML <domain>"
+    ],
+    "voicemail_ids": [
+     "102"
+    ]
+   },
+   "knobs": {
+    "forward_user_not_registered_destination": "102",
+    "forward_user_not_registered_enabled": true
+   },
+   "outcome": "the phone of 102 answered",
+   "phone": "none",
+   "tolerance_ms": 2000,
+   "what": "forward-when-not-registered to 102 (which answers) set on the extension; the phone is not registered"
+  },
+  "no-answer-box-off": {
+   "callee": "107",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 29.7,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 480,
+    "final_s": 29.8,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/107@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "107"
+    ]
+   },
+   "knobs": {},
+   "outcome": "the call was refused with 480",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "the phone rings and nobody picks up; the extension's voicemail box is off"
+  },
+  "no-answer-box-on": {
+   "callee": "104",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 29.1,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 29.3,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/104@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "104"
+    ]
+   },
+   "knobs": {},
+   "outcome": "voicemail box 104 answered",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "the phone rings and nobody picks up; the extension's voicemail box is on"
+  },
+  "not-registered-box-off": {
+   "callee": "107",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": null,
+    "was_called": false
+   },
+   "caller": {
+    "final": 503,
+    "final_s": 3.2,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "NORMAL_TEMPORARY_FAILURE"
+    ],
+    "bridges": [
+     "user/107@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NORMAL_TEMPORARY_FAILURE",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "107"
+    ]
+   },
+   "knobs": {},
+   "outcome": "the call was refused with 503",
+   "phone": "none",
+   "tolerance_ms": 3000,
+   "what": "the phone is not registered (unplugged); the box is off"
+  },
+  "not-registered-box-on": {
+   "callee": "104",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": null,
+    "refused_with": null,
+    "was_called": false
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 10.2,
+    "heard_ringing": false
+   },
+   "engine": {
+    "bridge_failures": [
+     "NORMAL_TEMPORARY_FAILURE"
+    ],
+    "bridges": [
+     "user/104@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NORMAL_TEMPORARY_FAILURE",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     30
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "104"
+    ]
+   },
+   "knobs": {},
+   "outcome": "voicemail box 104 answered",
+   "phone": "none",
+   "tolerance_ms": 5000,
+   "what": "the phone is not registered (unplugged); the box is on"
+  },
+  "ring-time-10-box-off": {
+   "callee": "105",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 9.9,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 480,
+    "final_s": 10.0,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/105@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     10
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "105"
+    ]
+   },
+   "knobs": {
+    "call_timeout": 10,
+    "voicemail_enabled": false
+   },
+   "outcome": "the call was refused with 480",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "ring time 10; nobody picks up; the same extension's box switched off"
+  },
+  "ring-time-10-box-on": {
+   "callee": "105",
+   "callee_phone": {
+    "answered": false,
+    "rang_s": 9.0,
+    "refused_with": null,
+    "was_called": true
+   },
+   "caller": {
+    "final": 200,
+    "final_s": 9.1,
+    "heard_ringing": true
+   },
+   "engine": {
+    "bridge_failures": [
+     "NO_ANSWER"
+    ],
+    "bridges": [
+     "user/105@<domain>"
+    ],
+    "handlers": [
+     "failure_handler",
+     "voicemail"
+    ],
+    "hangups": [
+     "callee: NO_ANSWER",
+     "caller: NORMAL_CLEARING"
+    ],
+    "leg_timeouts": [
+     10
+    ],
+    "transfers": [],
+    "voicemail_ids": [
+     "105"
+    ]
+   },
+   "knobs": {
+    "call_timeout": 10
+   },
+   "outcome": "voicemail box 105 answered",
+   "phone": "ring",
+   "tolerance_ms": 2000,
+   "what": "ring time set to 10 on the extension; nobody picks up; the box is on"
+  }
+ },
+ "engine": "FusionPBX 5.5.12 / FreeSWITCH 1.11.1 (scratch), the copy of the 2026-11-13 dump of the customer's domain, history replayed"
+}

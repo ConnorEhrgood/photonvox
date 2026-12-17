@@ -1228,3 +1228,70 @@ counting what waits, and a Publish button in the header).
   - **Still by hand:** where calls ring (the selector in the table), imports, and everything outside the Users page; the header Publish and the Overview's keep working, and a "Not yet on the phones" banner says what waits.
 - **Not done:** removing a published user still in a ring group needs Call flows first (refused, not worked around); no restricted calling per user (the document has none); changing an
   extension; the removal of a published user whose box cannot be read is allowed (as in a phone's removal).
+
+## Call handling, phase 0: golden rows, stable box numbers, the call-behavior harness (2026-12-17, branch `callrules/w0`; nothing run on live-a or in production)
+
+Groundwork for `docs/CALL-HANDLING-PLAN.md` (Connor's answers to its ten decisions are recorded at the end of that file): nothing in it changes a call, a row or a screen for any phone system that exists today.
+
+### Golden plans and rows, and the zero-row takeover
+
+`api/tests/golden_cases.py` renders four cases, `api/tests/golden/<case>.plan.json` and `<case>.rows.json` hold what today's code makes of them, and `api/tests/unit/test_golden.py` fails on any difference:
+the two contract samples (`small-office`, `app-users`), `everything` (a document that uses every part of the model: two sites and time zones, hours with holidays, numbers open and closed, menus with a
+recorded greeting, groups of both strategies, every ring mode, voicemail off, three shared boxes, two doors, a page, every calling switch and the blocking lists, both features) and `hickory-shaped`.
+Each file holds the plan, or every row the builder writes (secrets by kind), its manifest hashes, each object's meaning, the cache entries and the per-row cache. A later change that alters a plan or a row for a
+document that says nothing new fails with the first paths that differ; a change meant to alter them regenerates the files (`VOX_UPDATE_GOLDEN=1 pytest tests/unit/test_golden.py`) and the diff is reviewed.
+The one intended change so far, `Box.number` below, shows in the golden files as the number in each plan's box and the changed meaning hash of each box object, and nothing else.
+
+`hickory-shaped` is the takeover fixture's domain (a menu on the main numbers, a direct number, voicemail off on the elevator, the elevator's 120-second ring time) with values a person set by hand in FusionPBX on
+some extensions (ring times 25 and 45, call forwarding on no answer and on busy): more than the real one has. The real one was read (a read-only report, kept on the runner and not committed: `~/vox-callrules/hickory-differences.json`
+and the export beside it, 2026-12-17): ten extensions, every ring time 30 except the Elevator's 120, no forward and no Do Not Disturb set on any, no ring group, one menu, voicemail boxes off for 107, 108 and 701. So the plan's
+zero-row design needs no put-back for Hickory today: nothing of its own is in the columns call handling will write, except the Elevator's 120.
+The takeover's proof is run on it (`takeover.prove`) and its adoption kept as the production code keeps it. Asserted on the build and its manifest (`test_golden.py`): every object is the adoption's own (8 of 8), the rows
+emitted are exactly the live rows without the columns phone users keep (the forwards, Do Not Disturb), the manifest is that of the live rows (21 rows), no cache entry, no standard dial plan switched, the hand-set ring
+times survive, and a rename of one user changes only that extension's and its box's rows, over their live columns (the contrast). Asserted on the writer (`tests/api/test_zero_rows.py`, a FusionPBX-shaped
+database made from the same fixture): **a publish with no new setting writes not one row, inserts, updates or removes nothing, moves no update date in any table, returns no cache entry and no new secret**, twice.
+Found while building it: an adopted object that does change is written over its live columns only when the adoption carries `fresh` (the rows the document gave on the adoption day); without it every column is written, a hand-set
+ring time included. Production's adoption always carries it (`takeover.prove`); the test helper builds the adoption through `prove` for that reason.
+
+### Shared mailboxes keep their number (`Box.number`)
+
+A shared box's number was its place in the sorted keys (9901, 9902, ...): adding a box could renumber the others, orphaning their messages and any forward that dials them. The document now stores `Box.number`
+(9901 to 99999; extensions start 1 to 8, so it never collides with one). **Reading a document that says none**: if none of its boxes has a number, they are numbered 9901 and up in the order of their keys, exactly what the
+engine already holds; a box without a number among numbered ones is new and takes the highest plus one. So no row changes for any document that exists today (`test_box_numbers.py`, and the golden rows: `everything` is stored in the old shape; `small-office` was converted to carry its number, and the old shape of it is covered by `test_golden` removing the numbers in memory). Adding or removing a box never renumbers another. The page keeps the number when it edits a box (`CallFlows.tsx`), and a page that sends none cannot renumber: a draft save
+fills them from what the page was shown, and what was shown is the draft with the running version's numbers for the same keys (`service.numbered`; also applied when a version is queued, and by the Remove, template, clone and import routes before they save the draft; a cloned box comes without the other customer's number), which also covers a draft saved
+before this shipped that had added a box in front of an existing one. Two boxes with one number is a problem that stops publishing (`box_number_taken`, `validate.py`). The compiler's plan carries `number` in each
+`voicemail_boxes` entry and the builder uses it; `contract/phone-system/schema.json` (generated), the sample, and `web/src/api/types.ts` changed with it. Not changed: the voicemail box of a user, which is the extension.
+
+### The call-behavior harness (`engine/scratch/callbehavior.py`)
+
+What a call does today when nobody picks up, read from FreeSWITCH's own log and the SIP traces, so the next wave's proofs can assert the same things after a change. A scratch engine (`vox-scratch-crb`, closed network
+`vox-scratch-crb` 172.31.83.0/24: no way out of it at all, no gateway loaded or on, every call guarded first) holds the 2026-11-13 dump of the customer's domain (read-only from `~/backups/ct600`), every gateway
+off and every SIP password replaced, the history replayed with today's code (the takeover, ten-digit numbers to HTC, the validated 911 address, the five hand-built routes retired, a clean drift check:
+`api/tests/api/test_scratch_callbehavior.py` in a container on the network, as the 911 and N11 proofs do it). Then SIPp desk phones (a Grandstream's REGISTER, then an answering, ringing, busy or declining phone, each at an address of
+its own) take a call from extension 101's phone to one extension at a time, and each call is read: the caller's responses with their times (`crb-call.xml`), what the callee's phone saw and when (INVITE, CANCEL, BYE), and
+the engine's log (the dial plans met, the leg timeout set, what was bridged, why each bridge failed, the Lua handlers run, the voicemail box chosen, the transfers, how each leg ended).
+`engine/scratch/callbehavior.py up <dump>` (a minute), `run [<results folder>] [--record]` (about 12 minutes, on a fresh `up`), `case <name>...` (raw readings of single cases, to build a new one), `down`.
+It places no call to 911, 933, 988 or an N11 number, only to extensions of the copy; a case that edits the copy (a ring time, a forward, Do Not Disturb, a box switched off) puts it back, and the run checks the
+extension and box rows byte for byte after.
+
+**The baseline** (`engine/scratch/callbehavior-baseline.json`, recorded by `run --record` on 2026-12-17, 15 cases; the self-test is `run` again on a fresh engine, compared with it: words and lists exactly, times within
+two seconds, five for a phone that is not registered). Today, on the copy (every extension rings 30 s, voicemail boxes on except 107, 108 and the Elevator 701, which rings 120):
+
+| Case | Today |
+|---|---|
+| picked up | answered in about 0.1 s; no voicemail |
+| rings, nobody picks up, box on | rings its ring time (30 s; the leg timeout is `call_timeout`), then **the voicemail box answers** (200) |
+| the same, box off | rings 30 s, then the caller gets **480** (the box's Lua runs and finds it off: not a silent hang-up, a 480) |
+| busy (486), box on / off | at once: voicemail answers / the caller gets **486** |
+| declined (603), box on | at once: voicemail answers |
+| phone not registered, box on / off | voicemail answers after about 10 s / **503** after about 3 s |
+| the Elevator, nobody picks up | rings **120 s**, then 480 |
+| ring time set to 10, box on / off | rings about 9-10 s (9.0 s box on, 9.9 s box off; the setting is honored on the next call after its cache entry is cleared), then voicemail / 480 |
+| forward-on-no-answer / busy / not-registered set on the extension | each honored from the row's columns: the forward target rings (after the ring time, at once, at once) and answers |
+| Do Not Disturb set, phone registered | the phone never rings; the box answers at once (box on) |
+
+The plan said, from reading the code, that a voicemail-off box gives "a silent hang-up"; observed, it is a 480 after the ring time. Voicemail's own transcription column (`voicemail_transcription_enabled`) exists on this FusionPBX
+and is not touched (decision 10: voicemail to email and transcription are a separate design).
+
+Not proven here (wave 1's, as the plan's section 7 says): that a ring time written by the compiler takes effect through a publish; the busy/offline/DND outcomes of any rule PhotonVox writes; a rule against a person's `*72`;
+loops; 911 and 933 with every rule set; set, publish, clear, publish (the put-back); drift. The harness gives them the phones, the calls and the readings.

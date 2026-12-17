@@ -243,7 +243,8 @@
     {
       "email": "office@example.com",
       "key": "general",
-      "name": "General mailbox"
+      "name": "General mailbox",
+      "number": 9901
     }
   ]
 }

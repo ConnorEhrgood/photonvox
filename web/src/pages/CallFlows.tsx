@@ -298,7 +298,7 @@ function BoxForm({ draft, k, saving, error, onClose, save }: FormProps) {
         <input id="pv-box-email" className="ph-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
       <p className="ph-hint">Messages arrive by email with the recording attached, and stay in the mailbox too.</p>
       <ErrorText>{error}</ErrorText>
-      <Footer k={k} saving={saving} ok={ok} onSave={() => void save((d) => ({ ...d, boxes: put(d.boxes, k, key, { name: label, email: email || null }) }))}
+      <Footer k={k} saving={saving} ok={ok} onSave={() => void save((d) => ({ ...d, boxes: put(d.boxes, k, key, { name: label, email: email || null, ...(was?.number === undefined ? {} : { number: was.number }) }) }))}
         onRemove={() => void save((d) => ({ ...d, boxes: put(d.boxes, k, k, null) }))} />
     </Modal>
   )
