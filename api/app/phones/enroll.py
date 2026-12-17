@@ -66,7 +66,8 @@ from app.models import (EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount
 log = logging.getLogger("photonvox.phones")
 ClientFactory = Callable[[Credentials], GdmsClient]
 MAX_ATTEMPTS = 8
-ACCOUNT_GONE = (None, 50025, 31000)     # sip_account_delete's answers that mean the account is deleted, or GDMS has no such account (already gone)
+NO_SUCH_ACCOUNT = (50025, 31000)        # GDMS's answers that mean it has no such account (the edit's and the delete's)
+ACCOUNT_GONE = (None, *NO_SUCH_ACCOUNT)  # sip_account_delete's answers that mean the account is deleted (None), or GDMS has no such account (already gone)
 WAIT_S = 10                 # how soon a step waiting for a publish looks again
 LEASE_ADD_S, LEASE_REMOVE_S = 120, 600     # how long a run holds its enrollment (run_one's claim): a removal waits up to 300 s for the reset (retire.RESET_WAIT_MAX), then publishes
 TRANSPORTS = {"udp": 0, "tcp": 1, "tls": 2}
@@ -208,7 +209,8 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
              connect: service.Connect = service.connect) -> int:
     """The extension's GDMS SIP account, for the phone's line 1, and its id. Four cases:
     - recorded as `existing` (a hand-built extension's account that was in GDMS before PhotonVox): returned as it is, never edited;
-    - recorded as `created` (PhotonVox made it): its password and name brought up to date when they changed;
+    - recorded as `created` (PhotonVox made it): its password and name brought up to date when they changed; GDMS answering that it has no such account
+      (50025, 31000: deleted by hand, as a removal's card asks when GDMS would not delete it) drops the stale record and goes on as when none is recorded;
     - not recorded, GDMS has one for this extension and PhotonVox holds the extension's password (PhotonVox created the extension, so the account is
       its own: a record lost after a try): edited to that password and recorded `created`;
     - not recorded, GDMS has one and PhotonVox holds no password (the extension was hand-built, taken over in place): recorded `existing`, returned
@@ -223,9 +225,18 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
         want = secret_hash(password)
         if same_secret(row.secret_hash, password) and row.display_name == name:
             return row.gdms_account_id
-        client.sip_account_edit(row.gdms_account_id, server_id, extension, password, name)
-        aid = row.gdms_account_id
-    else:
+        try:
+            client.sip_account_edit(row.gdms_account_id, server_id, extension, password, name)
+            aid = row.gdms_account_id
+        except GdmsError as err:
+            if err.code not in NO_SUCH_ACCOUNT:      # (not ACCOUNT_GONE: its None is "deleted", and a GDMS that cannot be reached has code None)
+                raise
+            # GDMS has no such account any more (a removal's delete was refused, then someone deleted it by hand, as the card asks): the record is stale. Dropped,
+            # and the account is found or made below, with the extension's password as it is now.
+            db.delete(row)
+            db.commit()
+            row = None
+    if row is None:
         found = _find_account(client, ps, extension)
         ours = db.get(EngineSecret, (ps.id, f"extension:{extension}")) is not None
         if found is not None and not ours:
@@ -514,7 +525,7 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     if "credential_done" not in done:               # the guarantee: whatever the reset came to, the password the phone holds stops working (or the result says why not)
         retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
     if "gdms_account_removed" not in done:          # after a new password, the user is dissociated from GDMS: the account PhotonVox made is deleted (the removal never waits on it)
-        retire.account(db, e, ps, phone, conn, client, mark)
+        retire.account(db, e, ps, phone, conn, client, connect, mark)
     e.state = "done"
     phone.state, phone.removed_at, phone.error_code, phone.error = "removed", utcnow(), "", ""
     audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.removed_in_gdms",

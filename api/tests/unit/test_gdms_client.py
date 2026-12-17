@@ -2,7 +2,7 @@
 reference describes and refuses as GDMS does."""
 import pytest
 
-from app.gdms.client import Credentials, GdmsClient, bare, colon
+from app.gdms.client import UNREADABLE_REFUSAL, Credentials, GdmsClient, bare, colon
 from app.gdms.errors import GdmsError, plain, transient
 from tests.fake_gdms import FakeGdms
 
@@ -210,6 +210,14 @@ def test_a_sip_account_is_deleted_by_id_and_a_missing_one_is_the_accounts_own_er
     assert c.sip_account_delete(a) is None and sorted(fake.accounts) == [b]
     assert c.sip_account_delete(a) == 50025                          # "this data does not exist": the caller counts it as gone
     assert ("POST", "sip/account/delete") in fake.calls
+
+
+def test_a_refusal_of_an_account_delete_that_is_not_a_number_is_never_taken_for_a_delete(fake):
+    c = make(fake)
+    server = c.sip_server_add("HUEPC", "huepc.example.test", None, 0)
+    a = c.sip_account_add(server, "103", "pw-one", "Visitor")
+    fake.account_delete_refusals[a] = "account is in use"                  # the reference does not rule out a message in words
+    assert c.sip_account_delete(a) == UNREADABLE_REFUSAL and UNREADABLE_REFUSAL not in (None, 50025, 31000) and sorted(fake.accounts) == [a]
 
 
 def test_a_reboot_task_is_asked_for_one_device_and_a_phone_gdms_does_not_have_is_refused(fake):

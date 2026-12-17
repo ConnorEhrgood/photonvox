@@ -75,7 +75,7 @@ def test_a_phone_added_on_an_extension_that_was_there_before_keeps_that_extensio
     settle(connect, factory)
     gdms.power_on(NEW[0])
     c = card(client, taken, got["id"])
-    assert c["state"] == "ready" and c["removal"] == {"reset": True, "password": "original", "others": 1}
+    assert c["state"] == "ready" and c["removal"] == {"reset": True, "password": "original", "others": 1, "account": ""}
     gdms.calls.clear()
     assert client.delete(f"{taken['base']}/phones/{got['id']}", headers=auth("a-owner")).status_code == 202
     settle(connect, factory)
@@ -98,7 +98,7 @@ def test_a_phone_whose_password_was_taken_over_was_not_enrolled_and_is_not_reset
     assert out["state"] == "done"
     pid = next(p["id"] for p in client.get(f"{taken['base']}/phones", headers=auth("a-owner")).json() if p["mac"].replace(":", "") == MAC100)
     c = card(client, taken, pid)
-    assert c["adopted"] is False and c["removal"] == {"reset": False, "password": "not_enrolled", "others": 0}      # said before it is asked for
+    assert c["adopted"] is False and c["removal"] == {"reset": False, "password": "not_enrolled", "others": 0, "account": ""}      # said before it is asked for
     held = gdms.held(MAC100)
     new = engine_password(eng, "100")
     gdms.calls.clear()
@@ -118,7 +118,7 @@ def test_a_safety_line_is_never_reset_or_re_keyed_even_when_photonvox_enrolled_i
         s.get(Phone, uuid.UUID(got["id"])).model = "HT801V2"                                          # an analog adapter: a safety line whatever the user is called
         s.commit()
     gdms.power_on(NEW[0])
-    assert card(client, taken, got["id"])["removal"] == {"reset": False, "password": "safety_user", "others": 0}
+    assert card(client, taken, got["id"])["removal"] == {"reset": False, "password": "safety_user", "others": 0, "account": ""}
     gdms.calls.clear()
     assert client.delete(f"{taken['base']}/phones/{got['id']}", params={"with_user": "true"}, headers=auth("a-owner")).status_code == 202
     settle(connect, factory)
@@ -134,7 +134,7 @@ def test_a_new_user_and_phone_removed_online_is_reset_first_and_its_password_die
     pid = start_new(client, world, taken, connect, factory)
     gdms.power_on(NEW[0])
     held = gdms.held(NEW[0])
-    assert held is not None and card(client, taken, pid)["removal"] == {"reset": True, "password": "rotate", "others": 0}
+    assert held is not None and card(client, taken, pid)["removal"] == {"reset": True, "password": "rotate", "others": 0, "account": "delete"}
     gdms.calls.clear()
     remove(client, taken, pid)
     settle(connect, factory)

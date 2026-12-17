@@ -71,7 +71,7 @@ class FakeGdms:
         self.delete_cancels_pending = True
         self.reset_latency_s = 5
         self.fail_reset = False
-        self.account_delete_refusals: Dict[int, int] = {}   # account id -> the code GDMS answers for it in the batch's errorIdList (the account stays)
+        self.account_delete_refusals: Dict[int, Any] = {}   # account id -> what GDMS answers for it in the batch's errorIdList, a code or words (the account stays)
 
     # ---- helpers for tests ----
 

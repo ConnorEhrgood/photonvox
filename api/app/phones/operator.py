@@ -69,10 +69,8 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
         out["voicemail_messages"] = messages if messages is not None else "not readable with this login"
         if messages:
             out["refused"] = {"code": "voicemail_not_empty", "detail": f"the box holds {messages} message(s) the adapter cannot remove"}
-    plan_code = rules.credential_plan(leave)
     account = db.execute(select(GdmsSipAccount).where(GdmsSipAccount.phone_system_id == ps.id, GdmsSipAccount.extension == (phone.extension or ""))).scalars().first()
-    if plan_code == "rotate" and account is not None and account.origin != "created":
-        plan_code = "account_not_ours"          # what the removal does too: GDMS had this account before PhotonVox, so nothing is changed
+    plan_code = rules.with_account(rules.credential_plan(leave), account.origin if account is not None else "")      # what the removal and the card say too
     out["credential"] = {"plan": plan_code, "others": leave.others}
     if plan_code in ("rotate", "shared", "original", "none", "account_not_ours"):
         steps.append({"rotate": f"change extension {phone.extension}'s SIP password to a new random one, in the engine only (compare-and-set, cache cleared): GDMS gets it when a new phone is enrolled to the user",
@@ -82,7 +80,7 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
                       "none": "no extension, so no password to change"}[plan_code])
     if plan_code == "rotate":
         steps.append(f"delete the GDMS SIP account PhotonVox made for {phone.extension} (the user is dissociated; a new phone for them gets a fresh account)" if account is not None
-                     else f"no GDMS account of ours for {phone.extension} to delete")
+                     else f"no GDMS account of ours is recorded for {phone.extension}: GDMS is looked at, and one found is reported (the result says so), not deleted")
     out["would"] = steps
     return out
 

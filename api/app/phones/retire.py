@@ -17,9 +17,16 @@ removal itself never waits on either of them:
      - after a rotation the user is **dissociated** from GDMS (`account`, the step `gdms_account_removed`): the SIP account PhotonVox created for the extension
        is deleted from GDMS (the only call GDMS has for it: there is no known "unassign"), and PhotonVox's record of it with it, so the removed phone
        cannot end up registered again and the next phone enrolled to the user gets a new account with the password then current. This never blocks the
-       removal: GDMS unreachable is tried again like any step; a refusal GDMS will not take back leaves the account and its record (and the result says
-       the old password, which no longer works, is still in it); an account that is already gone counts as done. An account GDMS had before PhotonVox
-       (`origin` other than `created`), and a shared extension, are never deleted (the second is not rotated either);
+       removal: GDMS unreachable is tried again like any step; a refusal GDMS will not take back (a message that is not a number included) leaves the account
+       and its record (and the result says the old password, which no longer works, is still in it; if someone deletes it by hand as the card asks, the next
+       phone finds the record stale and makes a new account: enroll._account); an account that is already gone counts as done. An account GDMS had before
+       PhotonVox (`origin` other than `created`), and a shared extension, are never deleted (the second is not rotated either). With no record at all GDMS is
+       only looked at: an account found for the extension is not deleted (PhotonVox cannot tell whose it is) but the result says it still holds the old password
+       (`unrecorded`);
+     - who else is on the extension is asked again right before the password changes (a phone added during the reset wait or the publish makes it `shared`), and a
+       phone added in the instant between that look and the engine's write finds the account kept (`in_use`) and brought up to the new password by `account`, so it
+       can register. A removal that stopped after the engine changed and is pressed again takes over that outcome (`inherit`): it is never judged again against
+       a phone added since;
      - another live phone uses the extension (`shared`), the extension was there before PhotonVox managed the phone system (`original`), or GDMS's account is
        not PhotonVox's (`account_not_ours`): nothing is changed, and the result says so in words. A rotation would interrupt the other phone (and a call it
        places in that moment, 911 included, would be refused), which is not a thing a Remove button does; that is the known limit (docs/GDMS.md section 9).
@@ -38,6 +45,7 @@ Never printed, logged or returned: a password, in any form. The sealed copies li
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy import select
@@ -50,7 +58,7 @@ from app.engine.writer import new_secret
 from app.gdms import errors
 from app.gdms.client import TASK_FINISHED, GdmsClient
 from app.gdms.errors import GdmsError
-from app.models import EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, PasswordRotation, Phone, PhoneSystem
+from app.models import EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, PasswordRotation, PbxInstance, Phone, PhoneSystem
 from app.phones import convert, enroll, rules
 
 log = logging.getLogger("photonvox.phones")
@@ -91,15 +99,23 @@ def leaving(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, doc: Op
 def inherit(db: Session, e: Enrollment, phone: Phone) -> None:
     """A removal that stopped is finished by pressing Remove again, which is a new enrollment: it takes over what the earlier one already did about the phone's
     memory (the steps and the recorded outcome), so the reset is never asked for twice and its result is not replaced by "GDMS no longer had the phone"
-    (the device was deleted by the earlier try). The earlier one's options (the operator's) are not carried: the new request's own are used."""
+    (the device was deleted by the earlier try); and a password the earlier one already changed (`rotated`), so the outcome is not judged again against a phone
+    added since (which would call an extension "shared" whose password this very removal had already changed, and tell the person to reset a phone by hand for
+    nothing). The earlier one's options (the operator's) are not carried: the new request's own are used."""
     if "reset_requested" in (e.steps or []):
         return
     last = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "remove", Enrollment.id != e.id, Enrollment.state == "failed",
                                                Enrollment.steps.contains(["reset_requested"])).order_by(Enrollment.created_at.desc())).scalars().first()
     if last is None:
         return
-    e.steps = [*(e.steps or []), *[x for x in ("reset_requested", "reset_checked") if x in (last.steps or [])]]
-    e.result = {**(e.result or {}), "reset": (last.result or {}).get("reset") or {}}
+    steps = [x for x in ("reset_requested", "reset_checked") if x in (last.steps or [])]
+    result = {**(e.result or {}), "reset": (last.result or {}).get("reset") or {}}
+    changed = (last.result or {}).get("credential") or {}
+    if "credential_done" in (last.steps or []) and changed.get("code") == "rotated":
+        steps.append("credential_done")
+        result["credential"] = changed
+    e.steps = [*(e.steps or []), *steps]
+    e.result = result
     db.commit()
 
 
@@ -227,19 +243,26 @@ def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: 
     db.commit()
 
 
+def account_origin(db: Session, ps: PhoneSystem, phone: Phone) -> str:
+    """Where the GDMS account recorded for the phone's extension came from (`created` by PhotonVox, `existing` before it), or "" when none is recorded: what the
+    card's plan needs to say what a removal will do (`rules.with_account`)."""
+    row = db.execute(select(GdmsSipAccount.origin).where(GdmsSipAccount.phone_system_id == ps.id, GdmsSipAccount.extension == (phone.extension or ""))).scalars().first()
+    return row or ""
+
+
 def credential(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: GdmsConnection, connect: service.Connect,
                leave: rules.Leaving, mark: Mark, who: Dict[str, Any]) -> None:
     """What becomes of the password the phone holds (the module's words), recorded in the removal's result as `credential`; the step is `credential_done`.
     `who`: the audit's actor (actor_id, actor_label, actor_source). Raises what `_rotate` raises."""
+    leave = replace(leave, others=others_on(db, ps, phone))      # asked again: a phone added since the removal began (the reset wait, the publish) is on the extension now
     plan = rules.credential_plan(leave)
     live = _live_rotation(db, ps, phone.extension or "") if phone.extension else None
     if plan == "shared" and live is not None:
         plan = "rotate"                         # one that has begun is finished, whoever else is on the extension now: the engine already holds the new password
     if plan == "rotate":
         acct = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
-        if acct is not None and acct.origin != "created":
-            plan = "account_not_ours"
-        else:
+        plan = rules.with_account(plan, acct.origin if acct is not None else "")
+        if plan == "rotate":
             _rotate(db, e, ps, phone, connect, live)
             plan = "rotated"
             audit.record(db, **who, action="phone.password_changed", tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac,
@@ -266,19 +289,36 @@ def _delete_account(client: GdmsClient, account_id: int) -> Optional[int]:
     return code
 
 
-def account(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: GdmsConnection, client: GdmsClient, mark: Mark) -> None:
+def account(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect, mark: Mark) -> None:
     """The user dissociated from the extension's GDMS SIP account after a rotation (the module's words; the step is `gdms_account_removed`), recorded in the
-    removal's result as `account`: `deleted` (also: GDMS had none any more), `none` (no account of ours is recorded: nothing to delete), `in_use` (another phone
-    was added to the extension meanwhile: its enrollment owns the account now, so it is kept) or `kept` (GDMS refused to delete it: `gdms_code`; the account and
-    PhotonVox's record of it stay, and the next phone enrolled to the user brings it up to date). Only after the password was changed (`rotated`): a removal with
-    the user deletes the account itself (enroll._delete_account), and every other outcome never touches GDMS's account. Raises what GDMS raises when it may pass."""
+    removal's result as `account`:
+      `deleted`    the account PhotonVox made is gone (also: GDMS had none any more), and so is PhotonVox's record of it;
+      `none`       GDMS holds no account of ours for the extension (none recorded and none found, or the record is not of one PhotonVox made);
+      `unrecorded` no record, but GDMS holds an account for the extension (PhotonVox lost its record: it cannot tell whose it is, so it is not deleted): it holds the
+                   old password, and the card says so;
+      `in_use`     another phone was added to the extension meanwhile: its enrollment owns the account now, so it is kept, and brought up to the extension's password
+                   if that phone's add ran before the rotation (enroll._account: nothing when it already holds it; a refusal GDMS will not take back is recorded as `gdms_code`);
+      `kept`       GDMS refused to delete it (`gdms_code`): the account and PhotonVox's record of it stay, and the next phone enrolled to the user brings it up to date
+                   (or, if someone deleted the account by hand meanwhile, makes a new one: enroll._account).
+    Only after the password was changed (`rotated`): a removal with the user deletes the account itself (enroll._delete_account), and every other outcome never
+    touches GDMS's account. Raises what GDMS raises when it may pass."""
     if (e.result or {}).get("credential", {}).get("code") != "rotated":
         return
-    row = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
-    if row is None or row.origin != "created":
-        outcome: Dict[str, Any] = {"code": "none"}
+    ext = phone.extension or ""
+    row = db.get(GdmsSipAccount, (ps.id, ext, conn.id))
+    if row is None:
+        outcome: Dict[str, Any] = {"code": "none" if enroll._find_account(client, ps, ext) is None else "unrecorded"}
+    elif row.origin != "created":
+        outcome = {"code": "none"}
     elif others_on(db, ps, phone):
         outcome = {"code": "in_use"}
+        try:
+            enroll._account(db, client, conn, ps, enroll._server(db, client, conn, ps, db.get(PbxInstance, ps.instance_id)), ext, row.display_name, connect)
+        except GdmsError as err:
+            if err.transient:
+                raise
+            log.warning("removal %s: GDMS would not bring extension %s's SIP account up to date (code %s)", e.id, phone.extension, err.code)
+            outcome["gdms_code"] = err.code         # the removal still ends: the new phone's own account step is what holds the account's password
     else:
         refused = _delete_account(client, row.gdms_account_id)
         if refused is None:
