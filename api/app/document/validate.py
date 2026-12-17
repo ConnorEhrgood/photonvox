@@ -10,9 +10,10 @@ forwards; where calls ring changed only where the engine serves the PhotonVox ap
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import AbstractSet, Dict, List, Mapping, Optional, Set
+from typing import AbstractSet, Dict, List, Mapping, Optional, Set, Tuple
 
-from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser, ToVoicemail
+from app.document import calls
+from app.document.model import CallRules, Outcome, PhoneSystem, Target, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail
 
 # N11 service codes and 933 (address read-back): never extensions. 911 is among them.
 SERVICE_CODES = frozenset({"211", "311", "411", "511", "611", "711", "811", "911", "933", "988"})
@@ -69,19 +70,163 @@ def _loops(doc: PhoneSystem) -> List[Problem]:
     return out
 
 
-def _called_back_in_the_app_only(doc: PhoneSystem) -> Set[str]:
-    """The users whose calls ring in the app only and whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back
-    the number a 911 call showed: a user's own caller ID, else the site's emergency number (the compiler's `emergency_caller_id_number`; every
-    site's emergency number counts, as the number registered at its 911 address). "App only" still lets the desk phone place calls, 911
-    included, so such a call-back could miss the phone that called 911 (BUILD-GUIDE §8; docs/A1-PLAN.md D10)."""
+def _called_back(doc: PhoneSystem) -> Set[str]:
+    """The users whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back the number a 911 call showed: a user's own
+    caller ID, else the site's emergency number (the compiler's `emergency_caller_id_number`; every site's emergency number counts, as the number
+    registered at its 911 address)."""
     callbacks = {s.emergency_number for s in doc.sites.values()} | {u.caller_id for u in doc.users.values() if u.caller_id}
     out: Set[str] = set()
     for num in callbacks & set(doc.numbers):
         n = doc.numbers[num]
         for t in (n.open, n.closed):
-            if isinstance(t, ToUser) and t.user in doc.users and doc.users[t.user].ring == "app":
+            if isinstance(t, ToUser) and t.user in doc.users:
                 out.add(t.user)
     return out
+
+
+def _called_back_in_the_app_only(doc: PhoneSystem) -> Set[str]:
+    """The users whose calls ring in the app only and whom a 911 call-back number rings directly. "App only" still lets the desk phone place calls,
+    911 included, so such a call-back could miss the phone that called 911 (BUILD-GUIDE §8; docs/A1-PLAN.md D10)."""
+    return {u for u in _called_back(doc) if doc.users[u].ring == "app"}
+
+
+# ---- call rules (docs/CALL-HANDLING-PLAN.md): each block is checked where it is set; each person's resolved rules for loops and the 911 call-back ----
+
+def _rule_blocks(doc: PhoneSystem) -> List[Tuple[str, CallRules, Optional[str]]]:
+    """Every call-rules block in the document: its path, the rules, and the person they are the person's own for (None: a site's or the organization's)."""
+    out: List[Tuple[str, CallRules, Optional[str]]] = [("call_rules", doc.call_rules, None)] if doc.call_rules else []
+    out += [(f"sites.{k}.call_rules", s.call_rules, None) for k, s in sorted(doc.sites.items()) if s.call_rules]
+    out += [(f"users.{k}.call_rules", u.call_rules, k) for k, u in sorted(doc.users.items()) if u.call_rules]
+    return out
+
+
+def _outcome_problem(doc: PhoneSystem, o: Outcome, path: str) -> Optional[Problem]:
+    """A rule's outcome that cannot be followed: it names something that is not there, or a voicemail box that is switched off (always an error in a
+    rule: it is new; the same on an existing number, menu, group or door is only a note, `notes`)."""
+    if isinstance(o, ToHangup):
+        return None
+    found = _target_problem(doc, o, path)
+    if found:
+        return found
+    if isinstance(o, ToVoicemail) and o.voicemail in doc.users and not doc.users[o.voicemail].voicemail:
+        return Problem(path, "rule_voicemail_off", f"{doc.users[o.voicemail].name}’s voicemail is switched off, so a call can't go there.")
+    return None
+
+
+def _rule_problems(doc: PhoneSystem) -> List[Problem]:
+    out: List[Problem] = []
+    for base, rules, owner in _rule_blocks(doc):
+        for kind in calls.KINDS:
+            o = getattr(rules, kind)
+            if o is None:
+                continue
+            path = f"{base}.{kind}"
+            prob = _outcome_problem(doc, o, path)
+            if prob:
+                out.append(prob)
+            elif owner is not None and calls.points_at(doc, owner, o):
+                what = "sends calls to their own extension" if isinstance(o, ToUser) else "sends calls to a ring group they are in, which would ring them again"
+                out.append(Problem(path, "rule_loops_back", f"{doc.users[owner].name} {what}. Choose somewhere else."))
+    return out
+
+
+def _call_graph(doc: PhoneSystem) -> Dict[str, List[Tuple[str, str]]]:
+    """Where a call goes by itself, as node -> [(next node, the path of the setting that sends it)]: a person's resolved rules, a ring group's "then", a
+    menu's timeout. Nodes are "user:<id>", "group:<key>", "menu:<key>"."""
+    def node(t: Optional[Target]) -> Optional[str]:
+        if isinstance(t, ToUser) and t.user in doc.users:
+            return f"user:{t.user}"
+        if isinstance(t, ToGroup) and t.group in doc.groups:
+            return f"group:{t.group}"
+        if isinstance(t, ToMenu) and t.menu in doc.menus:
+            return f"menu:{t.menu}"
+        return None
+    graph: Dict[str, List[Tuple[str, str]]] = {}
+    for gid, g in doc.groups.items():
+        graph[f"group:{gid}"] = [(n, f"groups.{gid}.then") for n in [node(g.then)] if n]
+    for mid, m in doc.menus.items():
+        graph[f"menu:{mid}"] = [(n, f"menus.{mid}.timeout") for n in [node(m.timeout)] if n]
+    for uid in doc.users:
+        e = calls.effective_calls(doc, uid)
+        seen: Set[Tuple[str, str]] = set()
+        for kind in calls.KINDS:
+            c = e.choice(kind)
+            n = node(c.outcome) if c.outcome is not None else None
+            if n and n != f"user:{uid}":          # a person's own rule that leads back to them is `_rule_problems`'
+                seen.add((n, str(c.path)))
+        graph[f"user:{uid}"] = sorted(seen)
+    return graph
+
+
+def _label(doc: PhoneSystem, n: str) -> str:
+    kind, name = n.split(":", 1)
+    return doc.users[name].name if kind == "user" else f"the {kind} “{name}”"
+
+
+def _rule_loops(doc: PhoneSystem) -> List[Problem]:
+    """A call that goes round by itself through at least one person's rules (a ring group or menu loop alone is `_loops`). One problem per loop, at the
+    setting that sends the call on from the first person in it."""
+    graph = _call_graph(doc)
+    out: List[Problem] = []
+    reported: Set[str] = set()
+    done: Set[str] = set()
+
+    def walk(n: str, trail: List[str], paths: List[str]) -> None:
+        if n in trail:
+            cycle, via = trail[trail.index(n):], paths[trail.index(n):]
+            people = [i for i, x in enumerate(cycle) if x.startswith("user:")]
+            if people and not reported & set(cycle):
+                reported.update(cycle)
+                names = [_label(doc, x) for x in cycle]
+                out.append(Problem(via[people[0]], "loop", "Calls would go round " + " → ".join(names + [names[0]]) + " forever. "
+                                   "Change one of the settings so a call ends or reaches a voicemail."))
+            return
+        if n in done:
+            return
+        for nxt, path in graph.get(n, []):
+            walk(nxt, trail + [n], paths + [path])
+        done.add(n)
+    for start in sorted(graph):
+        walk(start, [], [])
+    return out
+
+
+def _callback_problems(doc: PhoneSystem) -> List[Problem]:
+    """A rule may not end the call of a user whom a 911 call-back number rings (decision 4): the PSAP's call back must reach someone or a voicemail."""
+    out: List[Problem] = []
+    for uid in sorted(_called_back(doc)):
+        e = calls.effective_calls(doc, uid)
+        for kind in calls.KINDS:
+            c = e.choice(kind)
+            if isinstance(c.outcome, ToHangup) and c.source != "site-unreachable":
+                out.append(Problem(str(c.path), "rule_emergency_callback",
+                                   f"The call can't end here: {doc.users[uid].name}’s number is the emergency call-back number, so a call must reach someone or a voicemail."))
+    return out
+
+
+def notes(doc: PhoneSystem) -> List[Problem]:
+    """What is worth knowing and does not stop publishing (decision 5): an existing target (a number, menu, ring group or door, which Hickory's adopted
+    document has and a publish must never be newly refused for) that sends callers to a voicemail box that is switched off, and a shared box nobody is
+    emailed about."""
+    out: List[Problem] = []
+    targets: List[Tuple[str, Optional[Target]]] = []
+    for num, n in doc.numbers.items():
+        targets += [(f"numbers.{num}.open", n.open), (f"numbers.{num}.closed", n.closed)]
+    for mid, m in doc.menus.items():
+        targets += [(f"menus.{mid}.options.{d}", t) for d, t in m.options.items()] + [(f"menus.{mid}.timeout", m.timeout)]
+    for gid, g in doc.groups.items():
+        targets.append((f"groups.{gid}.then", g.then))
+    targets += [(f"doors.{did}.{w}", t) for did, d in doc.doors.items() for w, t in (("open", d.open), ("closed", d.closed))]
+    for path, t in sorted(targets, key=lambda x: x[0]):
+        if isinstance(t, ToVoicemail) and t.voicemail in doc.users and not doc.users[t.voicemail].voicemail:
+            out.append(Problem(path, "voicemail_off", f"{doc.users[t.voicemail].name}’s voicemail is switched off, so callers who get here hear it ring and then the call ends."))
+    for base, rules, _owner in _rule_blocks(doc):
+        for kind in calls.KINDS:
+            o = getattr(rules, kind)
+            if isinstance(o, ToVoicemail) and o.voicemail in doc.boxes and not doc.boxes[o.voicemail].email:
+                out.append(Problem(f"{base}.{kind}", "box_no_email", f"Nobody is emailed when a message arrives in the {doc.boxes[o.voicemail].name}: "
+                                   "it is heard by dialing *98 and its number."))
+    return sorted(out)
 
 
 def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str]], assigned: Optional[AbstractSet[str]] = None,
@@ -229,4 +374,7 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
             out.append(Problem(f"{p}.members", "duplicate_member", "Someone is in this paging group twice."))
 
     out.extend(_loops(doc))
+    out.extend(_rule_problems(doc))
+    out.extend(_rule_loops(doc))
+    out.extend(_callback_problems(doc))
     return sorted(out)

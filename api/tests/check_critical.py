@@ -14,6 +14,7 @@ CRITICAL = [
     "app/sync.py",              # keeping the directory copy; resolving a first sign-in
     "app/directory/projection.py",   # applying the directory's documents to our copy
     "app/document/validate.py", # whether a phone system may be published (911 first)
+    "app/document/calls.py",    # how long a person's phones ring and where an unanswered call goes: the one resolution the compiler, validator and screens read
     "app/compiler/compile.py",  # the phone system as the engine runs it: routes, caller IDs, the locked 911 route
     "app/compiler/classes.py",  # which numbers each call class allows
     "app/compiler/blocking.py", # which numbers are blocked (decision 29), and that 911 never is

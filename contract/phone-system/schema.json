@@ -2,7 +2,7 @@
   "$defs": {
     "Blocking": {
       "additionalProperties": false,
-      "description": "The organization's Call blocking page (\u00a715a, decision 29). Photon's default list blocks international (except the countries switched on\nin `Calling.international`), premium, the high-cost North American codes and satellite ranges; this says what the organization changes.",
+      "description": "The organization's Call blocking page (§15a, decision 29). Photon's default list blocks international (except the countries switched on\nin `Calling.international`), premium, the high-cost North American codes and satellite ranges; this says what the organization changes.",
       "properties": {
         "allow": {
           "items": {
@@ -77,9 +77,103 @@
       "title": "Box",
       "type": "object"
     },
+    "CallRules": {
+      "additionalProperties": false,
+      "description": "What happens to a call to a person's own extension that nobody picks up (docs/CALL-HANDLING-PLAN.md): how long the phones ring, and where the\ncall goes then. Everything is optional and absent until someone sets it; the most specific setting wins, field by field (app/document/calls.py,\n`effective_calls`, the one function the compiler, the validator, the sentences and the monitor all read). `no_answer` also covers a busy line, Do Not\nDisturb and a phone that is off, until `busy` or `offline` says otherwise. A ring group's members are dialed by the group with its own time: their\nrules do not run on a group call.",
+      "properties": {
+        "ring_seconds": {
+          "anyOf": [
+            {
+              "maximum": 120,
+              "minimum": 5,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ring Seconds"
+        },
+        "no_answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToUser"
+            },
+            {
+              "$ref": "#/$defs/ToGroup"
+            },
+            {
+              "$ref": "#/$defs/ToMenu"
+            },
+            {
+              "$ref": "#/$defs/ToVoicemail"
+            },
+            {
+              "$ref": "#/$defs/ToHangup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "No Answer"
+        },
+        "busy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToUser"
+            },
+            {
+              "$ref": "#/$defs/ToGroup"
+            },
+            {
+              "$ref": "#/$defs/ToMenu"
+            },
+            {
+              "$ref": "#/$defs/ToVoicemail"
+            },
+            {
+              "$ref": "#/$defs/ToHangup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Busy"
+        },
+        "offline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToUser"
+            },
+            {
+              "$ref": "#/$defs/ToGroup"
+            },
+            {
+              "$ref": "#/$defs/ToMenu"
+            },
+            {
+              "$ref": "#/$defs/ToVoicemail"
+            },
+            {
+              "$ref": "#/$defs/ToHangup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Offline"
+        }
+      },
+      "title": "CallRules",
+      "type": "object"
+    },
     "Calling": {
       "additionalProperties": false,
-      "description": "What outside calls the organization may make (\u00a715). Emergency, 988, 711 and 311 are always allowed and are not listed here.",
+      "description": "What outside calls the organization may make (§15). Emergency, 988, 711 and 311 are always allowed and are not listed here.",
       "properties": {
         "national": {
           "default": true,
@@ -488,7 +582,7 @@
     },
     "Site": {
       "additionalProperties": false,
-      "description": "Per site: its 911 (the emergency location and the number registered at it, both locked: \u00a711), what its calls show, its hours.",
+      "description": "Per site: its 911 (the emergency location and the number registered at it, both locked: §11), what its calls show, its hours.",
       "properties": {
         "emergency_location": {
           "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$",
@@ -542,6 +636,17 @@
           ],
           "default": null,
           "title": "Outside Prefix"
+        },
+        "call_rules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -565,6 +670,22 @@
         "group"
       ],
       "title": "ToGroup",
+      "type": "object"
+    },
+    "ToHangup": {
+      "additionalProperties": false,
+      "description": "\"The call ends\": only valid inside call rules (CallRules), never a number's, menu's or group's target.",
+      "properties": {
+        "hangup": {
+          "const": true,
+          "title": "Hangup",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hangup"
+      ],
+      "title": "ToHangup",
       "type": "object"
     },
     "ToMenu": {
@@ -695,6 +816,17 @@
           ],
           "title": "Ring",
           "type": "string"
+        },
+        "call_rules": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallRules"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -824,6 +956,17 @@
     },
     "features": {
       "$ref": "#/$defs/Features"
+    },
+    "call_rules": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CallRules"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "title": "PhotonVox phone-system document, version 1",

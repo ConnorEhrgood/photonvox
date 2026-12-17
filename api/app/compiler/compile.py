@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import AbstractSet, Any, Dict, List, Mapping, Optional
 
 from app.compiler import blocking, classes
+from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
 from app.document.validate import Problem, problems
 
@@ -105,6 +106,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
             "unreachable": f"voicemail:{u.extension}" if site.unreachable == "voicemail" else "hangup",
             **({} if u.voicemail else {"voicemail": False}),       # only when off, so the plans of documents that never say stay as they were
             **({} if u.ring == "everywhere" else {"ring": u.ring}),  # likewise: only when not everywhere (docs/A1-PLAN.md D10)
+            **({"calls": c} if (c := calls.plan_calls(doc, uid)) else {}),    # likewise: only what differs from FusionPBX's own (docs/CALL-HANDLING-PLAN.md)
         })
     for did in sorted(doc.doors, key=lambda d: doc.doors[d].extension):
         d = doc.doors[did]

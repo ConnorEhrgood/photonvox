@@ -5,7 +5,7 @@
   toll-free switched back on, 211/511/611/811 or 411 switched on, a higher spend limit) or switches on eavesdrop or intercept needs `vox.calling.policy` (owners);
 - a change to the organization's numbers needs `vox.number.manage`;
 - someone limited to some sites may change only those sites' people, numbers, doors and site settings, nothing organization-wide (hours, menus,
-  groups, mailboxes, calling, features, voice);
+  groups, mailboxes, calling, features, voice, the organization's call rules; a person's own rules and a site's ride with their site);
 - nobody changes `protections` on these routes (audit VOX-A-1): it is Photon staff's cutover step (the operator's protect-apply and republish), and
   the routes keep the stored value, so this refusal is the second line.
 """
@@ -15,7 +15,7 @@ from typing import Any, List, Set
 
 from app.document.model import PhoneSystem
 
-ORG_WIDE = ("hours", "menus", "groups", "boxes", "calling", "features", "voice")
+ORG_WIDE = ("hours", "menus", "groups", "boxes", "calling", "features", "voice", "call_rules")
 
 
 def widened(old: PhoneSystem, new: PhoneSystem) -> List[str]:

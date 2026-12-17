@@ -1,5 +1,6 @@
 {
  "boxes": {},
+ "call_rules": null,
  "calling": {
   "blocking": {
    "allow": [],
@@ -64,6 +65,7 @@
  "protections": false,
  "sites": {
   "5c0a0000-0000-4000-8000-0000000000a1": {
+   "call_rules": null,
    "caller_id": "+17245550100",
    "emergency_location": "main",
    "emergency_number": "+17245550100",
@@ -74,6 +76,7 @@
  },
  "users": {
   "u-100": {
+   "call_rules": null,
    "caller_id": null,
    "direct_number": null,
    "email": null,
@@ -85,6 +88,7 @@
    "voicemail": true
   },
   "u-101": {
+   "call_rules": null,
    "caller_id": null,
    "direct_number": null,
    "email": null,
@@ -96,6 +100,7 @@
    "voicemail": true
   },
   "u-102": {
+   "call_rules": null,
    "caller_id": null,
    "direct_number": "+17245550102",
    "email": null,
@@ -107,6 +112,7 @@
    "voicemail": true
   },
   "u-701": {
+   "call_rules": null,
    "caller_id": "+17245550101",
    "direct_number": null,
    "email": null,

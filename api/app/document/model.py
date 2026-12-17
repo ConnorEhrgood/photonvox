@@ -50,6 +50,26 @@ class ToVoicemail(Strict):
 Target = Union[ToUser, ToGroup, ToMenu, ToVoicemail]
 
 
+class ToHangup(Strict):
+    """"The call ends": only valid inside call rules (CallRules), never a number's, menu's or group's target."""
+    hangup: Literal[True]
+
+
+Outcome = Union[ToUser, ToGroup, ToMenu, ToVoicemail, ToHangup]
+
+
+class CallRules(Strict):
+    """What happens to a call to a person's own extension that nobody picks up (docs/CALL-HANDLING-PLAN.md): how long the phones ring, and where the
+    call goes then. Everything is optional and absent until someone sets it; the most specific setting wins, field by field (app/document/calls.py,
+    `effective_calls`, the one function the compiler, the validator, the sentences and the monitor all read). `no_answer` also covers a busy line, Do Not
+    Disturb and a phone that is off, until `busy` or `offline` says otherwise. A ring group's members are dialed by the group with its own time: their
+    rules do not run on a group call."""
+    ring_seconds: Optional[int] = Field(None, ge=5, le=120)
+    no_answer: Optional[Outcome] = None
+    busy: Optional[Outcome] = None
+    offline: Optional[Outcome] = None
+
+
 # ---- the parts ----
 
 class Hours(Strict):
@@ -78,6 +98,7 @@ class Site(Strict):
     # The digit people at this site dial from habit before an outside number. Accepted before every outbound route, never required (the compiler
     # writes it as an optional `^(?:9)?`: what is dialed without it routes as before); 9-911 and 9-933 then reach the emergency route too.
     outside_prefix: Optional[Literal["8", "9"]] = None
+    call_rules: Optional[CallRules] = None      # this site's people's calls, over the organization's and under their own
 
 
 class Number(Strict):
@@ -130,6 +151,8 @@ class User(Strict):
     # anything but everywhere on an engine without the app's gateway and on a phone system taken over in place (D11), and app only for a user
     # whom a 911 call-back number rings (docs/A1-PLAN.md §9.6, where ring groups and pages are also noted: they do not follow app only yet).
     ring: Literal["everywhere", "app", "desk"] = "everywhere"
+    # How long this person's phones ring and where an unanswered call goes (CallRules): over the site's and the organization's. Never on a door.
+    call_rules: Optional[CallRules] = None
 
 
 class Door(Strict):
@@ -252,6 +275,7 @@ class PhoneSystem(Strict):
     pages: Dict[Key, Page] = Field(default_factory=dict, max_length=100)
     calling: Calling = Field(default_factory=Calling)
     features: Features = Field(default_factory=Features)
+    call_rules: Optional[CallRules] = None      # the organization's default for everyone's unanswered calls (docs/CALL-HANDLING-PLAN.md)
 
     @model_validator(mode="before")
     @classmethod

@@ -78,7 +78,12 @@ export type PhoneSystemStatus = 'new' | 'publishing' | 'ready' | 'failed' | 'cha
 
 /** Where a user's calls ring (docs/A1-PLAN.md D10): every phone and app at once (the default), the PhotonVox app only, or desk phones only. */
 export type Ring = 'everywhere' | 'app' | 'desk'
-export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null; ring?: Ring }
+/** Where an unanswered call goes in a call rule: a target, or {hangup: true} (the call ends). Only valid inside CallRules. */
+export type CallOutcome = DraftTarget | { hangup: true }
+/** What happens to a call nobody picks up (docs/CALL-HANDLING-PLAN.md): how long the phones ring and where it goes then; each part absent until set. `no_answer` also
+ *  covers a busy line, Do Not Disturb and a phone that is off, until `busy` or `offline` says otherwise. On the organization, a site or a person; the most specific wins. */
+export interface CallRules { ring_seconds?: number | null; no_answer?: CallOutcome | null; busy?: CallOutcome | null; offline?: CallOutcome | null }
+export interface DraftUser { name: string; site: string; extension: string; email?: string; direct_number?: string; show?: 'site' | 'direct'; voicemail?: boolean; caller_id?: string | null; ring?: Ring; call_rules?: CallRules | null }
 
 /** The document being built (api/app/document/model.py). A target is one of {user}, {group}, {menu}, {voicemail}. */
 export type DraftTarget = Record<string, string>
@@ -90,7 +95,7 @@ export interface DraftHours { week: Partial<Record<'mon' | 'tue' | 'wed' | 'thu'
 /** A paging group: dialing its extension speaks one way through every member's phone at once. */
 export interface DraftPage { name: string; site: string; extension: string; members: string[] }
 export interface DraftDoor { name: string; site: string; extension: string; open: DraftTarget; closed?: DraftTarget | null; hours?: string | null }
-export interface DraftSite { emergency_location: string; emergency_number: string; caller_id: string; hours?: string | null; unreachable?: 'voicemail' | 'none'; outside_prefix?: '8' | '9' | null }
+export interface DraftSite { emergency_location: string; emergency_number: string; caller_id: string; hours?: string | null; unreachable?: 'voicemail' | 'none'; outside_prefix?: '8' | '9' | null; call_rules?: CallRules | null }
 export interface Draft {
   version: 1
   voice?: string
@@ -105,6 +110,7 @@ export interface Draft {
   pages?: Record<string, DraftPage>
   calling?: Record<string, unknown>
   features?: Record<string, boolean>
+  call_rules?: CallRules | null          // the organization's default for unanswered calls
 }
 
 /** What the draft holds that the phones do not have yet, against the version running now (the API compares them). `users`: added or changed; `added`: the new ones among them. */
@@ -132,6 +138,8 @@ export interface PhoneSystemSummary {
   /** Absent from an API that does not say (then nothing is marked as waiting). */
   unpublished?: Unpublished
   problems: Problem[]
+  /** Worth knowing, never stops a publish (an existing target that sends callers to a switched-off voicemail box). */
+  notes?: Problem[]
   drift: { checked_at: string | null; changed: number; missing: number; extra: { table: string; uuid: string; label: string }[] }
 }
 
@@ -412,3 +420,21 @@ export interface RemovalResult {
   credential?: { code: string; text: string }
 }
 export type Assign = { kind: 'user'; user: string } | { kind: 'new'; name: string; extension?: string } | { kind: 'none' }
+
+/** GET /phone-system/call-rules: the draft's call settings resolved for the page (docs/CALL-HANDLING-PLAN.md). */
+export interface CallRulesView {
+  organization: CallRules | null
+  can_edit_organization: boolean
+  sites: Record<string, CallRules | null>
+  users: Record<string, {
+    name: string; extension: string; site: string; voicemail: boolean; own: CallRules | null
+    ring_seconds: number; ring_source: 'user' | 'site' | 'organization' | null
+    no_answer: CallSetting | null; busy: CallSetting | null; offline: CallSetting | null
+    /** The ring time a phone system taken over in place already has on this extension (the Elevator's 120), when not set here: "The phone system has 120 s; not set here". */
+    engine_ring_seconds: number | null
+    sentence: { text: string; seconds: number; warning: string }
+  }>
+  /** The phones the next publish would change, in words. */
+  changes: { user: string; name: string; extension: string; before: string; after: string }[]
+}
+export interface CallSetting { outcome: CallOutcome; source: 'user' | 'site' | 'organization' | 'site-unreachable'; path: string }
