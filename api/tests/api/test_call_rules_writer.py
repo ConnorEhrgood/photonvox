@@ -147,6 +147,21 @@ def test_a_forward_changed_by_hand_while_a_rule_was_on_survives_clearing_an_adop
     assert again.updated == 0 and arow(hickory, "102")["forward_busy_destination"] == "*99100"
 
 
+def test_a_ring_time_changed_by_hand_while_a_rule_was_on_is_left_alone_by_the_clearing_publish_and_the_next_one_puts_the_adoption_days_back(hickory):
+    """Review finding, and the rule as it is documented: the ring time is a column of an adopted row (unlike the forward columns, which are the person's own
+    state), so a hand edit is kept by the publish that clears the rule only because the engine no longer holds what was written; the next publish
+    enforces the adopted row like any column of it (docs/ENGINE.md)."""
+    zero = adopted_publish(hickory, adopted_doc())
+    adoption_day = arow(hickory, "101")["call_timeout"]
+    on = adopted_publish(hickory, adopted_doc(user_rules={"u-101": {"ring_seconds": 20}}), zero.manifest)
+    with hickory.begin() as c:
+        c.execute(text("update v_extensions set call_timeout = 60 where extension = '101'"))
+    off = adopted_publish(hickory, adopted_doc(), on.manifest)
+    assert str(arow(hickory, "101")["call_timeout"]) == "60" and off.updated == 0              # theirs: left alone by the publish that clears the rule
+    after = adopted_publish(hickory, adopted_doc(), off.manifest)
+    assert arow(hickory, "101")["call_timeout"] == adoption_day and after.updated == 1         # and put back by the next one, as any column of an adopted row
+
+
 def hangups(e):
     with e.connect() as c:
         return c.execute(text("select count(*) from v_dialplans where dialplan_name = :n and domain_uuid is not distinct from :d"), {"n": fusionpbx.HANGUP, "d": F.D}).scalar()

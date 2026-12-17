@@ -1189,3 +1189,72 @@ def test_standard_dial_plans_photonvox_added_are_compared_with_the_contract_and_
                                                                                     ("domain-variables", ["details"])]
     assert next(x for x in found["standard_changed"] if x["name"] == "call-limit")["order"] == "25" and status == "changed"
     assert found["engine_listen_in"] == [{"table": "v_dialplans", "uuid": F._u(90), "name": "intercept-ext-polycom", "order": "290"}]
+
+
+def test_a_readoption_is_refused_while_call_rules_are_in_the_draft_or_still_written_on_the_engine(client, world, instance, eng, monkeypatch):
+    """Review finding: readopt reads the engine's current ring times and forwards as the adoption day's, and its document has no rules, so a rule
+    in force would become permanent (clearing it could no longer undo it). It is refused, whichever way the rule is held, and nothing changes."""
+    import copy
+    import uuid
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    draft, adoption = _draft_and_adoption()
+    original, user = copy.deepcopy(draft), sorted(draft["users"])[0]
+
+    def put(document):
+        with SystemSession() as s:
+            ps = s.execute(select(PhoneSystem)).scalar_one()
+            ps.draft = document
+            s.commit()
+    for where in ("organization", "site", "person"):
+        ruled = copy.deepcopy(original)
+        if where == "organization":
+            ruled["call_rules"] = {"ring_seconds": 20}
+        elif where == "site":
+            ruled["sites"][next(iter(ruled["sites"]))]["call_rules"] = {"ring_seconds": 20}
+        else:
+            ruled["users"][user]["call_rules"] = {"ring_seconds": 20}
+        put(ruled)
+        with pytest.raises(SystemExit, match="call rules.*clear the rules and publish.*nothing changed"):
+            run_("readopt", world.a)
+        assert _draft_and_adoption()[0] == ruled and _draft_and_adoption()[1] == adoption
+    put(original)
+    with SystemSession() as s:                                          # nothing in the draft, but the engine still holds what a rule wrote
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        s.add(EngineObject(phone_system_id=ps.id, table_name="v_extensions", object_uuid=uuid.uuid4(), tenant_id=ps.tenant_id, hash="0" * 64,
+                           managed={"call_timeout": 20}))
+        s.commit()
+    with pytest.raises(SystemExit, match="call rules.*nothing changed"):
+        run_("readopt", world.a)
+    with SystemSession() as s:
+        s.execute(EngineObject.__table__.delete().where(EngineObject.hash == "0" * 64))
+        s.commit()
+    run_("readopt", world.a)                                            # nothing held: as before
+
+
+def test_the_dry_run_shows_the_put_backs_a_publish_would_write(client, world, instance, eng, monkeypatch):
+    """Review finding: the manage dry-run built without the previous record, so a cleared rule's forward columns (which an adopted row does not carry) were
+    not in its list, and the publish that followed wrote them."""
+    import copy
+    with eng.begin() as c:                                              # this fixture's table has only the columns its rows have; a real FusionPBX has these
+        for col, kind in (("forward_busy_enabled", "boolean"), ("forward_busy_destination", "text"), ("forward_no_answer_enabled", "boolean"),
+                          ("forward_no_answer_destination", "text"), ("forward_user_not_registered_enabled", "boolean"),
+                          ("forward_user_not_registered_destination", "text")):
+            c.execute(text(f"alter table v_extensions add column if not exists {col} {kind}"))
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")                  # as the other 911 tests: the version that can be published
+    assert run_("publish", world.a, "911 with a 9")["state"] == "ready"
+    draft, _a = _draft_and_adoption()
+    ruled, first, other = copy.deepcopy(draft), *sorted(draft["users"])[:2]
+    ruled["users"][first]["call_rules"] = {"no_answer": {"user": other}}
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        ps.draft = ruled
+        s.commit()
+    made = run_("publish", world.a, "a rule")
+    assert made["state"] == "ready", made
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        ps.draft = draft                                                # the rule is cleared in the draft, not yet published
+        s.commit()
+    preview = run_("protect", world.a, "Outbound NANP")
+    assert any("forward_no_answer_enabled" in c for c in preview["changes"]), preview["changes"]

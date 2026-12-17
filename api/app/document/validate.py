@@ -193,15 +193,20 @@ def _rule_loops(doc: PhoneSystem) -> List[Problem]:
 
 def _callback_problems(doc: PhoneSystem) -> List[Problem]:
     """A rule may not end the call of a user whom a 911 call-back number rings (decision 4): the PSAP's call back must reach someone or a voicemail."""
-    out: List[Problem] = []
+    named: Dict[str, List[str]] = {}            # where the rule is set -> the call-back users it ends the call of (one rule, one problem, however many kinds and people)
     for uid in sorted(_called_back(doc)):
         e = calls.effective_calls(doc, uid)
         for kind in calls.KINDS:
             c = e.choice(kind)
             if isinstance(c.outcome, ToHangup) and c.source != "site-unreachable":
-                out.append(Problem(str(c.path), "rule_emergency_callback",
-                                   f"The call can't end here: {doc.users[uid].name}’s number is the emergency call-back number, so a call must reach someone or a voicemail."))
-    return out
+                who = named.setdefault(str(c.path), [])
+                if doc.users[uid].name not in who:
+                    who.append(doc.users[uid].name)
+    def words(who: List[str]) -> str:
+        if len(who) == 1:
+            return f"{who[0]}’s number is the emergency call-back number"
+        return f"the emergency call-back numbers ring {', '.join(who[:-1])} and {who[-1]}"
+    return [Problem(path, "rule_emergency_callback", f"The call can't end here: {words(who)}, so a call must reach someone or a voicemail.") for path, who in named.items()]
 
 
 def notes(doc: PhoneSystem) -> List[Problem]:
@@ -372,6 +377,10 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
                 out.append(Problem(f"{p}.members.{i}", "unknown_user", f"There is no user {m!r}."))
         if len(set(pg.members)) != len(pg.members):
             out.append(Problem(f"{p}.members", "duplicate_member", "Someone is in this paging group twice."))
+
+    for bid, b in sorted(doc.boxes.items()):           # a box is reached as *99<number>: it may not be the number of a person, a door or a paging group
+        if str(b.number) in by_ext:
+            out.append(Problem(f"boxes.{bid}.number", "box_number_extension", f"Voicemail box number {b.number} is already extension {b.number} ({by_ext[str(b.number)]})."))
 
     out.extend(_loops(doc))
     out.extend(_rule_problems(doc))

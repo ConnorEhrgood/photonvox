@@ -257,9 +257,16 @@ def proofs() -> None:
     publish(d5, "proof 5: an offline rule that ends the call")
     c = call("offline-hangup", "105", "none")
     say(5, "phone unregistered, rule 'the call ends': the call ends at once (no voicemail, no forward)", c["caller"]["final"] != 200 and "voicemail" not in c["engine"]["handlers"] and (c["caller"]["final_s"] or 99) < 2, c["outcome"])
-    c = call("unplugged", "105", "none", stale=True)
-    say(5, "phone unplugged (still registered, nothing answers) with the same rules: OBSERVED, which rule FusionPBX uses (its failure handler takes it as no answer)", True,
-        {"outcome": c["outcome"], "caller_final_s": c["caller"]["final_s"], "handlers": c["engine"]["handlers"], "bridge_failures": c["engine"]["bridge_failures"]})
+    # A phone that is unplugged is still registered for a while. Which rule does a call to it follow? Two DIFFERENT rules, so the call shows it:
+    # no answer -> the General mailbox, off -> 102 (who answers). The caller's final answer, the box id and who answered tell them apart.
+    d5b = copy.deepcopy(d2)
+    d5b["users"][key["105"]]["call_rules"]["offline"] = U("102")
+    publish(d5b, "proof 5: distinct no-answer and offline rules, then a phone left registered")
+    c = call("unplugged", "105", "none", {"102": "answer"}, stale=True)
+    follows = "no_answer (the General mailbox)" if box_answered(c, "9901") else "offline (102)" if answered_by(c, "102") else "neither"
+    say(5, "phone unplugged (still registered, nothing answers), rules DISTINCT (no answer: the General mailbox, off: 102): OBSERVED which rule the call follows, "
+        "and when", True, {"follows": follows, "outcome": c["outcome"], "caller_final": c["caller"]["final"], "caller_final_s": c["caller"]["final_s"],
+                           "handlers": c["engine"]["handlers"], "bridge_failures": c["engine"]["bridge_failures"], "phones": c["phones"]})
     say(5, "a user without an offline rule keeps the site's setting: no row of 108's extension differs from the replayed domain's except what its own rule named",
         {k: v for k, v in ext_row("108").items() if k not in CALLS}
         == {k: v for k, v in start_rows["108"].items() if k not in CALLS}, "rows compared")
@@ -299,13 +306,14 @@ def proofs() -> None:
                       "or forward_user_not_registered_destination ~ '911|933' or forward_all_destination ~ '911|933')")
     say(8, "with every rule set (organization default, busy, offline, no answer, on four people) the 911 and 933 dial plans are byte for byte the ones before, and no forward "
            "column names 911 or 933 (nothing was dialed to 911 or 933: the operator's rule)", e0 == emerg() and forwards == "0", {"dial_plans_equal": e0 == emerg(), "forwards_naming_911": forwards})
-    # the Elevator
-    say(10, "the Elevator (701, 120 s, inheriting) takes the organization's 20 s default: the publish says so in words and the row changes (what 'Keep 120 seconds' is for)",
-        str(columns("701", "call_timeout")["call_timeout"]) == "20", columns("701", "call_timeout"))
-    keep = copy.deepcopy(everything)
-    keep["users"][key["701"]]["call_rules"] = {"ring_seconds": 120}
-    publish(keep, "proof 10: Keep 120 seconds")
-    say(10, "'Keep 120 seconds' (ring_seconds 120 on the Elevator) puts 120 back and the organization's default can no longer move it", str(columns("701", "call_timeout")["call_timeout"]) == "120", columns("701", "call_timeout"))
+    # the Elevator: a safety line (named for what it is) never inherits the organization's or a site's rules
+    say(10, "the Elevator (701, 120 s, a safety line) does NOT take the organization's 20 s default: its row is still 120 after the publish that gave everyone else 20",
+        str(columns("701", "call_timeout")["call_timeout"]) == "120" and str(columns("102", "call_timeout")["call_timeout"]) == "20",
+        {"701": columns("701", "call_timeout"), "102": columns("102", "call_timeout")})
+    own = copy.deepcopy(everything)
+    own["users"][key["701"]]["call_rules"] = {"ring_seconds": 60}
+    publish(own, "proof 10: rules on the Elevator itself")
+    say(10, "rules set on the Elevator itself always count (60 s here), and the organization's default still does not move it", str(columns("701", "call_timeout")["call_timeout"]) == "60", columns("701", "call_timeout"))
     # 10 and 11: set, publish, clear, publish; drift
     publish(doc(), "back to the replayed domain's own document")
     back = {e: ext_row(e) for e in key}

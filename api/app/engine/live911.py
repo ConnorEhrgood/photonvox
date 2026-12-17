@@ -19,7 +19,7 @@ Written = Tuple[fusionpbx.Build, Set[Tuple[str, str]]]
 def written(plan: Mapping[str, Any], target: fusionpbx.Target, previous: Sequence[Mapping[str, Any]]) -> Written:
     """What a publish of this plan would write: the build, and the (table, id) pairs the previous publish recorded (`previous`, the manifest)
     that the build no longer has, which the write deletes. Writes nothing."""
-    built = fusionpbx.build(plan, target)
+    built = fusionpbx.build(plan, target)       # without the previous record's put-backs (publish.with_managed): they touch only extension call-handling columns, never the 911 routes
     now = {(table, str(r[fusionpbx.KEYS[table]])) for table in fusionpbx.TABLES for r in built.rows[table]}
     return built, {(m["table"], m["uuid"]) for m in previous} - now
 

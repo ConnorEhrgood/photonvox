@@ -21,8 +21,10 @@ from app.engine.fusionpbx import AUDIT, KEYS, TABLES, Build, Secret
 Rows = Mapping[str, Mapping[str, Any]]          # "table:id" -> row
 
 
-def norm(v: Any) -> Any:
-    """One form for a value read from PostgreSQL, from JSON, or built: dates as ISO text, ids as text, JSON text parsed, booleans kept."""
+def stored_norm(v: Any) -> Any:
+    """The form a value takes inside a STORED fingerprint (service.extra_hash: the extras and outside baselines in `adoption`). Frozen: a change
+    here changes every stored hash and reports every hand-built row as edited. Dates as ISO text, ids as text, JSON text parsed, booleans kept;
+    FusionPBX's text switches ("true") stay text."""
     if isinstance(v, (dt.datetime, dt.date)):
         return v.isoformat()
     if isinstance(v, (uuid.UUID, decimal.Decimal)):
@@ -34,9 +36,15 @@ def norm(v: Any) -> Any:
             return v
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return str(v)
-    if isinstance(v, str) and v in ("true", "false", "t", "f"):       # FusionPBX keeps some switches as text: "true" is the True PhotonVox builds
-        return v in ("true", "t")
     return v
+
+
+def norm(v: Any) -> Any:
+    """One form for a value read from PostgreSQL, from JSON, or built, for COMPARING two values now (never stored; see stored_norm): as
+    stored_norm, and FusionPBX's text switches read as booleans ("true" is the True PhotonVox builds)."""
+    if isinstance(v, str) and v in ("true", "false", "t", "f"):
+        return v in ("true", "t")
+    return stored_norm(v)
 
 
 def rows_diff(b: Build, live: Rows) -> List[Dict[str, Any]]:

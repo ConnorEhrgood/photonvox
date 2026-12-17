@@ -86,8 +86,8 @@ SERVICE = frozenset(p + c for p in ("", "8", "9") for c in ("211", "311", "411",
 
 def check_forward(number: str, live: bool = False) -> str:
     """The only destinations a call rule's forward may name (the C1 rule, as `check_dial_string`): one of the six shapes above; with `live`, also the
-    extension a taken-over domain's own ring group or menu has (read from the adoption, never typed), unless it is a service number."""
-    if not FORWARD.fullmatch(number) and not (live and LIVE_EXTENSION.fullmatch(number) and number not in SERVICE):
+    extension a taken-over domain's own ring group or menu has (read from the adoption, never typed). A service number (SERVICE, also after an 8 or a 9) never is."""
+    if number in SERVICE or not (FORWARD.fullmatch(number) or (live and LIVE_EXTENSION.fullmatch(number))):      # never a service number (911, 933, 8911...), in any mode
         raise ValueError(f"not a destination a call rule may forward to: {number!r}")
     return number
 
@@ -481,7 +481,8 @@ class _Builder:
                 for table, uid in live:
                     row = {c: v for c, v in self.a.rows[f"{table}:{uid}"].items() if c not in USER_STATE.get(table, ())}
                     for c in self.b.conditional.get((table, uid), {}):            # a call-handling column no longer named: what it was when adopted
-                        row[c] = self.a.rows[f"{table}:{uid}"].get(c, NEUTRAL[c])
+                        if self.put_back(table, uid, c, by_id.get((table, uid))):
+                            row[c] = self.a.rows[f"{table}:{uid}"].get(c, NEUTRAL[c])
                     for c in prot.get(table, ()):
                         if (table, uid) in by_id and norm(row.get(c)) != norm(by_id[(table, uid)].get(c)):
                             row[c] = by_id[(table, uid)][c]
@@ -501,7 +502,8 @@ class _Builder:
                                 or isinstance(v, Secret)):
                             merged[c] = v
                     for c in self.b.conditional.get(key, {}):                       # no longer named: what it was when adopted
-                        merged[c] = base.get(c, NEUTRAL[c])
+                        if self.put_back(table, key[1], c, cols):
+                            merged[c] = base.get(c, NEUTRAL[c])
                     cols.clear()
                     cols.update(merged)
             keep += self.obj_cache.get(obj, [])
@@ -518,6 +520,12 @@ class _Builder:
         self.b.cache = sorted(set(keep) | ({f"dialplan.{self.domain}"} if domain_wide else set()))
         for table in TABLES:
             self.b.rows[table].sort(key=lambda r: r[KEYS[table]])
+
+    def put_back(self, table: str, uid: str, c: str, built: Optional[Mapping[str, Any]]) -> bool:
+        """Whether a call-handling column no longer named goes back to the adoption day's value: not when this very version gives the column a value
+        other than the adoption day's build gave it (the site's `unreachable` changed with the rule cleared): that value is written as built."""
+        fresh = self.a.fresh.get(f"{table}:{uid}") if self.a else None
+        return built is None or fresh is None or c not in fresh or norm(fresh[c]) == norm(built.get(c))
 
     def extension(self, x: Mapping[str, Any]) -> None:
         ext = x["extension"]

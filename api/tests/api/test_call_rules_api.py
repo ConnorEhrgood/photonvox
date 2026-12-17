@@ -3,6 +3,7 @@ sentence, who may change what (the whole organization's default is an owner's or
 publish, and a rule published to the engine and cleared again."""
 from __future__ import annotations
 
+import copy
 import types
 
 from sqlalchemy import text
@@ -64,6 +65,22 @@ def test_the_default_is_resolved_for_every_person_and_a_persons_own_rule_rides_w
     assert ben["own"] == {"ring_seconds": 15, "no_answer": {"user": "u-ada-front"}} and ben["no_answer"]["source"] == "user"
     draft["call_rules"] = {"ring_seconds": 99}                                                                      # ...but not the organization's default through the back door
     assert client.put(f"{built}/phone-system/draft", headers=auth("a-admin-s1"), json={"document": draft}).status_code == 403
+
+
+def test_a_site_limited_viewer_sees_only_the_people_and_sites_they_may_see(client, world, built):
+    """Review finding: the site filter of GET /phone-system/call-rules was untested. Another site's people (names, extensions, rules, sentences) and
+    its own rules stay out of a site-limited administrator's answer."""
+    draft = client.get(f"{built}/phone-system", headers=auth("a-admin")).json()["draft"]
+    draft["sites"][world.a2] = copy.deepcopy(next(iter(draft["sites"].values())))
+    draft["sites"][world.a2]["call_rules"] = {"ring_seconds": 40}
+    draft["users"]["u-cy-annex"] = {"name": "Cy Annex", "site": world.a2, "extension": "200", "call_rules": {"ring_seconds": 20}}
+    assert client.put(f"{built}/phone-system/draft", headers=auth("a-admin"), json={"document": draft}).status_code == 200
+    whole = get(client, built, "a-admin")
+    assert whole["users"]["u-cy-annex"]["own"] == {"ring_seconds": 20} and set(whole["sites"]) == {world.a1, world.a2}
+    narrow = get(client, built, "a-admin-s1")
+    assert "u-cy-annex" not in narrow["users"] and "u-ada-front" in narrow["users"] and "u-ben-office" in narrow["users"]
+    assert set(narrow["sites"]) == {world.a1}
+    assert "Cy Annex" not in str(narrow)
 
 
 def test_a_rule_with_a_problem_saves_and_says_so_and_a_malformed_one_is_refused(client, world, built):

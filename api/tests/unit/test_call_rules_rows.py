@@ -66,10 +66,25 @@ def test_a_rule_writes_the_columns_it_names_and_the_manifest_remembers_them():
     assert fx.HANGUP in {r["dialplan_name"] for r in b.rows["v_dialplans"]}
 
 
+def test_every_extension_shape_is_a_destination_except_the_service_numbers_over_all_of_them():
+    """Exhaustive, not sampled: every number of the extension shape (1 to 8, then 1 to 4 digits), in the plain and the live mode."""
+    for n in range(10, 89999):
+        number = str(n)
+        if not fx.FORWARD.fullmatch(number):
+            continue
+        for live in (False, True):
+            if number in fx.SERVICE:
+                with pytest.raises(ValueError):
+                    fx.check_forward(number, live)
+            else:
+                assert fx.check_forward(number, live) == number
+    assert {"911", "933", "8911", "8933", "988", "8988"} <= fx.SERVICE
+
+
 def test_every_destination_a_rule_can_name_is_one_of_the_six_shapes_and_never_911_or_933():
     for good in ("102", "*99102", "*999901", "group-annex", "menu-main", "photonvox-hangup", "29999"):
         assert fx.check_forward(good) == good
-    for bad in ("911", "933", "9911", "988", "*99", "*9", "+17245550100", "7245550100", "group-", "Group-x", "menu-A", "photonvox-hangup2", "102;", "", "1"):
+    for bad in ("911", "933", "9911", "988", "8911", "8933", "8988", "811", "311", "*99", "*9", "+17245550100", "7245550100", "group-", "Group-x", "menu-A", "photonvox-hangup2", "102;", "", "1"):
         with pytest.raises(ValueError):
             fx.check_forward(bad)
     plan, _ = build(rules={"no_answer": GENERAL})
@@ -186,6 +201,24 @@ def test_a_cleared_rule_is_put_back_in_an_object_that_changes_for_another_reason
     assert set(b.conditional[("v_extensions", row["extension_uuid"])]) == set(CALL_COLS)
 
 
+def test_a_put_back_does_not_override_a_column_the_same_version_gives_another_value():
+    """Review finding: a rule is cleared and the site's `unreachable` changes in one version. The put-back wrote the adoption day's value over the one the
+    document now gives; the column is written as built (the same as a build with no rule history), and an unchanged site still puts it back."""
+    was = adopted(user_rules={"u-102": {"offline": {"user": "u-101"}}})
+    assert "forward_user_not_registered_destination" in was.managed[("v_extensions", ext(was, "102")["extension_uuid"])]
+    document = json.loads((g.GOLDEN / "docs/hickory-shaped.document.json").read_text())
+    for site in document["sites"].values():
+        site["unreachable"] = "none"
+    b = g.hickory_build(document, was.manifest())
+    row = ext(b, "102")
+    fresh = ext(g.hickory_build(document), "102")
+    assert row["forward_user_not_registered_enabled"] is True and row["forward_user_not_registered_destination"] == fx.HANGUP
+    cols = ("forward_user_not_registered_enabled", "forward_user_not_registered_destination")
+    assert {c: row[c] for c in cols} == {c: fresh[c] for c in cols}
+    again = ext(adopted(previous=was.manifest()), "102")            # nothing else changed: the adoption day's values
+    assert again["forward_user_not_registered_enabled"] == live("102")["forward_user_not_registered_enabled"]
+
+
 def test_a_switch_kept_as_text_is_the_switch_php_builds():
     from app.engine import compare
     for norm in (fx.norm, compare.norm):
@@ -209,7 +242,7 @@ def test_a_rule_to_a_ring_group_or_menu_the_domain_already_had_dials_the_extensi
     with pytest.raises(ValueError):
         b.forward_number("ivr:main")                 # an engine whose menu is "911" is never forwarded to
     assert fx.check_forward("900", live=True) == "900"
-    for bad in ("911", "933", "9911", "988", "1", "1234567"):
+    for bad in ("911", "933", "9911", "988", "8911", "8933", "8988", "811", "1", "1234567"):
         with pytest.raises(ValueError):
             fx.check_forward(bad, live=True)
     with pytest.raises(ValueError):

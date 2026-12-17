@@ -227,16 +227,17 @@ def get_call_rules(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = 
         return r.model_dump(mode="json", exclude_none=True) if r is not None else None
     users: Dict[str, Any] = {}
     changes: List[Dict[str, Any]] = []
+    built_ins = {k: _engine_ring(ps, x.extension) or calls.BUILT_IN_RING for k, x in doc.users.items()}       # what each phone rings when nothing sets it
     for uid, u in sorted(doc.users.items()):
         if not ctx.can(VIEW, uuid.UUID(u.site)):
             continue
         engine = _engine_ring(ps, u.extension)
-        built_in = engine or calls.BUILT_IN_RING
-        view = calls.document_view(doc, uid, built_in)
+        built_in = built_ins[uid]
+        view = calls.document_view(doc, uid, built_in, built_ins)
         users[uid] = {"name": u.name, "extension": u.extension, "site": u.site, "voicemail": u.voicemail, "own": own(u.call_rules),
                       "engine_ring_seconds": engine if (engine and (u.call_rules is None or u.call_rules.ring_seconds is None)) else None, **view}
         if before is not None and uid in before.users and calls.plan_calls(before, uid) != calls.plan_calls(doc, uid):
-            changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_in)["text"],
+            changes.append({"user": uid, "name": u.name, "extension": u.extension, "before": calls.sentence(before, uid, built_in, built_ins)["text"],
                             "after": view["sentence"]["text"]})
     return {"organization": own(doc.call_rules), "can_edit_organization": reach.reach_all,
             "sites": {k: own(s.call_rules) for k, s in sorted(doc.sites.items()) if ctx.can(VIEW, uuid.UUID(k))}, "users": users, "changes": changes}

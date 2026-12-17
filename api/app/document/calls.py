@@ -12,13 +12,16 @@ then what FusionPBX does with nothing set (ring 30 seconds, then the person's ow
 - An outcome that comes from the site or the organization and points back at the person (themselves, or a ring group they are in) does not apply to them:
   "everyone's calls go to the receptionist" does not send the receptionist's own back to her. The same outcome set on the person is an error (validate.py).
 - Doors have no rules at all, and so never inherit.
+- A safety line (a user named for what it is: the Elevator, an alarm) never inherits the site's or the organization's rules: it keeps its own ring time
+  and what it does when nobody answers until someone sets rules on that person. (An analog adapter by phone model is not visible to the document.)
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from app.document.model import CallRules, Outcome, PhoneSystem, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail
+from app.phones.rules import SAFETY_NAME
 
 BUILT_IN_RING = 30          # FusionPBX's `call_timeout` as PhotonVox writes it
 KINDS = ("no_answer", "busy", "offline")
@@ -50,9 +53,10 @@ class Effective:
 def _layers(doc: PhoneSystem, uid: str) -> List[Tuple[str, str, Optional[CallRules]]]:
     u = doc.users[uid]
     site = doc.sites.get(u.site)
+    safety = bool(SAFETY_NAME.search(u.name))
     return [("user", f"users.{uid}.call_rules", u.call_rules),
-            ("site", f"sites.{u.site}.call_rules", site.call_rules if site else None),
-            ("organization", "call_rules", doc.call_rules)]
+            ("site", f"sites.{u.site}.call_rules", None if safety or not site else site.call_rules),
+            ("organization", "call_rules", None if safety else doc.call_rules)]
 
 
 def points_at(doc: PhoneSystem, uid: str, o: Outcome) -> bool:
@@ -147,14 +151,15 @@ def outcome_words(doc: PhoneSystem, o: Optional[Outcome], uid: str) -> str:
     return f"go to {_box_words(doc, o.voicemail)}"
 
 
-def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_in: int) -> Tuple[str, int]:
-    """The clause after the ring time ("then go to ...") and the seconds a caller can wait in all (the ring times along the chain)."""
-    e = effective_calls(doc, uid, built_in if len(seen) == 1 else BUILT_IN_RING)
+def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_ins: Mapping[str, int]) -> Tuple[str, int]:
+    """The clause after the ring time ("then go to ...") and the seconds a caller can wait in all (the ring times along the chain). `built_ins`: the ring
+    time each person has when nothing sets one (user key -> seconds; FusionPBX's 30 for a key it does not name)."""
+    e = effective_calls(doc, uid, built_ins.get(uid, BUILT_IN_RING))
     o = e.choice(kind).outcome
     ring = e.ring_seconds
     if isinstance(o, ToUser) and o.user not in seen and len(seen) < 4:
-        rest, more = _then(doc, o.user, "no_answer", seen + (o.user,), BUILT_IN_RING)
-        return f"then ring {doc.users[o.user].name} for up to {effective_calls(doc, o.user).ring_seconds} seconds, {rest}", ring + more
+        rest, more = _then(doc, o.user, "no_answer", seen + (o.user,), built_ins)
+        return f"then ring {doc.users[o.user].name} for up to {effective_calls(doc, o.user, built_ins.get(o.user, BUILT_IN_RING)).ring_seconds} seconds, {rest}", ring + more
     if isinstance(o, ToGroup) and o.group in doc.groups:
         g = doc.groups[o.group]
         return f"then ring the group “{o.group}” for up to {g.ring_seconds} seconds", ring + g.ring_seconds
@@ -162,17 +167,18 @@ def _then(doc: PhoneSystem, uid: str, kind: str, seen: Tuple[str, ...], built_in
     return ("then " + words if words != "end" else "then the call ends"), ring
 
 
-def sentence(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING) -> Dict[str, Any]:
+def sentence(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING, built_ins: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
     """The live sentence under a person's call settings, from the same resolution the phones are built from: what a caller meets, the seconds they can
-    wait in all, and a warning when that is long. For a busy line and a phone that is off, a second sentence only when they differ."""
+    wait in all, and a warning when that is long. For a busy line and a phone that is off, a second sentence only when they differ.
+    `built_in` is this person's ring time when nothing sets one, `built_ins` the same for the people a rule chains to."""
     e = effective_calls(doc, uid, built_in)
     if e.no_answer.outcome is None and not doc.users[uid].voicemail:
         main, total = f"No voicemail. Calls end after {e.ring_seconds} seconds.", e.ring_seconds
     else:
-        then, total = _then(doc, uid, "no_answer", (uid,), built_in)
+        then, total = _then(doc, uid, "no_answer", (uid,), {**(built_ins or {}), uid: built_in})
         main = f"Calls ring here for {e.ring_seconds} seconds, {then}."
     out = [main]
-    for kind, words in (("busy", "If the line is busy or on Do Not Disturb"), ("offline", "If the phone is off")):
+    for kind, words in (("busy", "If the line is busy or on Do Not Disturb"), ("offline", "If the phone has been disconnected for a while")):
         c = e.choice(kind)
         if c.outcome != e.no_answer.outcome or (kind == "offline" and c.source == "site-unreachable"):
             what = outcome_words(doc, c.outcome, uid)
@@ -200,11 +206,11 @@ def offline_by_extension(doc: PhoneSystem) -> Tuple[Dict[str, str], Dict[str, st
     return by_ext, sites
 
 
-def document_view(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING) -> Dict[str, Any]:
+def document_view(doc: PhoneSystem, uid: str, built_in: int = BUILT_IN_RING, built_ins: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
     """One person's resolved call settings for the web app: each setting, where it comes from, and the sentence."""
     e = effective_calls(doc, uid, built_in)
 
     def show(c: Choice) -> Optional[Dict[str, Any]]:
         return None if c.outcome is None else {"outcome": c.outcome.model_dump(mode="json"), "source": c.source, "path": c.path}
     return {"ring_seconds": e.ring_seconds, "ring_source": e.ring_source, "no_answer": show(e.no_answer), "busy": show(e.busy),
-            "offline": show(e.offline), "sentence": sentence(doc, uid, built_in)}
+            "offline": show(e.offline), "sentence": sentence(doc, uid, built_in, built_ins)}

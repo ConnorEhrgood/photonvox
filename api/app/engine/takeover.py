@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
-from app.engine import compare, fusionpbx, importer
-from app.models import HeldNumber, PbxInstance, PhoneSystem, Site, utcnow
+from app.engine import compare, fusionpbx, importer, publish
+from app.models import EngineObject, HeldNumber, PbxInstance, PhoneSystem, Site, utcnow
 
 DENY = {
     "v_extensions": {"password"}, "v_voicemails": {"voicemail_password"}, "v_ivr_menus": {"ivr_menu_pin_number"},
@@ -133,7 +133,14 @@ def adopt(db: Session, instance: PbxInstance, tenant_id: uuid.UUID, site_id: uui
 def readopt(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: Any) -> Dict[str, Any]:
     """Prove the takeover again with this build's importer (the engine read again; nothing written there) and keep the new adoption and document:
     still a no-op, or nothing changes. For a domain adopted by an earlier importer (one without the regenerated rows, or a document field
-    it lacked). Its protections, if any were set, stay set."""
+    it lacked). Its protections, if any were set, stay set. Refused while call rules are in the draft or still written on the engine: the importer reads
+    none, and the engine's rows already hold what they wrote (clear them and publish first, then readopt)."""
+    d = ps.draft or {}
+    ruled = bool(d.get("call_rules")) or any(x.get("call_rules") for k in ("sites", "users") for x in (d.get(k) or {}).values())
+    written = any(db.execute(select(EngineObject.managed).where(EngineObject.phone_system_id == ps.id)).scalars())      # (a JSON null is not a record)
+    if ruled or written:
+        raise TakeoverError("the phone system has call rules (ring times or what happens when nobody answers), and a readoption would read the engine's "
+                            "current values as the original ones: clear the rules and publish, then readopt; nothing changed")
     export = read_domain(conn, ps.domain_name)
     site = next(iter((ps.draft or {}).get("sites") or {}), None)
     upstream = instance.emergency_upstream or (instance.routing or {}).get("national", [None])[0]
@@ -299,7 +306,7 @@ def protect_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, conn: A
             assumed = {sid: {st.emergency_location} for sid, st in doc.sites.items()}       # as if the 911 address were validated
             ctx = dataclasses.replace(ctx, validated_locations=assumed)
             plan = compile_plan(doc, ctx)
-        target = service.target(ps, instance)
+        target = publish.with_managed(service.target(ps, instance), service.manifest(db, ps))       # as a publish builds it: put-backs included
         b = fusionpbx.build(plan, target)
     finally:
         ps.adoption, ps.draft = real, real_draft
@@ -483,7 +490,7 @@ def import_routes_preview(db: Session, ps: PhoneSystem, instance: PbxInstance, c
             plan = compile_plan(Document.model_validate(ps.draft), service.context(db, ps, instance))
         except CompileError as e:
             raise TakeoverError(f"the draft does not compile: {e.problems[0].message}") from None
-        b = fusionpbx.build(plan, service.target(ps, instance))
+        b = fusionpbx.build(plan, publish.with_managed(service.target(ps, instance), service.manifest(db, ps)))
     finally:
         ps.adoption = real
     live = compare.live_rows(export)

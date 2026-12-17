@@ -34,7 +34,7 @@ from app.config import settings
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document, keep_box_numbers, with_box_numbers
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
-from app.engine.compare import norm
+from app.engine.compare import norm, stored_norm
 from app.phones import rules
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
@@ -800,7 +800,7 @@ SECRET_COLUMNS = {"password", "voicemail_password", "ivr_menu_pin_number"}
 
 def extra_hash(row: Mapping[str, Any]) -> str:
     """A hand-built row's fingerprint: every column but FusionPBX's bookkeeping and the secrets, normalized."""
-    body = {k: norm(v) for k, v in row.items() if k not in fusionpbx.AUDIT and k not in SECRET_COLUMNS}
+    body = {k: stored_norm(v) for k, v in row.items() if k not in fusionpbx.AUDIT and k not in SECRET_COLUMNS}
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -853,7 +853,7 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
     instance = db.get(PbxInstance, ps.instance_id)
     plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance))
-    b = fusionpbx.build(plan, target(ps, instance, get_speech() is not None))
+    b = fusionpbx.build(plan, target(ps, instance, get_speech() is not None))     # the running version as built, without put-backs (publish.with_managed): those belong to the next publish
     eng, _agent = connect(instance)
     try:
         with eng.connect() as conn:

@@ -206,9 +206,13 @@ def test_a_rule_may_not_end_the_call_of_a_user_a_911_callback_number_rings():
     cb = {"numbers__+17245550110": {"site": S2, "open": {"user": CY}}}              # the annex's emergency number now rings Cy
     d = D(**cb, **{f"users__{CY}__call_rules": {"no_answer": {"hangup": True}}})
     found = [p for p in problems(d, VALID) if p.code == "rule_emergency_callback"]
-    assert {p.path for p in found} == {f"users.{CY}.call_rules.no_answer"} and "Cy Annex" in found[0].message
+    assert [p.path for p in found] == [f"users.{CY}.call_rules.no_answer"] and "Cy Annex" in found[0].message          # once, not once for each of busy, off and no answer
     inherited = D(**cb, call_rules={"no_answer": {"hangup": True}})
-    assert {p.path for p in problems(inherited, VALID) if p.code == "rule_emergency_callback"} == {"call_rules.no_answer"}
+    assert [p.path for p in problems(inherited, VALID) if p.code == "rule_emergency_callback"] == ["call_rules.no_answer"]
+    # one organization rule that ends the call of two call-back users is one problem naming both, not one each
+    two = D(**cb, call_rules={"no_answer": {"hangup": True}}, **{"numbers__+17245550100__open": {"user": BEN}})
+    both = [p for p in problems(two, VALID) if p.code == "rule_emergency_callback"]
+    assert [p.path for p in both] == ["call_rules.no_answer"] and "Ben Office and Cy Annex" in both[0].message
     only_offline = D(**cb, **{f"users__{CY}__call_rules": {"offline": {"hangup": True}}})
     assert [p.path for p in problems(only_offline, VALID) if p.code == "rule_emergency_callback"] == [f"users.{CY}.call_rules.offline"]
     # not for a user the callback does not ring, and not for the annex's old "unreachable: none" (a setting that exists today)
@@ -266,9 +270,9 @@ def test_the_sentence_is_what_the_phones_do():
 def test_a_busy_line_and_an_offline_phone_get_their_own_sentence_only_when_they_differ():
     d = D(**{f"users__{ADA}__call_rules": {"no_answer": GENERAL, "busy": {"user": PAT}, "offline": {"hangup": True}}})
     assert calls.sentence(d, ADA)["text"] == ("Calls ring here for 30 seconds, then go to the General mailbox. "
-                                              "If the line is busy or on Do Not Disturb, calls ring Pat Pastor. If the phone is off, the call ends.")
+                                              "If the line is busy or on Do Not Disturb, calls ring Pat Pastor. If the phone has been disconnected for a while, the call ends.")
     annex = calls.sentence(D(), CY)["text"]
-    assert annex.endswith("If the phone is off, the call ends.")             # the site's old setting is said too
+    assert annex.endswith("If the phone has been disconnected for a while, the call ends.")             # the site's old setting is said too
     assert "If the" not in calls.sentence(D(call_rules={"no_answer": GENERAL}), ADA)["text"]
 
 
@@ -326,3 +330,60 @@ def test_the_contracts_call_rules_sample_is_publishable_and_says_what_it_means()
     assert by[BEN] == {"ring_seconds": 15, "no_answer": "extension:100", "busy": "extension:100", "offline": "voicemail_box:general"}
     general = "voicemail_box:general"
     assert by[PAT] == {"ring_seconds": 25, "no_answer": general, "busy": general, "offline": general}      # the site's busy rule names Pat, so it is not Pat's
+
+
+# ---- the review's findings (call handling wave 1) ----
+
+def test_a_safety_line_never_inherits_the_sites_or_the_organizations_rules():
+    """The Elevator keeps its ring time and what it does today until someone sets rules on that person; the others inherit as always."""
+    d = D(call_rules={"ring_seconds": 20, "no_answer": GENERAL}, **{f"sites__{S1}__call_rules": {"busy": {"user": PAT}}, f"users__{ADA}__name": "Elevator"})
+    e = calls.effective_calls(d, ADA, 120)
+    assert (e.ring_seconds, e.ring_source) == (120, None) and all(e.choice(k).outcome is None for k in calls.KINDS)
+    assert calls.plan_calls(d, ADA) == {} and calls.offline_words(d, ADA) is None
+    assert calls.sentence(d, ADA, 120)["text"].startswith("Calls ring here for 120 seconds, then go to voicemail")
+    assert calls.plan_calls(d, BEN)["ring_seconds"] == 20 and calls.plan_calls(d, BEN)["no_answer"] == "voicemail_box:general"
+    own = D(call_rules={"ring_seconds": 20}, **{f"users__{ADA}__name": "Elevator", f"users__{ADA}__call_rules": {"ring_seconds": 120}})
+    assert calls.plan_calls(own, ADA) == {"ring_seconds": 120}                                # its own words always count
+    annex = D(call_rules={"no_answer": GENERAL}, **{f"users__{CY}__name": "Fire alarm panel"})
+    assert calls.effective_calls(annex, CY).offline.source == "site-unreachable" and calls.effective_calls(annex, CY).no_answer.outcome is None
+    assert calls.plan_calls(D(call_rules={"ring_seconds": 20}, **{f"users__{ADA}__name": "Panic button"}), ADA) == {}
+    assert calls.plan_calls(D(call_rules={"ring_seconds": 20}, **{f"users__{ADA}__name": "Alarmed Ada"}), ADA) == {"ring_seconds": 20}      # a whole word of the name, as the phones' own rule reads it
+
+
+def test_the_sentence_for_a_chained_person_uses_the_ring_time_the_engine_has_there():
+    d = D(**{f"users__{ADA}__call_rules": {"no_answer": {"user": PAT}}})
+    s = calls.sentence(d, ADA, 30, {PAT: 120})
+    assert "then ring Pat Pastor for up to 120 seconds" in s["text"] and s["seconds"] == 150 and "150 seconds" in s["warning"]
+    assert calls.sentence(d, ADA)["seconds"] == 60 and calls.document_view(d, ADA, 30, {PAT: 120})["sentence"]["seconds"] == 150
+    assert calls.sentence(d, ADA, 45, {ADA: 90, PAT: 120})["text"].startswith("Calls ring here for 45 seconds")      # the person's own `built_in` wins
+
+
+def test_a_user_with_voicemail_off_and_a_no_answer_rule_is_not_told_the_call_ends():
+    d = D(**{f"users__{ADA}__voicemail": False, f"users__{ADA}__call_rules": {"no_answer": GENERAL}})
+    assert calls.sentence(d, ADA)["text"] == "Calls ring here for 30 seconds, then go to the General mailbox."
+    assert calls.sentence(D(**{f"users__{ADA}__voicemail": False}), ADA)["text"] == "No voicemail. Calls end after 30 seconds."
+
+
+def test_the_long_wait_warning_starts_above_60_seconds_exactly():
+    def at(group_seconds):
+        return calls.sentence(D(**{f"users__{ADA}__call_rules": {"no_answer": {"group": "annex"}}, "groups__annex__ring_seconds": group_seconds}), ADA)
+    assert at(30)["seconds"] == 60 and at(30)["warning"] == ""
+    assert at(31)["seconds"] == 61 and at(31)["warning"] == "A caller can wait up to 61 seconds before this ends."
+
+
+def test_a_chain_of_people_is_followed_four_hops_and_no_further():
+    users = {f"users__c{i}": {"name": f"C{i}", "site": S1, "extension": f"30{i}"} for i in range(1, 7)}
+    rules = {f"users__c{i}__call_rules": {"no_answer": {"user": f"c{i + 1}"}} for i in range(1, 6)}
+    s = calls.sentence(D(**users, **rules), "c1")
+    assert s["text"] == ("Calls ring here for 30 seconds, then ring C2 for up to 30 seconds, then ring C3 for up to 30 seconds, "
+                         "then ring C4 for up to 30 seconds, then ring C5.")
+    assert s["seconds"] == 120
+
+
+def test_a_shared_box_number_may_not_be_the_number_of_a_person_a_door_or_a_paging_group():
+    box = {"name": "General mailbox", "email": None, "number": 20000}
+    d = D(boxes__general=box, **{f"users__{ADA}__extension": "20000"})
+    found = [(p.path, p.code) for p in problems(d, VALID)]
+    assert ("boxes.general.number", "box_number_extension") in found
+    assert ("boxes.general.number", "box_number_extension") not in codes(D(boxes__general=box))
+    assert ("boxes.general.number", "box_number_extension") in codes(D(boxes__general={**box, "number": 30000}, pages__p={"name": "All", "site": S1, "extension": "30000", "members": [ADA]}))
