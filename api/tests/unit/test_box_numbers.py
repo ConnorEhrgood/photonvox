@@ -104,6 +104,24 @@ def test_two_boxes_with_one_number_cannot_be_published_and_the_second_is_named()
     assert [(p.path, p.code) for p in problems(d, {})] == [("boxes.b.number", "box_number_taken")]
 
 
+def test_the_second_box_in_key_order_is_the_one_named_whatever_order_they_were_added_in():
+    d = PhoneSystem.model_validate({**raw(b=box(number=9901), a=box(number=9901)), "groups": {}, "menus": {}, "numbers": {}, "sites": {}, "users": {}})
+    assert list(d.boxes) == ["b", "a"]
+    assert [(p.path, p.code) for p in problems(d, {})] == [("boxes.b.number", "box_number_taken")]
+
+
+def test_boxes_without_a_number_are_numbered_in_key_order_not_the_order_they_came_in():
+    d = raw(general=box(number=9901))
+    d["boxes"]["zzz"] = box()
+    d["boxes"]["aaa"] = box()
+    assert numbers(d) == {"general": 9901, "zzz": 9903, "aaa": 9902}
+    assert numbers(raw(zzz=box(), aaa=box())) == {"zzz": 9902, "aaa": 9901}
+
+
+def test_the_highest_box_number_is_99999():
+    assert numbers(raw(a=box(number=99999))) == {"a": 99999}
+
+
 # ---- keeping the numbers a stored document has when a page sends none ----
 
 def test_a_save_that_leaves_the_numbers_out_keeps_the_stored_ones_and_numbers_only_the_new_box():

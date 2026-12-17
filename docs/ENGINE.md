@@ -1257,9 +1257,8 @@ ring time included. Production's adoption always carries it (`takeover.prove`); 
 
 A shared box's number was its place in the sorted keys (9901, 9902, ...): adding a box could renumber the others, orphaning their messages and any forward that dials them. The document now stores `Box.number`
 (9901 to 99999; extensions start 1 to 8, so it never collides with one). **Reading a document that says none**: if none of its boxes has a number, they are numbered 9901 and up in the order of their keys, exactly what the
-engine already holds; a box without a number among numbered ones is new and takes the highest plus one. So no row changes for any document that exists today (`test_box_numbers.py`, and the golden rows for `everything` and
-`small-office`, which are stored in the old shape). Adding or removing a box never renumbers another. The page keeps the number when it edits a box (`CallFlows.tsx`), and a page that sends none cannot renumber: a draft save
-fills them from what the page was shown, and what was shown is the draft with the running version's numbers for the same keys (`service.numbered`; also applied when a version is queued), which also covers a draft saved
+engine already holds; a box without a number among numbered ones is new and takes the highest plus one. So no row changes for any document that exists today (`test_box_numbers.py`, and the golden rows: `everything` is stored in the old shape; `small-office` was converted to carry its number, and the old shape of it is covered by `test_golden` removing the numbers in memory). Adding or removing a box never renumbers another. The page keeps the number when it edits a box (`CallFlows.tsx`), and a page that sends none cannot renumber: a draft save
+fills them from what the page was shown, and what was shown is the draft with the running version's numbers for the same keys (`service.numbered`; also applied when a version is queued, and by the Remove, template, clone and import routes before they save the draft; a cloned box comes without the other customer's number), which also covers a draft saved
 before this shipped that had added a box in front of an existing one. Two boxes with one number is a problem that stops publishing (`box_number_taken`, `validate.py`). The compiler's plan carries `number` in each
 `voicemail_boxes` entry and the builder uses it; `contract/phone-system/schema.json` (generated), the sample, and `web/src/api/types.ts` changed with it. Not changed: the voicemail box of a user, which is the extension.
 
@@ -1287,7 +1286,7 @@ two seconds, five for a phone that is not registered). Today, on the copy (every
 | declined (603), box on | at once: voicemail answers |
 | phone not registered, box on / off | voicemail answers after about 10 s / **503** after about 3 s |
 | the Elevator, nobody picks up | rings **120 s**, then 480 |
-| ring time set to 10, box on / off | rings 9.9 s (the setting is honored on the next call after its cache entry is cleared), then voicemail / 480 |
+| ring time set to 10, box on / off | rings about 9-10 s (9.0 s box on, 9.9 s box off; the setting is honored on the next call after its cache entry is cleared), then voicemail / 480 |
 | forward-on-no-answer / busy / not-registered set on the extension | each honored from the row's columns: the forward target rings (after the ring time, at once, at once) and answers |
 | Do Not Disturb set, phone registered | the phone never rings; the box answers at once (box on) |
 

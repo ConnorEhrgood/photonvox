@@ -1043,3 +1043,53 @@ def test_a_draft_saved_before_boxes_had_numbers_takes_the_running_versions_numbe
     with eng.connect() as c:
         assert {r.voicemail_description: r.voicemail_id for r in c.execute(text("select voicemail_description, voicemail_id from v_voicemails "
                                                                                 "where voicemail_id like '99%'"))} == {"General mailbox": "9901", "Alpha": "9902"}
+
+
+def _published_with_numbers_that_are_not_positional(client, built, connect):
+    """General is 9901 and a later box, aaa, 9902 (it sorts first, so by position it would be 9901): published."""
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    sent = {**d, "boxes": {"general": {"name": "General mailbox", "email": None}, "aaa": {"name": "Alpha"}}}
+    assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": sent}).status_code == 200
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    return d
+
+
+def _old_shape(world, boxes):
+    """The draft as it was stored before boxes carried a number."""
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        ps.draft = {**ps.draft, "boxes": boxes}
+        s.commit()
+
+
+def test_an_old_shape_draft_is_not_shown_as_changed_and_a_page_that_sends_no_numbers_never_renumbers_a_box(client, world, built, connect):
+    _published_with_numbers_that_are_not_positional(client, built, connect)
+    old = {"aaa": {"name": "Alpha", "email": None}, "general": {"name": "General mailbox", "email": None}}
+    _old_shape(world, old)
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert {k: b["number"] for k, b in got["draft"]["boxes"].items()} == {"aaa": 9902, "general": 9901}
+    assert got["unpublished"]["other"] == []                       # the same boxes: nothing waits (by position they would look renumbered)
+    r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": {**got["draft"], "boxes": old}})
+    assert r.status_code == 200, r.text
+    assert {k: b["number"] for k, b in r.json()["draft"]["boxes"].items()} == {"aaa": 9902, "general": 9901}
+    with SystemSession() as s:
+        assert {k: b["number"] for k, b in s.get(PhoneSystem, ps_row(world).id).draft["boxes"].items()} == {"aaa": 9902, "general": 9901}
+
+
+def test_removing_a_user_or_importing_users_from_an_old_shape_draft_never_renumbers_a_live_box(client, world, built, connect):
+    """A version queued before boxes carried a number, and a draft with a box that sorts before the live one."""
+    _published_with_numbers_that_are_not_positional(client, built, connect)
+    with SystemSession() as s:
+        v = s.execute(select(PhoneSystemVersion).order_by(PhoneSystemVersion.number.desc())).scalars().first()
+        v.document = {**v.document, "boxes": {"general": {"name": "General mailbox", "email": None}}}      # the live version held general, numberless (9901)
+        s.commit()
+    text_ = "Cy Annex\t200\tcy@example.com\t\tAnnex\n"
+    _old_shape(world, {"aaa": {"name": "Alpha", "email": None}, "general": {"name": "General mailbox", "email": None}})
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": text_, "site_id": world.a1, "apply": True})
+    assert r.status_code == 200, r.text
+    assert {k: b["number"] for k, b in r.json()["phone_system"]["draft"]["boxes"].items()} == {"aaa": 9902, "general": 9901}
+    _old_shape(world, {"aaa": {"name": "Alpha", "email": None}, "general": {"name": "General mailbox", "email": None}})
+    r = client.delete(f"{built}/phone-system/users/u-cy-annex", headers=auth("tech"))
+    assert r.status_code == 200, r.text
+    assert "u-cy-annex" not in r.json()["draft"]["users"]
+    assert {k: b["number"] for k, b in r.json()["draft"]["boxes"].items()} == {"aaa": 9902, "general": 9901}

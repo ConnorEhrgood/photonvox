@@ -102,7 +102,7 @@ own global dial plans. Nothing is read at call time from a domain default, so th
 | No answer | `forward_no_answer_enabled`, `forward_no_answer_destination` | `call-forward-no-answer` (895) and the failure handler transfer the call |
 | Busy and Do Not Disturb | `forward_busy_*` | Do Not Disturb makes the directory answer USER_BUSY, so it takes the busy path |
 | Offline | `forward_user_not_registered_*` (already managed) | Today only used for "hang up"; now any outcome |
-| Voicemail off | `v_voicemails.voicemail_enabled` (already managed) | The box stays and keeps its messages; callers who reach it get a silent hang-up (code reading, to be observed) |
+| Voicemail off | `v_voicemails.voicemail_enabled` (already managed) | The box stays and keeps its messages; callers who reach it get a 480 after the ring time (a 486 passes through on busy); observed, cases `no-answer-box-off`, `busy-box-off`, `ring-time-10-box-off` and `elevator-no-answer` in `engine/scratch/callbehavior-baseline.json` |
 
 Destination strings are built only from document keys, never free text: `*99<ext>` (a person's box), `*99<box number>` (a shared box),
 `<ext>`, `group-<key>`, `menu-<key>`, `photonvox-hangup` (the existing hang-up plan). That is the structural guarantee that 911 and 933 can
@@ -227,7 +227,7 @@ for LXC 800):
    is cleared.
 2. No answer to each kind: another extension, a shared box (message lands in that box's row), a ring group, a menu, the call ends; the sum
    when chained.
-3. Voicemail off, with and without a rule: the silent hang-up after the ring time.
+3. Voicemail off, with and without a rule: the caller gets a 480 after the ring time (486 on busy), as in the baseline cases above.
 4. Busy (486), Do Not Disturb set by hand, the double-hop guard, and `limit_max` with `!USER_BUSY`.
 5. Offline phone: rule, box and hang up, against the site's "voicemail" (no row change).
 6. A person's `*72` forward beats the admin's no-answer.

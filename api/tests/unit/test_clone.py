@@ -30,3 +30,8 @@ def test_people_are_matched_by_extension_and_the_unmatched_are_left_out_or_left_
 def test_an_empty_source_clears_flows_and_keeps_the_rest():
     d = clone({"version": 1}, TARGET)
     assert d["groups"] == {} and d["menus"] == {} and "hours" not in d and d["users"] == TARGET["users"] and d["boxes"] == {}
+
+
+def test_a_cloned_box_comes_without_the_other_customers_number():
+    d = clone({**SOURCE, "boxes": {"a": {"name": "A", "number": 9903, "email": "x@example.com"}}}, TARGET)
+    assert d["boxes"] == {"a": {"name": "A", "email": None}}
