@@ -14,11 +14,16 @@ Removing a phone (the steps are recorded as they are done; every one is safe to 
   reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), BEFORE the device is deleted, while GDMS still has it
   reset_checked      a short bounded wait (45 s; an offline phone is looked at once) for evidence that it took effect: never blocks the removal
   device_deleted     the device is deleted in GDMS (already gone counts as done)
-  credential_done    the password the phone holds stops working: a new random password for the extension when it stays and no other live phone uses it (the
-                     engine, then the GDMS account; the removal's own retry finishes it); the user's removal below when the user goes too; otherwise nothing is
-                     changed and the result says why (a shared extension, one that was there before PhotonVox)
-and the phone is recorded removed. The outcome of both (`enrollment.result`: `reset`, `credential`) is what the card tells the person. The user, their
-extension and the GDMS account stay for a phone alone. A phone that was adopted, or never enrolled by PhotonVox, or is a safety line, is removed without a
+  credential_done    the password the phone holds stops working: a new random password for the extension when it stays and no other live phone uses it
+                     (in the engine only: GDMS gets the extension's password when a new phone is enrolled to the user; the removal's own retry finishes it); the
+                     user's removal below when the user goes too; otherwise nothing is changed and the result says why (a shared extension, one that was there
+                     before PhotonVox)
+  gdms_account_removed  after a new password only: the user is dissociated from GDMS by deleting the SIP account PhotonVox created for the extension (and its
+                     record), so the removed phone cannot end up registered again and the next phone enrolled to the user gets a new account. Never blocks: an
+                     account already gone counts as done, a refusal leaves it and the result says it still holds the old (dead) password; never an account
+                     GDMS had before PhotonVox, never on a shared extension
+and the phone is recorded removed. The outcome of both (`enrollment.result`: `reset`, `credential`) is what the card tells the person. The user and their
+extension stay for a phone alone; the GDMS account does not (a new password dissociates the user from it, above), and a new phone for them gets a new one. A phone that was adopted, or never enrolled by PhotonVox, or is a safety line, is removed without a
 reset and without a new password (rules.leaving_refusal). Whether GDMS applies a reset to a phone that is offline is unproven (docs/GDMS.md section 9),
 which is why the password, not the reset, is the guarantee.
 
@@ -61,6 +66,7 @@ from app.models import (EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount
 log = logging.getLogger("photonvox.phones")
 ClientFactory = Callable[[Credentials], GdmsClient]
 MAX_ATTEMPTS = 8
+ACCOUNT_GONE = (None, 50025, 31000)     # sip_account_delete's answers that mean the account is deleted, or GDMS has no such account (already gone)
 WAIT_S = 10                 # how soon a step waiting for a publish looks again
 LEASE_ADD_S, LEASE_REMOVE_S = 120, 600     # how long a run holds its enrollment (run_one's claim): a removal waits up to 300 s for the reset (retire.RESET_WAIT_MAX), then publishes
 TRANSPORTS = {"udp": 0, "tcp": 1, "tls": 2}
@@ -461,7 +467,7 @@ def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: P
     if row.origin != "created":
         raise StepFailed("account_not_ours", "GDMS already had this extension's account before PhotonVox, so it is not deleted here.")
     code = client.sip_account_delete(row.gdms_account_id)
-    if code not in (None, 50025, 31000):             # deleted; or GDMS has no such account (already gone)
+    if code not in ACCOUNT_GONE:             # deleted; or GDMS has no such account (already gone)
         raise StepFailed(f"gdms_{code}", errors.plain(code))
     db.delete(row)
 
@@ -506,12 +512,15 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
                 db.delete(secret)
         mark("records")
     if "credential_done" not in done:               # the guarantee: whatever the reset came to, the password the phone holds stops working (or the result says why not)
-        retire.credential(db, e, ps, phone, conn, client, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
+        retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
+    if "gdms_account_removed" not in done:          # after a new password, the user is dissociated from GDMS: the account PhotonVox made is deleted (the removal never waits on it)
+        retire.account(db, e, ps, phone, conn, client, mark)
     e.state = "done"
     phone.state, phone.removed_at, phone.error_code, phone.error = "removed", utcnow(), "", ""
     audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.removed_in_gdms",
                  tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, mac=phone.mac,
-                 reset=(e.result or {}).get("reset", {}).get("code", ""), password=(e.result or {}).get("credential", {}).get("code", ""))
+                 reset=(e.result or {}).get("reset", {}).get("code", ""), password=(e.result or {}).get("credential", {}).get("code", ""),
+                 account=(e.result or {}).get("account", {}).get("code", ""))
     if e.with_user:
         audit.record(db, actor_id=who_id, actor_label=who_label, actor_source=who_source, action="phone.user_removed",
                      tenant_id=phone.tenant_id, target_type="phone", target_id=phone.id, user=user_key, extension=extension)

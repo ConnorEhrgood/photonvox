@@ -91,26 +91,26 @@ def test_an_online_phone_is_reset_then_deleted_and_its_password_stops_working(cl
     # The phone: reset (its memory is blank), in the drawer, holding nothing that works.
     assert gdms.was_reset(MAC) and gdms.held(MAC) is None
     new = engine_password(eng)
-    assert new != old and len(new) == 24 and new.isalnum() and gdms_password(gdms) == new == stored_password(world)
+    assert new != old and len(new) == 24 and new.isalnum() and new == stored_password(world)
     assert any(o == "cache" for o in agent.calls) and (gdms.now_ms - before) < 20_000                  # it took a few seconds, not the whole wait
-    # In order: the reset is asked for while the device exists; the device is deleted; only then is GDMS's account given the new password (so GDMS cannot push it
-    # to the phone that is leaving).
+    # The new password is NOT put into GDMS (Connor, 2026-12-17): the user is dissociated instead, the account PhotonVox made is deleted, and nothing in GDMS holds
+    # either password. In order: the reset is asked for while the device exists; the device is deleted; only then the account.
+    assert gdms.accounts == {} and "sip/account/edit" not in ops(gdms)
     seen = ops(gdms)
-    assert seen.index("task/add") < seen.index("device/delete") < len(seen) - 1 - seen[::-1].index("sip/account/edit")
+    assert seen.index("task/add") < seen.index("device/delete") < seen.index("sip/account/delete") == len(seen) - 1 - seen[::-1].index("sip/account/delete")
     got = card(client, base, ada)
     assert got["state"] == "removed" and got["removal"] is None
-    assert got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "credential_done"]
+    assert got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "credential_done", "gdms_account_removed"]
     assert got["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset."},
-                                           "credential": {"code": "rotated", "text": "Its password no longer works."}}
+                                           "credential": {"code": "rotated", "text": "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."}}
     with SystemSession() as s:
         (row,) = s.execute(select(PasswordRotation)).scalars().all()
         assert (row.purpose, row.state, row.old_sealed, row.new_sealed, row.extension) == ("removal", "forgotten", "", "", "100")
-        acct = s.execute(select(GdmsSipAccount).where(GdmsSipAccount.extension == "100")).scalar_one()
-        assert enroll.same_secret(acct.secret_hash, new) and not enroll.same_secret(acct.secret_hash, old)
+        assert s.execute(select(GdmsSipAccount)).first() is None                                       # PhotonVox's record of the account goes with it
         audit = [a for a in s.execute(select(AuditLog)).scalars() if a.action in ("phone.password_changed", "phone.removed_in_gdms")]
         assert {a.action for a in audit} == {"phone.password_changed", "phone.removed_in_gdms"}
         done = next(a for a in audit if a.action == "phone.removed_in_gdms")
-        assert done.detail["reset"] == "reset" and done.detail["password"] == "rotated"
+        assert done.detail["reset"] == "reset" and done.detail["password"] == "rotated" and done.detail["account"] == "deleted"
         # No password is anywhere a person or a log could read it.
         everything = json.dumps([got, last_removal().result, [a.detail for a in audit]])
     assert old not in everything and new not in everything
@@ -119,10 +119,15 @@ def test_an_online_phone_is_reset_then_deleted_and_its_password_stops_working(cl
 def test_the_phone_added_again_gets_the_new_password_and_works(client, world, ada, gdms, eng):
     base = f"/tenants/{world.a}"
     assert remove(client, base, ada).status_code == 202
+    assert gdms.accounts == {}
     again = add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"]
     gdms.power_on(MAC2)
-    assert card(client, base, again)["state"] == "ready" and gdms.held(MAC2) == engine_password(eng) == gdms_password(gdms)
-    assert len([r for r in ops(gdms) if r == "sip/account/edit"]) == 1                              # only the rotation edited it; the new phone found it right
+    # The new phone's enrollment makes a fresh account with the extension's current password (the one the removal changed); nothing edits one.
+    assert card(client, base, again)["state"] == "ready" and gdms.held(MAC2) == engine_password(eng) == gdms_password(gdms) == stored_password(world)
+    assert "sip/account/edit" not in ops(gdms) and ops(gdms).count("sip/account/add/single") == 2
+    with SystemSession() as s:
+        acct = s.execute(select(GdmsSipAccount)).scalar_one()
+        assert acct.origin == "created" and enroll.same_secret(acct.secret_hash, engine_password(eng))
 
 
 # ---- a phone that is offline, and the three things nobody knows ----
@@ -147,7 +152,7 @@ def test_an_offline_phone_never_keeps_a_working_password_whatever_gdms_does_with
     gdms.advance(10)
     assert gdms.was_reset(MAC) == (applied_on_connect and not delete_cancels)
     held = gdms.held(MAC)
-    assert held in (None, old) and held != engine_password(eng) and engine_password(eng) == gdms_password(gdms)
+    assert held in (None, old) and held != engine_password(eng) and gdms.accounts == {}
 
 
 def test_a_reset_that_does_not_finish_in_the_wait_is_requested_not_done_and_the_removal_goes_on(client, world, ada, gdms, eng):
@@ -233,6 +238,8 @@ def test_an_extension_another_phone_uses_keeps_its_password_and_the_result_says_
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert engine_password(eng) == old == gdms_password(gdms) == gdms.held(MAC2)                    # the other phone is not interrupted
     assert "sip/account/edit" not in ops(gdms) and gdms.was_reset(MAC) and not gdms.was_reset(MAC2)
+    assert "sip/account/delete" not in ops(gdms) and len(gdms.accounts) == 1 and "account" not in last_removal().result      # the other phone's account is never touched
+    assert "gdms_account_removed" not in card(client, base, ada)["enrollment"]["steps"]
     r = card(client, base, ada)["enrollment"]["result"]
     assert r["reset"]["code"] == "reset" and r["credential"] == {"code": "shared", "text": (
         "This extension is shared with 1 other phone, so its password was not changed. The phone was reset, but it may have loaded its settings again before it "
@@ -243,6 +250,7 @@ def test_an_extension_another_phone_uses_keeps_its_password_and_the_result_says_
     # The last phone on it, removed later, is the one that changes the password.
     assert remove(client, base, other).status_code == 202
     assert engine_password(eng) != old and card(client, base, other)["enrollment"]["result"]["credential"]["code"] == "rotated"
+    assert gdms.accounts == {} and last_removal().result["account"] == {"code": "deleted"}                  # and the one that dissociates the user from GDMS
 
 
 def test_two_phones_on_an_extension_both_leaving_do_not_wait_for_each_other(client, world, ada, gdms):
@@ -271,7 +279,7 @@ def test_a_phone_for_nobody_has_no_password_to_change(client, world, connected, 
     assert remove(client, base, pid).status_code == 202
     r = card(client, base, pid)["enrollment"]["result"]
     assert r["reset"]["code"] == "reset" and r["credential"]["code"] == "none" and "no password to change" in r["credential"]["text"]
-    assert "sip/account/edit" not in ops(gdms)
+    assert "sip/account/edit" not in ops(gdms) and "sip/account/delete" not in ops(gdms) and gdms.accounts == {}
 
 
 def test_an_account_gdms_had_before_photonvox_is_never_edited_and_the_result_says_so(client, world, ada, gdms, eng):
@@ -283,16 +291,24 @@ def test_an_account_gdms_had_before_photonvox_is_never_edited_and_the_result_say
     old = engine_password(eng)
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert engine_password(eng) == old and "sip/account/edit" not in ops(gdms)
+    assert "sip/account/delete" not in ops(gdms) and len(gdms.accounts) == 1 and "account" not in last_removal().result     # GDMS's own account is never deleted either
+    assert "gdms_account_removed" not in last_removal().steps
     assert card(client, base, ada)["enrollment"]["result"]["credential"]["code"] == "account_not_ours"
 
 
-def test_a_lost_record_of_the_gdms_account_is_found_again_and_the_account_gets_the_new_password(client, world, ada, gdms, eng):
+def test_a_lost_record_of_the_gdms_account_is_not_ours_to_delete_and_the_next_phone_brings_the_account_up_to_date(client, world, ada, gdms, eng):
     base = f"/tenants/{world.a}"
+    old = engine_password(eng)
     with SystemSession() as s:
         s.execute(text("delete from gdms_sip_account"))
         s.commit()
     assert remove(client, base, ada).status_code == 202
-    assert gdms_password(gdms) == engine_password(eng) == stored_password(world)
+    assert engine_password(eng) != old and last_removal().result["account"] == {"code": "none"}      # no record of ours: PhotonVox deletes only what it recorded as made
+    assert "sip/account/delete" not in ops(gdms) and gdms_password(gdms) == old                       # the account stays, holding the old (dead) password
+    assert card(client, base, ada)["enrollment"]["result"]["credential"]["text"] == "Its password no longer works."
+    again = add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"]
+    gdms.power_on(MAC2)
+    assert card(client, base, again)["state"] == "ready" and gdms_password(gdms) == engine_password(eng) == gdms.held(MAC2)
     with SystemSession() as s:
         acct = s.execute(select(GdmsSipAccount)).scalar_one()
         assert acct.origin == "created" and enroll.same_secret(acct.secret_hash, engine_password(eng))
@@ -304,6 +320,7 @@ def test_an_extension_with_no_account_in_gdms_still_gets_its_password_changed_on
     gdms.accounts.clear()
     assert remove(client, base, ada).status_code == 202 and engine_password(eng) != old and gdms.held(MAC) is None
     assert engine_password(eng) == stored_password(world) and "sip/account/edit" not in ops(gdms)
+    assert last_removal().result["account"] == {"code": "deleted"}                                   # GDMS says there is no such account (50025): already gone, which is done
     with SystemSession() as s:
         assert s.execute(select(GdmsSipAccount)).first() is None                                    # the record of an account that is gone: dropped, a new phone makes it again
 
@@ -317,48 +334,129 @@ def test_an_extension_with_neither_an_account_nor_a_record_is_changed_on_the_eng
         s.commit()
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert engine_password(eng) != old and card(client, base, ada)["enrollment"]["result"]["credential"]["code"] == "rotated"
+    assert last_removal().result["account"] == {"code": "none"} and "sip/account/delete" not in ops(gdms)
 
 
 def test_a_removal_that_already_changed_the_password_is_finished_without_changing_it_again(client, world, ada, gdms, eng, factory, connect):
     base = f"/tenants/{world.a}"
     assert remove(client, base, ada).status_code == 202
     changed = engine_password(eng)
+    assert gdms.accounts == {}
     with SystemSession() as s:                                  # stopped after the password was changed and its step recorded, before the phone was recorded removed
         p = s.get(Phone, uuid.UUID(ada))
         p.state = "removing"
-        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", steps=["reset_requested", "reset_checked", "device_deleted", "credential_done"],
-                       result={"reset": {"code": "reset", "why": ""}, "credential": {"code": "rotated", "others": 0}})
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", steps=["reset_requested", "reset_checked", "device_deleted", "credential_done", "gdms_account_removed"],
+                       result={"reset": {"code": "reset", "why": ""}, "credential": {"code": "rotated", "others": 0}, "account": {"code": "deleted"}})
         s.add(e)
         s.commit()
+        deletes = ops(gdms).count("sip/account/delete")
         assert enroll.run_one(s, e.id, factory, connect) == "done"
-    assert phone_row(ada).state == "removed" and engine_password(eng) == changed
+    assert phone_row(ada).state == "removed" and engine_password(eng) == changed and ops(gdms).count("sip/account/delete") == deletes      # the account step is not run again
     with SystemSession() as s:
         assert len(s.execute(select(PasswordRotation)).scalars().all()) == 1
 
 
-# ---- retries: nothing is done twice, nothing is left half done ----
+def test_a_removal_that_stopped_before_the_account_was_dealt_with_deletes_it_without_changing_the_password_again(client, world, ada, gdms, eng, factory, connect):
+    base = f"/tenants/{world.a}"
+    gdms.fail += [("sip/account/delete", "down")] * 3                                               # the client's three tries: the password is changed, the account stays for now
+    assert remove(client, base, ada).status_code == 202
+    got = last_removal()
+    assert phone_row(ada).state == "removing" and got.steps == ["reset_requested", "reset_checked", "device_deleted", "credential_done"] and got.attempts == 1
+    changed = engine_password(eng)
+    assert len(gdms.accounts) == 1 and gdms_password(gdms) != changed                               # the new password is not in GDMS, now or later
+    with SystemSession() as s:
+        e = s.get(Enrollment, got.id)
+        e.next_try_at = enroll.utcnow()
+        s.commit()
+        assert enroll.run_due(s, factory, connect) == 1
+    assert phone_row(ada).state == "removed" and engine_password(eng) == changed and gdms.accounts == {}
+    assert last_removal().steps[-2:] == ["credential_done", "gdms_account_removed"] and last_removal().result["account"] == {"code": "deleted"}
+    with SystemSession() as s:
+        assert len(s.execute(select(PasswordRotation)).scalars().all()) == 1 and s.execute(select(GdmsSipAccount)).first() is None
 
-def test_a_rotation_that_stopped_after_the_engine_changed_is_finished_by_the_next_try_whoever_else_is_on_the_extension(client, world, ada, gdms, eng, factory):
+
+# ---- the GDMS account: gone when GDMS will, never in the way of the removal ----
+
+def test_an_account_gdms_will_not_delete_stays_with_its_record_and_the_result_says_the_old_password_is_still_there(client, world, ada, gdms, eng, caplog):
     base = f"/tenants/{world.a}"
     old = engine_password(eng)
-    gdms.fail.append(("sip/account/edit", 50005))                                                   # GDMS refuses the account's edit: the removal stops there
+    gdms.fail.append(("sip/account/delete", 50005))                                                 # a refusal that is not a passing fault: the removal goes on
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert last_removal().result["account"] == {"code": "kept", "gdms_code": 50005} and ops(gdms).count("sip/account/delete") == 1
+    r = card(client, base, ada)["enrollment"]["result"]["credential"]
+    assert r["code"] == "rotated" and r["text"] == ("Its password no longer works. Grandstream would not delete the extension's account, so it still holds the old "
+                                                    "password, which no longer works. Ask Photon to delete it.")
+    assert gdms_password(gdms) == old != engine_password(eng)                                       # the old (already dead) password; the new one is not in GDMS
+    assert "gdms_account_removed" in last_removal().steps and "GDMS would not delete extension 100" in caplog.text
+    with SystemSession() as s:
+        acct = s.execute(select(GdmsSipAccount)).scalar_one()                                       # the record stays (GDMS still has the account)
+        assert acct.origin == "created" and enroll.same_secret(acct.secret_hash, old)
+    # A new phone for the user brings the account up to date (enroll._account: its recorded password differs from the extension's) and registers.
+    again = add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"]
+    gdms.power_on(MAC2)
+    assert card(client, base, again)["state"] == "ready" and ops(gdms).count("sip/account/edit") == 1
+    assert gdms_password(gdms) == engine_password(eng) == gdms.held(MAC2) == stored_password(world) and len(gdms.accounts) == 1
+
+
+def test_an_account_refused_in_the_batch_answer_is_kept_the_same_way_and_one_that_may_pass_is_tried_again(client, world, ada, gdms, eng, factory, connect):
+    base = f"/tenants/{world.a}"
+    (account_id,) = gdms.accounts
+    gdms.account_delete_refusals[account_id] = 50004                                                  # GDMS's own trouble, in the batch's answer: tried again, like any step
+    assert remove(client, base, ada).status_code == 202
+    got = last_removal()
+    assert phone_row(ada).state == "removing" and got.attempts == 1 and got.steps[-1] == "credential_done" and got.error_code == "retrying"
+    changed = engine_password(eng)
+    gdms.account_delete_refusals[account_id] = 31077                                                 # now a refusal that will not pass: recorded, the removal finishes
+    with SystemSession() as s:
+        s.get(Enrollment, got.id).next_try_at = enroll.utcnow()
+        s.commit()
+        assert enroll.run_due(s, factory, connect) == 1
+    assert phone_row(ada).state == "removed" and engine_password(eng) == changed and last_removal().result["account"] == {"code": "kept", "gdms_code": 31077}
+    assert len(gdms.accounts) == 1 and card(client, base, ada)["state"] == "removed"
+
+
+def test_an_account_gdms_already_lost_is_done_whichever_way_it_says_so(client, world, ada, gdms, eng, factory, connect):
+    base = f"/tenants/{world.a}"
+    gdms.fail.append(("sip/account/delete", 31000))                                                  # "no such account", as the call's own answer
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert last_removal().result["account"] == {"code": "deleted"} and len(gdms.accounts) == 1       # (the fake's account was not deleted: the fault was injected) and the record is gone
+    with SystemSession() as s:
+        assert s.execute(select(GdmsSipAccount)).first() is None
+
+
+def test_a_phone_added_while_the_removal_finishes_keeps_the_account(client, world, ada, gdms, eng, factory, connect, agent):
+    """The rotation stopped after the engine changed (its cache clear failed); another phone is then added for the user, and the removal is pressed again: the
+    rotation that began is finished whoever else is on the extension now, and the account is the new phone's to keep."""
+    base = f"/tenants/{world.a}"
+    old = engine_password(eng)
+    agent.fail_cache_after = agent.calls.count("cache")
     assert remove(client, base, ada).status_code == 202
     stopped = card(client, base, ada)
     assert stopped["state"] == "ready" and stopped["error"].startswith("Removal stopped") and stopped["enrollment"]["removal_stopped"] is True
     new = engine_password(eng)
-    assert new != old and stored_password(world) == new and gdms_password(gdms) == old               # the engine and the stored password agree; GDMS not yet
+    assert new != old
     with SystemSession() as s:
         assert s.execute(select(PasswordRotation.state)).scalar_one() == "applying"
-    # Another phone is added for the same user meanwhile: its add edits GDMS's account to the extension's own password, as it does for any changed one.
+    agent.fail_cache_after = None
     other = add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"]
-    assert card(client, base, other)["state"] == "ready" and gdms_password(gdms) == new
-    # Remove again: the rotation that began is finished (not left alone because another phone is on the extension now), and the engine is not changed again.
+    assert card(client, base, other)["state"] == "ready"
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
-    assert engine_password(eng) == new == gdms_password(gdms) == stored_password(world) and ops(gdms).count("task/add") == 1
-    assert card(client, base, ada)["enrollment"]["result"]["credential"]["code"] == "rotated"
+    assert engine_password(eng) == new == stored_password(world) and ops(gdms).count("task/add") == 1          # the engine was not changed again
+    assert last_removal().result["account"] == {"code": "in_use"} and len(gdms.accounts) == 1 and "sip/account/delete" not in ops(gdms)
+    assert card(client, base, ada)["enrollment"]["result"]["credential"]["text"] == (
+        "Its password no longer works. Another phone was added for this user meanwhile, so its Grandstream account was kept for that phone.")
     with SystemSession() as s:
-        assert s.execute(select(PasswordRotation.state)).scalar_one() == "forgotten"
+        assert s.execute(select(PasswordRotation.state)).scalar_one() == "forgotten" and s.execute(select(GdmsSipAccount)).scalar_one().origin == "created"
 
+
+def test_deleting_an_account_in_the_fake_leaves_the_devices_line_empty(gdms, client, world, ada):
+    (account_id,) = gdms.accounts
+    assert gdms.devices[BARE]["lines"] == {1: account_id} and gdms.held(MAC)
+    assert gdms.op_sip_account_delete({"idList": [account_id]}, {})["success"] == 1
+    assert gdms.devices[BARE]["lines"] == {} and gdms.held(MAC) is None and gdms.accounts == {}
+
+
+# ---- retries: nothing is done twice, nothing is left half done ----
 
 def test_an_engine_that_cannot_be_read_stops_the_removal_and_changes_nothing_then_it_finishes(client, world, ada, gdms, eng):
     base = f"/tenants/{world.a}"
@@ -387,13 +485,14 @@ def test_an_engine_that_does_not_answer_when_the_password_is_changed_is_tried_ag
     assert changed != old
     agent.fail_cache_after = None
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
-    assert engine_password(eng) == changed == gdms_password(gdms)                                   # the same password: the retry read it, cleared the cache, went on
+    assert engine_password(eng) == changed == stored_password(world) and gdms.accounts == {}        # the same password: the retry read it, cleared the cache, went on
 
 
-def test_a_password_someone_else_changed_meanwhile_is_never_written_over(client, world, ada, gdms, eng):
+def test_a_password_someone_else_changed_meanwhile_is_never_written_over(client, world, ada, gdms, eng, agent):
     base = f"/tenants/{world.a}"
-    gdms.fail.append(("sip/account/edit", 50005))
+    agent.fail_cache_after = agent.calls.count("cache")                                             # the rotation begins and stops after the engine changed
     assert remove(client, base, ada).status_code == 202
+    agent.fail_cache_after = None
     with eng.begin() as c:
         c.execute(text("update v_extensions set password = 'changed-by-hand' where extension = '100'"))
     assert remove(client, base, ada).status_code == 202
@@ -422,7 +521,8 @@ def test_the_operator_removes_a_phone_the_same_way_with_a_dry_run_and_two_option
     monkeypatch.setattr(operator, "WAIT_S", 0)
     old = engine_password(eng)
     plan = op(world, MAC, "--dry-run", connect=connect, factory=factory)
-    assert plan["refused"] is None and plan["credential"] == {"plan": "rotate", "others": 0} and "factory reset" in plan["would"][0] and "SIP password" in plan["would"][-1]
+    assert plan["refused"] is None and plan["credential"] == {"plan": "rotate", "others": 0} and "factory reset" in plan["would"][0] and "SIP password" in plan["would"][-2]
+    assert "in the engine only" in plan["would"][-2] and "delete the GDMS SIP account PhotonVox made for 100" in plan["would"][-1]
     assert "wait up to 45 s" in plan["would"][0] and engine_password(eng) == old and "task/add" not in ops(gdms)
     skipped = op(world, MAC, "--no-reset", "--dry-run", connect=connect, factory=factory)
     assert "NOT reset" in skipped["would"][0] and "password still stops working" in skipped["would"][0]
@@ -431,6 +531,7 @@ def test_the_operator_removes_a_phone_the_same_way_with_a_dry_run_and_two_option
     done = op(world, BARE.lower(), "--reset-timeout", "12", connect=connect, factory=factory)
     assert done["state"] == "done" and done["phone_state"] == "removed" and 10 <= (gdms.now_ms - before) / 1000 <= 24
     assert done["result"]["reset"]["code"] == "requested" and done["result"]["credential"]["code"] == "rotated" and engine_password(eng) != old
+    assert "Grandstream account was deleted" in done["result"]["credential"]["text"] and "gdms_account_removed" in done["steps"] and gdms.accounts == {}
     # --no-reset: the reset is not asked for, the password still stops working, and the choice is on the enrollment where a worker would find it.
     gdms.fail_reset = False
     gdms.reset_log.clear()
@@ -442,6 +543,15 @@ def test_the_operator_removes_a_phone_the_same_way_with_a_dry_run_and_two_option
     assert out["result"]["reset"] == {"code": "not_reset", "text": "The phone was not reset: the operator chose not to reset it. It keeps its settings until someone resets it by hand."}
     assert ops(gdms).count("task/add") == tasks and not gdms.was_reset(MAC) and engine_password(eng) != mid and phone_row(again).state == "removed"
     assert last_removal().result["no_reset"] is True
+
+
+def test_the_operators_dry_run_says_an_account_gdms_had_first_leaves_the_password_alone(client, world, ada, gdms, eng, factory, connect):
+    ps = ps_row(world)
+    with SystemSession() as s:
+        s.get(GdmsSipAccount, (ps.id, "100", s.execute(select(GdmsSipAccount.connection_id)).scalar_one())).origin = "existing"
+        s.commit()
+    plan = op(world, MAC, "--dry-run", connect=connect, factory=factory)
+    assert plan["credential"]["plan"] == "account_not_ours" and "GDMS had its account before PhotonVox" in plan["would"][-1] and not any("delete the GDMS SIP account" in w for w in plan["would"])
 
 
 def test_the_operators_options_are_checked(world, connected, gdms, factory, connect):

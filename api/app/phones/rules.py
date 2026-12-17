@@ -258,7 +258,8 @@ def leaving_refusal(l: Leaving) -> Optional[Refusal]:
 def credential_plan(l: Leaving) -> str:
     """What happens to the password the phone holds: the refusal's own code (`adopted`, `not_enrolled`, `safety_user`: a phone PhotonVox may not touch), `none`
     (no extension), `user_removed` (the extension goes with the user), `original` (the extension was there before PhotonVox: never changed), `shared` (another
-    live phone uses the extension: changing the password would interrupt it, so it is not changed), or `rotate` (a new password, in the engine and in GDMS)."""
+    live phone uses the extension: changing the password would interrupt it, so it is not changed), or `rotate` (a new password in the engine; the GDMS account PhotonVox
+    made is then deleted, and the new password reaches GDMS only with a new phone for the user)."""
     refused = leaving_refusal(l)
     if refused:
         return refused[1]
@@ -301,11 +302,24 @@ def _kept(reset: str) -> str:
     return "The removed phone may still hold the password. Reset it by hand."
 
 
-def credential_words(code: str, others: int = 0, reset: str = "") -> str:
+def _account_words(account: str) -> str:
+    """What is added to "Its password no longer works." about the extension's GDMS account (Connor, 2026-12-17: the user is dissociated from it after a removal, and
+    the new password goes into GDMS only with a new phone)."""
+    if account == "deleted":
+        return " Its Grandstream account was deleted; a new phone for this user gets a new one."
+    if account == "in_use":
+        return " Another phone was added for this user meanwhile, so its Grandstream account was kept for that phone."
+    if account == "kept":
+        return " Grandstream would not delete the extension's account, so it still holds the old password, which no longer works. Ask Photon to delete it."
+    return ""
+
+
+def credential_words(code: str, others: int = 0, reset: str = "", account: str = "") -> str:
     """The sentence for what happened to the password the phone holds. `reset`: the reset's code (`reset_words`), which changes what is said where the password
-    stays."""
+    stays. `account`: what became of the extension's GDMS account after a new password (`retire.account`: deleted, none, in_use, kept; "" when not recorded yet,
+    or in a result written before the account was deleted)."""
     if code == "rotated":
-        return "Its password no longer works."
+        return "Its password no longer works." + _account_words(account)
     if code == "user_removed":
         return "Its password no longer works: the user's extension was removed."
     if code == "none":

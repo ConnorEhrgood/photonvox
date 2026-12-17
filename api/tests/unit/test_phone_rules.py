@@ -254,6 +254,14 @@ def test_the_results_are_said_in_plain_words():
         words = rules.reset_words("not_reset", why)
         assert words.startswith("The phone was not reset: ") and said in words and "resets it by hand" in words
     assert rules.credential_words("rotated") == "Its password no longer works."
+    assert rules.credential_words("rotated", 0, "reset", "none") == rules.credential_words("rotated", 0, "reset", "") == "Its password no longer works."      # no account of ours: nothing to add
+    assert rules.credential_words("rotated", 0, "", "deleted") == "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."
+    assert rules.credential_words("rotated", 0, "", "in_use") == ("Its password no longer works. Another phone was added for this user meanwhile, so its Grandstream account "
+                                                                   "was kept for that phone.")
+    kept = rules.credential_words("rotated", 0, "", "kept")
+    assert kept.startswith("Its password no longer works. Grandstream would not delete") and "still holds the old password, which no longer works" in kept
+    for code in ("shared", "original", "account_not_ours", "user_removed", "none", "adopted", "safety_user", "not_enrolled"):                   # the account is said only after a rotation
+        assert rules.credential_words(code, 1, "", "deleted") == rules.credential_words(code, 1, "", "")
     assert rules.credential_words("user_removed") == "Its password no longer works: the user's extension was removed."
     assert "no password to change" in rules.credential_words("none")
     held = "The removed phone may still hold the password. Reset it by hand."
