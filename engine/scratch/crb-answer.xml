@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- The call-behavior harness's own copy of sipp/scenarios/phone-answer.xml (the shared SIPp image's copy can be older or newer): a registered phone answering: any INVITE, then waits for the BYE (run after phone-register.xml, on the same port). With -trace_msg,
+     the log shows what reached the phone (the caller ID it was given).
+     -set answer_delay <ms> (0: at once; without it SIPp notes an "Invalid double conversion" in its error file and answers at once) rings
+     that long first, 180 Ringing sent, so ring-together can be tried in both orders
+     (docs/A1-PLAN.md §12.7, L2 #4). While it rings, a CANCEL (another phone or the app answered first: Reason SIP;cause=200) is taken: 200 to
+     the CANCEL, 487 to the INVITE, and the call counts as done. It waits in steps of 250 ms, listening for the CANCEL, because SIPp aborts
+     a call that gets a message during a plain pause.
+     engine/staging/lib.sh's phones give no -set (they answer at once, with an image built before or after this scenario changed);
+     engine/staging/prove-apps.sh's give answer_delay, which needs LXC 800's image rebuilt from this file first (scripts/sipp.sh build): an
+     older image's scenario has no such variable, and SIPp refuses to start. -->
+<scenario name="crb-answer">
+  <Global variables="answer_delay"/>
+  <recv request="INVITE" crlf="true"/>
+  <send>
+    <![CDATA[
+      SIP/2.0 100 Trying
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+  <nop>
+    <action>
+      <todouble assign_to="left" variable="answer_delay"/>
+      <test assign_to="now" variable="left" compare="less_than" value="1"/>
+    </action>
+  </nop>
+  <nop test="now" next="answer"/>
+  <send>
+    <![CDATA[
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:phone@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+  <label id="ring"/>
+  <recv request="CANCEL" timeout="250" ontimeout="tick" next="canceled"/>
+  <label id="tick"/>
+  <nop>
+    <action>
+      <subtract assign_to="left" value="250"/>
+      <test assign_to="now" variable="left" compare="less_than" value="1"/>
+    </action>
+  </nop>
+  <nop test="now" next="answer"/>
+  <nop next="ring"/>
+  <label id="answer"/>
+  <send retrans="500">
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:phone@[local_ip]:[local_port];transport=[transport]>
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=phone 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv request="ACK" crlf="true"/>
+  <recv request="BYE"/>
+  <send next="done">
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+  <label id="canceled"/>
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+  <send>
+    <![CDATA[
+      SIP/2.0 487 Request Terminated
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      CSeq: [cseq] INVITE
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv request="ACK"/>
+  <label id="done"/>
+  <ResponseTimeRepartition value="10, 20, 30, 40, 50, 100, 150, 200"/>
+</scenario>

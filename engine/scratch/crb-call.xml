@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- The caller of the call-behavior harness (engine/scratch/callbehavior.py): a desk phone's extension calling a number on the scratch engine. Whatever
+     comes back is the answer, not a failure: ringing (180, 183), then either an answer (200: the callee, or a voicemail box, answered; held for -d
+     milliseconds, then BYE) or a refusal of any kind (the ACK is sent and the call ends). The message trace (-trace_msg) carries the time of each
+     message, which is how the harness reads the ring time and what was returned. Answers a 401 or 407 challenge (-au extension -ap password).
+       -s <digits dialed>  -set from <extension>  -set domain <domain>  -d <hold in ms after an answer> -->
+<scenario name="crb-call">
+  <Global variables="domain,from"/>
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[service]@[$domain] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[$from]@[$domain]>;tag=[pid]call[call_number]
+      To: <sip:[service]@[$domain]>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:[$from]@[local_ip]:[local_port];transport=[transport]>
+      Max-Forwards: 70
+      User-Agent: Grandstream GRP2602G 1.0.5.68
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=sipp 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+  <recv response="100" optional="true"/>
+  <recv response="407" auth="true" next="auth"/>
+
+  <label id="auth"/>
+  <send>
+    <![CDATA[
+      ACK sip:[service]@[$domain] SIP/2.0
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[service]@[$domain] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[$from]@[$domain]>;tag=[pid]call[call_number]
+      To: <sip:[service]@[$domain]>
+      Call-ID: [call_id]
+      CSeq: 2 INVITE
+      Contact: <sip:[$from]@[local_ip]:[local_port];transport=[transport]>
+      [authentication]
+      Max-Forwards: 70
+      User-Agent: Grandstream GRP2602G 1.0.5.68
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=sipp 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+    ]]>
+  </send>
+
+  <!-- Provisional answers, any number of them, in any order; then the one that ends it. A response that is neither is an unexpected message (the trace shows it). -->
+  <label id="wait"/>
+  <recv response="100" optional="true" next="wait"/>
+  <recv response="180" optional="true" next="wait"/>
+  <recv response="183" optional="true" next="wait"/>
+  <recv response="200" optional="true" rrs="true" next="answered"/>
+  <recv response="302" optional="true" next="refused"/>
+  <recv response="404" optional="true" next="refused"/>
+  <recv response="480" optional="true" next="refused"/>
+  <recv response="483" optional="true" next="refused"/>
+  <recv response="484" optional="true" next="refused"/>
+  <recv response="486" optional="true" next="refused"/>
+  <recv response="487" optional="true" next="refused"/>
+  <recv response="488" optional="true" next="refused"/>
+  <recv response="500" optional="true" next="refused"/>
+  <recv response="502" optional="true" next="refused"/>
+  <recv response="503" optional="true" next="refused"/>
+  <recv response="603" optional="true" next="refused"/>
+  <recv response="403" next="refused"/>
+
+  <label id="refused"/>
+  <send>
+    <![CDATA[
+      ACK sip:[service]@[$domain] SIP/2.0
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      CSeq: 2 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <nop next="done"/>
+
+  <label id="answered"/>
+  <send>
+    <![CDATA[
+      ACK [next_url] SIP/2.0
+      [routes]
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[$from]@[$domain]>;tag=[pid]call[call_number]
+      To: <sip:[service]@[$domain]>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 2 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <pause/>
+  <send retrans="500">
+    <![CDATA[
+      BYE [next_url] SIP/2.0
+      [routes]
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[$from]@[$domain]>;tag=[pid]call[call_number]
+      To: <sip:[service]@[$domain]>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 3 BYE
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+  <recv response="200" crlf="true" optional="true"/>
+  <label id="done"/>
+</scenario>
