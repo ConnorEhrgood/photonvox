@@ -1295,3 +1295,110 @@ and is not touched (decision 10: voicemail to email and transcription are a sepa
 
 Not proven here (wave 1's, as the plan's section 7 says): that a ring time written by the compiler takes effect through a publish; the busy/offline/DND outcomes of any rule PhotonVox writes; a rule against a person's `*72`;
 loops; 911 and 933 with every rule set; set, publish, clear, publish (the put-back); drift. The harness gives them the phones, the calls and the readings.
+
+## Call handling, wave 1: the rules, the one resolver, the rows (2026-12-17, branch `callrules/w1`; nothing run on live-a or in production)
+
+The backend of `docs/CALL-HANDLING-PLAN.md` phase 1, with Connor's ten answers (end of that file). The screens are the next wave; this one is the document, the resolver, the compiler, the rows, the writer, the validator, the API
+and the proofs on a scratch engine.
+
+### The document
+
+`CallRules {ring_seconds 5..120, no_answer, busy, offline}`, every part optional and absent until someone sets it, on the organization (`PhoneSystem.call_rules`), on a site (`Site.call_rules`) and on a person
+(`User.call_rules`); an outcome is a person, a ring group, a menu, a voicemail box (a person's own or a shared one) or `{"hangup": true}` (`ToHangup`: "the call ends", valid only inside call rules, never a number's, menu's or
+group's target). `contract/phone-system/schema.json` is regenerated, `contract/phone-system/call-rules.sample.json` shows every layer, `web/src/api/types.ts` has the types. A draft saved by this version holds `"call_rules": null` where
+it holds none (the same as `with_box_numbers` did for boxes: nothing is stored that says a setting, so a document that says none builds what it always built; the golden plans and rows did not change, only the takeover's stored document
+gained the null keys).
+
+**The site layer was added in this wave** (decision 6: only if cheap). It cost one more layer in the resolver, one field, and its validation shares the code of the other two: well under 15% of the wave. It rides with its site for
+who may change it (`policy.touched_sites`); the Sites screen is still phase 3.
+
+### `effective_calls` (`app/document/calls.py`, a critical module)
+
+The one function that resolves the rules, read by the compiler (`plan_calls`), the validator, the sentences (`sentence`, `document_view`), and the monitor (`offline_words`, `offline_by_extension`). Most specific wins, field by field:
+person, site, organization, then what FusionPBX does with nothing set (ring 30 seconds, then the person's own voicemail if their box is on, else the call ends).
+
+- `busy` and `offline` fall back, **at each layer**, to that layer's `no_answer` (so a person who says only "if they don't answer: Pat" gets Pat for a busy line and a phone that is off too, over an organization's own `busy`).
+- A site with `unreachable: none` hangs up calls to its offline phones, over the organization's `no_answer` and under a rule of the site's or the person's (`Choice.source == "site-unreachable"`; the old column keeps writing it).
+- **An outcome that comes from the site or the organization and leads back to the person does not apply to them** (their own extension, or a ring group they are in): "everyone's unanswered calls go to the receptionist" does not send the
+  receptionist's own back to her; the next layer down is asked. The same outcome set on the person is an error (`rule_loops_back`).
+- Doors have no rules and never inherit. The Elevator keeps its 120 by "Keep 120 seconds", which stores `ring_seconds: 120` on the user (the API tells the screen the engine's value: `engine_ring_seconds`).
+- A built-in ring time other than 30 can be handed in (`built_in=`), so the sentence for a phone system taken over in place says what the engine does ("Calls ring here for 120 seconds...").
+
+### The plan key and the rows
+
+`compile_plan` adds `calls` to an extension's plan entry **only when something differs from FusionPBX**: `ring_seconds` when any layer sets it (30 included: explicit), and `no_answer` / `busy` / `offline` as `extension:`, `voicemail:`,
+`voicemail_box:`, `ring_group:`, `ivr:` or `hangup`, left out when the outcome is the person's own voicemail with their box on (what FusionPBX already does). So a document with no rules compiles to the plan it always did.
+
+The builder writes `call_timeout`, `forward_no_answer_*`, `forward_busy_*`, `forward_user_not_registered_*` of `v_extensions`, only the ones named; destinations are built from document keys only, through `check_forward`: a person's extension
+(`[1-8]xxxx`), `*99<extension>` or `*99<box number>`, `group-<key>`, `menu-<key>`, `photonvox-hangup`, so 911 and 933 can never be one (property-tested over the shapes). A taken-over domain's own ring group or menu is dialed as the extension
+the engine gave it (`ivr_menu_extension`, 900 on Hickory), read from the adoption, never `menu-<key>`, which does not exist there (found on the scratch engine: the first proof of a rule to Hickory's menu was a 480); a service
+number there is refused. `Builder.transfer()` (numbers, menus, groups, doors) is unchanged: a number or group pointed at an adopted menu still says `menu-<key>`; that predates this wave and is listed under open questions.
+`photonvox-hangup` (the hang-up dial plan) is generated for a taken-over domain before its protections version only when a rule needs it.
+
+### Adoption: the writer's half
+
+- **An unset setting writes nothing**: the first publish after this ships writes zero rows for a document that says no rule (`tests/api/test_zero_rows.py`, unchanged and still green, and the golden plans and rows).
+- **An explicit value always writes**: the plan key marks the columns named on purpose, and `adopt()`'s merge writes a named column even when the adoption day's build gave the same value (a ring time of 30 on an extension that has 25 by hand).
+- **`forward_busy_*` and `forward_no_answer_*` are user state unless the plan names them** (`USER_STATE` is as it was; a row whose plan names them writes them).
+- **Clearing puts the adoption day's value back, only where the engine still holds what PhotonVox wrote.** The manifest of each row now records the call-handling columns it wrote and their values (`engine_object.managed`, migration 0021, JSON, null for
+  every existing row); the next build puts a managed column that is no longer named back (`Build.conditional`), at the adoption day's value (`Adoption.rows`, which is the adoption-day snapshot: `readopt` is the one operator command that
+  replaces it) or, for a row PhotonVox built, at what an unset column holds; the writer drops a put-back whose column no longer holds what was written (someone changed it by hand), which is then theirs. Two things this does not do, by the
+  adopted rows' own design (drift is put back): a hand edit of `call_timeout` after the rule was cleared is put back by the next publish like any column of an adopted row; and `forward_all_*`, `do_not_disturb`, `follow_me_*` are never written.
+- `norm` (the builder's and the compare module's) reads FusionPBX's `"true"`/`"false"` text as the booleans PhotonVox builds, so a switch kept as text is not rewritten on every publish.
+
+### Validation (`app/document/validate.py`) and notes
+
+Each rules block is checked where it is set: unknown person, group, menu or box (`unknown_*`); a **new rule to a switched-off voicemail box is an error** (`rule_voicemail_off`); a person's own rule to themselves or to a group they are in
+(`rule_loops_back`); a loop through rules, ring groups and menus (`loop`, one problem per loop, at the setting that sends the call on from the first person in it; a loop of groups and menus alone is the older `_loops`); a rule that ends the
+call of a user a 911 call-back number rings (`rule_emergency_callback`, for the person's own or an inherited rule; the site's old `unreachable: none` is not one). **Existing targets** (a number, menu, group or door) at a switched-off box are
+a **note** (`notes()`, `voicemail_off`, in `GET /phone-system` as `notes`), never an error, so Hickory's next publish cannot be newly refused. A shared box nobody is emailed about is a note on the rule that uses it (`box_no_email`; the
+template's General mailbox has no email, and a rule to it must not be refused in the demo).
+
+### API and who may change what
+
+`GET /tenants/{t}/phone-system/call-rules`: the organization's default and each site's, every person's own rules, what they resolve to and where each part comes from, the sentence (text, seconds a caller can wait, a warning over a minute),
+`engine_ring_seconds` ("the phone system has 120 s; not set here"), and `changes`: the people the next publish would change, before and after in words. `PUT .../call-rules` saves the organization's default into the draft
+(`based_on` as the draft save). A person's own rules go through the existing draft save. `policy.ORG_WIDE` gained `call_rules`: the organization's default is changed by a person who may build everywhere (owners and admins; a
+site-limited admin gets `not_allowed_change`, also through the draft save), a person's and a site's by builders at that site. Removing a user another rule names is refused as before (`user_in_use`: "the call settings of ...").
+
+### Monitor wording
+
+`pane.meanwhile`, `phone_level.offline_calls` and the extension's page take where a rule sends calls to an offline phone from `calls.offline_words` and say it ("Meanwhile, calls to this phone go to the General mailbox."), where the app still
+ringing first keeps the app's words.
+
+### The proofs on a scratch engine (`engine/scratch/callrules.py`)
+
+The same engine, closed network, SIPp phones and readings as the call-behavior harness (`callbehavior.py`, now run under its own name `crr` and network 172.31.84.0/24 with `VOX_CRB_NAME` and `VOX_CRB_OCTET`, so two
+never meet; without them it is `crb` as recorded), a copy of the 2026-11-13 dump of the customer's domain with the history replayed with today's code (takeover, ten-digit numbers to HTC, validated 911 address, five hand-built routes retired,
+clean drift check), then **real publishes** (`tests/api/test_scratch_callrules.py`, in a container on the closed network: the draft saved through the API, `manage publish` through the compiler, builder, writer and vox-agent's cache clear) and
+calls from extension 101's desk phone. `callrules.py up <dump>` (a minute and a half), `run` (about 22 minutes), `down`. No call was placed to 911, 933, 988 or an N11 number, or to anything outside the copy; the guard of the first harness runs
+first. Results: `~/vox-callrules/proofs/results.json` (kept on the runner, not committed).
+
+Which proofs are demo-critical: section 7 does not mark them; the demo story it gives (set 15 seconds and the General mailbox on one person, call them, show the live sentence; on Hickory, publish and show zero rows) needs 1, 2, 3, 8, 9 and 10.
+
+| # | What | Result |
+|---|---|---|
+| 1 | ring time 10, 20, 45 through a publish | **passed.** First call after the publish, no cache cleared by hand: the phone rang 9.3, 19.6 and 44.5 s and the leg timeout was 10, 20 and 45; other extensions stayed 30, the Elevator 120. The app dial string keeps `leg_timeout=${call_timeout}` (checked in the source, not by a call: the gateway is not on the scratch engine). |
+| 2 | no answer to each kind | **passed** for a person (rings 10 s, then 102 answers, 9.9 s), a shared box (the General mailbox 9901 answers, not the person's own), a ring group (g1, 102 answers), a taken-over domain's own menu (the forward is `900`, its extension, and the menu answers; see "the plan key"), the call ends (rings 10 s, then 408 through the hang-up dial plan, no voicemail), and chained (103 then 104 then 102: answered at 19.2 s, the sum). **A message did not land in the box's row**: the caller's SIPp sends no audio, so FusionPBX records nothing; what is shown is that the General mailbox's voicemail handler answered with the box's id 9901. |
+| 3 | voicemail off, with and without a rule | **passed.** With a rule 107 (box off) rings 10 s and 102 answers (baseline: 480 after the ring time); busy, forwards at once to 102 (baseline: 486). Without a rule it is the baseline's `no-answer-box-off`, which the call-behavior harness re-runs. |
+| 4 | busy, Do Not Disturb, double hop, `limit_max` | **busy and Do Not Disturb passed** (busy: 102 at 0.2 s; DND set by hand: the phone never rings and the General mailbox answers at 0.1 s). **Double hop observed**: 104 busy to 102 (busy, its own busy rule to the General mailbox), the call followed both hops and the General mailbox answered; FusionPBX's guard only stops the same extension twice. **`limit_max` with `!USER_BUSY`: not run** (needs two calls to one extension at once; this caller places one at a time). |
+| 5 | offline phone | **passed for a phone that is really unregistered** (`forward_user_not_registered`): the rule's person answers at 0.1 s, the General mailbox answers at 0.1 s, "the call ends" ends it at 0.1 s (408). **Found: a phone that is unplugged but still registered is not "offline" to FusionPBX**: its registration is good until it expires, the INVITE to it goes unanswered for the ring time, and the failure handler takes that as *no answer*, so the `no_answer` rule is what applies then (a probe afterwards, with FreeSWITCH's log: rang 9.5 s, `[failure_handler] forwarding no answer to: *99102`, voicemail 102 answered). The run's own "unplugged" call showed a 408 after 1.2 s with the failure handler and a voicemail handler run, a different path that was not analysed (probably the previous case's phone still at that address); only the probe's reading is relied on. With one setting for all three (decision 2) the two stages agree; they would not if `offline` is ever set apart from `no_answer`. |
+| 6 | a person's `*72` forward beats the rule | **passed with the columns `*72` writes** (`forward_all_*`): 103 answered at 0.2 s, 102 was never called, 104's phone never rang; a publish never touches `forward_all_*`. The feature code itself was not dialed: these phones only answer. |
+| 7 | a loop, on the scratch only | **observed**: 103 and 104 forwarding to each other (set by hand, the compiler refuses it): FreeSWITCH followed it for 16 bridge attempts over 53.5 s and then refused the call with 503. No guard stops it sooner: a loop costs the caller about a minute. |
+| 8 | 911 and 933 with every rule set | **passed by reading, not by calling** (the operator's rule): with the organization default, busy, offline, no answer and "the call ends" set on four people, the dial plans that take 911 and 933 are byte for byte what they were, and no forward column names 911 or 933; the builder cannot emit one (`check_forward`, property test). The emergency route is still `photonvox.emergency`, first. |
+| 9 | zero rows; golden plans | **passed.** Publishing the replayed domain's own document writes not one row (every table, update dates included, as before) and the drift check is clean; the document the takeover kept has no rule; at the end of the run the extensions' rows are what they were before the first proof. The golden plans and rows are byte-identical (`test_golden.py`); the zero-row writer test is unchanged and green. |
+| 10 | set, publish, clear, publish | **passed.** After clearing, every extension row (all columns but the update date) is what it was, the Elevator's 120 included; the publish after writes nothing; a forward changed by hand after the rule wrote it is left alone when the rule is cleared (the columns still holding what was written go back); and the Elevator inheriting an organization default of 20 s changes (what "Keep 120 seconds" is for), and with `ring_seconds: 120` on it stays 120. |
+| 11 | drift | **passed.** A hand edit of a column the rule names (`call_timeout`) is found by the drift check and the next publish puts it back; a person's own `forward_all_*`, which nothing names, is left alone and not flagged. |
+| 12 | box numbers | **passed.** Adding a shared box and removing it again changes no other box's number or row id; removing a box leaves the other as it was. (No message row was made on a box: the writer never touches messages.) |
+
+What reading the code got wrong, found by these proofs: (1) the plan's "the plan returns to the adoption meaning, which emits the live row, 45 included" (the row emitted is the adoption-day snapshot, so ring time and offline forward go
+back by themselves; the manifest tracking is what the user-state columns and "a hand edit survives" need); (2) a rule to a menu of a taken-over domain was a 480 (its own menu is extension 900, not `menu-main`); (3) the harness's own `none` phone
+(unplugged, not unregistered) behaves unlike an unregistered one (above), which probably explains why wave 0's baseline shows two different "not registered" behaviors (108 never registered and was forwarded at once; the others had registered earlier in the run); not re-run to confirm.
+
+### Not in this wave, and what is open
+
+The screens (Edit user's "When someone calls", Call flows' "When nobody answers", the Users column, the plan summary in Publish, the "Keep 120 seconds" button; the API gives each of them its data) are the next wave; so is the "More" fold for `busy` and
+`offline` (the model, resolver, compiler and rows already take them). The importer does not yet read `call_timeout` and forwards into rules for a new takeover (phase 2). Clone leaves the organization's rules as the target had them (a rule to a box,
+group or menu the clone replaces shows as a problem to fix, as a person left pointing at nobody does). Outside numbers, per-user hours, ring a mobile, My phone forwarding: later phases. Voicemail to email and transcription: decision 10's own design. A
+number, group or door pointed at a taken-over domain's menu still gets `menu-<key>` from `transfer()` (the existing builder; found while proving a rule to Hickory's menu; not changed here because it would change the takeover's "understanding" report and
+the golden rows).

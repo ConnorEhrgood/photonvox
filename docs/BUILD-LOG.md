@@ -1382,3 +1382,23 @@ the test runs and a scratch engine (`vox-scratch-crb`, closed network, removed a
 - **`Box.number`**: stored, read on documents that lack it as 9901 and up by key (what the engine holds), highest plus one for a new box; a page that sends none cannot renumber (the server keeps the running version's numbers); duplicates cannot be published; the web keeps a box's number when it edits it.
   Document shape change: `contract/phone-system/schema.json`, the sample, `web/src/api/types.ts`. No row of any existing document changes.
 - **The harness** (`engine/scratch/callbehavior.py`, five SIPp scenarios, `api/tests/api/test_scratch_callbehavior.py`, `engine/tests/test_callbehavior.py`): 15 cases of what a call does when nobody picks up, with a baseline of today's behavior recorded and checked by a second run.
+
+## 2026-12-17 - Call handling wave 1: the rules, the one resolver, the rows, the writer, the API, the proofs (branch `callrules/w1`, from main at 52f1510; not merged, not deployed)
+
+Phase 1 of `docs/CALL-HANDLING-PLAN.md` with Connor's ten answers, backend only (the screens are the next wave). Production, CT 600/610, PhotonID, DNS and GDMS were not touched; LXC 800 ran the test suite (`VOX_TEST_PROJECT=photonvox-test-cr1`) and a scratch
+engine (`vox-scratch-crr`, closed network 172.31.84.0/24, removed after). Details and the proof table: docs/ENGINE.md, "Call handling, wave 1".
+
+- **Model and resolver**: `CallRules {ring_seconds, no_answer, busy, offline}` on the organization, the site (added: cheap, decision 6) and the person; `ToHangup` ("the call ends") only inside rules; `app/document/calls.py` (`effective_calls`) is the one place that
+  resolves them (most specific wins, field by field; `busy`/`offline` follow that layer's `no_answer`; an inherited outcome that leads back to the person does not apply to them; a site's `unreachable: none` still hangs up offline phones). Compiler, validator, sentences and
+  monitor read it.
+- **Rows**: the plan key `calls` only where something differs from FusionPBX (a document with no rules compiles to the plan it always did: golden plans and rows byte-identical, takeover zero-row test unchanged); `call_timeout`, `forward_no_answer_*`,
+  `forward_busy_*`, `forward_user_not_registered_*` built from document keys only (`check_forward`: six shapes, never 911/933); an explicit value always writes; the manifest remembers what was written (`engine_object.managed`, migration 0021) so a cleared setting
+  puts the adoption day's value back and a value changed by hand meanwhile is left alone; the hang-up dial plan comes to a taken-over domain only when a rule needs it; a rule to a taken-over domain's own menu or group dials its engine extension.
+- **Validation**: unknown targets, a new rule to a switched-off box (error) against the same on an existing target (note), a person's own rule leading back to them, loops through rules/groups/menus, a rule ending the call of a 911 call-back user; notes in the summary.
+  Who may change what: the organization's default is organization-wide (`policy.ORG_WIDE`), a person's and a site's ride with their site.
+- **API/contract/web types**: `GET`/`PUT /phone-system/call-rules` (resolved view, sentences, the engine's own ring time for "Keep 120 seconds", what the next publish changes), `notes` in the summary, `schema.json`, `call-rules.sample.json`, `types.ts`.
+- **Monitor**: where a rule sends calls to an offline phone is said in the rule's words (Dashboard, extension page, alert emails' "meanwhile").
+- **Proofs** (`engine/scratch/callrules.py`, `tests/api/test_scratch_callrules.py`; `callbehavior.py` took `VOX_CRB_NAME`/`VOX_CRB_OCTET` so the two harnesses never meet): all 12 of the plan's proofs ran with real publishes and calls; all passed except two parts that did not run
+  (`limit_max` with `!USER_BUSY`; the `*72` feature code itself, the columns it writes were). Found: a rule to Hickory's own menu was a 480 (its extension is 900) and is fixed; an unplugged but registered phone is "no answer" to FusionPBX, not "offline" (the `offline` forward governs an
+  unregistered one); FreeSWITCH loops forwards for a minute and then 503; the plan's "set 45 then clear leaves 45" worry was wrong for the columns an adopted row holds.
+- **Tests**: unit (`test_call_rules.py`, `test_call_rules_rows.py`, monitor wording), writer against a FusionPBX-shaped database (`test_call_rules_writer.py`), API (`test_call_rules_api.py`); critical modules 100% including `calls.py`, `validate.py`, `fusionpbx.py`, `writer`'s put-back.

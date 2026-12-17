@@ -168,11 +168,13 @@ Hickory's document is the importer's reading of a hand-built domain. Its extensi
 2. **Neutral is "no column", not 30 and not false.** An unset ring time writes nothing, so a hand-set 120 on the Elevator survives.
 3. **An explicit value always writes**, even when it equals the adoption-day build. Today the merge skips a column that equals the
    adoption-day build, which is right for "unset" and wrong for "explicitly 30". The plan key marks the column as explicit.
-4. **Clearing a setting puts the adoption-day value back.** Without this, set 45 then clear leaves 45 on Hickory (the plan returns to the
-   adoption meaning, which emits the live row, 45 included). The writer's manifest records, per row, the managed columns and what was
+4. **Clearing a setting puts the adoption-day value back.** The writer's manifest records, per row, the managed columns and what was
    written; next build, a managed column no longer named is emitted at its adoption-day value, only if the live value is still what
    PhotonVox wrote. A hand edit in between is left alone. `Adoption.rows` is set only by the takeover and the operator's `readopt` and
-   import commands, so it is the adoption-day snapshot (to confirm in code in phase 0).
+   import commands, so it is the adoption-day snapshot (confirmed in code in wave 1). *Correction from wave 1:* the plan feared that
+   "set 45 then clear leaves 45", because it thought the adoption meaning emits the live row; it emits the adoption-day snapshot, so
+   a column that is in an adopted row (the ring time, the offline forward) goes back by itself. The tracking is what is needed for the
+   columns an adopted row leaves to phone users (`forward_busy_*`, `forward_no_answer_*`) and to leave a hand edit alone.
 5. **`USER_STATE`:** `forward_busy_*` and `forward_no_answer_*` stop being treated as user state for a row whose plan names them. The
    `forward_all`, follow-me, Do Not Disturb and greeting entries stay, and a phone user's own setting is never touched.
 6. **The Elevator** (live call timeout probably 120, not verified): the Edit dialog shows "The phone system has 120 s; not set here" and a
@@ -239,6 +241,16 @@ for LXC 800):
 12. Box numbers: add and remove a shared box; no existing number or message moves.
 
 Not provable without Hickory's real data: its actual call timeouts and any forwards set by hand (decision 8).
+
+**Wave 1 (2026-12-17, branch `callrules/w1`): built, and what the proofs showed.** The model (organization, site and person; the site layer turned out cheap), the one resolver (`effective_calls`), the compiler key, the rows,
+the manifest tracking, the validator, the API and the monitor wording are built; all 12 proofs ran on a scratch engine with real publishes and calls, except two parts: `limit_max` with `!USER_BUSY` (it needs two calls at once) and the `*72` feature code itself (the proof wrote the columns it writes).
+Results, row by row, are in `docs/ENGINE.md` ("Call handling, wave 1"). What changed in this plan because of them:
+- Section 3, offline: `forward_user_not_registered_*` governs a phone that is **unregistered**. A phone that is unplugged but still registered fails at once and the failure handler takes it as *no answer*, so the `no_answer`
+  rule applies to it until its registration expires. One setting for all three (decision 2) hides this; a separate `offline` setting would not.
+- Section 3, destinations: a taken-over domain's own menu or ring group is dialed as the extension it has on the engine (Hickory's menu is 900), not `menu-<key>`; the builder reads it from the adoption.
+- Section 5, point 4: see the correction there (the adoption snapshot, not the live row).
+- Section 3, loops: FreeSWITCH has no guard that stops a loop of forwards soon (16 bridge attempts, a minute, then 503), so the compiler's refusal is the only protection.
+- Voicemail to email and transcription: still decision 10's separate design; nothing here builds it.
 
 ## 8. Decisions for Connor
 

@@ -42,19 +42,24 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[2]
 S = str(ROOT / "engine/scratch/scratch.sh")
-NAME, NET, SUBNET = "crb", "vox-scratch-crb", "172.31.83.0/24"
-ENG, DB = "172.31.83.10", "172.31.83.20"
-CALLER = "172.31.83.40"                                            # the calls are placed from here, as extension 101's desk phone
-PHONE_IP = {"102": "172.31.83.32", "103": "172.31.83.33", "104": "172.31.83.34", "105": "172.31.83.35", "106": "172.31.83.36", "107": "172.31.83.37",
-            "108": "172.31.83.38", "701": "172.31.83.39"}          # a desk phone for each extension the cases call
-DIR = "/root/vox-scratch/crb"
+# A second harness (engine/scratch/callrules.py) runs this one's engine under a name and a network of its own, so two never meet: VOX_CRB_NAME and VOX_CRB_OCTET
+# (the network 172.31.<octet>.0/24). Without them: the call-behavior baseline's own, as it was recorded.
+NAME, OCT = os.environ.get("VOX_CRB_NAME", "crb"), os.environ.get("VOX_CRB_OCTET", "83")
+assert re.fullmatch(r"[a-z0-9]{1,8}", NAME) and re.fullmatch(r"[0-9]{1,3}", OCT), "VOX_CRB_NAME is [a-z0-9]{1,8}, VOX_CRB_OCTET a number"
+NET, SUBNET = f"vox-scratch-{NAME}", f"172.31.{OCT}.0/24"
+ENG, DB = f"172.31.{OCT}.10", f"172.31.{OCT}.20"
+CALLER = f"172.31.{OCT}.40"                                        # the calls are placed from here, as extension 101's desk phone
+PHONE_IP = {"102": f"172.31.{OCT}.32", "103": f"172.31.{OCT}.33", "104": f"172.31.{OCT}.34", "105": f"172.31.{OCT}.35", "106": f"172.31.{OCT}.36",
+            "107": f"172.31.{OCT}.37", "108": f"172.31.{OCT}.38", "701": f"172.31.{OCT}.39"}          # a desk phone for each extension the cases call
+IMAGE = f"photonvox-test-{NAME}-tests"
+DIR = f"/root/vox-scratch/{NAME}"
 LOGS = f"{DIR}/logs"
 LABEL = "com.photonvox.owner=vox-scratch"
 C = f"vox-scratch-{NAME}"
 SIPP = "photonvox-sipp:3.6.1"
 DOMAIN = "huepc.pbx-pa.photoninfra.xyz"
 CALLER_EXT = "101"
-PWDIR = "/root/crb"
+PWDIR = f"/root/{NAME}"
 RETIRE = "call_direction-outbound.10-11-NANP|Block-premium-and-Caribbean|HTC-7248257313|HTC-400-to-7245876171|HTC.10-11-NANP"
 SETTERS = ("set", "export", "unset", "log", "sleep", "hash", "db", "event", "info", "limit", "set_user", "eval")
 BASELINE = ROOT / "engine/scratch/callbehavior-baseline.json"
@@ -151,7 +156,7 @@ def build_image() -> None:
        "-C", str(ROOT), "api", "contract")
     sh("scp", "-q", tmp, f"lxc800:{DIR}/src.tgz")
     os.unlink(tmp)
-    lxc(f"cd {DIR} && rm -rf src; mkdir src && tar -xzf src.tgz -C src && rm src.tgz && cd src && docker build -q -f api/Dockerfile.test -t photonvox-test-crb-tests api > /dev/null")
+    lxc(f"cd {DIR} && rm -rf src; mkdir src && tar -xzf src.tgz -C src && rm src.tgz && cd src && docker build -q -f api/Dockerfile.test -t {IMAGE} api > /dev/null")
 
 
 # ---- the guard: nothing can leave -----------------------------------------------------------------------------------------------------------
@@ -547,7 +552,7 @@ def run(out_dir: str, record: bool = False) -> int:
         f"-e OIDC_AUDIENCE=photonvox -e DIRECTORY_URL=https://directory.test -e DIRECTORY_CLIENT_ID=vox-test "
         f"-e DIRECTORY_CLIENT_SECRET=directory-client-secret-for-tests-0123456789 -e DIRECTORY_NOTICE_SECRET=notice-secret-for-tests-0123456789-abcdef "
         f"-e SECRETS_KEY=dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA= -v {DIR}/sync:/sync -v {DIR}/out:/out -v {DIR}/src/contract:/contract:ro "
-        f"-v {DIR}/src/api:/app photonvox-test-crb-tests pytest tests/api/test_scratch_callbehavior.py -s -q -p no:cacheprovider > /dev/null")
+        f"-v {DIR}/src/api:/app {IMAGE} pytest tests/api/test_scratch_callbehavior.py -s -q -p no:cacheprovider > /dev/null")
     res: Dict[str, Any] = {"cases": {}, "raw": {}, "guard": True}
 
     def go(said: str = "ok") -> None:
@@ -610,13 +615,13 @@ def run(out_dir: str, record: bool = False) -> int:
 def down() -> None:
     scratch("down", NAME)
     names = [f"{C}-db", f"{C}-tests"]
-    lxc("for n in $(docker ps -aq --filter name=vox-scratch-sipp-crb-); do docker rm -f $n > /dev/null 2>&1 || true; done")
+    lxc(f"for n in $(docker ps -aq --filter name=vox-scratch-sipp-{NAME}-); do docker rm -f $n > /dev/null 2>&1 || true; done")
     for n in names:
         lxc(f"docker rm -f {n} > /dev/null 2>&1 || true")
     lxc(f"docker network rm {NET} > /dev/null 2>&1 || true")
-    lxc("docker image rm photonvox-test-crb-tests > /dev/null 2>&1 || true")
+    lxc(f"docker image rm {IMAGE} > /dev/null 2>&1 || true")
     lxc(f"rm -rf {DIR} 2> /dev/null || true")
-    print("down: the engine, its network, the containers, the image and /root/vox-scratch/crb are gone")
+    print(f"down: the engine, its network, the containers, the image and {DIR} are gone")
 
 
 if __name__ == "__main__":

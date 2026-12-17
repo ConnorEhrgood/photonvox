@@ -34,7 +34,10 @@ def sync(name: str) -> None:
     assert said == "ok", f"the script refused to go on after {name}: {said}"
 
 
-def test_the_history_is_replayed_and_the_engine_is_where_live_a_is(client, world, monkeypatch):
+def replay(client, world, monkeypatch):
+    """The history, replayed with today's code (the takeover, ten-digit numbers to HTC, the validated 911 address, the five hand-built routes retired, a clean
+    drift check). Returns `op` (PhotonVox's operator commands: manage.main, as JSON) and what the history found, for the test that goes on from here
+    (tests/api/test_scratch_callrules.py)."""
     eng = create_engine(os.environ["VOX_CRB_ENGINE_URL"], connect_args={"client_encoding": "utf8"})
     agent = HttpAgent(os.environ["VOX_CRB_AGENT_URL"], os.environ["VOX_CRB_AGENT_SECRET"])
     connect = lambda instance: (eng, agent)       # noqa: E731
@@ -67,6 +70,12 @@ def test_the_history_is_replayed_and_the_engine_is_where_live_a_is(client, world
     assert published["state"] == "ready" and all(c["ok"] for c in published["checks"]), published
     drift = op("drift", world.a)
     assert all(drift[k] == [] for k in ("changed", "missing", "extra", "hand_built_changed", "standard_changed")), drift
+    found = {"takeover": taken["state"], "protections_checks": len(published["checks"]), "protections_version": published["version"]}
     with open(f"{OUT}/history.json", "w") as f:
-        json.dump({"takeover": taken["state"], "protections_checks": len(published["checks"]), "protections_version": published["version"]}, f)
+        json.dump(found, f)
+    return op, eng, agent, found
+
+
+def test_the_history_is_replayed_and_the_engine_is_where_live_a_is(client, world, monkeypatch):
+    replay(client, world, monkeypatch)
     sync("ready")
