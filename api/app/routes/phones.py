@@ -145,7 +145,7 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
     out = {"id": str(p.id), "mac": colon(p.mac), "serial": p.serial, "model": p.model or g.get("model", ""), "site_id": str(p.site_id),
            "user": _user_view(doc, p.user_key) or ({"key": p.user_key, "name": "", "extension": p.extension or ""} if p.user_key else None),
            "state": p.state, "adopted": bool(p.adopted), "converted": p.converted_at is not None,
-           "locked": rules.locked(bool(p.adopted), _safety_line(p, doc)),         # why the page offers no action: "safety", "adopted", or "" (see rules.locked)
+           "locked": rules.locked(bool(p.adopted), retire.safety_line(p, doc)),         # why the page offers no action: "safety", "adopted", or "" (see rules.locked)
            "created_user": bool(p.created_user),
            "user_removable": removable or {"ok": False, "reason": ""},
            "removal": effects,
@@ -261,15 +261,9 @@ def _effects(db: Session, ps: Optional[PhoneSystem], doc: Optional[Document], p:
     """What removing this phone (alone) will do to its memory and its password, said before it is asked for (the Remove dialog tells the person): `reset`
     (whether a factory reset is asked of GDMS) and `password` (rules.credential_plan, as the removal itself judges it: an account GDMS had before PhotonVox is
     `account_not_ours`), with `others` (the other phones on its extension) and `account` ("delete": the extension's GDMS account is deleted after the new password)."""
-    if ps is None or p.state not in ("ready", "failed") or p.adopted or _safety_line(p, doc):
+    if ps is None or p.state not in ("ready", "failed") or p.adopted or retire.safety_line(p, doc):
         return None
     return rules.removal_effects(retire.leaving(db, ps, p, False, doc), retire.account_origin(db, ps, p))
-
-
-def _safety_line(p: Phone, doc: Optional[Document]) -> bool:
-    """A safety phone that was there before PhotonVox added anything (adopted, or converted by the operator): the web never removes or resets it (rules.kept_safety_line)."""
-    user = doc.users.get(p.user_key) if (doc is not None and p.user_key) else None
-    return rules.kept_safety_line(user.name if user is not None else "", [p.model or (p.gdms or {}).get("model", "")], bool(p.adopted), p.converted_at is not None)
 
 
 def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p: Phone, with_user: bool, finishing: bool = False) -> rules.Removal:
@@ -279,7 +273,7 @@ def _removal(db: Session, ctx: Ctx, ps: PhoneSystem, doc: Optional[Document], p:
                          original_extension=bool(p.extension and enroll.original_extension(ps, p.extension)),
                          user_in_document=bool(doc is not None and p.user_key in doc.users),
                          user_problem=enroll.user_removal_problem(db, ps, p, doc, _instance(ps)) if with_user and p.created_user else "",
-                         can_build=finishing or ctx.can(BUILD, p.site_id), safety_line=_safety_line(p, doc))       # finishing: the user already left the phone system, nothing is published any more
+                         can_build=finishing or ctx.can(BUILD, p.site_id), safety_line=retire.safety_line(p, doc))       # finishing: the user already left the phone system, nothing is published any more
 
 
 def _phone(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone:

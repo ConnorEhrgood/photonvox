@@ -301,7 +301,7 @@ describe('an extension’s page', () => {
       { id: 'p2', mac: '00:0B:82:00:00:02', model: '', state: 'failed', status: 'unknown', firmware: null, checked_at: null, adopted: false, error: null, words: 'Not added', tone: 'error' }] }))
     const g = await screen.findByRole('region', { name: 'Grandstream' })
     const items = within(g).getAllByRole('listitem')
-    expect(items[0]).toHaveTextContent('GRP2602G MAC 00:0B:82:ED:16:CF Online AdoptedFirmware 1.0.5.15 · read 3:25 PMGDMS said no once.')
+    expect(items[0]).toHaveTextContent('GRP2602G MAC 00:0B:82:ED:16:CF Online Not taken over yetFirmware 1.0.5.15 · read 3:25 PMGDMS said no once.')
     expect(within(items[0]).getByText('Online')).toHaveClass('ph-badge-ok')
     expect(items[1]).toHaveTextContent('Grandstream phone MAC 00:0B:82:00:00:02 Not added')
     unmount()

@@ -28,8 +28,10 @@ def _phone(db: Session, ps: PhoneSystem, mac: str) -> Phone:
     return row
 
 
-def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: service.Connect, no_reset: bool = False, reset_wait_s: int = retire.RESET_WAIT_S) -> Dict[str, Any]:
-    """What removing the phone (and the user) would do, from what is recorded and what the engine and the document say now; and why not, if not."""
+def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: service.Connect, no_reset: bool = False, reset_wait_s: int = retire.RESET_WAIT_S,
+         elevator: bool = False) -> Dict[str, Any]:
+    """What removing the phone (and the user) would do, from what is recorded and what the engine and the document say now; and why not, if not. A safety line that
+    was there before PhotonVox (retire.safety_line, the Elevator's adapter converted or not) is refused unless `elevator` (`--elevator`) says it is meant."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
     doc = Document.model_validate(v.document) if v else None
     others = db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == phone.user_key, Phone.id != phone.id,
@@ -38,10 +40,14 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
         adopted_phone=bool(phone.adopted), state=phone.state, with_user=with_user, created_user=bool(phone.created_user), other_phones=others,
         original_extension=bool(phone.extension and enroll.original_extension(ps, phone.extension)),
         user_in_document=bool(doc is not None and phone.user_key in doc.users),
-        user_problem=enroll.user_removal_problem(db, ps, phone, doc) if with_user and phone.created_user else "", can_build=True))        # the operator may
+        user_problem=enroll.user_removal_problem(db, ps, phone, doc) if with_user and phone.created_user else "", can_build=True,        # the operator may
+        safety_line=retire.safety_line(phone, doc) and not elevator))
     user = doc.users.get(phone.user_key) if doc is not None and phone.user_key else None
     out: Dict[str, Any] = {"phone": colon(phone.mac), "state": phone.state, "adopted": bool(phone.adopted), "converted": phone.converted_at is not None, "user": {"name": user.name, "extension": user.extension} if user else None,
                            "with_user": with_user, "refused": {"code": refused[1], "detail": refused[2]} if refused else None}
+    if refused and refused[1] == "safety_line":
+        out["refused"]["detail"] = ("a safety line that was there before PhotonVox (an HT adapter, or a user named for what it is): removing it from GDMS silences it, "
+                                    "so it is only done with --elevator, on purpose")
     if refused:
         return out
     leave = retire.leaving(db, ps, phone, with_user, doc)
@@ -87,14 +93,15 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
 
 def remove_phone(db: Session, ps: PhoneSystem, mac: str, with_user: bool, dry_run: bool, client_factory: enroll.ClientFactory, connect: service.Connect,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic, no_reset: bool = False,
-                 reset_wait_s: int = retire.RESET_WAIT_S) -> Dict[str, Any]:
+                 reset_wait_s: int = retire.RESET_WAIT_S, elevator: bool = False) -> Dict[str, Any]:
     """The removal, step by step, until it is done or stops (then what is left and how to go on). A dry run changes nothing. Like the Remove button it asks GDMS
     for a factory reset of a phone PhotonVox enrolled and changes the password the phone held; `no_reset` (`--no-reset`) is the operator's escape for an emergency
     (the reset is not asked for; the password still stops working) and `reset_wait_s` (`--reset-timeout`) how long the reset is waited for. Neither can be set
-    from the web app: they are kept on the enrollment, where the worker finds them if this command stops."""
+    from the web app: they are kept on the enrollment, where the worker finds them if this command stops. A safety line that was there before PhotonVox is only
+    removed with `elevator` (`--elevator`, the same word `manage-phones` uses): it is the one removal that silences an emergency line, so it is never an accident."""
     phone = _phone(db, ps, mac)
     with_user = with_user or enroll.stopped_with_user(db, phone)       # a removal with the user that stopped after the user left is finished with the user, as Remove does
-    out = plan(db, ps, phone, with_user, connect, no_reset, reset_wait_s)
+    out = plan(db, ps, phone, with_user, connect, no_reset, reset_wait_s, elevator)
     if dry_run or out["refused"]:
         out["dry_run"] = dry_run
         return out

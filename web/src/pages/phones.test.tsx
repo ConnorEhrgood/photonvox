@@ -47,7 +47,7 @@ describe('the phones list', () => {
     expect(screen.getByText('Adding the user first…')).toBeInTheDocument()
     expect(screen.getAllByText('Main office')).toHaveLength(4)
     expect(screen.getByText('Not taken over yet')).toBeInTheDocument()
-    expect(screen.getByText('This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here.')).toBeInTheDocument()
+    expect(screen.getByText('This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon.')).toBeInTheDocument()
     expect(screen.queryByText('Adopted')).toBeNull()
     expect(screen.queryByText('Changed only by Photon')).toBeNull()
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2)          // not the adopted phone
@@ -80,8 +80,8 @@ describe('the phones list', () => {
     expect(within(converted).getByRole('button', { name: 'Remove' })).toBeEnabled()
     for (const mac of ['00:0B:82:00:07:01', '00:0B:82:00:07:02']) {                  // the elevator's adapter, adopted or converted: the same plain words, no button
       const lift = row(mac)
-      expect(within(lift).getByText('Safety line')).toBeInTheDocument()
-      expect(within(lift).getByText('Changed only by Photon staff because it carries a safety line, such as the elevator’s emergency line.')).toBeInTheDocument()
+      expect(within(lift).getByText('Photon staff only')).toBeInTheDocument()
+      expect(within(lift).getByText('This phone is an analog adapter or carries a safety line (such as the elevator’s emergency line), so it is changed only by Photon staff. Ask Photon.')).toBeInTheDocument()
       expect(within(lift).queryByRole('button')).toBeNull()
       expect(within(lift).queryByText('Not taken over yet')).toBeNull()
     }

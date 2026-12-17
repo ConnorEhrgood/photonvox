@@ -99,6 +99,13 @@ def others_on(db: Session, ps: PhoneSystem, phone: Phone) -> int:
                                                  Phone.state.not_in(("removed", "removing")))).all())
 
 
+def safety_line(phone: Phone, doc: Optional[Document]) -> bool:
+    """A safety phone that was there before PhotonVox added anything (adopted, or converted by the operator): the web never removes or resets it, and the operator's
+    `remove-phone` only with `--elevator` (rules.kept_safety_line). The model is the one recorded or, failing that, the one GDMS reported."""
+    user = doc.users.get(phone.user_key) if (doc is not None and phone.user_key) else None
+    return rules.kept_safety_line(user.name if user is not None else "", [phone.model or (phone.gdms or {}).get("model", "")], bool(phone.adopted), phone.converted_at is not None)
+
+
 def leaving(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, doc: Optional[Document]) -> rules.Leaving:
     user = doc.users.get(phone.user_key) if doc is not None and phone.user_key else None
     return rules.Leaving(adopted=bool(phone.adopted), enrolled=enrolled(db, phone), safety=rules.is_safety(user.name if user is not None else "", [phone.model or ""]),

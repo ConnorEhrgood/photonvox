@@ -126,7 +126,7 @@ function Extension() {
                 {x.phones.map((p) => (
                   <li key={p.id} className="ph-card pv-ext-gdms">
                     <strong>{p.model || 'Grandstream phone'}</strong> <span className="ph-hint">MAC {p.mac}</span> <ToneBadge tone={p.tone}>{p.words}</ToneBadge>
-                    {p.adopted && <> <ToneBadge tone="info">Adopted</ToneBadge></>}
+                    {p.adopted && <> <ToneBadge tone="info">Not taken over yet</ToneBadge></>}
                     <br /><small className="ph-hint">{[p.firmware && `Firmware ${p.firmware}`, p.checked_at && `read ${whenIn(p.checked_at, tz)}`].filter(Boolean).join(' · ')}</small>
                     {p.error && <small className="ph-error">{p.error}</small>}
                   </li>

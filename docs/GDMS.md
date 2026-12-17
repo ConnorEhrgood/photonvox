@@ -175,11 +175,12 @@ nullable column):
 - **The user** of a converted extension may be removed on the Users page once nothing else holds them (no phone, nothing naming them, no voicemail messages, not a safety line). The dialog says the extension was hand-built and
   that PhotonVox cannot see hand-built rows elsewhere on the engine (a dial plan naming it). "Remove phone and user" is still only for users that phone's enrollment added (`created_user`).
 - **Safety lines stay Photon's.** A safety phone (an HT-series adapter, or a user named elevator, alarm, fire, panic, life-safety) that was there before PhotonVox, adopted **or converted with `--elevator`**, is
-  `locked: "safety"`: the page says "Changed only by Photon staff because it carries a safety line, such as the elevator's emergency line", the web refuses Remove (409 `safety_line`; an adopted one keeps its code
-  `adopted`), and the steps themselves never reset it or change its password (`leaving_refusal`). The operator's `remove-phone` can still remove it from GDMS (no reset, no new password). A safety phone staff enrolled themselves
-  through the add screen is theirs to remove, as before.
+  `locked: "safety"`: the page says "This phone is an analog adapter or carries a safety line (such as the elevator's emergency line), so it is changed only by Photon staff. Ask Photon." (an HT adapter used for a fax is
+  covered by the same words, so they do not claim a safety line for every one), the web refuses Remove (409 `safety_line`; an adopted one keeps its code `adopted`), and the steps themselves never reset it or change its
+  password (`leaving_refusal`). **The operator's `remove-phone` refuses it too unless `--elevator` is given** (the same flag `manage-phones` uses; `retire.safety_line` is the one rule both use); with it the device is deleted in
+  GDMS and nothing else happens (no reset, no new password). A safety phone staff enrolled themselves through the add screen is theirs to remove, as before.
 - Whatever is not converted behaves exactly as before: adopted, refused (409 `adopted`), the worker fails anything queued for it. Only the sentence changed: "This phone was set up before PhotonVox took over. Photon needs to take it
-  over once before it can be changed here. Ask Photon." (the API, the worker and the page).
+  over once before it can be changed here. Ask Photon." (the API, the worker and the page: the page's two sentences are read by `tests/unit/test_phone_rules.py`, which fails when they differ from `rules.py`'s).
 
 ## 5. Push, then pull
 

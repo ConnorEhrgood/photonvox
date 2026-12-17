@@ -38,10 +38,11 @@ export function nextHint(card: PhoneCard): string {
   return 'Ready: it can make and take calls.'
 }
 
-/** Why a phone offers no action here, in words a church's staff can act on (the API says which: `locked`; an older API that does not says only `adopted`). */
+/** Why a phone offers no action here, and who to ask (the API says which: `locked`; an older API that does not says only `adopted`). The same sentences as the API's own
+ *  refusals (api/app/phones/rules.py ADOPTED_SENTENCE and SAFETY_LINE_SENTENCE, apostrophes aside): api/tests/unit/test_phone_rules.py reads these two lines and fails when they differ. */
 export const LOCKED_WORDS = {
-  adopted: 'This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here.',
-  safety: 'Changed only by Photon staff because it carries a safety line, such as the elevator’s emergency line.',
+  adopted: 'This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon.',
+  safety: 'This phone is an analog adapter or carries a safety line (such as the elevator’s emergency line), so it is changed only by Photon staff. Ask Photon.',
 } as const
 export const lockOf = (p: PhoneCard): '' | 'adopted' | 'safety' => p.locked ?? (p.adopted ? 'adopted' : '')
 
@@ -250,7 +251,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
               <tbody>
                 {shown.map((p) => (
                   <tr key={p.id}>
-                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{lockOf(p) === 'safety' && <> <StatusBadge tone="warning">Safety line</StatusBadge></>}{lockOf(p) === 'adopted' && <> <StatusBadge tone="info">Not taken over yet</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
+                    <td data-label="Phone"><strong>{p.model || 'Grandstream phone'}</strong>{lockOf(p) === 'safety' && <> <StatusBadge tone="warning">Photon staff only</StatusBadge></>}{lockOf(p) === 'adopted' && <> <StatusBadge tone="info">Not taken over yet</StatusBadge></>}<br /><small className="ph-hint">{p.mac}</small></td>
                     <td data-label="User">{p.user ? `${p.user.name} (${p.user.extension})` : 'No user yet'}</td>
                     <td data-label="Site">{siteName[p.site_id] ?? '—'}</td>
                     <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
@@ -282,7 +283,7 @@ export interface ScanDeps {
 export const DEFAULT_SCAN: ScanDeps = { detector: () => pickDetector(), camera: () => openCamera(), beep: () => beep(), everyMs: 200 }
 
 /** Why a user cannot be chosen for a new phone (PhoneUser.restricted). */
-const RESTRICTED: Record<string, string> = { safety: 'a safety line: changed only by Photon staff', address_unknown: 'ask Photon (911 address unknown)', leaving: 'being removed' }
+const RESTRICTED: Record<string, string> = { safety: 'ask Photon (a safety line)', address_unknown: 'ask Photon (911 address unknown)', leaving: 'being removed' }
 
 const remembered = (tid: string) => localStorage.getItem(`pv.phones.site.${tid}`)
 

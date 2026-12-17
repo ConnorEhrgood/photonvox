@@ -59,9 +59,11 @@ def is_safety(name: str, models: Iterable[str]) -> bool:
     return bool(SAFETY_NAME.search(name)) or any((m or "").upper().startswith("HT") for m in models)
 
 
-# The two sentences a person is told when a phone cannot be changed here (the API's refusals, the worker's, and the Phones page's own words agree with them).
+# The two sentences a person is told when a phone cannot be changed here: the API's refusals, the worker's, and the Phones page's own words (web/src/pages/Phones.tsx
+# LOCKED_WORDS: tests/unit/test_phone_rules.py reads that file and fails when they differ). The safety one is true of an analog adapter that carries no emergency line
+# too (is_safety counts the whole HT series: a fax is one), so it says "an analog adapter" first and does not claim a safety line for every one.
 ADOPTED_SENTENCE = ("This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon.")
-SAFETY_LINE_SENTENCE = ("This phone carries a safety line (such as the elevator's emergency line), so it is changed only by Photon staff. Ask Photon.")
+SAFETY_LINE_SENTENCE = ("This phone is an analog adapter or carries a safety line (such as the elevator's emergency line), so it is changed only by Photon staff. Ask Photon.")
 
 
 def kept_safety_line(name: str, models: Iterable[str], adopted: bool, converted: bool) -> bool:

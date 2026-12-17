@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app import manage
 from app.db import SystemSession
-from app.models import AuditLog, EngineSecret, Enrollment, GdmsSipAccount, PasswordRotation, Phone, PhoneSystem
+from app.models import AuditLog, EngineSecret, Enrollment, GdmsSipAccount, PasswordRotation, Phone, PhoneSystem, utcnow
 from app.phones import convert, enroll, retire, rules
 from app.routes import phones as phone_routes, platform
 from tests.api.conftest import auth
@@ -97,6 +97,30 @@ def test_adopting_again_says_a_converted_phone_is_photonvoxs_own_and_leaves_it_a
     with SystemSession() as s:
         p = s.execute(select(Phone).where(Phone.mac == MAC100)).scalar_one()
         assert p.adopted is False and p.converted_at is not None
+
+
+def adopt_reason(world, taken, factory):
+    out = io.StringIO()
+    assert manage.main(["gdms", "adopt", world.a, str(taken["customer"]), world.a1], out=out, gdms_client=factory) == 0
+    return next(u for u in json.loads(out.getvalue())["unmatched"] if u["mac"] == MAC100)["reason"]
+
+
+def test_adopting_says_only_what_is_true_of_a_phone_that_is_not_adopted_and_not_this_organizations_converted_one(client, world, taken, gdms, factory, connect, eng, agent):
+    """The converted wording is for this organization's converted phone alone: another organization's converted phone, and a phone PhotonVox added (never converted),
+    keep the words they always had."""
+    convert_100(world, taken, gdms, eng, agent, factory, connect)
+    assert "PhotonVox's own" in adopt_reason(world, taken, factory)
+    with SystemSession() as s:
+        p = s.execute(select(Phone).where(Phone.mac == MAC100)).scalar_one()
+        mine = p.tenant_id
+        p.tenant_id = uuid.UUID(world.b)                  # converted, but another organization's
+        s.commit()
+    assert adopt_reason(world, taken, factory) == "already a phone PhotonVox added, or another organization's"
+    with SystemSession() as s:
+        p = s.execute(select(Phone).where(Phone.mac == MAC100)).scalar_one()
+        p.tenant_id, p.converted_at = mine, None          # this organization's, not converted (one PhotonVox added)
+        s.commit()
+    assert adopt_reason(world, taken, factory) == "already a phone PhotonVox added, or another organization's"
 
 
 # ---- removing a converted phone ----
@@ -287,13 +311,36 @@ def test_a_safety_phone_staff_enrolled_through_the_add_screen_is_still_theirs_to
     assert c["locked"] == "" and c["converted"] is False and c["adopted"] is False
 
 
-def test_the_operator_can_still_remove_a_converted_safety_phone_and_it_is_not_reset_or_re_keyed(client, world, taken, gdms, factory, connect, eng, agent):
-    convert_elevator(world, taken, gdms, eng, agent, factory, connect)
+def remove_cmd(world, connect, factory, *args):
     out = io.StringIO()
-    assert manage.main(["gdms", "remove-phone", world.a, MACS["701"][0], "--dry-run"], out=out, connect=connect, gdms_client=factory) == 0
-    plan = json.loads(out.getvalue())
-    assert plan["refused"] is None and plan["converted"] is True and plan["adopted"] is False
-    assert plan["credential"]["plan"] == "safety_user" and plan["would"][0].startswith("NOT reset, password NOT changed")
+    rc = manage.main(["gdms", "remove-phone", world.a, *args], out=out, connect=connect, gdms_client=factory)
+    return rc, json.loads(out.getvalue())
+
+
+def test_the_operator_removes_a_converted_safety_phone_only_with_elevator_and_it_is_not_reset_or_re_keyed(client, world, taken, gdms, factory, connect, eng, agent, monkeypatch):
+    from app.phones import operator
+    monkeypatch.setattr(operator, "WAIT_S", 0)
+    convert_elevator(world, taken, gdms, eng, agent, factory, connect)
+    held, engine_pw = gdms.held(MAC701), engine_password(eng, "701")
+    gdms.calls.clear()
+    # No flag: the plan and the real run both refuse, in words, and nothing is asked of GDMS or changed (the web refuses the same phone, 409 safety_line).
+    for extra in (["--dry-run"], []):
+        rc, refused = remove_cmd(world, connect, factory, MACS["701"][0], *extra)
+        assert rc == 0 and refused["refused"]["code"] == "safety_line" and "--elevator" in refused["refused"]["detail"] and "would" not in refused
+        assert refused["converted"] is True and refused["adopted"] is False and refused["state"] == "ready"
+    assert gdms.calls == [] and gdms.held(MAC701) == held and listed(client, taken, MAC701)["state"] == "ready"
+    # With --elevator: the plan names no reset and no new password, and the removal deletes the device in GDMS only.
+    rc, plan = remove_cmd(world, connect, factory, MACS["701"][0], "--elevator", "--dry-run")
+    assert rc == 0 and plan["refused"] is None and plan["converted"] is True and plan["credential"]["plan"] == "safety_user" and plan["would"][0].startswith("NOT reset, password NOT changed")
+    assert gdms.calls == []
+    rc, done = remove_cmd(world, connect, factory, MACS["701"][0], "--elevator")
+    assert rc == 0 and done["refused"] is None and done["phone_state"] == "removed" and done["credential"]["plan"] == "safety_user"
+    assert not gdms.reset_log and engine_password(eng, "701") == engine_pw and ("POST", "device/delete") in gdms.calls and all(c[1] in ("oauth/token", "device/delete") for c in gdms.calls)
+
+
+def test_an_adopted_safety_phone_is_still_refused_as_adopted_even_with_elevator(client, world, taken, gdms, factory, connect):
+    rc, out = remove_cmd(world, connect, factory, MACS["701"][0], "--elevator", "--dry-run")
+    assert rc == 0 and out["refused"]["code"] == "adopted" and out["adopted"] is True
 
 
 def test_the_operators_plan_for_a_converted_phone_asks_for_the_reset_and_rotates(client, world, taken, gdms, factory, connect, eng, agent):
@@ -303,6 +350,25 @@ def test_the_operators_plan_for_a_converted_phone_asks_for_the_reset_and_rotates
     plan = json.loads(out.getvalue())
     assert plan["refused"] is None and plan["converted"] is True and plan["credential"] == {"plan": "rotate", "others": 0}
     assert "factory reset" in plan["would"][0] and any("delete the GDMS SIP account PhotonVox made for 100" in w for w in plan["would"])
+
+
+def test_a_safety_phone_is_known_by_its_model_alone_when_its_user_has_an_ordinary_name(client, world, taken, gdms, factory, connect, eng, agent):
+    """The Elevator's fixtures hide the model path behind the user's name: an HT adapter on a user named for nothing in particular is a safety line all the same,
+    adopted or converted, and a desk phone on that user is not (retire.safety_line passes the model into rules.kept_safety_line)."""
+    for converted in (False, True):
+        with SystemSession() as s:
+            p = s.execute(select(Phone).where(Phone.mac == MAC101)).scalar_one()
+            p.model, p.adopted, p.converted_at = "HT802", not converted, utcnow() if converted else None
+            s.commit()
+        row = listed(client, taken, MAC101)
+        assert not rules.is_safety(row["user"]["name"], []) and row["locked"] == "safety" and row["removal"] is None
+        r = client.delete(f"{taken['base']}/phones/{row['id']}", headers=auth("a-owner"))
+        assert r.status_code == 409 and r.json()["detail"]["code"] == ("adopted" if not converted else "safety_line")
+    with SystemSession() as s:
+        s.execute(select(Phone).where(Phone.mac == MAC101)).scalar_one().model = "GRP2602G"
+        s.commit()
+    row = listed(client, taken, MAC101)
+    assert row["locked"] == "" and row["converted"] is True
 
 
 # ---- starting again from a template ----

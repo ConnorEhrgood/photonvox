@@ -1,5 +1,6 @@
 """Who may add a phone where (app/phones/rules.py, CRITICAL): the 911 rule first, and the label's MAC and serial."""
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -171,6 +172,17 @@ def test_a_safety_line_that_was_there_before_is_kept_converted_or_not_and_one_st
             (False, False, "Elevator", ["HT801"], False)):                                                      # enrolled through the add screen: its adder removes it
         assert rules.kept_safety_line(name, models, adopted, converted) is kept
     assert [rules.locked(a, s) for a, s in ((False, False), (True, False), (True, True), (False, True))] == ["", "adopted", "safety", "safety"]
+
+
+def test_the_phones_page_says_what_the_api_says_about_a_phone_that_cannot_be_changed():
+    """The two sentences are in two languages: rules.py's (the API's refusals and the worker's) and web/src/pages/Phones.tsx's LOCKED_WORDS (the page). They are one
+    text; this reads the page's and compares (the page writes its apostrophes curled)."""
+    page = Path(__file__).resolve().parents[3] / "web" / "src" / "pages" / "Phones.tsx"
+    if not page.exists():                   # only the api folder was copied (LXC 800): the runner's run reads it
+        pytest.skip("web/ is not here")
+    block = re.search(r"export const LOCKED_WORDS = \{(.*?)\} as const", page.read_text(), re.S).group(1)
+    words = {k: v.replace("’", "'") for k, v in re.findall(r"^\s*(\w+): '([^\n]*)',$", block, re.M)}
+    assert words == {"adopted": rules.ADOPTED_SENTENCE, "safety": rules.SAFETY_LINE_SENTENCE}
 
 
 # ---- taking a user out of the draft (the Users page's Remove) ----

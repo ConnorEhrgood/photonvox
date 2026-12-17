@@ -1040,9 +1040,20 @@ and keep `--undo` ready.
 
 ### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOTHING in it has been run). Connor's go per command.
 
-Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here." A phone converted by the steps below is PhotonVox's own: Phones > Remove
-resets it and changes the extension's password, Try again works, no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
+Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon." A phone converted by the steps below is PhotonVox's own: Phones > Remove
+resets it and changes the extension's password, and it shows no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
 adds one nullable column (`phone.converted_at`, empty for every phone); no command runs on deploy.
+
+**What Hickory looks like when all of it is done, so nobody is surprised.** Convert the six desk phones (extensions 100 to 105, **including the main office phone 100**, one run each, 100 last) and the Phones page shows them
+as any tenant's: no badge, Remove works. Three things stay by design, and the tenant is not "completely normal" until Connor decides otherwise: **the Elevator (701, the HT801)** stays "Photon staff only" for good, even if converted
+with `--elevator` (a mistaken Remove would silence the emergency line), and so does every analog adapter; **the three extensions with no phone in GDMS** cannot be converted by `manage-phones` (it needs exactly one adopted phone),
+so Users still refuses to remove them ("set up by hand ... Ask Photon") until a separate operator step is built; and "Where calls ring" and app pairing stay off on this phone system (docs/ENGINE.md "Stage 2, result").
+
+**Before the deploy of this branch (read only, on the production database, nothing to change): is any phone already converted?** Code before this branch cleared `adopted` on a conversion and recorded no mark, and 0022 does not backfill
+(a phone without the mark cannot be re-adopted by `--undo`, and a converted Elevator would not be locked on the page). The answer should be **no rows**:
+`DB "select p.mac, p.extension, p.state from phone p where not p.adopted and p.state <> 'removed' and exists (select 1 from password_rotation r where r.purpose = 'takeover' and r.state in ('applying', 'done', 'forgotten') and r.phones ? p.mac)"`
+(the `DB` helper of the production section; `phones` is a JSON list of MACs). Rows: **stop and tell Connor**; the fix is one reviewed `update phone set converted_at = now() where mac in (...)`, not a guess. The same query after the deploy
+must still answer no rows except for phones converted by this branch's `manage-phones` (they carry the mark, so add `and p.converted_at is null`: then it must be empty).
 
 **Before the first one** (everything under "Before the first one" above, and):
 
@@ -1050,7 +1061,8 @@ adds one nullable column (`phone.converted_at`, empty for every phone); no comma
    `engine/live/gate-ext-password.sh` and `.sql` to `py:/tmp`, push them to CT 600 `/root/photon-changes` (mode 0700), compare `sha256sum` with the local files, then `pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz`
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
 2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
-3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on, not 100 and not the Elevator.
+3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on for the first one
+   (101 to 105); take 100 and the rest on later evenings, one per run.
 
 **What the phone does**: the line blips for about 5 seconds (up to the bound, 180 s, if the phone is slow to apply the push): it stays registered and still rings, but a call placed **from** it (911 included) is refused until it applies the new
 password. The phone is **not reset** by the conversion. If it does not come back, the old password is put back by itself and the command exits 1.
@@ -1061,7 +1073,8 @@ password. The phone is **not reset** by the conversion. If it does not come back
 says "Remove the phone first". Also check the voicemail key on the phone (GDMS's account edit might drop the `*97` access number set by hand: fix with `~/keys/gdms-tools set_vm.py N`).
 **Undo** (any time before the phone is removed or `--finalize`): `... --extension N --undo` puts the old password back everywhere, the phone adopted again, the mark cleared. **Finalize** after a few days: `--finalize`.
 **A removal ends the undo**: Remove on a converted phone resets it, changes the extension's password, deletes its GDMS account and closes the conversion (`--undo` then says "nothing"). Say so to staff before the first Remove, and that the
-phone must be set up again (a new Add phones) if it is wanted back. **The Elevator** (701) stays Photon's even if converted with `--elevator`: staff will still see "Changed only by Photon staff".
+phone must be set up again (a new Add phones) if it is wanted back. (A removal that fails part way puts the phone back to "ready", so Remove can be pressed again; there is no separate "Try again" for a converted phone that has not failed.)
+**The Elevator** (701): `--elevator` is the operator's choice and the web never removes it. The operator's own `gdms remove-phone` refuses it too unless `--elevator` is given (it then deletes the device in GDMS and nothing else: no reset, no new password).
 Rollback of the deploy: the column is harmless; a fix-forward, as for any deploy past a migration.
 
 ## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.

@@ -1459,3 +1459,11 @@ GDMS write or deploy; tests on LXC 800 (`VOX_TEST_PROJECT=photonvox-test-nt`).
 - **Also**: template start-again refused on a taken-over phone system (API and button); `gdms adopt` says a converted phone is PhotonVox's own.
 - **Kept, with reasons**: the table in docs/ENGINE.md "Stage 2, result". **Not done**: the three phone-less extensions cannot be converted; ring choice/app pairing stay off (need the gateway and D11); 911 carrier registration skipped for adopted domains was not checked against production.
 - **Docs**: GDMS.md 4c, ENGINE.md stage 2 result, DEPLOY.md "Converting one Hickory phone". Screenshots `web/screenshots/phones-normal-tenant*` at 1440, 820, 390 (git-ignored).
+
+### Review fixes (same branch, 2026-12-17)
+
+Nine findings, all checked against the code first. Fixed: the operator's `gdms remove-phone` removed a converted Elevator with no flag (now refused as `safety_line` unless `--elevator`; one rule, `retire.safety_line`, for the page and the command); the page's locked sentences now
+say who to ask and are the API's own words (a unit test reads `Phones.tsx` and compares), and the safety sentence no longer claims a safety line for a fax adapter ("an analog adapter or carries a safety line"; badge "Photon staff only"); the Add phones picker's label is back to
+`ask Photon (a safety line)` (the new label was untested and not true of a safety phone staff enrolled); the extension page's "Adopted" badge says "Not taken over yet" like the Phones page; two untested guards got tests (the model alone makes a safety line; the converted wording in `gdms adopt` is for this
+organization's converted phone only); DEPLOY.md's runbook states the end state (Elevator and phone-less extensions stay Photon's, phone 100 is converted too), drops the "Try again" claim, and has a read-only check for phones converted by earlier code before the deploy.
+Kept as it was: no backfill in migration 0022 (a guess about production data; the check says what to do if it finds a row).
