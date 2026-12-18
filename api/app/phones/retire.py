@@ -7,17 +7,16 @@ removal itself never waits on either of them:
   1. **The credential is killed, always** (the guarantee; `credential`).
      - the phone's enrollment created the user: the user's removal already deletes the extension (a publish) and the GDMS account, so the password dies
        with the extension (`user_removed`; app/phones/enroll.py);
-     - the extension stays and no other live phone uses it: a **new random password** is written to the engine (the adapter's compare-and-set, the
-       directory cache cleared: phones/convert.py's `_engine_to`) and the extension's stored password is the new one (`rotated`). The old password is the one
-       PhotonVox HOLDS (`engine_secret`: every extension it created and every one the operator converted), never read from the engine, so the engine's read function
-       (engine/live/gate-ext-password.sql) is not needed for it; without that function the write is made only if the row shows no edit since (passwords.change_untouched);
-       only an extension PhotonVox holds no password for is read from the engine (2026-12-17: the removal on extension 207 stopped for want of the function). The new password is
-       **not** put into GDMS (Connor, 2026-12-17): it goes there only when a new phone is enrolled to the user (enroll._account heals an account whose
+     - the extension stays and no other live phone uses it: a **new random password** is written to the engine **whatever it holds now** (Connor, 2026-12-18: no
+       read of the old password and no compare, so the engine's read function, engine/live/gate-ext-password.sql, is not needed, and a password someone set by hand is
+       replaced too; passwords.set_password, the directory cache cleared) and the extension's stored password is the new one (`rotated`). The point of a removal is that
+       the removed phone's credential stops working: a refusal would leave it working, and the old password is meant to die. The new
+       password is **not** put into GDMS (Connor, 2026-12-17): it goes there only when a new phone is enrolled to the user (enroll._account heals an account whose
        recorded hash differs from the extension's password, and makes a new one when GDMS has none). There is no phone to wait for (it is leaving) and
        nothing to put back: the order is the device deleted from GDMS first, then the engine. Every step is recorded, and a rotation that has begun is
-       always finished (a retry continues it; a phone added in between finds the engine's password in `engine_secret`, which is the new one from the
-       moment the engine changed). A rotation has begun once a write may have reached the engine: a refusal that wrote nothing (someone changed or edited
-       the password, the extension is not there) drops its record (`_stopped`), so it is never read later as "the engine already holds the new password";
+       always finished (a retry writes the same sealed new password again, which is harmless; a phone added in between finds the engine's password in `engine_secret`,
+       which is the new one from the moment the engine changed). A rotation has begun once a write may have reached the engine: an extension the engine does not have,
+       or no connection to the engine at all, wrote nothing and leaves no record (`_rotate`), so it is never read later as "the engine already holds the new password";
      - after a rotation the user is **dissociated** from GDMS (`account`, the step `gdms_account_removed`): the SIP account PhotonVox created for the extension
        is deleted from GDMS (the only call GDMS has for it: there is no known "unassign"), and PhotonVox's record of it with it, so the removed phone
        cannot end up registered again and the next phone enrolled to the user gets a new account with the password then current. This never blocks the
@@ -53,7 +52,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from datetime import timedelta
 from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy import select
@@ -249,113 +247,52 @@ def _after_takeover(db: Session, ps: PhoneSystem, ext: str, e: Enrollment) -> No
     convert.forget_old(db, ps, takeover, (e.requested_by_label or "PhotonVox")[:80], "removal")
 
 
-SKEW_S = 120        # a retry after a try that may have written may find the row stamped by that very write, by the engine's clock: PhotonVox's may differ from it by this much
-TRIED = "engine_tried"     # the rotation's step for "a write may have reached the engine" (a failure that does not say it did not): a retry then allows for its own stamp (SKEW_S),
-                            # and a phone added since does not turn the rotation into `shared` (credential)
-NOTHING_WRITTEN = ("engine_changed", "engine_edited", "engine_missing")      # what `convert._engine_to` raises only before its write: the engine was looked at, or the statement refused, and nothing changed
-
-
-def _held(db: Session, ps: PhoneSystem, ext: str) -> Optional[str]:
-    """The extension's password as PhotonVox holds it (`engine_secret`, sealed): there for every extension PhotonVox created (a new user's) and every one the operator
-    converted. Nothing is read from the engine for it."""
-    row = db.get(EngineSecret, (ps.id, f"extension:{ext}"))
-    return crypto.unseal(row.sealed) if row is not None else None
-
-
-def _read_engine(db: Session, ps: PhoneSystem, ext: str, connect: service.Connect) -> str:
-    """What the engine holds for an extension PhotonVox holds no password for (a hand-built one the operator did not convert): read through the engine's one function.
-    Raises StepFailed saying the true cause when it cannot be read: the function is not installed (a one-time setup by Photon), the extension is not there to be
-    read, or the engine did not answer."""
-    try:
-        eng, _agent = connect(db.get(PbxInstance, ps.instance_id))
-        try:
-            value = passwords.read(eng, str(ps.domain_uuid), ext)
-        finally:
-            eng.dispose()
-    except passwords.PasswordError as err:
-        if err.kind in passwords.NO_FUNCTION:
-            raise enroll.StepFailed("engine_setup", f"PhotonVox holds no password for extension {ext}, and the phone system's engine needs a one-time setup by Photon before PhotonVox "
-                                    "can read it: without it PhotonVox cannot be sure nobody else changed the password, so it changed nothing. The phone is already "
-                                    "removed from GDMS. Ask Photon to do the setup; Remove it again after that.", retry=False) from None
-        raise enroll.StepFailed("engine_unreachable", f"The phone system's engine would not give extension {ext}'s password ({err.kind}), so nothing was changed.") from None
-    except Exception as err:  # noqa: BLE001 - no connection to the engine at all
-        raise enroll.StepFailed("engine_unreachable", f"The phone system's engine did not answer ({type(err).__name__}), so nothing was changed.") from None
-    if value is None:
-        raise _not_found(ext)
-    return value
-
-
 def _not_found(ext: str) -> enroll.StepFailed:
     return enroll.StepFailed("engine_password", f"PhotonVox cannot find extension {ext} on the phone system's engine (or it is not one PhotonVox manages), so it cannot "
                              "change its password. Ask Photon to look at it; Remove it again after that.", retry=False)
 
 
-def _changed(ext: str) -> enroll.StepFailed:
-    return enroll.StepFailed("engine_changed", f"Someone changed extension {ext}'s password in FusionPBX, so PhotonVox did not change it (it never writes over a change it did "
-                             "not make). The phone is already removed from GDMS and nothing else was touched. Ask Photon to look at the extension: Remove it again "
-                             "once its password is the one PhotonVox holds.", retry=False)
-
-
-def _edited(ext: str) -> enroll.StepFailed:
-    return enroll.StepFailed("engine_edited", f"Extension {ext}'s record in FusionPBX was changed after PhotonVox set its password (by someone in FusionPBX, or by a change PhotonVox "
-                             "itself made, such as an earlier removal or a rename), and the phone system's engine needs a one-time setup by Photon before PhotonVox can read the "
-                             "password to check it is still the one it holds, so it changed nothing. The phone is already removed from GDMS. "
-                             "Ask Photon to do the setup; Remove it again after that.", retry=False)
-
-
-def _stopped(db: Session, row: PasswordRotation, tried: bool, definite: bool) -> None:
-    """The engine step of a rotation stopped. When it did so before writing anything (`definite`) and no earlier try may have written (`tried`), no rotation has begun: the
-    record is dropped (its sealed passwords with it), so that nothing reads it later as "the engine already holds the new password" (a phone added after the refusal
-    would be called not shared, and its password changed from under it) and a retry starts fresh (a new start for its edit check). Otherwise a write may have reached the
-    engine: the record stays, marked, and the next try finishes it."""
-    if definite and not tried:
-        db.delete(row)
-    elif not tried:
-        row.steps = [*(row.steps or []), TRIED]
-    db.commit()
-
-
 def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: service.Connect, row: Optional[PasswordRotation]) -> None:
-    """The extension's password changed to a new random one, in the engine only (see the module's words: GDMS gets the extension's password when a new phone
-    is enrolled). The new password is sealed beside the record before the engine is written; the extension's stored password (`engine_secret`) is the new one
-    from the moment the engine holds it. Raises StepFailed, saying the cause, when the engine cannot be read or changed.
-
-    The old password is the one PhotonVox holds (`_held`) whenever it holds one: nothing is read from the engine for it, and the change itself is the compare (the
-    engine's password must still be that one: convert._engine_to), so an engine without the read function can still finish a removal (a retry of the same rotation
-    included). Only an extension PhotonVox holds no password for is read from the engine (`_read_engine`)."""
+    """The extension's password set to a new random one, in the engine only (see the module's words: GDMS gets the extension's password when a new phone is
+    enrolled). **Unconditional** (Connor, 2026-12-18): whatever the engine holds is replaced, with no read and no compare, so it needs no function on the engine and no
+    old value, and a password someone set by hand is replaced too (PhotonVox then holds the new one). The point of a removal is that the removed phone's password stops
+    working; a refusal would leave it working. The new password is sealed beside the record before the engine is written; the extension's stored password
+    (`engine_secret`) is the new one from the moment the engine holds it. A retry after a write that may have reached the engine writes the same sealed password again
+    (the same value: harmless). Raises StepFailed, saying the cause, when the extension is not on the engine or the engine did not answer."""
     ext = phone.extension or ""
     if row is None:
         _after_takeover(db, ps, ext, e)
-        held = _held(db, ps, ext)
-        row = PasswordRotation(tenant_id=ps.tenant_id, phone_system_id=ps.id, extension=ext, purpose="removal", state="applying", operator=(e.requested_by_label or "PhotonVox")[:80],
-                               old_sealed=crypto.seal(held if held is not None else _read_engine(db, ps, ext, connect)), new_sealed=crypto.seal(new_secret("sip")),
-                               phones=[phone.mac])
-        db.add(row)
-        db.commit()                         # both are sealed beside the record before the first write
-    old, new = crypto.unseal(row.old_sealed), crypto.unseal(row.new_sealed)
-    tried = TRIED in (row.steps or [])
-    kept = _held(db, ps, ext)
-    # The old password came from PhotonVox's own record (not from the engine): a write that needs no read may stand in for the compare. It accepts a row nobody has
-    # edited since the rotation began; after a try that may have written, also that try's own stamp (the engine's clock may differ from ours by SKEW_S).
-    since = (row.created_at - timedelta(seconds=SKEW_S if tried else 0)) if kept == old else None
     try:
-        convert._engine_to(db, ps, ext, new, old, connect, since)
-    except convert.ConvertError as err:
-        _stopped(db, row, tried, definite=err.code in NOTHING_WRITTEN)
-        if err.code == "engine_changed":
-            raise _changed(ext) from None
-        if err.code == "engine_edited":
-            raise _edited(ext) from None
-        if err.code == "engine_missing":
+        eng, agent = connect(db.get(PbxInstance, ps.instance_id))
+    except Exception as err:  # noqa: BLE001 - no connection to the engine at all: nothing was written, and no record is made for it
+        raise _unreachable(type(err).__name__) from None
+    if row is None:
+        row = PasswordRotation(tenant_id=ps.tenant_id, phone_system_id=ps.id, extension=ext, purpose="removal", state="applying", operator=(e.requested_by_label or "PhotonVox")[:80],
+                               old_sealed="", new_sealed=crypto.seal(new_secret("sip")), phones=[phone.mac])      # (no old password: it is not read and not kept)
+        db.add(row)
+        db.commit()                         # sealed beside the record before the first write
+    try:
+        try:
+            entry = passwords.set_password(eng, str(ps.domain_uuid), ext, crypto.unseal(row.new_sealed))
+        finally:
+            eng.dispose()
+        agent.clear_cache([entry])
+    except passwords.PasswordError as err:
+        if err.kind == "missing":           # nothing was written: no record is left to be read later as "the engine already holds the new password"
+            db.delete(row)
+            db.commit()
             raise _not_found(ext) from None
-        raise enroll.StepFailed(err.code, err.message) from None
-    except Exception as err:  # noqa: BLE001 - the agent or the engine did not answer: the password may already be changed, and a retry reads it and goes on
-        _stopped(db, row, tried, definite=False)
-        raise enroll.StepFailed("engine_unreachable", f"The phone system's engine did not answer while the password was being changed ({type(err).__name__}).") from None
+        raise _unreachable(err.kind) from None
+    except Exception as err:  # noqa: BLE001 - the agent or the engine did not answer: the password may already be changed, and a retry writes the same one again
+        raise _unreachable(type(err).__name__) from None
     db.merge(EngineSecret(phone_system_id=ps.id, label=f"extension:{ext}", tenant_id=ps.tenant_id, sealed=row.new_sealed))
-    row.steps = [*(row.steps or []), *([] if "engine_changed" in (row.steps or []) else ["engine_changed"])]
-    row.state, row.old_sealed, row.new_sealed = "forgotten", "", ""         # the new password is the extension's own (engine_secret); the old one is dead
+    row.steps = [*(row.steps or []), "engine_changed"]
+    row.state, row.old_sealed, row.new_sealed = "forgotten", "", ""         # the new password is the extension's own (engine_secret); there is no old one to keep
     db.commit()
+
+
+def _unreachable(kind: str) -> enroll.StepFailed:
+    return enroll.StepFailed("engine_unreachable", f"The phone system's engine did not answer while the password was being changed ({kind}).")
 
 
 def account_origin(db: Session, ps: PhoneSystem, phone: Phone) -> str:
@@ -374,7 +311,7 @@ def credential(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, conn: 
     live = _live_rotation(db, ps, phone.extension or "") if phone.extension else None
     if plan == "shared" and live is not None:
         plan = "rotate"                         # one that has begun is finished, whoever else is on the extension now: the engine may already hold the new password
-                                                # (a refusal that wrote nothing dropped its record, `_stopped`: this is only a rotation a write may have reached)
+                                                # (a try that wrote nothing left no record, `_rotate`: this is only a rotation a write may have reached)
     if plan == "rotate":
         acct = db.get(GdmsSipAccount, (ps.id, phone.extension or "", conn.id))
         plan = rules.with_account(plan, acct.origin if acct is not None else "")

@@ -908,9 +908,8 @@ explains why migrations are never downgraded).
 EPC" (836356): it needs this record, which the 2026-12-13 adoption made.)*
 
 **H4 (optional, Connor's go per command) The engine's one password-reading function** [tonight; no restart, no phone, one `create function`]. **Needed only
-for an existing user whose GDMS account does not exist** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
-demo does not need it), **for stage 2 below, and for a removal's new password on an extension PhotonVox holds no password for** (a converted extension is held; so is every new user's: since 2026-12-17 the removal of their phone changes the
-password without it, `fix/removal-held-password`. Without H4 that is only for the **first** change to the extension's row: it is written only if the row's `update_user`/`update_date` show no edit since the removal began, and PhotonVox's own earlier change (a second removal on the same extension) or a publish that touched the row stamps them too, so those removals are refused with a sentence saying the engine needs this one-time setup. Before that fix every removal that re-keys an extension needed it, and 207's did not finish.) It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
+for the operator's conversion (`manage-phones`, stage 2 below: the old password must be read to be sealed for the undo) and for adding a second phone to a hand-built extension PhotonVox holds no password for and whose GDMS account is missing** (Hickory's ten extensions all have one, copied by hand with the engine's passwords, so the
+demo does not need it). **A removal does not need it** (2026-12-18: its new password is written unconditionally, without reading the old one; 207's removal stopped on 2026-12-17 for want of it). It lets `photonvox_rw` read **one extension's** SIP password at a time, only in a domain listed
 in `photonvox_managed_domain` (HUEPC, "adopted", once step 8's `gate-rw-scope` is applied); it does not grant the column. Proved on a scratch engine
 with FusionPBX 5.5.12 and the live engine's roles (`engine/scratch/hfm.py up`: eight checks `ok`).
 
@@ -929,18 +928,20 @@ exist: nothing`; `photonvox_ro may not run it`; `a domain PhotonVox does not man
 Then `… manage drift $HUEPC` → all `[]`. Undo: `ssh py 'pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh undo'` →
 `removed: function 0`. Nothing is printed of any password, ever.
 
-**What a removal and an add need on live-a, checked 2026-12-17** (read-only `select`s on CT 600 and the agent's env; nothing applied). The one thing missing for the 207 removal was H4, and the code no longer needs it there. Everything else:
+**What a removal and an add need on live-a, checked 2026-12-17** (read-only `select`s on CT 600 and the agent's env; nothing applied). The one thing missing for the 207 removal was H4; since 2026-12-18 a removal does not read the password at all, so it does not need it. Everything else:
 
 | Needs | On live-a today | If it were missing |
 |---|---|---|
 | `photonvox_rw`: insert, update, delete on the nine tables (and delete on `v_domains`); select on each table's key and `domain_uuid`; select on `v_extensions` `extension`, `user_context`, `update_user`, `update_date` | all present (checked per table and column); **no** select on `v_extensions.password` (as gate-1c intends) | the publish or the password change would be refused by the database, said as "the engine would not change the password (not_allowed)" |
 | The restrictive insert/update/delete policies by `photonvox_managed_domain` | in place; HUEPC's domain is the one row (`adopted`) | a domain not on the list reads as "not there" (the removal says PhotonVox cannot find the extension) |
-| `photonvox_extension_password` (H4) | **absent** (`pg_proc` has `photonvox_ten` only) | removal: not needed for a held extension's first change; **needed** for a second removal on the same extension (or one after a publish touched the row), for an extension PhotonVox holds no password for and is not `original` (a lost record), and for the operator's `manage-phones`; add: needed to put a phone on an existing extension PhotonVox holds no password for and GDMS has no account for (a new user's extension is held, so 207's add did not need it). Each now says so plainly |
+| `photonvox_extension_password` (H4) | **absent** (`pg_proc` has `photonvox_ten` only) | removal: **not needed** (the new password is written unconditionally); **needed** for the operator's `manage-phones`, and for an add that puts a phone on an existing extension PhotonVox holds no password for and GDMS has no account for (a new user's extension is held, so 207's add did not need it). Each says so plainly |
 | vox-agent `cache/delete` | allowed (`VOX_AGENT_OPERATIONS=status,cache/delete,check,live,backup`, domain `huepc.pbx-pa.photoninfra.xyz`) | the password change would write and then fail at the cache clear; a retry finishes it |
 | `photonvox_rw` select on `v_voicemail_messages` | **absent** (the dashboard's comment calls it step P2) | removing a user cannot count the box's messages, so it goes on and deletes the box, never the messages (by design: `enroll.voicemail_messages` answers None). 207's box holds none (checked as the database owner) |
 | GDMS: `task/add` type 2, `task/list`, `device/list`, `device/delete` | seen working on the real GDMS (2026-12-17) | the removal's own sentences |
 | GDMS: `sip/account/delete` | **not yet exercised on the real GDMS** (GDMS.md section 9, question 6): a refusal is recorded as `kept` and the card says what to do | no effect on the password, which is already changed |
 | Migrations | `0022` (a phone's converted mark) is on `main` and not on production (`f8e4a90` has up to `0021`): the deploy runs `alembic upgrade head` as always; this fix adds none | |
+
+**After the deploy, extension 207's half-done removal** (reset requested and checked, device deleted, credential not done; PhotonVox holds its password sealed): press **Remove** on the phone again. It writes the new password over whatever the engine holds (no function needed), deletes the GDMS account, and asks GDMS for no second reset and no second device delete (`retire.inherit`). Verify (read only): the card says the password was changed and the account deleted; `password_rotation` has one `forgotten` removal row for 207 with empty `old_sealed` and `new_sealed`; the engine's registration list no longer shows the old phone as 207. Never print a password.
 
 **H5 The demo** [when Connor wants it; HUEPC's publish happens twice, seconds each; nobody at Hickory notices]:
 
@@ -1071,7 +1072,7 @@ must still answer no rows except for phones converted by this branch's `manage-p
 
 **Before the first one** (everything under "Before the first one" above, and):
 
-1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo. (A removal of a converted phone no longer needs it for its first password change: PhotonVox holds the password, so the removal changes it without reading the old one when the row shows no edit since. With H4 the compare is the password itself and every removal, a second one on the same extension included, is exact; so it is still worth having.) Each command needs Connor's approval: copy
+1. **The engine function on CT 600 (H4)**, needed because the old password must be read to be sealed for the undo. (A removal never needs it: it writes its new password without reading the old one.) Each command needs Connor's approval: copy
    `engine/live/gate-ext-password.sh` and `.sql` to `py:/tmp`, push them to CT 600 `/root/photon-changes` (mode 0700), compare `sha256sum` with the local files, then `pct exec 600 -- bash /root/photon-changes/gate-ext-password.sh check huepc.pbx-pa.photoninfra.xyz`
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
 2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.

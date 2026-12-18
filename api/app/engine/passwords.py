@@ -10,15 +10,13 @@ branch coverage): it touches passwords.
   grant), only to a value the caller gives, never one it did not read first (`expect`): a password that is not the one the caller saw is a
   change somebody else made, and nothing is written. The row is locked (`for update`) before the compare, so the compare and the write are one
   atomic step and a change made at the same moment is never written over. The engine's cache entry for the extension is the caller's to clear (the agent).
-- **Change without the read:** `change_untouched`, for an extension whose password PhotonVox itself holds sealed (`engine_secret`) on an engine where the read
-  function is not installed (`NO_FUNCTION`). The write role cannot compare a password it cannot read (an UPDATE's WHERE on the column needs SELECT on it), so the
-  compare is made on what the role CAN read: the row's own bookkeeping. PhotonVox's inserts leave `update_user` and `update_date` empty and every edit through
-  FusionPBX fills them, so a row with neither (or none older than the change under way) has not been edited by anyone since PhotonVox wrote its password. Weaker
-  than `change` (a direct SQL edit that leaves the bookkeeping alone is not seen), which is why `change` is always used when the function is there.
+- **Set:** `set_password`, one extension's `password` column set to a value the caller gives, with no compare and no read (a removal's new password: phones/retire.py).
+  It needs neither the read function nor any old value: the goal is that the password the removed phone holds stops working, so whatever the row held is replaced.
+  The row is locked (`for update`) and must be there exactly once, so a missing extension is `missing` and nothing is written; the write role already has UPDATE on the
+  table. A conversion never uses it: `change` is its write, because a conversion must not write over a change somebody else made.
 """
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import text
@@ -89,20 +87,16 @@ def change(engine: Engine, domain_uuid: str, extension: str, new: str, expect: s
     return f"directory.{extension}@{context}"
 
 
-def change_untouched(engine: Engine, domain_uuid: str, extension: str, new: str, since: datetime) -> str:
-    """Set the extension's password to `new` without reading the old one, only if nobody has edited the row since `since` (the module's words); returns the
-    directory cache entry to clear. The row is locked first. PasswordError("changed") when the row shows an edit by someone (`update_user` filled, or an
-    `update_date` older than `since`: nothing written); a row PhotonVox's own earlier try of this very change updated (its `update_date` is not older than
-    `since`) is written again with the same value, which is what a retry needs. ("missing") when the extension is not in the domain (or is there twice, or its
-    domain is not one PhotonVox manages), and the failure's kind."""
+def set_password(engine: Engine, domain_uuid: str, extension: str, new: str) -> str:
+    """Set the extension's password to `new`, whatever it holds now; returns the directory cache entry to clear. The extension's row is locked first (`for update`) and
+    must be there exactly once: PasswordError("missing") when the extension is not in the domain (or is there twice, or its domain is not one PhotonVox manages), nothing
+    written; otherwise the failure's kind. Writing the same value again is harmless (a retry of the same change)."""
     try:
         with engine.begin() as conn:
-            rows = conn.execute(text("select update_user, update_date from v_extensions where domain_uuid = cast(:d as uuid) and extension = :e for update"),
+            rows = conn.execute(text("select 1 from v_extensions where domain_uuid = cast(:d as uuid) and extension = :e for update"),
                                 {"d": domain_uuid, "e": extension}).all()
             if len(rows) != 1:
                 raise PasswordError("missing")
-            if rows[0].update_user is not None or (rows[0].update_date is not None and rows[0].update_date < since):
-                raise PasswordError("changed")
             conn.execute(text("update v_extensions set password = :p, update_date = now() where domain_uuid = cast(:d as uuid) and extension = :e"),
                          {"p": new, "d": domain_uuid, "e": extension})
             context = user_context(conn, domain_uuid, extension)

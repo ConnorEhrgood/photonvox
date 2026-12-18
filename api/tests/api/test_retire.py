@@ -617,27 +617,6 @@ def test_deleting_an_account_in_the_fake_leaves_the_devices_line_empty(gdms, cli
 
 # ---- retries: nothing is done twice, nothing is left half done ----
 
-def test_an_engine_that_cannot_be_read_stops_a_removal_that_holds_no_password_and_changes_nothing_then_it_finishes(client, world, ada, gdms, eng):
-    """PhotonVox holds the password of an extension it created, so the engine is not read for it (tests/api/test_retire_held.py). For one it holds none for, the engine
-    is read, and without the function that stops the removal, plainly, after the reset and the device delete, and Remove again finishes it with neither done twice."""
-    base = f"/tenants/{world.a}"
-    old = engine_password(eng)
-    with SystemSession() as s:
-        s.delete(s.get(EngineSecret, (ps_row(world).id, "extension:100")))
-        s.commit()
-    with eng.begin() as c:
-        c.execute(text("drop function photonvox_extension_password(uuid, text)"))
-    assert remove(client, base, ada).status_code == 202
-    got = card(client, base, ada)
-    assert got["state"] == "ready" and "needs a one-time setup by Photon" in got["error"] and got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted"]
-    assert engine_password(eng) == old and "sip/account/edit" not in ops(gdms)
-    with eng.begin() as c:
-        c.execute(text("create function photonvox_extension_password(p_domain uuid, p_extension text) returns text language sql stable as "
-                       "$f$ select password from v_extensions where domain_uuid = p_domain and extension = p_extension $f$"))
-    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
-    assert engine_password(eng) != old and ops(gdms).count("task/add") == 1 and ops(gdms).count("device/delete") == 1    # neither the reset nor the delete was asked for again
-
-
 def test_an_engine_that_does_not_answer_when_the_password_is_changed_is_tried_again(client, world, ada, gdms, eng, agent):
     base = f"/tenants/{world.a}"
     agent.fail_cache_after = agent.calls.count("cache")                                             # the password is written, then the cache clear fails
@@ -649,19 +628,20 @@ def test_an_engine_that_does_not_answer_when_the_password_is_changed_is_tried_ag
     assert changed != old
     agent.fail_cache_after = None
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
-    assert engine_password(eng) == changed == stored_password(world) and gdms.accounts == {}        # the same password: the retry read it, cleared the cache, went on
+    assert engine_password(eng) == changed == stored_password(world) and gdms.accounts == {}        # the same password: the retry wrote it again, cleared the cache, went on
 
 
-def test_a_password_someone_else_changed_meanwhile_is_never_written_over(client, world, ada, gdms, eng, agent):
+def test_a_password_someone_set_by_hand_after_a_stopped_rotation_is_replaced_by_the_retry(client, world, ada, gdms, eng, agent):
+    """The removal's goal is that the removed phone's password stops working, so the retry writes the sealed new password over whatever the engine holds now."""
     base = f"/tenants/{world.a}"
     agent.fail_cache_after = agent.calls.count("cache")                                             # the rotation begins and stops after the engine changed
     assert remove(client, base, ada).status_code == 202
+    changed = engine_password(eng)
     agent.fail_cache_after = None
     with eng.begin() as c:
         c.execute(text("update v_extensions set password = 'changed-by-hand' where extension = '100'"))
-    assert remove(client, base, ada).status_code == 202
-    got = card(client, base, ada)
-    assert got["state"] == "ready" and "Someone changed extension 100's password in FusionPBX, so PhotonVox did not change it" in got["error"] and engine_password(eng) == "changed-by-hand"
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert engine_password(eng) == changed == stored_password(world) != "changed-by-hand"
 
 
 # ---- who may ask, and what the web app can never ask ----
