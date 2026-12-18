@@ -13,7 +13,7 @@ branch coverage): it touches passwords.
 - **Set:** `set_password`, one extension's `password` column set to a value the caller gives, with no compare and no read (a removal's new password: phones/retire.py).
   It needs neither the read function nor any old value: the goal is that the password the removed phone holds stops working, so whatever the row held is replaced.
   The row is locked (`for update`) and must be there exactly once, so a missing extension is `missing` and nothing is written; the write role already has UPDATE on the
-  table. A conversion never uses it: `change` is its write, because a conversion must not write over a change somebody else made.
+  table. A failure says whether it came at the commit (`PasswordError.sent`: the value may have reached the engine) or before it (nothing was written). A conversion never uses it: `change` is its write, because a conversion must not write over a change somebody else made.
 """
 from __future__ import annotations
 
@@ -27,11 +27,14 @@ NO_FUNCTION = ("not_installed", "not_allowed")      # the kinds `read` and `chan
 
 
 class PasswordError(Exception):
-    """The engine would not read or change a password. `kind` is a plain reason, never a value from the engine."""
+    """The engine would not read or change a password. `kind` is a plain reason, never a value from the engine. `sent`: the failure came at the commit of a write
+    (`set_password`), so the new value may have reached the engine; false for every failure before that (not connected, a statement refused: the transaction is
+    rolled back and nothing was written)."""
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, sent: bool = False) -> None:
         super().__init__(kind)
         self.kind = kind
+        self.sent = sent
 
 
 def read(engine: Engine, domain_uuid: str, extension: str) -> Optional[str]:
@@ -89,8 +92,11 @@ def change(engine: Engine, domain_uuid: str, extension: str, new: str, expect: s
 
 def set_password(engine: Engine, domain_uuid: str, extension: str, new: str) -> str:
     """Set the extension's password to `new`, whatever it holds now; returns the directory cache entry to clear. The extension's row is locked first (`for update`) and
-    must be there exactly once: PasswordError("missing") when the extension is not in the domain (or is there twice, or its domain is not one PhotonVox manages), nothing
-    written; otherwise the failure's kind. Writing the same value again is harmless (a retry of the same change)."""
+    must be there exactly once: PasswordError("missing") when the extension is not in the domain given (or is there twice), nothing written; otherwise the failure's kind
+    (`sent` true only when the commit itself failed: the value may then have reached the engine). Both statements are scoped by the domain, so another domain's extension
+    of the same number is never touched. This function has no check of its own that the domain is one PhotonVox manages: on the engine the restrictive row policies
+    (gate-rw-scope) make a domain that is not on the list read as missing. Writing the same value again is harmless (a retry of the same change)."""
+    sent = False
     try:
         with engine.begin() as conn:
             rows = conn.execute(text("select 1 from v_extensions where domain_uuid = cast(:d as uuid) and extension = :e for update"),
@@ -100,10 +106,11 @@ def set_password(engine: Engine, domain_uuid: str, extension: str, new: str) -> 
             conn.execute(text("update v_extensions set password = :p, update_date = now() where domain_uuid = cast(:d as uuid) and extension = :e"),
                          {"p": new, "d": domain_uuid, "e": extension})
             context = user_context(conn, domain_uuid, extension)
+            sent = True                                         # only the commit is left
     except PasswordError:
         raise
     except Exception as e:  # noqa: BLE001
-        raise PasswordError(_kind(e)) from None
+        raise PasswordError(_kind(e), sent) from None
     return f"directory.{extension}@{context}"
 
 

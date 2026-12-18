@@ -16,7 +16,7 @@ import time
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 
 from app import crypto
 from app.db import SystemSession
@@ -221,6 +221,15 @@ def test_an_extension_that_went_after_an_earlier_try_that_may_have_written_drops
 
 # ---- the engine does not answer, and a retry converges ----
 
+def test_a_record_an_earlier_try_made_stays_when_a_later_try_cannot_reach_the_engine(client, world, ada, gdms, eng, agent):
+    """The earlier try may have written (the cache clear failed after it); the later one fails before any statement: the record is still the earlier try's."""
+    base = f"/tenants/{world.a}"
+    agent.fail_cache_after = agent.calls.count("cache")
+    assert remove(client, base, ada).status_code == 202 and [r[0] for r in rotations()] == ["applying"]
+    agent.fail_cache_after = None
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (Down(), agent))
+    assert remove(client, base, ada).status_code == 202 and "did not answer" in card(client, base, ada)["error"] and [r[0] for r in rotations()] == ["applying"]
+
 def test_a_retry_after_a_write_that_reached_the_engine_writes_the_same_password_again(client, world, ada, gdms, eng, narrow, agent):
     base = f"/tenants/{world.a}"
     old = engine_password(eng)
@@ -258,10 +267,81 @@ def test_an_engine_whose_write_fails_is_retried_with_the_kind_said(client, world
     assert remove(client, base, ada).status_code == 202
     got = untouched(client, world, ada, eng, gdms)
     assert got["error"] == ("Removal stopped: The phone system's engine did not answer while the password was being changed (RuntimeError). Remove it again to finish.")
-    assert engine_password(eng) == old and [r[0] for r in rotations()] == ["applying"]          # the write may have reached it: the record stays for the retry
+    assert engine_password(eng) == old and rotations() == []                                   # the statement never ran, so there is no record
     client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (eng, agent))
     finished(client, world, ada, eng, gdms)
     assert engine_password(eng) != old and engine_password(eng) == stored_password(world) and rotations()[0][0] == "forgotten"
+
+
+def test_an_engine_that_did_not_answer_leaves_no_record_that_makes_a_phone_added_later_look_unshared(client, world, ada, gdms, eng, agent):
+    """The connection is lazy (it fails inside the write, after the record was sealed): the unreachable engine's try wrote nothing, so a second phone added for the same
+    extension is still protected when Remove is pressed again (it was reported by review: the left record turned `shared` into a rotation under the live phone)."""
+    base = f"/tenants/{world.a}"
+    held = engine_password(eng)
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (Down(), agent))
+    assert remove(client, base, ada).status_code == 202 and "did not answer" in card(client, base, ada)["error"] and rotations() == []
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (eng, agent))
+    other = second_phone(client, world, gdms)
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert last_removal().result["credential"] == {"code": "shared", "others": 1} and rotations() == []
+    assert engine_password(eng) == held == gdms_password(gdms) == gdms.held(MAC2) and card(client, base, other)["state"] == "ready"
+
+
+def test_a_write_the_engine_refused_says_so_leaves_no_record_and_does_not_ask_to_retry(client, world, ada, gdms, eng, agent):
+    """A login that lost its UPDATE grant: the engine answered and said no. That is not "did not answer", and Remove again does not fix it until it is put right."""
+    base = f"/tenants/{world.a}"
+    old = engine_password(eng)
+    rw = create_engine(fpbx.writer(eng, "vox_rw_held"))
+    with eng.begin() as c:
+        c.execute(text("revoke update on v_extensions from vox_rw_held"))
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (rw, agent))
+    try:
+        assert remove(client, base, ada).status_code == 202
+        got = untouched(client, world, ada, eng, gdms)
+    finally:
+        rw.dispose()
+    assert got["error"] == ("Removal stopped: The phone system's engine would not change extension 100's password (not_allowed). Ask Photon to look at it; Remove it again after that.")
+    assert "did not answer" not in got["error"] and engine_password(eng) == old and rotations() == []
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (eng, agent))
+    finished(client, world, ada, eng, gdms)
+    assert engine_password(eng) != old and engine_password(eng) == stored_password(world)
+
+
+@pytest.mark.parametrize("kind", ["not_installed", "ProgrammingError", "DataError"])
+def test_every_refusal_kind_is_said_as_a_refusal(client, world, ada, gdms, eng, agent, monkeypatch, kind):
+    def refuse(*args):
+        raise passwords.PasswordError(kind)
+    monkeypatch.setattr(passwords, "set_password", refuse)
+    assert remove(client, f"/tenants/{world.a}", ada).status_code == 202
+    got = untouched(client, world, ada, eng, gdms)
+    assert got["error"] == f"Removal stopped: The phone system's engine would not change extension 100's password ({kind}). Ask Photon to look at it; Remove it again after that."
+    assert rotations() == []
+
+
+def test_a_commit_that_fails_may_have_written_so_its_record_stays_and_the_retry_writes_the_same_password(client, world, ada, gdms, eng, agent):
+    """The one failure that is not proof of nothing written: the engine did not answer the commit. The sealed password stays and the next try writes it again."""
+    base = f"/tenants/{world.a}"
+    old = engine_password(eng)
+    rw = create_engine(fpbx.writer(eng, "vox_rw_held"))
+    fail = [True]
+
+    @event.listens_for(rw, "commit")
+    def _(conn):
+        if fail[0]:
+            raise RuntimeError("connection lost at the commit")
+
+    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (rw, agent))
+    try:
+        assert remove(client, base, ada).status_code == 202
+        got = untouched(client, world, ada, eng, gdms)
+        assert "did not answer while the password was being changed (RuntimeError)" in got["error"]
+        assert [(r[0], r[1], r[2]) for r in rotations()] == [("applying", [], "")] and rotations()[0][3] != ""
+        sealed = crypto.unseal(rotations()[0][3])
+        fail[0] = False
+        finished(client, world, ada, eng, gdms)
+    finally:
+        rw.dispose()
+    assert engine_password(eng) == sealed == stored_password(world) != old and rotations() == [("forgotten", ["engine_changed"], "", "")]
 
 
 def test_an_engine_that_cannot_be_reached_at_all_wrote_nothing_and_leaves_no_record(client, world, ada, gdms, eng, agent):
@@ -389,6 +469,38 @@ def test_set_password_writes_whatever_the_row_holds_by_a_login_that_cannot_read_
     with pytest.raises(passwords.PasswordError) as e:
         passwords.read(rw, D, "100")
     assert e.value.kind in passwords.NO_FUNCTION                                # the login really cannot read it (the test schema's function runs as the caller)
+
+
+def test_set_password_never_touches_another_domains_extension_of_the_same_number(eng, rw):
+    other = str(uuid.uuid4())
+    with eng.begin() as c:
+        c.execute(text("insert into v_extensions (extension_uuid, domain_uuid, extension, password) values (gen_random_uuid(), cast(:d as uuid), '100', 'other-secret-100')"), {"d": other})
+    passwords.set_password(rw, D, "100", "fresh-100")
+    with eng.connect() as c:
+        got = dict(c.execute(text("select domain_uuid::text, password from v_extensions where extension = '100'")).all())
+    assert got == {D: "fresh-100", other: "other-secret-100"}                        # the domain half of the write's condition is pinned
+    with pytest.raises(passwords.PasswordError) as e:
+        passwords.set_password(rw, str(uuid.uuid4()), "100", "x")                    # a domain with no such extension is missing, not "the one that has it"
+    assert e.value.kind == "missing" and e.value.sent is False
+
+
+def test_a_failure_before_the_commit_says_nothing_was_sent_and_one_at_the_commit_says_it_may_have_been(eng, rw):
+    from sqlalchemy.exc import OperationalError
+    from tests.api.test_passwords import Failing, Orig
+    with pytest.raises(passwords.PasswordError) as e:
+        passwords.set_password(Failing(OperationalError("x", {}, Orig("08006"))), D, "100", "x")
+    assert e.value.sent is False
+    fail = [True]
+
+    @event.listens_for(rw, "commit")
+    def _(conn):
+        if fail[0]:
+            raise RuntimeError("lost")
+
+    with pytest.raises(passwords.PasswordError) as e:
+        passwords.set_password(rw, D, "100", "x")
+    assert e.value.sent is True and e.value.kind == "RuntimeError"
+    fail[0] = False
 
 
 def test_the_login_cannot_read_the_column_itself(eng, rw):

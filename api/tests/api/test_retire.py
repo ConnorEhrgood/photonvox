@@ -666,7 +666,7 @@ def test_the_operator_removes_a_phone_the_same_way_with_a_dry_run_and_two_option
     old = engine_password(eng)
     plan = op(world, MAC, "--dry-run", connect=connect, factory=factory)
     assert plan["refused"] is None and plan["credential"] == {"plan": "rotate", "others": 0} and "factory reset" in plan["would"][0] and "SIP password" in plan["would"][-2]
-    assert "in the engine only" in plan["would"][-2] and "delete the GDMS SIP account PhotonVox made for 100" in plan["would"][-1]
+    assert "in the engine only, whatever it holds now (no compare" in plan["would"][-2] and "compare-and-set" not in " ".join(plan["would"]) and "delete the GDMS SIP account PhotonVox made for 100" in plan["would"][-1]
     assert "wait up to 45 s" in plan["would"][0] and engine_password(eng) == old and "task/add" not in ops(gdms)
     skipped = op(world, MAC, "--no-reset", "--dry-run", connect=connect, factory=factory)
     assert "NOT reset" in skipped["would"][0] and "password still stops working" in skipped["would"][0]

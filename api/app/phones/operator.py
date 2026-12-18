@@ -79,7 +79,7 @@ def plan(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, connect: s
     plan_code = rules.with_account(rules.credential_plan(leave), account.origin if account is not None else "")      # what the removal and the card say too
     out["credential"] = {"plan": plan_code, "others": leave.others}
     if plan_code in ("rotate", "shared", "original", "none", "account_not_ours"):
-        steps.append({"rotate": f"change extension {phone.extension}'s SIP password to a new random one, in the engine only (compare-and-set, cache cleared): GDMS gets it when a new phone is enrolled to the user",
+        steps.append({"rotate": f"change extension {phone.extension}'s SIP password to a new random one, in the engine only, whatever it holds now (no compare, cache cleared): GDMS gets it when a new phone is enrolled to the user",
                       "shared": f"leave extension {phone.extension}'s password as it is: {leave.others} other live phone(s) use it (the result says so)",
                       "original": f"leave extension {phone.extension}'s password as it is: it was there before PhotonVox managed the phone system",
                       "account_not_ours": f"leave extension {phone.extension}'s password as it is: GDMS had its account before PhotonVox (the result says so)",

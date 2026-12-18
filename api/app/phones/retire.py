@@ -15,8 +15,9 @@ removal itself never waits on either of them:
        recorded hash differs from the extension's password, and makes a new one when GDMS has none). There is no phone to wait for (it is leaving) and
        nothing to put back: the order is the device deleted from GDMS first, then the engine. Every step is recorded, and a rotation that has begun is
        always finished (a retry writes the same sealed new password again, which is harmless; a phone added in between finds the engine's password in `engine_secret`,
-       which is the new one from the moment the engine changed). A rotation has begun once a write may have reached the engine: an extension the engine does not have,
-       or no connection to the engine at all, wrote nothing and leaves no record (`_rotate`), so it is never read later as "the engine already holds the new password";
+       which is the new one from the moment the engine changed). A rotation has begun once a write may have reached the engine. A try that certainly wrote nothing (an extension the engine does
+       not have, no connection to it, a write it refused: the transaction never committed) leaves no record (`_rotate`; one an earlier try made stays), so it is never read
+       later as "the engine already holds the new password" (which would make a second phone added for the same extension look unshared);
      - after a rotation the user is **dissociated** from GDMS (`account`, the step `gdms_account_removed`): the SIP account PhotonVox created for the extension
        is deleted from GDMS (the only call GDMS has for it: there is no known "unassign"), and PhotonVox's record of it with it, so the removed phone
        cannot end up registered again and the next phone enrolled to the user gets a new account with the password then current. This never blocks the
@@ -71,6 +72,7 @@ log = logging.getLogger("photonvox.phones")
 
 RESET_WAIT_S, RESET_POLL_S = 45, 3          # how long a removal waits for evidence that the reset took effect, and how often it looks
 RESET_WAIT_MIN, RESET_WAIT_MAX = 5, 300     # what the operator's --reset-timeout may be (a task's own window is 5 minutes)
+REFUSED = ("not_allowed", "not_installed", "ProgrammingError", "DataError")   # what the engine's own refusal of the write is called (passwords._kind): not "did not answer"
 Mark = Callable[[str], None]
 
 
@@ -260,6 +262,7 @@ def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: 
     (`engine_secret`) is the new one from the moment the engine holds it. A retry after a write that may have reached the engine writes the same sealed password again
     (the same value: harmless). Raises StepFailed, saying the cause, when the extension is not on the engine or the engine did not answer."""
     ext = phone.extension or ""
+    fresh = row is None                     # no earlier try: no write of this removal can have reached the engine yet
     if row is None:
         _after_takeover(db, ps, ext, e)
     try:
@@ -278,12 +281,15 @@ def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: 
             eng.dispose()
         agent.clear_cache([entry])
     except passwords.PasswordError as err:
-        if err.kind == "missing":           # nothing was written: no record is left to be read later as "the engine already holds the new password"
-            db.delete(row)
+        if err.kind == "missing" or (fresh and not err.sent):
+            db.delete(row)                  # nothing was written (and no earlier try did): no record is left to be read later as "the engine already holds the new password"
             db.commit()
+        if err.kind == "missing":
             raise _not_found(ext) from None
+        if err.kind in REFUSED:
+            raise _refused(ext, err.kind) from None
         raise _unreachable(err.kind) from None
-    except Exception as err:  # noqa: BLE001 - the agent or the engine did not answer: the password may already be changed, and a retry writes the same one again
+    except Exception as err:  # noqa: BLE001 - the agent did not answer: the password is already changed, and a retry writes the same one again
         raise _unreachable(type(err).__name__) from None
     db.merge(EngineSecret(phone_system_id=ps.id, label=f"extension:{ext}", tenant_id=ps.tenant_id, sealed=row.new_sealed))
     row.steps = [*(row.steps or []), "engine_changed"]
@@ -293,6 +299,12 @@ def _rotate(db: Session, e: Enrollment, ps: PhoneSystem, phone: Phone, connect: 
 
 def _unreachable(kind: str) -> enroll.StepFailed:
     return enroll.StepFailed("engine_unreachable", f"The phone system's engine did not answer while the password was being changed ({kind}).")
+
+
+def _refused(ext: str, kind: str) -> enroll.StepFailed:
+    """The engine answered and would not take the change (the login may not update the extension, or the statement itself failed): trying again does not help."""
+    return enroll.StepFailed("engine_refused", f"The phone system's engine would not change extension {ext}'s password ({kind}). Ask Photon to look at it; Remove it again "
+                             "after that.", retry=False)
 
 
 def account_origin(db: Session, ps: PhoneSystem, phone: Phone) -> str:
