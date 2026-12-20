@@ -215,7 +215,8 @@ A lane proves its Kotlin the same way: logic that does not need a framework (DER
 plain classes with JUnit tests; the module is thin glue. Call flows are proven in JS with `fakes.ts` driving `CallingEngine`.
 
 `make test-mobile` (repo root): `npm ci` if needed, `tsc --noEmit`, `jest`, then `./gradlew assembleDebug testDebugUnitTest` when
-`ANDROID_HOME` and JDK 21 exist (else it says it skipped them). It tries Gradle `--offline` first and goes online only if that fails,
+`apps/mobile/scripts/toolchain.sh` finds JDK 21 (`$JAVA_HOME` or `~/opt/jdk21`) and an Android SDK with platform 37 (`$ANDROID_HOME` or
+`~/opt/android-sdk`; the runner's `/opt/android-sdk` has neither platform 37 nor a writable NDK folder), else it says it skipped them. It tries Gradle `--offline` first and goes online only if that fails,
 so it works without a network after the first run. `scripts/test-all.sh` calls it.
 
 ## 6. Building and sideloading the APK

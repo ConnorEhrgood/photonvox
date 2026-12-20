@@ -27,17 +27,17 @@ test-calling:
 	cd packages/calling && { test -d node_modules || npm ci --no-audit --no-fund; } \
 	  && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && scripts/check-typed.sh && npx vitest run --coverage
 
-# apps/mobile (docs/A3-ANDROID.md): the Android app. Types (strict) and Jest always (Node 22.13+; ~/opt/node24 is used when the default is older);
-# then the Gradle build and the JVM tests when the toolchain is there (ANDROID_HOME and a JDK 21: $JAVA_HOME or ~/opt/jdk21), else skipped
-# with a message. Gradle goes --offline first (works with no network once a build has been done) and online only if that fails.
+# apps/mobile (docs/A3-ANDROID.md): the Android app. Types (strict) and Jest always (Node 22.13+; ~/opt/node24 is used when it exists);
+# then the Gradle build and the JVM tests when the toolchain is there (apps/mobile/scripts/toolchain.sh: JDK 21 and an Android SDK with
+# platform 37), else skipped with a message. Gradle goes --offline first (works with no network once a build has been done) and online
+# only if that fails.
 MOBILE_NODE ?= $(firstword $(wildcard $(HOME)/opt/node24/bin))
 test-mobile:
 	@set -e; export PATH="$(if $(MOBILE_NODE),$(MOBILE_NODE):)$$PATH"; \
 	  cd apps/mobile; test -d node_modules || npm ci --no-audit --no-fund; \
 	  npx tsc --noEmit; npx jest --ci; \
-	  JDK="$${JAVA_HOME:-$(HOME)/opt/jdk21}"; SDK="$${ANDROID_HOME:-$(HOME)/opt/android-sdk}"; \
-	  if [ -x "$$JDK/bin/java" ] && "$$JDK/bin/java" -version 2>&1 | grep -q 'version "21' && [ -d "$$SDK/platforms" ]; then \
-	    cd android; export JAVA_HOME="$$JDK" ANDROID_HOME="$$SDK"; \
+	  if tc=$$(scripts/toolchain.sh); then \
+	    eval "$$tc"; cd android; \
 	    ./gradlew --offline -q assembleDebug testDebugUnitTest || ./gradlew -q assembleDebug testDebugUnitTest; \
-	    echo "BUILD OK: app/build/outputs/apk/debug/app-debug.apk"; \
-	  else echo "test-mobile: Gradle build and JVM tests SKIPPED (need JDK 21 at \$$JAVA_HOME or ~/opt/jdk21, and the Android SDK at \$$ANDROID_HOME or ~/opt/android-sdk)"; fi
+	    echo "BUILD OK: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk"; \
+	  else echo "test-mobile: Gradle build and JVM tests SKIPPED"; fi
