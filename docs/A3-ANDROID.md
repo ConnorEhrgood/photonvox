@@ -42,9 +42,10 @@ apps/mobile/
   package.json, package-lock.json     React Native 0.88.1, react 19.3.0, react-native-webrtc 155.0.2, every version pinned exactly
   tsconfig.json                       strict; paths: '@photonvox/calling' -> ../../packages/calling/src/core/index.ts
   metro.config.js, jest.config.js     the same alias; Metro watches packages/calling/src; '/web' is deliberately not aliased
-  App.tsx, index.js                   the M0 screen (name, version, config, each module's cheapest call)
+  App.tsx, index.js                   the app: native bundle -> CallingHub -> screens (lane J, section 9)
+  src/calling, media, pairing, ui     the hub over the engine, the react-native-webrtc adapter, pairing, shared UI
   src/config.ts                       build defaults (BuildConfig) overridden by developer settings (PVSecureStore)
-  src/selftest.ts, src/screens/       the module self test; DevSettings (a stub)
+  src/selftest.ts, src/screens/       the module self test (Settings > Run diagnostics); the screens
   src/native/                         THE CONTRACT: contract.ts, events.ts, registry.ts, fakes.ts, adapters.ts, index.ts
   __tests__/                          Jest: the contract-drift test, adapters, config, App, the Android project's facts
   android/                            the Gradle project (AGP 9, Gradle 9.4.1, Kotlin 2.2, Hermes, new architecture)
@@ -341,3 +342,83 @@ photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
   the audit trail or a log, and removes it at expiry. The app must not log it or keep it after the pairing. **Copy link** puts the live link on the system clipboard, where it stays after expiry and
   may enter a clipboard history: a code lives 15 minutes and works once, so the web app does not clear it (it cannot tell whether the clipboard still holds the link); at expiry it drops the code
   from its state. Paste the link, then let it lapse.
+
+## 11. The app (lane J, as built)
+
+**Layers.** `App.tsx` makes the native bundle (`realNative()`), one `CallingHub` over it (`src/calling/createHub.ts`) and `AppShell`. The hub
+(`src/calling/hub.ts`, the twin of `web/src/calling/hub.ts`) is kept outside React and read through `snapshot()/subscribe()`. It owns the
+`SignalingClient`, `CallingEngine` and `PresenceWatcher` (platform `android`, `pvSocketTransport`, `keystoreKeyMaker`/`deviceKeyStore`), the
+Telecom bridge, `route()` on every dial, the wipe and "Stay connected". `src/media/rnMedia.ts` is the `MediaAdapter` over react-native-webrtc
+(audio only; `bundlePolicy: 'balanced'` and `rtcpMuxPolicy: 'require'` as learned on staging; `MediaFailure` with `what` as browserMedia's; the
+microphone through `PVTelecom.requestPermissions` first; audio routes are PVTelecom's, never the WebRTC session's). react-native-webrtc 155 has
+no RTCDTMFSender, so `insertDTMF` is false and the engine sends the gateway's `dtmf` message.
+
+**Telecom <-> engine.** Engine ring -> `reportIncomingCall`; outgoing -> `startOutgoingCall`; answered -> `setActive`; held -> `setHeld`; ended ->
+`endCall` with the reason (`telecomReason`). System `answer`/`reject`/`disconnect`/`hold`/`unhold`/`mute` -> engine answer/decline/hangup/hold/
+resume/mute; `audioRoute` -> the call screen. Telecom refusing to ring declines the call as busy. All native calls go through one queue, in order.
+
+**911.** Every dial reads `PVDevice.getCellularState` and `isEmergencyNumber` (each bounded to 1 s; on a failure, a phone with service) and runs
+`route()`. `handoff` calls `PVDevice.openDialer` and nothing else: not the engine, Telecom, the permission prompt or the gateway (tests assert no
+frame, no id, no peer). `voip911` (no radio or no service) goes to the engine at once. Nothing waits on a permission: the hub's own microphone check
+is skipped, and `requestMicrophone` (what the media adapter calls before `getUserMedia`) never opens the Telecom permission flow while an
+emergency call is up. A microphone that is not already allowed answers `false`, the engine places the call receive-only and tells the person
+(`no_microphone`). Tested with the real `rnMedia` wired to the hub (`__tests__/hub.test.ts`), not only with `FakeMedia`. **Telecom is told an
+emergency call as `number: 'emergency'`, name `Emergency call over PhotonVox`, never `911`**: `TelecomManager.placeCall` on a `tel:` address that
+is an emergency number goes to the phone's own emergency path, not the self-managed account (the Kotlin lane must not undo it; open issue 2). A
+blind transfer's target goes through `route()` like a dial (`hub.transfer` is async): an emergency number is never sent to the gateway as a
+transfer target. A call back never opens the dialer (`dial(n, {handoff: false})` refuses first). Sign out is refused while an emergency call is
+up (`signOut()` answers `false`; Settings says why). Recents never offers a call back for an emergency call. The test emergency number is a
+`RouteConfig.testNumber` only when `debug` is true (`routeConfig()`); nothing sets one yet.
+
+**Pairing.** The Pair screen takes a code (`ABCD-2345`), the web link (`https://<web origin>/pair#CODE`, any https origin: vox-api checks the code,
+and the link's own host is never used) or the app link. **The app link reaches the app as a VIEW intent only once the manifest has a
+`photonvox://pair` filter, which it does not have yet (open issue 1)**; until then pairing is by typing or pasting (a pasted app link works). A
+QR code carries the same link:
+
+    photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=SPKI_PIN        values percent-encoded; only c is required
+
+**A link is outside input and decides nothing by itself.** It is put in the field, the screen says which server the code would go to ("This pairs
+the phone with ..."), and nothing is sent until the person taps Pair (a paired phone shows the link's server in Settings before "Use the link"
+signs out). In a **release build** `a` (and with it `p`) is honored only when it is the origin the build or the developer settings already name,
+else the link is refused ("names a different server"; `pairDevice` re-checks it, and an unusable link never offers to sign out); a **debug build**
+honors `a`, `g` and `p` freely, for a demo or dev stack. A demo build therefore needs `-Pphotonvox.apiOrigin` (or Developer settings) for a typed
+code, and the gateway pin comes from the build or from a link.
+
+`a` is vox-api's origin (https; http only in debug builds; in a release build it must equal the configured one), `g` the gateway's wss URL (honored in **debug builds only**; a release build dials
+the gateway vox-api names, D9), `p` the gateway certificate's base64 SHA-256 SPKI pin. The app makes a Keystore key (`pv-device-...`), signs the
+pair string, `POST {origin}/devices/v1/pair` `{code, public_key, key_alg: 'ES256', platform: 'android', model, app_version, label, proof: {t, sig}}`
+and keeps the answer `{device_id, tenant_id, gateway_url, line}`: `device_id`, `tenant_id`, `user_key`, `api_origin`, `gateway_url`, `pin` in
+PVSecureStore (SECURE_KEYS), the device record `device:<tenant>:<user>` (alias), and `line` and `stay_connected`. Any failure deletes the key again.
+Sign out, a gateway `signed_out` (4410) and a lost key wipe: every call ended, Telecom told, session stopped, `deleteKey`, the record, `PVSecureStore.clear()`,
+`PVForeground.stop()`. 4401 is never a wipe ("not recognized", Try again); 4409 offers "Use it here".
+
+**System bars.** The app draws edge to edge (`edgeToEdgeEnabled`, and Android 15+ enforces it). React Native's `SafeAreaView` is a plain View on
+Android, so `react-native-safe-area-context` (below) measures the insets and `AppShell` applies them: the frame pads the status bar and cutout at
+the top and the sides; the tab bar adds the navigation bar's height to its own padding; the screens without a tab bar (call, Pair) pad the bottom
+instead. The screens carry no status-bar padding of their own. Jest checks the padding with injected metrics; how it looks on a 3-button or gesture
+phone is for the phone.
+
+**Screens** (system light/dark, 56 dp targets): Pair (+ an emergency button that only opens the dialer); Dialer (keypad, number field, parked-call
+picker); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up,
+timer, line label, the engine's notices, urgent ones for emergency calls); Recents (this session's calls, call back); People (presence by
+extension: names need a PhotonID token the device does not have); Settings (account, Stay connected, microphone, server fields, version, diagnostics,
+sign out). Paste is the text field's long-press (no clipboard module). **Stay connected:** `PVForeground.start/stop`; the client stays up in the
+background (otherwise it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
+
+**Dependencies added** (versions at least two weeks old): `@testing-library/react-native` 13.3.3 (dev; 14 needs a new renderer package) and
+`@react-native-community/netinfo` 12.0.1 (a native module, autolinked; its absence only slows network-change detection) and
+`react-native-safe-area-context` 5.9.1 (a native view, autolinked; the system-bar insets above; Jest uses the library's own mock, `jest.setup.js`).
+
+**Open issues for the lead and the other lanes** (J cannot fix them in its files):
+
+1. **App link:** `AndroidManifest.xml` needs a VIEW/BROWSABLE intent filter for scheme `photonvox`, host `pair` on `MainActivity` (`launchMode`
+   `singleTask` is set). Until then `Linking` never delivers a pairing link and a QR code does nothing.
+2. **Kotlin, blocking integration check:** `PVTelecom.startOutgoingCall` receives `number: 'emergency'` for a voip911 call. It must register the
+   connection without `placeCall` on a `tel:` emergency number, and must not look the label up as a phone number. Check on a phone with no SIM.
+3. **Ringback and ringtone:** `hub.tone` is published but nothing plays it (no audio asset or player in J's files): a call whose far end sends no
+   early media rings silently. The media or Telecom lane would play a short tone. Confirm early media on staging.
+4. **Permissions:** `requestPermissions()` can open the full-screen-intent settings page; the hub asks only when the microphone is not allowed (and
+   never during an emergency call). Grant everything once on first run (Settings, "Allow the microphone") before a demo.
+5. **DTMF:** react-native-webrtc 155 has no `RTCDTMFSender`, so digits go as the gateway's `dtmf` message and need the gateway to announce the
+   feature. Confirm on staging.
+6. **Paste:** there is no paste button (no clipboard module in the tree); the text fields' long-press pastes.
