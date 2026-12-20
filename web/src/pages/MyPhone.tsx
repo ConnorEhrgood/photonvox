@@ -8,7 +8,7 @@ import { useOrgPath, useTenant } from '../auth/TenantContext'
 import { ignoreNotFound } from '../api/client'
 import type { AppDevice, Line, MyDevice } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
-import { NOT_LINKED, NO_LINES_HERE, lineStateText } from '../calling/copy'
+import { LINE_CHECK_FAILED, NOT_LINKED, NOT_LINKED_ADMIN, NO_LINES_HERE, lineStateText } from '../calling/copy'
 import type { SessionView } from '../calling/hub'
 import { LineStatus, PhaseBadge } from '../components/LineStatus'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
@@ -20,18 +20,24 @@ const PLATFORM: Record<AppDevice['platform'], string> = { browser: 'Browser', de
 
 export function MyPhonePage() {
   const calling = useCalling()
-  const { current } = useTenant()
+  const { current, can } = useTenant()
   const tid = current!.id
   const hub = calling?.hub
   useEffect(() => { hub?.refresh(tid) }, [hub, tid])
   const load = calling?.lines[tid]
+  const notLinked = can('vox.phone.enroll') ? NOT_LINKED_ADMIN : NOT_LINKED
   return (
     <>
       <PageHeader title="My phone" />
       {!load || load.status === 'loading' ? <Loading what="your phone" />
-        : load.status === 'error' ? <ErrorText>{load.error}</ErrorText>
-        : load.status === 'none' ? <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : NOT_LINKED}</p></div>
-        : load.lines.length === 0 ? <div className="ph-empty"><p>{NOT_LINKED}</p></div>
+        : load.status === 'error' ? (
+          <div className="ph-empty">
+            <p>{LINE_CHECK_FAILED}</p>
+            <button type="button" className="ph-btn ph-btn-secondary" onClick={() => hub?.refresh(tid)}>Try again</button>
+          </div>
+        )
+        : load.status === 'none' ? <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : notLinked}</p></div>
+        : load.lines.length === 0 ? <div className="ph-empty"><p>{notLinked}</p></div>
         : (
           <section aria-label="Your lines" className="pv-lines">
             {load.lines.map((l) => <MyLine key={l.user} line={l} s={(calling as Calling).sessions.find((s) => s.tenantId === tid && s.line.user === l.user)} />)}

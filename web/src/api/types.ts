@@ -228,7 +228,10 @@ export interface Dashboard {
 /** Why a device cannot use a line, or `ready` (app/devices.py line_state, in that order). */
 export type LineState = 'ready' | 'not_published' | 'adopted' | 'no_credential' | 'no_gateway'
 
-/** One of your phone lines (GET /tenants/{tid}/me/lines → {lines}, by user key), from the published version. Only lines at sites your access
+/** GET /tenants/{tid}/me/lines → `{lines, gateway}`: `gateway`, whether the organization's phone system offers the app at all, is told to a
+ *  person with no line too.
+ *
+ *  One of your phone lines (`lines`, by user key), from the published version. Only lines at sites your access
  *  reaches are listed. A user no longer published has no extension, name or site (and `ring` is then `everywhere`). `device_url` is where a
  *  device connects, only while the line is `ready` (the instance's gateway; set-gateway always writes it). */
 export interface Line {

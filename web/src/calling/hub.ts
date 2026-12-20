@@ -78,8 +78,9 @@ export interface SessionView {
   error?: string
 }
 
-/** `none`: no lines are read in this organization (partner staff and other grants that are not direct hold none, D7). */
-export type LinesLoad = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ok'; lines: Line[] } | { status: 'none' }
+/** `none`: no lines are read in this organization (partner staff and other grants that are not direct hold none, D7). `gateway`: the
+ *  organization's phone system offers the app and the browser softphone at all (an older API says nothing: then it does not). */
+export type LinesLoad = { status: 'loading' } | { status: 'error'; error: string } | { status: 'ok'; lines: Line[]; gateway: boolean } | { status: 'none' }
 
 export interface Snapshot {
   /** Your lines, by organization id. */
@@ -514,9 +515,15 @@ export class Hub {
     this.changed()
     let got: LinesLoad
     try {
-      got = { status: 'ok', lines: (await api.get<{ lines: Line[] }>(`/tenants/${tenantId}/me/lines`)).lines }
+      const r = await api.get<{ lines: Line[]; gateway?: boolean }>(`/tenants/${tenantId}/me/lines`)
+      // An API that does not say (older than the field) is taken at what its lines show: a ready line means the app is offered.
+      got = { status: 'ok', lines: r.lines, gateway: r.gateway ?? r.lines.some((l) => l.state === 'ready') }
     } catch (e) {
-      got = { status: 'error', error: message(e) }
+      // A failed refresh keeps what was last read (the Calls tab and the lines do not vanish with one network blip or a restarting API), but
+      // not when the API refused: that says the person's access changed, and the old answer would only hide it.
+      const before = this.lines.get(tenantId)
+      const refused = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
+      got = before?.status === 'ok' && !refused ? before : { status: 'error', error: message(e) }
     }
     if (this.loads.get(tenantId) === n) this.reading.delete(tenantId)
     if (this.loads.get(tenantId) !== n || !this.attached || !this.lines.has(tenantId)) return // a newer load, or gone meanwhile

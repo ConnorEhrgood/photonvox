@@ -52,7 +52,7 @@ def test_sites_follow_the_grant_scope(client, world):
     names = lambda who: [s["name"] for s in client.get(f"/tenants/{world.a}/sites", headers=auth(who)).json()]
     assert names("a-owner") == ["Annex", "Main office"]
     assert names("a-admin-s1") == ["Main office"]
-    assert names("a-user-s2") == ["Annex"]
+    assert client.get(f"/tenants/{world.a}/sites", headers=auth("a-user-s2")).status_code == 403     # a plain user has no list of the sites' addresses
     assert names("tech") == ["Annex", "Main office"]
 
 

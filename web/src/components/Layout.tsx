@@ -14,8 +14,11 @@ import { OpenBadge, useOpenProblems } from './Problems'
 /** "Manage organization": people, sites and products are managed in the PhotonID directory app, not here. */
 export const DIRECTORY_URL = config.directoryAppUrl
 
-/** Someone who works on more than one customer: an integrator (partner staff), or Photon staff acting as one. They get the Customers list first. */
-export const isIntegrator = (tenants: { source: string }[]): boolean => tenants.length > 1 || tenants.some((t) => t.source === 'partner')
+/** Someone who works on more than one customer: an integrator (partner staff), or Photon staff acting as one. They get the Customers list first.
+ *  Several organizations of one's own, in none of which one administers anything (only `user`), are not that: the organization switcher is
+ *  all they need. */
+export const isIntegrator = (tenants: { source: string; role?: string }[]): boolean =>
+  tenants.some((t) => t.source === 'partner') || (tenants.length > 1 && tenants.some((t) => t.role !== 'user'))
 
 export function Layout() {
   const { me, signOut, source } = useAuth()
@@ -32,6 +35,23 @@ export function Layout() {
   const hub = calling?.hub
   const tid = current?.id
   useEffect(() => { if (tid) hub?.refresh(tid) }, [hub, tid, pathname])
+  // Someone with only their own phone here (no part of the phone system to look after): the softphone and My phone, nothing else. They keep
+  // the suite's app switcher only if another product is open to them (roles are per product: a user here may run something else), which the
+  // directory says once per organization; they never get "Manage organization".
+  const plain = !!current && !can('vox.phone_system.view') && settingsTabs(can).length === 0
+  const orgKey = current ? current.slug || current.id : ''
+  const [elsewhere, setElsewhere] = useState('')
+  useEffect(() => {
+    if (!plain || !orgKey) return
+    let live = true
+    void (async () => {
+      try {
+        const d = await loadApps(config.directoryApiUrl, await source.getAccessToken(), orgKey)
+        if (live && d.apps.some((a) => a.key !== 'vox' && a.state === 'open')) setElsewhere(orgKey)
+      } catch { /* the directory is not answering: no switcher until it does */ }
+    })()
+    return () => { live = false }
+  }, [plain, orgKey, source])
   // Signing out leaves the page for PhotonID, which would cut a 911 call (D15): it waits until the call ends. Ordinary calls are hung up
   // cleanly first, so the other party is not left on a silent line.
   const [signOutAsked, setSignOutAsked] = useState(false)
@@ -66,9 +86,10 @@ export function Layout() {
   // It stays in the account menu for an admin whose own lines are here (a direct member: partner staff hold none, D7): their devices and
   // Sign out are there.
   const myPhone = !!current && current.source === 'direct' && can('vox.self.manage') && !trimmed.some((i) => i.to === at('/my-phone'))
-  // Calls (the browser softphone, docs/A1-PLAN.md §13.2) only where this organization has a line a device can use now. It is kept out of
-  // the trimming above: admins make calls too. It goes after the Dashboard, or first.
-  if (current && can('vox.self.manage') && calling?.callable(current.id)) {
+  // Calls (the browser softphone, docs/A1-PLAN.md §13.2) wherever this organization offers the app at all (its phone system has a gateway):
+  // every direct member sees it, and the page says what their own line still needs, rather than the tab coming and going with their line.
+  // It is kept out of the trimming above: admins make calls too. It goes after the Dashboard, or first.
+  if (current && current.source === 'direct' && can('vox.self.manage') && calling?.hasGateway(current.id)) {
     trimmed.splice(trimmed[0]?.to === at('') ? 1 : 0, 0, { to: at('/calls'), label: 'Calls', icon: 'calls' })
   }
   const groups: NavGroup[] = [{ items: trimmed.map(({ cap: _cap, ...i }) => i) }]
@@ -82,7 +103,7 @@ export function Layout() {
     <AppShell
       product="PhotonVox"
       home={trimmed[0]?.to ?? '/'}
-      apps={current ? {
+      apps={current && (!plain || elsewhere === orgKey) ? {
         current: 'vox', homeUrl: 'https://account.photonind.com/',
         load: async () => loadApps(config.directoryApiUrl, await source.getAccessToken(), current.slug || current.id, siteMatch?.params.siteSlug ?? null),
         // the list is asked for once per organization and site, not again at every re-render (load is a new function each time)
@@ -112,7 +133,7 @@ export function Layout() {
         detail: me?.email && me.email !== who ? me.email : undefined,
         actions: [
           ...(myPhone ? [{ label: 'My phone', to: at('/my-phone') }] : []),
-          { label: 'Manage organization', onClick: () => window.open(DIRECTORY_URL, '_blank', 'noopener') },
+          ...(plain ? [] : [{ label: 'Manage organization', onClick: () => window.open(DIRECTORY_URL, '_blank', 'noopener') }]),
           { label: 'Sign out', onClick: leave },
         ],
       }}

@@ -14,6 +14,7 @@ from tests.api.conftest import auth, pull
 T = "/tenants/{tenant_id}"
 # Routes that let a site-limited person in, and how each keeps to their sites.
 SITE_AWARE = {
+    ("GET", T + "/sites"): "only the sites their grant reaches, with addresses: for people who may view the phone system, never a plain user",
     ("GET", T + "/phone-system"): "the document, read whole (the builder needs it); every change is checked per site",
     ("PUT", T + "/phone-system/draft"): "policy.refusal with the sites where the person may build",
     ("GET", T + "/phone-system/call-rules"): "the people at the sites where the person may view (the organization's default and each site's, as the document has them)",
@@ -117,11 +118,19 @@ def test_every_route_is_organization_wide_or_says_how_it_keeps_to_sites(client, 
     assert org_wide >= 4          # creating the phone system and the PhotonEntry tokens at least
 
 
+def test_a_plain_user_cannot_list_the_organizations_sites_and_street_addresses(client, fake, world):
+    """A user (softphone and their own phone) has no use for the organization's street addresses: the site list is for people who may view
+    the phone system. Their own line carries its site's id, and the directory its name."""
+    assert client.get(f"/tenants/{world.a}/sites", headers=auth("a-user")).status_code == 403
+    assert client.get(f"/tenants/{world.a}/sites", headers=auth("a-user-s2")).status_code == 403
+    assert {s["id"] for s in client.get(f"/tenants/{world.a}/sites", headers=auth("a-admin")).json()} == {world.a1, world.a2}
+
+
 def test_a_mixed_grant_sees_and_builds_only_where_its_site_limited_role_reaches(client, fake, world):
     """A site-limited admin who is a whole-organization user: their reach is every site, but they may see the phone system's sites and members
     only where they are admin."""
     _mixed(fake, world)
     sites = {s["id"] for s in client.get(f"/tenants/{world.a}/sites", headers=auth("a-mixed")).json()}
-    assert sites == {world.a1, world.a2}                       # they reach every site (as a user) ...
+    assert sites == {world.a1, world.a2}                       # they reach every site (as an admin at one, a user at the other) ...
     members = {m["name"] for m in client.get(f"/tenants/{world.a}/members", headers=auth("a-mixed")).json()}
     assert "A User S2" not in members and "A Admin S1" in members     # ... but see members only where they may (a1)

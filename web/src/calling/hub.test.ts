@@ -452,8 +452,45 @@ describe('the hub, less often', () => {
     await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
     lines = []
     hub.refresh('t1')
-    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [], gateway: false }))
     expect(session()).toBeDefined()
+  })
+})
+
+describe('what a failed or older answer does to the lines', () => {
+  it('a failed refresh keeps the lines already read when the network or the server failed, and not when the API refused', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase } = start(f, [LINE], [OWNER], {})
+    await waitFor(() => expect(phase()).toBe('available'))
+    const before = hub.getSnapshot().lines.t1
+    expect(before).toMatchObject({ status: 'ok', lines: [LINE] })
+    let fail: unknown = new ApiError(0, 'Can’t reach the server. Check your connection and try again.')
+    ;(hub as unknown as { api: Api }).api = { get: async () => { throw fail } } as unknown as Api
+    hub.refresh('t1')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hub.getSnapshot().lines.t1).toEqual(before)                       // the network: what was read stays
+    fail = new ApiError(503, 'Unavailable')
+    hub.refresh('t1')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(hub.getSnapshot().lines.t1).toEqual(before)                       // the server: stays
+    fail = new ApiError(403, 'Not allowed')
+    hub.refresh('t1')
+    await waitFor(() => expect(hub.getSnapshot().lines.t1?.status).toBe('error'))   // the API refused: access changed, the old answer is not kept
+  })
+
+  it('an API that does not say whether the app is offered is taken at what its lines show', async () => {
+    const f = fakeCalling()
+    f.enrolled('t1', 'u-ada')
+    const { hub, phase } = start(f, [LINE], [OWNER], {})
+    await waitFor(() => expect(phase()).toBe('available'))
+    const answer = (lines: Line[]) => { ;(hub as unknown as { api: Api }).api = { get: async () => ({ lines }) } as unknown as Api }
+    answer([LINE])
+    hub.refresh('t1')
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [LINE], gateway: true }))     // a ready line: offered
+    answer([])
+    hub.refresh('t1')
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [], gateway: false }))
   })
 })
 
@@ -807,15 +844,15 @@ describe('a call is never left without its controls (review fixes, 2026-12-12)',
     await waitFor(() => expect(session()!.calls[0]?.state).toBe('active'))
     lines = []
     hub.refresh('t1')
-    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [], gateway: false }))
     const late = f.gateway.ring({ number: '+17245550123' }) // a closing session only finishes its calls: a new one is declined busy
     await waitFor(() => expect(sent(f, 'decline')).toEqual([{ call_id: late, reason: 'busy' }]))
     lines = [LINE]
     hub.refresh('t1') // back: it stays when the call ends
-    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [LINE] }))
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [LINE], gateway: true }))
     lines = []
     hub.refresh('t1')
-    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [] }))
+    await waitFor(() => expect(hub.getSnapshot().lines.t1).toEqual({ status: 'ok', lines: [], gateway: false }))
     expect(session()).toBeDefined()
     f.gateway.bye(id)
     await waitFor(() => expect(session()).toBeUndefined())

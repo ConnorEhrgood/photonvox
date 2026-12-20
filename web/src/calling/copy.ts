@@ -8,7 +8,15 @@ import type { BrowserInfo } from './deps'
 import type { LiveCall, Phase } from './hub'
 
 export const NOT_LINKED = 'Your PhotonVox phone isn’t set up yet. Ask your admin to link your account to your extension.'
-export const NOT_CALLABLE = 'Calling from the browser isn’t available for this line yet.'
+/** For someone who can link people to extensions themselves (an admin): the advice is not "ask your admin". */
+export const NOT_LINKED_ADMIN = 'Your PhotonVox phone isn’t set up yet. Link your account to your extension on the Users page.'
+/** The organization's phone system does not offer the app or the browser softphone at all (no gateway). The Calls tab is not shown then; this is
+ *  for someone who opens the page by its address. */
+export const NOT_OFFERED = 'Calling from the browser isn’t available for your organization yet.'
+/** The first read of the person's lines failed (a later failed read keeps what was read). */
+export const LINE_CHECK_FAILED = 'We couldn’t check your phone line right now.'
+/** A line that says `ready` but has nowhere to connect: the gateway's address is missing from the phone system's app settings. */
+export const NOT_SET_UP = 'Calling from the browser isn’t set up for your line yet. Ask your admin to check the phone system’s app settings.'
 /** A partner's or other access that is not direct holds no line here (D7). */
 export const NO_LINES_HERE = 'You have access to this organization through a partner, so no PhotonVox phone here is yours.'
 export const SETUP = 'Make and take calls in this browser.'
@@ -24,12 +32,12 @@ export function setupMore(ring: Ring): string {
 export const SETTING_UP_ELSEWHERE = 'Calls are being turned on for this line in another tab. Finish there, then come back.'
 /** Why a listed line cannot be used from the browser (GET /me/lines `state`; a `ready` line has a session and says more). */
 export const LINE_STATE: Record<Exclude<LineState, 'ready'>, string> = {
-  not_published: 'This line isn’t on the published phone system any more. Ask your admin about it.',
-  adopted: NOT_CALLABLE,
-  no_gateway: NOT_CALLABLE,
-  no_credential: 'Calling from the browser isn’t available for this line until your admin publishes the phone system again.',
+  not_published: 'Your line was taken off the phone system, so calls can’t be made from here. Ask your admin about it.',
+  adopted: 'Your organization’s phone system doesn’t offer calling from the browser yet.',
+  no_gateway: NOT_OFFERED,
+  no_credential: 'Calling from the browser isn’t ready for your line yet. Your admin needs to publish the phone system; it will start working then.',
 }
-export const lineStateText = (s: LineState): string => (s === 'ready' ? NOT_CALLABLE : LINE_STATE[s])
+export const lineStateText = (s: LineState): string => (s === 'ready' ? NOT_SET_UP : LINE_STATE[s])
 /** The most active devices a line may have (vox-api's devices.MAX_DEVICES_PER_LINE; src/api/devices.test.ts holds it to it). */
 export const MAX_DEVICES_PER_LINE = 10
 /** POST /me/devices answered 409 too_many_devices. vox-api's own sentence ("Sign one out first") counts phones an admin paired, which no
@@ -85,6 +93,8 @@ export const BADGE: Record<Phase, ['ok' | 'info' | 'warning' | 'error', string]>
 
 /** What a phase means, under the badge; empty where the badge says it all. */
 export const PHASE_TEXT: Partial<Record<Phase, string>> = {
+  loading: 'Getting your line ready…',
+  line_unavailable: 'Your line isn’t available right now. It comes back on its own.',
   connecting: 'Connecting to the phone system…',
   reconnecting: 'The connection dropped. Reconnecting; calls in progress keep going if they can.',
   offline: 'Can’t reach the phone system. Trying again.',

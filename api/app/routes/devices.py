@@ -146,6 +146,15 @@ def _read_published(tenant_id: uuid.UUID) -> Optional[Published]:
         return _published(s, tenant_id)
 
 
+def _offers_app(tenant_id: uuid.UUID) -> bool:
+    """Whether the organization's phone system has a gateway (the app is offered): the instance row alone, not the published document and the
+    engine secrets `_read_published` loads: that is what a person with no line, or an admin clicking through pages, needs to know."""
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tenant_id)).scalar_one_or_none()
+        instance = s.get(PbxInstance, ps.instance_id) if ps is not None else None
+        return instance is not None and service.serves_apps(instance)
+
+
 def _line(pub: Optional[Published], user_key: str) -> Tuple[Optional[User], devices.Line]:
     user = pub.doc.users.get(user_key) if pub is not None and pub.doc is not None else None
     return user, devices.Line(published=user is not None, adopted=pub is not None and pub.ps.adoption is not None,
@@ -290,7 +299,9 @@ def my_lines(ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = Depend
         if state == "ready":
             out["device_url"] = _device_url(pub)
         lines.append(out)
-    return {"lines": lines}
+    # `gateway`: this organization's phone system has a gateway, so the app and the browser softphone are offered here at all (A1 lands
+    # dormant without one). It lets the page say "not offered yet" apart from "you have no line yet"; it shows nothing of any other person.
+    return {"lines": lines, "gateway": service.serves_apps(pub.instance) if pub is not None else _offers_app(ctx.tenant_id)}
 
 
 @tenant.get("/me/directory")

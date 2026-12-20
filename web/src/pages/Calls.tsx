@@ -10,7 +10,7 @@ import { useTenant } from '../auth/TenantContext'
 import type { DirectoryEntry } from '../api/types'
 import { useCalling, type Calling } from '../calling/CallingProvider'
 import {
-  NOT_CALLABLE, NOT_LINKED, NO_LINES_HERE, PRESENCE, PRESENCE_STALE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
+  LINE_CHECK_FAILED, NOT_LINKED, NOT_LINKED_ADMIN, NOT_OFFERED, NO_LINES_HERE, PRESENCE, PRESENCE_STALE, PRESENCE_UNAVAILABLE, PRESENCE_WAITING, ago, endText, lineStateText, noticeText, showNumber,
   stateText, who,
 } from '../calling/copy'
 import { isAnswered, isEmergencyNumber, type DialOutcome, type LiveCall, type SessionView } from '../calling/hub'
@@ -60,7 +60,7 @@ const named = (c: LiveCall, names: Record<string, string>, tid: string): LiveCal
 export function CallsPage() {
   const calling = useCalling()
   const { api } = useAuth()
-  const { current } = useTenant()
+  const { current, can } = useTenant()
   const tid = current!.id
   const hub = calling?.hub
   useEffect(() => { hub?.refresh(tid) }, [hub, tid])
@@ -79,6 +79,9 @@ export function CallsPage() {
   const history = calling.sessions.flatMap((s) => s.history).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 50).map((c) => named(c, names, tid))
   const dialable = sessions.filter((s) => s.deviceId !== undefined && DIALABLE.has(s.phase))
   const lines = load?.status === 'ok' ? load.lines : []
+  // Lines that cannot be used from the browser now, each with its own reason (the ones that can have a card of their own below).
+  const busy = sessions.length > 0 || live.length > 0       // a call or a line in use: no banner about the line above it
+  const unusable = lines.filter((l) => !(l.state === 'ready' && l.device_url))
   const presence = sessions.find((s) => s.presence !== undefined && s.features.presence)?.presence
   const pickerCall = picker && live.find((c) => c.id === picker.call)
   const people = directory.data?.people ?? []
@@ -92,10 +95,20 @@ export function CallsPage() {
       )}
       {(!load || load.status === 'loading') && <Loading what="your line" />}
       {load?.status === 'none' && <div className="ph-empty"><p>{current!.source === 'partner' ? NO_LINES_HERE : NOT_LINKED}</p></div>}
-      {load?.status === 'error' && <ErrorText>{load.error}</ErrorText>}
-      {load?.status === 'ok' && lines.length === 0 && <div className="ph-empty"><p>{NOT_LINKED}</p></div>}
-      {load?.status === 'ok' && lines.length > 0 && sessions.length === 0 && live.length === 0 && (
-        <div className="ph-empty"><p>{lines.every((l) => l.state === lines[0].state) ? lineStateText(lines[0].state) : NOT_CALLABLE}</p></div>
+      {load?.status === 'error' && (
+        <div className="ph-empty">
+          <p>{LINE_CHECK_FAILED}</p>
+          <button type="button" className="ph-btn ph-btn-secondary" onClick={() => hub?.refresh(tid)}>Try again</button>
+        </div>
+      )}
+      {load?.status === 'ok' && !load.gateway && !busy && <div className="ph-empty"><p>{NOT_OFFERED}</p></div>}
+      {load?.status === 'ok' && load.gateway && lines.length === 0 && !busy && <div className="ph-empty"><p>{can('vox.phone.enroll') ? NOT_LINKED_ADMIN : NOT_LINKED}</p></div>}
+      {load?.status === 'ok' && load.gateway && unusable.length > 0 && (
+        <div className="ph-empty">
+          {unusable.map((l) => (
+            <p key={l.user}>{lines.length > 1 && l.name && <strong>{l.name}{l.extension ? ` (${l.extension})` : ''}: </strong>}{lineStateText(l.state)}</p>
+          ))}
+        </div>
       )}
       {(sessions.length > 0 || live.length > 0) && (
         <div className="pv-calls">

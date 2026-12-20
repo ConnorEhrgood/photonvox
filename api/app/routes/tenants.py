@@ -38,7 +38,9 @@ def get_tenant(ctx: Ctx = Depends(tenant_ctx), db: Session = Depends(get_db)) ->
 
 
 @router.get("/sites")
-def list_sites(ctx: Ctx = Depends(tenant_ctx), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+def list_sites(ctx: Ctx = Depends(require("vox.phone_system.view", sites=True)), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    """The sites the person reaches, with their addresses: for the people who look after the phone system. A plain user (softphone and their
+    own phone only) has no use for the organization's street addresses; their own line carries its site's id and the directory its name."""
     return [{"id": str(s.id), "slug": s.slug, "name": s.name, "address": s.address, "timezone": s.timezone} for s in visible_sites(db, ctx)]
 
 

@@ -33,8 +33,11 @@ export interface Calling extends Snapshot {
   hub: Hub
   /** The sessions of one organization's lines. */
   sessionsOf(tenantId: string): SessionView[]
-  /** The organization has a line a device can use now (the Calls item in the sidebar). */
+  /** The organization has a line a device can use now. */
   callable(tenantId: string): boolean
+  /** The organization's phone system offers the app and the browser softphone at all (the Calls item in the sidebar: every member sees it
+   *  then, and the page says what their own line still needs). False while loading, and where nothing is read (partner staff). */
+  hasGateway(tenantId: string): boolean
 }
 
 /** The softphone's state, or null outside a CallingProvider (or while the development fake loads). */
@@ -48,6 +51,10 @@ export function useCalling(): Calling | null {
     callable: (t) => {
       const l = snap.lines[t]
       return l?.status === 'ok' && l.lines.some((x) => x.state === 'ready' && !!x.device_url)
+    },
+    hasGateway: (t) => {
+      const l = snap.lines[t]
+      return l?.status === 'ok' && l.gateway
     },
   }
 }

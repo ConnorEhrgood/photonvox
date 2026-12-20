@@ -47,7 +47,7 @@ const keys = (o: object): string[] => Object.keys(o).sort()
 
 describe('each answer has exactly the keys its handler writes', () => {
   it.each([
-    ['my_lines', 'GET /tenants/{tid}/me/lines', ['lines', ...KEYS.line]],
+    ['my_lines', 'GET /tenants/{tid}/me/lines', ['lines', 'gateway', ...KEYS.line]],
     ['my_directory', 'GET /tenants/{tid}/me/directory', ['people', ...KEYS.directoryEntry]],
     ['enroll_device', 'POST /tenants/{tid}/me/devices', [...KEYS.enrolled, ...KEYS.enrolledLine]],
     ['my_devices', 'GET /me/devices', ['devices', ...KEYS.myDevice.filter((k) => !KEYS.device.includes(k))]],

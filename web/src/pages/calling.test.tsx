@@ -32,7 +32,7 @@ function app(route: string, o: { f?: FakeCalling; lines?: Line[]; me?: ReturnTyp
   if (o.enrolled !== false && !o.f) f.enrolled('t1', 'u-bo', DEVICE_ID)
   const r = renderApp(<App calling={f.deps} />, {
     route, me: o.me ?? meWith(USER), bare: true,
-    routes: { 'GET /tenants/t1/me/lines': { lines: o.lines ?? [LINE] }, 'GET /tenants/t1/me/directory': DIRECTORY, ...o.routes },
+    routes: { 'GET /tenants/t1/me/lines': { lines: o.lines ?? [LINE], gateway: true }, 'GET /tenants/t1/me/directory': DIRECTORY, ...o.routes },
   })
   return { ...r, f }
 }
@@ -42,31 +42,80 @@ const available = () => screen.findByText('Available', {}, { timeout: 3000 })
 const call = (name = 'Dana Whitfield') => screen.findByRole('article', { name: `Call with ${name}` }, { timeout: 3000 })
 
 describe('who sees calling', () => {
-  it('a user with a line a device can use gets Calls in the sidebar', async () => {
+  it('where the app is offered, every member gets Calls in the sidebar, with a line or not', async () => {
     app('/org/t1/my-phone')
     expect(await screen.findByRole('link', { name: /Calls/ })).toBeInTheDocument()
     expect(nav()).toEqual(['Calls', 'My phone'])
   })
 
-  it('no Calls without a line, or with a line no device can use yet', async () => {
+  it('with no line yet, Calls and My phone both say so, and Calls is still in the sidebar', async () => {
     const { calls } = app('/org/t1/my-phone', { lines: [] })
     await waitFor(() => expect(calls.some((c) => c.path === '/tenants/t1/me/lines')).toBe(true))
     expect(await screen.findByText(/Your PhotonVox phone isn’t set up yet/)).toBeInTheDocument()
-    expect(nav()).toEqual(['My phone'])
+    expect(nav()).toEqual(['Calls', 'My phone'])
+    await userEvent.click(screen.getByRole('link', { name: /Calls/ }))
+    expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    expect(await screen.findByText(/Your PhotonVox phone isn’t set up yet/)).toBeInTheDocument()
   })
 
-  it('a line that is not callable says so on My phone, and gets no Calls item', async () => {
-    app('/org/t1/my-phone', { lines: [{ ...LINE, state: 'no_gateway', device_url: undefined }] })
-    expect(await screen.findByText('Calling from the browser isn’t available for this line yet.')).toBeInTheDocument()
-    expect(nav()).toEqual(['My phone'])
+  it('someone who can link people to extensions (an admin) is told to link themselves, not to ask their admin', async () => {
+    app('/org/t1/calls', { me: meWith(OWNER), lines: [] })
+    expect(await screen.findByText('Your PhotonVox phone isn’t set up yet. Link your account to your extension on the Users page.')).toBeInTheDocument()
+    expect(screen.queryByText(/Ask your admin to link/)).toBeNull()
+  })
+
+  it('My phone, when the first read of the lines fails, says so in plain words with a way to try again', async () => {
+    let fail = true
+    const { calls } = app('/org/t1/my-phone', { routes: { 'GET /tenants/t1/me/lines': () => { if (fail) throw new Error('boom'); return { lines: [LINE], gateway: true } } } })
+    expect(await screen.findByText('We couldn’t check your phone line right now.')).toBeInTheDocument()
+    expect(screen.queryByText('boom')).toBeNull()
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText('We couldn’t check your phone line right now.')).toBeNull())
+    expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('a line that is not callable says why on My phone, and Calls stays in the sidebar', async () => {
+    app('/org/t1/my-phone', { lines: [{ ...LINE, state: 'adopted', device_url: undefined }] })
+    expect(await screen.findByText('Your organization’s phone system doesn’t offer calling from the browser yet.')).toBeInTheDocument()
+    expect(nav()).toEqual(['Calls', 'My phone'])
   })
 
   it('Calls, with no line a device can use, says why in the lines’ own words', async () => {
     const { unmount } = app('/org/t1/calls', { enrolled: false, lines: [{ ...LINE, state: 'no_credential', device_url: undefined }] })
-    expect(await screen.findByText('Calling from the browser isn’t available for this line until your admin publishes the phone system again.')).toBeInTheDocument()
+    expect(await screen.findByText('Calling from the browser isn’t ready for your line yet. Your admin needs to publish the phone system; it will start working then.')).toBeInTheDocument()
     unmount()
-    app('/org/t1/calls', { enrolled: false, lines: [API.LINE_NOT_PUBLISHED, { ...LINE, state: 'no_gateway', device_url: undefined }] })
-    expect(await screen.findByText('Calling from the browser isn’t available for this line yet.')).toBeInTheDocument()
+    app('/org/t1/calls', { enrolled: false, lines: [API.LINE_NOT_PUBLISHED, { ...LINE, user: 'u-two', state: 'adopted', device_url: undefined }] })
+    expect(await screen.findByText('Your line was taken off the phone system, so calls can’t be made from here. Ask your admin about it.')).toBeInTheDocument()
+    expect(screen.getByText('Bo User (201):')).toBeInTheDocument()       // each line with a name says whose it is
+    expect(screen.getByText('Your organization’s phone system doesn’t offer calling from the browser yet.')).toBeInTheDocument()
+    cleanup()
+    app('/org/t1/calls', { enrolled: false, lines: [{ ...LINE, device_url: undefined }] })      // ready, but nowhere to connect
+    expect(await screen.findByText('Calling from the browser isn’t set up for your line yet. Ask your admin to check the phone system’s app settings.')).toBeInTheDocument()
+  })
+
+  it('where the organization offers no app at all, there is no Calls item, and the page says so by its address', async () => {
+    app('/org/t1/my-phone', { routes: { 'GET /tenants/t1/me/lines': { lines: [], gateway: false } } })
+    await screen.findByRole('heading', { name: 'My phone' })
+    expect(nav()).toEqual(['My phone'])
+    cleanup()
+    app('/org/t1/calls', { routes: { 'GET /tenants/t1/me/lines': { lines: [{ ...LINE, state: 'no_gateway', device_url: undefined }], gateway: false } } })
+    expect(await screen.findByText('Calling from the browser isn’t available for your organization yet.')).toBeInTheDocument()
+  })
+
+  it('a first read of the lines that fails says so in plain words, with a way to try again; a later failed read keeps what was read', async () => {
+    let fail = true
+    const { calls } = app('/org/t1/calls', { routes: { 'GET /tenants/t1/me/lines': () => { if (fail) throw new Error('boom'); return { lines: [LINE], gateway: true } } } })
+    expect(await screen.findByText('We couldn’t check your phone line right now.')).toBeInTheDocument()
+    expect(screen.queryByText('boom')).toBeNull()
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThanOrEqual(2))
+    await waitFor(() => expect(screen.queryByText('We couldn’t check your phone line right now.')).toBeNull())
+    fail = true
+    await userEvent.click(screen.getByRole('link', { name: /My phone/ }))
+    await screen.findByRole('heading', { name: 'My phone' })
+    expect(nav()).toContain('Calls')
   })
 
   it('an admin keeps the Dashboard first and gets Calls right after it (no My phone)', async () => {
@@ -129,7 +178,7 @@ describe('setting up a browser', () => {
   it('a refusal that says the line changed (its link moved) reads the lines again, and the page shows what is true now', async () => {
     let lines = [LINE]
     const { calls } = app('/org/t1/calls', { enrolled: false, routes: {
-      'GET /tenants/t1/me/lines': () => ({ lines }),
+      'GET /tenants/t1/me/lines': () => ({ lines, gateway: true }),
       'POST /tenants/t1/me/devices': () => { lines = []; return API.response(API.REFUSED.not_linked) },
     } })
     await userEvent.click(await screen.findByRole('button', { name: 'Turn on calls' }))
@@ -465,8 +514,8 @@ describe('My phone', () => {
     app('/org/t1/my-phone', { enrolled: false, lines: [{ ...API.LINE_NOT_PUBLISHED, user: 'u-old' }, { ...LINE, user: 'u-new', state: 'no_credential', device_url: undefined }],
       routes: { 'GET /me/devices': { devices: [] } } })
     expect(await screen.findByText('A line no longer on the phone system')).toBeInTheDocument()
-    expect(screen.getByText('This line isn’t on the published phone system any more. Ask your admin about it.')).toBeInTheDocument()
-    expect(screen.getByText('Calling from the browser isn’t available for this line until your admin publishes the phone system again.')).toBeInTheDocument()
+    expect(screen.getByText('Your line was taken off the phone system, so calls can’t be made from here. Ask your admin about it.')).toBeInTheDocument()
+    expect(screen.getByText('Calling from the browser isn’t ready for your line yet. Your admin needs to publish the phone system; it will start working then.')).toBeInTheDocument()
   })
 })
 
@@ -689,7 +738,7 @@ describe('more of the softphone', () => {
 
   it('a development build with VITE_FAKE_CALLING loads the fake (and the page waits for it)', async () => {
     vi.stubEnv('VITE_FAKE_CALLING', '1')
-    renderApp(<App />, { route: '/org/t1/calls', me: meWith(USER), bare: true, routes: { 'GET /tenants/t1/me/lines': { lines: [LINE] } } })
+    renderApp(<App />, { route: '/org/t1/calls', me: meWith(USER), bare: true, routes: { 'GET /tenants/t1/me/lines': { lines: [LINE], gateway: true } } })
     // The fake's module loads while the sign-in does (the provider sits above it); then the fake, against the build's own (empty) gateway list.
     expect(await screen.findByText('Calling isn’t available in this build.')).toBeInTheDocument()
   })
@@ -769,7 +818,7 @@ describe('the softphone after review', () => {
     f.enrolled('t2', 'u-bo2', '6a9e2f14-3b7c-4d18-a5e0-0000000000b2', URL2)
     const L2: Line = { ...LINE, phone_system_id: 'ps2', user: 'u-bo2', extension: '301', name: 'Bo Elsewhere', device_url: URL2 }
     renderApp(<App calling={deps} />, { route: '/org/t2/calls', me: meWith(USER, { ...USER, id: 't2', name: 'Birch Co' }), bare: true, routes: {
-      'GET /tenants/t1/me/lines': { lines: [LINE] }, 'GET /tenants/t2/me/lines': { lines: [L2] },
+      'GET /tenants/t1/me/lines': { lines: [LINE], gateway: true }, 'GET /tenants/t2/me/lines': { lines: [L2], gateway: true },
       'GET /tenants/t1/me/directory': DIRECTORY, 'GET /tenants/t2/me/directory': { people: [] },
     } })
     await waitFor(() => expect(g2.connected && f.gateway.connected).toBe(true), { timeout: 3000 })
@@ -809,7 +858,7 @@ describe('the softphone after review', () => {
     const source = new FakeSource()
     source.supportsPaste = false // production: signed out means straight to PhotonID
     renderApp(<App calling={f.deps} />, { route: '/org/t1/calls', me: meWith(USER), bare: true, source, routes: {
-      'GET /tenants/t1/me/lines': { lines: [LINE] }, 'GET /tenants/t1/me/directory': DIRECTORY,
+      'GET /tenants/t1/me/lines': { lines: [LINE], gateway: true }, 'GET /tenants/t1/me/directory': DIRECTORY,
       'GET /me/devices': () => new Response('{}', { status: 401 }), // PhotonID refused the renewal: the session ended
     } })
     await available()
@@ -912,28 +961,30 @@ describe('the softphone against P2 and P3 as built', () => {
     expect(within(row('New Hire')).getByText('Publish first')).toBeInTheDocument()
   })
 
-  it('an admin who links themselves gets Calls at once, without a reload', async () => {
+  it('an admin who links themselves has their line read again at once, without a reload (Calls is there all along)', async () => {
     let lines: Line[] = []
-    users(meWith(OWNER), {
-      'GET /tenants/t1/me/lines': () => ({ lines }),
+    const { calls } = users(meWith(OWNER), {
+      'GET /tenants/t1/me/lines': () => ({ lines, gateway: true }),
       'PUT /tenants/t1/phone-system/users/u-ada/link': () => { lines = [{ ...LINE, user: 'u-ada', name: 'Ada Front', extension: '100' }]; return LINKED('u-ada', 'p1') },
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Manage the PhotonVox app for Ada Front' }))
     const dialog = await screen.findByRole('dialog')
-    expect(nav()).not.toContain('Calls')
+    expect(nav()).toContain('Calls')
+    const before = calls.filter((c) => c.path === '/tenants/t1/me/lines').length
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link Ada Owner' }))
-    await waitFor(() => expect(nav()).toContain('Calls'))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThan(before))
   })
 
-  it('a line that turns ready meanwhile (a publish, a gateway set) brings Calls on the next page opened', async () => {
+  it('a line that turns ready meanwhile (a publish, a gateway set) is read on the next page opened', async () => {
     let lines: Line[] = [{ ...LINE, state: 'no_credential', device_url: undefined }]
-    const { calls } = users(meWith(OWNER), { 'GET /tenants/t1/me/lines': () => ({ lines }) })
+    const { calls } = users(meWith(OWNER), { 'GET /tenants/t1/me/lines': () => ({ lines, gateway: true }) })
     await screen.findByRole('table')
     await waitFor(() => expect(calls.some((c) => c.path === '/tenants/t1/me/lines')).toBe(true))
-    expect(nav()).not.toContain('Calls')
+    expect(nav()).toContain('Calls')
+    const before = calls.filter((c) => c.path === '/tenants/t1/me/lines').length
     lines = [LINE]
     await userEvent.click(screen.getByRole('link', { name: /Sites/ }))
-    await waitFor(() => expect(nav()).toContain('Calls'))
+    await waitFor(() => expect(calls.filter((c) => c.path === '/tenants/t1/me/lines').length).toBeGreaterThan(before))
   })
 
   it('an admin’s own devices stay reachable: My phone is in the account menu (not for partner staff, who hold no line here)', async () => {
@@ -1114,5 +1165,90 @@ describe('People and presence (P11)', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(4) // 310 to 313
     await userEvent.type(within(list).getByLabelText('Find a person'), '9')
     expect(within(list).getByText('No one matches.')).toBeInTheDocument()
+  })
+})
+
+
+// ---- a person with only their own phone: the softphone area and nothing else ----
+
+describe('a user with only their own phone sees the softphone area and nothing else', () => {
+  const NOT_FOR_YOU = 'Your role doesn’t include this page.'
+  const ADMIN_API = /console-tokens|entry-tokens|alert-settings|\/alerts|\/members|\/sites|\/phones|\/users|\/dashboard|\/problems|\/numbers|\/phone-system|\/audit/u
+
+  const ONLY_VOX = { home: 'https://account.photonind.com/', organization: { id: 't1', slug: 'cedar-works', name: 'Cedar Works' },
+    apps: [{ key: 'vox', name: 'PhotonVox', state: 'open', url: 'https://vox.photonind.com/org/cedar-works/' }] }
+  const WITH_GUARD = { ...ONLY_VOX, apps: [...ONLY_VOX.apps, { key: 'guard', name: 'PhotonGuard', state: 'open', url: 'https://guard.photonind.com/org/cedar-works/' }] }
+
+  it('has Calls and My phone in the sidebar, no app switcher, and only Sign out in the account menu', async () => {
+    app('/org/t1/calls', { routes: { 'GET /v1/me/apps': ONLY_VOX } })
+    await screen.findByRole('link', { name: /Calls/ })
+    expect(nav()).toEqual(['Calls', 'My phone'])
+    expect(screen.queryByRole('button', { name: 'Switch app' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+    expect(within(screen.getByRole('menu', { name: 'Account' })).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Sign out'])
+  })
+
+  it('keeps the app switcher when another product is open to them (their role there is their own)', async () => {
+    app('/org/t1/calls', { routes: { 'GET /v1/me/apps': WITH_GUARD } })
+    expect(await screen.findByRole('button', { name: 'Switch app' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+    expect(within(screen.getByRole('menu', { name: 'Account' })).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Sign out'])
+  })
+
+  it('an admin keeps the app switcher and Manage organization', async () => {
+    app('/org/t1/calls', { me: meWith(OWNER) })
+    await screen.findByRole('link', { name: /Calls/ })
+    expect(screen.getByRole('button', { name: 'Switch app' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Ada Owner/ }))
+    expect(within(screen.getByRole('menu', { name: 'Account' })).getByRole('menuitem', { name: 'Manage organization' })).toBeInTheDocument()
+  })
+
+  it.each([
+    'settings', 'settings/team', 'settings/templates', 'settings/alerts', 'settings/console', 'settings/entry', 'settings/audit',
+    'users', 'phones', 'numbers', 'call-flows', 'sites', 'phone-system', 'site/main',
+  ])('a direct address, /%s, says the page is not for them and asks the API for nothing of the organization', async (page) => {
+    const { calls } = app(`/org/t1/${page}`)
+    expect(await screen.findByText(NOT_FOR_YOU)).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(calls.filter((c) => ADMIN_API.test(c.path))).toEqual([])
+  })
+
+  it('opened cold, the home page waits for the lines and then starts at Calls, never flashing My phone', async () => {
+    const seen: string[] = []
+    const obs = new MutationObserver(() => { const h = document.querySelector('h1,h2')?.textContent; if (h && seen[seen.length - 1] !== h) seen.push(h) })
+    obs.observe(document.body, { childList: true, subtree: true })
+    app('/org/t1/', { routes: { 'GET /tenants/t1/me/lines': () => new Promise((r) => setTimeout(() => r({ lines: [LINE], gateway: true }), 60)) } })
+    expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    obs.disconnect()
+    expect(seen).not.toContain('My phone')
+  })
+
+  it('a first read that fails starts at Calls, which says so and offers to try again', async () => {
+    app('/org/t1/', { routes: { 'GET /tenants/t1/me/lines': () => { throw new Error('boom') } } })
+    await waitFor(() => expect(screen.getByText('We couldn’t check your phone line right now.')).toBeInTheDocument())       // (it reads again on arriving: the text may be replaced once)
+    expect(screen.getByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+  })
+
+  it('with several organizations and none remembered, the first one opens, not a Customers list', async () => {
+    const t2 = { ...USER, id: 't2', name: 'Birch Co', slug: 'birch-co' }
+    app('/', { me: meWith(USER, t2), routes: { 'GET /tenants/t2/me/lines': { lines: [], gateway: true } } })
+    expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Customers' })).toBeNull()
+  })
+
+  it('starts at Calls where the app is offered, and at My phone where it is not', async () => {
+    app('/org/t1/')
+    expect(await screen.findByRole('heading', { name: 'Calls' })).toBeInTheDocument()
+    cleanup()
+    app('/org/t1/', { routes: { 'GET /tenants/t1/me/lines': { lines: [], gateway: false } } })
+    expect(await screen.findByRole('heading', { name: 'My phone' })).toBeInTheDocument()
+  })
+
+  it('in several organizations, none of which they run: the organization switcher, no Customers list', async () => {
+    const t2 = { ...USER, id: 't2', name: 'Birch Co', slug: 'birch-co' }
+    app('/org/t1/calls', { me: meWith(USER, t2), routes: { 'GET /tenants/t2/me/lines': { lines: [], gateway: true } } })
+    await screen.findByRole('link', { name: /Calls/ })
+    expect(nav()).toEqual(['Calls', 'My phone'])
+    expect(screen.getByLabelText('Customer')).toBeInTheDocument()
   })
 })

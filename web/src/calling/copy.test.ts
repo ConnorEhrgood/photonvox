@@ -1,6 +1,6 @@
 import { END_REASONS, STATES, type NoticeCode } from '@photonvox/calling'
 import { describe, expect, it } from 'vitest'
-import { BADGE, ERROR_TEXT, LINE_REASON, LINE_STATE, NOT_CALLABLE, PRESENCE, ago, duration, endText, lineStateText, micHelp, noticeText, setupMore, showNumber, stateText, who } from './copy'
+import { BADGE, ERROR_TEXT, LINE_REASON, LINE_STATE, NOT_OFFERED, PHASE_TEXT, NOT_SET_UP, PRESENCE, ago, duration, endText, lineStateText, micHelp, noticeText, setupMore, showNumber, stateText, who } from './copy'
 import type { LiveCall } from './hub'
 
 const call = (o: Partial<LiveCall>): LiveCall => ({ id: 'c', slot: 't1:u', direction: 'out', state: 'active', remote: { number: '201' }, emergency: false, muted: false, startedAt: 0, ...o })
@@ -23,8 +23,14 @@ describe('the softphone’s words', () => {
 
   it('every line state a device cannot use has a sentence; a ready line with no session is just not callable', () => {
     for (const t of Object.values(LINE_STATE)) expect(t).toMatch(/\.$/)
-    expect(lineStateText('adopted')).toBe(NOT_CALLABLE)
-    expect(lineStateText('ready')).toBe(NOT_CALLABLE)
+    expect(lineStateText('adopted')).toBe(LINE_STATE.adopted)
+    expect(lineStateText('no_gateway')).toBe(NOT_OFFERED)
+    expect(lineStateText('ready')).toBe(NOT_SET_UP)
+  })
+
+  it('a line that is loading or unavailable says so in the card, never a bare badge', () => {
+    expect(PHASE_TEXT.loading).toBe('Getting your line ready…')
+    expect(PHASE_TEXT.line_unavailable).toBe('Your line isn’t available right now. It comes back on its own.')
   })
 
   it('every way a call ends has a sentence', () => {

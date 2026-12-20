@@ -14,7 +14,7 @@ export function TeamPage() {
   const tid = current!.id
   const allowed = can('vox.members.view')
   const members = useLoad(() => (allowed ? api.get<Member[]>(`/tenants/${tid}/members`) : Promise.resolve([])), [api, tid, allowed])
-  const sites = useLoad(() => api.get<Site[]>(`/tenants/${tid}/sites`), [api, tid])
+  const sites = useLoad(() => (allowed ? api.get<Site[]>(`/tenants/${tid}/sites`) : Promise.resolve([])), [api, tid, allowed])
   if (!allowed) return <NotForYou />
   const names = Object.fromEntries((sites.data ?? []).map((s) => [s.id, s.name]))
 

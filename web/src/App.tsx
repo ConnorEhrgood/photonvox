@@ -8,6 +8,7 @@ import { CallingProvider, useCalling } from './calling/CallingProvider'
 import type { CallingDeps } from './calling/deps'
 import { SignInAfterCall } from './components/CallBanner'
 import { SiteStatus } from './components/SiteStatus'
+import { Loading } from './components/ui'
 import { CallsPage } from './pages/Calls'
 import { MyPhonePage } from './pages/MyPhone'
 import { CustomersPage } from './pages/Customers'
@@ -96,13 +97,20 @@ export function Home() {
   if (last) return <Navigate to={orgPath(last) + '/'} replace />
   if (tenants.length === 1) return <Navigate to={orgPath(tenants[0]) + '/'} replace />
   if (isIntegrator(tenants)) return <Navigate to="/customers" replace />
+  if (tenants.length > 1) return <Navigate to={orgPath(tenants[0]) + '/'} replace />      // several organizations, nothing to administer in any: the first; the switcher moves
   return <NotForYou />            // no organization (the shell says so): unreachable through Layout, kept as a guard
 }
 
 /** An organization's home in PhotonVox, /org/<slug>/: its phone system's overview, or "My phone" for someone who only has their own. */
 export function OrgHome() {
-  const { can } = useTenant()
-  return can('vox.phone_system.view') ? <DashboardPage /> : <Navigate to="my-phone" replace />
+  const { current, can } = useTenant()
+  const calling = useCalling()
+  if (can('vox.phone_system.view')) return <DashboardPage />
+  // Someone with only their own phone starts at Calls where the app is offered, else at My phone. Wait for the answer rather than guess.
+  const lines = current ? calling?.lines[current.id] : undefined
+  if (calling && current && (lines === undefined || lines.status === 'loading')) return <Loading what="your phone" />
+  // (a first read that failed goes to Calls too: its page says so, with Try again)
+  return <Navigate to={lines?.status === 'error' || (lines?.status === 'ok' && lines.gateway) ? 'calls' : 'my-phone'} replace />
 }
 
 /** A site's home, /org/<slug>/site/<site-slug>/: its phones (a small status card under its title), then the site set up for phones (its
@@ -137,8 +145,10 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
         <Route path="org/:orgSlug" element={<OrgRoute />}>
           <Route element={<Layout />}>
             <Route index element={<OrgHome />} />
-            <Route path="my-phone" element={<MyPhonePage />} />
-            <Route path="calls" element={<CallsPage />} />
+            <Route element={<Needs cap="vox.self.manage" />}>
+              <Route path="my-phone" element={<MyPhonePage />} />
+              <Route path="calls" element={<CallsPage />} />
+            </Route>
             <Route element={<Needs cap="vox.phone_system.view" />}>
               <Route path="phone-system" element={<OverviewPage />} />
               <Route path="overview" element={<Navigate to="../phone-system" replace />} />
@@ -154,12 +164,13 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
             </Route>
             <Route path="settings" element={<SettingsHub />}>
               <Route index element={<SettingsIndex />} />
-              <Route path="team" element={<TeamPage />} />
-              <Route path="templates" element={<TemplatesPage />} />
-              <Route path="alerts" element={<AlertsPage />} />
-              <Route path="console" element={<ConsolePage />} />
-              <Route path="entry" element={<EntryPage />} />
-              <Route path="audit" element={<AuditPage />} />
+              {/* One guard per tab, the capabilities settingsTabs lists them under: a direct URL is told so, and the page never mounts. */}
+              <Route element={<Needs cap="vox.members.view" />}><Route path="team" element={<TeamPage />} /></Route>
+              <Route element={<Needs cap="vox.phone_system.build" />}><Route path="templates" element={<TemplatesPage />} /></Route>
+              <Route element={<Needs cap="vox.phone_system.view" />}><Route path="alerts" element={<AlertsPage />} /></Route>
+              <Route element={<Needs cap="vox.console.manage" />}><Route path="console" element={<ConsolePage />} /></Route>
+              <Route element={<Needs cap="vox.entry.manage" />}><Route path="entry" element={<EntryPage />} /></Route>
+              <Route element={<Needs cap="vox.audit.view" />}><Route path="audit" element={<AuditPage />} /></Route>
             </Route>
             <Route path="*" element={<NotForYou />} />
           </Route>

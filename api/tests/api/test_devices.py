@@ -139,7 +139,7 @@ def audit_rows(prefix=""):
 # ---- enrolling with PhotonID ----------------------------------------------------------------------------------------------------------------
 
 def test_a_linked_person_sees_their_line_enrolls_a_device_and_sees_it(client, world, ready):
-    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("a-user")).json() == {"lines": []}       # nothing linked yet
+    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("a-user")).json() == {"lines": [], "gateway": True}       # nothing linked yet
     link(client, world, "u-ada-front", "a-user")
     lines = client.get(f"{tenant_of(world)}/me/lines", headers=auth("a-user")).json()["lines"]
     assert lines == [{"phone_system_id": str(ready.ps_id), "user": "u-ada-front", "extension": "100", "name": "Ada Front", "site_id": world.a1,
@@ -206,9 +206,28 @@ def test_each_enrollment_refusal_has_its_code(client, world, fake, ready):
          "state": "not_published"}]
 
 
+def test_my_lines_says_whether_the_app_is_offered_here_even_for_a_person_with_no_line(client, world, ready):
+    """`gateway` (the web's Calls tab): the organization's phone system has a gateway. It is told to a person with no link too, so the page can
+    say "not offered yet" apart from "you have no line yet", and it is false while the instance has none (A1 lands dormant)."""
+    a = tenant_of(world)
+    assert client.get(f"{a}/me/lines", headers=auth("a-user")).json() == {"lines": [], "gateway": True}       # no link, app offered
+    with SystemSession() as s:
+        s.get(PbxInstance, ready.instance_id).gateway = {}
+        s.commit()
+    try:
+        assert client.get(f"{a}/me/lines", headers=auth("a-user")).json() == {"lines": [], "gateway": False}
+        link(client, world, "u-ada-front", "a-user")
+        r = client.get(f"{a}/me/lines", headers=auth("a-user")).json()
+        assert r["gateway"] is False and [x["state"] for x in r["lines"]] == ["no_gateway"]
+    finally:
+        with SystemSession() as s:
+            s.get(PbxInstance, ready.instance_id).gateway = dict(GATEWAY)
+            s.commit()
+
+
 def test_a_line_at_a_site_the_person_does_not_reach_is_refused_and_not_listed(client, world, ready):
     link(client, world, "u-ada-front", "a-user-s2")                                # the annex's user, linked to a main-office line
-    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("a-user-s2")).json() == {"lines": []}
+    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("a-user-s2")).json() == {"lines": [], "gateway": True}
     r = enroll(client, world, "a-user-s2", Dev())
     assert r.status_code == 403 and code_of(r) == "site_not_reached"
     link(client, world, "u-cy", "a-user-s2")
@@ -275,7 +294,7 @@ def test_partner_staff_are_never_linked_and_a_link_row_does_not_make_them_so(cli
         s.commit()
     r = enroll(client, world, "tech", Dev())
     assert r.status_code == 403 and code_of(r) == "not_linked"
-    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("tech")).json() == {"lines": []}
+    assert client.get(f"{tenant_of(world)}/me/lines", headers=auth("tech")).json() == {"lines": [], "gateway": True}
     assert client.get(f"{tenant_of(world)}/me/directory", headers=auth("tech")).json() == {"people": []}
 
 
@@ -667,7 +686,7 @@ def test_moving_or_ending_a_link_signs_the_lines_devices_out(client, world, read
     def reasons():
         return {d["id"]: d["revoked_reason"] for d in client.get(f"{a}/devices", headers=auth("a-admin")).json()["devices"]}
     assert reasons() == {first: "link_removed", paired: "link_removed"}
-    assert client.get(f"{a}/me/lines", headers=auth("a-user")).json() == {"lines": []}
+    assert client.get(f"{a}/me/lines", headers=auth("a-user")).json() == {"lines": [], "gateway": True}
     third = enroll(client, world, "a-owner", Dev()).json()["device_id"]
     assert client.delete(f"{a}/phone-system/users/u-cy/link", headers=auth("a-admin")).status_code == 404      # no link there
     assert client.delete(f"{a}/phone-system/users/u-ada-front/link", headers=auth("a-admin-s1")).json() == {"user": "u-ada-front", "devices_signed_out": 1}
