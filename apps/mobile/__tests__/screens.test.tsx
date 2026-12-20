@@ -188,9 +188,7 @@ describe('Dialer', () => {
       script: { answer: (m) => (m.type === 'presence_watch' ? { states: [], parked: [{ slot: '5901', since: '2026-12-20T15:00:00.000Z' }] } : undefined) },
     })
     await act(async () => {
-      const off = h.hub.watchPresence()
-      await h.settle()
-      void off
+      await h.settle() // the dialer watches presence by itself: nothing starts a watch here
     })
     expect(screen.getByText('Slot 5901')).toBeTruthy()
     await press(h, 'Pick up slot 5901')
@@ -531,6 +529,17 @@ describe('People', () => {
     await press(h, /^Call extension 203/)
     expect(h.gw.last('call')).toMatchObject({ to: '203' })
     expect(has('Hang up')).toBe(true)
+  })
+
+  test('one watch serves the dialer and the People list: switching between them asks nothing, and it ends on leaving both', async () => {
+    const h = await mounted({ script: { answer: (m) => (m.type === 'presence_watch' ? PRESENCE : undefined) } })
+    await press(h, 'People')
+    await press(h, 'Dialer')
+    await press(h, 'People')
+    expect(h.gw.of('presence_watch')).toHaveLength(1)
+    expect(h.gw.of('presence_unwatch')).toHaveLength(0)
+    await press(h, 'Recents')
+    expect(h.gw.of('presence_unwatch')).toHaveLength(1)
   })
 
   test('the watch ends when the list is left', async () => {

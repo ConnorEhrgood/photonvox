@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState } from 'react'
 import { AppState, Linking, StatusBar, StyleSheet, Text, View } from 'react-native'
-import { useHub, useSnapshot } from './calling/HubProvider'
+import { useHub, usePresenceWatch, useSnapshot } from './calling/HubProvider'
 import type { NativeBundle } from './native/registry'
 import { CallScreen } from './screens/CallScreen'
 import { DialerScreen } from './screens/DialerScreen'
@@ -24,6 +24,12 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'people', label: 'People' },
   { id: 'settings', label: 'Settings' },
 ]
+
+/** The presence watch while the dialer (its parked calls) or the People list shows: one watch across the two, so switching between them asks nothing. */
+function PresenceWatch(): null {
+  usePresenceWatch()
+  return null
+}
 
 const isPairLink = (url: string | null | undefined): url is string => url != null && /^photonvox:\/\/pair/iu.test(url)
 
@@ -88,6 +94,7 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
     body = (
       <View style={styles.flex}>
         <View style={styles.flex}>
+          {(tab === 'dialer' || tab === 'people') && <PresenceWatch />}
           {tab === 'dialer' && <DialerScreen onCalled={back} />}
           {tab === 'recents' && <RecentsScreen />}
           {tab === 'people' && <PeopleScreen onCalled={back} />}
