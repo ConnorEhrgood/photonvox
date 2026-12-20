@@ -61,6 +61,20 @@ object CallAddress {
   fun looksEmergency(number: String): Boolean = number.trim().removePrefix("+") in EMERGENCY
 
   /**
+   * What the app tells Telecom for an emergency call it carries itself over PhotonVox (the engine's voip911: a phone with no cellular
+   * service), in place of the dialed number (src/calling/hub.ts EMERGENCY_LABEL). Not a number, so Telecom never takes it for one.
+   */
+  const val EMERGENCY_LABEL = "emergency"
+
+  /**
+   * True for a real emergency number (the fixed list, or what the OS says): PVTelecom.startOutgoingCall refuses it and never gives it to
+   * Telecom, whose placeCall would send it to the cellular network. On a phone with service the app hands it to the dialer
+   * (PVDevice.openDialer); with none it arrives as [EMERGENCY_LABEL]. The label itself is allowed.
+   */
+  fun refusesPlaceCall(number: String, osSaysEmergency: Boolean): Boolean =
+    number.trim() != EMERGENCY_LABEL && (osSaysEmergency || looksEmergency(number))
+
+  /**
    * `tel:` for a plain number; `sip:<user>@photonvox.invalid` for anything else, and for an emergency number: Telecom treats a `tel:`
    * emergency number specially (it sends it to the phone's own network), which must never happen to a call PhotonVox carries itself.
    */

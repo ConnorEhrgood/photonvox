@@ -48,6 +48,9 @@ class TelecomController private constructor(private val app: Context) {
   private val answeredUnclaimed = ConcurrentHashMap.newKeySet<String>()
   /** MainActivity's hook: called (on any thread) when a call is added to or removed from the process. */
   @Volatile var onCallsChanged: (() -> Unit)? = null
+  /** Tests only: the tone the ringback plays. */
+  @Volatile var toneFactory: () -> ToneSink? = { AndroidToneSink.create() }
+  private val ringback = Ringback { toneFactory() }
   @Volatile private var preferredRoute: String? = null
   @Volatile private var muted = false
 
@@ -100,13 +103,22 @@ class TelecomController private constructor(private val app: Context) {
     return true
   }
 
+  /** startOutgoing was given an emergency number: it is never placed (see [CallAddress.refusesPlaceCall]). */
+  class EmergencyNumberRefused : IllegalArgumentException("an emergency number is never placed through Telecom")
+
+  /**
+   * Registers an outgoing call with Telecom. A call PhotonVox carries over the internet for an emergency (voip911) arrives with the
+   * number [CallAddress.EMERGENCY_LABEL]: it is given to Telecom as `sip:emergency@photonvox.invalid` for this self-managed account, so
+   * `placeCall` is never made on an emergency number and no cellular call can result. A real emergency number is refused.
+   */
   fun startOutgoing(info: CallInfo): Boolean {
+    val osEmergency = DeviceReader(app).isEmergencyNumber(info.number)
+    if (CallAddress.refusesPlaceCall(info.number, osEmergency)) throw EmergencyNumberRefused()
     if (!registry.markPending(info)) return false
     ForegroundController.callStarted(app)
     changed()
     try {
       registerPhoneAccount()
-      val osEmergency = DeviceReader(app).isEmergencyNumber(info.number)
       val (scheme, part) = CallAddress.of(info.number, osEmergency)
       val extras = android.os.Bundle().apply {
         putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, accountHandle())
@@ -123,6 +135,7 @@ class TelecomController private constructor(private val app: Context) {
   /** The call is connected (the user answered, or the far end did). Also takes a held call off hold. False for an unknown call. */
   fun setActive(callId: String): Boolean = registry.withCall(callId) { c ->
     answeredUnclaimed.remove(callId)
+    ringback.set(false) // answered: the far end's own audio takes over
     c.setActive()
     notifier.cancel(callId)
     preferredRoute?.let { r -> AudioRoutes.mask(r)?.let { m -> if (r != AudioRoutes.BLUETOOTH || hasRoute(c, r)) setRoute(c, m) } }
@@ -130,6 +143,14 @@ class TelecomController private constructor(private val app: Context) {
   }
 
   fun setHeld(callId: String): Boolean = registry.withCall(callId) { it.setOnHold() }
+
+  /** The ringback of an outgoing call that rings with no early media (JS decides when; it is also stopped when no call is left). */
+  fun setRingback(on: Boolean) {
+    if (on && registry.size() == 0) return // no call: nothing to ring back for (a late `on` after the call ended)
+    ringback.set(on)
+  }
+
+  fun isRingbackOn(): Boolean = ringback.isOn()
 
   /** Ends the call with Telecom's cause for `reason`. Idempotent: an unknown call is already over. */
   fun endCall(callId: String, reason: String) {
@@ -281,6 +302,7 @@ class TelecomController private constructor(private val app: Context) {
   private fun remove(callId: String) {
     answeredUnclaimed.remove(callId)
     if (registry.remove(callId)) {
+      if (registry.size() == 0) ringback.set(false)
       notifier.cancel(callId)
       ForegroundController.callEnded(app)
       changed()

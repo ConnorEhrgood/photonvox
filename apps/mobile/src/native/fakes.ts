@@ -59,6 +59,12 @@ export interface FakeControl {
   telecom<K extends keyof import('./contract').PVTelecomEvents>(event: K, payload: import('./contract').PVTelecomEvents[K]): void
   readonly telecomCalls: Map<string, { call: TelecomCall; state: 'ringing' | 'dialing' | 'active' | 'held' | 'ended'; endReason?: string }>
   readonly telecomPermissions: TelecomPermissions
+  /** The local ringback tone: whether it plays now, and how many times it was started. */
+  readonly ringback: { readonly on: boolean; readonly starts: number }
+  /** Ends a call on Telecom's side the way the system does (a later setActive or setHeld then rejects 'no_call'). */
+  telecomEnded(callId: string): void
+  /** The keyguard is showing, and what the person answers when asked to unlock (default: unlocks). */
+  setLocked(locked: boolean, unlocks?: boolean): void
   // Foreground
   readonly foreground: { running: boolean; title: string; text: string }
   // Push
@@ -120,7 +126,10 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   let routes: AudioRoutes = options.routes ?? { current: 'earpiece', available: ['earpiece', 'speaker'] }
   const foreground = { running: false, title: '', text: '' }
   const store = new Map<string, string>()
-  const control: { cellular: CellularState } = { cellular: { ...DEFAULT_CELLULAR, ...options.cellular } }
+  const control: { cellular: CellularState; locked: boolean; unlockAnswer: boolean } = {
+    cellular: { ...DEFAULT_CELLULAR, ...options.cellular }, locked: false, unlockAnswer: true,
+  }
+  const ringback = { on: false, starts: 0 }
   let pushToken = options.pushToken ?? null
 
   const native: Native = {
@@ -232,11 +241,15 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       async setActive(callId) {
         log('PVTelecom.setActive', callId)
         const c = telecomCalls.get(callId)
+        // Like the Kotlin side: a call Telecom (or the user) already ended is 'no_call'. A call never reported is let through (tests
+        // that drive the hub without Telecom's part).
+        if (c?.state === 'ended') throw new NativeError('no_call', 'no such call')
         if (c !== undefined) c.state = 'active'
       },
       async setHeld(callId) {
         log('PVTelecom.setHeld', callId)
         const c = telecomCalls.get(callId)
+        if (c?.state === 'ended') throw new NativeError('no_call', 'no such call')
         if (c !== undefined) c.state = 'held'
       },
       async endCall(callId, reason) {
@@ -259,6 +272,11 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       async getAudioRoutes() {
         log('PVTelecom.getAudioRoutes')
         return routes
+      },
+      async setRingback(on) {
+        log('PVTelecom.setRingback', on)
+        ringback.on = on
+        if (on) ringback.starts++
       },
       async requestPermissions() {
         log('PVTelecom.requestPermissions')
@@ -298,6 +316,10 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       async getAppVersion() {
         return options.appVersion ?? '0.1.0'
       },
+      async requestUnlock() {
+        log('PVDevice.requestUnlock')
+        return !control.locked || control.unlockAnswer
+      },
     },
     push: {
       async getToken() {
@@ -320,6 +342,15 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
     },
     telecom: (event, payload) => emit('PVTelecom', event, payload),
     telecomCalls,
+    ringback,
+    telecomEnded: (callId) => {
+      const c = telecomCalls.get(callId)
+      if (c !== undefined) c.state = 'ended'
+    },
+    setLocked: (locked, unlocks = true) => {
+      control.locked = locked
+      control.unlockAnswer = unlocks
+    },
     telecomPermissions,
     foreground,
     pushToken: (token) => {
@@ -376,10 +407,10 @@ export function stubNative(): NativeBundle {
       socket: stub('PVSocket', ['open', 'send', 'close']),
       telecom: stub('PVTelecom', [
         'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-        'getAudioRoutes', 'requestPermissions',
+        'getAudioRoutes', 'setRingback', 'requestPermissions',
       ]),
       foreground: stub('PVForeground', ['start', 'stop']),
-      device: stub('PVDevice', ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion']),
+      device: stub('PVDevice', ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock']),
       push: stub('PVPush', ['getToken']),
     },
   }

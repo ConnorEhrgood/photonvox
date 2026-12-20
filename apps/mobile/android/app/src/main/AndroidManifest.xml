@@ -49,6 +49,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- The pairing link the admin's QR code holds: photonvox://pair?c=...&a=...&g=...&p=... (docs/A3-ANDROID.md, section 10). Narrow on
+             purpose: this scheme and this host only. The app never pairs on open; it shows the two servers and waits for a tap. -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="photonvox" android:host="pair" />
+        </intent-filter>
       </activity>
 
       <!-- AndroidX's profile installer receiver is exported (guarded by DUMP, so only adb can reach it) and the app never needs it: the

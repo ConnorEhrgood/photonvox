@@ -22,7 +22,7 @@ import type { Clock, MediaAdapter, Peer, PeerState, Permission } from '../media/
 import { RequestError } from '../protocol/envelope'
 import { FORMS } from '../protocol/guard'
 import { MAX_CALLS } from '../protocol/messages'
-import type { AckResult, Feature } from '../protocol/messages'
+import type { AckResult, CANCEL_REASONS, Feature } from '../protocol/messages'
 import type { CallMessage, SignalingClient } from '../signaling/client'
 import { dial, pickup, resumable, ring, step } from './machine'
 import type { Call, Effect, EndReason, Event, Notice, StateName, Step } from './machine'
@@ -188,6 +188,19 @@ export class CallingEngine {
 
   hangup(id: string): ActionResult {
     return this.act(id, () => ({ type: 'hangup' }))
+  }
+
+  /**
+   * A cancel that reached the device by another road than the signaling socket (the app's push message `{t: 'cancel', c}`: the caller
+   * hung up or another device answered, and the socket was not up to hear the gateway's own `cancel`). Ends a call that is still
+   * ringing (or being answered) here, as the gateway's cancel would, with no message to the gateway; any other call is the engine's to end.
+   */
+  remoteCancel(id: string, reason: (typeof CANCEL_REASONS)[number] = 'caller_gone'): ActionResult {
+    const state = this.calls.get(id)?.state
+    if (state === undefined) return no('unknown_call')
+    if (state !== 'ringing_in' && state !== 'answering') return no('not_allowed')
+    this.dispatch(id, { type: 'cancel', reason })
+    return OK
   }
 
   mute(id: string, muted: boolean): ActionResult {

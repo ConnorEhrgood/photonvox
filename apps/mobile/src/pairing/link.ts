@@ -132,3 +132,9 @@ export const INPUT_MESSAGES: Record<PairInputError, string> = {
   bad_gateway: "That link's gateway address isn't one this app accepts.",
   bad_pin: "That link's certificate pin isn't valid.",
 }
+
+/** The `host[:port]` of a URL, for showing what the app will talk to (React Native's URL has no `host`, so a plain parse); '' when there is none. */
+export function hostOf(url: string): string {
+  const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^/?#@]*@)?([^/?#]+)/u.exec(url.trim())
+  return m?.[1] ?? ''
+}

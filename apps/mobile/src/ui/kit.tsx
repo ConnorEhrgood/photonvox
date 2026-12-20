@@ -46,9 +46,9 @@ export function H1({ children }: { children: React.ReactNode }): React.JSX.Eleme
   )
 }
 
-export function Body({ children, sub, style }: { children: React.ReactNode; sub?: boolean; style?: object }): React.JSX.Element {
+export function Body({ children, sub, style, testID }: { children: React.ReactNode; sub?: boolean; style?: object; testID?: string }): React.JSX.Element {
   const t = useTheme()
-  return <Text style={[styles.body, { color: sub === true ? t.sub : t.text }, style]}>{children}</Text>
+  return <Text testID={testID} style={[styles.body, { color: sub === true ? t.sub : t.text }, style]}>{children}</Text>
 }
 
 export function Banner({ children, tone }: { children: React.ReactNode; tone: 'info' | 'warn' | 'urgent' }): React.JSX.Element {

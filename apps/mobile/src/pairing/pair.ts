@@ -2,7 +2,7 @@
 // Keystore (never leaves it) and its proof of possession (the pair string, signed). vox-api answers `{device_id, tenant_id, gateway_url,
 // line: {user, extension, name}}`, and the app keeps those. Every failure of the code itself is the same 404, so nothing says why.
 
-import { base64url, pairProof, slotOf } from '@photonvox/calling'
+import { PUSH_TOKEN, base64url, pairProof, slotOf, tokenSha256 } from '@photonvox/calling'
 import type { KeyMaker, KeyStore } from '@photonvox/calling'
 import { SECURE_KEYS } from '../native/contract'
 import type { PVKeystore, PVSecureStore } from '../native/contract'
@@ -15,6 +15,8 @@ export const APP_KEYS = {
   line: 'line',
   /** '1' while "Stay connected" is on. */
   stayConnected: 'stay_connected',
+  /** The SHA-256 (hex) of the FCM token vox-api last accepted for this device: the token itself is kept nowhere but Firebase and the server. */
+  pushSent: 'push_sent',
 } as const
 
 export interface Line {
@@ -79,6 +81,8 @@ export interface PairDeps {
   defaultApiOrigin: string
   debug: boolean
   timeoutMs?: number
+  /** The FCM token PVPush has now, sent with the pairing as `push` (null: Firebase is not configured, or no token yet). */
+  pushToken?: string | null
 }
 
 const SAFE_MODEL = /[\u0000-\u001f\u007f<>]/gu
@@ -91,6 +95,9 @@ export function cleanVersion(v: string, fallback: string): string {
   const t = v.trim()
   return /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/u.test(t) ? t : fallback
 }
+
+/** A token the contract takes (`^[A-Za-z0-9_:-]{20,1000}$`): anything else is not sent. */
+export const pushable = (t: string | null | undefined): t is string => typeof t === 'string' && PUSH_TOKEN.test(t)
 
 const isString = (v: unknown): v is string => typeof v === 'string'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
@@ -171,6 +178,7 @@ export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired>
       app_version: d.appVersion,
       label: '',
       proof: { t: proof.t, sig: proof.sig },
+      ...(pushable(d.pushToken) ? { push: { kind: 'fcm', token: d.pushToken } } : {}),
     })
     if (status === 429) throw new PairError('too_many', PAIR_MESSAGES.too_many)
     if (status === 404) throw new PairError('invalid_code', PAIR_MESSAGES.invalid_code)
@@ -193,6 +201,8 @@ export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired>
       line: answer.line,
     }
     await keep(d, paired, alias)
+    // vox-api took the token with the pairing: remember which one, so a later app start sends only a different one.
+    if (pushable(d.pushToken)) await d.secureStore.set(APP_KEYS.pushSent, tokenSha256(d.pushToken)).catch(() => undefined)
     return paired
   } catch (e) {
     await d.keystore.deleteKey(alias).catch(() => undefined)

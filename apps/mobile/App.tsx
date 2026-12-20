@@ -7,8 +7,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppShell } from './src/AppShell'
 import { HubProvider } from './src/calling/HubProvider'
 import { createHub } from './src/calling/createHub'
+import { sharedApp } from './src/calling/shared'
 import type { CallingHub } from './src/calling/hub'
-import { realNative } from './src/native'
 import type { NativeBundle } from './src/native'
 
 export const APP_NAME = 'PhotonVox'
@@ -23,7 +23,8 @@ interface Props {
 export default function App({ bundle, hub }: Props): React.JSX.Element {
   const made = useMemo<{ bundle: NativeBundle; hub: CallingHub } | { error: string }>(() => {
     try {
-      const b = typeof bundle === 'function' ? bundle() : (bundle ?? realNative())
+      if (bundle === undefined && hub === undefined) return sharedApp() // the runtime's one hub, which a pushed call's headless task shares
+      const b = typeof bundle === 'function' ? bundle() : (bundle ?? sharedApp().bundle)
       return { bundle: b, hub: (hub ?? createHub)(b) }
     } catch (e) {
       return { error: (e as Error).message }

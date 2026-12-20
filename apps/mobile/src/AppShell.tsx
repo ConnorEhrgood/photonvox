@@ -4,8 +4,8 @@
 // navigation bar would otherwise cover the screens' top and the tab bar (src/ui/insets.ts).
 
 import React, { useEffect, useState } from 'react'
-import { Linking, StatusBar, StyleSheet, Text, View } from 'react-native'
-import { useSnapshot } from './calling/HubProvider'
+import { AppState, Linking, StatusBar, StyleSheet, Text, View } from 'react-native'
+import { useHub, useSnapshot } from './calling/HubProvider'
 import type { NativeBundle } from './native/registry'
 import { CallScreen } from './screens/CallScreen'
 import { DialerScreen } from './screens/DialerScreen'
@@ -29,6 +29,7 @@ const isPairLink = (url: string | null | undefined): url is string => url != nul
 
 export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Element {
   const snap = useSnapshot()
+  const hub = useHub()
   const t = useTheme()
   const [tab, setTab] = useState<Tab>('dialer')
   const [adding, setAdding] = useState(false)
@@ -61,11 +62,26 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
     if (count === 0) setAdding(false)
   }, [count])
 
+  // Over the lock screen only the call screen may be reachable (MainActivity shows the app there only while a call exists). Leaving the call
+  // screen (Add call) asks the phone to be unlocked first; and when the app goes to the background (the screen was locked, the person went
+  // elsewhere) the app returns to the call screen, so a locked phone never wakes on the dialer or the tabs.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => s !== 'active' && setAdding(false))
+    return () => sub.remove()
+  }, [])
+  const addCall = (): void => {
+    void hub.requestUnlock().then((ok) => {
+      if (!ok) return
+      setTab('dialer')
+      setAdding(true)
+    })
+  }
+
   let body: React.JSX.Element
   let tabbed = false
   if (snap.phase === 'loading') body = <View style={styles.center}><Text style={{ color: t.sub }}>Starting...</Text></View>
   else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} linkKey={linked?.n ?? 0} />
-  else if (count > 0 && !adding) body = <CallScreen onAddCall={() => { setTab('dialer'); setAdding(true) }} />
+  else if (count > 0 && !adding) body = <CallScreen onAddCall={addCall} />
   else {
     tabbed = true
     const back = (): void => setAdding(false)

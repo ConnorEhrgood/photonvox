@@ -213,6 +213,28 @@ describe('incoming calls', () => {
     expect(t.tones).toEqual(['ring', 'off', 'ring', 'off'])
   })
 
+  it('remoteCancel ends a call that is still ringing (a push cancel), sends nothing, and leaves any other call alone', async () => {
+    const t = await setup()
+    expect(t.engine.remoteCancel(IN)).toEqual({ ok: false, reason: 'unknown_call' })
+    await ringing(t)
+    const sent = t.gw.frames.length
+    expect(t.engine.remoteCancel(IN)).toEqual({ ok: true })
+    await settle()
+    expect(t.engine.list()).toEqual([])
+    expect(t.engine.history()[0]).toMatchObject({ id: IN, reason: 'caller_gone' })
+    expect(t.gw.frames).toHaveLength(sent)
+    expect(t.tones).toEqual(['ring', 'off'])
+    expect(t.engine.remoteCancel(IN)).toEqual({ ok: false, reason: 'unknown_call' })
+    // another device answered
+    await ringing(t, IN2)
+    expect(t.engine.remoteCancel(IN2, 'answered_elsewhere')).toEqual({ ok: true })
+    expect(t.engine.history()[0]).toMatchObject({ id: IN2, reason: 'answered_elsewhere' })
+    // a call that is up is not the push's to end
+    const up = await active(t)
+    expect(t.engine.remoteCancel(up)).toEqual({ ok: false, reason: 'not_allowed' })
+    expect(t.state(up)).toBe('active')
+  })
+
   it('the microphone refused while answering declines this device as busy', async () => {
     const t = await setup()
     t.media.prepare = (p) => { p.fail.answer = Object.assign(new Error('denied'), { what: 'microphone' }) }

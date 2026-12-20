@@ -1,5 +1,6 @@
 package com.photonind.vox.modules
 
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -87,6 +88,32 @@ class PVDeviceModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
   @ReactMethod
   fun getAppVersion(promise: Promise) {
     promise.resolve(BuildConfig.VERSION_NAME)
+  }
+
+  /**
+   * While a call keeps the app over the lock screen (LockScreenPolicy), only the call screen may be reachable there. Anything else
+   * (the dialer for an added call) asks first: resolves true when the keyguard is not showing or the person unlocks, false when they
+   * cancel, there is no screen, or the system refuses. Never throws.
+   */
+  @ReactMethod
+  fun requestUnlock(promise: Promise) {
+    val km = reactApplicationContext.getSystemService(KeyguardManager::class.java)
+    if (km == null || !km.isKeyguardLocked) return promise.resolve(true)
+    val activity = reactApplicationContext.currentActivity ?: return promise.resolve(false)
+    activity.runOnUiThread {
+      try {
+        km.requestDismissKeyguard(
+          activity,
+          object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = promise.resolve(true)
+            override fun onDismissCancelled() = promise.resolve(false)
+            override fun onDismissError() = promise.resolve(false)
+          },
+        )
+      } catch (e: Exception) {
+        promise.resolve(false)
+      }
+    }
   }
 
   // NativeEventEmitter calls these on a module it wraps; events themselves go through PVEvents.

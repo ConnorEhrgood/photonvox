@@ -48,6 +48,8 @@ class PVTelecomModule(context: ReactApplicationContext) : ReactContextBaseJavaMo
   private inline fun guarded(promise: Promise, what: String, body: () -> Unit) {
     try {
       body()
+    } catch (e: TelecomController.EmergencyNumberRefused) {
+      promise.reject("emergency_number", "$what: an emergency number is never placed through PhotonVox's Telecom account")
     } catch (e: SecurityException) {
       promise.reject("not_permitted", "$what: the system refused (${e.javaClass.simpleName})")
     } catch (e: Exception) {
@@ -128,6 +130,14 @@ class PVTelecomModule(context: ReactApplicationContext) : ReactContextBaseJavaMo
   @ReactMethod
   fun getAudioRoutes(promise: Promise) {
     guarded(promise, "getAudioRoutes") { promise.resolve(Payloads.fromMap(controller.audioRoutes())) }
+  }
+
+  @ReactMethod
+  fun setRingback(on: Boolean, promise: Promise) {
+    guarded(promise, "setRingback") {
+      controller.setRingback(on)
+      promise.resolve(null)
+    }
   }
 
   private fun granted(permission: String): Boolean =

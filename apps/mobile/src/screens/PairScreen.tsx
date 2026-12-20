@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useHub, useSnapshot } from '../calling/HubProvider'
-import { parsePairInput } from '../pairing/link'
+import { hostOf, parsePairInput } from '../pairing/link'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
 import { outcomeText } from '../ui/text'
@@ -46,6 +46,13 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>PhotonVox</H1>
       <Body sub>Sign in with the pairing code your admin made for your phone line.</Body>
+      {config !== undefined && (
+        <Body sub testID="pair-server">
+          {hostOf(config.apiOrigin) === ''
+            ? 'No server is set. Open your admin\'s pairing link, or set one in Developer settings.'
+            : `Connected to ${hostOf(config.apiOrigin)}${hostOf(config.gatewayUrl) === '' ? '' : `, calls through ${hostOf(config.gatewayUrl)}`}`}
+        </Body>
+      )}
       {snap.banner !== undefined && <Banner tone="warn">{snap.banner.text}</Banner>}
       <Card>
         <Text style={[styles.label, { color: t.sub }]}>Pairing code or link</Text>

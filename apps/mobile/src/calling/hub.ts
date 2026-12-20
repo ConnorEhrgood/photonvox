@@ -7,11 +7,13 @@
 //   every dial                route() with PVDevice's cellular state: an emergency number on a phone with service goes to PVDevice.openDialer
 //                             (ACTION_DIAL) and NEVER to the gateway, the engine, or Telecom; voip911 only where route() says so
 //   "stay connected"          PVForeground plus keeping the client up in the background; reconnect on a network change
+//   push (FCM, A3-PUSH.md)    a call push makes the session connect and claim the call (src/calling/incomingCall.ts runs it for a killed
+//                             app); a cancel push ends a ringing call here; a new token goes to POST /devices/v1/self/push
 //
 // React reads it through snapshot()/subscribe() (useSyncExternalStore in HubProvider). The hub never logs or shows a key, code or token.
 
 import {
-  BROWSER_DEVICE, CallingEngine, PresenceWatcher, SignalingClient, normalize, route, slotOf,
+  BROWSER_DEVICE, CallingEngine, PresenceWatcher, SignalingClient, normalize, pushProof, route, slotOf, tokenSha256,
 } from '@photonvox/calling'
 import type {
   CallView, Clock, DeviceState, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
@@ -21,7 +23,7 @@ import type { AppConfig } from '../config'
 import type { AudioRoute, AudioRoutes, CellularState, EndReason, Native, TelecomPermissions } from '../native/contract'
 import { deviceKeyStore, keystoreKeyMaker, pvSocketTransport, routeDeviceState } from '../native/adapters'
 import type { NativeBundle } from '../native/registry'
-import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, readPaired } from '../pairing/pair'
+import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, pushable, readPaired } from '../pairing/pair'
 import type { Line, Paired } from '../pairing/pair'
 import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
 import { noticeLine } from './noticeText'
@@ -106,6 +108,26 @@ const ANSWERED: ReadonlySet<string> = new Set(['active', 'holding', 'held', 'res
 /** A phone with service, which is what a read that cannot be had is taken to be: an emergency number then goes to the phone's dialer. */
 const ASSUMED_CELL: CellularState = { hasTelephony: true, serviceState: 'in_service', airplaneMode: false, simState: 'ready' }
 const NO_CALLS_MS = 1500
+const PUSH_TOKEN_MS = 3000
+const PUSH_POST_MS = 15_000
+/** A connect that gets no `ring` for a pushed call this long after `ready` means the gateway no longer holds the call (A3-ANDROID.md, PVPush). */
+export const CLAIM_GRACE_MS = 3000
+/** The most a pushed call waits to be claimed (the native side ends an unclaimed one as missed after 60 s). */
+export const CLAIM_MAX_MS = 40_000
+/** How long what Telecom said about a call the engine does not have yet (answered, declined, ended) is kept for the ring that follows. */
+const EARLY_MS = 120_000
+/** A call id in a push message (the native PushPayload's own form). */
+const PUSH_ID = /^[A-Za-z0-9._:-]{1,64}$/u
+const ID_KEYS = ['c', 'call', 'call_id', 'callId', 'id']
+const TYPE_KEYS = ['t', 'type', 'kind']
+const firstOf = (data: Record<string, string>, keys: string[]): string | undefined => {
+  for (const k of keys) {
+    const v = data[k]
+    if (typeof v === 'string' && v.trim() !== '') return v.trim()
+  }
+  return undefined
+}
+const errorCode = (e: unknown): string => String((e as { code?: unknown } | null)?.code ?? '')
 /** What Telecom is told for an emergency call: not a number (see syncTelecom). */
 export const EMERGENCY_LABEL = 'emergency'
 export const EMERGENCY_NAME = 'Emergency call over PhotonVox'
@@ -145,6 +167,9 @@ interface Session {
 }
 
 type TelecomState = 'ringing' | 'dialing' | 'active' | 'held'
+/** What Telecom told us about a call before the engine had it: the user answered, declined, or the call is gone. */
+type Early = 'answer' | 'reject' | 'gone'
+export type ClaimResult = 'claimed' | 'gone'
 
 export class CallingHub {
   private readonly d: HubDeps
@@ -172,6 +197,11 @@ export class CallingHub {
   private model = ''
   private micGranted: boolean | undefined
   private permissionsAsked: Promise<TelecomPermissions> | undefined
+  private readonly early = new Map<string, { what: Early; at: number }>()
+  private readonly claims = new Map<string, Promise<ClaimResult>>()
+  private ringbackOn = false
+  private pushChain: Promise<unknown> = Promise.resolve()
+  private lastPushT = 0
 
   constructor(deps: HubDeps) {
     this.d = deps
@@ -256,6 +286,7 @@ export class CallingHub {
     this.publish({ phase: 'paired', line: found.paired.line })
     if (stay) void this.native.foreground.start(this.notification()).catch(() => undefined)
     void this.refreshAudio()
+    void this.syncPushToken()
   }
 
   /** Re-reads the configuration (after the developer settings changed). */
@@ -271,8 +302,8 @@ export class CallingHub {
   private listen(): void {
     const ev = this.d.bundle.events
     this.offs.push(
-      ev.PVTelecom.on('answer', (e) => void this.answer(e.callId)),
-      ev.PVTelecom.on('reject', (e) => void this.decline(e.callId)),
+      ev.PVTelecom.on('answer', (e) => this.systemAnswer(e.callId)),
+      ev.PVTelecom.on('reject', (e) => this.systemReject(e.callId)),
       ev.PVTelecom.on('disconnect', (e) => this.systemDisconnect(e.callId)),
       ev.PVTelecom.on('hold', (e) => {
         if (this.callState(e.callId) === 'active') this.session?.engine.hold(e.callId)
@@ -285,8 +316,10 @@ export class CallingHub {
         this.publish()
       }),
       ev.PVTelecom.on('audioRoute', (r) => this.publish({ audio: r })),
-      // A data message is the gateway's wake-up for a call (inert without Firebase): make sure the session is up.
-      ev.PVPush.on('message', () => this.session?.client.start()),
+      // A data message is the gateway's wake-up for a call or its cancel (inert without Firebase).
+      ev.PVPush.on('message', (e) => this.pushMessage(e.data)),
+      // FCM rotated the token: the server must learn the new one.
+      ev.PVPush.on('token', (e) => void this.sendPushToken(e.token)),
     )
     const net = this.d.network
     if (net !== undefined) this.offs.push(net.subscribe((s) => this.networkChanged(s)))
@@ -304,10 +337,13 @@ export class CallingHub {
     if (!parsed.ok) return { ok: false, message: INPUT_MESSAGES[parsed.error] }
     this.publish({ busy: true, banner: undefined })
     try {
+      // The FCM token goes with the pairing, so the gateway can wake this phone (null without Firebase).
+      const pushToken = (await this.within(this.native.push.getToken(), PUSH_TOKEN_MS)) ?? null
       const paired = await pairDevice(
         {
           keystore: this.native.keystore, secureStore: this.native.secureStore, keyMaker: this.keyMaker, keyStore: this.keyStore, fetch: this.d.fetch,
           now: () => this.d.clock.now(), model: this.model, appVersion: this.appVersion, defaultApiOrigin: config.apiOrigin, debug: config.debug,
+          pushToken,
         },
         parsed.input,
       )
@@ -378,6 +414,7 @@ export class CallingHub {
     this.notices.clear()
     this.consults.clear()
     this.handoffs.length = 0
+    this.early.clear()
     const config = await loadConfig(this.d.bundle.buildConfig, this.native.secureStore).catch(() => this.snap.config)
     this.publish({
       phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off',
@@ -417,7 +454,12 @@ export class CallingHub {
       }),
       engine.on({
         calls: (calls) => this.onCalls(session, calls),
-        tone: (tone) => this.publish({ tone }),
+        tone: (tone) => {
+          this.publish({ tone })
+          // Ringback is the engine's own tone for an outgoing call that rings with no early media: PVTelecom plays it (and Kotlin stops it
+          // at setActive). Only an engine call ever makes it, so an emergency handoff to the dialer plays nothing.
+          this.setRingback(tone === 'ringback')
+        },
         notice: (id, n) => {
           this.notices.set(id, n)
           this.publish()
@@ -435,6 +477,7 @@ export class CallingHub {
     const s = this.session
     if (s === undefined) return
     this.session = undefined
+    this.setRingback(false)
     for (const o of s.offs) o()
     s.presence.dispose()
     s.engine.dispose()
@@ -474,6 +517,7 @@ export class CallingHub {
       if (t !== undefined) t.endedAt ??= now
     }
     this.syncTelecom(s, calls, history)
+    this.applyEarly(s, calls)
     const kept = new Set([...calls, ...history].map((c) => c.id))
     for (const m of [this.times, this.notices] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
@@ -494,8 +538,12 @@ export class CallingHub {
           : { callId: c.id, number: c.remote.number, name: c.remote.name ?? '' }
         if (c.direction === 'in') {
           this.told.set(c.id, 'ringing')
-          // Telecom refused to ring (another call has the line, a cellular call is up): the caller hears busy.
-          this.later(() => tel.reportIncomingCall(call), () => void s.engine.decline(c.id, 'busy'))
+          const before = this.earlyOf(c.id)
+          // Telecom already ended this call (a cancel push, the user declined) before the engine heard of it: it must not ring again.
+          if (before !== 'gone' && before !== 'reject') {
+            // Telecom refused to ring (another call has the line, a cellular call is up): the caller hears busy.
+            this.later(() => tel.reportIncomingCall(call), () => void s.engine.decline(c.id, 'busy'))
+          }
         } else {
           this.told.set(c.id, 'dialing')
           // Telecom refused the outgoing call: an ordinary one is dropped; an emergency call goes on in the app without it.
@@ -505,10 +553,10 @@ export class CallingHub {
       const was = this.told.get(c.id)
       if (c.state === 'held' && was !== 'held') {
         this.told.set(c.id, 'held')
-        this.later(() => tel.setHeld(c.id))
+        this.later(() => tel.setHeld(c.id), (e) => this.telecomLost(s, c.id, e))
       } else if (ANSWERED.has(c.state) && c.state !== 'held' && was !== 'active') {
         this.told.set(c.id, 'active')
-        this.later(() => tel.setActive(c.id))
+        this.later(() => tel.setActive(c.id), (e) => this.telecomLost(s, c.id, e))
       }
     }
     const live = new Set(calls.map((c) => c.id))
@@ -520,11 +568,31 @@ export class CallingHub {
     }
   }
 
-  private later(f: () => Promise<unknown>, onError?: () => void): void {
+  private later(f: () => Promise<unknown>, onError?: (e: unknown) => void): void {
     this.queue = this.queue.then(f).then(
       () => undefined,
-      () => onError?.(),
+      (e: unknown) => onError?.(e),
     )
+  }
+
+  /**
+   * setActive or setHeld said 'no_call': Telecom (or the user, in the system UI) already ended the call. The app's own call state follows:
+   * the call is ended here (declined while it still rings, else hung up), so nothing is left holding a call the system no longer has.
+   */
+  private telecomLost(s: Session, id: string, e: unknown): void {
+    if (errorCode(e) !== 'no_call' || s !== this.session) return
+    const state = this.callState(id)
+    if (state === undefined) return
+    if (state === 'ringing_in') s.engine.decline(id)
+    else s.engine.hangup(id)
+    this.publish()
+  }
+
+  /** The local ringback tone, once per change, in order with the other calls to Telecom. */
+  private setRingback(on: boolean): void {
+    if (on === this.ringbackOn) return
+    this.ringbackOn = on
+    this.later(() => this.native.telecom.setRingback(on))
   }
 
   private callState(id: string): string | undefined {
@@ -534,9 +602,176 @@ export class CallingHub {
   /** The system ended a call (the lock screen's hang-up, an emergency or cellular call took over). */
   private systemDisconnect(id: string): void {
     const e = this.session?.engine
-    if (e === undefined) return
+    if (e === undefined || this.callState(id) === undefined) return this.remember(id, 'gone')
     if (this.callState(id) === 'ringing_in') e.decline(id)
     else e.hangup(id)
+  }
+
+  /** The user answered in the system UI. A pushed call can be answered before the engine has heard of it: it is answered when its ring arrives. */
+  private systemAnswer(id: string): void {
+    if (this.callState(id) === undefined) return this.remember(id, 'answer')
+    this.answer(id)
+  }
+
+  private systemReject(id: string): void {
+    if (this.callState(id) === undefined) return this.remember(id, 'reject')
+    this.decline(id)
+  }
+
+  private remember(id: string, what: Early): void {
+    const now = this.d.clock.now()
+    for (const [k, v] of [...this.early]) if (now - v.at > EARLY_MS) this.early.delete(k)
+    // an answer is never turned into a decline by a later event of the same call, and a gone call stays gone
+    const was = this.early.get(id)?.what
+    if (was === 'gone' || (was === 'answer' && what !== 'gone')) return
+    this.early.set(id, { what, at: now })
+    while (this.early.size > 16) this.early.delete(this.early.keys().next().value as string)
+  }
+
+  private earlyOf(id: string): Early | undefined {
+    const e = this.early.get(id)
+    if (e === undefined) return undefined
+    if (this.d.clock.now() - e.at > EARLY_MS) {
+      this.early.delete(id)
+      return undefined
+    }
+    return e.what
+  }
+
+  /** A ring the engine just got for a call Telecom already answered, declined or ended: do what was done, once the engine's own work is done. */
+  private applyEarly(s: Session, calls: readonly CallView[]): void {
+    for (const c of calls) {
+      if (c.direction !== 'in' || c.state !== 'ringing_in') continue
+      const what = this.earlyOf(c.id)
+      if (what === undefined) continue
+      this.early.delete(c.id)
+      void Promise.resolve().then(() => {
+        if (s !== this.session) return
+        if (what === 'answer') this.answer(c.id)
+        else if (what === 'reject') this.decline(c.id)
+        else s.engine.remoteCancel(c.id)
+        this.publish()
+      })
+    }
+  }
+
+  // ---- push (FCM): the gateway's wake-up, its cancel, and this device's token ----
+
+  /** What a push message from the gateway means (the shapes of the native PushPayload): a call wakes the session, a cancel ends the call. */
+  private pushMessage(data: Record<string, string>): void {
+    const id = firstOf(data, ID_KEYS)
+    const type = firstOf(data, TYPE_KEYS)
+    if (id === undefined || !PUSH_ID.test(id)) return void this.session?.client.start()
+    if (type === 'cancel') return this.pushCancel(id)
+    if (type === undefined || type === 'call' || type === 'incoming_call') void this.claimPushed(id)
+  }
+
+  /**
+   * The caller hung up or another device answered: a call still ringing here ends as a remote cancel (Telecom was told by the native side,
+   * and the engine may not be connected to hear the gateway's own cancel). If the engine has not heard of the call yet, its ring, when it
+   * comes, is dropped instead of ringing again.
+   */
+  private pushCancel(id: string): void {
+    const s = this.session
+    if (s !== undefined && this.callState(id) !== undefined) {
+      s.engine.remoteCancel(id)
+      this.publish()
+    } else this.remember(id, 'gone')
+  }
+
+  /**
+   * A call the gateway pushed: Telecom may already be ringing for it (the native side reported it) and JS must connect and take it. Makes
+   * sure the session is up and resolves 'claimed' when the engine has the call (the gateway sends its `ring` straight after `ready`; an
+   * answer the user already gave is then applied), or 'gone' when no ring came within CLAIM_GRACE_MS of `ready`, the line is not paired,
+   * or CLAIM_MAX_MS passed: Telecom is told the call is over (missed) and a ring that still comes is dropped.
+   */
+  claimPushed(callId: string): Promise<ClaimResult> {
+    const known = this.claims.get(callId)
+    if (known !== undefined) return known
+    const p = new Promise<ClaimResult>((resolve) => {
+      const s = this.session
+      const clock = this.d.clock
+      const timers: unknown[] = []
+      const offs: Array<() => void> = []
+      const finish = (r: ClaimResult): void => {
+        for (const t of timers) clock.clearTimeout(t)
+        for (const o of offs) o()
+        if (r === 'gone') {
+          this.remember(callId, 'gone')
+          this.later(() => this.native.telecom.endCall(callId, 'missed'))
+        }
+        resolve(r)
+      }
+      if (s === undefined) return finish('gone')
+      const has = (): boolean => s.engine.list().some((c) => c.id === callId)
+      if (has()) return finish('claimed')
+      if (this.earlyOf(callId) === 'gone') return finish('gone')
+      offs.push(s.engine.on({ calls: (cs) => cs.some((c) => c.id === callId) && finish('claimed') }))
+      const arm = (): void => {
+        if (timers.length > 1) return
+        timers.push(clock.setTimeout(() => finish(has() ? 'claimed' : 'gone'), CLAIM_GRACE_MS))
+      }
+      offs.push(s.client.on({ state: () => s.client.state === 'ready' && arm() }))
+      timers.push(clock.setTimeout(() => finish(has() ? 'claimed' : 'gone'), CLAIM_MAX_MS))
+      if (s.client.state === 'ready') arm()
+      else s.client.start()
+    })
+    this.claims.set(callId, p)
+    void p.then(() => clearClaim(this.claims, callId, p))
+    return p
+  }
+
+  /** Sends the FCM token to vox-api when it is not the one it already has (the pairing sent one; FCM rotates it now and then). */
+  private syncPushToken(): Promise<void> {
+    return this.within(this.native.push.getToken(), PUSH_TOKEN_MS).then((t) => (t === undefined || t === null ? undefined : this.sendPushToken(t)), () => undefined)
+  }
+
+  /** `POST /devices/v1/self/push`, signed with the device key (pushProof); one at a time, each proof newer than the last. Never logs the token. */
+  private sendPushToken(token: string): Promise<void> {
+    const run = async (): Promise<void> => {
+      const s = this.session
+      if (s === undefined || !pushable(token) || s.paired.apiOrigin === '') return
+      const sha = tokenSha256(token)
+      if ((await this.native.secureStore.get(APP_KEYS.pushSent).catch(() => null)) === sha) return
+      const t = Math.max(Math.floor(this.d.clock.now() / 1000), this.lastPushT + 1)
+      this.lastPushT = t
+      const signer = await this.keyMaker.signer(s.alias)
+      const body = await pushProof(signer, s.paired.deviceId, { kind: 'fcm', token }, t)
+      const res = await this.within(
+        this.d.fetch(`${s.paired.apiOrigin}/devices/v1/self/push`, {
+          method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body),
+        }),
+        PUSH_POST_MS,
+      )
+      if (res !== undefined && res.status === 200 && s === this.session) await this.native.secureStore.set(APP_KEYS.pushSent, sha)
+    }
+    this.pushChain = this.pushChain.then(run).then(() => undefined, () => undefined)
+    return this.pushChain as Promise<void>
+  }
+
+  /** A promise, or undefined when it does not settle in `ms` or fails. */
+  private within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+    return new Promise((resolve) => {
+      const t = this.d.clock.setTimeout(() => resolve(undefined), ms)
+      p.then(
+        (v) => {
+          this.d.clock.clearTimeout(t)
+          resolve(v)
+        },
+        () => {
+          this.d.clock.clearTimeout(t)
+          resolve(undefined)
+        },
+      )
+    })
+  }
+
+  /**
+   * Leaving the call screen over the lock screen (to add a call) needs the phone unlocked: the keyguard shows only the call screen. True when
+   * it is not locked or the person unlocks it; false when they cancel, or the native side cannot say.
+   */
+  requestUnlock(): Promise<boolean> {
+    return this.native.device.requestUnlock().then((ok) => ok === true, () => false)
   }
 
   // ---- what the person does ----
@@ -675,20 +910,7 @@ export class CallingHub {
   /** The device state route() reads, with each OS read bounded: on a read that fails or is slow, what was last known (a phone with service). */
   private async readDevice(typed: string): Promise<DeviceState> {
     const limit = this.d.deviceTimeoutMs ?? 1000
-    const bounded = <T>(p: Promise<T>): Promise<T | undefined> =>
-      new Promise((resolve) => {
-        const t = this.d.clock.setTimeout(() => resolve(undefined), limit)
-        p.then(
-          (v) => {
-            this.d.clock.clearTimeout(t)
-            resolve(v)
-          },
-          () => {
-            this.d.clock.clearTimeout(t)
-            resolve(undefined)
-          },
-        )
-      })
+    const bounded = <T>(p: Promise<T>): Promise<T | undefined> => this.within(p, limit)
     const [cell, os] = await Promise.all([
       bounded(this.native.device.getCellularState()),
       bounded(this.native.device.isEmergencyNumber(normalize(typed).text)),
@@ -902,4 +1124,9 @@ export class CallingHub {
         return 'Not connected'
     }
   }
+}
+
+/** Forgets a settled claim (a later push for the same id then starts a new one). */
+function clearClaim(map: Map<string, Promise<ClaimResult>>, id: string, p: Promise<ClaimResult>): void {
+  if (map.get(id) === p) map.delete(id)
 }
