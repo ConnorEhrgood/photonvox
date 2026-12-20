@@ -12,7 +12,7 @@ contract that four lanes then build on in parallel. The design it implements is 
 
 | Area | What |
 |---|---|
-| Pairing | Scan the admin's QR code or open its link (`photonvox://pair?...`, section 9), or type the code (the web link `https://<web origin>/pair#<CODE>` also works; only the configured web origin is accepted); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
+| Pairing | Scan the admin's QR code or open its link (`photonvox://pair?...`, section 10), or type the code (the web link `https://<web origin>/pair#<CODE>` also works; only the configured web origin is accepted); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
 | Connected | While the app is open, **or while the foreground service keeps the socket up** ("stay connected" demo mode, below) |
 | Calls | Place and receive calls through the system **Telecom** framework (self-managed `ConnectionService`): the incoming-call notification with a full-screen intent on the lock screen, audio focus, Bluetooth, the system's call arbitration |
 | In a call | Hold, mute, speaker/earpiece/Bluetooth, DTMF, blind and attended transfer, park and pick up, call waiting (the engine's rules) |
@@ -42,7 +42,7 @@ apps/mobile/
   package.json, package-lock.json     React Native 0.88.1, react 19.3.0, react-native-webrtc 155.0.2, every version pinned exactly
   tsconfig.json                       strict; paths: '@photonvox/calling' -> ../../packages/calling/src/core/index.ts
   metro.config.js, jest.config.js     the same alias; Metro watches packages/calling/src; '/web' is deliberately not aliased
-  App.tsx, index.js                   the app: native bundle -> CallingHub -> screens (lane J, section 9)
+  App.tsx, index.js                   the app: native bundle -> CallingHub -> screens (lane J, section 11)
   src/calling, media, pairing, ui     the hub over the engine, the react-native-webrtc adapter, pairing, shared UI
   src/config.ts                       build defaults (BuildConfig) overridden by developer settings (PVSecureStore)
   src/selftest.ts, src/screens/       the module self test (Settings > Run diagnostics); the screens
