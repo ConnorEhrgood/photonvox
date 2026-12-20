@@ -129,6 +129,19 @@ class DeviceAndPushTest {
   }
 
   @Test
+  fun requestUnlockIsTrueWhenThePhoneIsNotLockedAndFalseWhenItIsLockedWithNoScreenToAskOn() {
+    val m = PVDeviceModule(TestSupport.reactContext())
+    val km = shadowOf(app.getSystemService(android.app.KeyguardManager::class.java))
+    km.setKeyguardLocked(false)
+    assertEquals(true, Recorder().also { m.requestUnlock(it) }.await().value)
+    km.setKeyguardLocked(true)
+    // locked, and no activity to ask on (a call answered with no screen): never unlocked, never an error
+    val r = Recorder().also { m.requestUnlock(it) }.await()
+    assertTrue(r.resolved)
+    assertEquals(false, r.value)
+  }
+
+  @Test
   fun openDialerOpensTheDialerWithActionDialNeverActionCall() {
     val m = PVDeviceModule(TestSupport.reactContext())
     val r = Recorder().also { m.openDialer("911", it) }.await()

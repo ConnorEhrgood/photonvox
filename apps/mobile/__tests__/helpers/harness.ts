@@ -62,6 +62,8 @@ export interface Options {
   /** The hub's media: the package's FakeMedia unless a test wires another (it gets the hub, for `hub.requestMicrophone`). */
   media?: (hub: () => CallingHub) => MediaAdapter
   fetchStatus?: number
+  /** The status POST /devices/v1/self/push answers (default 200). */
+  pushStatus?: number
   fetchJson?: unknown
 }
 
@@ -123,6 +125,8 @@ export async function harness(options: Options = {}): Promise<Harness> {
 
   const fetchFake = (async (url: string, init: { body: string }) => {
     fetched.push({ url, body: JSON.parse(init.body) as Record<string, unknown> })
+    // vox-api's POST /devices/v1/self/push answers 200 {} (options.pushStatus overrides); the pairing answers 201.
+    if (url.endsWith('/devices/v1/self/push')) return { status: options.pushStatus ?? 200, json: async () => ({}) }
     return {
       status: options.fetchStatus ?? 201,
       json: async () =>

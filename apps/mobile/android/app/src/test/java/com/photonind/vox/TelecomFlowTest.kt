@@ -12,6 +12,7 @@ import android.telecom.DisconnectCause
 import android.telecom.TelecomManager
 import com.photonind.vox.modules.EventHub
 import com.photonind.vox.telecom.CallActionReceiver
+import com.photonind.vox.telecom.CallAddress
 import com.photonind.vox.telecom.CallExtras
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.ForegroundController
@@ -20,11 +21,13 @@ import com.photonind.vox.telecom.PhotonConnection
 import com.photonind.vox.telecom.PhotonConnectionService
 import com.photonind.vox.telecom.PhotonForegroundService
 import com.photonind.vox.telecom.TelecomController
+import com.photonind.vox.telecom.ToneSink
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -244,12 +247,75 @@ class TelecomFlowTest {
   }
 
   @Test
-  fun anOutgoingCallToAnEmergencyNumberIsNeverAnEmergencyCallToTelecom() {
+  fun anEmergencyCallPhotonVoxCarriesItselfIsRegisteredUnderTheLabelAndNeverAsATelEmergencyNumber() {
     val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
-    controller.startOutgoing(CallInfo("e1", "911", ""))
+    // the JS hub tells Telecom 'emergency' for a voip911 call (a phone with no cellular service), never the dialed digits
+    assertTrue(controller.startOutgoing(CallInfo("e1", CallAddress.EMERGENCY_LABEL, "Emergency call over PhotonVox")))
     val placed = tm.allOutgoingCalls.single()
-    assertEquals("sip", placed.address.scheme) // never tel:911, which Telecom would hand to the cellular network
-    assertEquals("911@photonvox.invalid", placed.address.schemeSpecificPart)
+    assertEquals("sip", placed.address.scheme) // never tel:, which Telecom would hand to the cellular network
+    assertEquals("emergency@photonvox.invalid", placed.address.schemeSpecificPart)
+    assertEquals(controller.accountHandle(), placed.extras.getParcelable<android.telecom.PhoneAccountHandle>(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE))
+    // the connection is registered for the id and ends like any call
+    val c = service.onCreateOutgoingConnection(controller.accountHandle(), request(CallInfo("e1", CallAddress.EMERGENCY_LABEL, ""))) as PhotonConnection
+    assertFalse(c.incoming)
+    assertEquals("emergency", c.address.schemeSpecificPart.substringBefore(":"))
+  }
+
+  @Test
+  fun aRealEmergencyNumberIsRefusedAndNeverGivenToTelecom() {
+    val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
+    for (n in listOf("911", "933", "+112", "112", "999", " 911 ")) {
+      assertThrows(TelecomController.EmergencyNumberRefused::class.java) { controller.startOutgoing(CallInfo("x$n", n, "")) }
+      assertFalse(controller.registry.isKnown("x$n"))
+    }
+    assertTrue("nothing was placed", tm.allOutgoingCalls.isEmpty())
+    // through the module, the way JS reaches it
+    TestSupport.javaOnlyPayloads()
+    val m = com.photonind.vox.modules.PVTelecomModule(TestSupport.reactContext())
+    val r = Recorder().also { m.startOutgoingCall(com.facebook.react.bridge.JavaOnlyMap.of("callId", "e2", "number", "911"), it) }.await()
+    assertEquals("emergency_number", r.code)
+    assertTrue(tm.allOutgoingCalls.isEmpty())
+    // the label and an ordinary number still go through
+    assertTrue(Recorder().also { m.startOutgoingCall(com.facebook.react.bridge.JavaOnlyMap.of("callId", "e3", "number", "emergency"), it) }.await().resolved)
+    assertEquals(1, tm.allOutgoingCalls.size)
+  }
+
+  @Test
+  fun theRingbackPlaysWhileAnOutgoingCallExistsAndStopsWhenItIsAnsweredOrOver() {
+    val sinks = ArrayList<FakeSink>()
+    controller.toneFactory = { FakeSink().also { sinks.add(it) } }
+    controller.setRingback(true) // no call: nothing to ring back for
+    assertTrue(sinks.isEmpty())
+    assertTrue(controller.startOutgoing(CallInfo("r1", "202", "")))
+    controller.setRingback(true)
+    controller.setRingback(true) // idempotent
+    assertEquals(1, sinks.size)
+    assertTrue(controller.isRingbackOn())
+    assertEquals(listOf("start"), sinks[0].log)
+    val c = service.onCreateOutgoingConnection(controller.accountHandle(), request(CallInfo("r1", "202", ""))) as PhotonConnection
+    controller.setActive("r1") // answered: the far end's own audio takes over
+    assertFalse(controller.isRingbackOn())
+    assertEquals(listOf("start", "stop", "release"), sinks[0].log)
+    assertEquals(Connection.STATE_ACTIVE, c.state)
+    // ringing again on another call, then the call ends without an answer
+    assertTrue(controller.startOutgoing(CallInfo("r2", "203", "")))
+    controller.setRingback(true)
+    assertEquals(2, sinks.size)
+    controller.endCall("r2", "local")
+    assertFalse(controller.isRingbackOn())
+    assertEquals(listOf("start", "stop", "release"), sinks[1].log)
+    controller.endCall("r1", "local")
+    controller.setRingback(false) // already off: nothing
+    assertEquals(2, sinks.size)
+  }
+
+  @Test
+  fun theRingbackModuleMethodResolves() {
+    TestSupport.javaOnlyPayloads()
+    controller.toneFactory = { FakeSink() }
+    val m = com.photonind.vox.modules.PVTelecomModule(TestSupport.reactContext())
+    assertTrue(Recorder().also { m.setRingback(true, it) }.await().resolved)
+    assertTrue(Recorder().also { m.setRingback(false, it) }.await().resolved)
   }
 
   @Test
@@ -307,4 +373,12 @@ class TelecomFlowTest {
     assertEquals(4, service.foregroundServiceType) // phoneCall only
     assertNotNull(shadowOf(service).lastForegroundNotification) // started with no extras: still foreground (the system requires it)
   }
+}
+
+/** A tone that only counts what it was asked to do. */
+class FakeSink : ToneSink {
+  val log = ArrayList<String>()
+  override fun start() { log.add("start") }
+  override fun stop() { log.add("stop") }
+  override fun release() { log.add("release") }
 }

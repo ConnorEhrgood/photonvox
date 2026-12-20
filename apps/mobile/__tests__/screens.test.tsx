@@ -2,7 +2,7 @@
 // Telecom or the phone's dialer and nothing else.
 
 import React from 'react'
-import { Linking, StyleSheet } from 'react-native'
+import { AppState, Linking, StyleSheet } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { AppShell } from '../src/AppShell'
@@ -58,6 +58,16 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks())
 
 describe('Pair', () => {
+  test('it says which server the app talks to: Connected to <host>, and the gateway host', async () => {
+    await mounted({ paired: false, native: { buildConfig: { apiOrigin: 'http://10.10.0.80:8113', gatewayUrl: 'wss://10.10.0.60:8443/v1/device' } } })
+    expect(screen.getByTestId('pair-server').props.children).toBe('Connected to 10.10.0.80:8113, calls through 10.10.0.60:8443')
+  })
+
+  test('with no server set it says so instead of a host', async () => {
+    await mounted({ paired: false, native: { buildConfig: { apiOrigin: '' } } })
+    expect(String(screen.getByTestId('pair-server').props.children)).toContain('No server is set')
+  })
+
   test('a phone that is not paired shows the Pair screen; a typed code pairs it and the tabs appear', async () => {
     const h = await mounted({ paired: false })
     expect(screen.getByText('Sign in with the pairing code your admin made for your phone line.')).toBeTruthy()
@@ -373,6 +383,52 @@ describe('the call in progress', () => {
     await press(h, 'Call')
     expect(h.hub.snapshot().calls).toHaveLength(2)
     expect(has('Hang up')).toBe(true) // the new call is on screen
+  })
+
+  describe('over the lock screen only the call screen is reachable', () => {
+    const appStateHandlers = (): Array<(s: string) => void> => {
+      const calls = (AppState.addEventListener as unknown as jest.Mock).mock.calls as Array<[string, (s: string) => void]>
+      return calls.filter((c) => c[0] === 'change').map((c) => c[1])
+    }
+    beforeEach(() => {
+      jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: () => undefined } as never)
+    })
+
+    test('Add call on a locked phone asks to unlock first: cancelled, the call screen stays; unlocked, the dialer shows', async () => {
+      const h = await mounted()
+      await inCall(h)
+      h.b.fake.setLocked(true, false)
+      await press(h, 'Add call')
+      expect(h.b.fake.calls.filter((c) => c[0] === 'PVDevice.requestUnlock')).toHaveLength(1)
+      expect(has('Hang up')).toBe(true)
+      expect(screen.queryByLabelText('Number to call')).toBeNull()
+      expect(has('Settings')).toBe(false) // no tab bar over the keyguard
+      h.b.fake.setLocked(true, true)
+      await press(h, 'Add call')
+      expect(screen.getByLabelText('Number to call')).toBeTruthy()
+    })
+
+    test('when the app goes to the background (the screen was locked) while the dialer is open, it returns to the call screen', async () => {
+      const h = await mounted()
+      await inCall(h)
+      await press(h, 'Add call')
+      expect(screen.getByLabelText('Number to call')).toBeTruthy()
+      await act(async () => {
+        for (const f of appStateHandlers()) f('background')
+      })
+      expect(has('Hang up')).toBe(true)
+      expect(screen.queryByLabelText('Number to call')).toBeNull()
+    })
+
+    test('a phone whose lock state cannot be read counts as locked: the call screen stays', async () => {
+      const h = await mounted()
+      await inCall(h)
+      h.b.native.device.requestUnlock = async () => {
+        throw new Error('no answer')
+      }
+      await press(h, 'Add call')
+      expect(has('Hang up')).toBe(true)
+    })
   })
 
   test('a notice from the engine shows on the call; an emergency notice is loud and stays above', async () => {

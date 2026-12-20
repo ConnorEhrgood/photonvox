@@ -113,7 +113,9 @@ def test_a_push_registration_outside_the_forms_is_refused_without_echoing_it(cli
     link(client, world, "u-ada-front", "a-user")
     dev = Dev()
     r = enroll(client, world, "a-user", dev, platform="android", push=push)
-    assert r.status_code == 422                                                         # (FastAPI's 422 names the input it was sent, to its sender)
+    assert r.status_code == 422
+    assert "input" not in r.text and TOKEN not in r.text                                # (app/main.py: FastAPI's 422 would name the input it was sent)
+    assert all("input" not in e for e in r.json()["detail"])
     assert audit_rows("device.") == []
 
 
@@ -133,7 +135,9 @@ def test_a_device_pairs_with_a_token_and_the_pairing_is_audited_without_it(clien
 def test_pairing_with_a_bad_push_is_a_422_that_spends_no_code(client, world, ready):
     code = make_code(client, world, "u-ben-office")["code"]
     dev = Dev()
-    assert pair(client, dev, code, platform="browser", push=dict(PUSH)).status_code == 422
+    refused = pair(client, dev, code, platform="browser", push=dict(PUSH))
+    assert refused.status_code == 422
+    assert TOKEN not in refused.text and code not in refused.text and "input" not in refused.text      # neither the token nor the code comes back
     assert pair(client, dev, code).status_code == 201                                   # the code was not spent
 
 
@@ -259,6 +263,7 @@ def test_a_token_outside_the_forms_is_refused_by_the_shape_alone(client, world, 
     dev, device_id = enrolled(client, world)
     r = client.post("/devices/v1/self/push", json={"device_id": device_id, "push": push, "proof": {"t": int(time.time()), "sig": "A" * 86}})
     assert r.status_code == 422
+    assert "input" not in r.text and TOKEN not in r.text and "A" * 86 not in r.text
 
 
 def test_the_throttles_per_address_host_wide_and_per_device(client, world, ready, monkeypatch):
