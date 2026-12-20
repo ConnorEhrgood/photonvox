@@ -102,7 +102,7 @@ async def security_headers(request: Request, call_next):
 # (/devices/v1/: pair, self/push) never echo an input, and nor does any other route for an error that is about a field that holds a secret or
 # about a whole object. Everything else of FastAPI's answer (type, loc, msg, ctx, url) is kept, so the callers' error handling is unchanged.
 DEVICE_ROUTES = "/devices/v1/"
-SECRET_FIELDS = frozenset({"token", "code", "sig", "secret", "password", "credential", "credentials", "api_key", "private_key"})
+SECRET_FIELDS = frozenset({"token", "push", "code", "sig", "secret", "password", "credential", "credentials", "api_key", "private_key"})
 
 
 def _holds_a_secret(path: str, error: dict) -> bool:

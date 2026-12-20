@@ -198,7 +198,7 @@ def test_a_request_is_never_taken_twice_nor_an_older_one_after_a_newer(client, w
 
 def test_a_time_more_than_five_minutes_off_is_stale_either_way(client, world, ready):
     dev, device_id = enrolled(client, world)
-    for t in (int(time.time()) - 301, int(time.time()) + 301):
+    for t in (int(time.time()) - 330, int(time.time()) + 330):         # (301 would be fresh again if the first request took a second: the times are made before it)
         r = self_push(client, dev, device_id, t=t)
         assert r.status_code == 422 and code_of(r) == "stale_proof"
     assert crypto.unseal(row(device_id).push_token_sealed) == TOKEN
