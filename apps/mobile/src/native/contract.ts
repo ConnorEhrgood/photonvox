@@ -1,0 +1,272 @@
+// The JS <-> Kotlin contract of the PhotonVox Android app (docs/A3-ANDROID.md, "The native modules"). One interface per module, named
+// like the Kotlin class without "Module" (PVKeystore -> PVKeystoreModule.kt). Every method returns a Promise. A Kotlin stub rejects with
+// code 'not_implemented' until its lane replaces it; src/native/fakes.ts is the pure-JS twin the tests use.
+//
+// Binary data crosses the bridge as base64url text (RFC 4648 section 5, no padding), the same encoding `@photonvox/calling` uses.
+// Events go the other way through RCTDeviceEventEmitter as "<Module>.<event>" (events.ts types them).
+//
+// __tests__/contract-drift.test.ts reads this file's CONTRACT table and the Kotlin sources and fails when a method, a module name or an
+// event name exists on one side only.
+
+/** base64url, no padding. */
+export type Base64Url = string
+
+/** The error code a Kotlin stub rejects with (modules/NotImplemented.kt). */
+export const NOT_IMPLEMENTED = 'not_implemented'
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVKeystore: device keys in the Android Keystore. P-256, non-extractable, StrongBox when the phone has it, else the TEE; never exported.
+
+export interface PVKeystore {
+  /** Makes the key for `alias` if there is none (idempotent), and returns its public half. */
+  ensureKey(alias: string): Promise<{ publicKeySpki: Base64Url }>
+  /**
+   * ECDSA P-256 over SHA-256 of the bytes `dataBase64Url` decodes to. Resolves to the IEEE P1363 signature (r||s, 64 bytes, base64url):
+   * the Keystore signs DER, so Kotlin converts. Rejects 'no_key' when there is no key for `alias`.
+   */
+  sign(alias: string, dataBase64Url: Base64Url): Promise<Base64Url>
+  hasKey(alias: string): Promise<boolean>
+  /** The wipe. Resolves also when there was no such key. */
+  deleteKey(alias: string): Promise<void>
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVSecureStore: small strings, encrypted at rest (a Keystore-wrapped AES key; EncryptedSharedPreferences-style). Not for secrets that
+// must survive a wipe, and never for the device private key (PVKeystore holds that).
+
+export interface PVSecureStore {
+  /** null when the key was never set. */
+  get(key: string): Promise<string | null>
+  set(key: string, value: string): Promise<void>
+  /** Resolves also when the key was not set. */
+  remove(key: string): Promise<void>
+  /** Every key, for the sign-out wipe. */
+  clear(): Promise<void>
+}
+
+/** The keys the app keeps in PVSecureStore. */
+export const SECURE_KEYS = {
+  deviceId: 'device_id',
+  tenantId: 'tenant_id',
+  userKey: 'user_key',
+  apiOrigin: 'api_origin',
+  gatewayUrl: 'gateway_url',
+  pin: 'pin',
+  /** Developer settings: comma-separated base64 SPKI pins that override the build's. */
+  gatewayPins: 'gateway_pins',
+} as const
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVSocket: the signaling client's WebSocket (an OkHttp WebSocket on the Kotlin side), with certificate pinning.
+
+export type SocketId = number
+
+export interface PVSocketOpenOptions {
+  /** wss:// (ws:// only in a debug build, which allows cleartext). */
+  url: string
+  /** Offered subprotocols, in order ('photonvox.calling.v1'). */
+  subprotocols: string[]
+  /**
+   * Standard base64 (with padding) SHA-256 of a certificate's SubjectPublicKeyInfo, the same form as OkHttp's "sha256/<this>" pins.
+   * Empty: normal TLS verification (system roots and the host name). Not empty: the handshake succeeds ONLY when some certificate the
+   * server presents (any in its chain) has a SPKI hash in this list; system roots and the host name are then NOT consulted (the staging
+   * gateway is self-signed; the connect signature binds the host, A1-PLAN D9).
+   */
+  spkiPinsBase64: string[]
+  headers: Record<string, string>
+}
+
+export interface PVSocket {
+  /**
+   * Starts the connection and resolves AT ONCE with its id, before the handshake finishes; the outcome comes as events with that id: `open`
+   * (the handshake worked, with the subprotocol the server chose), or `error` then `close` (code 1006) if it did not. Events can reach JS
+   * before this promise resolves, so listeners must hold events for ids they do not know yet (adapters.ts does).
+   */
+  open(url: string, subprotocols: string[], spkiPinsBase64: string[], headers: Record<string, string>): Promise<SocketId>
+  /** One text frame. Rejects 'not_open' when the socket is not open. */
+  send(socketId: SocketId, text: string): Promise<void>
+  /** Starts the close handshake. A `close` event follows. Resolves also for an unknown or closed id. */
+  close(socketId: SocketId, code: number, reason: string): Promise<void>
+}
+
+export interface PVSocketEvents {
+  /** `protocol` is the subprotocol the server agreed to, '' when it chose none. */
+  open: { socketId: SocketId; protocol: string }
+  message: { socketId: SocketId; text: string }
+  /** Once per socket, last. `code` is 1006 when the link dropped or never opened. */
+  close: { socketId: SocketId; code: number; reason: string }
+  /** A failure that is followed by `close`: a TLS or pin failure, a refused connection. `message` is for logs, never shown. */
+  error: { socketId: SocketId; message: string }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVTelecom: Android's Telecom framework, self-managed (A3-ANDROID.md, "Calls"). `callId` is the calling engine's call id.
+
+export type AudioRoute = 'earpiece' | 'speaker' | 'bluetooth'
+
+export interface TelecomCall {
+  callId: string
+  /** What the incoming-call screen shows. */
+  number: string
+  name: string
+}
+
+/** Why the app ends a call (maps to Telecom's DisconnectCause). */
+export type EndReason = 'local' | 'remote' | 'rejected' | 'missed' | 'answered_elsewhere' | 'error'
+
+export interface AudioRoutes {
+  current: AudioRoute
+  available: AudioRoute[]
+}
+
+export type PermissionState = 'granted' | 'denied'
+
+export interface TelecomPermissions {
+  microphone: PermissionState
+  notifications: PermissionState
+  /** The full-screen-intent special access (Android 14+; always 'granted' before). */
+  fullScreenIntent: PermissionState
+  phoneState: PermissionState
+}
+
+export interface PVTelecom {
+  /** Registers the self-managed PhoneAccount. Idempotent; call at start. */
+  registerPhoneAccount(): Promise<void>
+  /** Hands an incoming call to Telecom, which shows the incoming-call notification (full-screen intent on the lock screen). */
+  reportIncomingCall(call: TelecomCall): Promise<void>
+  /** Registers an outgoing call with Telecom (so audio focus, Bluetooth and the 911 handoff rules apply). */
+  startOutgoingCall(call: TelecomCall): Promise<void>
+  /** The call is connected (answered, or the far end answered). */
+  setActive(callId: string): Promise<void>
+  setHeld(callId: string): Promise<void>
+  endCall(callId: string, reason: EndReason): Promise<void>
+  setMuted(muted: boolean): Promise<void>
+  setAudioRoute(route: AudioRoute): Promise<void>
+  getAudioRoutes(): Promise<AudioRoutes>
+  /**
+   * Asks for what is missing, one system prompt after another, and resolves with where each stands. The full-screen-intent special
+   * access opens the system settings page (it has no dialog), so it resolves as 'denied' and is read again on the next call.
+   */
+  requestPermissions(): Promise<TelecomPermissions>
+}
+
+export interface PVTelecomEvents {
+  /** The user answered from the system UI (a notification action, the lock screen, a Bluetooth button). */
+  answer: { callId: string }
+  /** The user declined. */
+  reject: { callId: string }
+  /** Telecom ended the call (the user hung up in the system UI, an emergency call took over, a cellular call arrived). */
+  disconnect: { callId: string }
+  hold: { callId: string }
+  unhold: { callId: string }
+  mute: { muted: boolean }
+  audioRoute: AudioRoutes
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVForeground: the foreground service (types microphone and phoneCall) that keeps the process, and so the signaling socket, alive.
+
+export interface PVForeground {
+  /** Starts it with an ongoing notification. Idempotent: a second call updates the notification. */
+  start(options: { title: string; text: string }): Promise<void>
+  /** Resolves also when it was not running. */
+  stop(): Promise<void>
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVDevice: what the phone is, and the cellular state `route()` needs to decide whether 911 goes to the phone's dialer.
+
+export type ServiceState = 'in_service' | 'emergency_only' | 'out_of_service' | 'power_off'
+export type SimState = 'absent' | 'locked' | 'ready' | 'network_locked' | 'unknown'
+
+export interface CellularState {
+  hasTelephony: boolean
+  serviceState: ServiceState
+  airplaneMode: boolean
+  simState: SimState
+}
+
+/** Build-time values (Gradle properties through BuildConfig). Delivered as the module's constants, so they are read without a call. */
+export interface BuildConfigValues {
+  apiOrigin: string
+  gatewayUrl: string
+  /** Base64 SHA-256 SPKI pins (PVSocketOpenOptions.spkiPinsBase64); empty = normal TLS. */
+  gatewaySpkiPins: string[]
+  firebaseConfigured: boolean
+  debug: boolean
+  versionName: string
+  versionCode: number
+}
+
+export interface PVDevice {
+  getCellularState(): Promise<CellularState>
+  /** TelephonyManager.isEmergencyNumber (API 29+; false below it, and false when the system will not say). */
+  isEmergencyNumber(number: string): Promise<boolean>
+  /** Opens the system dialer with `number` filled in (ACTION_DIAL; never ACTION_CALL, which cannot place an emergency call). */
+  openDialer(number: string): Promise<void>
+  getModel(): Promise<string>
+  getOsVersion(): Promise<string>
+  getAppVersion(): Promise<string>
+}
+
+/** PVDevice's constants (NativeModules.PVDevice.buildConfig). The one thing in the contract that is not a Promise. */
+export interface PVDeviceConstants {
+  buildConfig: BuildConfigValues
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// PVPush: FCM. Inert without google-services.json: getToken resolves null and nothing is ever emitted; no method throws for that reason.
+
+export interface PVPush {
+  /** The FCM registration token, or null when Firebase is not configured in this build (or has no token yet). */
+  getToken(): Promise<string | null>
+}
+
+export interface PVPushEvents {
+  /** A new or refreshed FCM token: register it with the gateway. */
+  token: { token: string }
+  /** A data message (the gateway's wake-up for a call). Values are strings, as FCM delivers them. */
+  message: { data: Record<string, string> }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Every module, as the app holds them. */
+export interface Native {
+  keystore: PVKeystore
+  secureStore: PVSecureStore
+  socket: PVSocket
+  telecom: PVTelecom
+  foreground: PVForeground
+  device: PVDevice
+  push: PVPush
+}
+
+/** The events of each module, by event name. A module without events is not listed. */
+export interface NativeEvents {
+  PVSocket: PVSocketEvents
+  PVTelecom: PVTelecomEvents
+  PVPush: PVPushEvents
+}
+
+/**
+ * The contract as data: each module's native name, its methods (the Kotlin @ReactMethod names, in the order of the interfaces above) and
+ * its events. The drift test checks the Kotlin against this and this against the interfaces' fakes.
+ */
+export const CONTRACT = {
+  PVKeystore: { methods: ['ensureKey', 'sign', 'hasKey', 'deleteKey'], events: [] },
+  PVSecureStore: { methods: ['get', 'set', 'remove', 'clear'], events: [] },
+  PVSocket: { methods: ['open', 'send', 'close'], events: ['open', 'message', 'close', 'error'] },
+  PVTelecom: {
+    methods: [
+      'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
+      'getAudioRoutes', 'requestPermissions',
+    ],
+    events: ['answer', 'reject', 'disconnect', 'hold', 'unhold', 'mute', 'audioRoute'],
+  },
+  PVForeground: { methods: ['start', 'stop'], events: [] },
+  PVDevice: { methods: ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion'], events: [] },
+  PVPush: { methods: ['getToken'], events: ['token', 'message'] },
+} as const satisfies Record<string, { methods: readonly string[]; events: readonly string[] }>
+
+export type ModuleName = keyof typeof CONTRACT
