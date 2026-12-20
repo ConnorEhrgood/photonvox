@@ -20,6 +20,8 @@ export {
   isP256Spki, keySha256, normalizePairingCode, p1363FromDer, pairProof, pairString, signConnect, signString,
 } from './device/sign'
 export type { Proof } from './device/sign'
+export { PUSH_LABEL, PUSH_TOKEN, pushProof, pushString, tokenSha256 } from './device/push'
+export type { PushKind, PushRegistration } from './device/push'
 export { sha256 } from './device/sha256'
 
 // The platform's side (§11.2).

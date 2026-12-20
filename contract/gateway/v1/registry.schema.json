@@ -44,15 +44,30 @@
         "user": {"$ref": "#/$defs/user_key"},
         "platform": {"enum": ["browser", "desktop", "ios", "android"]},
         "public_key": {"$ref": "#/$defs/public_key"},
-        "wake": {"description": "How the gateway may wake the device for a call. Always none in A1; A3 adds push (the gateway first, then vox-api).", "enum": ["none"]},
+        "wake": {"description": "How the gateway may wake the device for a call: none (A1: it rings only while connected), or fcm (A3: an FCM high-priority data message, with `push`).", "enum": ["none", "fcm"]},
+        "push": {"description": "Where to wake the device: present exactly when wake is fcm. Inside the sealed snapshot only; the gateway never logs or prints the token.", "$ref": "#/$defs/push"},
         "state": {"enum": ["active", "signed_out"]},
         "until": {"description": "A tombstone's end.", "$ref": "#/$defs/timestamp"}
       },
       "required": ["id", "user", "platform", "public_key", "state"],
       "additionalProperties": false,
       "if": {"properties": {"state": {"const": "active"}}, "required": ["state"]},
-      "then": {"required": ["wake"], "properties": {"until": false}},
-      "else": {"required": ["until"], "properties": {"wake": false}}
+      "then": {
+        "required": ["wake"], "properties": {"until": false},
+        "if": {"properties": {"wake": {"const": "fcm"}}, "required": ["wake"]},
+        "then": {"required": ["push"]},
+        "else": {"properties": {"push": false}}
+      },
+      "else": {"required": ["until"], "properties": {"wake": false, "push": false}}
+    },
+    "push": {
+      "type": "object",
+      "properties": {
+        "kind": {"description": "The push service. fcm: Firebase Cloud Messaging (Android). APNs VoIP (iOS) is a later kind.", "enum": ["fcm"]},
+        "token": {"description": "The device's FCM registration token.", "type": "string", "pattern": "^[A-Za-z0-9_:-]{20,1000}$"}
+      },
+      "required": ["kind", "token"],
+      "additionalProperties": false
     }
   }
 }

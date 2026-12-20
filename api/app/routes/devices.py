@@ -9,6 +9,9 @@
   make a one-time code a device pairs with (QR; A1 shows the code and its link as text). Signing out and canceling a code also work while the
   organization is suspended (deps.WHILE_SUSPENDED).
 - **Pairing** (`POST /devices/v1/pair`): no token; throttled per address and host-wide; every failure is the same 404.
+- **Waking by push** (A3, D14): an Android device may enroll or pair with a `push` registration (an FCM token) and later set a new one itself,
+  with `POST /devices/v1/self/push` and a proof signed by its own key. The token is kept sealed, goes only to the gateway (inside the sealed
+  snapshot), and is never in an answer, a log line or an audit row.
 - **The gateway hears at once** (docs/A1-PLAN.md §8.4): every enrollment, pairing, sign-out, revocation and ended link marks the phone system
   due for its gateway and pushes it in a background task after the answer, so a signed-out device is refused within seconds. A push that
   fails stays due for the worker.
@@ -26,16 +29,17 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
-from pydantic import BaseModel, Field, StrictInt, field_validator
-from sqlalchemy import func, select, text
+from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import access, audit, devices
+from app import access, audit, crypto, devices
 from app.access import Grant
-from app.config import settings
+from app.config import settings, ws_origin
 from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, current_person, require
 from app.document.model import PhoneSystem as Document, User
@@ -66,6 +70,9 @@ THROTTLES: Dict[str, Throttle] = {
     "pair_all": Throttle(600, 60),          # POST /devices/v1/pair, host-wide
     "pairing_make": Throttle(30, 3600),     # new codes, per organization
     "enroll": Throttle(20, 3600),           # enrollments, per person (their PhotonID subject)
+    "push_ip": Throttle(30, 60),            # POST /devices/v1/self/push, per address (an IPv6 /64)
+    "push_all": Throttle(600, 60),          # POST /devices/v1/self/push, host-wide
+    "push_device": Throttle(20, 3600),      # a device's own token changes (FCM rotates a token rarely)
 }
 
 
@@ -182,7 +189,7 @@ def _device(d: AppDevice) -> Dict[str, Any]:
     """A device as the people who may see it see it: never its key, only the key's first 8 hex digits to tell keys apart."""
     return {"id": str(d.id), "user": d.user_key, "site_id": str(d.site_id) if d.site_id else None, "person_id": str(d.person_id) if d.person_id else None,
             "enrolled_via": d.enrolled_via, "platform": d.platform, "model": d.model, "app_version": d.app_version, "label": d.label,
-            "key_hint": d.key_sha256[:8], "created_at": _iso(d.created_at), "last_seen_at": _iso(d.last_seen_at),
+            "key_hint": d.key_sha256[:8], "wake": d.wake, "push_updated_at": _iso(d.push_updated_at), "created_at": _iso(d.created_at), "last_seen_at": _iso(d.last_seen_at),
             "state": "active" if d.revoked_at is None else "signed_out", "revoked_at": _iso(d.revoked_at), "revoked_reason": d.revoked_reason}
 
 
@@ -190,11 +197,25 @@ def _revoke(d: AppDevice, reason: str, by_label: str) -> None:
     d.revoked_at, d.revoked_reason, d.revoked_by_label = utcnow(), reason, by_label[:120]
 
 
+def _drop_push(device_id: uuid.UUID) -> None:
+    """A signed-out device keeps no push token (data minimization; the snapshot never sends one). The app role's column grant (0011) does not
+    reach wake or the token, so this runs as the system, after the sign-out is committed."""
+    with SystemSession() as s:
+        s.execute(update(AppDevice).where(AppDevice.id == device_id, AppDevice.revoked_at.is_not(None)).values(wake="none", push_token_sealed=""))
+        s.commit()
+
+
 # ---- request bodies ------------------------------------------------------------------------------------------------------------------------
 
 class Proof(BaseModel):
     t: StrictInt = Field(ge=0, le=2**53 - 1)       # unix seconds, within five minutes of ours (and an integer a JavaScript client can hold)
     sig: str = Field(max_length=100)               # P1363 r‖s, base64url
+
+
+class PushIn(BaseModel):
+    """Where to wake the device (contract/calling/v1 README "Push registration"): an FCM registration token. Never echoed or logged."""
+    kind: Literal["fcm"]
+    token: str = Field(pattern=f"^{devices.PUSH_TOKEN_RE}$", repr=False)
 
 
 class DeviceIn(BaseModel):
@@ -205,6 +226,13 @@ class DeviceIn(BaseModel):
     app_version: str = Field(pattern=APP_VERSION)
     label: str = Field("", max_length=80, pattern=TEXT)
     proof: Proof
+    push: Optional[PushIn] = None
+
+    @model_validator(mode="after")
+    def _wakes(self) -> "DeviceIn":
+        if self.push is not None and devices.push_refusal(self.platform, self.push.kind, self.push.token):
+            raise ValueError("this kind of push cannot wake a device of that platform")      # 422; never says anything of the token
+        return self
 
     @field_validator("public_key")
     @classmethod
@@ -221,6 +249,17 @@ class EnrollIn(DeviceIn):
 
 class PairIn(DeviceIn):
     code: str = Field(max_length=40)
+
+
+def _woken(d: AppDevice) -> Dict[str, str]:
+    """What an audit row says of how a device is woken: nothing for a device that is not (its rows keep their A1 shape), else the kind. Never the token."""
+    return {} if d.wake == "none" else {"wake": d.wake}
+
+
+def _wake(d: AppDevice, push: Optional[PushIn]) -> None:
+    """A new device woken by push: its token sealed (never kept plain), its kind as `wake`. Nothing when it has none."""
+    if push is not None:
+        d.wake, d.push_token_sealed, d.push_updated_at = push.kind, crypto.seal(push.token), utcnow()
 
 
 # ---- your lines, your company's people, your devices -------------------------------------------------------------------------------------------
@@ -293,6 +332,7 @@ def enroll_device(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depend
     d = AppDevice(id=uuid.uuid4(), tenant_id=ctx.tenant_id, phone_system_id=pub.ps.id, user_key=body.user_key, site_id=uuid.UUID(user.site),
                   person_id=ctx.who.id, enrolled_via="photonid", public_key=body.public_key, key_sha256=sha, key_alg=body.key_alg,
                   platform=body.platform, model=body.model, app_version=body.app_version, label=body.label)
+    _wake(d, body.push)
     db.add(d)
     try:
         db.flush()
@@ -300,7 +340,7 @@ def enroll_device(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depend
         db.rollback()
         raise _refusal("key_in_use")
     audit.record(db, **_who(ctx), action="device.enrolled", target_type="app_device", target_id=d.id, user_key=body.user_key,
-                 platform=body.platform, label=body.label, key_hint=sha[:8])
+                 platform=body.platform, label=body.label, key_hint=sha[:8], **_woken(d))
     db.commit()
     _push_soon(background, make, pub.ps.id)
     return {"device_id": str(d.id), "gateway_url": _device_url(pub), "line": {"user": body.user_key, "extension": user.extension, "name": user.name}}
@@ -325,6 +365,7 @@ def sign_out(device_id: uuid.UUID, background: BackgroundTasks, who: Who = Depen
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
         if d.revoked_at is None:
             _revoke(d, "signed_out", who.label)
+            d.wake, d.push_token_sealed = "none", ""
             audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="direct", action="device.signed_out", tenant_id=d.tenant_id,
                          target_type="app_device", target_id=d.id)
             gateway.bump(s, d.phone_system_id)
@@ -360,6 +401,8 @@ def revoke_device(device_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = 
         _revoke(d, "revoked", ctx.who.label)
         audit.record(db, **_who(ctx), action="device.revoked", target_type="app_device", target_id=d.id, user_key=d.user_key, reason="revoked")
         db.commit()
+        _drop_push(device_id)
+        db.refresh(d)
         _push_soon(background, make, d.phone_system_id)
     return _device(d)
 
@@ -500,8 +543,10 @@ def _web_origin() -> str:
 
 
 @tenant.post("/phone-system/users/{user_key}/pairing-codes", status_code=201)
-def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """A one-time code for a device to pair with this user's line, shown once (the code and its link; A3's app scans the link as a QR code).
+def make_code(request: Request, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
+              db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """A one-time code for a device to pair with this user's line, shown once: the code, `payload` (the web link) and `app_link` (the app's link,
+    which the web app draws as a QR code; docs/A3-ANDROID.md "The pairing link") and `expires_in` (seconds left).
     15 minutes; a new code for the same user cancels the earlier one; at most 50 waiting in the organization. Never in a suspended
     organization, also not by Photon staff (tenant_ctx lets them change things there; §7.4: no new codes)."""
     if db.get(Tenant, ctx.tenant_id).status != "active":
@@ -519,11 +564,34 @@ def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require
     if not THROTTLES["pairing_make"].allow(str(ctx.tenant_id)):
         raise _too_many()
     row, code = issue_code(db, ps, user_key, ctx.who.id, ctx.who.label, _who(ctx))
-    return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at)}
+    return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at),
+            "expires_in": seconds_left(row), "app_link": app_link(code, _api_origin(request), _device_url(pub) or "")}
+
+
+def seconds_left(row: PairingCode) -> int:
+    """Whole seconds this code has left, by the server's clock: the web app counts down from this, not from `expires_at` against the
+    admin's own clock, which can be minutes off (a laptop with a wrong clock would show a fresh code as expired)."""
+    return max(0, int((row.expires_at - utcnow()).total_seconds()))
 
 
 def pairing_link(code: str) -> str:
     return f"{_web_origin()}/pair#{code}"
+
+
+def _api_origin(request: Request) -> str:
+    """The origin a phone reaches this API at: API_URL, else the one this request came to (uvicorn reads the proxy's forwarded headers)."""
+    return settings.api_url.strip().rstrip("/") or str(request.base_url).rstrip("/")
+
+
+def app_link(code: str, api_origin: str, gateway_url: str) -> str:
+    """The link the PhotonVox app opens, and the web app draws as a QR code: `photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]`.
+    `c` is the bare code (no hyphen), `p` the gateway's pins from GATEWAY_PINS, comma separated, only when that setting lists this gateway.
+    Every value is percent-encoded (a base64 `+` must not read as a space). The code is a credential for 15 minutes: it is never logged here."""
+    query = [("c", code), ("a", api_origin), ("g", gateway_url)]
+    pins = settings.gateway_pin_map.get(ws_origin(gateway_url) or "", [])
+    if pins:
+        query.append(("p", ",".join(pins)))
+    return "photonvox://pair?" + urlencode(query, quote_via=quote, safe="")
 
 
 def issue_code(db: Session, ps: PhoneSystem, user_key: str, by: Optional[uuid.UUID], by_label: str, actor: Dict[str, Any]) -> Tuple[PairingCode, str]:
@@ -634,6 +702,7 @@ def pair_device(body: PairIn, background: BackgroundTasks, _throttled: None = De
         d = AppDevice(id=uuid.uuid4(), tenant_id=row.tenant_id, phone_system_id=row.phone_system_id, user_key=row.user_key,
                       site_id=uuid.UUID(user.site), person_id=None, enrolled_via="pairing", pairing_code_id=row.id, public_key=body.public_key,
                       key_sha256=sha, key_alg=body.key_alg, platform=body.platform, model=body.model, app_version=body.app_version, label=body.label)
+        _wake(d, body.push)
         s.add(d)
         row.used_at, row.used_by_device_id = now, d.id
         try:
@@ -642,9 +711,80 @@ def pair_device(body: PairIn, background: BackgroundTasks, _throttled: None = De
             s.rollback()
             raise _no_code()
         audit.record(s, actor_id=None, actor_label="paired device", actor_source="device", action="device.paired", tenant_id=row.tenant_id,
-                     target_type="app_device", target_id=d.id, user_key=row.user_key, platform=body.platform, pairing_code_id=row.id)
+                     target_type="app_device", target_id=d.id, user_key=row.user_key, platform=body.platform, pairing_code_id=row.id, **_woken(d))
         gateway.bump(s, row.phone_system_id)
         s.commit()
         _push_soon(background, make, row.phone_system_id, marked=True)
         return {"device_id": str(d.id), "tenant_id": str(row.tenant_id), "gateway_url": _device_url(pub),
                 "line": {"user": row.user_key, "extension": user.extension, "name": user.name}}
+
+
+# ---- a device's own push token (no bearer) ---------------------------------------------------------------------------------------------------
+
+class SelfPushIn(BaseModel):
+    device_id: uuid.UUID
+    push: PushIn
+    proof: Proof
+
+
+def _push_throttles(request: Request) -> None:
+    """Per address, then host-wide, before the body is read for anything but its JSON (as _pair_throttles)."""
+    THROTTLES["push_ip"].check(request)
+    if not THROTTLES["push_all"].allow("all"):
+        raise _too_many()
+
+
+# Why a device's own push registration is refused: status, code, plain sentence. A device that is not there (or is signed out) and a signature that does not
+# hold are one answer, a plain 404: nothing tells a stranger whether a device id exists.
+NOT_FOUND = ("unknown_device", "bad_proof")
+STALE = "The device's clock is more than five minutes off, or the request is older than one already accepted. Try again."
+PUSH_REFUSALS: Dict[str, Tuple[int, str, str]] = {
+    "stale_proof": (422, "stale_proof", STALE),
+    "replayed_proof": (422, "stale_proof", STALE),
+    "bad_push": (422, "bad_push", "That push registration isn't one this server takes."),
+    "push_platform": (422, "push_platform", "This device can't be woken by that kind of push."),
+}
+
+
+@pair.post("/self/push")
+def set_own_push(body: SelfPushIn, background: BackgroundTasks, _throttled: None = Depends(_push_throttles),
+                 make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
+    """A device sets its own push token (FCM rotates it now and then; the app sends the new one when it gets it). Authenticated by the device
+    key alone: the proof is the push string (`photonvox-push.v1`, the device id, the kind, the token's SHA-256 and a time), signed with the key
+    the device enrolled with, fresh within five minutes and later than any push proof accepted before. 200 `{}`; the token itself is never
+    answered, logged or audited. A signed-out device is a 404, like one that never was."""
+    with SystemSession() as s:
+        d = s.execute(select(AppDevice).where(AppDevice.id == body.device_id, AppDevice.revoked_at.is_(None)).with_for_update()).scalar_one_or_none()
+        key = devices.parse_public_key(d.public_key)[0] if d is not None else None
+        message = devices.push_string(str(body.device_id), body.push.kind, devices.token_sha256(body.push.token), body.proof.t).encode()
+        refusal = devices.may_push(devices.PushUpdate(
+            active=d is not None, proof_valid=key is not None and devices.verify(key, message, body.proof.sig),
+            proof_fresh=devices.fresh(body.proof.t, time.time()), proof_newer=d is not None and body.proof.t > d.push_proof_t,
+            refusal=devices.push_refusal(d.platform, body.push.kind, body.push.token) if d is not None else None))
+        if refusal in NOT_FOUND:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+        if refusal:
+            log.info("push registration of device %s refused: %s", body.device_id, refusal)
+            raise _refuse(*PUSH_REFUSALS[refusal])
+        # Counted only for a request that held (a stranger who knows a device id cannot use up its allowance).
+        if not THROTTLES["push_device"].allow(str(body.device_id)):
+            raise _too_many()
+        changed = d.wake != body.push.kind or _sealed_token(d) != body.push.token
+        d.push_proof_t = body.proof.t
+        if changed:
+            d.wake, d.push_token_sealed, d.push_updated_at = body.push.kind, crypto.seal(body.push.token), utcnow()
+            audit.record(s, actor_id=None, actor_label="device", actor_source="device", action="device.push_updated", tenant_id=d.tenant_id,
+                         target_type="app_device", target_id=d.id, user_key=d.user_key, kind=body.push.kind)
+            gateway.bump(s, d.phone_system_id)
+        s.commit()
+        if changed:
+            _push_soon(background, make, d.phone_system_id, marked=True)
+        return {}
+
+
+def _sealed_token(d: AppDevice) -> Optional[str]:
+    """The token a device holds now, or None when it has none or it no longer opens (then any token is a change)."""
+    try:
+        return crypto.unseal(d.push_token_sealed) if d.push_token_sealed else None
+    except Exception:  # noqa: BLE001 - the sealed value is never named
+        return None

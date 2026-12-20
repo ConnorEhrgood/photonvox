@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -93,6 +95,27 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     return resp
+
+
+# FastAPI's 422 names, for each error, the `input` it was sent. For a request that carries a secret that echoes the secret back (and, for an error of
+# the whole body such as a model validator's, the whole body with it): the push token, a pairing code, a device's proof. So the device routes
+# (/devices/v1/: pair, self/push) never echo an input, and nor does any other route for an error that is about a field that holds a secret or
+# about a whole object. Everything else of FastAPI's answer (type, loc, msg, ctx, url) is kept, so the callers' error handling is unchanged.
+DEVICE_ROUTES = "/devices/v1/"
+SECRET_FIELDS = frozenset({"token", "push", "code", "sig", "secret", "password", "credential", "credentials", "api_key", "private_key"})
+
+
+def _holds_a_secret(path: str, error: dict) -> bool:
+    if path.startswith(DEVICE_ROUTES):
+        return True
+    loc = {str(part).lower() for part in error.get("loc", ())}
+    return bool(SECRET_FIELDS & loc) or isinstance(error.get("input"), (dict, list))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_failed(request: Request, exc: RequestValidationError):
+    errors = [{k: v for k, v in e.items() if k != "input"} if _holds_a_secret(request.url.path, e) else e for e in exc.errors()]
+    return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
 
 @app.exception_handler(DataError)

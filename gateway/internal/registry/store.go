@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -314,6 +315,27 @@ func (s *Store) Lookup(id string, now time.Time) (View, State) {
 		return View{}, Unknown
 	}
 	return v, SignedOut
+}
+
+// PushDevices is every active device the registry wakes by push (wake fcm), across domains, with its line. The call engine keeps each
+// registered with FreeSWITCH while it has no session, so a call for it can be held while the app is woken. Sorted by device id.
+func (s *Store) PushDevices() []View {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []View
+	for name, d := range s.domains {
+		if d.snap == nil {
+			continue
+		}
+		for _, dev := range d.snap.Devices {
+			if dev.State == "active" && dev.Wake == "fcm" {
+				out = append(out, View{Domain: name, TenantID: d.snap.TenantID, PhoneSystemID: d.snap.PhoneSystemID, Status: d.snap.Status, Device: dev,
+					Line: d.lines[dev.User]})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b View) int { return strings.Compare(a.Device.ID, b.Device.ID) })
+	return out
 }
 
 // Revisions is every domain held, with its revision (GET /v1/registry). A dropped domain and one whose file did not open are left out.

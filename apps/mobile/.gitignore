@@ -20,3 +20,6 @@ android/app/google-services.json
 /coverage
 *.jsbundle
 .idea/
+
+# The demo APK (scripts/build-demo-apk.sh)
+/dist/

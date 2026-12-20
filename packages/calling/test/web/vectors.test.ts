@@ -89,8 +89,13 @@ describe('the TEST-ONLY keys', () => {
 
 describe('signing strings and signatures', () => {
   it('use the spec labels and field orders', () => {
-    expect(C.labels).toEqual({ connect: 'photonvox-connect.v1', enroll: 'photonvox-enroll.v1', pair: 'photonvox-pair.v1' })
-    expect(C.fields).toEqual({ connect: ['device_id', 'nonce', 'host'], enroll: ['tenant_id', 'user_key', 'key_sha256', 't'], pair: ['code', 'key_sha256', 't'] })
+    expect(C.labels).toEqual({ connect: 'photonvox-connect.v1', enroll: 'photonvox-enroll.v1', pair: 'photonvox-pair.v1', push: 'photonvox-push.v1' })
+    expect(C.fields).toEqual({
+      connect: ['device_id', 'nonce', 'host'],
+      enroll: ['tenant_id', 'user_key', 'key_sha256', 't'],
+      pair: ['code', 'key_sha256', 't'],
+      push: ['device_id', 'kind', 'token_sha256', 't'],
+    })
   })
 
   it('include a valid signature whose r or s is shorter than 32 bytes (a P1363 encoder must left-pad it)', () => {

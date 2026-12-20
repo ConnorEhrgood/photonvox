@@ -118,7 +118,8 @@ const answers = (who) => ({
   '/tenants/t1/phone-system/links': [200, LINKS], '/tenants/t1/devices': [200, { devices: [teamDevice({ id: 'd-ben', user: 'u-ben', person_name: 'Ben Office' })] }],
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
   ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(), ...CUST.tech,
-  '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX', expires_at: new Date(Date.now() + 900_000).toISOString() }],
+  '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX',
+    app_link: 'photonvox://pair?c=K7QD3MWX&a=https%3A%2F%2Fapi.vox.photonind.com&g=wss%3A%2F%2Fgw.vox.photonind.com%2Fv1%2Fdevice&p=n4bQgYhMfWWaL%2BqgxVrQFaO%2FTxsrC4Is0V1sFbDwCgg%3D', expires_at: new Date(Date.now() + 900_000).toISOString(), expires_in: 900 }],
 })
 
 // The softphone's fixtures.
@@ -284,6 +285,7 @@ const PAGES = [
   ['my-phone-not-linked', '/org/cedar-works/my-phone', 'user', [], {}, { '/tenants/t1/me/lines': [200, { lines: [] }] }],
   ['users-apps', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office'], {}],
   ['pairing-code', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office', ['wait', 300], 'Pair a phone'], {}],
+  ['pairing-code-links', '/org/cedar-works/users', 'owner', ['Manage the PhotonVox app for Ben Office', ['wait', 300], 'Pair a phone', ['text', 'Links']], {}],
   ['users-ring', '/org/cedar-works/users', 'owner', [], {}],
 ].filter(([name]) => !only || name.includes(only))
 
@@ -336,6 +338,7 @@ try {
         } else if (Array.isArray(step) && step[0] === 'key') { await page.keyboard.press(step[1]); await page.waitForTimeout(200) }
         else if (Array.isArray(step) && step[0] === 'clicklast') { await page.getByRole(step[1], { name: step[2], exact: true }).last().click(); await page.waitForTimeout(300) }
         else if (Array.isArray(step) && step[0] === 'click') { await page.getByRole(step[1], { name: step[2] }).first().click(); await page.waitForTimeout(200) }
+        else if (Array.isArray(step) && step[0] === 'text') { await page.getByText(step[1], { exact: true }).first().click(); await page.waitForTimeout(200) }      // a <summary>, which has no role to ask for
         else if (Array.isArray(step) && step[0] === 'select') { await page.getByLabel(step[1], { exact: true }).selectOption(step[2]); await page.waitForTimeout(150) }
         else if (Array.isArray(step)) await page.getByLabel(step[1]).fill(step[2])
         else { await page.getByRole('button', { name: step, exact: true }).first().click(); await page.waitForTimeout(400) }

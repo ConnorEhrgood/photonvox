@@ -11,6 +11,8 @@ if (firebaseConfigured) {
 
 // Demo defaults baked in at build time as BuildConfig fields (gradle.properties, photonvox.*; override with -P or ~/.gradle/gradle.properties).
 def pvProp = { String name -> (project.findProperty(name) ?: "").toString().trim() }
+// The gateway's pins: -Pphotonvox.gatewayPins (the demo script's name) or -Pphotonvox.gatewaySpkiPins (the contract's), comma separated.
+def pvPins = pvProp("photonvox.gatewayPins") ?: pvProp("photonvox.gatewaySpkiPins")
 def pvAbis = (project.findProperty("reactNativeArchitectures") ?: "arm64-v8a").toString().split(",").collect { it.trim() }.findAll { it }
 def pvQuote = { String v -> '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' }
 
@@ -101,7 +103,7 @@ android {
         versionName "0.1.0"
         buildConfigField "String", "PV_API_ORIGIN", pvQuote(pvProp("photonvox.apiOrigin"))
         buildConfigField "String", "PV_GATEWAY_URL", pvQuote(pvProp("photonvox.gatewayUrl"))
-        buildConfigField "String", "PV_GATEWAY_SPKI_PINS", pvQuote(pvProp("photonvox.gatewaySpkiPins"))
+        buildConfigField "String", "PV_GATEWAY_SPKI_PINS", pvQuote(pvPins)
         buildConfigField "boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString()
         // Only the ABIs the app builds (gradle.properties reactNativeArchitectures): react-native-webrtc's AAR carries every ABI.
         ndk { abiFilters.addAll(pvAbis) }
@@ -150,6 +152,9 @@ dependencies {
 
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.18.1"
+    // PVSocket's tests run a real TLS WebSocket server on the JVM (okhttp is react-android's 4.12.0).
+    testImplementation "com.squareup.okhttp3:mockwebserver:4.12.0"
+    testImplementation "com.squareup.okhttp3:okhttp-tls:4.12.0"
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

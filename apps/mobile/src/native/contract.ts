@@ -68,9 +68,11 @@ export interface PVSocketOpenOptions {
   subprotocols: string[]
   /**
    * Standard base64 (with padding) SHA-256 of a certificate's SubjectPublicKeyInfo, the same form as OkHttp's "sha256/<this>" pins.
-   * Empty: normal TLS verification (system roots and the host name). Not empty: the handshake succeeds ONLY when some certificate the
-   * server presents (any in its chain) has a SPKI hash in this list; system roots and the host name are then NOT consulted (the staging
-   * gateway is self-signed; the connect signature binds the host, A1-PLAN D9).
+   * Empty: normal TLS verification (system roots and the host name). Not empty (SpkiPins): the handshake succeeds ONLY when the server's
+   * leaf certificate (the key that signed the handshake) matches a pin, or the leaf is certified up to a pinned CA: each certificate of
+   * the chain, from the leaf to the pinned one, is signed by the next, each signer is a CA (CA:true) and every one is within its dates.
+   * A pinned certificate that is merely listed behind some other leaf proves nothing (it is public). System roots and the host name are
+   * then NOT consulted (the staging gateway is self-signed; the connect signature binds the host, A1-PLAN D9).
    */
   spkiPinsBase64: string[]
   headers: Record<string, string>
@@ -134,15 +136,32 @@ export interface PVTelecom {
   registerPhoneAccount(): Promise<void>
   /** Hands an incoming call to Telecom, which shows the incoming-call notification (full-screen intent on the lock screen). */
   reportIncomingCall(call: TelecomCall): Promise<void>
-  /** Registers an outgoing call with Telecom (so audio focus, Bluetooth and the 911 handoff rules apply). */
+  /**
+   * Registers an outgoing call with Telecom (so audio focus, Bluetooth and the 911 handoff rules apply). An emergency call that
+   * PhotonVox carries itself (the engine's voip911: a phone with no cellular service) arrives with `number: 'emergency'` (EMERGENCY_LABEL
+   * in the hub), never the dialed digits: Kotlin gives Telecom `sip:emergency@photonvox.invalid` for the self-managed account and never
+   * a `tel:` emergency number, so no cellular call can result. A real emergency number ('911', or what the OS says) rejects
+   * 'emergency_number' and is never placed: on a phone with service the app hands it to the dialer (PVDevice.openDialer) instead.
+   */
   startOutgoingCall(call: TelecomCall): Promise<void>
-  /** The call is connected (answered, or the far end answered). */
+  /**
+   * The call is connected (answered, or the far end answered). Rejects 'no_call' for a call Telecom or the user already ended (or never
+   * knew): the caller treats that as the call being over and ends its own state for it (the hub does).
+   */
   setActive(callId: string): Promise<void>
+  /** Rejects 'no_call' like setActive. */
   setHeld(callId: string): Promise<void>
   endCall(callId: string, reason: EndReason): Promise<void>
   setMuted(muted: boolean): Promise<void>
   setAudioRoute(route: AudioRoute): Promise<void>
   getAudioRoutes(): Promise<AudioRoutes>
+  /**
+   * Plays (true) or stops (false) the local ringback tone of an outgoing call that is ringing at the far end without early media (Kotlin:
+   * ToneGenerator on the voice-call stream, so it follows the call's route). Idempotent; resolves also with no audio to play it on. The
+   * hub turns it on while the engine's tone is 'ringback' and off on answer, early media, end and wipe; Kotlin also stops it when the
+   * call is answered (setActive) and when no call is left. Never played for an emergency handoff (nothing reaches Telecom for that).
+   */
+  setRingback(on: boolean): Promise<void>
   /**
    * Asks for what is missing, one system prompt after another, and resolves with where each stands. The full-screen-intent special
    * access opens the system settings page (it has no dialog), so it resolves as 'denied' and is read again on the next call.
@@ -207,6 +226,12 @@ export interface PVDevice {
   getModel(): Promise<string>
   getOsVersion(): Promise<string>
   getAppVersion(): Promise<string>
+  /**
+   * The lock screen shows the app only while a call exists, and then only the call screen may be reachable there. Leaving it (to the
+   * dialer, to add a call) asks first: resolves true when the keyguard is not showing or the person unlocks it
+   * (KeyguardManager.requestDismissKeyguard), false when they cancel or the system refuses. Never rejects.
+   */
+  requestUnlock(): Promise<boolean>
 }
 
 /** PVDevice's constants (NativeModules.PVDevice.buildConfig). The one thing in the contract that is not a Promise. */
@@ -260,12 +285,15 @@ export const CONTRACT = {
   PVTelecom: {
     methods: [
       'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-      'getAudioRoutes', 'requestPermissions',
+      'getAudioRoutes', 'setRingback', 'requestPermissions',
     ],
     events: ['answer', 'reject', 'disconnect', 'hold', 'unhold', 'mute', 'audioRoute'],
   },
   PVForeground: { methods: ['start', 'stop'], events: [] },
-  PVDevice: { methods: ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion'], events: [] },
+  PVDevice: {
+    methods: ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock'],
+    events: [],
+  },
   PVPush: { methods: ['getToken'], events: ['token', 'message'] },
 } as const satisfies Record<string, { methods: readonly string[]; events: readonly string[] }>
 

@@ -181,6 +181,7 @@ Newline-joined UTF-8 (every field is ASCII). The signature is ECDSA P-256 over S
 | connect | `photonvox-connect.v1\n<device_id>\n<nonce>\n<host>` |
 | enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 | pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
+| push | `photonvox-push.v1\n<device_id>\n<kind>\n<token_sha256>\n<unix t>`, accepted within ±300 s and only for a `t` later than the last one accepted for the device (A3, D14). `<kind>` is `fcm`; `<token_sha256>` is the lowercase hex SHA-256 of the push token's UTF-8, so the signature binds the token and the string never carries it. It signs the device's request to `POST /devices/v1/self/push` (vox-api, not the gateway), with the key the device enrolled |
 
 **`<host>`** is taken from the URL the device stored at enrollment, never from the gateway's `hello`: its host in lower case, with `:port`
 unless the port is 443, and an IPv6 address in brackets (`wss://GW1.Vox.Example/v1/device` → `gw1.vox.example`,
@@ -193,14 +194,27 @@ Python and JavaScript upper-case `ß` to `SS` (and `ﬀ` to `FF`) and Go does no
 **base64url** is strict everywhere: the 64 characters only (no padding, no `+` or `/`, no whitespace; note that Go's decoder skips `\r` and
 `\n` even in `Strict()` mode, so check the characters first), and canonical (no stray bits in the last character).
 
+## Push registration (A3, D14)
+
+A device that can be woken by push tells vox-api where, in three places. None of them is a message on the gateway socket: the gateway learns
+the token only from vox-api, inside the sealed registry (`contract/gateway/v1`).
+
+| Where | Body |
+|---|---|
+| Enrollment (`POST /tenants/{tid}/me/devices`) and pairing (`POST /devices/v1/pair`) | an optional `push: {"kind": "fcm", "token": "<FCM registration token>"}` beside the proof. A token is `^[A-Za-z0-9_:-]{20,1000}$`; only `android` devices may send one |
+| A rotated token (`POST /devices/v1/self/push`, no bearer) | `{"device_id", "push": {"kind", "token"}, "proof": {"t", "sig"}}`, `sig` over the push string above. 200 `{}`; every failure of the lookup or the signature is the same 404; a stale or repeated `t` is 422 `stale_proof` |
+
+The token is never in a response, a log line or an audit row: vox-api keeps it sealed (SECRETS_KEY) and hands it to the gateway inside the
+sealed snapshot, where the active device carries `wake: "fcm"` and `push: {kind, token}`.
+
 ## Vectors
 
 `vectors.json` holds:
 - `keys.device` and `keys.other`: two **TEST-ONLY** P-256 keys whose private scalar is the SHA-256 of a public label. They protect nothing;
   vox-api and the gateway may refuse their public keys outright. Each has `d_hex`, `pkcs8`, `spki` (base64url), `key_sha256` and `jwk`.
-- `signatures`: connect (a host with a port, and one on 443), enroll and pair, each with a valid signature (RFC 6979, deterministic), and
+- `signatures`: connect (a host with a port, and one on 443), enroll, pair and push, each with a valid signature (RFC 6979, deterministic), and
   negative cases: one bit flipped, the same signature DER-encoded, another key, the pair label in place of connect, another host, `r = s = 0`,
-  63 bytes, another organization, another code. A verifier given `string` and `sig` with the named key must answer `valid`.
+  63 bytes, another organization, another code, and for push another token, another device, another time and the enroll label. A verifier given `string` and `sig` with the named key must answer `valid`.
   One valid connect has an `r` or `s` below 2^248, left-padded with a zero byte to 32; its unpadded 63-byte form is a negative case. One
   signature in 128 is short like this, so an encoder that writes `r` and `s` in as few bytes as they need (or a DER-to-P1363 conversion that
   does not pad) passes every other vector and then fails one connect in 128.

@@ -289,6 +289,9 @@ export interface AppDevice {
   app_version: string
   label: string
   key_hint: string
+  /** How the device is woken for a call: 'fcm' (an Android phone with a push token, never shown) or 'none' (A3, docs/A3-PUSH.md). */
+  wake: 'none' | 'fcm'
+  push_updated_at: string | null
   created_at: string
   last_seen_at: string | null
   state: 'active' | 'signed_out'
@@ -348,8 +351,11 @@ export interface PairingCode {
   canceled_at: string | null
 }
 
-/** POST …/phone-system/users/{user}/pairing-codes → 201: the code, shown once, and its link for a QR code (A3 scans it). */
-export interface NewPairingCode { id: string; code: string; payload: string; expires_at: string }
+/** POST …/phone-system/users/{user}/pairing-codes → 201: the code, shown once; `payload`, the web link (`<web origin>/pair#CODE`); and `app_link`, the
+ *  link the PhotonVox app opens, drawn as a QR code: `photonvox://pair?c=<code>&a=<API origin>&g=<gateway URL>[&p=<pins>]` (docs/A3-ANDROID.md).
+ *  `app_link` is missing only from an API older than A3's lane Q. `expires_in` is the seconds left by the server's clock: the countdown starts
+ *  from it, because `expires_at` against this browser's clock is wrong by however far the admin's clock is off. */
+export interface NewPairingCode { id: string; code: string; payload: string; app_link?: string; expires_at: string; expires_in?: number }
 
 /** Why a code was refused: 403 organization_suspended (also for Photon staff); 409 the line's state (a code only for a line a device could
  *  use) or too_many_codes (50 waiting); 503 try_again; 404 outside your sites or no_phone_system; 429 after 30 in an hour. */

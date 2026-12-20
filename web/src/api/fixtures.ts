@@ -18,7 +18,7 @@ export const keysOf = <T>() => <const K extends readonly (keyof T & string)[]>(
 ): readonly string[] => keys
 
 const DEVICE = keysOf<AppDevice>()('id', 'user', 'site_id', 'person_id', 'enrolled_via', 'platform', 'model', 'app_version', 'label', 'key_hint',
-  'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
+  'wake', 'push_updated_at', 'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
 
 /** The keys of each answer's objects, as the handlers write them. */
 export const KEYS = {
@@ -37,7 +37,7 @@ export const KEYS = {
   linked: keysOf<Linked>()('user', 'person_id', 'linked_by', 'linked_at'),
   unlinked: keysOf<Unlinked>()('user', 'devices_signed_out'),
   pairingCode: keysOf<PairingCode>()('id', 'user', 'hint', 'created_by', 'created_at', 'expires_at', 'used_at', 'canceled_at'),
-  newPairingCode: keysOf<NewPairingCode>()('id', 'code', 'payload', 'expires_at'),
+  newPairingCode: keysOf<NewPairingCode>()('id', 'code', 'payload', 'app_link', 'expires_at', 'expires_in'),
   // the request bodies
   enrollBody: keysOf<EnrollBody>()('user_key', 'public_key', 'key_alg', 'platform', 'model', 'app_version', 'label', 'proof'),
   proof: keysOf<EnrollBody['proof']>()('t', 'sig'),
@@ -89,7 +89,7 @@ export const ENROLLED: Enrolled = { device_id: DEVICE_ID, gateway_url: GATEWAY_U
 
 const device = (o: Partial<AppDevice> = {}): AppDevice => ({
   id: DEVICE_ID, user: 'u-ada-front', site_id: MAIN, person_id: A_USER, enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
-  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
+  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', wake: 'none', push_updated_at: null, created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
   state: 'active', revoked_at: null, revoked_reason: '', ...o,
 })
 /** A device signed out by its person (test_a_person_signs_out_only_their_own_devices_from_anywhere). */
@@ -151,7 +151,11 @@ export const LINKED: Linked = { user: 'u-ada-front', person_id: A_USER, linked_b
 export const UNLINKED: Unlinked = { user: 'u-ada-front', devices_signed_out: 1 }
 
 /** POST …/phone-system/users/u-ada-front/pairing-codes → 201 (test_an_admin_makes_a_code_…: the dev stack's web origin). */
-export const NEW_CODE: NewPairingCode = { id: CODE_ID, code: 'K7MP-Q2XR', payload: 'http://localhost:5183/pair#K7MPQ2XR', expires_at: '2026-12-11T15:35:00.000002+00:00' }
+export const NEW_CODE: NewPairingCode = {
+  id: CODE_ID, code: 'K7MP-Q2XR', payload: 'http://localhost:5183/pair#K7MPQ2XR', expires_at: '2026-12-11T15:35:00.000002+00:00', expires_in: 899,
+  // api/tests/api/test_devices.py (the app link of the same code, the test client's own origin, the line's gateway)
+  app_link: 'photonvox://pair?c=K7MPQ2XR&a=http%3A%2F%2Ftestserver&g=wss%3A%2F%2F10.10.0.60%3A8443%2Fv1%2Fdevice',
+}
 /** GET …/phone-system/pairing-codes: that code waiting; its hint is 2 characters. */
 export const CODE: PairingCode = { id: CODE_ID, user: 'u-ada-front', hint: 'K7', created_by: 'A Admin', created_at: '2026-12-11T15:20:00.000002+00:00',
   expires_at: '2026-12-11T15:35:00.000002+00:00', used_at: null, canceled_at: null }

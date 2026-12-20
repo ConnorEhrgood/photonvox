@@ -1,0 +1,122 @@
+// The app's frame: which screen shows. Not paired: the Pair screen. Paired: four tabs (Dialer, Recents, People, Settings), and the call
+// screen takes over while a call is up or ringing. A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
+// paired, to Settings, which asks). The frame also owns the system-bar insets: the app draws edge to edge, so the status bar and the
+// navigation bar would otherwise cover the screens' top and the tab bar (src/ui/insets.ts).
+
+import React, { useEffect, useState } from 'react'
+import { AppState, Linking, StatusBar, StyleSheet, Text, View } from 'react-native'
+import { useHub, useSnapshot } from './calling/HubProvider'
+import type { NativeBundle } from './native/registry'
+import { CallScreen } from './screens/CallScreen'
+import { DialerScreen } from './screens/DialerScreen'
+import { PairScreen } from './screens/PairScreen'
+import { PeopleScreen } from './screens/PeopleScreen'
+import { RecentsScreen } from './screens/RecentsScreen'
+import { SettingsScreen } from './screens/SettingsScreen'
+import { Button } from './ui/kit'
+import { useInsets } from './ui/insets'
+import { useTheme } from './ui/theme'
+
+type Tab = 'dialer' | 'recents' | 'people' | 'settings'
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'dialer', label: 'Dialer' },
+  { id: 'recents', label: 'Recents' },
+  { id: 'people', label: 'People' },
+  { id: 'settings', label: 'Settings' },
+]
+
+const isPairLink = (url: string | null | undefined): url is string => url != null && /^photonvox:\/\/pair/iu.test(url)
+
+export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Element {
+  const snap = useSnapshot()
+  const hub = useHub()
+  const t = useTheme()
+  const [tab, setTab] = useState<Tab>('dialer')
+  const [adding, setAdding] = useState(false)
+  const insets = useInsets()
+  // `n` counts the links that arrived, so a newer one (even the same text) replaces what the Pair screen shows.
+  const [linked, setLinked] = useState<{ url: string; n: number } | undefined>()
+  const link = linked?.url
+  const setLink = (url: string | undefined): void => setLinked((p) => (url === undefined ? undefined : { url, n: (p?.n ?? 0) + 1 }))
+
+  useEffect(() => {
+    void Linking.getInitialURL().then((u) => isPairLink(u) && setLink(u)).catch(() => undefined)
+    const sub = Linking.addEventListener('url', (e) => isPairLink(e.url) && setLink(e.url))
+    return () => sub.remove()
+  }, [])
+
+  // A link used to pair is spent; one that arrives on a paired phone waits in Settings for the person's say.
+  const phase = snap.phase
+  const before = React.useRef(phase)
+  useEffect(() => {
+    if (phase === 'paired' && before.current === 'unpaired') setLink(undefined)
+    before.current = phase
+  }, [phase])
+  useEffect(() => {
+    if (link !== undefined && phase === 'paired') setTab('settings')
+  }, [link, phase])
+
+  // A new call brings the call screen back (after "Add call" took the person to the dialer).
+  const count = snap.calls.length
+  useEffect(() => {
+    if (count === 0) setAdding(false)
+  }, [count])
+
+  // Over the lock screen only the call screen may be reachable (MainActivity shows the app there only while a call exists). Leaving the call
+  // screen (Add call) asks the phone to be unlocked first; and when the app goes to the background (the screen was locked, the person went
+  // elsewhere) the app returns to the call screen, so a locked phone never wakes on the dialer or the tabs.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => s !== 'active' && setAdding(false))
+    return () => sub.remove()
+  }, [])
+  const addCall = (): void => {
+    void hub.requestUnlock().then((ok) => {
+      if (!ok) return
+      setTab('dialer')
+      setAdding(true)
+    })
+  }
+
+  let body: React.JSX.Element
+  let tabbed = false
+  if (snap.phase === 'loading') body = <View style={styles.center}><Text style={{ color: t.sub }}>Starting...</Text></View>
+  else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} linkKey={linked?.n ?? 0} />
+  else if (count > 0 && !adding) body = <CallScreen onAddCall={addCall} />
+  else {
+    tabbed = true
+    const back = (): void => setAdding(false)
+    body = (
+      <View style={styles.flex}>
+        <View style={styles.flex}>
+          {tab === 'dialer' && <DialerScreen onCalled={back} />}
+          {tab === 'recents' && <RecentsScreen />}
+          {tab === 'people' && <PeopleScreen onCalled={back} />}
+          {tab === 'settings' && <SettingsScreen bundle={bundle} pending={link} onPendingDone={() => setLink(undefined)} />}
+        </View>
+        {adding && <Button kind="quiet" label="Back to the call" style={styles.back} onPress={back} />}
+        <View testID="tab-bar" style={[styles.tabs, { backgroundColor: t.card, borderColor: t.line, paddingBottom: 8 + insets.bottom }]} accessibilityRole="tablist">
+          {TABS.map((x) => (
+            <Button key={x.id} label={x.label} kind="quiet" selected={tab === x.id} style={styles.tab} onPress={() => setTab(x.id)} />
+          ))}
+        </View>
+      </View>
+    )
+  }
+  return (
+    <View
+      testID="app-frame"
+      style={[styles.flex, { backgroundColor: t.bg, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: tabbed ? 0 : insets.bottom }]}
+    >
+      <StatusBar barStyle={t.dark ? 'light-content' : 'dark-content'} />
+      {body}
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  tabs: { flexDirection: 'row', gap: 6, padding: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, paddingHorizontal: 4 },
+  back: { marginHorizontal: 16, marginBottom: 8 },
+})

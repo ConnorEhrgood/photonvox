@@ -151,8 +151,13 @@ def unpadded(sig: bytes) -> bytes:
     return r.to_bytes((r.bit_length() + 7) // 8, "big") + s.to_bytes((s.bit_length() + 7) // 8, "big")
 
 
-LABELS = {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1"}
-ORDER = {"connect": ("device_id", "nonce", "host"), "enroll": ("tenant_id", "user_key", "key_sha256", "t"), "pair": ("code", "key_sha256", "t")}
+LABELS = {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1", "push": "photonvox-push.v1"}
+ORDER = {"connect": ("device_id", "nonce", "host"), "enroll": ("tenant_id", "user_key", "key_sha256", "t"), "pair": ("code", "key_sha256", "t"),
+         "push": ("device_id", "kind", "token_sha256", "t")}
+# A3 (D14): the device's own proof that it holds its key when it registers a new FCM token (POST /devices/v1/self/push). token_sha256 is the
+# lowercase hex SHA-256 of the token's UTF-8, so the signature binds the token without the string carrying it.
+PUSH_TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+OTHER_PUSH_TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0002"
 
 
 def signing_string(label: str, fields: Dict[str, Any], prefix: Optional[str] = None) -> str:
@@ -179,6 +184,7 @@ def calling_vectors() -> Dict[str, Any]:
     connect443 = {"device_id": DEVICE_ID, "nonce": NONCE, "host": "gw1.vox.example"}
     enroll = {"tenant_id": TENANT, "user_key": "u-ada", "key_sha256": sha, "t": T}
     pair = {"code": "K7MPQ2XR", "key_sha256": sha, "t": T}
+    push = {"device_id": DEVICE_ID, "kind": "fcm", "token_sha256": hashlib.sha256(PUSH_TOKEN.encode()).hexdigest(), "t": T}
 
     def good(name: str, label: str, fields: Dict[str, Any]) -> Dict[str, Any]:
         s = signing_string(label, fields)
@@ -199,6 +205,7 @@ def calling_vectors() -> Dict[str, Any]:
         good("connect whose r or s is shorter than 32 bytes (left-padded with zero bytes)", "connect", short),
         good("enroll", "enroll", enroll),
         good("pair", "pair", pair),
+        good("push", "push", push),
         bad("connect: one bit flipped in s", "connect", connect, flipped),
         bad("connect: the same signature DER-encoded", "connect", connect, der(sig)),
         bad("connect: signed by another key", "connect", connect, p1363(other, s_connect)),
@@ -210,6 +217,11 @@ def calling_vectors() -> Dict[str, Any]:
         bad("enroll: signed for another organization", "enroll", enroll,
             p1363(device, signing_string("enroll", dict(enroll, tenant_id=OTHER_TENANT)))),
         bad("pair: signed for another code", "pair", pair, p1363(device, signing_string("pair", dict(pair, code="K7MPQ2XS")))),
+        bad("push: signed for another token", "push", push,
+            p1363(device, signing_string("push", dict(push, token_sha256=hashlib.sha256(OTHER_PUSH_TOKEN.encode()).hexdigest())))),
+        bad("push: signed for another device", "push", push, p1363(device, signing_string("push", dict(push, device_id=CY_DEVICE_ID)))),
+        bad("push: signed at another time", "push", push, p1363(device, signing_string("push", dict(push, t=T + 1)))),
+        bad("push: signed under the enroll label", "push", push, p1363(device, signing_string("push", push, LABELS["enroll"]))),
     ]
     b64 = ["", "AQID", "AQI", "AQ", "-_8", "A", "AQ==", "AQI=", "AQ+/", "AR", " AQID", "AQ\nID", "AQ.D"]
     hosts = ["wss://10.10.0.60:8443/v1/device", "wss://GW1.Vox.Example/v1/device", "wss://gw1.vox.example:443/v1/device",

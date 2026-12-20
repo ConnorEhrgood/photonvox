@@ -5,9 +5,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
 )
@@ -64,6 +66,21 @@ type call struct {
 	decide chan decision // an incoming call while it rings: the device's answer or decline, or the gateway's stop
 	done   chan struct{} // closed when the call ends
 	ended  bool
+
+	// A call for a device that was not connected and is woken by push (push.go): held, ringing FreeSWITCH's phone side, until a session of the device
+	// claims it (Attach) or the call ends. Guarded by the engine's lock, but for the push's own fields, which are set once before the call is shared.
+	held     bool            // no session holds it yet: Attach hands it to the device's next session and sends the ring
+	pushed   bool            // the device was woken for it (push, pushDone and pushSent are then set)
+	push     push.Target     // who was woken
+	offer    string          // FreeSWITCH's offer, kept for the ring the claiming session is sent
+	from     protocol.Caller // the caller as the ring will say it
+	pushDone chan struct{}   // closed when the call push's request has finished (a cancel push waits for it, so it can never overtake the call)
+	pushSent atomic.Bool     // the push service accepted the call push
+
+	// ringMu orders a held call's ring (ringSession) against its cancel (tell): once a cancel was told (or tried: no session held the call yet)
+	// the ring is never sent, so a caller who hangs up while the ring waits for ICE servers leaves no ring after the cancel.
+	ringMu     sync.Mutex
+	cancelTold bool // guarded by ringMu
 }
 
 // referWatch is a transfer's wait for its REFER's result.
@@ -135,17 +152,20 @@ func (e *Engine) own(s *session.Session, callID string) *call {
 	return nil
 }
 
-// tell sends the device a message about c, through the session that holds the call; nothing when none does.
-func (e *Engine) tell(c *call, body protocol.Body) {
+// tell sends the device a message about c, through the session that holds the call; nothing when none does. It says whether a session took it.
+func (e *Engine) tell(c *call, body protocol.Body) bool {
+	if _, cancel := body.(protocol.CancelNotice); cancel {
+		c.ringMu.Lock() // a ring being sent finishes first; one not yet sent is dropped (ringSession)
+		defer c.ringMu.Unlock()
+		c.cancelTold = true
+	}
 	e.mu.Lock()
 	var s *session.Session
 	if c.controlled {
 		s = c.dev.session
 	}
 	e.mu.Unlock()
-	if s != nil {
-		s.Send(body)
-	}
+	return s != nil && s.Send(body) == nil
 }
 
 // end forgets a call (once): its dialog, its place in the device's table. A signed-out device's session closes once its last call ended.

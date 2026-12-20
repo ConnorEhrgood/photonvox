@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or update vox-gateway on an engine (docs/A1-PLAN.md §12.5), run by the lead from the runner:
 #   gateway/install.sh <user@host> <ssh key> [--admin ip:port] [--public ip:port] [--env file] [--binary file] [--test-cert]
-#                      [--when-idle[=10m] | --now]
+#                      [--fcm-service-account file] [--when-idle[=10m] | --now]
 #   gateway/install.sh <user@host> <ssh key> --rollback [--when-idle[=10m] | --now]
 #   e.g. gateway/scripts/build.sh && gateway/install.sh root@10.10.0.60 ~/.ssh/vox_staging --admin 10.10.0.60:8782 \
 #          --public 10.10.0.60:8443 --test-cert --now                                                   (staging, L1)
@@ -25,6 +25,13 @@
 #                     Its SPKI pin (not a secret) is printed and kept in ~/.config/photonvox/gateway-<host>.pin for the headless devices
 #                     (engine/staging/a1/device.mjs: --ignore-certificate-errors-spki-list).
 #       previous-secret  only by hand, during a rotation; while it is there the unit loads it (a drop-in), otherwise not.
+#       fcm-service-account  (A3, optional) the Firebase service account key file (JSON) the gateway signs its push access token with: it wakes
+#                     an Android app that is closed for a call (docs/A3-ANDROID.md). Given with --fcm-service-account <file>; checked here first
+#                     by the gateway's own `-check` (a file that is not a service account key stops everything, nothing on the engine changes),
+#                     then written to /etc/vox-gateway/credentials/fcm-service-account (root, 0600) on ssh's input: its content is never printed,
+#                     logged or put on a command line, and the file named stays where it is. One already there is kept when it is the same, and
+#                     replaced when it differs (the old one is kept beside it as fcm-service-account.old-<time>, 0600). Without the option an
+#                     existing one is left as it is; while the file is there the unit loads it (a drop-in), otherwise no push is sent (480 as in A1).
 #   - The binary (default gateway/bin/vox-gateway, from gateway/scripts/build.sh) goes to /opt/vox-gateway/vox-gateway.new, and its SHA-256
 #     is compared on both sides. Then, on the engine, `vox-gateway.new -check` over the new settings and the real credentials: the gateway is
 #     swapped only if its own checks pass (the settings and the new binary are left aside otherwise, and the running gateway is untouched).
@@ -45,24 +52,25 @@ REPO=$(cd .. && pwd)
 abs() { case $1 in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$HERE" "$1" ;; esac; }
 usage() {
   echo "usage: gateway/install.sh <user@host> <ssh key> [--admin ip:port] [--public ip:port] [--env file] [--binary file] [--test-cert]" \
-       "[--when-idle[=10m]|--now]   or   <user@host> <ssh key> --rollback [--when-idle[=10m]|--now]" >&2
+       "[--fcm-service-account file] [--when-idle[=10m]|--now]   or   <user@host> <ssh key> --rollback [--when-idle[=10m]|--now]" >&2
   exit 2
 }
-ADMIN='' PUBLIC='' ENVFILE='' BIN='' TESTCERT=0 WAIT='' ROLLBACK=0 ARGS=()
+ADMIN='' PUBLIC='' ENVFILE='' BIN='' FCMFILE='' TESTCERT=0 WAIT='' ROLLBACK=0 ARGS=()
 while [ $# -gt 0 ]; do
   case $1 in
-    --admin|--public|--env|--binary)
+    --admin|--public|--env|--binary|--fcm-service-account)
       [ $# -ge 2 ] || usage
-      case $1 in --admin) ADMIN=$2 ;; --public) PUBLIC=$2 ;; --env) ENVFILE=$2 ;; --binary) BIN=$2 ;; esac
+      case $1 in --admin) ADMIN=$2 ;; --public) PUBLIC=$2 ;; --env) ENVFILE=$2 ;; --binary) BIN=$2 ;; --fcm-service-account) FCMFILE=$2 ;; esac
       shift ;;
     --admin=*) ADMIN=${1#*=} ;;
     --public=*) PUBLIC=${1#*=} ;;
+    --fcm-service-account=*) FCMFILE=${1#*=} ;;
     --test-cert) TESTCERT=1 ;;
     --rollback) ROLLBACK=1 ;;
     --now|--when-idle|--when-idle=*)
       [ -z "$WAIT" ] || { echo "give --when-idle or --now once" >&2; exit 2; }
       WAIT=$1 ;;
-    --*) echo "unknown option $1 (known: --admin, --public, --env, --binary, --test-cert, --when-idle, --now, --rollback)" >&2; exit 2 ;;
+    --*) echo "unknown option $1 (known: --admin, --public, --env, --binary, --test-cert, --fcm-service-account, --when-idle, --now, --rollback)" >&2; exit 2 ;;
     *) ARGS+=("$1") ;;
   esac
   shift
@@ -71,7 +79,7 @@ done
 DEST=${ARGS[0]} KEY=${ARGS[1]}
 HOST=${DEST#*@}
 [[ "$DEST" =~ ^[a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+$ ]] || { echo "the destination must be user@host" >&2; exit 2; }
-if [ "$ROLLBACK" = 1 ] && [ -n "$ADMIN$PUBLIC$ENVFILE$BIN" ] || { [ "$ROLLBACK" = 1 ] && [ "$TESTCERT" = 1 ]; }; then
+if [ "$ROLLBACK" = 1 ] && [ -n "$ADMIN$PUBLIC$ENVFILE$BIN$FCMFILE" ] || { [ "$ROLLBACK" = 1 ] && [ "$TESTCERT" = 1 ]; }; then
   echo "--rollback takes only --when-idle or --now: it puts the previous binary back with the settings as they are" >&2; exit 2
 fi
 # --when-idle[=<n>s|m|h], 10 minutes unless given; --now waits for nothing.
@@ -104,6 +112,12 @@ ENV_GIVEN=0
 ENVFILE=${ENVFILE:-$REPO/engine/staging/vox-gateway.env}
 BIN=$( [ -n "$BIN" ] && abs "$BIN" || echo "$REPO/gateway/bin/vox-gateway")
 KEY=$(abs "$KEY")
+# The push credential, checked before anything else is: one regular file of at most 16 KiB (the gateway's own -check reads it properly below).
+if [ -n "$FCMFILE" ]; then
+  FCMFILE=$(abs "$FCMFILE")
+  [ -f "$FCMFILE" ] && [ -r "$FCMFILE" ] || { echo "--fcm-service-account: no readable file $FCMFILE (nothing on $HOST was changed)" >&2; exit 2; }
+  [ "$(wc -c < "$FCMFILE")" -le 16384 ] || { echo "--fcm-service-account: $FCMFILE is larger than a service account key file (nothing was changed)" >&2; exit 2; }
+fi
 if [ "$ROLLBACK" = 0 ]; then
   [ -f "$BIN" ] && [ -x "$BIN" ] || { echo "no gateway binary at $BIN: build it first (gateway/scripts/build.sh)" >&2; exit 2; }
 fi
@@ -133,7 +147,7 @@ STATE=$(on "bash -s" <<'REMOTE'
 set -euo pipefail
 d=/etc/vox-gateway/credentials
 echo "env=$([ -f /etc/vox-gateway.env ] && echo yes || echo no)"
-for f in secret turn-secret agent-secret previous-secret tls.crt tls.key; do echo "cred_${f//[-.]/_}=$([ -s $d/$f ] && echo yes || echo no)"; done
+for f in secret turn-secret agent-secret previous-secret fcm-service-account tls.crt tls.key; do echo "cred_${f//[-.]/_}=$([ -s $d/$f ] && echo yes || echo no)"; done
 echo "active=$(systemctl is-active vox-gateway 2>/dev/null || true)"
 echo "current=$([ -x /opt/vox-gateway/vox-gateway ] && echo yes || echo no)"
 echo "prev=$([ -x /opt/vox-gateway/vox-gateway.prev ] && echo yes || echo no)"
@@ -275,6 +289,9 @@ ipport "$ADMIN_LISTEN" inside && ipport "$PUBLIC_LISTEN" device \
 # The gateway's own rules, here: its -check over these settings, with stand-in credentials and a throwaway certificate.
 mkdir -m 700 "$WORK/creds"
 for f in secret turn-secret agent-secret; do (umask 077; python3 -c "import secrets; print(secrets.token_hex(32))" > "$WORK/creds/$f"); done
+# The service account the engine will hold (the one given, or the one it has: only its presence matters to the settings): the gateway's own
+# -check then reads the one given. Never printed.
+[ -z "$FCMFILE" ] || (umask 077; cp "$FCMFILE" "$WORK/creds/fcm-service-account")
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=check -keyout "$WORK/creds/tls.key" \
   -out "$WORK/creds/tls.crt" 2> /dev/null
 mapfile -t SETTINGS < <(grep -E '^[A-Z_][A-Z0-9_]*=' "$WORK/env")
@@ -322,6 +339,21 @@ echo "binary copied: sha256 $WANT on both sides ($(on '/opt/vox-gateway/vox-gate
     if [ -s \$d/turn-secret ]; then echo 'credential turn-secret kept (coturn'\"'\"'s)'
     elif [ -n \"\$tu\" ]; then put turn-secret \"\$tu\"
     else echo 'STOP: no turn-secret on the engine or this machine' >&2; exit 1; fi"
+# The push credential, when one is given: base64 on one line (with its newline: `read` returns 1 at an end of input with none, and set -e would stop the engine's side) through ssh's input, so its content is on no command line and in no output. The same
+# file is kept; a different one replaces it, the old kept beside it (0600).
+if [ -n "$FCMFILE" ]; then
+  { base64 -w0 "$FCMFILE"; echo; } | on "set -euo pipefail; umask 077; d=/etc/vox-gateway/credentials
+    IFS= read -r b64
+    mkdir -p \$d; chown root:root \$d; chmod 700 \$d
+    printf '%s' \"\$b64\" | base64 -d > \$d/fcm-service-account.new
+    if [ -s \$d/fcm-service-account ] && cmp -s \$d/fcm-service-account \$d/fcm-service-account.new; then
+      rm \$d/fcm-service-account.new; echo 'credential fcm-service-account kept (the same as the file given)'
+    else
+      if [ -s \$d/fcm-service-account ]; then cp -p \$d/fcm-service-account \$d/fcm-service-account.old-$TS; echo 'credential fcm-service-account replaced (the old one kept as fcm-service-account.old-$TS)'
+      else echo 'credential fcm-service-account written'; fi
+      chmod 600 \$d/fcm-service-account.new; mv \$d/fcm-service-account.new \$d/fcm-service-account
+    fi"
+fi
 on "bash -s -- ${PUBLIC_LISTEN%:*} $TESTCERT" <<'REMOTE'
 set -euo pipefail
 IP=$1 TESTCERT=$2 d=/etc/vox-gateway/credentials
@@ -340,8 +372,17 @@ if [ -s $d/previous-secret ]; then
   printf '[Service]\nLoadCredential=previous-secret:%s/previous-secret\n' $d > $dropin/previous-secret.conf
   echo "credential previous-secret is there: loaded too (a rotation; remove it, then run this again, when vox-api has the new secret)"
 else
-  rm -f $dropin/previous-secret.conf; rmdir $dropin 2> /dev/null || true
+  rm -f $dropin/previous-secret.conf
 fi
+# The push credential likewise (A3): loaded only while the file is there, so a gateway with no push credential starts as it always did.
+if [ -s $d/fcm-service-account ]; then
+  mkdir -p $dropin; chmod 600 $d/fcm-service-account
+  printf '[Service]\nLoadCredential=fcm-service-account:%s/fcm-service-account\n' $d > $dropin/fcm-service-account.conf
+  echo "credential fcm-service-account is there: loaded (the gateway wakes closed Android apps for calls)"
+else
+  rm -f $dropin/fcm-service-account.conf
+fi
+rmdir $dropin 2> /dev/null || true
 REMOTE
 PIN=$(on "openssl x509 -in /etc/vox-gateway/credentials/tls.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A")
 [[ "$PIN" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "STOP: the certificate's SPKI pin could not be read on $HOST" >&2; exit 1; }

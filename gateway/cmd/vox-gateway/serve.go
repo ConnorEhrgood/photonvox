@@ -19,6 +19,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push/fcm"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -50,9 +51,20 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		Issued: func() { counters.TURNIssued.Add(time.Now()) }}
 	callLimits := limits.NewCallLimits(limits.NewEmergency(cfg.Emergency))
 	agent := &agentclient.Client{URL: cfg.AgentURL, Secret: cfg.AgentSecret.Reveal()}
+	// Push (A3): with the FCM service account credential the gateway wakes an Android device whose app is closed; without it, none (D16).
+	var pusher push.Pusher = push.NoPush{}
+	var fcmSender *fcm.Sender
+	if cfg.FCMAccount != nil {
+		if fcmSender, err = fcm.New(fcm.Config{Account: cfg.FCMAccount, Log: log}); err != nil {
+			adminLn.Close()
+			publicLn.Close()
+			return err
+		}
+		pusher = fcmSender
+	}
 	engine, err := calls.New(calls.Config{ParkCode: cfg.ParkCode, PickupTemplate: cfg.PickupCode,
 		SIP: sipua.Config{FSWS: cfg.FSWS, UserAgent: "PhotonVox-gateway/" + config.Version, Log: log}},
-		calls.Deps{Store: store, Limits: callLimits, ICE: minter.ICE, Agent: agent, Pusher: push.NoPush{}, Log: log, Now: time.Now})
+		calls.Deps{Store: store, Limits: callLimits, ICE: minter.ICE, Agent: agent, Pusher: pusher, Log: log, Now: time.Now})
 	if err != nil {
 		adminLn.Close()
 		publicLn.Close()
@@ -66,6 +78,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 		session.Deps{Store: store, Engine: presence.Engine{Engine: engine, Presence: pres}, ICE: minter.ICE, Log: log, Counters: counters,
 			Now: time.Now, Random: rand.Reader})
 	engine.SetHub(hub)
+	engine.SyncPush("") // the devices the registry wakes by push are registered with FreeSWITCH before any of them connects
 	statusNow := func() status.Status {
 		now := time.Now()
 		domains, devices, lines := store.Counts()
@@ -75,7 +88,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 			Registry: status.Registry{Domains: domains, Devices: devices, Lines: lines, Stale: store.Stale(now), LastAdminContact: status.Time(store.LastContact())},
 			FS:       fs, Calls: callCounts,
 			Sessions: hub.Sessions(), Security: counters.Security(now), TURN: status.TURN{Issued5m: counters.TURNIssued.Count(now)},
-			TLS: status.TLS{NotAfter: cert.NotAfter().UTC().Format(status.TimeLayout)}, Presence: pres.Status(),
+			TLS: status.TLS{NotAfter: cert.NotAfter().UTC().Format(status.TimeLayout)}, Presence: pres.Status(), Push: engine.PushStatus(),
 		}
 	}
 	adminSrv := &http.Server{
@@ -117,6 +130,9 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	go func() { errs <- publicSrv.ServeTLS(pending, "", "") }()
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
+	if fcmSender != nil {
+		go fcmSender.Run(background) // the access token is obtained now and kept fresh, so the first push does not wait for one
+	}
 	go cert.Watch(background, certEvery, func(changed bool, err error) {
 		if err != nil {
 			log.Warn("the TLS certificate did not reload", "event", "tls_reload_failed", "err", err)
@@ -144,7 +160,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	}()
 	d, devices, _ := store.Counts()
 	log.Info("serving", "event", "start", "version", config.Version, "instance_id", cfg.InstanceID, "admin", adminLn.Addr().String(),
-		"public", publicLn.Addr().String(), "domains", d, "devices", devices, "ready", store.Ready())
+		"public", publicLn.Addr().String(), "domains", d, "devices", devices, "ready", store.Ready(), "push", pusher.Stats().Enabled)
 
 	var failed error
 	select {

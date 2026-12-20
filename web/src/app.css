@@ -295,6 +295,27 @@
 .pv-code { font-family: var(--font-mono, monospace); font-size: 2rem; letter-spacing: 0.12em; text-align: center; padding: 0.75rem;
   background: var(--surface-raised); border-radius: var(--radius); }
 .pv-payload code { overflow-wrap: anywhere; user-select: all; }
+.pv-pair-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.25rem; align-items: center; }
+.pv-pair-qr { margin: 0; display: grid; gap: 0.4rem; justify-items: center; }
+/* Black on white in every theme (a scanner needs the contrast); the border keeps its edge visible on a dark page. */
+.pv-qr { display: block; width: min(14rem, 100%); height: auto; aspect-ratio: 1; border: 1px solid var(--border); border-radius: var(--radius-sm, 4px); background: #fff; }
+.pv-pair-text { min-width: 0; }
+.pv-code-label { margin-bottom: 0.4rem; }
+.pv-pair-text .pv-code { font-size: clamp(1.2rem, 5vw, 1.6rem); letter-spacing: 0.08em; padding: 0.6rem 0.25rem; white-space: nowrap; }
+.pv-pair-links { margin-top: 0.5rem; }
+.pv-pair-links summary { cursor: pointer; }
+.pv-pair-links p { margin: 0.5rem 0 0; }
+@media (max-width: 36rem) { .pv-pair-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Printing a pairing code prints the panel alone: QR code, code and countdown, black on white, without the page behind or the buttons. */
+@media print {
+  body * { visibility: hidden; }
+  .pv-pair, .pv-pair * { visibility: visible; }
+  .pv-pair { position: absolute; left: 0; top: 0; width: 100%; padding: 1.5cm; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .pv-pair .pv-noprint { display: none; }
+  .pv-pair .pv-code { background: none; border: 1px solid #000; color: #000; }
+  .pv-pair-grid { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  .pv-qr { border: 0; width: 9cm; }
+}
 
 /* Phones (Step 4): the scanner, the found card, who it is for, and each phone's progress */
 .pv-enroll { display: grid; gap: 0.9rem; max-width: 42rem; }

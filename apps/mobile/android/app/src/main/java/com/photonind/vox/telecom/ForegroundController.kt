@@ -1,0 +1,73 @@
+package com.photonind.vox.telecom
+
+import android.content.Context
+import android.content.Intent
+
+/**
+ * Starts and stops [PhotonForegroundService] for calls and for the demo's "stay connected" mode, following [ForegroundPolicy]. A call
+ * keeps the service up from the moment Telecom is told of it until it ends; stay-connected keeps it up until PVForeground.stop.
+ */
+object ForegroundController {
+  private var policy = ForegroundPolicy()
+  @Volatile private var stayTitle = "PhotonVox"
+  @Volatile private var stayText = "Connected for calls"
+
+  /** Tests only. */
+  fun resetForTest() {
+    policy = ForegroundPolicy()
+  }
+
+  /** Start (or update) for "stay connected". Throws what startForegroundService throws (the app is not allowed to start one now). */
+  fun stayConnected(ctx: Context, title: String, text: String) {
+    stayTitle = title.ifBlank { "PhotonVox" }
+    stayText = text.ifBlank { "Connected for calls" }
+    policy.stayConnected(true)
+    try {
+      start(ctx)
+    } catch (e: Exception) {
+      // Not started, so not staying: a later call or stop sees the truth.
+      if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) runCatching { stop(ctx) }
+      throw e
+    }
+  }
+
+  /** The service ran and the system accepted no foreground type: "stay connected" is not in force (calls still count, they may retry). */
+  fun serviceRefused() {
+    policy.stayConnected(false)
+  }
+
+  fun stopStaying(ctx: Context) {
+    if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) stop(ctx)
+  }
+
+  /** A call began. Never throws: a service Android will not start now only means the process is not pinned. */
+  fun callStarted(ctx: Context) {
+    policy.callStarted()
+    runCatching { start(ctx) }
+  }
+
+  /** Keeps the process for `ms` (a push that JS will take over): a call that counts, then ends by itself. */
+  fun pin(ctx: Context, ms: Long) {
+    callStarted(ctx)
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ callEnded(ctx) }, ms)
+  }
+
+  fun callEnded(ctx: Context) {
+    if (policy.callEnded() == ForegroundPolicy.Step.STOP) stop(ctx)
+  }
+
+  /** Starts the service again so it can take the microphone type now that the app is in front (see [ForegroundTypes]). */
+  fun refresh(ctx: Context) {
+    if (policy.wanted()) runCatching { start(ctx) }
+  }
+
+  private fun start(ctx: Context) {
+    val i = Intent(ctx, PhotonForegroundService::class.java).setAction(PhotonForegroundService.ACTION_START)
+      .putExtra(PhotonForegroundService.EXTRA_TITLE, stayTitle).putExtra(PhotonForegroundService.EXTRA_TEXT, stayText)
+    ctx.startForegroundService(i)
+  }
+
+  private fun stop(ctx: Context) {
+    ctx.stopService(Intent(ctx, PhotonForegroundService::class.java))
+  }
+}

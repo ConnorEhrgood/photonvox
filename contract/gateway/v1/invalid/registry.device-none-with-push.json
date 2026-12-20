@@ -1,0 +1,65 @@
+{
+  "why": "a device that is not woken by push holds no token",
+  "schema": "registry.schema.json",
+  "field": "/devices/1/push",
+  "document": {
+    "schema": "photonvox-registry.v1",
+    "instance_id": "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
+    "phone_system_id": "8d2e4f60-1b3c-4a75-9e8d-0f6a2b4c1d93",
+    "tenant_id": "0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40",
+    "domain": "a1.vox.test",
+    "revision": 1765483200125,
+    "issued_at": "2026-12-15T14:03:11.402Z",
+    "status": "active",
+    "lines": [
+      {
+        "user": "u-ada",
+        "extension": "201",
+        "name": "Ada Park",
+        "ring": "everywhere",
+        "credential": "TESTONLYnotApassword0001"
+      },
+      {
+        "user": "u-cy",
+        "extension": "203",
+        "name": "Cy Ortiz",
+        "ring": "app",
+        "credential": null
+      }
+    ],
+    "devices": [
+      {
+        "id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "user": "u-ada",
+        "platform": "android",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbQ2r1BkHHNw-oroBhyfW3BxK9XSzAZYXlPQU2SF0IYPrQFqClXhlohLSAfFIZPx1X_E5cPj5M6m5Q1Nfg9a0ew",
+        "wake": "fcm",
+        "push": {
+          "kind": "fcm",
+          "token": "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+        },
+        "state": "active"
+      },
+      {
+        "id": "d4e8a2c6-0b9f-4e13-a7d5-2c6e8b0f4a19",
+        "user": "u-cy",
+        "platform": "browser",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEH_9NKuFJhC8uJhRHClyLOzYbyt4WRtGZcp59KWnRG5TTa04RHcmuWzbtudmeH2a_ktdR4GDhva8yiVat9ymmLQ",
+        "wake": "none",
+        "state": "active",
+        "push": {
+          "kind": "fcm",
+          "token": "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+        }
+      },
+      {
+        "id": "b1c7d3e9-5f2a-4b86-8e14-7a3d9c0f2b65",
+        "user": "u-ada",
+        "platform": "browser",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJzDD3zLr1_3EVP7G11uViHJgtA2aza-NGOUfW7WkqTWWAfAEvqgh-URwKD1ndwx2cts3rQdS3Tp-g4LVCE7WQg",
+        "state": "signed_out",
+        "until": "2027-01-14T00:00:00.000Z"
+      }
+    ]
+  }
+}

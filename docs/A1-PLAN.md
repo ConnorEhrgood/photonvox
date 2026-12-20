@@ -1357,7 +1357,7 @@ All signing strings are newline-joined UTF-8. The signature is ECDSA P-256 over 
 | enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 | pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 
-Replay of an enroll or pair proof is harmless: public keys are unique, and a code is single use. The device-request string for vox-api is defined in A3 (D14).
+Replay of an enroll or pair proof is harmless: public keys are unique, and a code is single use. The device-request string for vox-api is defined in A3 (D14, built in lane G, [A3-PUSH.md](A3-PUSH.md)): `push` = `photonvox-push.v1\n<device_id>\n<kind>\n<token_sha256>\n<unix t>`, accepted within ±300 s and only for a `t` later than the last accepted for the device.
 
 ### 6.4 `contract/gateway/v1` (vox-api → vox-gateway admin API)
 
@@ -1402,7 +1402,7 @@ Rules:
 - `lines` are only the users with at least one active device (D5).
 - `credential` is `null` when PhotonVox holds no `engine_secret` for the extension.
 - Revoked devices stay 30 days as `signed_out` tombstones, so their holder can be told to wipe.
-- `wake` is always `none` in A1.
+- `wake` is always `none` in A1. A3 adds `fcm`, with `push: {kind: "fcm", token}` on the device (contract/gateway/v1 README; [A3-PUSH.md](A3-PUSH.md)).
 
 **Status:** `status.schema.json` describes the §10.8 answer.
 
@@ -1474,6 +1474,7 @@ Each action is written in the same transaction, in the house form.
 | `device.enrolled` | the person | `app_device` | user_key, platform, label, key hint (first 8 of `key_sha256`) |
 | `device.paired` | `actor_id=None`, `actor_source="device"`, label `paired device` | `app_device` | user_key, platform, pairing code id |
 | `pairing_code.made` / `pairing_code.canceled` | admin | `pairing_code` | user_key, expires_at, hint |
+| `device.push_updated` | `actor_id=None`, `actor_source="device"`, label `device` (A3: the device set a new push token itself; [A3-PUSH.md](A3-PUSH.md)) | `app_device` | user_key, kind (never the token) |
 | `device.signed_out` | the person | `app_device` | |
 | `device.revoked` | admin, staff (`platform`) or system (`directory`, `publish`, `system`) | `app_device` | reason |
 | `instance.gateway_set` / `instance.gateway_off` | OPERATOR or staff | `pbx_instance` | admin_url, device_url |
@@ -1524,7 +1525,7 @@ Revision `"0011"`, down revision `"0010"`. Expand-only: server defaults, named c
 | `DELETE /tenants/{tid}/devices/{device_id}` | `require("vox.phone.enroll", sites=True, while_suspended=True)` | 404 outside reach |
 | `GET /tenants/{tid}/phone-system/links` | `require("vox.phone.enroll", sites=True)` | links and email suggestions for users in reach |
 | `PUT` / `DELETE /tenants/{tid}/phone-system/users/{user_key}/link` | same | `PUT {person_id}`: 422 unless the person has direct access and the user is published |
-| `POST /tenants/{tid}/phone-system/users/{user_key}/pairing-codes` | same | 201 `{id, code, payload, expires_at}`, shown once |
+| `POST /tenants/{tid}/phone-system/users/{user_key}/pairing-codes` | same | 201 `{id, code, payload, app_link, expires_at, expires_in}`, shown once (`app_link`, `expires_in`: A3 lane Q, docs/A3-ANDROID.md §9) |
 | `GET /tenants/{tid}/phone-system/pairing-codes` | same | pending codes: hint and expiry, never the code |
 | `DELETE /tenants/{tid}/phone-system/pairing-codes/{id}` | `…, while_suspended=True` | |
 | `POST /devices/v1/pair` | none | §7.3 |
