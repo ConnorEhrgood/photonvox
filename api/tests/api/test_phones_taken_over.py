@@ -296,7 +296,7 @@ def test_a_new_user_and_their_phone_are_removed_and_hickory_is_exactly_as_before
         v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == ps.published_version)).scalar_one()
         assert sorted(v.document["users"]) == ["u-100", "u-101", "u-102", "u-701"]
         e = s.execute(select(Enrollment).where(Enrollment.kind == "remove")).scalar_one()
-        assert e.state == "done" and e.with_user is True and e.steps == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished", "account_deleted", "records", "credential_done"]
+        assert e.state == "done" and e.with_user is True and e.steps == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted", "account_deleted", "records"]
         assert {a.action for a in s.execute(select(AuditLog)).scalars()} >= {"phone.removed_in_gdms", "phone.user_removed"}
     # The extension number is free again: the next new user gets it, and it enrolls like the first.
     again = post(client, world, taken, NEW2, kind="new", name="Another Visitor")
@@ -382,7 +382,7 @@ def test_a_removal_that_stops_part_way_says_where_and_removing_again_finishes_it
     settle(connect, factory)
     c = card(client, taken, pid)
     assert c["state"] == "ready" and c["error"].startswith("Removal stopped: ") and c["error"].endswith("Remove it again to finish.")
-    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished"]
+    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     assert snapshot(eng) == taken["before"]                                    # the engine part had finished: the extension is gone already
     assert "000B82ED16CF" not in gdms.devices and any(a["sipUserId"] == "103" for a in gdms.accounts.values())       # the account is what is left
     remove(client, taken, pid)                                                 # again: each step looks at what is there and does what is left
@@ -398,7 +398,7 @@ def test_a_gdms_that_does_not_answer_is_retried_by_the_worker_and_the_removal_co
     remove(client, taken, pid)                                                  # (the request's own first try: the device, then the user's publish queued)
     worker(connect, factory)                                                    # the publish ran; GDMS does not answer the account's deletion: backs off
     c = card(client, taken, pid)
-    assert c["state"] == "removing" and c["enrollment"]["retrying"] is True and c["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished"]
+    assert c["state"] == "removing" and c["enrollment"]["retrying"] is True and c["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     settle(connect, factory)
     assert card(client, taken, pid)["state"] == "removed" and gdms_state(gdms) == before and snapshot(eng) == taken["before"]
 
@@ -409,7 +409,7 @@ def test_a_removal_publish_the_engine_does_not_finish_leaves_the_user_and_can_be
     remove(client, taken, pid)
     settle(connect, factory)
     c = card(client, taken, pid)
-    assert c["state"] == "ready" and "could not be published" in c["error"] and c["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted"]
+    assert c["state"] == "ready" and "could not be published" in c["error"] and c["enrollment"]["steps"] == ["reset_requested"]
     with eng.connect() as conn:
         assert conn.execute(text("select count(*) from v_extensions where extension = '103'")).scalar() == 1     # the extension is still there
     agent.fail_cache_after = None
@@ -462,7 +462,7 @@ def test_the_operators_dry_run_says_what_removal_would_do_and_changes_nothing(cl
     mid_engine, mid_gdms = snapshot(eng), gdms_state(gdms)
     plan = op(world, NEW[0], "--with-user", "--dry-run", connect=connect, factory=factory)
     assert plan["refused"] is None and plan["dry_run"] is True and plan["user"] == {"name": "Visiting Speaker", "extension": "103"}
-    assert len(plan["would"]) == 6 and plan["voicemail_messages"] == "not readable with this login" and "extension 103" in plan["would"][2]
+    assert len(plan["would"]) == 7 and plan["voicemail_messages"] == "not readable with this login" and "extension 103" in plan["would"][1]
     assert "factory reset" in plan["would"][0] and plan["credential"] == {"plan": "user_removed", "others": 0}
     assert "password" not in json.dumps(plan).lower().replace("the stored password and pin", "")
     assert snapshot(eng) == mid_engine and gdms_state(gdms) == mid_gdms and card(client, taken, pid)["state"] == "ready"
@@ -483,7 +483,7 @@ def test_the_operator_removes_a_phone_and_its_user_and_hickory_is_as_before(clie
     before_gdms = gdms_state(gdms)
     start_new(client, world, taken, connect, factory)
     done = op(world, NEW[0].replace(":", "").lower(), "--with-user", connect=connect, factory=factory)
-    assert done["state"] == "done" and done["phone_state"] == "removed" and done["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished", "account_deleted", "records", "credential_done"]
+    assert done["state"] == "done" and done["phone_state"] == "removed" and done["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted", "account_deleted", "records"]
     assert snapshot(eng) == taken["before"] and gdms_state(gdms) == before_gdms
     with SystemSession() as s:
         assert "phone.remove_requested" in {a.action for a in s.execute(select(AuditLog)).scalars()}
@@ -541,7 +541,7 @@ def test_plain_remove_after_a_removal_with_the_user_stopped_still_finishes_the_u
     remove(client, taken, pid)
     settle(connect, factory)
     c = card(client, taken, pid)
-    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished"]
+    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     r = client.delete(f"{taken['base']}/phones/{pid}", headers=auth("a-owner"))                    # the plain button: still the user's removal that is finished
     assert r.status_code == 202, r.text
     settle(connect, factory)
@@ -550,7 +550,7 @@ def test_plain_remove_after_a_removal_with_the_user_stopped_still_finishes_the_u
     with SystemSession() as s:
         assert s.execute(select(EngineSecret)).first() is None and s.execute(select(GdmsSipAccount)).first() is None
         last = s.execute(select(Enrollment).where(Enrollment.kind == "remove").order_by(Enrollment.created_at.desc())).scalars().first()
-        assert last.with_user is True and last.steps[-3:] == ["account_deleted", "records", "credential_done"]
+        assert last.with_user is True and last.steps[-3:] == ["credential_done", "account_deleted", "records"]
     # A removal of the phone alone that stopped is not turned into one with the user.
     again = post(client, world, taken, NEW2, kind="user", user="u-101")
     settle(connect, factory)
@@ -675,5 +675,5 @@ def test_the_operator_finishes_a_removal_with_the_user_that_stopped_after_the_us
     plan = op(world, NEW[0], "--dry-run", connect=connect, factory=factory)                  # no --with-user: it is the stopped removal's, and the plan says so
     assert plan["with_user"] is True and plan["refused"] is None and plan["user"] is None and len(plan["would"]) == 1
     done = op(world, NEW[0], connect=connect, factory=factory)
-    assert done["state"] == "done" and done["phone_state"] == "removed" and done["steps"][-3:] == ["account_deleted", "records", "credential_done"]
+    assert done["state"] == "done" and done["phone_state"] == "removed" and done["steps"][-3:] == ["credential_done", "account_deleted", "records"]
     assert gdms_state(gdms) == before and snapshot(eng) == taken["before"]

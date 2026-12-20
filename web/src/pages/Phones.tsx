@@ -16,7 +16,7 @@ const POLL_MS = 3000
 /** Where a phone is on its way (ARCHITECTURE §13): added in GDMS, online in GDMS, registered on the phone system. Word and color, never color alone. */
 export function PhoneProgress({ card }: { card: PhoneCard }) {
   if (card.state === 'failed') return <StatusBadge tone="error">Not added</StatusBadge>
-  if (card.state === 'removing') return <StatusBadge tone="info">Removing…</StatusBadge>
+  if (card.state === 'removing') return <RemovingProgress card={card} />
   if (card.state === 'removed') return <StatusBadge tone="info">Removed</StatusBadge>
   if (card.state === 'enrolling') {
     const why = card.enrollment?.waiting_for_publish ? 'Adding the user first' : card.enrollment?.retrying ? 'Retrying' : 'Adding'
@@ -27,6 +27,38 @@ export function PhoneProgress({ card }: { card: PhoneCard }) {
     <ol className="pv-steps" aria-label="Progress">
       {steps.map(([done, word]) => <li key={word} className={done ? 'pv-step-done' : 'pv-step-todo'}>{done ? '✓ ' : '○ '}{word}</li>)}
     </ol>
+  )
+}
+
+/** The seconds since an ISO time, counted on the page every second (never below zero: this clock and the server's may differ a little), or null without one. */
+function useElapsed(since: string | null | undefined): number | null {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!since) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [since])
+  const at = since ? Date.parse(since) : NaN
+  return Number.isNaN(at) ? null : Math.max(0, Math.floor((now - at) / 1000))
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+
+/** A phone that is being removed: while GDMS resets it the page says so, for how long at most, how long it has been, and (once it is true) that the password is already
+ *  changed, so staff can see the phone is safe even before the reset ends. The device is deleted from GDMS only after the reset has ended. */
+function RemovingProgress({ card }: { card: PhoneCard }) {
+  const p = card.enrollment?.kind === 'remove' ? card.enrollment.progress : null
+  const elapsed = useElapsed(p?.requested_at)
+  if (!p) return <StatusBadge tone="info">Removing…</StatusBadge>
+  const minutes = Math.max(1, Math.ceil(p.up_to_s / 60))
+  return (
+    <span className="pv-removing-badge">
+      <StatusBadge tone="info">Removing: resetting the phone, up to {minutes} minute{minutes === 1 ? '' : 's'}</StatusBadge>
+      <small className="pv-removing">
+        {elapsed !== null && <>{clock(elapsed)} so far. </>}{p.password_changed && 'Its password is already changed.'}
+      </small>
+    </span>
   )
 }
 
@@ -84,7 +116,7 @@ function PhoneCardView({ card, onRemove, onRetry, busy }: { card: PhoneCard; onR
 
 /** What the Remove dialog says will happen (plain words; the API's `removal` says which case it is, and the result afterwards says what did happen). */
 export function removeSentence(card: PhoneCard, withUser: boolean): string {
-  const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again. This can take up to a minute.'
+  const reset = 'The phone will be factory reset, and its password will stop working, so it can’t be used with this extension again. The password stops working at once; waiting for the reset to finish can take up to 5 minutes.'
   if (withUser && card.user) {
     return `Remove the phone ${card.mac} and its user ${card.user.name} (extension ${card.user.extension})? ${reset} The user, their extension, voicemail box and Grandstream account `
       + 'are removed from the phone system, and the extension number can be used again.'
@@ -92,19 +124,19 @@ export function removeSentence(card: PhoneCard, withUser: boolean): string {
   const fx = card.removal
   const offline = card.gdms?.status !== 'online'
   const changes = !fx || fx.password === 'rotate'                       // the password stops working only when it is changed: not for a shared or a hand-built extension
-  const tail = fx?.reset && offline ? ` This phone is offline, so the reset may only happen when it next connects, if at all.${changes ? ' Its password stops working either way.' : ''}` : ''
+  const tail = fx?.reset && offline ? ` This phone is offline, so the reset can only happen if it reconnects while PhotonVox waits for it (up to 5 minutes).${changes ? ' Its password stops working either way.' : ''}` : ''
   const byHand = ' If the reset does not happen, reset the phone by hand before it goes anywhere else.'
   const stays = ' Its user and extension stay.'
   const taken = card.converted ? ' It was set up by hand before PhotonVox took it over, so any settings made on the phone itself are lost.' : ''
   switch (fx?.password) {
     case 'shared':
-      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}${taken}`
+      return `Remove the phone ${card.mac}? It will be factory reset (waiting for it can take up to 5 minutes). This extension is shared with ${fx.others} other phone${fx.others === 1 ? '' : 's'}, so its password is not changed (that would interrupt them).${tail}${byHand}${stays}${taken}`
     case 'original':
-      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
+      return `Remove the phone ${card.mac}? It will be factory reset (waiting for it can take up to 5 minutes). This extension was there before PhotonVox managed the phone system, so its password is not changed.${tail}${byHand}${stays}`
     case 'account_not_ours':
-      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). Grandstream had this extension’s account before PhotonVox, so its password is not changed and the account is not deleted.${tail}${byHand}${stays}`
+      return `Remove the phone ${card.mac}? It will be factory reset (waiting for it can take up to 5 minutes). Grandstream had this extension’s account before PhotonVox, so its password is not changed and the account is not deleted.${tail}${byHand}${stays}`
     case 'none':
-      return `Remove the phone ${card.mac}? It will be factory reset (this can take up to a minute). It has no extension, so there is no password to change.${tail}`
+      return `Remove the phone ${card.mac}? It will be factory reset (waiting for it can take up to 5 minutes). It has no extension, so there is no password to change.${tail}`
     case 'adopted': case 'not_enrolled': case 'safety_user':
       return `Remove the phone ${card.mac}? PhotonVox did not set this phone up, so it will not be reset and its password is not changed. It is deleted from Grandstream’s device management.${stays}`
     default:
@@ -169,7 +201,7 @@ function useCardActions(onChanged: (card: PhoneCard) => void, pollMs = POLL_MS) 
     })
   }
   const retry = (card: PhoneCard) => void run(() => api.post<PhoneCard>(`${base}/phones/${card.id}/retry`))
-  // A removal can take up to a minute (the reset is waited for): each one asked for is read again until it is removed (its result is shown) or stopped (its card says why).
+  // A removal can take up to six minutes (the reset is waited for): each one asked for is read again until it is removed (its result is shown) or stopped (its card says why).
   const ids = watching.join(',')
   useEffect(() => {
     if (!ids) return

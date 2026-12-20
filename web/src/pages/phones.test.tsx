@@ -176,6 +176,32 @@ describe('progress and hints', () => {
     expect(screen.getByText('✓ Registered')).toBeInTheDocument()
   })
 
+  it('says that a phone is being reset while GDMS finishes it, for how long at most, how long so far, and that its password is already changed once that is true', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-20T10:02:05Z'))
+      const progress = { stage: 'resetting' as const, requested_at: '2026-12-20T10:00:00+00:00', up_to_s: 300, password_changed: false, task_status: 2, phone_online: true }
+      const removing = (p: typeof progress | null) => card({ state: 'removing', enrollment: { state: 'queued', kind: 'remove', steps: ['reset_requested'], waiting_for_publish: false, retrying: false, progress: p } })
+      const { rerender } = renderApp(<PhoneProgress card={removing(progress)} />, { routes: {}, bare: true })
+      expect(screen.getByText('Removing: resetting the phone, up to 5 minutes')).toBeInTheDocument()
+      expect(screen.getByText(/2:05 so far\./)).toBeInTheDocument()
+      expect(screen.queryByText(/Its password is already changed/)).toBeNull()               // not said until it is true
+      act(() => { vi.advanceTimersByTime(3000) })
+      expect(screen.getByText(/2:08 so far\./)).toBeInTheDocument()                          // the page counts the seconds itself
+      rerender(<PhoneProgress card={removing({ ...progress, password_changed: true })} />)
+      expect(screen.getByText(/Its password is already changed\./)).toBeInTheDocument()
+      rerender(<PhoneProgress card={removing({ ...progress, up_to_s: 60, requested_at: null })} />)
+      expect(screen.getByText('Removing: resetting the phone, up to 1 minute')).toBeInTheDocument()
+      expect(screen.queryByText(/so far/)).toBeNull()                                         // no time recorded: no elapsed time made up
+      rerender(<PhoneProgress card={removing({ ...progress, requested_at: 'not a time' })} />)
+      expect(screen.queryByText(/so far/)).toBeNull()
+      rerender(<PhoneProgress card={removing({ ...progress, requested_at: '2026-12-20T10:10:00+00:00' })} />)
+      expect(screen.getByText(/0:00 so far\./)).toBeInTheDocument()                          // this page's clock a little behind the server's: never below zero
+      rerender(<PhoneProgress card={removing(null)} />)
+      expect(screen.getByText('Removing…')).toBeInTheDocument()                               // not waiting for a reset (the user's publish, a retry): the plain word
+    } finally { vi.useRealTimers() }
+  })
+
   it('tells the integrator what comes next', () => {
     expect(nextHint(card({ state: 'failed' }))).toBe('')
     expect(nextHint(card())).toMatch(/Plug the phone in/)
@@ -457,7 +483,7 @@ describe('what Remove says it will do, and what it did', () => {
   it('says plainly what will happen to the phone and its password, in each case, with no choice to make', () => {
     const phone = card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0, account: 'delete' } })
     expect(removeSentence(phone, false)).toBe('Remove the phone 00:0B:82:ED:16:CF? The phone will be factory reset, and its password will stop working, so it can’t be used '
-      + 'with this extension again. This can take up to a minute. Its user and extension stay. The extension gets a new password. Its Grandstream account is deleted: a new phone for this user gets a new one.')
+      + 'with this extension again. The password stops working at once; waiting for the reset to finish can take up to 5 minutes. Its user and extension stay. The extension gets a new password. Its Grandstream account is deleted: a new phone for this user gets a new one.')
     // No account of PhotonVox's recorded for the extension: the password changes, and the sentence does not promise an account is deleted.
     const noAccount = removeSentence(card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0, account: '' } }), false)
     expect(noAccount).toContain('The extension gets a new password.')
@@ -466,9 +492,9 @@ describe('what Remove says it will do, and what it did', () => {
     const theirs = removeSentence(card({ gdms: online, removal: { reset: true, password: 'account_not_ours', others: 0, account: '' } }), false)
     expect(theirs).toContain('had this extension’s account before PhotonVox, so its password is not changed and the account is not deleted')
     expect(theirs).not.toContain('gets a new password')
-    expect(removeSentence({ ...phone, gdms: { ...online, status: 'offline' } }, false)).toContain('This phone is offline, so the reset may only happen when it next connects, if at all. Its password stops working either way.')
+    expect(removeSentence({ ...phone, gdms: { ...online, status: 'offline' } }, false)).toContain('This phone is offline, so the reset can only happen if it reconnects while PhotonVox waits for it (up to 5 minutes). Its password stops working either way.')
     const shared = removeSentence(card({ gdms: { ...online, status: 'offline' }, removal: { reset: true, password: 'original', others: 1 } }), false)
-    expect(shared).toContain('if at all. If the reset does not happen, reset the phone by hand')               // its password is not changed here, so it does not say it stops working
+    expect(shared).toContain('(up to 5 minutes). If the reset does not happen, reset the phone by hand')               // its password is not changed here, so it does not say it stops working
     expect(shared).not.toContain('stops working')
     expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'shared', others: 1 } }), false)).toContain('shared with 1 other phone, so its password is not changed (that would interrupt them)')
     expect(removeSentence(card({ gdms: online, removal: { reset: true, password: 'shared', others: 2 } }), false)).toContain('shared with 2 other phones, so')
@@ -494,7 +520,7 @@ describe('what Remove says it will do, and what it did', () => {
     let phones = [card({ gdms: online, removal: { reset: true, password: 'rotate', others: 0 } })]
     let polls = 0
     const finished = card({ state: 'removed', enrollment: { state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, result: {
-      reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'rotated', text: 'Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one.' } } } })
+      reset: { code: 'reset', text: 'The phone was reset (GDMS confirmed).' }, credential: { code: 'rotated', text: 'Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one.' } } } })
     let recent: PhoneCard[] = []
     const routes = {
       ...NO_EXTENSIONS, [`GET ${B}/phones`]: () => phones, [`GET ${B}/sites`]: [], [`GET ${B}/phones/removed`]: () => recent,
@@ -505,10 +531,10 @@ describe('what Remove says it will do, and what it did', () => {
     renderApp(<PhonesPage pollMs={20} />, { me: meWith(OWNER), routes })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     expect(confirm.mock.calls[0][0]).toContain('The phone will be factory reset, and its password will stop working')
-    expect(confirm.mock.calls[0][0]).toContain('This can take up to a minute.')
+    expect(confirm.mock.calls[0][0]).toContain('waiting for the reset to finish can take up to 5 minutes.')
     const result = await screen.findByTestId('removal-result')
     expect(result).toHaveTextContent('Phone 00:0B:82:ED:16:CF was removed.')
-    expect(result).toHaveTextContent('The phone was reset.')
+    expect(result).toHaveTextContent('The phone was reset (GDMS confirmed).')
     expect(result).toHaveTextContent('Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one.')
     expect(screen.queryByRole('checkbox')).toBeNull()
     expect(screen.getByRole('status', { name: 'Removed phones' })).toContainElement(result)             // the live region, so the result is read out

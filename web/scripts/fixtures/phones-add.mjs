@@ -41,9 +41,9 @@ export function phonesRemoveFixtures(how) {
   row.removal = how === 'reset' ? { reset: true, password: 'rotate', others: 0 } : { reset: true, password: 'original', others: 1 }
   if (how === 'offline') row.gdms = { status: 'offline', account_status: 'none', firmware: '1.0.5.68' }
   const outcome = {
-    reset: { reset: { code: 'reset', text: 'The phone was reset.' }, credential: { code: 'user_removed', text: 'Its password no longer works: the user’s extension was removed.' } },
-    offline: { reset: { code: 'requested', text: 'A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else.' },
-      credential: { code: 'original', text: 'This extension was there before PhotonVox managed the phone system, so its password was not changed. The removed phone may still hold the password. Reset it by hand.' } },
+    reset: { reset: { code: 'reset', text: 'The phone was reset (GDMS confirmed).' }, credential: { code: 'user_removed', text: 'Its password no longer works: the user’s extension was removed.' } },
+    offline: { reset: { code: 'requested', text: 'The phone was offline when the reset was asked for. GDMS did not confirm the reset (status 4). Reset it by hand before it goes anywhere else.' },
+      credential: { code: 'original', text: 'This extension was there before PhotonVox managed the phone system, so its password was not changed. The removed phone may still hold the password.' } },
   }[how]
   const enrollment = (o) => ({ state: 'done', kind: 'remove', steps: [], waiting_for_publish: false, retrying: false, ...o })
   let asked = 0
@@ -53,13 +53,24 @@ export function phonesRemoveFixtures(how) {
     [`DELETE /tenants/t1/phones/${target}`]: [202, () => { asked = 1; return { ...row, state: 'removing' } }],
     '/tenants/t1/phones': [200, () => (asked && how !== 'stopped' ? phones.filter((p) => p.id !== target)
       : asked ? phones.map((p) => (p.id === target ? { ...p, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
-        enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) } : p)) : phones)],
+        enrollment: enrollment({ state: 'failed', steps: ['reset_requested'], removal_stopped: true }) } : p)) : phones)],
     // The last day's removals (GET /phones/removed): the one just asked for, once it has finished.
-    '/tenants/t1/phones/removed': [200, () => (asked && how !== 'stopped' ? [{ ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) }] : [])],
+    '/tenants/t1/phones/removed': [200, () => (asked && how !== 'stopped' ? [{ ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'credential_done', 'reset_checked', 'device_deleted'], result: outcome }) }] : [])],
     [`/tenants/t1/phones/${target}`]: [200, () => (how === 'stopped' ? { ...row, state: 'ready', error: 'Removal stopped: The phone system’s engine did not answer while the password was being changed. Remove it again to finish.',
-        enrollment: enrollment({ state: 'failed', steps: ['reset_requested', 'reset_checked', 'device_deleted'], removal_stopped: true }) }
-        : { ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'reset_checked', 'device_deleted', 'credential_done'], result: outcome }) })],
+        enrollment: enrollment({ state: 'failed', steps: ['reset_requested'], removal_stopped: true }) }
+        : { ...row, state: 'removed', enrollment: enrollment({ steps: ['reset_requested', 'credential_done', 'reset_checked', 'device_deleted'], result: outcome }) })],
   }
+}
+
+// A removal in the middle of the wait for the reset (the device stays in GDMS until it ends): the new user's phone is `removing`, the card says so with the time so far, and says the
+// password is already changed once `credential_done`. `how` is `resetting` (changed) or `waiting` (the user's publish first: the plain word).
+export function phonesRemovingFixtures(how = 'resetting') {
+  const base = phonesAddFixtures()
+  const asked = new Date(Date.now() - 135e3).toISOString()
+  const phones = base.LIST[1].map((p) => (p.id === 'pn' ? { ...p, state: 'removing', removal: null,
+    enrollment: { state: 'queued', kind: 'remove', steps: how === 'resetting' ? ['reset_requested', 'user_unpublished', 'credential_done'] : [], waiting_for_publish: false, retrying: false,
+      result: {}, progress: how === 'resetting' ? { stage: 'resetting', requested_at: asked, up_to_s: 300, password_changed: true, task_status: 2, phone_online: true } : null } } : p))
+  return { ...base, 'LIST': undefined, '/tenants/t1/phones': [200, phones] }
 }
 
 // Hickory after Photon converted one desk phone (hickory/normal-tenant; the operator's `manage-phones`): the Pastor's phone is still adopted (not taken over yet), the Main Office

@@ -94,12 +94,12 @@ USER_OK = rules.Choice("user", user_exists=True, user_site_matches=True)
 
 
 def test_no_second_phone_goes_on_a_safety_user_a_user_being_removed_or_a_user_whose_911_address_is_not_known():
-    for flag, code in (("safety_user", "safety_user"), ("user_leaving", "user_leaving"), ("address_unknown", "address_unknown")):
+    for flag, code in (("safety_user", "safety_user"), ("user_leaving", "user_leaving"), ("address_unknown", "address_unknown"), ("phone_leaving", "phone_leaving")):
         r = rules.enroll_refusal(OK, False, rules.Choice("user", user_exists=True, user_site_matches=True, **{flag: True}), True)
         assert r is not None and r[0] == 409 and r[1] == code
     assert rules.enroll_refusal(OK, False, USER_OK, True) is None
     # a new user or nobody yet is not about an existing user: the flags do not apply
-    assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True, safety_user=True, user_leaving=True, address_unknown=True), True) is None
+    assert rules.enroll_refusal(OK, False, rules.Choice("new", can_build=True, safety_user=True, user_leaving=True, address_unknown=True, phone_leaving=True), True) is None
 
 
 def test_a_safety_user_is_one_named_for_what_it_is_or_holding_an_analog_adapter():
@@ -289,11 +289,23 @@ def test_the_account_phone_systems_gdms_account_comes_from_changes_what_removal_
 
 
 def test_the_results_are_said_in_plain_words():
-    assert rules.reset_words("reset") == "The phone was reset."
-    offline = rules.reset_words("requested", "offline")
-    assert offline.startswith("A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects.")
-    unconfirmed = rules.reset_words("requested", "unconfirmed")
-    assert "has not confirmed" in unconfirmed and rules.reset_words("requested", "restarting") == unconfirmed
+    assert rules.reset_words("reset") == "The phone was reset (GDMS confirmed)."
+    by_hand = "Reset it by hand before it goes anywhere else."
+    dead = "The phone's password was changed so it cannot register; reset it by hand before it goes anywhere else."
+    # Not confirmed: the status GDMS last showed is said; the password's fate decides the rest (changed, not changed, or not in question: the operator's probe).
+    assert rules.reset_words("requested", "unconfirmed", 4, "status", True) == f"GDMS did not confirm the reset (status 4). {dead}"
+    assert rules.reset_words("requested", "unconfirmed", 2, "window", False) == f"GDMS did not confirm the reset (status 2). {by_hand}"
+    assert rules.reset_words("requested", "unconfirmed", 2, "window") == "GDMS did not confirm the reset (status 2)."
+    assert rules.reset_words("requested", "unconfirmed", None, "timeout", True) == f"GDMS did not confirm the reset (it showed no status). {dead}"
+    assert rules.reset_words("requested", "offline", 1, "window", True) == f"The phone was offline when the reset was asked for. GDMS did not confirm the reset (status 1). {dead}"
+    assert rules.reset_words("requested", "offline", 1, "skipped", True) == ("The phone was offline when the reset was asked for, and the operator chose not to wait for it, "
+                                                                         f"so GDMS did not confirm it. {dead}")
+    assert rules.reset_words("requested", "unconfirmed", 2, "device_gone", False) == (f"GDMS did not confirm the reset (status 2). The phone's device was no longer in GDMS. {by_hand}")
+    followed = rules.reset_words("requested", "restarting", None, "restarting", False)
+    assert followed.startswith("GDMS did not say which task it made") and "the phone did restart" in followed and followed.endswith(by_hand)
+    assert "it saw nothing change" in rules.reset_words("requested", "unconfirmed", None, "untracked", True)
+    for said in (rules.reset_words("requested", "offline", 4, "status", True), rules.reset_words("requested", "unconfirmed", 4, "status", True)):
+        assert "(GDMS confirmed)" not in said and "was reset" not in said                                    # never "reset" without GDMS's word
     for why, said in (("refused", "GDMS would not take the request"), ("gone", "GDMS no longer had the phone"), ("not_enrolled", "never resets it"),
                       ("adopted", "adopted as it was set up"), ("safety_user", "safety line"),
                       ("skipped", "the operator chose not to reset it"), ("anything", "GDMS could not do it")):
@@ -312,7 +324,7 @@ def test_the_results_are_said_in_plain_words():
         assert rules.credential_words(code, 1, "", "deleted") == rules.credential_words(code, 1, "", "")
     assert rules.credential_words("user_removed") == "Its password no longer works: the user's extension was removed."
     assert "no password to change" in rules.credential_words("none")
-    held = "The removed phone may still hold the password. Reset it by hand."
+    held = "The removed phone may still hold the password."
     assert rules.credential_words("shared", 2) == f"This extension is shared with 2 other phones, so its password was not changed. {held}"
     assert "shared with 1 other phone, so" in rules.credential_words("shared", 1)
     assert rules.credential_words("original").endswith(held) and "before PhotonVox managed the phone system" in rules.credential_words("original")
@@ -321,7 +333,8 @@ def test_the_results_are_said_in_plain_words():
     for code in ("shared", "original", "account_not_ours"):
         for reset in ("reset", "requested", "not_reset", ""):
             said = rules.credential_words(code, 1, reset)
-            assert "Reset it by hand" in said and "wiped" not in said and "when GDMS reaches" not in said
+            assert ("Reset it by hand" in said) == (reset == "reset") and "wiped" not in said
+            assert (reset == "reset") or said.endswith("The removed phone may still hold the password.")      # the reset's own sentence tells the person to reset it by hand
     assert rules.credential_words("shared", 1, "reset").endswith("The phone was reset, but it may have loaded its settings again before it was removed. Reset it by hand to be sure.")
     assert rules.credential_words("not_enrolled") == "PhotonVox did not add this phone, so its password was not changed."
     assert "adopted" in rules.credential_words("adopted") and "safety line" in rules.credential_words("safety_user")

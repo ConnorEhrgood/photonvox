@@ -172,7 +172,7 @@ def test_two_removals_racing_to_queue_the_users_version_do_not_both_queue_it(cli
     monkeypatch.setattr(service, "queue", lambda *a, **k: (_ for _ in ()).throw(IntegrityError("x", {}, Exception("duplicate"))))
     remove(client, taken, pid)
     c = card(client, taken, pid)
-    assert c["state"] == "removing" and c["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted"]
+    assert c["state"] == "removing" and c["enrollment"]["steps"] == ["reset_requested"]
 
 
 def test_an_account_that_was_in_gdms_before_photonvox_is_never_deleted_with_a_user(client, world, taken, gdms, factory, connect):
@@ -193,7 +193,7 @@ def test_gdms_refusing_the_accounts_deletion_in_its_own_answer_stops_the_removal
     monkeypatch.setattr(GdmsClient, "sip_account_delete", lambda self, i: 31001)
     remove(client, taken, pid)
     settle(connect, factory)
-    assert card(client, taken, pid)["state"] == "ready" and card(client, taken, pid)["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished"]
+    assert card(client, taken, pid)["state"] == "ready" and card(client, taken, pid)["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     monkeypatch.setattr(GdmsClient, "sip_account_delete", real)
     with SystemSession() as s:
         s.execute(text("delete from gdms_sip_account"))                       # no record of an account: nothing to delete

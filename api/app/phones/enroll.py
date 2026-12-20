@@ -10,14 +10,18 @@ Adding, in order, each step recorded when done so a retry continues where it sto
   line       the account is on line 1
 Then the phone is ready, and the status job shows it come online in GDMS and register on the engine.
 
-Removing a phone (the steps are recorded as they are done; every one is safe to run again; the memory and the password are app/phones/retire.py's):
-  reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), BEFORE the device is deleted, while GDMS still has it
-  reset_checked      a short bounded wait (45 s; an offline phone is looked at once) for evidence that it took effect: never blocks the removal
-  device_deleted     the device is deleted in GDMS (already gone counts as done)
-  credential_done    the password the phone holds stops working: a new random password for the extension when it stays and no other live phone uses it
-                     (in the engine only: GDMS gets the extension's password when a new phone is enrolled to the user; the removal's own retry finishes it); the
-                     user's removal below when the user goes too; otherwise nothing is changed and the result says why (a shared extension, one that was there
-                     before PhotonVox)
+Removing a phone (the steps are recorded as they are done, in this order; every one is safe to run again; the memory and the password are app/phones/retire.py's;
+the order is Connor's of 2026-12-20: the device is never deleted while its reset is still under way, because deleting it most likely orphaned the task):
+  reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), while GDMS still has it; the task's id and the time are recorded
+  user_unpublished   (with the user only) a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
+                     last publish wrote and this one does not), so the number is free and the password dies with the extension, at once like the new password below
+  credential_done    the password the phone holds stops working, AT ONCE (it waits for nothing): a new random password for the extension when it stays and no other live
+                     phone uses it (in the engine only: GDMS gets the extension's password when a new phone is enrolled to the user; the removal's own retry finishes it);
+                     the user's removal above when the user goes too; otherwise nothing is changed and the result says why (a shared extension, one that was there before
+                     PhotonVox)
+  reset_checked      WAITS for the reset to finish: task/list until status 3, or another end state, or the task's five-minute window has passed, or the operator's limit
+                     (330 s by default); an offline phone is waited for the same way unless the operator said --no-wait. Never blocks for ever, never fails the removal
+  device_deleted     only then the device is deleted in GDMS (already gone counts as done)
   gdms_account_removed  after a new password only: the user is dissociated from GDMS by deleting the SIP account PhotonVox created for the extension (and its
                      record), so the removed phone cannot end up registered again and the next phone enrolled to the user gets a new account. Never blocks: an
                      account already gone counts as done, a refusal leaves it and the result says it still holds the old (dead) password; never an account
@@ -28,9 +32,7 @@ reset and without a new password (rules.leaving_refusal). Whether GDMS applies a
 which is why the password, not the reset, is the guarantee.
 
 Removing a phone and the user it was added with (`with_user`; only a user that enrollment created, never one that was there before, and only when
-no other phone uses them), after the reset steps and the device:
-  user_unpublished   a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
-                     last publish wrote and this one does not), so the number is free and the password dies with the extension
+no other phone uses them): the unpublish (above) comes right after the reset is asked for, and after the device is deleted:
   account_deleted    the GDMS SIP account that enrollment created is deleted (an account GDMS already had is never touched)
   records            the stored password and PIN (engine_secret), the account's record and the phone's user link are cleaned up
 A failure part way leaves the phone in its last state with the reason shown; Remove again (a new enrollment, which takes over the reset the earlier one
@@ -70,8 +72,9 @@ ClientFactory = Callable[[Credentials], GdmsClient]
 MAX_ATTEMPTS = 8
 NO_SUCH_ACCOUNT = (50025, 31000)        # GDMS's answers that mean it has no such account (the edit's and the delete's)
 ACCOUNT_GONE = (None, *NO_SUCH_ACCOUNT)  # sip_account_delete's answers that mean the account is deleted (None), or GDMS has no such account (already gone)
-WAIT_S = 10                 # how soon a step waiting for a publish looks again
-LEASE_ADD_S, LEASE_REMOVE_S = 120, 600     # how long a run holds its enrollment (run_one's claim): a removal waits up to 300 s for the reset (retire.RESET_WAIT_MAX), then publishes
+WAIT_S = 10                 # how soon a step waiting for a publish (or a removal's wait for its reset, between the worker's slices) looks again
+WORKER_SLICE_S = 30         # how long the worker waits for a reset in one go: it has one thread, so a long wait is taken up again a few seconds later (retire.watch)
+LEASE_ADD_S, LEASE_REMOVE_S = 120, 300     # how long a run holds its enrollment (run_one's claim), renewed at every look while a removal waits (up to retire.RESET_WAIT_MAX, 330 s, for the reset)
 TRANSPORTS = {"udp": 0, "tcp": 1, "tls": 2}
 STATUS = {1: "online", 0: "offline", -1: "abnormal"}
 ACCOUNT_STATUS = {1: "normal", 0: "none", -1: "abnormal"}
@@ -80,6 +83,10 @@ FRESH_S, SETTLED_S = 20, 300        # a phone not yet registered is looked at ev
 
 def default_client(creds: Credentials) -> GdmsClient:
     return GdmsClient(creds)
+
+
+class LeaseLost(Exception):
+    """A run's claim on its enrollment is no longer its own (another run took it after the lease ran out): it stops and leaves everything to that run."""
 
 
 class Waiting(Exception):
@@ -511,7 +518,8 @@ def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: P
     db.delete(row)
 
 
-def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect) -> None:
+def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect,
+            renew: Callable[[], None] = lambda: None, slice_s: Optional[float] = None) -> None:
     from app.phones import retire       # here, not at the top: retire imports convert, which imports this module
     retire.inherit(db, e, phone)        # a Remove again (a new enrollment) goes on from the reset an earlier one already asked for
     done: List[str] = list(e.steps or [])
@@ -529,21 +537,28 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
                 or original_extension(ps, phone.extension)):
             raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
-        if "device_deleted" not in done:        # nothing irreversible before every refusal the user's removal can meet has been looked at (the phone is deleted next)
+        if "reset_requested" not in done:       # nothing irreversible before every refusal the user's removal can meet has been looked at (the reset is asked for next)
             check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
     leave = retire.leaving(db, ps, phone, bool(e.with_user), _published_doc(db, ps) if "user_unpublished" not in done else None)
     who_id, who_label, who_source = _requester(e, phone)
-    if "device_deleted" not in done:                # the phone's memory first, while the device still exists in GDMS and may be online; the removal never waits on how it ends
-        retire.reset(e, phone, client, leave, mark)
-    if "device_deleted" not in done:                # (a removal pressed again takes the earlier one's step over: `retire.inherit`: GDMS is not asked a second time)
+    # The order (Connor, 2026-12-20; docs/GDMS.md section 9): the reset is asked for while GDMS has the device; the credential is killed at once; the reset is waited for;
+    # only then is the device deleted. (A removal pressed again takes the earlier one's steps over: `retire.inherit`: GDMS is not asked for a second reset.)
+    if "reset_requested" not in done:
+        retire.request(e, phone, client, leave, mark)
+    extension, user_key = phone.extension, phone.user_key
+    if e.with_user and "user_unpublished" not in done:      # the user's extension leaves the engine: for this removal that is the credential dying
+        _unpublish_user(db, e, ps, phone, connect)
+        mark("user_unpublished")
+    if "credential_done" not in done:               # the guarantee: whatever the reset comes to, the password the phone holds stops working (or the result says why not)
+        retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
+    if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
+        retire.wait(db, e, phone, client, mark, renew, slice_s)
+    if "device_deleted" not in done:
         code = client.device_delete(phone.mac)
         if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
             raise StepFailed(f"gdms_{code}", errors.plain(code))
         mark("device_deleted")
-    extension, user_key = phone.extension, phone.user_key
     if e.with_user:
-        _unpublish_user(db, e, ps, phone, connect)
-        mark("user_unpublished")
         _delete_account(db, client, conn, ps, phone)
         mark("account_deleted")
         for label in (f"extension:{extension}", f"voicemail:{extension}"):
@@ -551,8 +566,6 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
             if secret is not None:
                 db.delete(secret)
         mark("records")
-    if "credential_done" not in done:               # the guarantee: whatever the reset came to, the password the phone holds stops working (or the result says why not)
-        retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
     if "gdms_account_removed" not in done:          # after a new password, the user is dissociated from GDMS: the account PhotonVox made is deleted (the removal never waits on it)
         retire.account(db, e, ps, phone, conn, client, connect, mark)
     e.state = "done"
@@ -576,21 +589,38 @@ def _fail(phone: Phone, e: Enrollment, code: str, message: str, retry: bool = Tr
     phone.state = "failed" if e.kind == "add" else "ready"
 
 
-def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> str:
-    """One enrollment's steps, as far as they go now. Returns its state. Commits."""
+def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect,
+            slice_s: Optional[float] = None) -> str:
+    """One enrollment's steps, as far as they go now. Returns its state. Commits. `slice_s`: the worker's (`run_due`): a removal's wait for its reset is left after that
+    many seconds and taken up again a few seconds later; the API's request and the operator's command wait it out."""
     e = db.get(Enrollment, enrollment_id)
     if e is None or e.state != "queued":
         return e.state if e else "missing"
     now = utcnow()
     # The claim: the one run that moves the enrollment's next_try_at out past the longest it can take owns it (the API's background task, the worker's tick and the
-    # operator's command all come here, and a removal now waits for the reset for up to a minute). A run that dies leaves the lease to run out, then the worker goes on.
+    # operator's command all come here). A removal waits for the reset for up to 330 s and renews its lease at every look (`renew`), so the lease is short: a run that dies
+    # leaves it to run out (5 minutes at most), then the worker goes on, from the time the reset was asked for.
     lease = timedelta(seconds=LEASE_REMOVE_S if e.kind == "remove" else LEASE_ADD_S)
+    held = now + lease
     claimed = db.execute(update(Enrollment).where(Enrollment.id == enrollment_id, Enrollment.state == "queued", Enrollment.next_try_at <= now)
-                         .values(next_try_at=now + lease)).rowcount
+                         .values(next_try_at=held)).rowcount
     db.commit()
     e = db.get(Enrollment, enrollment_id, populate_existing=True)
     if claimed != 1:
         return e.state
+
+    def renew() -> None:
+        """A removal that waits for the reset looks again and again for minutes: each look moves the lease out again (compare and set on the value this run holds), so
+        the lease never runs out under a run that is still working, and one that does not find its own value any more has lost the enrollment and stops."""
+        nonlocal held
+        again = utcnow() + lease
+        if db.execute(update(Enrollment).where(Enrollment.id == enrollment_id, Enrollment.state == "queued", Enrollment.next_try_at == held)
+                      .values(next_try_at=again)).rowcount != 1:
+            db.rollback()
+            raise LeaseLost()
+        db.commit()
+        held = again
+
     phone = db.get(Phone, e.phone_id, populate_existing=True)
     if phone.adopted:       # the routes never queue one: a second line, since nothing may be pushed to an adopted phone, and the phone is untouched
         e.state, e.error_code, e.error = "failed", "adopted", rules.ADOPTED_SENTENCE
@@ -605,12 +635,15 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         if e.kind == "add":
             _add(db, e, phone, conn, client, connect)
         else:
-            _remove(db, e, phone, conn, client, connect)
+            _remove(db, e, phone, conn, client, connect, renew, slice_s)
         conn.last_ok_at, conn.last_error = now, ""
+    except LeaseLost:
+        db.rollback()
+        return db.get(Enrollment, enrollment_id, populate_existing=True).state
     except Waiting:
         db.rollback()
         e = db.get(Enrollment, enrollment_id)
-        e.next_try_at = now + timedelta(seconds=WAIT_S)
+        e.next_try_at = utcnow() + timedelta(seconds=WAIT_S)
     except StepFailed as err:
         db.rollback()
         e, phone = db.get(Enrollment, enrollment_id), db.get(Phone, phone.id)
@@ -625,18 +658,19 @@ def run_one(db: Session, enrollment_id: uuid.UUID, client_factory: ClientFactory
         elif e.attempts >= MAX_ATTEMPTS:
             _fail(phone, e, "gdms_unreachable", "PhotonVox could not reach GDMS after several tries. Try again in a few minutes.")
         else:
-            e.next_try_at = now + timedelta(seconds=min(10 * 2 ** e.attempts, 600))
+            e.next_try_at = utcnow() + timedelta(seconds=min(10 * 2 ** e.attempts, 600))
             e.error_code, e.error = "retrying", errors.plain(err.code)
     db.commit()
     return e.state
 
 
 def run_due(db: Session, client_factory: ClientFactory = default_client, connect: service.Connect = service.connect) -> int:
-    """The worker's job: every queued enrollment whose time has come, oldest first."""
+    """The worker's job: every queued enrollment whose time has come, oldest first. A removal waiting for its reset is looked at for `WORKER_SLICE_S` at a time, so the
+    worker's one thread is not held for minutes (a removal the API started waits it out on its own thread)."""
     ids = db.execute(select(Enrollment.id).where(Enrollment.state == "queued", Enrollment.next_try_at <= utcnow())
                      .order_by(Enrollment.created_at)).scalars().all()
     for i in ids:
-        run_one(db, i, client_factory, connect)
+        run_one(db, i, client_factory, connect, WORKER_SLICE_S)
     return len(ids)
 
 

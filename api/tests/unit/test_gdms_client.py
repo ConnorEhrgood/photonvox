@@ -248,7 +248,7 @@ def test_a_reset_of_an_online_phone_finishes_after_its_latency_and_the_phone_for
     c.assign_line(MAC, account, 1)
     assert fake.held(MAC) == "pw-103"
     task = c.factory_reset(MAC)
-    assert c.task_status(task) == 1 and not fake.was_reset(MAC)            # running: the phone has it, not done
+    assert c.task_status(task) == 2 and not fake.was_reset(MAC)            # running (what the real task read inside its window): the phone has it, not done
     fake.advance(6)
     assert c.task_status(task) == 3 and fake.was_reset(MAC) and fake.held(MAC) is None
     assert c.device_list(MAC)[0]["status"] == 0 and c.device_list(MAC)[0]["isSynchronized"] == 0     # restarting, blank
@@ -268,16 +268,16 @@ def test_a_reset_for_a_phone_that_was_offline_waits_for_it_only_if_gdms_applies_
     phone(fake, c, online=False)
     task = c.factory_reset(MAC)
     fake.advance(60)
-    assert c.task_status(task) == 0
+    assert c.task_status(task) == 1                                         # waiting for the phone
     fake.power_on(MAC)
     fake.advance(6)
-    assert c.task_status(task) == 0 and not fake.was_reset(MAC)             # off: the task is never applied, and ends with its window
+    assert c.task_status(task) == 1 and not fake.was_reset(MAC)             # off: the task is never applied, and ends with its window
     fake.advance(300)
     assert c.task_status(task) == 4
     fake.apply_pending_on_connect = True                                    # Connor's hypothesis: a pending reset is applied as soon as the phone connects
     fake.power_on(MAC)
     other = c.factory_reset(MAC)
-    assert c.task_status(other) in (1, 3)
+    assert c.task_status(other) in (2, 3)
     c.device_delete(MAC)
     phone_two = "000B82A1B2C3"
     c.device_add(phone_two, "20EYZK0JA0A1B2C3", next(iter(fake.sites)), "Two")
@@ -298,14 +298,14 @@ def test_deleting_the_device_cancels_a_pending_task_or_the_task_survives_it(fake
     assert c.device_delete(MAC) is None and MAC.replace(":", "") in fake.graveyard
     fake.power_on(MAC)                                                      # the phone in the drawer connects (GDMS no longer manages it)
     fake.advance(6)
-    assert (c.task_status(task) is None) == cancels and fake.was_reset(MAC) == (not cancels)
+    assert c.task_status(task) == (4 if cancels else 3) and fake.was_reset(MAC) == (not cancels)      # orphaned: the task stays in the list and reads 4, as the real one did
 
 
 def test_task_status_is_found_on_a_later_page_and_a_task_the_list_does_not_hold_is_not_known(fake):
     c = make(fake)
     phone(fake, c)
     ids = [c.factory_reset(MAC) for _ in range(120)]
-    assert c.task_status(ids[0]) in (0, 1, 3, 4) and c.task_status(ids[-1]) is not None and c.task_status(1) is None
+    assert c.task_status(ids[0]) in (1, 2, 3, 4) and c.task_status(ids[-1]) is not None and c.task_status(1) is None
     assert sum(1 for x in fake.calls if x[1] == "task/list") == 1 + 3 + 3          # the first is on page 1; the last and the missing one read pages 1-3
 
 
@@ -335,3 +335,34 @@ def test_the_fake_refuses_what_gdms_does(fake):
     assert e.value.code == 80016
     fake.power_off(MAC)
     assert c.device_list(MAC)[0]["status"] == 0
+
+
+def test_a_task_row_is_the_whole_row_with_the_window_in_milliseconds_and_a_missing_one_is_none(fake):
+    c = make(fake)
+    phone(fake, c)
+    task = c.factory_reset(MAC)
+    row = c.task_row(task)
+    assert (row["id"], row["taskType"], row["status"], row["endTime"] - row["startTime"]) == (task, 2, 2, 300_000) and c.task_row(1) is None
+
+
+def test_the_lifecycle_of_a_reset_in_the_fake_running_then_finished_or_ended_by_its_window(fake):
+    """The statuses as the real API showed them (2 under way, 3 finished, 4 ended), with the window ending a task that was never applied, and a finished reset that
+    only reads 3 once its window has closed when `finish_after_window` is on."""
+    c = make(fake)
+    phone(fake, c)
+    fake.finish_after_window = True
+    task = c.factory_reset(MAC)
+    fake.advance(10)
+    assert fake.was_reset(MAC) and c.task_status(task) == 2                 # the phone was wiped; GDMS does not say so yet
+    fake.advance(300)
+    assert c.task_status(task) == 3
+    fake.finish_after_window = False
+    fake.fail_reset = False
+    other = "000B82A1B2C3"
+    phone(fake, c, mac=other, sn="20EYZK0JA0A1B2C3", online=False)
+    waiting = c.factory_reset(other)
+    assert c.task_status(waiting) == 1
+    fake.advance(299)
+    assert c.task_status(waiting) == 1
+    fake.advance(2)
+    assert c.task_status(waiting) == 4 and not fake.was_reset(other)

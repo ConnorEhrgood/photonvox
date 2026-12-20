@@ -1033,7 +1033,7 @@ builder change, a small piece of work for a later decision.)
 ### Removing, and what "exactly as before" means
 
 `DELETE /tenants/{org}/phones/{id}?with_user=true` (the card's **Remove phone and user**) and `manage gdms remove-phone <org> <MAC> --with-user` run the same steps
-(`phones/enroll.py`, each recorded in `enrollment.steps`, each reading what is there before it acts):
+(`phones/enroll.py`, each recorded in `enrollment.steps`, each reading what is there before it acts). **The order, since 2026-12-20**: `reset_requested`, `user_unpublished`, `credential_done`, `reset_checked` (the wait for the reset), `device_deleted`, `account_deleted`, `records`: the user is off the engine and the password dead before the device is deleted, and the device is deleted only after the reset has ended (docs/GDMS.md section 9). The table lists the steps this section is about:
 
 | Step | Does | Safe to run again because |
 |---|---|---|

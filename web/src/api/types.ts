@@ -409,6 +409,9 @@ export interface PhoneCard {
     state: string; kind?: 'add' | 'remove'; steps: string[]; waiting_for_publish: boolean; retrying: boolean; removal_stopped?: boolean
     /** What a removal came to (the API's own sentences): what happened to the phone's memory, and to the password it held. */
     result?: RemovalResult
+    /** While a removal waits for GDMS to finish the phone's reset (the device is deleted only after it): when the reset was asked for, the longest the wait takes,
+     *  whether the password is already changed (said only when it is true) and the last status GDMS showed. Null when it is not waiting. */
+    progress?: RemovalProgress | null
   }
   /** What Remove will do to this phone, said before it is asked for (null for a phone that is not removable here). */
   removal?: RemovalEffects | null
@@ -420,6 +423,14 @@ export interface RemovalEffects {
   password: 'rotate' | 'shared' | 'original' | 'account_not_ours' | 'none' | 'user_removed' | 'adopted' | 'not_enrolled' | 'safety_user'
   others: number
   account?: 'delete' | ''
+}
+export interface RemovalProgress {
+  stage: 'resetting'
+  requested_at: string | null
+  up_to_s: number
+  password_changed: boolean
+  task_status: number | null
+  phone_online: boolean
 }
 export interface RemovalResult {
   reset?: { code: 'reset' | 'requested' | 'not_reset'; text: string }

@@ -34,11 +34,16 @@ removal itself never waits on either of them:
      - another live phone uses the extension (`shared`), the extension was there before PhotonVox managed the phone system (`original`), or GDMS's account is
        not PhotonVox's (`account_not_ours`): nothing is changed, and the result says so in words. A rotation would interrupt the other phone (and a call it
        places in that moment, 911 included, would be refused), which is not a thing a Remove button does; that is the known limit (docs/GDMS.md section 9).
-  2. **The phone is factory reset, best effort** (`reset`): task/add type 2, immediate, asked for BEFORE the device is deleted from GDMS (while it still exists and
-     may be online), then a short bounded wait (45 s; an offline phone is looked at once) for evidence that it took effect: the task finished (task/list status 3:
-     "The phone was reset") or the phone went offline (a reset restarts it: "requested, not confirmed"). Whatever is seen, the removal goes on: the
-     reset is hygiene, the rotation is the guarantee. Whether GDMS applies a reset to a phone that was offline when it was asked for, and whether deleting the
-     device cancels a task still waiting for it, are unproven (docs/GDMS.md section 9, with the rehearsal that settles them).
+  2. **The phone is factory reset, best effort, and the device is not deleted while the reset is under way** (`reset`; Connor, 2026-12-20, after the first real
+     observation: docs/GDMS.md section 9): the order of a removal is the reset asked for (task/add type 2, immediate; `request`), the credential killed at once
+     (above: it no longer waits for anything), the reset **waited for** (`wait`: task/list until status 3, "finished"; or another end state; or the task's own
+     five-minute window has passed; or the operator's `--reset-timeout`, 5 to 330 s, default 330), and only then the device deleted in GDMS and the GDMS account
+     PhotonVox made deleted. Deleting the device first (the old order, after a wait of 45 s) most likely orphaned the running task: the first real reset read status 4 and
+     the phone was not wiped. A phone that was offline when it was asked is waited for the same way (a phone that comes back inside the window may take the reset: Connor's
+     hypothesis, which the statuses recorded in `reset.statuses` will settle); the operator's `--no-wait` skips that wait for a phone that is offline. The wait never
+     blocks the removal for ever and never fails it: whatever it ends on, the removal goes on and says so in words (`rules.reset_words`): "(GDMS confirmed)" only for status 3.
+     The password is the guarantee, the reset is hygiene. The wait is measured from the **recorded** request time (`reset.requested_at`), so a worker that restarts
+     goes on where it was and never asks twice; its enrollment's lease is renewed at every look (enroll.run_one).
 
 **Only a phone PhotonVox enrolled itself, or took over, is ever touched** (`rules.leaving_refusal`, decided from facts read here, re-checked at each step): not an
 adopted phone (Hickory's six desk phones, the elevator's HT801: PhotonVox holds none of their passwords), not one that was never enrolled and never converted, not a
@@ -65,15 +70,23 @@ from app.engine.writer import new_secret
 from app.gdms import errors
 from app.gdms.client import TASK_FINISHED, GdmsClient
 from app.gdms.errors import GdmsError
-from app.models import EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, PasswordRotation, PbxInstance, Phone, PhoneSystem
+from app.models import EngineSecret, Enrollment, GdmsConnection, GdmsSipAccount, PasswordRotation, PbxInstance, Phone, PhoneSystem, utcnow
 from app.phones import convert, enroll, rules
 
 log = logging.getLogger("photonvox.phones")
 
-RESET_WAIT_S, RESET_POLL_S = 45, 3          # how long a removal waits for evidence that the reset took effect, and how often it looks
-RESET_WAIT_MIN, RESET_WAIT_MAX = 5, 300     # what the operator's --reset-timeout may be (a task's own window is 5 minutes)
+RESET_WINDOW_S, RESET_GRACE_S = 300, 15     # a task's own window (the real ones were 5 minutes: endTime - startTime), and the one look after it that a late status may need
+RESET_WAIT_S = 330                          # the longest a removal waits for the reset by default: the window, the last look and some slack
+RESET_WAIT_MIN, RESET_WAIT_MAX = 5, 330     # what the operator's --reset-timeout may be
+RESET_UNTRACKED_S = 45                      # GDMS gave no task id: nothing to follow but the phone, which is looked at for this long
+RESET_POLL_FAST_S, RESET_POLL_S, RESET_FAST_FOR_S = 3, 10, 30       # how often a reset is looked at: every 3 s for the first 30 s (a finished one is seen soon), then every 10 s
+RESET_LOOKS_MAX = RESET_WAIT_MAX // RESET_POLL_FAST_S + 2           # a wait never goes on past this many looks, whatever the clock says
+RUNNING = (0, 1, 2)                         # task/list statuses that mean "not over yet" (2 was seen for a running reset; 0 and 1 are not known and are read as waiting)
+STATUS_LOG_MAX = 60                         # entries kept in `reset.statuses`
+DEVICE_WORDS = {1: "online", 0: "offline", -1: "abnormal"}
 REFUSED = ("not_allowed", "not_installed", "ProgrammingError", "DataError")   # what the engine's own refusal of the write is called (passwords._kind): not "did not answer"
 Mark = Callable[[str], None]
+Save = Callable[[Dict[str, Any]], None]
 
 
 # ---- what is known about the phone ----
@@ -147,7 +160,9 @@ def words(result: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
     out: Dict[str, Dict[str, str]] = {}
     if result.get("reset"):
         r = result["reset"]
-        out["reset"] = {"code": r["code"], "text": rules.reset_words(r["code"], r.get("why", ""))}
+        c = result.get("credential") or {}
+        changed = c.get("code") in ("rotated", "user_removed") if c else None       # whether the password was changed (None: not decided yet), for what the reset's words add
+        out["reset"] = {"code": r["code"], "text": rules.reset_words(r["code"], r.get("why", ""), r.get("task_status"), r.get("ended", ""), changed)}
     if result.get("credential"):
         c = result["credential"]
         out["credential"] = {"code": c["code"], "text": rules.credential_words(c["code"], int(c.get("others") or 0), (result.get("reset") or {}).get("code", ""),
@@ -163,7 +178,9 @@ def _device(client: GdmsClient, mac: str) -> Optional[Dict[str, Any]]:
 
 def ask(phone: Phone, client: GdmsClient, leave: rules.Leaving, skip: bool) -> Dict[str, Any]:
     """The reset asked of GDMS (never when the phone must not be touched, or the operator said not to). The answer is the recorded outcome so far: `requested`
-    with the task's id, or `not_reset` with why. A GDMS that cannot be reached raises (the removal tries again: the device is deleted next, which needs GDMS too)."""
+    with the task's id, the time it was asked (`requested_at`, the client's clock, which `watch` measures from, and `requested_at_utc` for the page's elapsed time),
+    the task's window and an empty log of the statuses seen (`statuses`), or `not_reset` with why. A GDMS that cannot be reached raises (the removal tries again: the
+    device is deleted later, which needs GDMS too)."""
     refusal = rules.leaving_refusal(leave)
     if refusal is not None:
         return {"code": "not_reset", "why": refusal[1]}
@@ -179,55 +196,145 @@ def ask(phone: Phone, client: GdmsClient, leave: rules.Leaving, skip: bool) -> D
         if err.transient:
             raise
         return {"code": "not_reset", "why": "refused", "gdms_code": err.code}
-    return {"code": "requested", "why": "unconfirmed" if online else "offline", "phone_online": online, "task_id": task_id}
+    return {"code": "requested", "why": "unconfirmed" if online else "offline", "phone_online": online, "task_id": task_id, "waiting": True, "window_s": RESET_WINDOW_S,
+            "requested_at": client.clock(), "requested_at_utc": utcnow().isoformat(), "statuses": []}
 
 
-def watch(client: GdmsClient, phone: Phone, asked: Dict[str, Any], wait_s: int) -> Dict[str, Any]:
-    """Looks for evidence that the reset took effect, for at most `wait_s` seconds (an offline phone: once, since nothing can happen until it connects). Never
-    raises for what GDMS does not answer: a look that fails is not evidence. Evidence is the task's status (3, finished: `reset`) or the phone leaving GDMS's online
-    state (a reset restarts it: still `requested`, with `went_offline`, since that does not prove the reset finished). What was last seen is kept for the rehearsal."""
-    out = dict(asked)
+def _number(v: Any) -> Optional[int]:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def clamp(wait_s: Any) -> int:
+    """How long the removal may wait for the reset: what was asked (the operator's `--reset-timeout`), kept within the allowed range; the default when none was."""
+    return max(RESET_WAIT_MIN, min(RESET_WAIT_MAX, _number(wait_s) or RESET_WAIT_S))
+
+
+def _poll_s(elapsed: float) -> int:
+    return RESET_POLL_FAST_S if elapsed < RESET_FAST_FOR_S else RESET_POLL_S
+
+
+def _window(row: Dict[str, Any], default: int) -> int:
+    """The task's own window in seconds, from its row's start and end (milliseconds); the default when the row does not give both."""
+    start, end = _number(row.get("startTime")), _number(row.get("endTime"))
+    return (end - start) // 1000 if start is not None and end is not None and end > start else default
+
+
+def watch(client: GdmsClient, phone: Phone, state: Dict[str, Any], cap_s: int, skip_offline: bool, save: Save, renew: Callable[[], None],
+          slice_s: Optional[float] = None) -> Dict[str, Any]:
+    """Waits for the reset to finish, measured from the time it was asked (`state["requested_at"]`: a wait that resumes after a restart goes on where it was), and returns
+    the outcome. **The device is deleted only after this returns** (docs/GDMS.md section 9), so it is never deleted while the task reads "not over yet" inside its
+    window unless the wait itself is over. It ends on, in this order (`ended`):
+      `finished`  task/list says 3: the only word that makes the result `reset`;
+      `status`    any other status that is not "not over yet" (`RUNNING`: 0, 1, 2): 4 and the rest, the task is over and GDMS did not say it finished;
+      `device_gone`  GDMS no longer has the phone's device (someone deleted it by hand): the task cannot go on without it;
+      `restarting`  GDMS gave no task id, so there is nothing to read, and the phone left GDMS's online state (a reset restarts it): not proof that it finished;
+      `skipped`   the operator's --no-wait, for a phone that was offline when it was asked (one look, then on);
+      `untracked` no task id and nothing seen for RESET_UNTRACKED_S; `window` the task's own window has passed (and the one look after it: RESET_GRACE_S);
+      `timeout`   the operator's own limit came first (or the looks ran out).
+    A look that fails is not evidence either way (the next one is made). Every look that changes what is seen (the task's status, the device's) is `save`d with the
+    seconds since the request in `statuses` (a small log, kept for the rehearsal: docs/GDMS.md section 9), and the lease is `renew`ed at every look.
+    `slice_s`: the worker's way of not holding its one thread for minutes: after that many seconds in this call the wait is left (`enroll.Waiting`) and taken up again a
+    few seconds later from the recorded request time; the API's request and the operator's command pass none and wait it out."""
+    out = dict(state)
     task_id = out.get("task_id")
-    online = bool(out.get("phone_online"))
-    looks = max(1, wait_s // RESET_POLL_S + 1) if online else 1
-    start = client.clock()
-    for i in range(looks):
-        status: Optional[int] = None
-        gone = False
-        try:
-            with convert._quick(client):
-                status = client.task_status(task_id) if task_id is not None else None
-                if status != TASK_FINISHED and online:
-                    row = _device(client, phone.mac)
-                    gone = row is not None and (row.get("status") != 1 or row.get("isSynchronized") == 0)
-        except GdmsError:
-            pass                                        # not evidence either way
-        out["task_status"] = status
-        if status == TASK_FINISHED:
-            return {**out, "code": "reset", "why": ""}
-        if gone:
-            return {**out, "why": "restarting", "went_offline": True}
-        if i + 1 < looks and client.clock() - start < wait_s:
-            client.sleep(RESET_POLL_S)
-        elif i + 1 < looks:
-            break
+    online_then = bool(out.get("phone_online"))
+    if "requested_at" not in out:                       # a result written before the wait had a clock: it waits from now
+        out["requested_at"] = client.clock()
+    start = float(out["requested_at"])
+    window = int(out.get("window_s") or RESET_WINDOW_S)
+    log = list(out.get("statuses") or [])
+    task: Optional[int] = log[-1]["task"] if log else None
+    device: Optional[str] = log[-1]["device"] if log else None
+    restarted = bool(out.get("went_offline"))
+    ended, elapsed, began = "timeout", 0.0, client.clock()
+    for _ in range(RESET_LOOKS_MAX):
+        elapsed = max(0.0, client.clock() - start)
+        looked = False
+        if task_id is not None:
+            try:
+                with convert._quick(client):
+                    row = client.task_row(task_id)
+                task, looked = _number(row.get("status")) if row else None, True
+                window = _window(row, window) if row else window
+            except GdmsError:
+                pass
+        if task != TASK_FINISHED:
+            try:
+                with convert._quick(client):
+                    dev = _device(client, phone.mac)
+                device, looked = "missing" if dev is None else DEVICE_WORDS.get(dev.get("status"), "unknown"), True
+                restarted = restarted or bool(task_id is None and online_then and dev is not None and (dev.get("status") != 1 or dev.get("isSynchronized") == 0))
+            except GdmsError:
+                pass
+        if looked and (not log or (log[-1]["task"], log[-1]["device"]) != (task, device)):
+            log = [*log, {"t": int(elapsed), "task": task, "device": device}][-STATUS_LOG_MAX:]
+            out.update(statuses=log, task_status=task, window_s=window)
+            save(out)
+        limit = min(cap_s, window + RESET_GRACE_S) if task_id is not None else min(cap_s, RESET_UNTRACKED_S)
+        if task == TASK_FINISHED:
+            ended = "finished"
+        elif task is not None and task not in RUNNING:
+            ended = "status"
+        elif device == "missing":
+            ended = "device_gone"
+        elif restarted:
+            ended = "restarting"
+        elif skip_offline and not online_then:
+            ended = "skipped"
+        elif elapsed >= limit:
+            ended = "untracked" if task_id is None else "window" if elapsed >= window else "timeout"
+        elif slice_s is not None and client.clock() - began >= slice_s:
+            raise enroll.Waiting()
+        else:
+            renew()
+            client.sleep(_poll_s(elapsed))
+            continue
+        break
+    out.update(waiting=False, ended=ended, waited_s=int(elapsed), task_status=task, window_s=window, statuses=log)
+    if restarted:
+        out["went_offline"] = True
+    if ended == "restarting":
+        out["why"] = "restarting"
+    if ended == "finished":
+        out.update(code="reset", why="")
     return out
 
 
-def reset(e: Enrollment, phone: Phone, client: GdmsClient, leave: rules.Leaving, mark: Mark) -> None:
-    """The reset's two steps, each recorded when done (the task's id is on the enrollment before the wait begins, so a retry that stopped in the wait looks at
-    the same task and never asks twice): `reset_requested`, then `reset_checked`. The removal's result then holds `reset`."""
-    done = list(e.steps or [])
+def request(e: Enrollment, phone: Phone, client: GdmsClient, leave: rules.Leaving, mark: Mark) -> None:
+    """The reset's first step, `reset_requested`: asked of GDMS before anything else is done to the phone, and recorded at once with the task's id and the time (a retry, or a
+    worker that takes the removal over, reads them: it never asks twice). The removal's result then holds `reset`."""
     options = dict(e.result or {})
-    if "reset_requested" not in done:
-        e.result = {**options, "reset": ask(phone, client, leave, bool(options.get("no_reset")))}
-        mark("reset_requested")
-    if "reset_checked" not in done:
-        asked = dict((e.result or {}).get("reset") or {})
-        if asked["code"] == "requested":
-            wait = int(options.get("reset_wait_s") or RESET_WAIT_S)
-            e.result = {**(e.result or {}), "reset": watch(client, phone, asked, max(RESET_WAIT_MIN, min(RESET_WAIT_MAX, wait)))}
-        mark("reset_checked")
+    e.result = {**options, "reset": ask(phone, client, leave, bool(options.get("no_reset")))}
+    mark("reset_requested")
+
+
+def wait(db: Session, e: Enrollment, phone: Phone, client: GdmsClient, mark: Mark, renew: Callable[[], None], slice_s: Optional[float] = None) -> None:
+    """The reset's second step, `reset_checked`: waits for it (`watch`) when one was asked, saving what it sees as it goes (so the page shows it, and a restart
+    resumes from it), and records the outcome. The device is deleted after this, never before."""
+    options = dict(e.result or {})
+    asked = dict(options.get("reset") or {})
+    if asked.get("code") == "requested":
+        def save(state: Dict[str, Any]) -> None:
+            e.result = {**(e.result or {}), "reset": dict(state)}
+            db.commit()                         # at once: the page reads it, and so does a run that resumes after a restart
+        e.result = {**(e.result or {}), "reset": watch(client, phone, asked, clamp(options.get("reset_wait_s")), bool(options.get("no_wait")), save, renew, slice_s)}
+    mark("reset_checked")
+
+
+def progress(e: Enrollment) -> Optional[Dict[str, Any]]:
+    """What the Phones page shows while a removal waits for the reset (`enrollment.progress`), or None when it is not waiting: the reset was asked and not yet
+    waited out. `up_to_s` is the longest the wait can take, `password_changed` whether the credential is already dead (said only when it is true), `task_status` the
+    last status read."""
+    r = (e.result or {}).get("reset") or {}
+    steps = e.steps or []
+    if e.kind != "remove" or e.state != "queued" or "reset_requested" not in steps or "reset_checked" in steps or r.get("code") != "requested":
+        return None
+    changed = "credential_done" in steps and (e.result or {}).get("credential", {}).get("code") in ("rotated", "user_removed")
+    return {"stage": "resetting", "requested_at": r.get("requested_at_utc"), "up_to_s": min(clamp((e.result or {}).get("reset_wait_s")), int(r.get("window_s") or RESET_WINDOW_S)),
+            "password_changed": changed, "task_status": r.get("task_status"), "phone_online": bool(r.get("phone_online"))}
 
 
 # ---- the credential ----

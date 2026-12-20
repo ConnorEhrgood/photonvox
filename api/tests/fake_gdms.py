@@ -4,20 +4,26 @@ enrollment uses, with GDMS's refusals: 30010 (a serial that is not the one GDMS 
 model GDMS does not support), 30007, 31004, 31018, 31019, 40000-40003. Push notices are produced the way GDMS sends them ({"messages": [...]},
 unsigned) for a test to post to PhotonVox's receiver.
 
-Tasks (task/add types 1 and 2, task/list): a reboot is applied at once; a factory reset is modeled with the three things the reference does not say
-(docs/GDMS.md section 9), each a switch, so PhotonVox is proven correct under every combination:
+Tasks (task/add types 1 and 2, task/list): a reboot is applied at once; a factory reset has a lifecycle, with the statuses as the real API showed them (2 under
+way inside its window; 3 finished; 4 after the window with the device deleted meanwhile, 2026-12-17) and the three things the reference does not say (docs/GDMS.md
+section 9), each a switch, so PhotonVox is proven correct under every combination:
+  1 waiting          the task is made and the phone is offline (or online but the task will not be applied): the fake's own, the real API's 1 is not known
+  2 running          handed to an online phone, not finished yet (reset_latency_s)
+  3 finished         the phone applied it: it is wiped (and restarts: offline) and `reset_log` holds it
+  4 ended            not finished: the window ended (5 minutes after the task was made), the device was deleted while it waited (`delete_cancels_pending`), or `fail_reset`
   apply_pending_on_connect   (Connor's hypothesis) a reset asked for while the phone was offline is applied when the phone next connects, within the task's
                              window; off: it is never applied (the task ends at the window's end, status 4)
-  delete_cancels_pending     deleting the device from GDMS cancels a task still waiting for it; off: the task survives the delete and, with the switch
-                             above, still reaches the phone when it connects
+  delete_cancels_pending     deleting the device from GDMS ends a task still waiting for it (status 4: what the real task read); off: the task survives the
+                             delete and, with the switch above, still reaches the phone when it connects
+  finish_after_window        a finished task reads 2 until its window has closed and only then 3 (what the finished reboot's endTime suggests could be so):
+                             the phone is wiped at its time, GDMS says so late
   reset_latency_s            how long an online phone takes to apply a reset task
   fail_reset                 the task ends with status 4 and the phone is untouched
 Deleting a SIP account (`sip/account/delete`, the only way PhotonVox has to dissociate a user from an extension: no "unassign" form of
 device/account/configuration is known) removes it from every device's lines at once, and a device's line is then empty (its status no longer lists it); an account
 GDMS does not have is 50025 in the batch's errorIdList, an empty list 31000, and `account_delete_refusals` makes one account's deletion refused (it stays).
 A deleted device's hardware is kept in `graveyard` (a test's view of the phone in the drawer): what it still holds for its lines, and whether it was reset.
-task/list rows are as the real API answered (2026-12-17): {id, taskType, status, startTime, endTime, orgId, name, creator}; status 3 finished (the only one
-seen); 0 waiting, 1 running and 4 failed or expired are this fake's own and undocumented.
+task/list rows are as the real API answered (2026-12-17): {id, taskType, status, startTime, endTime, orgId, name, creator}, the times in milliseconds.
 
 It is a transport (app/gdms/client.py `Transport`): no sockets. Not production code.
 """
@@ -69,6 +75,7 @@ class FakeGdms:
         self.reset_log: List[str] = []                      # bare MACs of phones that were factory reset (in order)
         self.apply_pending_on_connect = False
         self.delete_cancels_pending = True
+        self.finish_after_window = False
         self.reset_latency_s = 5
         self.fail_reset = False
         self.account_delete_refusals: Dict[int, Any] = {}   # account id -> what GDMS answers for it in the batch's errorIdList, a code or words (the account stays)
@@ -126,23 +133,28 @@ class FakeGdms:
         return self.devices.get(m) or self.graveyard.get(m)
 
     def _tick(self) -> None:
-        """Time passed or a phone connected: a reset waiting for its phone is applied once the phone is online (and, if it was offline when the task was
-        made, only under `apply_pending_on_connect`), and any task ends when its window does."""
+        """Time passed or a phone connected: a reset waiting for its phone is handed to it once the phone is online (and, if it was offline when the task was
+        made, only under `apply_pending_on_connect`) and applied after `reset_latency_s`; any task not finished ends when its window does."""
         for t in self.tasks.values():
             if t["status"] in (3, 4):
                 continue
-            for mac in t["macs"]:
-                hw = self._hw_or_none(mac)
-                if hw is None or hw["status"] != 1 or not (t["online_at_add"] or self.apply_pending_on_connect):
-                    continue
-                if self.now_ms >= max(t["start"], hw.get("connected_at", 0)) + self.reset_latency_s * 1000:
-                    t["status"] = 4 if self.fail_reset else 3
-                    if t["status"] == 3:
-                        self._wipe(mac, hw)
-                else:
-                    t["status"] = 1                              # running: the phone has it, not done yet
-            if t["status"] in (0, 1) and self.now_ms >= t["end"]:
-                t["status"] = 4                                  # the window ended without the phone taking it
+            if not t.get("applied"):
+                for mac in t["macs"]:
+                    hw = self._hw_or_none(mac)
+                    if hw is None or hw["status"] != 1 or not (t["online_at_add"] or self.apply_pending_on_connect):
+                        continue
+                    if self.now_ms >= max(t["start"], hw.get("connected_at", 0)) + self.reset_latency_s * 1000:
+                        if self.fail_reset:
+                            t["status"] = 4                              # the phone could not do it: untouched
+                        else:
+                            t["applied"] = True
+                            self._wipe(mac, hw)
+                    else:
+                        t["status"] = 2                                  # running: the phone has it, not done yet
+            if t.get("applied"):
+                t["status"] = 3 if (not self.finish_after_window or self.now_ms >= t["end"]) else 2
+            elif t["status"] in (1, 2) and self.now_ms >= t["end"]:
+                t["status"] = 4                                          # the window ended without the phone taking it
 
     def _wipe(self, mac: str, hw: Dict[str, Any]) -> None:
         """A factory reset reached the phone: it forgets every account (its memory is blank) and restarts (offline until it is plugged in or reconnects)."""
@@ -327,7 +339,7 @@ class FakeGdms:
                 raise _Refuse(30050)
         task_id = self._id()
         task = {"id": task_id, "type": kind, "macs": macs, "name": d.get("taskName", ""), "start": self.now_ms, "end": self.now_ms + TASK_WINDOW_MS,
-                "status": 0, "online_at_add": all(self.devices[m]["status"] == 1 for m in macs)}
+                "status": 1, "online_at_add": all(self.devices[m]["status"] == 1 for m in macs)}
         self.tasks[task_id] = task
         if kind == 1:
             for m in macs:
@@ -389,8 +401,9 @@ class FakeGdms:
                 continue
             self.graveyard[_bare(m)] = dev                  # the phone itself is still in its owner's hands, holding what it held
             if self.delete_cancels_pending:
-                for i in [i for i, t in self.tasks.items() if t["status"] in (0, 1) and _bare(m) in t["macs"]]:
-                    del self.tasks[i]
+                for t in self.tasks.values():
+                    if t["status"] in (1, 2) and not t.get("applied") and _bare(m) in t["macs"]:
+                        t["status"] = 4                                 # the task is orphaned: GDMS never hears the phone finish (the real task read 4 after its device was deleted)
         return {"total": len(d.get("macList") or []), "success": len(d.get("macList") or []) - len(errors), "failure": len(errors),
                 "errorMacList": errors}
 
