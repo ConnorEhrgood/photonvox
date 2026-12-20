@@ -18,7 +18,7 @@ export const keysOf = <T>() => <const K extends readonly (keyof T & string)[]>(
 ): readonly string[] => keys
 
 const DEVICE = keysOf<AppDevice>()('id', 'user', 'site_id', 'person_id', 'enrolled_via', 'platform', 'model', 'app_version', 'label', 'key_hint',
-  'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
+  'wake', 'push_updated_at', 'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
 
 /** The keys of each answer's objects, as the handlers write them. */
 export const KEYS = {
@@ -89,7 +89,7 @@ export const ENROLLED: Enrolled = { device_id: DEVICE_ID, gateway_url: GATEWAY_U
 
 const device = (o: Partial<AppDevice> = {}): AppDevice => ({
   id: DEVICE_ID, user: 'u-ada-front', site_id: MAIN, person_id: A_USER, enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
-  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
+  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', wake: 'none', push_updated_at: null, created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
   state: 'active', revoked_at: null, revoked_reason: '', ...o,
 })
 /** A device signed out by its person (test_a_person_signs_out_only_their_own_devices_from_anywhere). */

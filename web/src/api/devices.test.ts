@@ -113,7 +113,8 @@ describe('each answer has exactly the keys its handler writes', () => {
 describe('each request body has exactly the fields vox-api reads', () => {
   it('POST /me/devices: EnrollIn (DeviceIn and user_key), the proof {t, sig}', () => {
     expect(block(routes, 'class EnrollIn(')).toContain('class EnrollIn(DeviceIn)')
-    expect([...fields('DeviceIn'), ...fields('EnrollIn')].sort()).toEqual(sorted(KEYS.enrollBody))     // hub.test.ts: what the hub sends has these
+    // hub.test.ts: what the hub sends has these. `push` (an Android device's FCM token, A3) is the one field only the app sends, never the browser.
+    expect([...fields('DeviceIn'), ...fields('EnrollIn')].sort()).toEqual(sorted([...KEYS.enrollBody, 'push']))
     expect(fields('Proof')).toEqual(sorted(KEYS.proof))
     expect(literal(routes, /platform: Literal\[([^\]]*)\]/u)).toEqual(sorted(PLATFORMS))
     expect(literal(routes, /key_alg: Literal\[([^\]]*)\]/u)).toEqual(['ES256'])

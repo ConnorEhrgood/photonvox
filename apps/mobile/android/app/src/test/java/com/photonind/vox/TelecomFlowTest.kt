@@ -302,6 +302,7 @@ class TelecomFlowTest {
     assertTrue(controller.startOutgoing(CallInfo("r2", "203", "")))
     controller.setRingback(true)
     assertEquals(2, sinks.size)
+    service.onCreateOutgoingConnection(controller.accountHandle(), request(CallInfo("r2", "203", "")))
     controller.endCall("r2", "local")
     assertFalse(controller.isRingbackOn())
     assertEquals(listOf("start", "stop", "release"), sinks[1].log)

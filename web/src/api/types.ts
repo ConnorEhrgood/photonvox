@@ -289,6 +289,9 @@ export interface AppDevice {
   app_version: string
   label: string
   key_hint: string
+  /** How the device is woken for a call: 'fcm' (an Android phone with a push token, never shown) or 'none' (A3, docs/A3-PUSH.md). */
+  wake: 'none' | 'fcm'
+  push_updated_at: string | null
   created_at: string
   last_seen_at: string | null
   state: 'active' | 'signed_out'
