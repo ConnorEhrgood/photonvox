@@ -577,11 +577,14 @@ def test_pressing_remove_again_long_after_a_stopped_removal_asks_for_a_fresh_res
     never deleted): the old task, whatever it reads, says nothing about the phone now. Remove again asks for a new reset and waits for that one."""
     base = f"/tenants/{world.a}"
     old = engine_password(eng)
+    gdms.reset_latency_s = 100_000                                                  # the phone never takes the first task: it ends 4 at its window, the phone is untouched
     agent.fail_cache_after = agent.calls.count("cache")
     assert remove(client, base, ada).status_code == 202
     first = last_removal()
-    assert first.steps == ["reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] in ([1], [2], [3])
+    assert first.steps == ["reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] == [2]
     gdms.advance(3600)
+    assert [t["status"] for t in gdms.tasks.values()] == [4] and not gdms.was_reset(MAC)
+    gdms.reset_latency_s = 5
     agent.fail_cache_after = None
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert ops(gdms).count("task/add") == 2 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
