@@ -120,6 +120,8 @@ export interface HubDeps {
 
 /** How long the "parked in slot" line stays up. */
 const PARK_LINE_MS = 15_000
+/** How long a parked call is kept in mind before a presence list that lacks it counts as the slot being empty. */
+const PARK_GRACE_MS = 30_000
 const EMPTY_PRESENCE: PresenceView = { status: 'off', states: {}, parked: [] }
 /** Engine states in which the call has been answered. */
 const ANSWERED: ReadonlySet<string> = new Set(['active', 'holding', 'held', 'resuming', 'transferring', 'parking'])
@@ -199,7 +201,7 @@ export class CallingHub {
   private readonly told = new Map<string, TelecomState>()
   private readonly times = new Map<string, CallTimes>()
   private readonly notices = new Map<string, Notice>()
-  private readonly parkedHere = new Map<string, ParkedParty>()
+  private readonly parkedHere = new Map<string, { party: ParkedParty; at: number }>()
   /** Calls whose party is not what the engine knows (a pickup is a call to a slot): call id -> the parked party. */
   private readonly labels = new Map<string, ParkedParty>()
   /** A pickup being placed: the engine's call to this slot gets the party's label as soon as it exists. */
@@ -263,7 +265,7 @@ export class CallingHub {
       ...this.snap,
       ...patch,
       calls,
-      parkedHere: Object.fromEntries(this.parkedHere),
+      parkedHere: Object.fromEntries([...this.parkedHere].map(([slot, e]) => [slot, e.party])),
       lastPark: this.lastPark,
       times: Object.fromEntries(this.times),
       consults: Object.fromEntries(this.consults),
@@ -893,8 +895,8 @@ export class CallingHub {
     if (h === undefined) return
     const c = this.labelled(h)
     const party: ParkedParty = { number: c.remote.number, ...(c.remote.name === undefined || c.remote.name === '' ? {} : { name: c.remote.name }) }
-    if (slot !== null) this.parkedHere.set(slot, party)
     const at = this.d.clock.now()
+    if (slot !== null) this.parkedHere.set(slot, { party, at })
     this.lastPark = { ...party, slot, at }
     this.d.clock.clearTimeout(this.parkTimer)
     this.parkTimer = this.d.clock.setTimeout(() => {
@@ -902,11 +904,15 @@ export class CallingHub {
     }, PARK_LINE_MS)
   }
 
-  /** A slot the phone system no longer lists is empty (picked up, or hung up): what was remembered of it goes. Only a live list says so. */
+  /**
+   * A slot the phone system no longer lists is empty (picked up, or hung up): what was remembered of it goes. Only a live list says so,
+   * and not for the first PARK_GRACE_MS: the gateway's list lags the park by a poll, so an update in between does not mean the slot is empty.
+   */
   private prunePark(v: PresenceView): void {
     if (v.status !== 'live') return
     const listed = new Set(v.parked.map((p) => p.slot))
-    for (const slot of [...this.parkedHere.keys()]) if (!listed.has(slot)) this.parkedHere.delete(slot)
+    const now = this.d.clock.now()
+    for (const [slot, e] of [...this.parkedHere]) if (!listed.has(slot) && now - e.at > PARK_GRACE_MS) this.parkedHere.delete(slot)
   }
 
   /** The "parked" line is done with (it shows for a while, or until the person dismisses it). */
@@ -919,7 +925,7 @@ export class CallingHub {
   pickup(slot: string): DialOutcome {
     const e = this.session?.engine
     if (e === undefined) return { kind: 'refused', reason: 'not_paired' }
-    const party = this.parkedHere.get(slot)
+    const party = this.parkedHere.get(slot)?.party
     this.pickingUp = party === undefined ? undefined : { slot, party }
     let r: ReturnType<typeof e.pickup>
     try {
@@ -927,7 +933,10 @@ export class CallingHub {
     } finally {
       this.pickingUp = undefined
     }
-    if (r.ok && 'call' in r && party !== undefined) this.labels.set(r.call, party)
+    if (r.ok && 'call' in r && party !== undefined) {
+      this.labels.set(r.call, party)
+      this.parkedHere.delete(slot)
+    }
     this.publish()
     return r.ok && 'call' in r ? { kind: 'call', id: r.call } : { kind: 'refused', reason: r.ok ? 'invalid' : refusal(r.reason) }
   }

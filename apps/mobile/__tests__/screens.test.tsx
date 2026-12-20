@@ -392,6 +392,34 @@ describe('the call in progress', () => {
     expect(h.hub.snapshot().recents.some((r) => r.number === '5901')).toBe(false)
   })
 
+  test('the party stays in mind while the gateway catches up with a park, and goes when the slot is later seen empty', async () => {
+    const h = await mounted({ script: { answer: (m) => (m.type === 'park' ? { slot: '5901' } : m.type === 'presence_watch' ? { states: [], parked: [] } : undefined) } })
+    await inCall(h, '202')
+    await press(h, 'Park')
+    await act(async () => {
+      h.gw.send('bye', { call_id: h.hub.snapshot().calls[0]?.id as string, reason: 'transferred' })
+      await h.settle()
+    })
+    // an update from before the gateway's next poll: the slot is not in the list yet
+    await act(async () => {
+      h.gw.send('presence', { changes: [], parked: [] })
+      await h.settle()
+    })
+    expect(h.hub.snapshot().parkedHere['5901']).toEqual({ number: '202' })
+    await act(async () => {
+      h.gw.send('presence', { changes: [], parked: [{ slot: '5901', since: new Date(Date.now() - 5_000).toISOString() }] })
+      await h.settle()
+    })
+    expect(screen.getByText('202 · parked just now')).toBeTruthy()
+    // later the slot is empty (picked up elsewhere, or hung up)
+    await act(async () => h.clock.advance(31_000))
+    await act(async () => {
+      h.gw.send('presence', { changes: [], parked: [] })
+      await h.settle()
+    })
+    expect(h.hub.snapshot().parkedHere).toEqual({})
+  })
+
   test('a call parked by someone else is listed by slot and age only, and picked up under its slot', async () => {
     const since = new Date(Date.now() - 2 * 3600_000).toISOString()
     const h = await mounted({ script: { answer: (m) => (m.type === 'presence_watch' ? { states: [], parked: [{ slot: '5902', since }] } : undefined) } })
