@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { connectString, enrollProof, enrollString, fromBase64url, keySha256, pairProof, pairString, signConnect, utf8 } from '../../src/core/device/sign'
 import { sha256 } from '../../src/core/device/sha256'
+import { pushProof } from '../../src/core/device/push'
 import { SignalingClient } from '../../src/core/signaling/client'
 import { webCryptoKeys, webSigner } from '../../src/web/webcrypto'
 import { FakeClock, settle } from '../fakeClock'
@@ -19,6 +20,9 @@ async function verify(spki: Uint8Array, text: string, sig: string): Promise<bool
   const key = await subtle.importKey('spki', Uint8Array.from(spki), KEY, false, ['verify'])
   return subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b(sig), Uint8Array.from(utf8(text)))
 }
+
+// The token the contract's push vector hashes (contract/make_vectors.py PUSH_TOKEN): its SHA-256 is in the vector.
+const PUSH_VECTOR_TOKEN = 'TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001'
 
 describe('webCryptoKeys', () => {
   it('makes a P-256 key whose private half cannot be exported', async () => {
@@ -54,7 +58,9 @@ describe('webCryptoKeys', () => {
         ? await signConnect(signer, c.fields['device_id'] as string, c.fields['nonce'] as string, `wss://${String(c.fields['host'])}/v1/device`)
         : c.label === 'enroll'
           ? (await enrollProof(signer, c.fields['tenant_id'] as string, c.fields['user_key'] as string, c.fields['t'] as number)).sig
-          : (await pairProof(signer, c.fields['code'] as string, c.fields['t'] as number)).sig
+          : c.label === 'push'
+            ? (await pushProof(signer, c.fields['device_id'] as string, { kind: 'fcm', token: PUSH_VECTOR_TOKEN }, c.fields['t'] as number)).proof.sig
+            : (await pairProof(signer, c.fields['code'] as string, c.fields['t'] as number)).sig
       expect(await verify(signer.publicKeySpki(), c.string, sig), c.name).toBe(true)
     }
   })

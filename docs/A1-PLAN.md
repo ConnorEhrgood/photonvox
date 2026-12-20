@@ -1357,7 +1357,7 @@ All signing strings are newline-joined UTF-8. The signature is ECDSA P-256 over 
 | enroll | `photonvox-enroll.v1\n<tenant_id>\n<user_key>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 | pair | `photonvox-pair.v1\n<normalized code>\n<key_sha256>\n<unix t>`, accepted within ±300 s |
 
-Replay of an enroll or pair proof is harmless: public keys are unique, and a code is single use. The device-request string for vox-api is defined in A3 (D14).
+Replay of an enroll or pair proof is harmless: public keys are unique, and a code is single use. The device-request string for vox-api is defined in A3 (D14, built in lane G, [A3-PUSH.md](A3-PUSH.md)): `push` = `photonvox-push.v1\n<device_id>\n<kind>\n<token_sha256>\n<unix t>`, accepted within ±300 s and only for a `t` later than the last accepted for the device.
 
 ### 6.4 `contract/gateway/v1` (vox-api → vox-gateway admin API)
 
@@ -1402,7 +1402,7 @@ Rules:
 - `lines` are only the users with at least one active device (D5).
 - `credential` is `null` when PhotonVox holds no `engine_secret` for the extension.
 - Revoked devices stay 30 days as `signed_out` tombstones, so their holder can be told to wipe.
-- `wake` is always `none` in A1.
+- `wake` is always `none` in A1. A3 adds `fcm`, with `push: {kind: "fcm", token}` on the device (contract/gateway/v1 README; [A3-PUSH.md](A3-PUSH.md)).
 
 **Status:** `status.schema.json` describes the §10.8 answer.
 

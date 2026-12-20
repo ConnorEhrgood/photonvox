@@ -23,7 +23,7 @@ describe('the signing strings reproduce every valid vector byte for byte', () =>
     expect(LABELS).toEqual({ connect: 'photonvox-connect.v1', enroll: 'photonvox-enroll.v1', pair: 'photonvox-pair.v1' })
   })
 
-  for (const c of V.signatures.filter((s) => s.valid)) {
+  for (const c of V.signatures.filter((s) => s.valid && s.label !== 'push')) { // the push vectors are test/push.test.ts's
     it(c.name, async () => {
       const f = c.fields
       const signer = vectorSigner(c.key)
