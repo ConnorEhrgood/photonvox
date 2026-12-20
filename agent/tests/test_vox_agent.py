@@ -45,7 +45,7 @@ REPLIES = {
          "cid_num": "100", "dest": "101", "callstate": "ACTIVE", "created_epoch": "1794674264"},
         # the parked call's own leg: an outside caller that 100 parked on *5901 (a transfer into the lot), so its context is the domain's
         {"uuid": PARKED, "call_uuid": PARKED, "direction": "inbound", "name": "sofia/external/3105550123@10.0.0.1", "context": "x.test",
-         "initial_context": "public", "cid_num": "3105550123", "dest": "*5901", "callstate": "ACTIVE", "created_epoch": "1794674250"}]}),
+         "initial_context": "public", "cid_num": "3105550123", "cid_name": "Ada Park", "dest": "*5901", "callstate": "ACTIVE", "created_epoch": "1794674250"}]}),
     # FreeSWITCH's valet lots as `valet_info` prints them (mod_valet_parking): asked for one lot, it answers that lot. The y.test lot is here
     # as if it had not filtered, to show the agent reads only the asked domain's lot either way.
     "valet_info park@x.test": f"""<lots>
@@ -412,9 +412,10 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
         (PARKED, PARKED, "inbound", True, "external", "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
                               "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
-    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}]           # x.test's lot only
-    # A parked call's entry carries no channel id, number or address. Its channel is still in `channels`, as every channel in the domain is.
-    assert PARKED not in json.dumps(r["parked"]) and "3105550123" not in json.dumps(r["parked"])
+    # x.test's lot only, with who is parked (0.6.0): the parked leg's caller ID, which its channel in `channels` shows too
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"}]
+    # A parked call's entry carries no channel id or address. Its channel is still in `channels`, as every channel in the domain is.
+    assert PARKED not in json.dumps(r["parked"]) and "10.0.0.1" not in json.dumps(r["parked"])
     text = json.dumps(r)
     assert "192.0.2" not in text and "10.0.0.1" not in text and "secretuser" not in text and "y.test" not in text and "5907" not in text
     assert {"sofia xmlstatus profile internal reg", "sofia xmlstatus profile external reg", "show channels as json",
@@ -617,13 +618,43 @@ def test_parked_calls_are_the_domains_lot_only_with_when_each_was_parked(agent, 
          "dest": "*5901", "callstate": "ACTIVE", "presence_id": "101@x.test", "created_epoch": "1794674290"}]
     monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": len(rows), "rows": rows}))
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
-    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "5901", "since": 1794674290},
-                                           {"slot": "5903", "lot_key": "*5903", "since": 1794674300},
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "5901", "since": 1794674290, "number": "101"},
+                                           {"slot": "5903", "lot_key": "*5903", "since": 1794674300, "number": "3105550123", "name": "Ada Park"},
                                            {"slot": "5910", "lot_key": "5910", "since": None}, {"slot": "5920", "lot_key": "5920", "since": None},
                                            {"slot": "5930", "lot_key": "5930", "since": None}]
     getvars = [c for c in FakeESL.commands if c.startswith("uuid_getvar")]
     assert sorted(getvars) == sorted(f"uuid_getvar {u} transfer_source" for u in (P2, PARKED, P3))
     assert not any("hupall" in c for c in FakeESL.commands)
+
+
+def test_who_is_parked_is_the_legs_other_party_and_only_what_fits_the_contract(agent, monkeypatch):
+    """0.6.0: an inbound leg's caller ID; an outbound leg's callee (its own caller ID is the phone's); a number outside the contract's form
+    sends neither field; a name outside it (control characters stripped, then empty or over 80 characters) sends the number alone."""
+    ids = [f"7d0c5a10-0000-4000-8000-0000000001{n:02d}" for n in range(8)]
+    keys = ["5901", "5902", "5903", "5904", "5905", "5906", "5907", "5908"]
+    monkeypatch.setitem(REPLIES, "valet_info park@x.test", "<lots><lot name='park@x.test'>" +
+                        "".join(f"<extension uuid='{u}'>{k}</extension>" for u, k in zip(ids, keys)) + "</lot></lots>")
+    base = {"name": "sofia/external/x@10.0.0.1", "context": "x.test", "callstate": "ACTIVE", "created_epoch": "1794674290"}
+    legs = [
+        {"direction": "inbound", "cid_num": "+15551234", "cid_name": "Ada Park"},                              # 5901
+        {"direction": "outbound", "cid_num": "+12125550400", "cid_name": "Front Desk", "callee_num": "+15557777", "callee_name": "Bea Ortiz"},
+        {"direction": "outbound", "cid_num": "101", "dest": "2125550123"},                                          # no callee_num: the dialed number
+        {"direction": "inbound", "cid_num": "<script>", "cid_name": "Nobody"},                                      # a number that is not one
+        {"direction": "inbound", "cid_num": "202", "cid_name": "Bea\x07\n Ortiz "},                                # control characters go
+        {"direction": "inbound", "cid_num": "203", "cid_name": "\x07\n"},                                          # nothing left of the name
+        {"direction": "inbound", "cid_num": "204", "cid_name": "n" * 81},                                           # too long
+        {"direction": "inbound", "cid_num": "", "cid_name": "Only a name"},                                         # no number, no party
+    ]
+    rows = [{**base, "uuid": u, "call_uuid": u, **leg} for u, leg in zip(ids, legs)]
+    monkeypatch.setitem(REPLIES, "show channels as json", json.dumps({"row_count": len(rows), "rows": rows}))
+    for u in ids:
+        monkeypatch.setitem(REPLIES, f"uuid_getvar {u} transfer_source", "_undef_")
+    code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})
+    assert code == 200
+    got = {p["slot"]: {k: v for k, v in p.items() if k in ("number", "name")} for p in r["parked"]}
+    assert got == {"5901": {"number": "+15551234", "name": "Ada Park"}, "5902": {"number": "+15557777", "name": "Bea Ortiz"},
+                   "5903": {"number": "2125550123"}, "5904": {}, "5905": {"number": "202", "name": "Bea Ortiz"}, "5906": {"number": "203"},
+                   "5907": {"number": "204"}, "5908": {}}
 
 
 def test_without_valet_parking_nothing_is_parked(agent, monkeypatch):
@@ -650,7 +681,8 @@ def test_a_call_keyed_with_a_star_and_one_keyed_without_are_both_listed(agent, m
                         "</lot></lots>")
     monkeypatch.setitem(REPLIES, f"uuid_getvar {P2} transfer_source", f"1794674310:{P2}:bl_xfer:*5900/x.test/XML\n")
     assert call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]["parked"] == [
-        {"slot": "5901", "lot_key": "*5901", "since": 1794674300}, {"slot": "5901", "lot_key": "5901", "since": 1794674310}]
+        {"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"},
+        {"slot": "5901", "lot_key": "5901", "since": 1794674310}]      # P2 has no channel row here: no party
 
 
 def test_live_uses_one_event_socket_connection_however_many_calls_are_parked(agent, monkeypatch):
@@ -670,7 +702,7 @@ def test_live_uses_one_event_socket_connection_however_many_calls_are_parked(age
 
 def test_the_gateways_secret_reads_live_and_nothing_else(agent):
     code, r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"}, secret=GATEWAY)
-    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and r["registrations"]
+    assert code == 200 and r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"}] and r["registrations"]
     before = list(FakeESL.commands)
     check = {"kind": "route", "number": "19005550100", "domain_name": "x.sip.test", "domain_uuid": UUID1, "token": "0123456789abcdef"}
     for method, path, body in (("GET", "/v1/status", None), ("POST", "/v1/cache/delete", {"keys": ["dialplan.x.test"]}),
@@ -915,7 +947,7 @@ def test_the_gateways_secret_through_photonvoxs_client_reads_live_only(agent):
     from app.engine.agent import AgentError, HttpAgent
     a = HttpAgent(agent["url"], GATEWAY)
     r = a.live("x.test")
-    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300}] and [x["extension"] for x in r["registrations"]] == ["100"]
+    assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"}] and [x["extension"] for x in r["registrations"]] == ["100"]
     for refused in (a.status, a.reload_acl, lambda: a.backup("x"), lambda: a.clear_cache(["dialplan.x.test"]),
                     lambda: a.check("route", "19005550100", "x.sip.test", UUID1, "fedcba9876543212"),
                     lambda: a.door_calls("x.test", "701", 0)):

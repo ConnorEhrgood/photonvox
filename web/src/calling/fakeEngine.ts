@@ -125,7 +125,7 @@ export class FakeGateway implements Transport {
   private calls = 0
 
   constructor(o: FakeGatewayOptions = {}) {
-    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale']
+    this.features = o.features ?? ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale', 'parked_party']
     this.line = { user: 'u-ada', extension: '201', name: 'Ada Park', ring: 'everywhere', state: 'ready', ...o.line } as LineState
     this.answers = o.answers ?? true
     this.presence = o.presence ?? { states: [], parked: [] }

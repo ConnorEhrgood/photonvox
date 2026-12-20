@@ -1036,7 +1036,7 @@ describe('People and presence (P11)', () => {
     app('/org/t1/calls', { f })
     const list = await people()
     await waitFor(() => expect(within(row(list, 'Ada Front')).getByText('On a call')).toBeInTheDocument())
-    expect(f.gateway.received.find((m) => m.type === 'presence_watch')?.body).toEqual({ stale: true })
+    expect(f.gateway.received.find((m) => m.type === 'presence_watch')?.body).toEqual({ stale: true, parties: true })
     expect(within(row(list, 'Ada Front')).getByText('On a call').closest('.ph-badge')).toHaveClass('ph-badge-warning')
     f.gateway.presenceStale(true)
     expect(await within(list).findByText(PRESENCE_STALE)).toBeInTheDocument()

@@ -34,7 +34,7 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number]
 
 /** Features a gateway may announce in hello. A device uses a feature's messages only when it is announced, and ignores names it does not know. */
-export const FEATURES = ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale'] as const
+export const FEATURES = ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale', 'parked_party'] as const
 export type Feature = (typeof FEATURES)[number]
 
 export const PLATFORMS = ['browser', 'desktop', 'ios', 'android'] as const
@@ -71,7 +71,8 @@ export type LineState =
   | { user: string; extension: string; name: string; ring: RingMode; state: 'unavailable'; reason: LineReason }
 
 export interface PresenceState { extension: string; state: (typeof PRESENCE_STATES)[number]; since: string }
-export interface ParkedCall { slot: string; since: string }
+/** A call waiting in a parking slot. `from` (feature parked_party, only to a watch that asked) is who is parked: the parked leg's caller ID, as a ring's `from`. */
+export interface ParkedCall { slot: string; since: string; from?: { number: string; name?: string } }
 
 export interface Ready {
   session: string
@@ -115,8 +116,11 @@ export type Dtmf = Envelope<'dtmf', { call_id: string; digits: string; duration_
 export type Transfer = Envelope<'transfer', { call_id: string; to: string } | { call_id: string; replaces: string }>
 export type Park = Envelope<'park', { call_id: string }>
 export type Pickup = Envelope<'pickup', { call_id: string; slot: string; sdp: string }>
-/** `stale: true` (sent only when presence_stale is announced) asks to be told when the states go out of date (Presence's stale). */
-export type PresenceWatch = Envelope<'presence_watch', { stale?: boolean }>
+/**
+ * `stale: true` (sent only when presence_stale is announced) asks to be told when the states go out of date (Presence's stale);
+ * `parties: true` (only when parked_party is announced) asks that each parked call carries who is parked (ParkedCall's from).
+ */
+export type PresenceWatch = Envelope<'presence_watch', { stale?: boolean; parties?: boolean }>
 export type PresenceUnwatch = Envelope<'presence_unwatch', Empty>
 
 // ---- both ways ----

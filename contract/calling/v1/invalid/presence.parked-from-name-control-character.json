@@ -1,0 +1,23 @@
+{
+  "why": "a party's name has no control characters, as a ring's from.name has none",
+  "direction": "to_device",
+  "field": "/body/parked/0/from/name",
+  "message": {
+    "id": "g-0021",
+    "type": "presence",
+    "ts": "2026-12-15T14:06:11.402Z",
+    "body": {
+      "changes": [],
+      "parked": [
+        {
+          "slot": "5901",
+          "since": "2026-12-15T14:06:01.402Z",
+          "from": {
+            "number": "202",
+            "name": "Ada\nPark"
+          }
+        }
+      ]
+    }
+  }
+}

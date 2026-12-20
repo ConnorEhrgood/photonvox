@@ -181,6 +181,10 @@ const presenceState = obj((o) => {
 const parkedCall = obj((o) => {
   o.req('slot', slot)
   o.req('since', timestamp)
+  o.opt('from', obj((f) => {
+    f.req('number', str(FORMS.caller_number))
+    f.opt('name', str(FORMS.caller_name))
+  }))
 })
 
 /** An ack's result, told apart as the schema's $defs/result does: session, servers, sdp, slot, states, otherwise empty. */
@@ -272,7 +276,7 @@ const TO_GATEWAY: ReadonlyMap<string, Check> = new Map<string, Check>([
   })],
   ['park', callIdAnd(() => {})],
   ['pickup', callIdAnd((o) => { o.req('slot', slot); o.req('sdp', sdp) })],
-  ['presence_watch', obj((o) => o.opt('stale', bool))],
+  ['presence_watch', obj((o) => { o.opt('stale', bool); o.opt('parties', bool) })],
   ['presence_unwatch', empty],
   ['ack', ack],
 ])

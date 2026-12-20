@@ -398,6 +398,45 @@ describe('when the gateway cannot say', () => {
   })
 })
 
+describe('who is parked (parked_party)', () => {
+  const PARTY = [...ALL, 'presence_stale', 'parked_party']
+  const WITH_FROM: PresenceSnapshot = {
+    states: SNAPSHOT.states,
+    parked: [{ slot: '5901', since: T1, from: { number: '+15551234', name: 'Ada Park' } }, { slot: '5902', since: T1 }],
+  }
+
+  it('asks for the parties when the gateway announces parked_party, and keeps what comes with each parked call', async () => {
+    const t = setup((m) => (m.type === 'presence_watch' ? WITH_FROM : undefined), { features: PARTY })
+    t.client.start()
+    t.p.watch()
+    await settle()
+    expect(t.gw.last('presence_watch')).toEqual({ stale: true, parties: true })
+    expect(t.p.view().parked).toEqual(WITH_FROM.parked)
+    // A change of the list carries them too.
+    t.gw.send('presence', { changes: [], parked: [{ slot: '5902', since: T1, from: { number: '202' } }] })
+    await settle()
+    expect(t.p.view().parked).toEqual([{ slot: '5902', since: T1, from: { number: '202' } }])
+  })
+
+  it('a gateway without parked_party is asked as before', async () => {
+    const t = setup(undefined, { features: [...ALL, 'presence_stale'] })
+    t.client.start()
+    t.p.watch()
+    await settle()
+    expect(t.gw.last('presence_watch')).toEqual({ stale: true })
+  })
+
+  it('a party that is not of the contract is refused with the whole message', async () => {
+    const t = setup(undefined, { features: PARTY })
+    t.client.start()
+    t.p.watch()
+    await settle()
+    t.gw.send('presence', { changes: [], parked: [{ slot: '5901', since: T1, from: { name: 'No number' } as never }] })
+    await settle()
+    expect(t.p.view().parked).toEqual(SNAPSHOT.parked)
+  })
+})
+
 describe('stale states (presence_stale, P6c)', () => {
   const STALE = [...ALL, 'presence_stale']
 

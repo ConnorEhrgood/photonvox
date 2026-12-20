@@ -21,7 +21,7 @@ Operations (JSON over HTTP, on the management network only):
     POST /v1/live            {"domain_name"}: right now, read only: the domain's registrations (extension, the phone's name for itself, seconds
                              until it must register again, whether it answers FreeSWITCH's pings; never its address), its calls' channels
                              (each with its SIP profile, and whether its presence is the domain's), every gateway's health (PhotonVox's dashboard and monitor), and its parked
-                             calls, `parked: [{"slot", "lot_key", "since"}]` from the domain's valet lot (vox-gateway's park and
+                             calls, `parked: [{"slot", "lot_key", "since", "number"?, "name"?}]` from the domain's valet lot (vox-gateway's park and
                              presence, A1-PLAN §12.4)
     POST /v1/check           {"kind": "inbound"|"route", "number", "domain_name", "domain_uuid", "token"}: one synthetic call of the
                              post-publish check; answers {"found": "reached 301" | "<route> <gateways> <number sent>" | "blocked <category>" | null}
@@ -70,7 +70,7 @@ import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
-VERSION = "0.5.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
+VERSION = "0.6.0"                 # raised with every change, in merge order; agent/CHANGES says what each one changed
 SKEW_S = 300
 MAX_BODY = 8 * 1024 * 1024        # a greeting's audio (POST /v1/sound only)
 MAX_SMALL = 256 * 1024            # every other operation: a few hundred bytes, a cache delete's 500 keys at most
@@ -553,7 +553,8 @@ def _live(api: Callable[[str], str], domain: str) -> Dict[str, Any]:
                          "dest": c.get("dest") or "", "callee_num": c.get("callee_num") or "", "callstate": c.get("callstate") or "",
                          "presence": user, "presence_in_domain": host.lower() == domain.lower(),
                          "created": _num(int, c.get("created_epoch"))})
-    parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)})
+    parked = _parked(api, domain, {c.get("uuid"): _num(int, c.get("created_epoch")) for c in rows if isinstance(c.get("uuid"), str)},
+                     {c["uuid"]: _party(c) for c in rows if isinstance(c.get("uuid"), str)})
     gateways = []
     try:
         for g in ET.fromstring(api("sofia xmlstatus gateway").strip() or "<gateways/>").iter("gateway"):
@@ -580,7 +581,24 @@ MAX_PARKED = 100                                  # a lot holds 99 slots (*5901-
 TRANSFERRED = re.compile(r"([0-9]{9,11}):")       # transfer_source: "<unix seconds>:<uuid>:bl_xfer:<destination>/<context>/<dialplan>"
 
 
-def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[int]]) -> List[Dict[str, Any]]:
+PARTY_NUMBER = re.compile(r"[0-9A-Za-z+*#._-]{1,64}")      # the contract's caller number (calling/v1 parked_call.from.number)
+
+
+def _party(row: Dict[str, Any]) -> Dict[str, str]:
+    """Who is on the other side of a leg, as `{"number", "name"?}`, from the channel row: an inbound leg's caller ID (an outside caller, or the
+    phone that called in), an outbound leg's callee (what FreeSWITCH dialed for the phone that parked it: its own caller ID there is the
+    phone's, not the party's). Only what fits vox-gateway's contract: a number of ^[0-9A-Za-z+*#._-]{1,64}$ (else nothing at all) and, with
+    it, a name of 1-80 characters without control characters (else the number alone). {} when the row says nothing usable."""
+    outbound = row.get("direction") == "outbound"
+    number = str((row.get("callee_num") or row.get("dest") or "") if outbound else (row.get("cid_num") or ""))
+    if not PARTY_NUMBER.fullmatch(number):
+        return {}
+    name = "".join(ch for ch in str((row.get("callee_name") if outbound else row.get("cid_name")) or "") if ch >= " " and ch != "\x7f").strip()
+    return {"number": number, "name": name} if 1 <= len(name) <= 80 else {"number": number}
+
+
+def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[int]],
+            parties: Optional[Dict[str, Dict[str, str]]] = None) -> List[Dict[str, Any]]:
     """The domain's parked calls (A1-PLAN §12.4). FusionPBX parks a domain's calls in the valet lot `park@<domain>` (*5900 the next free
     slot, *5901-*5999 the slots: SPIKES §2e), which `valet_info park@<domain>` lists as
     `<lots><lot name="park@<domain>"><extension uuid="<channel>">*5901</extension></lot></lots>`. Only that lot is read: valet_info is asked
@@ -588,8 +606,9 @@ def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[
     (`*5901` or `5901`: a direct park and valet's `auto in` may key the same position both ways, §12.8 item 10, and both are listed);
     `slot` is that key without its leading `*`, so two calls may share a `slot`. `since` is when the call was parked, in unix seconds: the
     time of its channel's last transfer (a park is a transfer into the lot, from a phone's park key or from vox-gateway), else the channel's
-    start, else null. An entry never carries the channel's id, its numbers or an address (the channel itself is in `live`'s `channels`, as
-    every channel in the domain is). Sorted by slot, then key."""
+    start, else null. An entry never carries the channel's id or an address; since 0.6.0 it carries who is parked, `number` and `name` (the
+    parked leg's other party, `_party`), where the row says it and it fits the contract (the same number is in the channel's `cid_num` in
+    `live`'s `channels`, as every channel in the domain is). Sorted by slot, then key."""
     lot = f"park@{domain}"
     try:
         root = ET.fromstring(api(f"valet_info {lot}").strip() or "<lots/>")
@@ -609,7 +628,8 @@ def _parked(api: Callable[[str], str], domain: str, started: Dict[str, Optional[
         if UUID.fullmatch(uuid):                  # only a well-formed channel id is ever put in a command
             m = TRANSFERRED.match(api(f"uuid_getvar {uuid} transfer_source").strip())
             since = int(m.group(1)) if m else None
-        parked.append({"slot": key.lstrip("*"), "lot_key": key, "since": since if since is not None else started.get(uuid)})
+        parked.append({"slot": key.lstrip("*"), "lot_key": key, "since": since if since is not None else started.get(uuid),
+                       **(parties or {}).get(uuid, {})})
     return parked
 
 

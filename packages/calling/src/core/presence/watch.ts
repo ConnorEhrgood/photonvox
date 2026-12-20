@@ -17,6 +17,8 @@
 // - A gateway that announces `presence_stale` (P6c) is asked to say when it cannot read the states (presence_watch {stale: true}): its
 //   `presence {stale: true}` makes the status `stale` (the states are the last known, and a page shows them so), and `stale: false`, with
 //   the changes since, makes it `live` again. Changes that come meanwhile are applied as they come.
+// - A gateway that announces `parked_party` is asked to say who is parked in each slot (presence_watch {parties: true}): each parked call
+//   then carries `from` where the engine could tell, and a gateway that does not announce it sends the entries without.
 
 import type { Clock } from '../media/adapter'
 import { RequestError } from '../protocol/envelope'
@@ -139,7 +141,10 @@ export class PresenceWatcher {
       return
     }
     this.early = []
-    const body = this.o.client.has('presence_stale') ? { stale: true } : {}
+    const body = {
+      ...(this.o.client.has('presence_stale') ? { stale: true } : {}),
+      ...(this.o.client.has('parked_party') ? { parties: true } : {}), // who is parked in each slot, when the gateway can say
+    }
     this.o.client.request({ type: 'presence_watch', body }).then(
       (r) => {
         if (gen !== this.gen) return

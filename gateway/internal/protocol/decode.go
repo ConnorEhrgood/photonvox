@@ -282,7 +282,7 @@ func lineState(o *object) Line {
 }
 
 func presenceWatchBody(o *object) Body {
-	b := PresenceWatch{Stale: o.optBoolean("stale")}
+	b := PresenceWatch{Stale: o.optBoolean("stale"), Parties: o.optBoolean("parties")}
 	o.done()
 	return b
 }
@@ -409,7 +409,13 @@ func parkedCalls(o *object, key string, required bool) []ParkedCall {
 	}
 	out := []ParkedCall{}
 	o.each(key, required, 0, 100, func(p *object) {
-		out = append(out, ParkedCall{Slot: p.str("slot", true, patSlot), Since: p.str("since", true, patTimestamp)})
+		c := ParkedCall{Slot: p.str("slot", true, patSlot), Since: p.str("since", true, patTimestamp)}
+		if v, ok := p.value("from", false); ok {
+			f := p.w.object(v, p.at("from"))
+			c.From = Caller{Number: f.str("number", true, patNumber), Name: f.str("name", false, patCallerName)}
+			f.done()
+		}
+		out = append(out, c)
 	})
 	return out
 }

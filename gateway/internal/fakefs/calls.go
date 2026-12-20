@@ -338,6 +338,8 @@ type Parked struct {
 	Slot   string    `json:"slot"`
 	LotKey string    `json:"lot_key"`
 	Since  *int64    `json:"since"`
+	Number string    `json:"number,omitempty"` // the parked leg's caller ID, as vox-agent reports it when it can tell
+	Name   string    `json:"name,omitempty"`
 	Owner  string    `json:"-"` // the Call-ID of the gateway's leg whose far end is parked here; "" for a call parked from elsewhere
 	result confirmed // under confirm-blind-transfer: the park's REFER, told 200 when the call is picked up
 }

@@ -1,0 +1,23 @@
+{
+  "why": "a parked call's party carries a field it does not list",
+  "direction": "to_device",
+  "field": "/body/parked/0/from/sip_uri",
+  "message": {
+    "id": "g-0021",
+    "type": "presence",
+    "ts": "2026-12-15T14:06:11.402Z",
+    "body": {
+      "changes": [],
+      "parked": [
+        {
+          "slot": "5901",
+          "since": "2026-12-15T14:06:01.402Z",
+          "from": {
+            "number": "202",
+            "sip_uri": "sip:202@a1.vox.test"
+          }
+        }
+      ]
+    }
+  }
+}

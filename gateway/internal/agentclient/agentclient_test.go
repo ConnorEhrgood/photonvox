@@ -71,6 +71,34 @@ func TestLiveReadsParkedCalls(t *testing.T) {
 	}
 }
 
+// The other party of a parked call (vox-agent 0.6.0: number and name of the parked leg): kept when the number is one the contract allows,
+// and its name only with it, without control characters and at most 80 characters; an older agent says nothing and nothing is read.
+func TestLiveReadsTheParkedParty(t *testing.T) {
+	long := strings.Repeat("n", 81)
+	srv := agent(t, func(w http.ResponseWriter, _ string) {
+		fmt.Fprintf(w, `{"registrations": [], "channels": [], "gateways": [], "parked": [
+			{"slot": "5901", "lot_key": "*5901", "since": 1, "number": "+15551234", "name": "Ada Park"},
+			{"slot": "5902", "lot_key": "*5902", "since": 1, "number": "202"},
+			{"slot": "5903", "lot_key": "*5903", "since": 1, "number": "202", "name": "Bea\u0007\n Ortiz "},
+			{"slot": "5904", "lot_key": "*5904", "since": 1, "number": "202", "name": "%s"},
+			{"slot": "5905", "lot_key": "*5905", "since": 1, "number": "<script>", "name": "Nobody"},
+			{"slot": "5906", "lot_key": "*5906", "since": 1, "name": "No number"},
+			{"slot": "5907", "lot_key": "*5907", "since": 1}]}`, long)
+	})
+	live, err := (&Client{URL: srv.URL + "/", Secret: secret}).Live(context.Background(), "a1.vox.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, p := range live.Parked {
+		got += fmt.Sprintf("%s=%q/%q ", p.Slot, p.Number, p.Name)
+	}
+	want := `5901="+15551234"/"Ada Park" 5902="202"/"" 5903="202"/"Bea Ortiz" 5904="202"/"" 5905=""/"" 5906=""/"" 5907=""/"" `
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 // What presence reads (P11): each registration's extension and profile, each channel's direction, call state, presence (and whether its
 // host is the domain: vox-agent 0.5.0; an older agent does not say), whether it is on a trunk and when it started, as vox-agent's `live` sends them (agent/vox_agent.py _live; agent/tests pins the keys). The rest is left
 // out, and a field longer than MaxField is cut.

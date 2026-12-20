@@ -1,6 +1,15 @@
 vox-agent: what each version changed, newest first. VERSION in vox_agent.py names the newest entry (agent/tests checks it). A version is
 raised with every change to the agent, in the order the changes reach main (docs/STEP5-PLAN.md, "vox-agent"; docs/A1-PLAN.md §12.4).
 
+0.6.0 (2026-12-20; not installed anywhere yet)
+Who is parked (the gateway's parked_party, contract/calling/v1). Every field 0.5.0 sent is still sent, with the same meaning; nothing is
+written to the engine, and no operation, setting or environment line is added.
+- `live`: each `parked` entry gains `number` and, with it, `name`: the parked leg's other party. An inbound leg gives its caller ID; an
+  outbound leg (what FreeSWITCH dialed for the phone that parked) its callee, since its own caller ID there is the phone's. Only what fits
+  the contract is sent: a number of `^[0-9A-Za-z+*#._-]{1,64}$` (else neither field) and a name of 1-80 characters without control
+  characters (else the number alone). Entries still carry no channel id or address. The number is the one the same channel's `cid_num`
+  (or `callee_num`) already shows in `channels`; an older gateway ignores the new fields, and an older agent sends none.
+
 0.5.0 (2026-12-12, branch a1/p11; not installed anywhere yet)
 Presence's carrier legs (docs/A1-PLAN.md P11). Every field 0.4.0 sent is still sent, with the same meaning; nothing is written to the engine,
 and no operation, setting or environment line is added.

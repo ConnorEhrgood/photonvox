@@ -1,0 +1,9 @@
+{
+  "id": "m-0017",
+  "type": "presence_watch",
+  "ts": "2026-12-15T14:03:11.402Z",
+  "body": {
+    "stale": true,
+    "parties": true
+  }
+}

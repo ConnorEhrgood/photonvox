@@ -1,0 +1,22 @@
+{
+  "why": "a parked call's party has a number whenever it has anything: a name alone is no party",
+  "direction": "to_device",
+  "field": "/body/parked/0/from/number",
+  "message": {
+    "id": "g-0021",
+    "type": "presence",
+    "ts": "2026-12-15T14:06:11.402Z",
+    "body": {
+      "changes": [],
+      "parked": [
+        {
+          "slot": "5901",
+          "since": "2026-12-15T14:06:01.402Z",
+          "from": {
+            "name": "Ada Park"
+          }
+        }
+      ]
+    }
+  }
+}

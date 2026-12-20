@@ -88,7 +88,7 @@
     "platform": {"enum": ["browser", "desktop", "ios", "android"]},
     "ring_mode": {"enum": ["everywhere", "app", "desk"]},
     "sip_status": {"type": "integer", "minimum": 300, "maximum": 699},
-    "feature": {"description": "A feature the gateway offers. Known in v1: hold, dtmf, transfer, park, presence, presence_stale. A device ignores names it does not know.", "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+    "feature": {"description": "A feature the gateway offers. Known in v1: hold, dtmf, transfer, park, presence, presence_stale, parked_party. A device ignores names it does not know.", "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
     "features": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "#/$defs/feature"}},
     "error_code": {"enum": ["bad_request", "unknown_call", "call_gone", "not_allowed", "busy", "too_many", "line_unavailable", "engine_unavailable", "timeout", "not_supported", "draining", "internal"]},
     "close_code": {"description": "Not a message: the WebSocket close codes (README), listed here so the three languages share one list.", "enum": [1000, 1012, 4400, 4401, 4408, 4409, 4410, 4413, 4429]},
@@ -142,8 +142,20 @@
       "additionalProperties": false
     },
     "parked_call": {
+      "description": "A call waiting in a parking slot. from (feature parked_party, only to a watch that asked with presence_watch parties) is the other party, the caller ID of the parked leg, in the same form as a ring's from; left out where the engine could not tell.",
       "type": "object",
-      "properties": {"slot": {"$ref": "#/$defs/slot"}, "since": {"$ref": "#/$defs/timestamp"}},
+      "properties": {
+        "slot": {"$ref": "#/$defs/slot"}, "since": {"$ref": "#/$defs/timestamp"},
+        "from": {
+          "type": "object",
+          "properties": {
+            "number": {"type": "string", "pattern": "^[0-9A-Za-z+*#._-]{1,64}$"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f]+$"}
+          },
+          "required": ["number"],
+          "additionalProperties": false
+        }
+      },
       "required": ["slot", "since"],
       "additionalProperties": false
     },
@@ -542,13 +554,13 @@
       "additionalProperties": false
     },
     "presence_watch": {
-      "description": "D->G (feature presence): watch the device's own domain. Acked with a presence_snapshot. stale true (feature presence_stale, sent only when announced) asks the gateway to say when the states go out of date and when they are current again (presence.stale).",
+      "description": "D->G (feature presence): watch the device's own domain. Acked with a presence_snapshot. stale true (feature presence_stale, sent only when announced) parties true (feature parked_party, sent only when announced) asks that each parked call carries who is parked (parked_call.from); a watch that does not ask is sent the entries without it. stale true asks the gateway to say when the states go out of date and when they are current again (presence.stale).",
       "type": "object",
       "properties": {
         "id": {"$ref": "#/$defs/id"}, "type": {"const": "presence_watch"}, "ts": {"$ref": "#/$defs/timestamp"},
         "body": {
           "type": "object",
-          "properties": {"stale": {"type": "boolean"}},
+          "properties": {"stale": {"type": "boolean"}, "parties": {"type": "boolean"}},
           "additionalProperties": false
         }
       },

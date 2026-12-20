@@ -192,14 +192,17 @@ func unavailable(retry time.Duration) *protocol.Error {
 		RetryAfterMS: int(retry / time.Millisecond)}
 }
 
-// Features are what presence announces in hello: presence, and presence_stale (P6c: a watch may ask to be told when its states go out of
-// date).
-func Features() []string { return []string{protocol.FeaturePresence, protocol.FeaturePresenceStale} }
+// Features are what presence announces in hello: presence, presence_stale (P6c: a watch may ask to be told when its states go out of
+// date) and parked_party (a watch may ask for who is parked in each slot).
+func Features() []string {
+	return []string{protocol.FeaturePresence, protocol.FeaturePresenceStale, protocol.FeatureParkedParty}
+}
 
 // Watch is presence_watch: w watches its own domain from now on, and gets the domain's states and parked calls. A second watch on the
 // same session replaces the first (a fresh snapshot; one watcher), once the first's sender has stopped. tellStale: the watch asked to be
-// told when the states go out of date and when they are current again (presence_watch's stale; feature presence_stale).
-func (h *Hub) Watch(ctx context.Context, w Watcher, tellStale bool) (protocol.PresenceSnapshot, *protocol.Error) {
+// told when the states go out of date and when they are current again (presence_watch's stale; feature presence_stale). parties: the watch
+// asked for the other party of each parked call (presence_watch's parties; feature parked_party).
+func (h *Hub) Watch(ctx context.Context, w Watcher, tellStale, parties bool) (protocol.PresenceSnapshot, *protocol.Error) {
 	h.mu.Lock()
 	for old := h.watchers[w]; old != nil; old = h.watchers[w] {
 		h.removeLocked(old)
@@ -214,7 +217,7 @@ func (h *Hub) Watch(ctx context.Context, w Watcher, tellStale bool) (protocol.Pr
 		return protocol.PresenceSnapshot{}, perr
 	}
 	d := h.domainLocked(w.Domain())
-	if snap, ok := h.activateLocked(d, w, tellStale); ok {
+	if snap, ok := h.activateLocked(d, w, tellStale, parties); ok {
 		h.mu.Unlock()
 		return snap, nil
 	}
@@ -241,7 +244,7 @@ func (h *Hub) Watch(ctx context.Context, w Watcher, tellStale bool) (protocol.Pr
 		return protocol.PresenceSnapshot{}, perr
 	}
 	if ctx.Err() == nil && w.Context().Err() == nil {
-		if snap, ok := h.activateLocked(d, w, tellStale); ok {
+		if snap, ok := h.activateLocked(d, w, tellStale, parties); ok {
 			return snap, nil
 		}
 	}
@@ -300,16 +303,16 @@ func (h *Hub) domainLocked(name string) *domain {
 }
 
 // activateLocked makes w a watcher of d and gives its snapshot, if d's last good poll is fresh (so d is not stale). h.mu is held.
-func (h *Hub) activateLocked(d *domain, w Watcher, tellStale bool) (protocol.PresenceSnapshot, bool) {
+func (h *Hub) activateLocked(d *domain, w Watcher, tellStale, parties bool) (protocol.PresenceSnapshot, bool) {
 	if d.okAt.IsZero() || h.now().Sub(d.okAt) > h.cfg.Stale {
 		return protocol.PresenceSnapshot{}, false
 	}
-	wt := &watcher{w: w, d: d, tellStale: tellStale, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1),
+	wt := &watcher{w: w, d: d, tellStale: tellStale, parties: parties, changes: map[string]protocol.PresenceState{}, wake: make(chan struct{}, 1),
 		done: make(chan struct{}), stopped: make(chan struct{})}
 	d.watchers[wt] = true
 	h.watchers[w] = wt
 	states := d.list()
-	snap := protocol.PresenceSnapshot{States: states[:min(len(states), SnapshotMax)], Parked: slices.Clone(d.parked)}
+	snap := protocol.PresenceSnapshot{States: states[:min(len(states), SnapshotMax)], Parked: forWatch(d.parked, parties)}
 	if len(states) > SnapshotMax {
 		wt.queue(states[SnapshotMax:], nil, false, nil)
 	}
@@ -486,6 +489,7 @@ func (d *domain) apply(obs map[string]observed, now time.Time) ([]protocol.Prese
 // could not tell), in slot order, at most MaxParked. It reports whether the list changed.
 func (d *domain) park(lot []agentclient.Parked, now time.Time) ([]protocol.ParkedCall, bool) {
 	since := map[string]time.Time{}
+	from := map[string]protocol.Caller{}
 	for _, p := range lot {
 		first, ok := d.firstSeen[p.Slot]
 		if !ok {
@@ -497,6 +501,7 @@ func (d *domain) park(lot []agentclient.Parked, now time.Time) ([]protocol.Parke
 		}
 		if cur, ok := since[p.Slot]; !ok || t.Before(cur) {
 			since[p.Slot] = t
+			from[p.Slot] = protocol.Caller{Number: p.Number, Name: p.Name}
 		}
 	}
 	firstSeen := map[string]time.Time{}
@@ -513,11 +518,23 @@ func (d *domain) park(lot []agentclient.Parked, now time.Time) ([]protocol.Parke
 	slices.SortFunc(slots, byNumber)
 	list := make([]protocol.ParkedCall, 0, min(len(slots), MaxParked))
 	for _, slot := range slots[:min(len(slots), MaxParked)] {
-		list = append(list, protocol.ParkedCall{Slot: slot, Since: protocol.Timestamp(since[slot])})
+		list = append(list, protocol.ParkedCall{Slot: slot, Since: protocol.Timestamp(since[slot]), From: from[slot]})
 	}
 	moved := !slices.Equal(list, d.parked)
 	d.parked = list
 	return slices.Clone(list), moved
+}
+
+// forWatch is a copy of the parked list for a watch: with who is parked when the watch asked for it (parties), and without it for one that
+// did not (an older app never sees a field it does not know).
+func forWatch(list []protocol.ParkedCall, parties bool) []protocol.ParkedCall {
+	out := slices.Clone(list)
+	if !parties {
+		for i := range out {
+			out[i].From = protocol.Caller{}
+		}
+	}
+	return out
 }
 
 // list is every state the domain holds, in extension order.
@@ -546,6 +563,7 @@ type watcher struct {
 	w         Watcher
 	d         *domain
 	tellStale bool          // the watch asked to be told when its states go out of date (presence_stale)
+	parties   bool          // the watch asked for the other party of each parked call (parked_party)
 	wake      chan struct{} // a change is waiting (capacity 1)
 	done      chan struct{} // closed when the watch ends
 	stopped   chan struct{} // closed when its sender has returned: nothing more of this watch is sent
@@ -568,7 +586,7 @@ func (wt *watcher) queue(changes []protocol.PresenceState, parked []protocol.Par
 		wt.changes[c.Extension] = c
 	}
 	if withParked {
-		wt.parked, wt.parkedSet = parked, true
+		wt.parked, wt.parkedSet = forWatch(parked, wt.parties), true
 	}
 	if stale != nil && wt.tellStale {
 		wt.stale, wt.staleSet = *stale, true

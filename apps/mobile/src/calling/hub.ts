@@ -925,7 +925,9 @@ export class CallingHub {
   pickup(slot: string): DialOutcome {
     const e = this.session?.engine
     if (e === undefined) return { kind: 'refused', reason: 'not_paired' }
-    const party = this.parkedHere.get(slot)?.party
+    // who is parked there: what the gateway says (a colleague's park too), else what this phone remembers of its own
+    const from = this.session?.presence.view().parked.find((p) => p.slot === slot)?.from
+    const party = from === undefined ? this.parkedHere.get(slot)?.party : { number: from.number, ...(from.name === undefined ? {} : { name: from.name }) }
     this.pickingUp = party === undefined ? undefined : { slot, party }
     let r: ReturnType<typeof e.pickup>
     try {

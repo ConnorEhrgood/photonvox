@@ -431,6 +431,26 @@ describe('the call in progress', () => {
     expect(h.hub.snapshot().calls[0]?.remote.number).toBe('5902')
   })
 
+  test('a call parked by someone else is listed with who is parked when the gateway says, and the pickup is labelled with them', async () => {
+    const since = new Date(Date.now() - 4 * 60_000).toISOString()
+    const h = await mounted({
+      script: {
+        features: ['hold', 'dtmf', 'transfer', 'park', 'presence', 'presence_stale', 'parked_party'],
+        answer: (m) => (m.type === 'presence_watch'
+          ? { states: [], parked: [{ slot: '5902', since, from: { number: '+15551234', name: 'Ada Park' } }, { slot: '5903', since }] }
+          : undefined),
+      },
+    })
+    await act(async () => {
+      await h.settle()
+    })
+    expect(h.gw.last('presence_watch')).toEqual({ stale: true, parties: true })
+    expect(screen.getByText('Ada Park (+15551234) · parked 4 min ago')).toBeTruthy()
+    expect(screen.getByText('parked 4 min ago')).toBeTruthy() // slot 5903: the gateway could not tell
+    await press(h, 'Pick up slot 5902')
+    expect(h.hub.snapshot().calls[0]?.remote).toEqual({ number: '+15551234', name: 'Ada Park' })
+  })
+
   test('Hang up ends it and the app goes back to the tabs', async () => {
     const h = await mounted()
     await inCall(h)

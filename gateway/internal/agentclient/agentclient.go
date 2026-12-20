@@ -45,6 +45,8 @@ type Parked struct {
 	Slot   string // digits only (the contract's slot)
 	LotKey string // the lot's own key for it, as printed (*5901 or 5901): what a pickup dials
 	Since  *int64 // unix seconds, when the agent could tell
+	Number string // the other party's number (the parked leg's caller ID), when the agent could tell and it is one a phone can show
+	Name   string // and its name
 }
 
 // Registration is a phone registered for one of the domain's users, on any SIP profile (a desk phone on internal, an app device on apps).
@@ -103,6 +105,8 @@ func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 			Slot   string          `json:"slot"`
 			LotKey string          `json:"lot_key"`
 			Since  json.RawMessage `json:"since"`
+			Number string          `json:"number"`
+			Name   string          `json:"name"`
 		} `json:"parked"`
 	}
 	if err := c.post(ctx, "/v1/live", body, &raw); err != nil {
@@ -122,12 +126,33 @@ func (c *Client) Live(ctx context.Context, domain string) (Live, error) {
 		if !reSlot.MatchString(p.Slot) || p.LotKey == "" || len(p.LotKey) > 11 {
 			continue
 		}
-		out.Parked = append(out.Parked, Parked{Slot: p.Slot, LotKey: p.LotKey, Since: unix(p.Since)})
+		number, name := party(p.Number, p.Name)
+		out.Parked = append(out.Parked, Parked{Slot: p.Slot, LotKey: p.LotKey, Since: unix(p.Since), Number: number, Name: name})
 	}
 	return out, nil
 }
 
 // cut keeps at most MaxField characters of s.
+var reParty = regexp.MustCompile(`^[0-9A-Za-z+*#._-]{1,64}$`)
+
+// party is the other party of a parked call as the contract's `from` takes it: a number of the contract's form, else none (and then no
+// name either), and a name without control characters, at most 80 characters, else none. Whatever the agent sent that does not fit is left out.
+func party(number, name string) (string, string) {
+	if !reParty.MatchString(number) {
+		return "", ""
+	}
+	clean := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+	if r := []rune(strings.TrimSpace(clean)); len(r) > 0 && len(r) <= 80 {
+		return number, string(r)
+	}
+	return number, ""
+}
+
 func cut(s string) string {
 	if r := []rune(s); len(r) > MaxField {
 		return string(r[:MaxField])

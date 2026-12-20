@@ -1,0 +1,13 @@
+{
+  "why": "a watch asks for the parked parties with true, never a string",
+  "direction": "to_gateway",
+  "field": "/body/parties",
+  "message": {
+    "id": "m-0017",
+    "type": "presence_watch",
+    "ts": "2026-12-15T14:03:11.402Z",
+    "body": {
+      "parties": "yes"
+    }
+  }
+}

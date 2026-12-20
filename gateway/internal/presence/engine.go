@@ -22,7 +22,7 @@ func (e Engine) Handle(ctx context.Context, s *session.Session, m protocol.Messa
 	switch m.Body.(type) {
 	case protocol.PresenceWatch:
 		b := m.Body.(protocol.PresenceWatch)
-		snap, perr := e.Presence.Watch(ctx, s, b.Stale != nil && *b.Stale)
+		snap, perr := e.Presence.Watch(ctx, s, b.Stale != nil && *b.Stale, b.Parties != nil && *b.Parties)
 		if perr != nil {
 			return nil, perr
 		}

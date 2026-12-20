@@ -9,6 +9,10 @@ import { ago, outcomeText, partyText } from '../ui/text'
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const
 
+/** Who is parked in a slot: what the gateway says (parked_party), else what this phone knows of a call it parked; '' when neither. */
+const partyOf = (p: { from?: { number: string; name?: string } }, mine: { number: string; name?: string } | undefined): string =>
+  p.from !== undefined ? partyText(p.from) : mine === undefined ? '' : partyText(mine)
+
 export function Keypad({ onKey }: { onKey: (k: string) => void }): React.JSX.Element {
   return (
     <View style={styles.pad}>
@@ -66,7 +70,7 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
             <View key={p.slot} style={styles.row}>
               <View style={styles.flex}>
                 <Body>{`Slot ${p.slot}`}</Body>
-                <Body sub>{[snap.parkedHere[p.slot] === undefined ? '' : partyText(snap.parkedHere[p.slot] as never), ago(p.since, now) === '' ? '' : `parked ${ago(p.since, now)}`].filter((x) => x !== '').join(' · ')}</Body>
+                <Body sub>{[partyOf(p, snap.parkedHere[p.slot]), ago(p.since, now) === '' ? '' : `parked ${ago(p.since, now)}`].filter((x) => x !== '').join(' · ')}</Body>
               </View>
               <Button
                 label="Pick up"

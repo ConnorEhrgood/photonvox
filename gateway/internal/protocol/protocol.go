@@ -66,6 +66,9 @@ const (
 	// FeaturePresenceStale (P6c, 2026-12-12): a watch may ask to be told when its states go out of date (PresenceWatch.Stale), and is then
 	// sent Presence.Stale. Announced with presence only.
 	FeaturePresenceStale = "presence_stale"
+	// FeatureParkedParty (2026-12-20): a watch may ask for the other party of each parked call (PresenceWatch.Parties), and is then sent
+	// ParkedCall.From where the engine could tell. Announced with presence only.
+	FeatureParkedParty = "parked_party"
 )
 
 // Direction is which side receives a message: the contract's to_gateway and to_device.
@@ -227,8 +230,12 @@ type Line struct {
 
 // PresenceWatch watches the device's own domain; acked with PresenceSnapshot. Stale true (feature presence_stale, P6c) asks to be told
 // when the states go out of date and when they are current again (Presence.Stale); nil leaves the field out, and false asks nothing.
+//
+// Parties true (feature parked_party) asks that each parked call carries who is parked (ParkedCall.From); a watch that does not ask is
+// sent the entries as before, so an older app never sees a field it does not know.
 type PresenceWatch struct {
-	Stale *bool `json:"stale,omitzero"`
+	Stale   *bool `json:"stale,omitzero"`
+	Parties *bool `json:"parties,omitzero"`
 }
 
 // PresenceUnwatch stops watching.
@@ -251,10 +258,12 @@ type PresenceState struct {
 	Since     string `json:"since"`
 }
 
-// ParkedCall is a call waiting in a parking slot.
+// ParkedCall is a call waiting in a parking slot. From is the other party (the caller ID of the parked leg), only to a watch that asked
+// for it (PresenceWatch.Parties) and only where the engine could tell: the zero Caller is left out.
 type ParkedCall struct {
 	Slot  string `json:"slot"`
 	Since string `json:"since"`
+	From  Caller `json:"from,omitzero"`
 }
 
 // SignedOut tells a device it was signed out (then close 4410; not acked).

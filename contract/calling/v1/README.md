@@ -69,9 +69,9 @@ G = gateway, D = device. "Feature" is the name the gateway announces in `hello.f
 | `park` | D→G | `{call_id}`: the next free slot; a device never names one | `{slot: "5901" \| null}` | `park` |
 | `pickup` | D→G | `{call_id, slot, sdp}` | like `call` | `park` |
 | `line` | G→D | the line (below), when the registry changes this device's line | `{}` | core |
-| `presence_watch` | D→G | `{stale?: true}` (the device's own domain). `stale: true` asks to be told when the states go out of date and when they are current again; a device sends it only when `presence_stale` is announced | `{states: [presence_state] ≤ 2000, parked: [{slot, since}] ≤ 100}` | `presence` (`stale`: `presence_stale`) |
+| `presence_watch` | D→G | `{stale?: true, parties?: true}` (the device's own domain). `parties: true` (sent only when `parked_party` is announced) asks that each parked call carries who is parked (`parked[].from`); a watch that does not ask is sent the entries without it. `stale: true` asks to be told when the states go out of date and when they are current again; a device sends it only when `presence_stale` is announced | `{states: [presence_state] ≤ 2000, parked: [{slot, since, from?: {number, name?}}] ≤ 100}` | `presence` (`stale`: `presence_stale`) |
 | `presence_unwatch` | D→G | `{}` | `{}` | `presence` |
-| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since}], stale?: true\|false}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now. `stale` only to a watch that asked for it: `true`, the gateway cannot read the states now and the device's are the last known; `false`, they are current again, the changes since in the same message; left out, no change | `{}` | `presence` (`stale`: `presence_stale`) |
+| `presence` | G→D | `{changes: [presence_state], parked?: [{slot, since, from?: {number, name?}}], stale?: true\|false}`; only to a device that is watching. `parked` left out: parking did not change; `parked: []`: no call is parked now. `stale` only to a watch that asked for it: `true`, the gateway cannot read the states now and the device's are the last known; `false`, they are current again, the changes since in the same message; left out, no change | `{}` | `presence` (`stale`: `presence_stale`) |
 | `signed_out` | G→D | `{reason: signed_out\|revoked\|removed}`, then close 4410 | not acked | core |
 | `going_away` | G→D | `{retry_after_ms: 2000–5000}`, then close 1012 | not acked | core |
 
@@ -156,7 +156,7 @@ characters.
 | `app_version` | `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$` |
 | `from.number` | `^[0-9A-Za-z+*#._-]{1,64}$` (an extension, a number or `anonymous`); `from.name` 1–80 characters, no control characters. The gateway makes both from whatever caller ID FreeSWITCH sends (below) |
 | ICE `urls` | `stun:`, `stuns:`, `turn:` or `turns:`, at most 256 characters; `username` and `credential` 1–128 printable ASCII |
-| feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`, `presence_stale` (P6c). A device ignores names it does not know |
+| feature names | `^[a-z][a-z0-9_]{0,31}$`. Known in v1: `hold`, `dtmf`, `transfer`, `park`, `presence`, `presence_stale` (P6c), `parked_party` (2026-12-20). A device ignores names it does not know |
 
 Integers follow JSON Schema: `40.0` is the integer 40. Lengths count characters (code points).
 

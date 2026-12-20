@@ -316,7 +316,7 @@ func TestWatchGetsTheSnapshotThenEachChange(t *testing.T) {
 	c := &clock{t: time.Date(2026, 12, 15, 14, 3, 11, 402e6, time.UTC)}
 	h, l := newHub(t, fast(), a, c.now)
 	w := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
-	snap, perr := h.Watch(context.Background(), w, false)
+	snap, perr := h.Watch(context.Background(), w, false, false)
 	if perr != nil {
 		t.Fatal(perr)
 	}
@@ -373,7 +373,7 @@ func TestParkedCalls(t *testing.T) {
 		{Slot: "99", LotKey: "*99"}, {Slot: "5905", LotKey: "*5905", Since: &ahead}}})
 	h, _ := newHub(t, fast(), a, c.now)
 	w := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
-	snap, _ := h.Watch(context.Background(), w, false)
+	snap, _ := h.Watch(context.Background(), w, false, false)
 	want := []protocol.ParkedCall{{Slot: "99", Since: "2026-12-15T14:00:00.000Z"}, {Slot: "5901", Since: protocol.Timestamp(time.Unix(early, 0))},
 		{Slot: "5905", Since: "2026-12-15T14:00:00.000Z"}, {Slot: "5910", Since: protocol.Timestamp(time.Unix(late, 0))}}
 	if fmt.Sprint(snap.Parked) != fmt.Sprint(want) {
@@ -402,6 +402,40 @@ func TestParkedCalls(t *testing.T) {
 	}
 }
 
+// The other party of a parked call goes only to a watch that asked for it (parties, feature parked_party): the snapshot and the changes
+// of a watch that did not are what they were before the field existed. Of two calls for one slot the earlier's party is kept, and a
+// change of party is a change of the list.
+func TestParkedParties(t *testing.T) {
+	a := newAgent()
+	c := &clock{t: time.Date(2026, 12, 15, 14, 0, 0, 0, time.UTC)}
+	early, late := int64(1765806000), int64(1765807000)
+	a.live(domainA, agentclient.Live{Registrations: reg("201"), Parked: []agentclient.Parked{
+		{Slot: "5901", LotKey: "*5901", Since: &late, Number: "9999", Name: "Later"},
+		{Slot: "5901", LotKey: "5901", Since: &early, Number: "5551234", Name: "Ada Park"},
+		{Slot: "5902", LotKey: "*5902", Since: &late, Number: "202"}}})
+	h, _ := newHub(t, fast(), a, c.now)
+	plain := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
+	asking := newDev(t, "11111111-1111-4000-8000-000000000002", domainA)
+	snap, _ := h.Watch(context.Background(), plain, false, false)
+	if snap.Parked[0].From != (protocol.Caller{}) || snap.Parked[1].From != (protocol.Caller{}) {
+		t.Fatalf("a watch that did not ask is told who is parked: %+v", snap.Parked)
+	}
+	snap, _ = h.Watch(context.Background(), asking, false, true)
+	if len(snap.Parked) != 2 || snap.Parked[0].From != (protocol.Caller{Number: "5551234", Name: "Ada Park"}) ||
+		snap.Parked[1].From != (protocol.Caller{Number: "202"}) {
+		t.Fatalf("parked: %+v", snap.Parked)
+	}
+	// A party that arrives later (the agent could not tell at first) is a change; each watch gets its own form of it.
+	a.live(domainA, agentclient.Live{Registrations: reg("201"), Parked: []agentclient.Parked{
+		{Slot: "5901", LotKey: "*5901", Since: &early, Number: "5551234", Name: "Ada Park"}, {Slot: "5902", LotKey: "*5902", Since: &late}}})
+	if m := plain.next(); len(m.Parked) != 2 || m.Parked[0].From != (protocol.Caller{}) {
+		t.Fatalf("plain: %+v", m)
+	}
+	if m := asking.next(); len(m.Parked) != 2 || m.Parked[0].From.Number != "5551234" || m.Parked[1].From != (protocol.Caller{}) {
+		t.Fatalf("asking: %+v", m)
+	}
+}
+
 // A watch that finds no poll waits for the first; one that finds the agent failing is refused with a retry, and the domain is still
 // polled for the retry.
 func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
@@ -412,7 +446,7 @@ func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
 	w := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
 	got := make(chan protocol.PresenceSnapshot)
 	go func() {
-		snap, perr := h.Watch(context.Background(), w, false)
+		snap, perr := h.Watch(context.Background(), w, false, false)
 		if perr != nil {
 			t.Error(perr)
 		}
@@ -440,7 +474,7 @@ func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
 	h2, l2 := newHub(t, cfg, a, nil)
 	wb := newDev(t, "22222222-1111-4000-8000-000000000002", domainB)
 	start := time.Now()
-	if _, perr := h2.Watch(context.Background(), wb, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable || perr.RetryAfterMS != 1500 ||
+	if _, perr := h2.Watch(context.Background(), wb, false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable || perr.RetryAfterMS != 1500 ||
 		time.Since(start) > time.Second {
 		t.Fatalf("%+v after %v", perr, time.Since(start))
 	}
@@ -454,7 +488,7 @@ func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
 	a.mu.Unlock()
 	eventually(t, "a poll stuck on the engine", func() bool { return a.running.Load() == 1 })
 	start = time.Now()
-	if _, perr := h2.Watch(context.Background(), wb, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable || time.Since(start) > time.Second {
+	if _, perr := h2.Watch(context.Background(), wb, false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable || time.Since(start) > time.Second {
 		t.Fatalf("%+v after %v", perr, time.Since(start))
 	}
 	a.mu.Lock()
@@ -465,7 +499,7 @@ func TestWatchBeforeAndWithoutAGoodPoll(t *testing.T) {
 	eventually(t, "polled on for the retry", func() bool { return a.count(domainB) > polls+2 })
 	a.live(domainB, agentclient.Live{Registrations: reg("301")})
 	eventually(t, "a good poll", func() bool { return h2.Status().LastPollOK != nil })
-	if snap, perr := h2.Watch(context.Background(), wb, false); perr != nil || states(snap.States) != "301=available" {
+	if snap, perr := h2.Watch(context.Background(), wb, false, false); perr != nil || states(snap.States) != "301=available" {
 		t.Fatalf("the retry: %+v %+v", snap, perr)
 	}
 	// The failures were logged once, then the recovery.
@@ -485,14 +519,14 @@ func TestWatchGivesUp(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		cancel()
 	}()
-	if _, perr := h.Watch(ctx, w, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
+	if _, perr := h.Watch(ctx, w, false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
 		t.Fatalf("%+v", perr)
 	}
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		w.cancel()
 	}()
-	if _, perr := h.Watch(context.Background(), w, false); perr == nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr == nil {
 		t.Fatal("a closed session's watch")
 	}
 	// A cold domain whose first poll does not finish within FirstWait: refused after it, no later.
@@ -500,7 +534,7 @@ func TestWatchGivesUp(t *testing.T) {
 	cfg.FirstWait = 30 * time.Millisecond
 	h2, _ := newHub(t, cfg, a, nil)
 	start := time.Now()
-	if _, perr := h2.Watch(context.Background(), newDev(t, "d2", domainB), false); perr == nil || perr.Code != protocol.ErrEngineUnavailable ||
+	if _, perr := h2.Watch(context.Background(), newDev(t, "d2", domainB), false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable ||
 		time.Since(start) < cfg.FirstWait || time.Since(start) > time.Second {
 		t.Fatalf("%+v after %v", perr, time.Since(start))
 	}
@@ -520,7 +554,7 @@ func TestFailingPolls(t *testing.T) {
 	cfg.Stale, cfg.FirstWait = 30*time.Second, 20*time.Millisecond
 	h, l := newHub(t, cfg, a, c.now)
 	w := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
-	if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	ok := h.Status().LastPollOK
@@ -542,7 +576,7 @@ func TestFailingPolls(t *testing.T) {
 	}
 	// Stale: a new watcher is refused; the one watching stays.
 	w2 := newDev(t, "22222222-1111-4000-8000-000000000002", domainA)
-	if _, perr := h.Watch(context.Background(), w2, false); perr == nil {
+	if _, perr := h.Watch(context.Background(), w2, false, false); perr == nil {
 		t.Fatal("a stale domain was served")
 	}
 	if h.Status().Watchers != 1 {
@@ -562,7 +596,7 @@ func TestWatchEnds(t *testing.T) {
 	h, _ := newHub(t, fast(), a, nil)
 	watch := func(device string) *dev {
 		w := newDev(t, device, domainA)
-		if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+		if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 			t.Fatal(perr)
 		}
 		return w
@@ -592,7 +626,7 @@ func TestWatchEnds(t *testing.T) {
 	// A signed-out session may not watch.
 	w := newDev(t, "d7", domainA)
 	w.revoked.Store(true)
-	if _, perr := h.Watch(context.Background(), w, false); perr == nil || perr.Code != protocol.ErrNotAllowed {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr == nil || perr.Code != protocol.ErrNotAllowed {
 		t.Fatalf("%+v", perr)
 	}
 }
@@ -604,7 +638,7 @@ func TestWatchAgain(t *testing.T) {
 	h, _ := newHub(t, fast(), a, nil)
 	w := newDev(t, "d1", domainA)
 	for range 2 {
-		if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+		if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 			t.Fatal(perr)
 		}
 	}
@@ -630,7 +664,7 @@ func TestPollingFollowsWatchers(t *testing.T) {
 	var ws []*dev
 	for i := range 20 {
 		w := newDev(t, fmt.Sprint("d", i), domainA)
-		if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+		if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 			t.Fatal(perr)
 		}
 		ws = append(ws, w)
@@ -653,7 +687,7 @@ func TestPollingFollowsWatchers(t *testing.T) {
 	if a.count(domainA) != n {
 		t.Fatal("polled with nobody watching")
 	}
-	if _, perr := h.Watch(context.Background(), ws[0], false); perr != nil {
+	if _, perr := h.Watch(context.Background(), ws[0], false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	if a.count(domainA) == n {
@@ -672,9 +706,9 @@ func TestDomainsApart(t *testing.T) {
 	cfg.Concurrent = 1
 	h, _ := newHub(t, cfg, a, nil)
 	wa, wb, wc := newDev(t, "da", domainA), newDev(t, "db", domainB), newDev(t, "dc", "c1.vox.test")
-	sa, _ := h.Watch(context.Background(), wa, false)
-	sb, _ := h.Watch(context.Background(), wb, false)
-	h.Watch(context.Background(), wc, false)
+	sa, _ := h.Watch(context.Background(), wa, false, false)
+	sb, _ := h.Watch(context.Background(), wb, false, false)
+	h.Watch(context.Background(), wc, false, false)
 	if states(sa.States) != "201=available" || states(sb.States) != "201=available 202=available" {
 		t.Fatalf("%+v %+v", sa, sb)
 	}
@@ -699,7 +733,7 @@ func TestLargeDomain(t *testing.T) {
 	a.live(domainA, agentclient.Live{Registrations: reg(exts...)})
 	h, l := newHub(t, fast(), a, nil)
 	w := newDev(t, "d1", domainA)
-	snap, perr := h.Watch(context.Background(), w, false)
+	snap, perr := h.Watch(context.Background(), w, false, false)
 	if perr != nil || len(snap.States) != SnapshotMax || snap.States[0].Extension != "10000" {
 		t.Fatalf("%d states, %+v", len(snap.States), perr)
 	}
@@ -730,7 +764,7 @@ func TestSlowWatcherGetsMergedChanges(t *testing.T) {
 	h, _ := newHub(t, fast(), a, nil)
 	w := newDev(t, "d1", domainA)
 	w.block = make(chan struct{})
-	if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	a.live(domainA, agentclient.Live{Registrations: reg("201")})
@@ -753,7 +787,7 @@ func TestClose(t *testing.T) {
 	a.live(domainA, agentclient.Live{Registrations: reg("201")})
 	h := New(Config{Poll: 5 * time.Millisecond}, Deps{Agent: a})
 	w := newDev(t, "d1", domainA)
-	if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	h.Close()
@@ -765,7 +799,7 @@ func TestClose(t *testing.T) {
 	if a.count(domainA) != n {
 		t.Fatal("polled after Close")
 	}
-	if _, perr := h.Watch(context.Background(), w, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
 		t.Fatalf("%+v", perr)
 	}
 }
@@ -792,7 +826,7 @@ func TestCloseWhilePolling(t *testing.T) {
 	done := make(chan struct{})
 	for _, d := range []string{domainA, domainB} {
 		go func() {
-			h.Watch(context.Background(), newDev(t, "d-"+d, d), false)
+			h.Watch(context.Background(), newDev(t, "d-"+d, d), false, false)
 			done <- struct{}{}
 		}()
 	}
@@ -817,7 +851,7 @@ func TestUnwatchWaitsForTheMessageUnderWay(t *testing.T) {
 	h, _ := newHub(t, fast(), a, nil)
 	w := newDev(t, "d1", domainA)
 	w.block = make(chan struct{})
-	if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	<-w.sending // the sender waits in its first Send
@@ -843,7 +877,7 @@ func TestUnwatchWaitsForTheMessageUnderWay(t *testing.T) {
 	w2 := newDev(t, "d2", domainA)
 	w2.block = make(chan struct{})
 	defer close(w2.block)
-	if _, perr := h.Watch(context.Background(), w2, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w2, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	<-w2.sending
@@ -860,7 +894,7 @@ func TestWatchAgainWaitsForTheOldWatchsMessage(t *testing.T) {
 	h, _ := newHub(t, fast(), a, nil)
 	w := newDev(t, "d1", domainA)
 	w.block = make(chan struct{})
-	if _, perr := h.Watch(context.Background(), w, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	a.live(domainA, agentclient.Live{Registrations: reg("201", "202"), Channels: []agentclient.Channel{leg("202", "outbound", "RINGING", 0)}})
@@ -877,7 +911,7 @@ func TestWatchAgainWaitsForTheOldWatchsMessage(t *testing.T) {
 	}
 	got := make(chan watched)
 	go func() {
-		snap, perr := h.Watch(context.Background(), w, false)
+		snap, perr := h.Watch(context.Background(), w, false, false)
 		if perr != nil {
 			t.Error(perr)
 		}
@@ -902,7 +936,7 @@ func TestWatchAgainWaitsForTheOldWatchsMessage(t *testing.T) {
 	eventually(t, "the next message under way", func() bool { return len(w.sending) > 0 })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, perr := h.Watch(ctx, w, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
+	if _, perr := h.Watch(ctx, w, false, false); perr == nil || perr.Code != protocol.ErrEngineUnavailable {
 		t.Fatalf("%+v", perr)
 	}
 }
@@ -938,12 +972,12 @@ func TestSignOutDuringAWatchLeavesNoWatcher(t *testing.T) {
 	a.live(domainA, agentclient.Live{Registrations: reg("201", "202")})
 	h, _ := newHub(t, fast(), a, nil)
 	warm := newDev(t, "d0", domainA)
-	if _, perr := h.Watch(context.Background(), warm, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), warm, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	h.Unwatch(context.Background(), warm)
 	w := &revokingDev{dev: newDev(t, "d1", domainA), h: h}
-	h.Watch(context.Background(), w, false)
+	h.Watch(context.Background(), w, false, false)
 	eventually(t, "no watcher left", func() bool { return h.Status().Watchers == 0 })
 	time.Sleep(30 * time.Millisecond)
 	if h.Status().Watchers != 0 {
@@ -995,10 +1029,10 @@ func TestStaleStatesAreToldToAWatchThatAsked(t *testing.T) {
 	cfg.Stale = 30 * time.Second
 	h, l := newHub(t, cfg, a, c.now)
 	asked, plain := newDev(t, "11111111-1111-4000-8000-000000000001", domainA), newDev(t, "22222222-1111-4000-8000-000000000002", domainA)
-	if _, perr := h.Watch(context.Background(), asked, true); perr != nil {
+	if _, perr := h.Watch(context.Background(), asked, true, false); perr != nil {
 		t.Fatal(perr)
 	}
-	if _, perr := h.Watch(context.Background(), plain, false); perr != nil {
+	if _, perr := h.Watch(context.Background(), plain, false, false); perr != nil {
 		t.Fatal(perr)
 	}
 	failing := func() {
@@ -1045,7 +1079,7 @@ func TestStaleStatesAreToldToAWatchThatAsked(t *testing.T) {
 	plain.quiet(30 * time.Millisecond)
 	// A new watch is served again, and asking changes nothing for a domain that is current.
 	late := newDev(t, "33333333-1111-4000-8000-000000000003", domainA)
-	if snap, perr := h.Watch(context.Background(), late, true); perr != nil || states(snap.States) != "201=available 202=offline" {
+	if snap, perr := h.Watch(context.Background(), late, true, false); perr != nil || states(snap.States) != "201=available 202=offline" {
 		t.Fatalf("%+v %+v", snap, perr)
 	}
 	late.quiet(30 * time.Millisecond)
@@ -1061,7 +1095,7 @@ func TestStaleAndCurrentAgainBeforeTheSenderWokeIsOnlyTheChanges(t *testing.T) {
 	cfg.Stale = 30 * time.Second
 	h, l := newHub(t, cfg, a, c.now)
 	w := newDev(t, "11111111-1111-4000-8000-000000000001", domainA)
-	if _, perr := h.Watch(context.Background(), w, true); perr != nil {
+	if _, perr := h.Watch(context.Background(), w, true, false); perr != nil {
 		t.Fatal(perr)
 	}
 	release := w.hold()
@@ -1083,7 +1117,7 @@ func TestStaleAndCurrentAgainBeforeTheSenderWokeIsOnlyTheChanges(t *testing.T) {
 }
 
 func TestFeatures(t *testing.T) {
-	if got := fmt.Sprint(Features()); got != "[presence presence_stale]" {
+	if got := fmt.Sprint(Features()); got != "[presence presence_stale parked_party]" {
 		t.Fatal(got)
 	}
 }
