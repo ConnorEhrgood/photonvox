@@ -2,10 +2,10 @@
 
 import React, { useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { useHub, useSnapshot } from '../calling/HubProvider'
+import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
-import { outcomeText } from '../ui/text'
+import { ago, outcomeText, partyText } from '../ui/text'
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const
 
@@ -22,6 +22,7 @@ export function Keypad({ onKey }: { onKey: (k: string) => void }): React.JSX.Ele
 export function DialerScreen({ initial = '', onCalled }: { initial?: string; onCalled?: () => void }): React.JSX.Element {
   const hub = useHub()
   const snap = useSnapshot()
+  const now = useNow(snap.presence.parked.length > 0) // the "parked 3 min ago" lines tick
   const t = useTheme()
   const [number, setNumber] = useState(initial)
   const [message, setMessage] = useState('')
@@ -63,7 +64,10 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
           <Text style={{ color: t.text, fontWeight: '600', fontSize: 16 }}>Parked calls</Text>
           {snap.presence.parked.map((p) => (
             <View key={p.slot} style={styles.row}>
-              <Body style={styles.flex}>{`Slot ${p.slot}`}</Body>
+              <View style={styles.flex}>
+                <Body>{`Slot ${p.slot}`}</Body>
+                <Body sub>{[snap.parkedHere[p.slot] === undefined ? '' : partyText(snap.parkedHere[p.slot] as never), ago(p.since, now) === '' ? '' : `parked ${ago(p.since, now)}`].filter((x) => x !== '').join(' · ')}</Body>
+              </View>
               <Button
                 label="Pick up"
                 accessibilityLabel={`Pick up slot ${p.slot}`}

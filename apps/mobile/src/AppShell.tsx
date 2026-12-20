@@ -13,9 +13,10 @@ import { PairScreen } from './screens/PairScreen'
 import { PeopleScreen } from './screens/PeopleScreen'
 import { RecentsScreen } from './screens/RecentsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
-import { Button } from './ui/kit'
+import { Banner, Button } from './ui/kit'
 import { useInsets } from './ui/insets'
 import { useTheme } from './ui/theme'
+import { partyText } from './ui/text'
 
 type Tab = 'dialer' | 'recents' | 'people' | 'settings'
 const TABS: Array<{ id: Tab; label: string }> = [
@@ -93,6 +94,11 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
     const back = (): void => setAdding(false)
     body = (
       <View style={styles.flex}>
+        {snap.lastPark !== undefined && (
+          <Banner tone="info">
+            {snap.lastPark.slot === null ? 'The call is parked.' : `${partyText(snap.lastPark)} is parked in slot ${snap.lastPark.slot}. Pick it up from the dialer.`}
+          </Banner>
+        )}
         <View style={styles.flex}>
           {(tab === 'dialer' || tab === 'people') && <PresenceWatch />}
           {tab === 'dialer' && <DialerScreen onCalled={back} />}

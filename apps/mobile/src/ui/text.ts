@@ -49,3 +49,18 @@ export function clock(ms: number): string {
 }
 
 export type { PairInputError }
+
+/** How long ago something was, in words ("just now", "3 min ago", "2 h ago"). `since` is an ISO time; an unreadable one gives ''. */
+export function ago(since: string, now: number): string {
+  const t = Date.parse(since)
+  if (Number.isNaN(t)) return ''
+  const s = Math.max(0, Math.floor((now - t) / 1000))
+  if (s < 45) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min ago`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`
+}
+
+/** A party as the person reads it: "Ada Park (201)", or just the number. */
+export const partyText = (p: { number: string; name?: string }): string => (p.name !== undefined && p.name !== '' ? `${p.name} (${p.number})` : p.number)

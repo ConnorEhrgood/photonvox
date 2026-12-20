@@ -56,6 +56,19 @@ export interface Banner {
   text: string
 }
 
+/** The other party of a call this phone parked: what the parked-calls list and the picked-up call are labelled with. */
+export interface ParkedParty {
+  number: string
+  name?: string
+}
+
+/** The park that just happened on this phone (the call is over, so the person is told where it went). */
+export interface LastPark extends ParkedParty {
+  /** null: the gateway could not say. */
+  slot: string | null
+  at: number
+}
+
 export interface HubSnapshot {
   phase: Phase
   config: AppConfig | undefined
@@ -69,6 +82,9 @@ export interface HubSnapshot {
   /** The newest notice of each call (live or ended). */
   notices: Readonly<Record<string, Notice>>
   recents: readonly RecentEntry[]
+  /** slot -> the party of a call this phone parked there (only what this phone knows; a colleague's park has no entry). */
+  parkedHere: Readonly<Record<string, ParkedParty>>
+  lastPark: LastPark | undefined
   presence: PresenceView
   audio: AudioRoutes
   tone: Tone
@@ -102,6 +118,8 @@ export interface HubDeps {
   deviceTimeoutMs?: number
 }
 
+/** How long the "parked in slot" line stays up. */
+const PARK_LINE_MS = 15_000
 const EMPTY_PRESENCE: PresenceView = { status: 'off', states: {}, parked: [] }
 /** Engine states in which the call has been answered. */
 const ANSWERED: ReadonlySet<string> = new Set(['active', 'holding', 'held', 'resuming', 'transferring', 'parking'])
@@ -181,6 +199,13 @@ export class CallingHub {
   private readonly told = new Map<string, TelecomState>()
   private readonly times = new Map<string, CallTimes>()
   private readonly notices = new Map<string, Notice>()
+  private readonly parkedHere = new Map<string, ParkedParty>()
+  /** Calls whose party is not what the engine knows (a pickup is a call to a slot): call id -> the parked party. */
+  private readonly labels = new Map<string, ParkedParty>()
+  /** A pickup being placed: the engine's call to this slot gets the party's label as soon as it exists. */
+  private pickingUp: { slot: string; party: ParkedParty } | undefined
+  private lastPark: LastPark | undefined
+  private parkTimer: unknown
   private readonly consults = new Map<string, string>()
   private readonly handoffs: RecentEntry[] = []
   private readonly device: DeviceState = { ...BROWSER_DEVICE }
@@ -213,7 +238,7 @@ export class CallingHub {
     this.keyMaker = keystoreKeyMaker(this.native.keystore)
     this.keyStore = deviceKeyStore(this.native.secureStore, this.native.keystore)
     this.snap = {
-      phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [],
+      phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [], parkedHere: {}, lastPark: undefined,
       presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
       micDenied: false, banner: undefined, busy: false,
     }
@@ -233,11 +258,13 @@ export class CallingHub {
 
   private publish(patch: Partial<HubSnapshot> = {}): void {
     const s = this.session
-    const calls = s === undefined ? [] : s.engine.list()
+    const calls = s === undefined ? [] : s.engine.list().map((c) => this.labelled(c))
     this.snap = {
       ...this.snap,
       ...patch,
       calls,
+      parkedHere: Object.fromEntries(this.parkedHere),
+      lastPark: this.lastPark,
       times: Object.fromEntries(this.times),
       consults: Object.fromEntries(this.consults),
       notices: Object.fromEntries(this.notices),
@@ -468,11 +495,12 @@ export class CallingHub {
         },
         notice: (id, n) => {
           this.notices.set(id, n)
+          if (n.code === 'parked') this.rememberPark(session, id, n.slot ?? null)
           this.publish()
         },
         wipe: () => void this.wipe({ kind: 'signed_out', text: 'This phone was signed out of PhotonVox by your admin. Pair it again to use it.' }),
       }),
-      presence.on({ presence: () => this.publish() }),
+      presence.on({ presence: () => { this.prunePark(presence.view()); this.publish() } }),
     )
     if (this.watching > 0) presence.watch()
     if (this.visible || this.snap.stayConnected) client.start()
@@ -509,15 +537,24 @@ export class CallingHub {
 
   // ---- calls: what the engine says ----
 
-  private onCalls(s: Session, calls: readonly CallView[]): void {
+  /** `c` as the person knows it: a call picked up from a slot carries the parked party, not the slot. */
+  private labelled(c: CallView): CallView {
+    const p = this.pickingUp
+    if (p !== undefined && !this.labels.has(c.id) && c.direction === 'out' && !c.emergency && c.remote.number === p.slot) this.labels.set(c.id, p.party)
+    const l = this.labels.get(c.id)
+    return l === undefined ? c : { ...c, remote: { number: l.number, ...(l.name === undefined ? {} : { name: l.name }) } }
+  }
+
+  private onCalls(s: Session, rawCalls: readonly CallView[]): void {
     if (s !== this.session) return
+    const calls = rawCalls.map((c) => this.labelled(c))
     const now = this.d.clock.now()
     for (const c of calls) {
       const t = this.times.get(c.id) ?? { startedAt: now }
       if (t.answeredAt === undefined && ANSWERED.has(c.state)) t.answeredAt = now
       this.times.set(c.id, t)
     }
-    const history = s.engine.history()
+    const history = s.engine.history().map((c) => this.labelled(c))
     for (const h of history) {
       const t = this.times.get(h.id)
       if (t !== undefined) t.endedAt ??= now
@@ -525,7 +562,7 @@ export class CallingHub {
     this.syncTelecom(s, calls, history)
     this.applyEarly(s, calls)
     const kept = new Set([...calls, ...history].map((c) => c.id))
-    for (const m of [this.times, this.notices] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
+    for (const m of [this.times, this.notices, this.labels] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
     for (const [consult, original] of [...this.consults]) if (!live.has(consult) || !live.has(original)) this.consults.delete(consult)
     this.publish()
@@ -850,11 +887,47 @@ export class CallingHub {
     return e === undefined ? false : this.ok(e.park(id))
   }
 
-  /** Picks up the call parked in `slot`. */
+  /** The call `id` just ended as parked (in `slot`): the person is told where it went, and the slot remembers who is in it. */
+  private rememberPark(s: Session, id: string, slot: string | null): void {
+    const h = s.engine.history().find((c) => c.id === id) ?? s.engine.list().find((c) => c.id === id)
+    if (h === undefined) return
+    const c = this.labelled(h)
+    const party: ParkedParty = { number: c.remote.number, ...(c.remote.name === undefined || c.remote.name === '' ? {} : { name: c.remote.name }) }
+    if (slot !== null) this.parkedHere.set(slot, party)
+    const at = this.d.clock.now()
+    this.lastPark = { ...party, slot, at }
+    this.d.clock.clearTimeout(this.parkTimer)
+    this.parkTimer = this.d.clock.setTimeout(() => {
+      if (this.lastPark?.at === at) this.dismissPark()
+    }, PARK_LINE_MS)
+  }
+
+  /** A slot the phone system no longer lists is empty (picked up, or hung up): what was remembered of it goes. Only a live list says so. */
+  private prunePark(v: PresenceView): void {
+    if (v.status !== 'live') return
+    const listed = new Set(v.parked.map((p) => p.slot))
+    for (const slot of [...this.parkedHere.keys()]) if (!listed.has(slot)) this.parkedHere.delete(slot)
+  }
+
+  /** The "parked" line is done with (it shows for a while, or until the person dismisses it). */
+  dismissPark(): void {
+    this.lastPark = undefined
+    this.publish()
+  }
+
+  /** Picks up the call parked in `slot`. The call carries the party this phone knows to be in it. */
   pickup(slot: string): DialOutcome {
     const e = this.session?.engine
     if (e === undefined) return { kind: 'refused', reason: 'not_paired' }
-    const r = e.pickup(slot)
+    const party = this.parkedHere.get(slot)
+    this.pickingUp = party === undefined ? undefined : { slot, party }
+    let r: ReturnType<typeof e.pickup>
+    try {
+      r = e.pickup(slot)
+    } finally {
+      this.pickingUp = undefined
+    }
+    if (r.ok && 'call' in r && party !== undefined) this.labels.set(r.call, party)
     this.publish()
     return r.ok && 'call' in r ? { kind: 'call', id: r.call } : { kind: 'refused', reason: r.ok ? 'invalid' : refusal(r.reason) }
   }
@@ -1071,7 +1144,8 @@ export class CallingHub {
 
   private recents(): RecentEntry[] {
     const s = this.session
-    const done = (s?.engine.history() ?? []).map((h): RecentEntry => {
+    const done = (s?.engine.history() ?? []).map((raw): RecentEntry => {
+      const h = this.labelled(raw)
       const t = this.times.get(h.id)
       const answered = t?.answeredAt !== undefined
       const outcome: RecentEntry['outcome'] = answered

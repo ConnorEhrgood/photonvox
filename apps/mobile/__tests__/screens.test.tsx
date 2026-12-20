@@ -360,6 +360,49 @@ describe('the call in progress', () => {
     expect(h.hub.snapshot().notices[h.hub.snapshot().recents[0]?.id as string]).toEqual({ code: 'parked', slot: '5901' })
   })
 
+  test('after Park the person is told where the call went, for a while', async () => {
+    const h = await mounted({ script: { answer: (m) => (m.type === 'park' ? { slot: '5901' } : undefined) } })
+    await inCall(h, '202')
+    await press(h, 'Park')
+    await act(async () => {
+      h.gw.send('bye', { call_id: h.hub.snapshot().calls[0]?.id as string, reason: 'transferred' })
+      await h.settle()
+    })
+    expect(screen.getByText('202 is parked in slot 5901. Pick it up from the dialer.')).toBeTruthy()
+    await act(async () => h.clock.advance(15_100))
+    expect(screen.queryByText(/is parked in slot/)).toBeNull()
+  })
+
+  test('a parked call is listed with who and when, and picking it up is labelled with who, not the slot', async () => {
+    const since = new Date(Date.now() - 3 * 60_000).toISOString()
+    const h = await mounted({
+      script: { answer: (m) => (m.type === 'park' ? { slot: '5901' } : m.type === 'presence_watch' ? { states: [], parked: [{ slot: '5901', since }] } : undefined) },
+    })
+    await inCall(h, '202')
+    await press(h, 'Park')
+    await act(async () => {
+      h.gw.send('bye', { call_id: h.hub.snapshot().calls[0]?.id as string, reason: 'transferred' })
+      await h.settle()
+    })
+    expect(screen.getByText('Slot 5901')).toBeTruthy()
+    expect(screen.getByText('202 · parked 3 min ago')).toBeTruthy()
+    await press(h, 'Pick up slot 5901')
+    expect(h.gw.last('pickup')).toMatchObject({ slot: '5901' })
+    expect(h.hub.snapshot().calls[0]?.remote.number).toBe('202')
+    expect(h.hub.snapshot().recents.some((r) => r.number === '5901')).toBe(false)
+  })
+
+  test('a call parked by someone else is listed by slot and age only, and picked up under its slot', async () => {
+    const since = new Date(Date.now() - 2 * 3600_000).toISOString()
+    const h = await mounted({ script: { answer: (m) => (m.type === 'presence_watch' ? { states: [], parked: [{ slot: '5902', since }] } : undefined) } })
+    await act(async () => {
+      await h.settle()
+    })
+    expect(screen.getByText('parked 2 h ago')).toBeTruthy()
+    await press(h, 'Pick up slot 5902')
+    expect(h.hub.snapshot().calls[0]?.remote.number).toBe('5902')
+  })
+
   test('Hang up ends it and the app goes back to the tabs', async () => {
     const h = await mounted()
     await inCall(h)
