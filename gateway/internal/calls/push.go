@@ -97,7 +97,6 @@ func (e *Engine) incomingPushed(in *sipua.Incoming, v registry.View, target push
 	if s != nil {
 		e.ringSession(s, c, offer, from)
 	} else {
-		e.heldCalls.Add(1)
 		e.logCall("held for a push", "call_held", c, "from", from.Number, "push_ref", target.Push.Token.Hash())
 		go e.pushRing(c)
 	}
@@ -208,6 +207,7 @@ func (e *Engine) SyncPush(domain string) {
 		}
 		if dev.session == nil {
 			dev.bindView(v)
+			dev.revoked = false // the registry holds it active (a domain dropped and pushed back, say): a mark from before is out of date
 		}
 		e.mu.Unlock()
 		e.reconcile(v.Device.ID)

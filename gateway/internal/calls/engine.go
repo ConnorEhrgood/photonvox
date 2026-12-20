@@ -128,8 +128,8 @@ type Engine struct {
 	// for a device connecting (or being signed out) in that gap.
 	pushLanding func()
 
-	answered, failed, canceled         atomic.Int64
-	heldCalls, claimedCalls, unclaimed atomic.Int64 // calls held for a push, handed to a connecting session, and ended with none ever holding them
+	answered, failed, canceled atomic.Int64
+	claimedCalls, unclaimed    atomic.Int64 // calls held for a push and handed to a connecting session, and held calls that ended with none ever holding them
 }
 
 // device is the engine's record of a device. Its id never changes; every other field is guarded by the engine's lock (the domain, user,

@@ -97,6 +97,20 @@ def test_the_registry_samples_follow_the_plans_rules():
     assert reg["devices"][0]["id"] == CALLING["signatures"][0]["fields"]["device_id"]
 
 
+def test_the_push_sample_wakes_exactly_the_devices_that_carry_a_token_and_no_tombstone():
+    """A3 (D14): wake fcm comes with push {kind, token}, wake none never does, a tombstone has neither; the token is a test string; no other
+    sample or invalid case holds a token the schema accepts (the invalid cases are what it refuses)."""
+    reg = load(ROOT / "samples/registry.3.json")
+    active = [d for d in reg["devices"] if d["state"] == "active"]
+    assert [d["wake"] for d in active] == ["fcm", "none"]
+    assert all(("push" in d) == (d["wake"] == "fcm") for d in active)
+    assert all("wake" not in d and "push" not in d for d in reg["devices"] if d["state"] == "signed_out")
+    assert active[0]["push"]["token"].startswith("TESTONLY-") and active[0]["platform"] == "android"
+    assert {d["wake"] for p in SAMPLES if p.stem.startswith("registry") for d in load(p)["devices"] if d["state"] == "active"} == {"none", "fcm"}
+    status = load(ROOT / "samples/status.3.json")
+    assert set(status["push"]) == {"enabled", "sent", "canceled", "failed", "retried", "invalid_tokens", "claimed", "unclaimed"}
+
+
 # ---- rules the schema cannot hold (README "Rules across fields"; semantic/) ----
 
 SEMANTIC = sorted((ROOT / "semantic").glob("*.json"))
