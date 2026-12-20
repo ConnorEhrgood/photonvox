@@ -17,7 +17,7 @@ import com.photonind.vox.MainActivity
  * phoneCall in the manifest). Started for a call and for the demo's "stay connected" mode, by [ForegroundController]. Starting it again
  * updates the notification and retries the microphone type, which Android 14 allows only while the app is in front.
  */
-class PhotonForegroundService : Service() {
+open class PhotonForegroundService : Service() {
   companion object {
     const val ACTION_START = "com.photonind.vox.FOREGROUND_START"
     const val EXTRA_TITLE = "title"
@@ -33,15 +33,28 @@ class PhotonForegroundService : Service() {
     // Always call startForeground: a service started with startForegroundService must, within seconds, whatever the intent says.
     val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "PhotonVox"
     val text = intent?.getStringExtra(EXTRA_TEXT)?.takeIf { it.isNotBlank() } ?: "Connected for calls"
-    if (!promote(notification(title, text))) stopSelf(startId)
+    if (!promote(notification(title, text))) {
+      // The system refused every type, so the process is not pinned and "stay connected" is not true: take it back (it must not keep
+      // asking the system for a service it will not run), then stop.
+      Log.w(TAG, "no foreground type accepted; stopping")
+      ForegroundController.serviceRefused()
+      stopSelf(startId)
+    }
     return START_NOT_STICKY
+  }
+
+  /** The one call to the system, so a test can play a system that refuses. */
+  protected open fun enterForeground(types: Int, n: Notification) {
+    if (types == 0) startForeground(NOTIFICATION_ID, n) else startForeground(NOTIFICATION_ID, n, types)
   }
 
   private fun promote(n: Notification): Boolean {
     val mic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    for (types in ForegroundTypes.attempts(Build.VERSION.SDK_INT, mic)) {
+    // Last resort: the manifest's own types (0 = the two-argument call), in case a narrower list was what the system disliked.
+    val attempts = ForegroundTypes.attempts(Build.VERSION.SDK_INT, mic).let { if (0 in it) it else it + 0 }
+    for (types in attempts) {
       try {
-        if (types == 0) startForeground(NOTIFICATION_ID, n) else startForeground(NOTIFICATION_ID, n, types)
+        enterForeground(types, n)
         return true
       } catch (e: Exception) {
         // A microphone service the system will not start now (the app is in the background), or a missing grant: try the next type.

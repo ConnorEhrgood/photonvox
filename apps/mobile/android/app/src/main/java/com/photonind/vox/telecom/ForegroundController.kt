@@ -31,6 +31,11 @@ object ForegroundController {
     }
   }
 
+  /** The service ran and the system accepted no foreground type: "stay connected" is not in force (calls still count, they may retry). */
+  fun serviceRefused() {
+    policy.stayConnected(false)
+  }
+
   fun stopStaying(ctx: Context) {
     if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) stop(ctx)
   }

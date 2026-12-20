@@ -145,7 +145,10 @@ class TelecomFlowTest {
   @Test
   fun theAnswerActionOpensTheActivityWhichTellsJs() {
     incoming(CallInfo("c3", "203", "Ben"))
-    val intent = IncomingCallNotifier.answerIntent(app, "c3")
+    // the Answer intent the notification itself holds (it carries the call's token)
+    val intent = shadowOf(shadowOf(nm).allNotifications[0].actions.map { it.actionIntent }.first {
+      shadowOf(it).savedIntent.getStringExtra(IncomingCallNotifier.EXTRA_ACTION) == IncomingCallNotifier.ACTION_ANSWER
+    }).savedIntent
     controller.handleIntent(intent)
     assertEquals(listOf("PVTelecom.answer"), names())
     assertNull(intent.getStringExtra(IncomingCallNotifier.EXTRA_ACTION)) // consumed: a recreated activity does not answer twice

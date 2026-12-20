@@ -12,7 +12,8 @@ import com.photonind.vox.telecom.TelecomController
  * What the app does with an FCM data message (docs/A3-ANDROID.md, PVPush), called from PhotonMessagingService on FCM's high-priority
  * wake. Every message goes to JS. A call push also keeps the process alive (the foreground service) and, when JS is not running,
  * reports the call to Telecom itself (the incoming-call screen must show within seconds) and boots JS through a headless task so the
- * engine can connect and claim the call. When JS is running it decides, and reports the call itself.
+ * engine can connect and claim the call. When JS is running it decides, and reports the call itself. A cancel push (the caller hung up,
+ * or another device answered) ends a call that is still ringing here without waiting for JS, which may not be connected.
  */
 object PushHandler {
   private const val TAG = "PVPush"
@@ -25,10 +26,37 @@ object PushHandler {
   /** How long a call push pins the process when JS is already running and will take the call itself. */
   const val PIN_MS = 30_000L
 
-  fun onMessage(context: Context, data: Map<String, String>) {
+  /** Cancelled call ids, newest last: FCM does not keep order, so a cancel can beat its own call push, which must then not ring. */
+  private const val CANCELLED_TTL_MS = 120_000L
+  private val cancelled = object : LinkedHashMap<String, Long>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 32
+  }
+
+  private fun rememberCancelled(id: String, now: Long) = synchronized(cancelled) { cancelled[id] = now }
+
+  private fun wasCancelled(id: String, now: Long): Boolean = synchronized(cancelled) {
+    val at = cancelled[id] ?: return false
+    now - at < CANCELLED_TTL_MS
+  }
+
+  /** Tests only. */
+  fun resetForTest() = synchronized(cancelled) { cancelled.clear() }
+
+  fun onMessage(context: Context, data: Map<String, String>, now: Long = System.currentTimeMillis()) {
     val jsWasRunning = PushEvents.jsRunning()
     PushEvents.message(data)
+    val cancelId = PushPayload.parseCancel(data)
+    if (cancelId != null) {
+      rememberCancelled(cancelId, now)
+      try {
+        TelecomController.get(context).cancelRinging(cancelId, "remote")
+      } catch (e: Exception) {
+        Log.w(TAG, "could not end the cancelled call: ${e.javaClass.simpleName}")
+      }
+      return
+    }
     val call = PushPayload.parse(data) ?: return
+    if (wasCancelled(call.callId, now)) return // its cancel came first: nothing to ring
     if (jsWasRunning) {
       // JS decides (call waiting, do not disturb, the engine's own rules) and reports the call itself; until it has, keep the process.
       ForegroundController.pin(context, PIN_MS)
