@@ -55,7 +55,7 @@ apps/mobile/
       telecom/ push/                  the ConnectionService, Connection, controller, foreground service; the FCM service, push handler
     app/src/firebase/ | nofirebase/   PhotonMessagingService.kt, the one source set Gradle picks
     app/src/debug/                    cleartext network security config (debug builds only)
-    app/src/test/                     Robolectric JVM tests (StubModulesTest)
+    app/src/test/                     Robolectric and JUnit tests (Keystore, SecureStore, Socket, SpkiPins, Telecom*, DeviceAndPush, Hardening)
 ```
 
 `@photonvox/calling` is read from `../../packages/calling/src/core` (no DOM, no Node, no runtime dependencies; it compiles under the
@@ -113,10 +113,11 @@ Events: `open {socketId, protocol}`, `message {socketId, text}`, `close {socketI
 `open()` resolves at once with the id, before the handshake; the outcome is an `open` event, or `error` then `close` 1006. Events can beat
 the promise to JS, so a listener keeps events for ids it does not know yet (`pvSocketTransport` does). **TLS:** no pins means normal
 verification (system roots, host name). With pins (standard base64 SHA-256 of a certificate's SPKI, OkHttp's `sha256/` form) the handshake
-succeeds only if some certificate in the server's chain matches one; roots and host name are then not consulted (the staging gateway is
-self-signed; the connect signature binds the host, A1-PLAN D9). Kotlin: `open(url: String, subprotocols: ReadableArray, spkiPinsBase64:
-ReadableArray, headers: ReadableMap, promise)`, `send(socketId: Double, text: String, promise)`, `close(socketId: Double, code: Double,
-reason: String, promise)`. `pvSocketTransport(socket, events, {spkiPinsBase64, headers})` is the calling package's `Transport`.
+succeeds only if the leaf matches one or a pinned CA certifies it link by link (a pinned certificate merely listed behind another leaf
+proves nothing); roots and host name are not consulted (the staging gateway is self-signed; the connect signature binds the host, A1-PLAN
+D9). Kotlin: `open(url: String, subprotocols: ReadableArray, spkiPinsBase64: ReadableArray, headers: ReadableMap, promise)`,
+`send(socketId: Double, text: String, promise)`, `close(socketId: Double, code: Double, reason: String, promise)`.
+`pvSocketTransport(socket, events, {spkiPinsBase64, headers})` is the calling package's `Transport`.
 
 ### PVTelecom: self-managed Telecom
 
@@ -134,7 +135,7 @@ requestPermissions(): Promise<{microphone, notifications, fullScreenIntent, phon
 ```
 Events: `answer {callId}`, `reject {callId}`, `disconnect {callId}`, `hold {callId}`, `unhold {callId}`, `mute {muted}`,
 `audioRoute {current, available}`. For a self-managed account Telecom draws no UI: it hands the app the incoming-call notification, and the
-app's `MainActivity` (`showWhenLocked`, `turnScreenOn`) is its full-screen intent. `requestPermissions()` asks for the microphone,
+app's `MainActivity` (over the lock screen only while a call exists) is its full-screen intent. `requestPermissions()` asks for the microphone,
 POST_NOTIFICATIONS and READ_PHONE_STATE; the full-screen-intent access (Android 14+) has no dialog, so it opens the settings page and reads
 `'denied'` until the next call. Kotlin: `registerPhoneAccount(promise)`, `reportIncomingCall(call: ReadableMap, promise)`,
 `startOutgoingCall(call: ReadableMap, promise)`, `setActive(callId: String, promise)`, `setHeld(callId: String, promise)`,
@@ -261,8 +262,7 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 
 ## 9. As built: native modules (lane N, 2026-12-20)
 
-Every stub is replaced; names, `@ReactMethod` lists and events are unchanged (contract.ts untouched). The logic is plain Kotlin with JVM
-tests, the module classes are thin glue, and one hub (`EventHub`) is the only way an event reaches JS.
+Every stub is replaced; names, `@ReactMethod` lists and events are unchanged (contract.ts untouched); `EventHub` is the only way an event reaches JS.
 
 - **PVKeystore.** EC P-256 in AndroidKeyStore (`pvdev:<alias>`), StrongBox first, then the phone's TEE; `PURPOSE_SIGN`, SHA-256, no user
   authentication. `SignatureCodec` makes the Keystore's DER into 64-byte P1363 (short r or s left-padded, a leading `0x00` dropped; any
@@ -270,30 +270,30 @@ tests, the module classes are thin glue, and one hub (`EventHub`) is the only wa
   (the vectors' signatures verify through the codec). Rejects `no_key`, `bad_data`, `sign_failed`, `keystore_error`.
 - **PVSecureStore.** A non-extractable AES-256 key in the Keystore wraps each value (AES-GCM, the entry name as associated data) in app-private
   SharedPreferences; the stored name is a SHA-256 of the key name. A value that no longer decrypts reads as `null`; a Keystore *error*
-  rejects `store_error` and keeps the entry. EncryptedSharedPreferences is not used (deprecated).
-- **PVSocket.** OkHttp 4.12. Pins: `PinnedTrustManager` accepts only a chain with a certificate whose SPKI SHA-256 is pinned (`sha256/` prefix
-  tolerated) and the host name is not checked. `ws://` only in debug builds. `Sec-WebSocket-Protocol` is built from the subprotocols; JS cannot
-  set Host, Upgrade, Sec-WebSocket-* headers. Ping every 20 s. `close` is emitted once and last; the app's own close code is reported.
-  Rejects `bad_url`, `insecure_url`, `bad_pin`, `bad_header`, `not_open`. Tested against MockWebServer over TLS (pinned, wrong pin,
-  CA in chain, system-trust, subprotocol, Origin, both closes).
+  rejects `store_error` and keeps the entry (a bad tag or a permanently lost key drops it). EncryptedSharedPreferences is not used.
+- **PVSocket.** OkHttp 4.12. Pins (`sha256/` prefix tolerated): `PinnedTrustManager` accepts a pinned leaf, else a chain signed link by link
+  (each by a CA, in its dates) up to a pinned certificate; no host-name check; an expired pinned certificate is refused (renew the staging one
+  first). `ws://` only in debug builds. Subprotocols build `Sec-WebSocket-Protocol`; JS cannot set Host, Upgrade, Sec-WebSocket-* headers. Ping
+  20 s. `close` is emitted once and last; the app's own close code is reported. Rejects `bad_url`, `insecure_url`, `bad_pin`, `bad_header`,
+  `not_open`. Tested against MockWebServer over TLS (pins, forged chains behind a public pinned certificate, system trust, both closes).
 - **PVTelecom.** Self-managed account (`tel:` and `sip:`); `TelecomController` owns calls by id (a push-reported call and the same call from JS
   are one; a command that beats Telecom's Connection waits for it). Incoming: notification on a HIGH channel with a full-screen intent
-  (MainActivity), CallStyle on Android 12+, repeating ringtone; Answer opens MainActivity (no notification trampolines), Decline is a
-  receiver. Telecom's answer, reject, disconnect, hold, mute and audio callbacks become the contract's events. **Mute:** `setMuted` only
-  records it; the media lane mutes the track (a system-wide mic mute would outlive a crash). **Audio:** the legacy `CallAudioState` API
-  (works through Android 16); a route set before a call is applied at `setActive`. **Emergency numbers** are given to Telecom as
-  `sip:911@photonvox.invalid`, never `tel:911`, so Telecom cannot send a PhotonVox call to the cellular network.
+  (MainActivity, over the lock screen only while a call exists), CallStyle on Android 12+, repeating ringtone, 90 s timeout; Answer opens
+  MainActivity with a per-call token (it is exported: a forged intent answers nothing), Decline is a receiver; a new process cancels the
+  notifications it does not know. An answered call JS does not take (`setActive`/`endCall`) in 30 s ends as `error`. **Mute:**
+  `setMuted` only records it; the media lane mutes the track. **Audio:** the legacy `CallAudioState` API; a route set before a call is applied
+  at `setActive`. **Emergency numbers** are given to Telecom as `sip:911@photonvox.invalid`, never `tel:911` (Telecom cannot send them cellular).
 - **PVForeground.** `PhotonForegroundService` (`microphone|phoneCall`) runs while a call exists or "stay connected" is on. It tries both types and
-  falls back to `phoneCall` alone (Android 14 refuses `microphone` from the background or without RECORD_AUDIO); `setActive` starts it
-  again so it can take the microphone once the app is in front. Rejects `not_allowed`, `not_permitted`.
+  falls back to `phoneCall` alone (Android 14 refuses `microphone` from the background or without RECORD_AUDIO); `setActive` starts it again so
+  it can take the microphone once the app is in front. If the system refuses every type it stops and releases "stay connected" (`start` has
+  resolved by then). Rejects `not_allowed`, `not_permitted`. PVTelecom `setActive` and `setHeld` reject `no_call` for an ended call.
 - **PVDevice.** Service state needs READ_PHONE_STATE; when the OS will not say, the answer leans toward the dialer (in service, or
   emergency only with no SIM, or power off in airplane mode), because the phone's dialer can place 911 where PhotonVox cannot. `openDialer`
   takes digits and `+*#` only, ACTION_DIAL with `Uri.fromParts("tel", ...)`; a test fails if any source uses ACTION_CALL or CALL_PHONE.
 - **PVPush.** `PushBackend` is Firebase code in the `firebase` source set and empty in `nofirebase`. `PhotonMessagingService` hands data
-  messages to `PushHandler`: always to JS (held until JS subscribes); for a data message with a call id (keys `call`|`call_id`|`callId`|`id`,
-  `name`|`caller_name`, `number`|`caller_number`|`from`, all strings) with JS not running it reports the call to Telecom, then starts
-  `PhotonHeadlessService`, which runs the JS headless task **`PhotonVoxIncomingCall`** with `{callId, number, name}` (JS must register it). A
-  pushed call JS never claims ends as missed after 60 s. Verified to compile and pass with a made-up `google-services.json`.
-- **Manifest (aapt of the release APK).** Exported: MainActivity and `PhotonConnectionService` (BIND_TELECOM_CONNECTION_SERVICE) only; the foreground
-  service (type 0x84), headless service, messaging service and the Decline receiver are not. AndroidX's `ProfileInstallReceiver` is removed.
-  Not provable here: a call on a phone, StrongBox, the real gateway's pin, FCM, Android 14+ foreground-service limits (GATE A3).
+  messages to `PushHandler`: always to JS (held until JS subscribes). The gateway sends `{t:"call", c:<id>, n:<number>, name?}` and `{t:"cancel", c}`
+  (long key names still parse); a cancel ends a call still ringing. With JS not running a call is reported to Telecom, then `PhotonHeadlessService`
+  runs the JS headless task **`PhotonVoxIncomingCall`** with `{callId, number, name}` (JS must register it); a pushed call JS never claims ends as
+  missed after 60 s. Compiles and passes with a made-up `google-services.json`.
+- **Manifest (aapt of the release APK).** Exported: MainActivity and `PhotonConnectionService` only (the foreground service is 0x84; `ProfileInstallReceiver`
+  is removed). Not provable here: a call on a phone, StrongBox, the real gateway's pin, FCM, Android 14+ limits (GATE A3).

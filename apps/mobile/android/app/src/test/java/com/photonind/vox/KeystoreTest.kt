@@ -97,16 +97,13 @@ class KeystoreTest {
   fun everySignatureTheJvmMakesRoundTrips() {
     val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
     val data = "photonvox".toByteArray()
-    var short = 0
     repeat(400) {
       val der = Signature.getInstance("SHA256withECDSA").run { initSign(kp.private); update(data); sign() }
       val p = SignatureCodec.derToP1363(der)!!
       assertEquals(64, p.size)
-      if (p[0] == 0.toByte() || p[32] == 0.toByte()) short++
       val v = Signature.getInstance("SHA256withECDSA").run { initVerify(kp.public); update(data); verify(SignatureCodec.p1363ToDer(p)) }
       assertTrue(v)
     }
-    assertTrue("random signatures should include short r or s sometimes (saw $short)", short >= 0)
   }
 
   @Test

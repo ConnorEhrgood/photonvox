@@ -140,9 +140,13 @@ class SocketModuleAndManifestTest {
     assertFalse(service("com.photonind.vox.push.PhotonMessagingService").exported)
     assertFalse(service("com.photonind.vox.push.PhotonHeadlessService").exported)
     assertFalse(i.receivers!!.single { it.name == "com.photonind.vox.telecom.CallActionReceiver" }.exported)
-    // the activity shows over the lock screen (the notification's full-screen intent opens it)
+    // the activity does NOT show over the lock screen by itself: MainActivity turns that on only while a call exists (HardeningTest)
     val main = i.activities!!.single { it.name == "com.photonind.vox.MainActivity" }
     assertNotNull(main)
+    val manifest = java.io.File("src/main/AndroidManifest.xml").readText() // the module's directory is the test's working directory
+    val tag = Regex("<activity[^>]*android:name=\".MainActivity\"[^>]*>").find(manifest)!!.value
+    assertFalse(tag, "showWhenLocked" in tag)
+    assertFalse(tag, "turnScreenOn" in tag)
   }
 
   @Test
@@ -153,6 +157,5 @@ class SocketModuleAndManifestTest {
       "READ_PHONE_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_PHONE_CALL", "WAKE_LOCK",
     )) assertTrue("missing $p", p in asked)
     for (p in listOf("CALL_PHONE", "READ_CONTACTS", "ACCESS_FINE_LOCATION", "READ_SMS", "CAMERA", "PROCESS_OUTGOING_CALLS")) assertFalse("must not hold $p", p in asked)
-    assertNull(ComponentName(app, "x").let { null })
   }
 }
