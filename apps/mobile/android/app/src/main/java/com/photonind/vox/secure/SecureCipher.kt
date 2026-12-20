@@ -1,7 +1,8 @@
 package com.photonind.vox.secure
 
-import java.security.GeneralSecurityException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -25,15 +26,21 @@ object SecureCipher {
     return byteArrayOf(VERSION) + iv + cipher.doFinal(plain)
   }
 
-  /** The plain bytes, or null when the blob is malformed, from another version, for another name, or tampered with. */
+  /**
+   * The plain bytes, or null when the blob is malformed, from another version, for another name, or tampered with (the tag does not
+   * verify). A problem with the *key* is not that: [Cipher.init] throws [java.security.InvalidKeyException] (a Keystore error, maybe a
+   * passing one) and it propagates, so the caller does not mistake a busy Keystore for a bad blob and delete a good entry.
+   */
   fun decrypt(key: SecretKey, name: String, blob: ByteArray): ByteArray? {
     if (blob.size < 1 + IV_BYTES + TAG_BITS / 8 || blob[0] != VERSION) return null
+    val cipher = Cipher.getInstance(TRANSFORM)
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, blob, 1, IV_BYTES))
     return try {
-      val cipher = Cipher.getInstance(TRANSFORM)
-      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, blob, 1, IV_BYTES))
       cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
       cipher.doFinal(blob, 1 + IV_BYTES, blob.size - 1 - IV_BYTES)
-    } catch (e: GeneralSecurityException) {
+    } catch (e: BadPaddingException) { // AEADBadTagException: tampered, swapped, or sealed with another key
+      null
+    } catch (e: IllegalBlockSizeException) {
       null
     }
   }

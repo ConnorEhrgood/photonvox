@@ -131,6 +131,43 @@ class SecureStoreTest {
   }
 
   @Test
+  fun aKeyTheCipherRefusesForNowKeepsTheEntryAndTheKey() {
+    // Cipher.init throws InvalidKeyException (what a Keystore error looks like from the Cipher): an error, not "the blob is bad".
+    store.set("tok", "secret")
+    var broken = true
+    val good = keys.key
+    val flaky = object : KeyProvider {
+      override fun key(): SecretKey = if (broken) javax.crypto.spec.SecretKeySpec(ByteArray(5), "AES") else good
+      override fun reset() { throw AssertionError("a passing error must not throw the key away") }
+    }
+    val s = SecureStore(prefs, flaky)
+    try { s.get("tok"); throw AssertionError("expected an exception") } catch (e: java.security.InvalidKeyException) {}
+    try { s.set("tok", "other"); throw AssertionError("expected an exception") } catch (e: java.security.InvalidKeyException) {}
+    broken = false
+    assertEquals("the entry survived the Keystore error", "secret", s.get("tok"))
+    val m = PVSecureStoreModule(TestSupport.reactContext(), SecureStore(prefs, object : KeyProvider {
+      override fun key(): SecretKey = javax.crypto.spec.SecretKeySpec(ByteArray(5), "AES")
+      override fun reset() {}
+    }), Executors.newSingleThreadExecutor())
+    assertEquals("store_error", Recorder().also { m.get("tok", it) }.await().code)
+  }
+
+  @Test
+  fun aPermanentlyInvalidatedKeyDropsTheEntryAndMakesANewKey() {
+    store.set("tok", "secret")
+    val before = keys.resets
+    val dead = object : KeyProvider {
+      var gone = true
+      override fun key(): SecretKey = if (gone) throw android.security.keystore.KeyPermanentlyInvalidatedException() else keys.key
+      override fun reset() { gone = false; keys.resets++ }
+    }
+    val s = SecureStore(prefs, dead)
+    assertNull(s.get("tok"))
+    assertEquals(before + 1, keys.resets)
+    assertNull(prefs.getString(SecureStore.slot("tok"), null))
+  }
+
+  @Test
   fun aPermanentlyInvalidKeyIsReplacedOnWrite() {
     var failures = 1
     val provider = object : KeyProvider {
