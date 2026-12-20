@@ -1,6 +1,6 @@
 # PhotonVox for Android (A3, native Android first)
 
-**Status:** M0, the skeleton and the native-module contract (branch `a3/m0`, 2026-12-20); the seven Kotlin modules are built (lane N, section 9). **Why now:** Connor wants a native Android
+**Status:** built and integrated (branch `a3/int`, 2026-12-20): the skeleton and contract (M0), the seven Kotlin modules (section 9), the pairing link (10), the app (11), the push path (A3-PUSH.md) and the integration fixes (12). **Why now:** Connor wants a native Android
 softphone he can demo, sideloaded as an APK, before the store accounts (GATE A3a) exist. This file is the scope, the layout and the
 contract that four lanes then build on in parallel. The design it implements is [ARCHITECTURE §18a](ARCHITECTURE.md#18a-the-photonvox-app-phase-a)
 (decisions 20-28), BUILD-GUIDE "A3: mobile, with push", [A1-PLAN §7](A1-PLAN.md#7-device-identity-and-enrollment) (device identity, pairing),
@@ -125,13 +125,14 @@ D9). Kotlin: `open(url: String, subprotocols: ReadableArray, spkiPinsBase64: Rea
 ```ts
 registerPhoneAccount(): Promise<void>
 reportIncomingCall(call: {callId: string, number: string, name: string}): Promise<void>   // incoming notification, full-screen intent
-startOutgoingCall(call: {callId: string, number: string, name: string}): Promise<void>
-setActive(callId: string): Promise<void>
-setHeld(callId: string): Promise<void>
+startOutgoingCall(call: {callId: string, number: string, name: string}): Promise<void>   // 'emergency' for a voip911 call, never 911 (section 12)
+setActive(callId: string): Promise<void>      // rejects 'no_call' for a call Telecom or the user already ended
+setHeld(callId: string): Promise<void>        // the same
 endCall(callId: string, reason: 'local'|'remote'|'rejected'|'missed'|'answered_elsewhere'|'error'): Promise<void>
 setMuted(muted: boolean): Promise<void>
 setAudioRoute(route: 'earpiece'|'speaker'|'bluetooth'): Promise<void>                      // rejects 'route_unavailable'
 getAudioRoutes(): Promise<{current: AudioRoute, available: AudioRoute[]}>
+setRingback(on: boolean): Promise<void>      // the local ringback tone of an outgoing call (section 12)
 requestPermissions(): Promise<{microphone, notifications, fullScreenIntent, phoneState: 'granted'|'denied'}>
 ```
 Events: `answer {callId}`, `reject {callId}`, `disconnect {callId}`, `hold {callId}`, `unhold {callId}`, `mute {muted}`,
@@ -141,7 +142,7 @@ POST_NOTIFICATIONS and READ_PHONE_STATE; the full-screen-intent access (Android 
 `'denied'` until the next call. Kotlin: `registerPhoneAccount(promise)`, `reportIncomingCall(call: ReadableMap, promise)`,
 `startOutgoingCall(call: ReadableMap, promise)`, `setActive(callId: String, promise)`, `setHeld(callId: String, promise)`,
 `endCall(callId: String, reason: String, promise)`, `setMuted(muted: Boolean, promise)`, `setAudioRoute(route: String, promise)`,
-`getAudioRoutes(promise)`, `requestPermissions(promise)`.
+`getAudioRoutes(promise)`, `setRingback(on: Boolean, promise)`, `requestPermissions(promise)`.
 
 ### PVForeground: the foreground service
 
@@ -161,9 +162,10 @@ openDialer(number: string): Promise<void>             // ACTION_DIAL only, never
 getModel(): Promise<string>
 getOsVersion(): Promise<string>
 getAppVersion(): Promise<string>
+requestUnlock(): Promise<boolean>   // true when the keyguard is not showing or the person unlocks it (section 12)
 ```
 Kotlin: `getCellularState(promise)`, `isEmergencyNumber(number: String, promise)`, `openDialer(number: String, promise)`, `getModel(promise)`,
-`getOsVersion(promise)`, `getAppVersion(promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
+`getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
 is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode}` from BuildConfig, and works in
 the M0 stub. `adapters.ts` `routeDeviceState(cell, osSaysEmergency?)` makes the calling package's `DeviceState` (`power_off` reads `radio_off`;
 an unknown SIM reads `absent`, which never blocks a handoff).
@@ -224,7 +226,7 @@ There is no emulator and no `/dev/kvm` here: nothing runs on a device until Conn
 |---|---|---|
 | Types | `tsc --noEmit`, strict, over the app and the calling core | `npm run typecheck` |
 | Jest | the fakes (`fakes.ts`: every module, with WebCrypto signing), `adapters.ts` (key maker, key store, transport, `routeDeviceState`), config, `App` over the fakes and over `stubNative()` (every module says `not_implemented`, the app still renders), and **contract-drift**: contract.ts against the Kotlin sources (module names, `@ReactMethod` names and `Promise` argument, events, registration) and against this file | `npm test` |
-| JVM | Gradle `testDebugUnitTest`: JUnit for the pure logic, Robolectric for the glue, a TLS WebSocket server for PVSocket (section 9) | `android/app/src/test/` |
+| JVM | Gradle `testDebugUnitTest`: JUnit for the pure logic, Robolectric for the glue, a TLS WebSocket server for PVSocket (section 9), the emergency-label and ringback rules | `android/app/src/test/` |
 | Build | `assembleDebug`: Kotlin compiles, manifests merge, the Metro bundle is built and compiled by Hermes, the APK packs | `make test-mobile` |
 | Not provable here | a call on a phone, Telecom, the Keystore's StrongBox path, pinning against the real gateway, push | GATE A3 on real devices (BUILD-GUIDE A3 "Done when") |
 
@@ -251,9 +253,15 @@ values can also be typed on the phone in Developer settings. The first build dow
 react-native-webrtc's artifacts (a few GB); later builds are quick and work offline. Pin for the self-signed staging gateway:
 `openssl s_client -connect <host>:443 </dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
 
+**The demo APK** (staging gateway and the dev vox-api on the LAN): `apps/mobile/scripts/build-demo-apk.sh [--api-origin URL] [--gateway-url URL] [--pins PIN[,PIN]]`.
+The defaults are `http://10.10.0.80:8113`, `wss://10.10.0.60:8443/v1/device` and the pin in `~/.config/photonvox/gateway-10.10.0.60.pin` (public). It runs
+`assembleDebug` with `-Pphotonvox.apiOrigin`, `-Pphotonvox.gatewayUrl` and `-Pphotonvox.gatewayPins` (the same as `gatewaySpkiPins`), uses the toolchain of
+section 5, and prints the APK's path, size and sha256 and nothing else (no pin, no key). The pairing screen says `Connected to <host>` (the API's), so what
+the phone will talk to is visible before pairing. A debug build allows the plain `http` API origin; a release build never does.
+
 ## 7. Rules for every lane
 
-Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
+This file stays at most 450 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
 `packages/calling`; never log or display a key, signature, token or code; 911 is never delayed, refused or sent over ACTION_CALL (`route()`
 decides, `openDialer` hands off); every new native method goes into contract.ts, the Kotlin stub, `fakes.ts` and this file together.
 
@@ -310,8 +318,8 @@ Every stub is replaced; names, `@ReactMethod` lists and events are unchanged (co
 - **PVPush.** `PushBackend` is Firebase code in the `firebase` source set and empty in `nofirebase`. `PhotonMessagingService` hands data
   messages to `PushHandler`: always to JS (held until JS subscribes). The gateway sends `{t:"call", c:<id>, n:<number>, name?}` and `{t:"cancel", c}`
   (long key names still parse); a cancel ends a call still ringing. With JS not running a call is reported to Telecom, then `PhotonHeadlessService`
-  runs the JS headless task **`PhotonVoxIncomingCall`** with `{callId, number, name}` (JS must register it); a pushed call JS never claims ends as
-  missed after 60 s. Compiles and passes with a made-up `google-services.json`.
+  runs the JS headless task **`PhotonVoxIncomingCall`** with `{callId, number, name}` (`index.js` registers it, section 12); a pushed call JS never
+  claims ends as missed after 60 s. Compiles and passes with a made-up `google-services.json`.
 - **Manifest (aapt of the release APK).** Exported: MainActivity and `PhotonConnectionService` only (the foreground service is 0x84; `ProfileInstallReceiver`
   is removed). Not provable here: a call on a phone, StrongBox, the real gateway's pin, FCM, Android 14+ limits (GATE A3).
 
@@ -334,7 +342,7 @@ photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
 - **A link that arrives by intent** (a tapped or pasted link, as opposed to a scan made in the app's own scanner) is untrusted: any web page or app can fire one naming a
   server of its own. The app never pairs on open. It first shows the API host (`a`) and the gateway host (`g`) and asks the user to confirm; only then does it POST to
   `/devices/v1/pair`. The intent filter is narrow: scheme `photonvox`, host `pair`, no wildcard host. (A scan in the app's own scanner is the user's own act, but the
-  same screen shows the two hosts before the pairing.) Lane J builds this; the manifest's intent filter and the CAMERA permission are its too.
+  same screen shows the two hosts before the pairing.) The manifest has the filter (section 12); the app has no scanner, so no CAMERA permission: the link opens from the phone's camera app or a pasted link.
 - **Settings (vox-api):** `API_URL` (empty: the request's origin; set it when the admin's address is not the phone's, as on a LAN demo) and
   `GATEWAY_PINS` (`wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or `;`; the openssl command in section 6 makes a pin). Both are checked at startup in production (a bad port or an unterminated IPv6 host in `API_URL` is refused there). `manage pairing-code` (staff, piped) answers
   with the same `app_link` when `API_URL` is set (it has no request to take the origin from; without it the key is absent).
@@ -364,16 +372,15 @@ is skipped, and `requestMicrophone` (what the media adapter calls before `getUse
 emergency call is up. A microphone that is not already allowed answers `false`, the engine places the call receive-only and tells the person
 (`no_microphone`). Tested with the real `rnMedia` wired to the hub (`__tests__/hub.test.ts`), not only with `FakeMedia`. **Telecom is told an
 emergency call as `number: 'emergency'`, name `Emergency call over PhotonVox`, never `911`**: `TelecomManager.placeCall` on a `tel:` address that
-is an emergency number goes to the phone's own emergency path, not the self-managed account (the Kotlin lane must not undo it; open issue 2). A
+is an emergency number goes to the phone's own emergency path, not the self-managed account (Kotlin gives Telecom `sip:emergency@photonvox.invalid` and refuses a real emergency number; section 12). A
 blind transfer's target goes through `route()` like a dial (`hub.transfer` is async): an emergency number is never sent to the gateway as a
 transfer target. A call back never opens the dialer (`dial(n, {handoff: false})` refuses first). Sign out is refused while an emergency call is
 up (`signOut()` answers `false`; Settings says why). Recents never offers a call back for an emergency call. The test emergency number is a
 `RouteConfig.testNumber` only when `debug` is true (`routeConfig()`); nothing sets one yet.
 
 **Pairing.** The Pair screen takes a code (`ABCD-2345`), the web link (`https://<web origin>/pair#CODE`, any https origin: vox-api checks the code,
-and the link's own host is never used) or the app link. **The app link reaches the app as a VIEW intent only once the manifest has a
-`photonvox://pair` filter, which it does not have yet (open issue 1)**; until then pairing is by typing or pasting (a pasted app link works). A
-QR code carries the same link:
+and the link's own host is never used) or the app link. The app link reaches the app as a VIEW intent through the manifest's
+`photonvox://pair` filter (section 12), or is pasted. A QR code carries the same link:
 
     photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=SPKI_PIN        values percent-encoded; only c is required
 
@@ -409,16 +416,34 @@ background (otherwise it rests when the app is hidden and no call is up) and a n
 `@react-native-community/netinfo` 12.0.1 (a native module, autolinked; its absence only slows network-change detection) and
 `react-native-safe-area-context` 5.9.1 (a native view, autolinked; the system-bar insets above; Jest uses the library's own mock, `jest.setup.js`).
 
-**Open issues for the lead and the other lanes** (J cannot fix them in its files):
+**Still open after the integration:** (1) **Permissions:** `requestPermissions()` can open the full-screen-intent settings page; the hub asks only when the
+microphone is not allowed (and never during an emergency call), so grant everything once on first run before a demo. (2) **DTMF:** react-native-webrtc 155
+has no `RTCDTMFSender`, so digits go as the gateway's `dtmf` message and need the gateway to announce the feature; confirm on staging. (3) **Early media**
+and **paste**: confirm early media on staging; there is no paste button (no clipboard module), the text fields' long-press pastes.
 
-1. **App link:** `AndroidManifest.xml` needs a VIEW/BROWSABLE intent filter for scheme `photonvox`, host `pair` on `MainActivity` (`launchMode`
-   `singleTask` is set). Until then `Linking` never delivers a pairing link and a QR code does nothing.
-2. **Kotlin, blocking integration check:** `PVTelecom.startOutgoingCall` receives `number: 'emergency'` for a voip911 call. It must register the
-   connection without `placeCall` on a `tel:` emergency number, and must not look the label up as a phone number. Check on a phone with no SIM.
-3. **Ringback and ringtone:** `hub.tone` is published but nothing plays it (no audio asset or player in J's files): a call whose far end sends no
-   early media rings silently. The media or Telecom lane would play a short tone. Confirm early media on staging.
-4. **Permissions:** `requestPermissions()` can open the full-screen-intent settings page; the hub asks only when the microphone is not allowed (and
-   never during an emergency call). Grant everything once on first run (Settings, "Allow the microphone") before a demo.
-5. **DTMF:** react-native-webrtc 155 has no `RTCDTMFSender`, so digits go as the gateway's `dtmf` message and need the gateway to announce the
-   feature. Confirm on staging.
-6. **Paste:** there is no paste button (no clipboard module in the tree); the text fields' long-press pastes.
+## 12. The integration (branch `a3/int`: N, Q, G and J merged, 2026-12-20)
+
+- **Pairing link.** The manifest has one narrow intent filter on `MainActivity`: VIEW, DEFAULT, BROWSABLE, scheme `photonvox`, host `pair`, no wildcard host; a Jest
+  test reads it. No CAMERA permission. The app never pairs on open (section 11). Keys `c`, `a`, `g`, `p`: Q writes them (section 10), `pairing/link.ts` reads them.
+- **A pushed call, app killed.** `index.js` registers the headless task `PhotonVoxIncomingCall` (`src/calling/incomingCall.ts`; a test compares the name with the
+  Kotlin `PushHandler.HEADLESS_TASK`). It makes the runtime's one hub (`src/calling/shared.ts`, which `App.tsx` uses too), connects, and `claimPushed(callId)`
+  waits for the gateway's `ring`: an answer or decline the user gave in the system UI before the ring arrived is applied to it; with no ring `CLAIM_GRACE_MS` (3 s) after
+  `ready`, or `CLAIM_MAX_MS` (40 s), the call is gone: Telecom is told `missed` and a late ring is dropped. The native 30 s answered-claim timeout is only a safety net.
+- **Push cancel.** `{t:'cancel', c}` reaches the hub as `engine.remoteCancel(c)` (new in `@photonvox/calling`: ends a call still ringing or being answered, sends nothing,
+  history `caller_gone` = missed); a cancel before the ring is remembered and the ring dropped. A call push (`{t:'call', c, n, name}`) starts `claimPushed`.
+- **Push token.** The pairing carries `push: {kind:'fcm', token}` when `PVPush.getToken()` has one. A `PVPush.token` event, or an app start with a token whose SHA-256 is not the
+  one kept (`push_sent`; the token itself is never stored), goes to `POST /devices/v1/self/push` with `pushProof`, one at a time, each proof time later than the last.
+  A refusal is not remembered, so the next start tries again.
+- **`call_gone`.** An answer or decline the gateway refuses with `call_gone` ends the call in the engine, so the ring screen goes away and Telecom hears `missed`.
+- **`no_call`.** `setActive` and `setHeld` reject it for a call Telecom or the user already ended; the hub then ends its own call (decline while ringing, else hang up).
+- **Lock screen.** Over the keyguard `MainActivity` shows only while a call exists (section 9). The simple rule: only the call screen is reachable there. "Add call" first asks
+  `PVDevice.requestUnlock()` (`KeyguardManager.requestDismissKeyguard`; false on cancel or error, and then the call screen stays), and when the app goes to the background
+  (the screen locked) the app returns to the call screen. People, Recents and Settings are never shown over the keyguard.
+- **Emergency over PhotonVox (voip911).** `route()` hands a number on a phone with cellular service to the dialer (`openDialer`, ACTION_DIAL), and that path never reaches
+  Telecom. Only a phone with no service places it itself: the hub tells Telecom `number: 'emergency'`; Kotlin gives Telecom `sip:emergency@photonvox.invalid` for the self-managed
+  account (never `tel:`), and `startOutgoingCall` rejects `emergency_number` for a real emergency number (the fixed list or what the OS says), placing nothing.
+- **Ringback.** The engine's tone `ringback` (outgoing call ringing, no early media) is played through `PVTelecom.setRingback(on)` (`ToneGenerator`, `TONE_SUP_RINGTONE`, voice-call stream,
+  so it follows the route) and stopped on answer, early media, end, sign-out and by Kotlin at `setActive` and when no call is left. An emergency handoff plays nothing.
+- **Validation errors.** vox-api's 422 on `/devices/v1/*` never names an `input`, and nor does any 422 about a secret field (token, code, sig, password...) or a whole object.
+- **Chain.** Migration `0023_device_push` follows `0022`; one head (a test). The contract additions pass in Python, Go and TypeScript.
+- **Not provable here:** a call on a phone, Telecom, the keyguard dialog, the tone's audibility, FCM, Android 14+ limits: GATE A3.

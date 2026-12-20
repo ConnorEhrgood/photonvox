@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Builds the demo APK: a debug build with the staging gateway and the dev vox-api baked in as defaults (docs/A3-ANDROID.md, section 6), copied to
+# apps/mobile/dist/photonvox-demo.apk (git-ignored). Prints the APK's path, size and sha256 and nothing else: no pin, key or token (the gateway's pin is
+# public, and is still not printed).
+#
+#   usage:  apps/mobile/scripts/build-demo-apk.sh [--api-origin URL] [--gateway-url URL] [--pin-file FILE | --pins PIN[,PIN]] [--out FILE] [--dry-run]
+#   defaults:  --api-origin http://10.10.0.80:8113   --gateway-url wss://10.10.0.60:8443/v1/device   --pin-file ~/.config/photonvox/gateway-10.10.0.60.pin
+# --dry-run checks everything and says what it would build (the values are public), without building.
+# A debug build allows the plain-http API origin (src/debug); a release build never does. The JS bundle is embedded: nothing runs Metro on the phone.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+mobile=$(dirname "$here")
+api=http://10.10.0.80:8113
+gateway=wss://10.10.0.60:8443/v1/device
+pin_file="${HOME}/.config/photonvox/gateway-10.10.0.60.pin"
+pins=""
+out="$mobile/dist/photonvox-demo.apk"
+dry=0
+die() { echo "build-demo-apk: $*" >&2; exit 1; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --api-origin) api=${2:?}; shift 2;;
+    --gateway-url) gateway=${2:?}; shift 2;;
+    --pin-file) pin_file=${2:?}; pins=""; shift 2;;
+    --pins) pins=${2:?}; shift 2;;
+    --out) out=${2:?}; shift 2;;
+    --dry-run) dry=1; shift;;
+    -h|--help) sed -n 2,9p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    *) die "unknown option: $1";;
+  esac
+done
+[[ $api =~ ^https?://[^/?#[:space:]]+$ ]] || die "--api-origin must be http(s)://host[:port] with no path"
+[[ $gateway =~ ^wss://[^[:space:]]+$ ]] || die "--gateway-url must be a wss:// URL"
+if [ -z "$pins" ]; then
+  [ -r "$pin_file" ] || die "no pin: $pin_file is not readable (make one with the openssl command in docs/A3-ANDROID.md section 6, or pass --pins)"
+  pins=$(tr -d ' \r\n\t' < "$pin_file")
+fi
+pins=${pins//sha256\//}
+IFS=',' read -r -a list <<< "$pins"
+[ ${#list[@]} -gt 0 ] || die "no pin"
+for p in "${list[@]}"; do
+  [[ $p =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "a pin is not the base64 of a SHA-256 (44 characters ending in =)"
+done
+echo "building for API ${api#*://} and gateway ${gateway#*://} with ${#list[@]} pin(s)" >&2
+if [ "$dry" = 1 ]; then
+  echo "dry run: -Pphotonvox.apiOrigin=$api -Pphotonvox.gatewayUrl=$gateway -Pphotonvox.gatewayPins=<${#list[@]} pin(s)> -> $out"
+  exit 0
+fi
+tc=$("$here/toolchain.sh") || die "no toolchain (JDK 21 and an Android SDK with platform 37; see docs/A3-ANDROID.md section 5)"
+eval "$tc"
+[ -d "$HOME/opt/node24/bin" ] && export PATH="$HOME/opt/node24/bin:$PATH"
+cd "$mobile"
+[ -d node_modules ] || npm ci --no-audit --no-fund >&2
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+cd android
+args=(-q assembleDebug "-Pphotonvox.apiOrigin=$api" "-Pphotonvox.gatewayUrl=$gateway" "-Pphotonvox.gatewayPins=$pins")
+if ! { ./gradlew --offline "${args[@]}" > "$log" 2>&1 || ./gradlew "${args[@]}" > "$log" 2>&1; }; then
+  tail -40 "$log" >&2
+  die "the Gradle build failed"
+fi
+apk="$mobile/android/app/build/outputs/apk/debug/app-debug.apk"
+[ -f "$apk" ] || die "no APK at $apk"
+mkdir -p "$(dirname "$out")"
+cp "$apk" "$out"
+echo "apk:    $out"
+echo "size:   $(stat -c %s "$out") bytes"
+echo "sha256: $(sha256sum "$out" | cut -d' ' -f1)"

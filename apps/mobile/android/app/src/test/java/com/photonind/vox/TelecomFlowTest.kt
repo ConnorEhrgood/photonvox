@@ -297,14 +297,14 @@ class TelecomFlowTest {
     assertFalse(controller.isRingbackOn())
     assertEquals(listOf("start", "stop", "release"), sinks[0].log)
     assertEquals(Connection.STATE_ACTIVE, c.state)
-    // ringing again on another call, then the call ends without an answer
+    // ringing again on another call, then the call ends without an answer (the last call going is the safety net that stops the tone)
+    controller.endCall("r1", "local")
     assertTrue(controller.startOutgoing(CallInfo("r2", "203", "")))
     controller.setRingback(true)
     assertEquals(2, sinks.size)
     controller.endCall("r2", "local")
     assertFalse(controller.isRingbackOn())
     assertEquals(listOf("start", "stop", "release"), sinks[1].log)
-    controller.endCall("r1", "local")
     controller.setRingback(false) // already off: nothing
     assertEquals(2, sinks.size)
   }

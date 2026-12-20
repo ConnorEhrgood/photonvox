@@ -382,7 +382,7 @@ describe('the FCM token', () => {
     expect(posts).toHaveLength(0) // harness pairs after init with the token it has: sent with the pairing
     h.hub.dispose()
     const again = await newProcess(h)
-    h.b.fake.store.delete('push_sent') // a phone that lost the mark
+    ;(h.b.fake.store as Map<string, string>).delete('push_sent') // a phone that lost the mark
     await again.init()
     await h.settle()
     expect(h.fetched.filter((f) => f.url.endsWith('/devices/v1/self/push')).length).toBe(1)
