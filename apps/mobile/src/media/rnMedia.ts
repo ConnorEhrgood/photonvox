@@ -63,9 +63,10 @@ export interface RnMediaOptions {
   /**
    * Android's WebRTC lists the phone's networks asynchronously after a peer connection is made, so gathering that starts at once ends in
    * milliseconds with no candidates (found on a Pixel 8 Pro, 2026-12-20: FreeSWITCH answered 488 'no suitable candidates'). The peer waits
-   * this long (ms) after it is made before it sets a local description. Default 400; tests pass 0.
+   * this long (ms) after it is made before it sets a local description. Default 400; tests pass 0. A function is read each time, so the app
+   * can return 0 while an emergency call is being placed: 911 is never held up (an empty gathering is still restarted, see gatherRetries).
    */
-  networkSettleMs?: number
+  networkSettleMs?: number | (() => number)
   /** How many times an offer whose gathering ended with no candidate is restarted (ICE restart) before it goes as it is. Default 3. */
   gatherRetries?: number
 }
@@ -178,9 +179,14 @@ class RnPeer implements Peer {
     await this.pc.setRemoteDescription({ type, sdp })
   }
 
+  private settleMs(): number {
+    const v = this.o.networkSettleMs
+    return typeof v === 'function' ? v() : (v ?? 400)
+  }
+
   /** Waits until the platform has had time to list the phone's networks (see RnMediaOptions.networkSettleMs). */
   private async networksKnown(): Promise<void> {
-    const wait = (this.o.networkSettleMs ?? 400) - (Date.now() - this.madeAt)
+    const wait = this.settleMs() - (Date.now() - this.madeAt)
     if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
   }
 
@@ -209,7 +215,7 @@ class RnPeer implements Peer {
     for (let tries = this.o.gatherRetries ?? 3; tries > 0 && !this.closed; tries--) {
       const sdp = this.pc.localDescription?.sdp ?? ''
       if (sdp.includes('a=candidate:') || !(this.pc.signalingState === 'have-local-offer')) break
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.max(this.o.networkSettleMs ?? 400, 0)))
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.max(this.settleMs(), 50)))
       const offer = await this.pc.createOffer({ iceRestart: true })
       await this.pc.setLocalDescription(offer)
       await this.gatheringEnded(maxMs)

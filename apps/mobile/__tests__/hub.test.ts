@@ -934,8 +934,11 @@ describe('telecomReason', () => {
 })
 
 describe('911 with the app\'s real media wiring (rnMedia asking the hub for the microphone)', () => {
-  const wired = (webrtc: ReturnType<typeof fakeWebrtc>) => (hub: () => CallingHub) =>
-    rnMedia({ webrtc: webrtc.api, requestMicrophone: () => hub().requestMicrophone() })
+  // as createHub wires it: the network-list wait (ordinaryWaitMs) is 0 while an emergency call is up
+  const wired = (webrtc: ReturnType<typeof fakeWebrtc>, ordinaryWaitMs = 0) => (hub: () => CallingHub) =>
+    rnMedia({
+      webrtc: webrtc.api, requestMicrophone: () => hub().requestMicrophone(), networkSettleMs: () => (hub().emergencyUp() ? 0 : ordinaryWaitMs),
+    })
 
   test('a voip911 call with the microphone not yet allowed is sent at once: no permission flow, no waiting on a dialog, receive-only and said so', async () => {
     const w = fakeWebrtc('prompt')
@@ -952,6 +955,16 @@ describe('911 with the app\'s real media wiring (rnMedia asking the hub for the 
     expect(w.gotUserMedia).toBe(0)
     expect(h.hub.snapshot().notices[(o as { id: string }).id]).toMatchObject({ code: 'no_microphone' })
     expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
+  })
+
+  test('a voip911 call does not wait for the phone\'s network list; an ordinary call does (the 400 ms wait is never taken by 911)', async () => {
+    const w = fakeWebrtc('granted')
+    const h = await harness({ native: { cellular: { hasTelephony: false } }, media: wired(w, 400) })
+    const t0 = Date.now()
+    await h.hub.dial('911')
+    await h.settle()
+    expect(h.gw.last('call')).toMatchObject({ to: '911' })
+    expect(Date.now() - t0).toBeLessThan(300)
   })
 
   test('with the microphone already allowed, the voip911 call carries it', async () => {

@@ -22,10 +22,17 @@ const lazyWebrtc: WebRtcApi = {
   },
 }
 
+const NETWORK_SETTLE_MS = 400
+
 export function createHub(bundle: NativeBundle, options: { webrtc?: WebRtcApi } = {}): CallingHub {
   // eslint-disable-next-line prefer-const
   let hub: CallingHub
-  const media = rnMedia({ webrtc: options.webrtc ?? lazyWebrtc, requestMicrophone: () => hub.requestMicrophone() })
+  const media = rnMedia({
+    webrtc: options.webrtc ?? lazyWebrtc,
+    requestMicrophone: () => hub.requestMicrophone(),
+    // the network-list wait is skipped while an emergency call is being placed: 911 is never delayed
+    networkSettleMs: () => (hub.emergencyUp() ? 0 : NETWORK_SETTLE_MS),
+  })
   hub = new CallingHub({
     bundle, media, clock: systemClock, uuid: randomUuid, fetch: (input, init) => fetch(input, init), network: netInfoMonitor(),
   })
