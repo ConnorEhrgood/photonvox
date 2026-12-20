@@ -9,7 +9,7 @@ import { PairingCodeView } from './UsersApp'
 
 // The pairing panel's QR code (A3 lane Q): the picture on the page, read back by a decoder, is the link the app opens (docs/A3-ANDROID.md, "The pairing link").
 
-const soon = (ms: number, over: Partial<NewPairingCode> = {}): NewPairingCode => ({ ...NEW_CODE, expires_at: new Date(Date.now() + ms).toISOString(), ...over })
+const soon = (ms: number, over: Partial<NewPairingCode> = {}): NewPairingCode => ({ ...NEW_CODE, expires_at: new Date(Date.now() + ms).toISOString(), expires_in: Math.max(0, Math.round(ms / 1000)), ...over })
 
 /** What the page draws, read back as a scanner would: the path's modules, black on white, at 4 pixels a module. */
 function scan(): string | null {
@@ -88,6 +88,37 @@ describe('the pairing panel', () => {
     expect(document.body.textContent).not.toContain('K7MP')
   })
 
+  it('counts from the server\'s expires_in, so an admin\'s clock that is an hour ahead still sees a fresh code', () => {
+    const skewed = soon(-3_600_000, { expires_in: 899 })          // expires_at is an hour gone by this browser's clock
+    render(<PairingCodeView code={skewed} />)
+    expect(screen.getByRole('img', { name: /QR code/u })).toBeInTheDocument()
+    expect(screen.getByRole('timer')).toHaveTextContent(/Expires in 14:5\d/u)
+    expect(screen.getByLabelText('Pairing code')).toHaveTextContent('K7MP-Q2XR')
+  })
+
+  it('a clock that is behind does not stretch the code past what the server said', () => {
+    vi.useFakeTimers()
+    render(<PairingCodeView code={soon(7_200_000, { expires_in: 2 })} />)         // expires_at two hours ahead by this clock, 2 s by the server's
+    expect(screen.getByRole('timer')).toHaveTextContent('Expires in 0:02')
+    act(() => { vi.advanceTimersByTime(2500) })
+    expect(screen.getByRole('alert')).toHaveTextContent('Expired')
+  })
+
+  it('an expires_in of 0 is expired whatever the clock says', () => {
+    render(<PairingCodeView code={soon(900_000, { expires_in: 0 })} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Expired')
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
+  it('tells its owner once when the code expires, so the code can be dropped from the owner\'s state', () => {
+    vi.useFakeTimers()
+    const onExpire = vi.fn()
+    render(<PairingCodeView code={soon(2500)} onExpire={onExpire} />)
+    expect(onExpire).not.toHaveBeenCalled()
+    act(() => { vi.advanceTimersByTime(5000) })
+    expect(onExpire).toHaveBeenCalledOnce()
+  })
+
   it('asks the network for nothing and keeps nothing in the browser', () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -108,6 +139,7 @@ describe('the pairing panel', () => {
     expect(print).toMatch(/body \* \{ visibility: hidden/u)
     expect(print).toMatch(/\.pv-pair, \.pv-pair \* \{ visibility: visible/u)
     expect(print).toMatch(/\.pv-pair \.pv-noprint \{ display: none/u)
+    expect(print).toMatch(/print-color-adjust: exact/u)                 // the panel's own white and black, even where the browser drops backgrounds
     render(<PairingCodeView code={soon(900_000)} />)
     expect(screen.getByRole('button', { name: 'Copy link' }).closest('.pv-noprint')).not.toBeNull()
     expect(screen.getByText('Links').closest('.pv-noprint')).not.toBeNull()

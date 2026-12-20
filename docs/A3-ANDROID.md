@@ -263,7 +263,7 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 
 Users, Manage, **Pair a phone** shows the admin who just made the code (and no one else, and not after it expires) a QR code, the code to type
 ("Enter this code in the app"), the 15-minute countdown, a **Copy link** button and, under Links, both links. `POST /tenants/{tid}/phone-system/users/{user}/pairing-codes`
-answers `{id, code, payload, app_link, expires_at}`: `payload` is the web link (unchanged), `app_link` is what the QR code holds:
+answers `{id, code, payload, app_link, expires_at, expires_in}`: `payload` is the web link (unchanged), `expires_in` the seconds left by the server's clock (the countdown runs from it, so an admin's wrong clock cannot show a fresh code as expired), `app_link` is what the QR code holds:
 
 ```
 photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
@@ -275,7 +275,14 @@ photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
 - **Parsing:** every value is percent-encoded (`%2B` for the `+` of a base64 pin: a parser that turns `+` into a space is wrong); decode each value once.
   A link without `c`, `a` or `g`, or whose `a` is not `http(s)://host[:port]` or whose `g` is not `wss://`, is refused with no network call. The pairing then
   is `POST <a>/devices/v1/pair` (A1-PLAN 7.3) with the pins from `p` used for the socket to `g` (no `p`: system roots). A plain `http` `a` works in debug builds only (section 4).
+- **A link that arrives by intent** (a tapped or pasted link, as opposed to a scan made in the app's own scanner) is untrusted: any web page or app can fire one naming a
+  server of its own. The app never pairs on open. It first shows the API host (`a`) and the gateway host (`g`) and asks the user to confirm; only then does it POST to
+  `/devices/v1/pair`. The intent filter is narrow: scheme `photonvox`, host `pair`, no wildcard host. (A scan in the app's own scanner is the user's own act, but the
+  same screen shows the two hosts before the pairing.) Lane J builds this; the manifest's intent filter and the CAMERA permission are its too.
 - **Settings (vox-api):** `API_URL` (empty: the request's origin; set it when the admin's address is not the phone's, as on a LAN demo) and
-  `GATEWAY_PINS` (`wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or `;`; the openssl command in section 6 makes a pin). Both are checked at startup in production.
+  `GATEWAY_PINS` (`wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or `;`; the openssl command in section 6 makes a pin). Both are checked at startup in production (a bad port or an unterminated IPv6 host in `API_URL` is refused there). `manage pairing-code` (staff, piped) answers
+  with the same `app_link` when `API_URL` is set (it has no request to take the origin from; without it the key is absent).
 - **Care:** the link holds a live code. The web app draws it in the browser (`qrcode-generator` 2.0.4, no request), keeps it in the panel's state only, never in storage,
-  the audit trail or a log, and removes it at expiry. The app must not log it or keep it after the pairing.
+  the audit trail or a log, and removes it at expiry. The app must not log it or keep it after the pairing. **Copy link** puts the live link on the system clipboard, where it stays after expiry and
+  may enter a clipboard history: a code lives 15 minutes and works once, so the web app does not clear it (it cannot tell whether the clipboard still holds the link); at expiry it drops the code
+  from its state. Paste the link, then let it lapse.

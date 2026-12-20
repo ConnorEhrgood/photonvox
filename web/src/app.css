@@ -308,7 +308,7 @@
 @media print {
   body * { visibility: hidden; }
   .pv-pair, .pv-pair * { visibility: visible; }
-  .pv-pair { position: absolute; left: 0; top: 0; width: 100%; padding: 1.5cm; background: #fff; color: #000; }
+  .pv-pair { position: absolute; left: 0; top: 0; width: 100%; padding: 1.5cm; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .pv-pair .pv-noprint { display: none; }
   .pv-pair .pv-code { background: none; border: 1px solid #000; color: #000; }
   .pv-pair-grid { grid-template-columns: 1fr; justify-items: center; text-align: center; }

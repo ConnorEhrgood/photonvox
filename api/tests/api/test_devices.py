@@ -393,6 +393,7 @@ def test_the_new_code_carries_the_app_link_with_this_api_the_line_s_gateway_and_
     bare = c["code"].replace("-", "")
     assert c["app_link"] == ("photonvox://pair?c=" + bare + "&a=http%3A%2F%2Ftestserver&g=wss%3A%2F%2F10.10.0.60%3A8443%2Fv1%2Fdevice")
     assert c["payload"] == f"http://localhost:5183/pair#{bare}"                     # the web link is unchanged
+    assert 890 <= c["expires_in"] <= 900                                            # the server's own count, for an admin whose clock is off
     monkeypatch.setattr(settings, "api_url", "https://api.vox.example/")
     monkeypatch.setattr(settings, "gateway_pins", f"wss://10.10.0.60:8443={pin}")
     c2 = make_code(client, world)

@@ -119,7 +119,7 @@ const answers = (who) => ({
   '/tenants/t1/phone-system/pairing-codes': [200, { codes: [] }],
   ...shown('dashboard'), '/tenants/t1/dashboard/phones?site=cw-annex': [200, ANNEX_HOME], ...phoneFixtures(), ...CUST.tech,
   '/tenants/t1/phone-system/users/u-ben/pairing-codes': [201, { id: 'c1', code: 'K7QD-3MWX', payload: 'https://vox.photonind.com/pair#K7QD3MWX',
-    app_link: 'photonvox://pair?c=K7QD3MWX&a=https%3A%2F%2Fapi.vox.photonind.com&g=wss%3A%2F%2Fgw.vox.photonind.com%2Fv1%2Fdevice&p=n4bQgYhMfWWaL%2BqgxVrQFaO%2FTxsrC4Is0V1sFbDwCgg%3D', expires_at: new Date(Date.now() + 900_000).toISOString() }],
+    app_link: 'photonvox://pair?c=K7QD3MWX&a=https%3A%2F%2Fapi.vox.photonind.com&g=wss%3A%2F%2Fgw.vox.photonind.com%2Fv1%2Fdevice&p=n4bQgYhMfWWaL%2BqgxVrQFaO%2FTxsrC4Is0V1sFbDwCgg%3D', expires_at: new Date(Date.now() + 900_000).toISOString(), expires_in: 900 }],
 })
 
 // The softphone's fixtures.

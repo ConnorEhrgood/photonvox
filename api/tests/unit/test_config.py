@@ -102,9 +102,13 @@ def test_gateway_pins_are_listed_by_gateway_and_a_bad_entry_is_named():
 def test_api_url_is_an_origin_and_production_wants_https():
     for ok in ("", "https://api.vox.photonind.com", "http://192.168.1.20:8113", "https://api.vox.photonind.com/"):
         assert Settings(api_url=ok).api_url_problem() is None
-    for bad in ("api.vox.photonind.com", "ftp://x", "https://x/api", "https://x?y=1", "https://u:p@x", "https://"):
+    for ok in ("HTTPS://x.example", "https://[::1]:8113", "http://10.0.0.5:65535"):
+        assert Settings(api_url=ok).api_url_problem() is None
+    for bad in ("api.vox.photonind.com", "ftp://x", "https://x/api", "https://x?y=1", "https://u:p@x", "https://", "https://:8113",
+                "https://host:abc", "https://host:99999", "https://host:-1", "https://[::1"):
         assert "API_URL" in Settings(api_url=bad).api_url_problem()
     assert Settings(**GOOD, api_url="https://api.vox.photonind.com", gateway_pins=f"wss://gw.example={PIN_A}").production_safe() is None
     assert "https://" in Settings(**GOOD, api_url="http://192.168.1.20:8113").production_safe()
     assert "API_URL" in Settings(**GOOD, api_url="https://x/api").production_safe()
+    assert "API_URL" in Settings(**GOOD, api_url="https://[::1").production_safe()       # a message, not a traceback
     assert "GATEWAY_PINS" in Settings(**GOOD, gateway_pins="wss://gw.example=bad").production_safe()

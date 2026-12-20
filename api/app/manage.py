@@ -557,8 +557,12 @@ def _pairing_code(s, out, tenant: str, user_key: str) -> Dict[str, Any]:
                                              {"actor_id": None, "actor_label": OPERATOR, "actor_source": "platform", "tenant_id": tid})
     except HTTPException as e:
         raise SystemExit(e.detail["detail"]) from None
-    return {"id": str(row.id), "user": user_key, "code": devices.show_code(code), "payload": device_routes.pairing_link(code),
-            "expires_at": registry.iso_ms(row.expires_at)}
+    out: Dict[str, Any] = {"id": str(row.id), "user": user_key, "code": devices.show_code(code), "payload": device_routes.pairing_link(code),
+                           "expires_at": registry.iso_ms(row.expires_at)}
+    api_origin = settings.api_url.strip().rstrip("/")       # no request here to take the origin from: without API_URL the app link is left out
+    if api_origin:
+        out["app_link"] = device_routes.app_link(code, api_origin, device_routes._device_url(pub) or "")
+    return out
 
 
 def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.Connect) -> int:

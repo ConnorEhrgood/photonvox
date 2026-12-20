@@ -488,7 +488,7 @@ const LINKS: Links = {
   people: [{ person_id: 'p1', name: 'Ada Owner', email: 'ada@example.com' }, { person_id: 'p2', name: 'Bo User', email: 'bo@example.com' }],
 }
 const CODES: PairingCode[] = [{ ...API.CODE, id: 'c1', user: 'u-bo', created_by: 'Ada Owner', created_at: '2026-12-12T09:00:00Z', expires_at: '2026-12-12T09:15:00Z' }]
-const NEW_CODE = (id: string, ms: number) => ({ ...API.NEW_CODE, id, code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + ms).toISOString() })
+const NEW_CODE = (id: string, ms: number) => ({ ...API.NEW_CODE, id, code: 'K7QD-3MWX', payload: 'https://vox.test/pair#K7QD3MWX', expires_at: new Date(Date.now() + ms).toISOString(), expires_in: Math.round(ms / 1000) })
 const LINKED = (user: string, person_id: string) => ({ ...API.LINKED, user, person_id })
 const CANCELED = (id: string) => ({ ...CODES[0], id, canceled_at: new Date().toISOString() })
 

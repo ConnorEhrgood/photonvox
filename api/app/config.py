@@ -149,9 +149,17 @@ class Settings(BaseSettings):
 
     def api_url_problem(self) -> Optional[str]:
         """A reason API_URL cannot be in the pairing link, or None (empty is fine)."""
-        u = urlsplit(self.api_url.strip()) if self.api_url.strip() else None
-        if u is not None and (u.scheme not in ("http", "https") or not u.netloc or u.path not in ("", "/") or u.query or u.fragment or u.username):
-            return "API_URL must be an origin: https://host[:port] with no path"
+        raw = self.api_url.strip()
+        if not raw:
+            return None
+        problem = "API_URL must be an origin: https://host[:port] with no path"
+        try:
+            u = urlsplit(raw)
+            u.port                                  # raises ValueError for a port that is not a number or not 0-65535
+        except ValueError:                          # also an unterminated IPv6 literal such as https://[::1
+            return problem
+        if u.scheme not in ("http", "https") or not u.hostname or u.path not in ("", "/") or u.query or u.fragment or u.username:
+            return problem
         return None
 
     def production_safe(self) -> Optional[str]:

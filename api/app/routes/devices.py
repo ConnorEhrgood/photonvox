@@ -504,7 +504,7 @@ def _web_origin() -> str:
 def make_code(request: Request, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
               db: Session = Depends(get_db)) -> Dict[str, Any]:
     """A one-time code for a device to pair with this user's line, shown once: the code, `payload` (the web link) and `app_link` (the app's link,
-    which the web app draws as a QR code; docs/A3-ANDROID.md "The pairing link").
+    which the web app draws as a QR code; docs/A3-ANDROID.md "The pairing link") and `expires_in` (seconds left).
     15 minutes; a new code for the same user cancels the earlier one; at most 50 waiting in the organization. Never in a suspended
     organization, also not by Photon staff (tenant_ctx lets them change things there; §7.4: no new codes)."""
     if db.get(Tenant, ctx.tenant_id).status != "active":
@@ -523,7 +523,13 @@ def make_code(request: Request, user_key: str = Path(pattern=USER_KEY), ctx: Ctx
         raise _too_many()
     row, code = issue_code(db, ps, user_key, ctx.who.id, ctx.who.label, _who(ctx))
     return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at),
-            "app_link": app_link(code, _api_origin(request), _device_url(pub) or "")}
+            "expires_in": seconds_left(row), "app_link": app_link(code, _api_origin(request), _device_url(pub) or "")}
+
+
+def seconds_left(row: PairingCode) -> int:
+    """Whole seconds this code has left, by the server's clock: the web app counts down from this, not from `expires_at` against the
+    admin's own clock, which can be minutes off (a laptop with a wrong clock would show a fresh code as expired)."""
+    return max(0, int((row.expires_at - utcnow()).total_seconds()))
 
 
 def pairing_link(code: str) -> str:
