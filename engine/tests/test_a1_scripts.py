@@ -88,6 +88,7 @@ def test_the_render_binds_only_loopback_drops_every_bypass_and_lists_codecs_lite
     assert got["auth-calls"] == ["true"] and got["accept-blind-reg"] == got["accept-blind-auth"] == ["false"]
     assert got["inbound-reg-force-matching-username"] == ["true"] and got["multiple-registrations"] == ["contact"]
     assert got["dtmf-type"] == ["rfc2833"] and got["rfc2833-pt"] == ["101"]
+    assert got["liberal-dtmf"] == ["true"]                                       # the app's SIP INFO digits are accepted (no RTCDTMFSender on Android)
     assert got["confirm-blind-transfer"] == ["true"]                           # P6c: a blind transfer's real outcome, both targets
     assert got["vad"] == ["both", "in"]                                         # a name internal holds twice is cloned twice
     assert "photonvox-local" in sql and "'127.0.0.1/32'" in sql                # the event guard's allow rides along

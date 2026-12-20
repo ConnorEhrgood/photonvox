@@ -51,6 +51,10 @@ def overrides(target: str) -> list[tuple[str, str]]:
         ("auth-calls", "true"), ("accept-blind-reg", "false"), ("accept-blind-auth", "false"),
         ("inbound-reg-force-matching-username", "true"),
         ("multiple-registrations", "contact"), ("dtmf-type", "rfc2833"), ("rfc2833-pt", "101"),
+        # The Android app has no RTCDTMFSender (react-native-webrtc), so its digits go to the gateway, which sends them as SIP INFO
+        # (application/dtmf-relay). Without this FreeSWITCH drops them ("IGNORE INFO DTMF ... not configured to use INFO DTMF", found on a
+        # Pixel 8 Pro 2026-12-20). liberal-dtmf accepts any method on the channel and changes nothing in the SDP: RFC 4733 still works.
+        ("liberal-dtmf", "true"),
         # A blind transfer's REFER is answered with the transfer's real outcome (docs/A1-PLAN.md P6c, §12.8 item 19): FreeSWITCH reports 200
         # once the target answers and 403 (or the target's failure) when the dial plan refuses it, where by default it says 200 as soon as it
         # hands the call to the dial plan, so a transfer to a number the transferor's class refuses read as done (L2's proof 13). It also
