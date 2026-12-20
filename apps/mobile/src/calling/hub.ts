@@ -1,0 +1,844 @@
+// The app's calling hub (the Android twin of web/src/calling/hub.ts): ONE per app, kept outside React so calls survive navigation. It owns
+//
+//   pairing / sign-out        PVKeystore, PVSecureStore, vox-api's POST /devices/v1/pair (src/pairing)
+//   the session               SignalingClient + CallingEngine + PresenceWatcher over PVSocket (pvSocketTransport), keys in the Keystore
+//   Telecom                   engine ring -> reportIncomingCall; system Answer/Reject/Disconnect/Hold/Mute -> engine; engine state -> setActive/
+//                             setHeld/endCall; audio routes
+//   every dial                route() with PVDevice's cellular state: an emergency number on a phone with service goes to PVDevice.openDialer
+//                             (ACTION_DIAL) and NEVER to the gateway, the engine, or Telecom; voip911 only where route() says so
+//   "stay connected"          PVForeground plus keeping the client up in the background; reconnect on a network change
+//
+// React reads it through snapshot()/subscribe() (useSyncExternalStore in HubProvider). The hub never logs or shows a key, code or token.
+
+import {
+  BROWSER_DEVICE, CallingEngine, PresenceWatcher, SignalingClient, normalize, route, slotOf,
+} from '@photonvox/calling'
+import type {
+  CallView, Clock, DeviceState, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
+} from '@photonvox/calling'
+import { loadConfig } from '../config'
+import type { AppConfig } from '../config'
+import type { AudioRoute, AudioRoutes, CellularState, EndReason, Native, TelecomPermissions } from '../native/contract'
+import { deviceKeyStore, keystoreKeyMaker, pvSocketTransport, routeDeviceState } from '../native/adapters'
+import type { NativeBundle } from '../native/registry'
+import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, readPaired } from '../pairing/pair'
+import type { Line, Paired } from '../pairing/pair'
+import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
+import { noticeLine } from './noticeText'
+import type { NetworkMonitor, NetworkState } from './network'
+import { routeConfig } from './routeConfig'
+
+export type Phase = 'loading' | 'unpaired' | 'paired'
+
+export interface CallTimes {
+  startedAt: number
+  answeredAt?: number
+  endedAt?: number
+}
+
+export interface RecentEntry {
+  id: string
+  direction: 'in' | 'out'
+  number: string
+  name?: string
+  startedAt: number
+  answeredAt?: number
+  endedAt?: number
+  outcome: 'answered' | 'missed' | 'declined' | 'unanswered' | 'failed' | 'phone_dialer'
+  /** An emergency, 933 or test call: it can never be called back from here. */
+  emergency: boolean
+}
+
+export interface Banner {
+  kind: 'signed_out' | 'not_recognized' | 'replaced' | 'wipe_failed' | 'error'
+  text: string
+}
+
+export interface HubSnapshot {
+  phase: Phase
+  config: AppConfig | undefined
+  line: Line | undefined
+  /** The gateway link: the client's state, or 'off' with no session. */
+  link: string
+  calls: readonly CallView[]
+  times: Readonly<Record<string, CallTimes>>
+  /** consult call id -> the call it was made for (an attended transfer in progress). */
+  consults: Readonly<Record<string, string>>
+  /** The newest notice of each call (live or ended). */
+  notices: Readonly<Record<string, Notice>>
+  recents: readonly RecentEntry[]
+  presence: PresenceView
+  audio: AudioRoutes
+  tone: Tone
+  stayConnected: boolean
+  micDenied: boolean
+  banner: Banner | undefined
+  /** A pairing is in progress. */
+  busy: boolean
+}
+
+export type Refusal = 'invalid' | 'too_many' | 'offline' | 'not_supported' | 'microphone' | 'emergency' | 'not_paired' | 'dialer_failed'
+
+export type DialOutcome =
+  | { kind: 'call'; id: string }
+  /** Handed to the phone's own dialer (ACTION_DIAL): an emergency number on a phone with service. */
+  | { kind: 'phone'; number: string }
+  | { kind: 'refused'; reason: Refusal }
+
+export type PairOutcome = { ok: true } | { ok: false; message: string }
+
+export interface HubDeps {
+  bundle: NativeBundle
+  media: MediaAdapter
+  clock: Clock
+  uuid: () => string
+  fetch: typeof fetch
+  network?: NetworkMonitor
+  /** The test emergency number (debug builds only; routeConfig drops it in a release build). */
+  testNumber?: string
+  /** How long a cellular-state read may take before route() runs on what was last known (an emergency number is never held up). */
+  deviceTimeoutMs?: number
+}
+
+const EMPTY_PRESENCE: PresenceView = { status: 'off', states: {}, parked: [] }
+/** Engine states in which the call has been answered. */
+const ANSWERED: ReadonlySet<string> = new Set(['active', 'holding', 'held', 'resuming', 'transferring', 'parking'])
+/** A phone with service, which is what a read that cannot be had is taken to be: an emergency number then goes to the phone's dialer. */
+const ASSUMED_CELL: CellularState = { hasTelephony: true, serviceState: 'in_service', airplaneMode: false, simState: 'ready' }
+const NO_CALLS_MS = 1500
+
+/** Why Telecom is told a call ended (the engine's reason, and which way the call went). */
+export function telecomReason(reason: EngineEndReason | undefined, direction: 'in' | 'out'): EndReason {
+  switch (reason) {
+    case 'hung_up':
+    case 'transferred':
+    case 'parked':
+      return 'local'
+    case 'remote_hung_up':
+      return 'remote'
+    case 'declined':
+      return direction === 'in' ? 'rejected' : 'remote'
+    case 'answered_elsewhere':
+      return 'answered_elsewhere'
+    case 'caller_gone':
+      return 'missed'
+    case 'timeout':
+      return direction === 'in' ? 'missed' : 'error'
+    default:
+      return 'error'
+  }
+}
+
+/** The engine's refusals as the screens know them. */
+const refusal = (r: EngineRefusal): Refusal => (r === 'unknown_call' || r === 'not_allowed' ? 'invalid' : r)
+
+interface Session {
+  client: SignalingClient
+  engine: CallingEngine
+  presence: PresenceWatcher
+  paired: Paired
+  alias: string
+  offs: Array<() => void>
+}
+
+type TelecomState = 'ringing' | 'dialing' | 'active' | 'held'
+
+export class CallingHub {
+  private readonly d: HubDeps
+  private readonly native: Native
+  private readonly keyMaker: KeyMaker<string>
+  private readonly keyStore: KeyStore<string>
+  private readonly listeners = new Set<() => void>()
+  private readonly offs: Array<() => void> = []
+  private readonly told = new Map<string, TelecomState>()
+  private readonly times = new Map<string, CallTimes>()
+  private readonly notices = new Map<string, Notice>()
+  private readonly consults = new Map<string, string>()
+  private readonly handoffs: RecentEntry[] = []
+  private readonly device: DeviceState = { ...BROWSER_DEVICE }
+  private lastCell: CellularState = ASSUMED_CELL
+  private session: Session | undefined
+  private link: { close(code?: number, reason?: string): void } | undefined
+  private queue: Promise<unknown> = Promise.resolve()
+  private watching = 0
+  private visible = true
+  private lastNetwork: NetworkState | undefined
+  private started = false
+  private snap: HubSnapshot
+  private appVersion = '0.1.0'
+  private model = ''
+  private micGranted: boolean | undefined
+  private permissionsAsked: Promise<TelecomPermissions> | undefined
+
+  constructor(deps: HubDeps) {
+    this.d = deps
+    this.native = deps.bundle.native
+    this.keyMaker = keystoreKeyMaker(this.native.keystore)
+    this.keyStore = deviceKeyStore(this.native.secureStore, this.native.keystore)
+    this.snap = {
+      phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [],
+      presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
+      micDenied: false, banner: undefined, busy: false,
+    }
+  }
+
+  // ---- React's side ----
+
+  snapshot = (): HubSnapshot => this.snap
+
+  subscribe = (cb: () => void): (() => void) => {
+    this.listeners.add(cb)
+    return () => void this.listeners.delete(cb)
+  }
+
+  private publish(patch: Partial<HubSnapshot> = {}): void {
+    const s = this.session
+    const calls = s === undefined ? [] : s.engine.list()
+    this.snap = {
+      ...this.snap,
+      ...patch,
+      calls,
+      times: Object.fromEntries(this.times),
+      consults: Object.fromEntries(this.consults),
+      notices: Object.fromEntries(this.notices),
+      recents: this.recents(),
+      link: s === undefined ? 'off' : s.client.state,
+      presence: s === undefined ? EMPTY_PRESENCE : s.presence.view(),
+    }
+    for (const l of [...this.listeners]) l()
+  }
+
+  // ---- start ----
+
+  /** Reads the config and the paired device, wires Telecom and the network, and connects when the phone is paired. Once. */
+  async init(): Promise<void> {
+    if (this.started) return
+    this.started = true
+    const b = this.d.bundle
+    const [config, version, model] = await Promise.all([
+      loadConfig(b.buildConfig, this.native.secureStore),
+      this.native.device.getAppVersion().catch(() => ''),
+      this.native.device.getModel().catch(() => ''),
+    ])
+    this.appVersion = cleanVersion(version, cleanVersion(config.versionName, '0.1.0'))
+    this.model = cleanModel(model)
+    this.listen()
+    await this.native.telecom.registerPhoneAccount().catch(() => undefined)
+    const stay = (await this.native.secureStore.get(APP_KEYS.stayConnected).catch(() => null)) === '1'
+    const found = await readPaired(this.native.secureStore, this.keyStore).catch(() => null)
+    this.snap = { ...this.snap, config, stayConnected: stay }
+    if (found === null) return this.publish({ phase: 'unpaired' })
+    await this.openSession(found.paired, found.alias)
+    this.publish({ phase: 'paired', line: found.paired.line })
+    if (stay) void this.native.foreground.start(this.notification()).catch(() => undefined)
+    void this.refreshAudio()
+  }
+
+  /** Re-reads the configuration (after the developer settings changed). */
+  setConfig(config: AppConfig): void {
+    this.publish({ config })
+  }
+
+  dispose(): void {
+    for (const o of this.offs.splice(0)) o()
+    this.closeSession()
+  }
+
+  private listen(): void {
+    const ev = this.d.bundle.events
+    this.offs.push(
+      ev.PVTelecom.on('answer', (e) => void this.answer(e.callId)),
+      ev.PVTelecom.on('reject', (e) => void this.decline(e.callId)),
+      ev.PVTelecom.on('disconnect', (e) => this.systemDisconnect(e.callId)),
+      ev.PVTelecom.on('hold', (e) => {
+        if (this.callState(e.callId) === 'active') this.session?.engine.hold(e.callId)
+      }),
+      ev.PVTelecom.on('unhold', (e) => {
+        if (this.callState(e.callId) === 'held') this.session?.engine.resume(e.callId)
+      }),
+      ev.PVTelecom.on('mute', (e) => {
+        for (const c of this.session?.engine.list() ?? []) this.session?.engine.mute(c.id, e.muted)
+        this.publish()
+      }),
+      ev.PVTelecom.on('audioRoute', (r) => this.publish({ audio: r })),
+      // A data message is the gateway's wake-up for a call (inert without Firebase): make sure the session is up.
+      ev.PVPush.on('message', () => this.session?.client.start()),
+    )
+    const net = this.d.network
+    if (net !== undefined) this.offs.push(net.subscribe((s) => this.networkChanged(s)))
+  }
+
+  // ---- pairing and sign-out ----
+
+  /** Pairs with a typed code, a pasted link or a link the system opened. The microphone and notifications are asked for after. */
+  async pair(text: string): Promise<PairOutcome> {
+    const config = this.snap.config
+    if (config === undefined) return { ok: false, message: 'The app is still starting.' }
+    if (this.session !== undefined) return { ok: false, message: 'This phone is already paired. Sign out first.' }
+    const parsed = parsePairInput(text, { debug: config.debug })
+    if (!parsed.ok) return { ok: false, message: INPUT_MESSAGES[parsed.error] }
+    this.publish({ busy: true, banner: undefined })
+    try {
+      const paired = await pairDevice(
+        {
+          keystore: this.native.keystore, secureStore: this.native.secureStore, keyMaker: this.keyMaker, keyStore: this.keyStore, fetch: this.d.fetch,
+          now: () => this.d.clock.now(), model: this.model, appVersion: this.appVersion, defaultApiOrigin: config.apiOrigin, debug: config.debug,
+        },
+        parsed.input,
+      )
+      const found = await readPaired(this.native.secureStore, this.keyStore)
+      if (found === null) throw new PairError('bad_answer', 'The pairing could not be stored on this phone.')
+      this.snap = { ...this.snap, config: await loadConfig(this.d.bundle.buildConfig, this.native.secureStore) }
+      await this.openSession(found.paired, found.alias)
+      this.publish({ busy: false, phase: 'paired', line: paired.line })
+      void this.ensurePermissions()
+      return { ok: true }
+    } catch (e) {
+      this.publish({ busy: false })
+      return { ok: false, message: e instanceof PairError ? e.message : "Pairing didn't work. Try again." }
+    }
+  }
+
+  /** Signs out on purpose: ends the calls, then wipes the device (the key, the record, every stored value) and stops the engine. */
+  async signOut(): Promise<void> {
+    const s = this.session
+    if (s !== undefined) {
+      for (const c of s.engine.list()) s.engine.hangup(c.id)
+      await this.drained(NO_CALLS_MS)
+    }
+    await this.wipe(undefined)
+  }
+
+  /** The wipe: the session stops, Telecom is told, the foreground service stops, the key and every stored value go. Each step is tried. */
+  private async wipe(banner: Banner | undefined): Promise<void> {
+    const s = this.session
+    const alias = s?.alias
+    const failures: string[] = []
+    const attempt = async (what: string, f: () => Promise<unknown>): Promise<void> => {
+      try {
+        await f()
+      } catch {
+        failures.push(what)
+      }
+    }
+    for (const id of [...this.told.keys()]) await attempt('telecom', () => this.native.telecom.endCall(id, 'local'))
+    this.told.clear()
+    this.closeSession()
+    if (s !== undefined) {
+      await attempt('record', () => this.keyStore.remove(slotOf(s.paired.tenantId, s.paired.userKey)))
+    }
+    if (alias !== undefined) await attempt('key', () => this.native.keystore.deleteKey(alias))
+    await attempt('foreground', () => this.native.foreground.stop())
+    await attempt('store', () => this.native.secureStore.clear())
+    this.times.clear()
+    this.notices.clear()
+    this.consults.clear()
+    this.handoffs.length = 0
+    const config = await loadConfig(this.d.bundle.buildConfig, this.native.secureStore).catch(() => this.snap.config)
+    this.publish({
+      phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off',
+      banner: failures.length > 0 ? { kind: 'wipe_failed', text: `Signed out, but this phone could not erase everything (${failures.join(', ')}). Try Sign out again.` } : banner,
+    })
+  }
+
+  // ---- the session ----
+
+  /** The pins for the gateway: the pairing's, with the build's and the developer settings'. */
+  private pins(paired: Paired): string[] {
+    return [...new Set([...(paired.pin === undefined ? [] : [paired.pin]), ...(this.snap.config?.gatewaySpkiPins ?? [])])]
+  }
+
+  private async openSession(paired: Paired, alias: string): Promise<void> {
+    const b = this.d.bundle
+    const signer = await this.keyMaker.signer(alias)
+    const inner = pvSocketTransport(this.native.socket, b.events.PVSocket, { spkiPinsBase64: this.pins(paired) })
+    const transport: Transport = {
+      open: async (url, protocol) => {
+        const socket = await inner.open(url, protocol)
+        this.link = socket
+        return socket
+      },
+    }
+    const client = new SignalingClient({
+      transport, url: paired.gatewayUrl, deviceId: paired.deviceId, signer, platform: 'android', appVersion: this.appVersion, clock: this.d.clock,
+    })
+    const config = routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
+    const engine = new CallingEngine({ client, media: this.d.media, clock: this.d.clock, uuid: this.d.uuid, device: this.device, route: config })
+    const presence = new PresenceWatcher({ client, clock: this.d.clock })
+    const session: Session = { client, engine, presence, paired, alias, offs: [] }
+    this.session = session
+    session.offs.push(
+      client.on({
+        state: () => this.onClientState(session),
+      }),
+      engine.on({
+        calls: (calls) => this.onCalls(session, calls),
+        tone: (tone) => this.publish({ tone }),
+        notice: (id, n) => {
+          this.notices.set(id, n)
+          this.publish()
+        },
+        wipe: () => void this.wipe({ kind: 'signed_out', text: 'This phone was signed out of PhotonVox by your admin. Pair it again to use it.' }),
+      }),
+      presence.on({ presence: () => this.publish() }),
+    )
+    if (this.watching > 0) presence.watch()
+    if (this.visible || this.snap.stayConnected) client.start()
+    this.publish()
+  }
+
+  private closeSession(): void {
+    const s = this.session
+    if (s === undefined) return
+    this.session = undefined
+    for (const o of s.offs) o()
+    s.presence.dispose()
+    s.engine.dispose()
+    s.client.stop()
+    this.link = undefined
+  }
+
+  private onClientState(s: Session): void {
+    if (s !== this.session) return
+    const st = s.client.state
+    let banner: Banner | undefined = this.snap.banner
+    if (st === 'not_recognized') banner = { kind: 'not_recognized', text: "The phone system doesn't recognize this phone. Try again, or pair it again." }
+    else if (st === 'replaced') banner = { kind: 'replaced', text: 'PhotonVox is open on another device with this line. Use it here?' }
+    else if (st === 'ready' || st === 'connecting') banner = banner?.kind === 'not_recognized' || banner?.kind === 'replaced' ? undefined : banner
+    this.publish({ banner })
+  }
+
+  /** Takes the line back after `replaced`, or tries again after `not_recognized`. */
+  reconnect(): void {
+    this.session?.client.start()
+    this.publish({ banner: undefined })
+  }
+
+  // ---- calls: what the engine says ----
+
+  private onCalls(s: Session, calls: readonly CallView[]): void {
+    if (s !== this.session) return
+    const now = this.d.clock.now()
+    for (const c of calls) {
+      const t = this.times.get(c.id) ?? { startedAt: now }
+      if (t.answeredAt === undefined && ANSWERED.has(c.state)) t.answeredAt = now
+      this.times.set(c.id, t)
+    }
+    const history = s.engine.history()
+    for (const h of history) {
+      const t = this.times.get(h.id)
+      if (t !== undefined) t.endedAt ??= now
+    }
+    this.syncTelecom(s, calls, history)
+    const kept = new Set([...calls, ...history].map((c) => c.id))
+    for (const m of [this.times, this.notices] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
+    const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
+    for (const [consult, original] of [...this.consults]) if (!live.has(consult) || !live.has(original)) this.consults.delete(consult)
+    this.publish()
+    void this.refreshAudio()
+  }
+
+  /** Tells Telecom what the engine did, in order (every call to the native side goes through one queue). */
+  private syncTelecom(s: Session, calls: readonly CallView[], history: readonly CallView[]): void {
+    const tel = this.native.telecom
+    for (const c of calls) {
+      if (!this.told.has(c.id)) {
+        const call = { callId: c.id, number: c.remote.number, name: c.remote.name ?? '' }
+        if (c.direction === 'in') {
+          this.told.set(c.id, 'ringing')
+          // Telecom refused to ring (another call has the line, a cellular call is up): the caller hears busy.
+          this.later(() => tel.reportIncomingCall(call), () => void s.engine.decline(c.id, 'busy'))
+        } else {
+          this.told.set(c.id, 'dialing')
+          // Telecom refused the outgoing call: an ordinary one is dropped; an emergency call goes on in the app without it.
+          this.later(() => tel.startOutgoingCall(call), () => (c.emergency ? undefined : void s.engine.hangup(c.id)))
+        }
+      }
+      const was = this.told.get(c.id)
+      if (c.state === 'held' && was !== 'held') {
+        this.told.set(c.id, 'held')
+        this.later(() => tel.setHeld(c.id))
+      } else if (ANSWERED.has(c.state) && c.state !== 'held' && was !== 'active') {
+        this.told.set(c.id, 'active')
+        this.later(() => tel.setActive(c.id))
+      }
+    }
+    const live = new Set(calls.map((c) => c.id))
+    for (const id of [...this.told.keys()]) {
+      if (live.has(id)) continue
+      const h = history.find((x) => x.id === id)
+      this.told.delete(id)
+      this.later(() => tel.endCall(id, telecomReason(h?.reason, h?.direction ?? 'out')))
+    }
+  }
+
+  private later(f: () => Promise<unknown>, onError?: () => void): void {
+    this.queue = this.queue.then(f).then(
+      () => undefined,
+      () => onError?.(),
+    )
+  }
+
+  private callState(id: string): string | undefined {
+    return this.session?.engine.list().find((c) => c.id === id)?.state
+  }
+
+  /** The system ended a call (the lock screen's hang-up, an emergency or cellular call took over). */
+  private systemDisconnect(id: string): void {
+    const e = this.session?.engine
+    if (e === undefined) return
+    if (this.callState(id) === 'ringing_in') e.decline(id)
+    else e.hangup(id)
+  }
+
+  // ---- what the person does ----
+
+  private ok(r: { ok: boolean }): boolean {
+    this.publish()
+    return r.ok
+  }
+
+  answer(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.answer(id))
+  }
+
+  decline(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.decline(id))
+  }
+
+  hangup(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.hangup(id))
+  }
+
+  setMuted(id: string, muted: boolean): boolean {
+    const e = this.session?.engine
+    if (e === undefined) return false
+    const r = e.mute(id, muted)
+    if (r.ok) this.later(() => this.native.telecom.setMuted(muted))
+    return this.ok(r)
+  }
+
+  hold(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.hold(id))
+  }
+
+  resume(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.resume(id))
+  }
+
+  dtmf(id: string, digits: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.dtmf(id, digits))
+  }
+
+  transfer(id: string, to: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.transfer(id, to))
+  }
+
+  /** Completes an attended transfer: `id` goes to the far end of `consult`. */
+  attend(id: string, consult: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.attend(id, consult))
+  }
+
+  park(id: string): boolean {
+    const e = this.session?.engine
+    return e === undefined ? false : this.ok(e.park(id))
+  }
+
+  /** Picks up the call parked in `slot`. */
+  pickup(slot: string): DialOutcome {
+    const e = this.session?.engine
+    if (e === undefined) return { kind: 'refused', reason: 'not_paired' }
+    const r = e.pickup(slot)
+    this.publish()
+    return r.ok && 'call' in r ? { kind: 'call', id: r.call } : { kind: 'refused', reason: r.ok ? 'invalid' : refusal(r.reason) }
+  }
+
+  /** Starts an attended transfer: dials `to` while `original` waits on hold; the consult call is remembered for `attend`. */
+  consult(original: string, to: string): Promise<DialOutcome> {
+    return this.dial(to).then((o) => {
+      if (o.kind === 'call') {
+        this.consults.set(o.id, original)
+        this.publish()
+      }
+      return o
+    })
+  }
+
+  /** Calls the number of a recent call back. Never an emergency call. */
+  callBack(recentId: string): Promise<DialOutcome> {
+    const r = this.recents().find((x) => x.id === recentId)
+    if (r === undefined) return Promise.resolve({ kind: 'refused', reason: 'invalid' })
+    if (r.emergency) return Promise.resolve({ kind: 'refused', reason: 'emergency' })
+    return this.dial(r.number).then((o) => (o.kind === 'phone' ? ({ kind: 'refused', reason: 'emergency' } as const) : o))
+  }
+
+  /**
+   * Dials what was typed, as route() decides with the phone's own cellular state read now:
+   *   handoff  -> PVDevice.openDialer(number) and nothing else: not the engine, not Telecom, not the gateway;
+   *   voip911  -> the engine places it at once (no permission asked first, nothing waited for);
+   *   voip     -> the engine, after the microphone is allowed.
+   */
+  async dial(typed: string): Promise<DialOutcome> {
+    const device = await this.readDevice(typed)
+    const config = routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
+    const r = route(typed, device, config)
+    if (r.action === 'refuse') return { kind: 'refused', reason: 'invalid' }
+    if (r.action === 'handoff') return this.handOff(r.number)
+    const s = this.session
+    if (s === undefined) return { kind: 'refused', reason: 'not_paired' }
+    if (r.action === 'voip' && (await this.microphoneDenied())) return { kind: 'refused', reason: 'microphone' }
+    delete this.device.osSaysEmergency
+    Object.assign(this.device, device)
+    const res = s.engine.dial(typed)
+    this.publish()
+    if (!res.ok) return { kind: 'refused', reason: refusal(res.reason) }
+    if ('handoff' in res) return this.handOff(res.handoff)
+    return { kind: 'call', id: res.call }
+  }
+
+  private async handOff(number: string): Promise<DialOutcome> {
+    const now = this.d.clock.now()
+    try {
+      await this.native.device.openDialer(number)
+    } catch {
+      return { kind: 'refused', reason: 'dialer_failed' }
+    }
+    this.handoffs.unshift({ id: `phone-${now}-${this.handoffs.length}`, direction: 'out', number, startedAt: now, outcome: 'phone_dialer', emergency: true })
+    this.publish()
+    return { kind: 'phone', number }
+  }
+
+  /** The device state route() reads, with each OS read bounded: on a read that fails or is slow, what was last known (a phone with service). */
+  private async readDevice(typed: string): Promise<DeviceState> {
+    const limit = this.d.deviceTimeoutMs ?? 1000
+    const bounded = <T>(p: Promise<T>): Promise<T | undefined> =>
+      new Promise((resolve) => {
+        const t = this.d.clock.setTimeout(() => resolve(undefined), limit)
+        p.then(
+          (v) => {
+            this.d.clock.clearTimeout(t)
+            resolve(v)
+          },
+          () => {
+            this.d.clock.clearTimeout(t)
+            resolve(undefined)
+          },
+        )
+      })
+    const [cell, os] = await Promise.all([
+      bounded(this.native.device.getCellularState()),
+      bounded(this.native.device.isEmergencyNumber(normalize(typed).text)),
+    ])
+    if (cell !== undefined) this.lastCell = cell
+    return routeDeviceState(this.lastCell, os)
+  }
+
+  // ---- permissions, audio, presence ----
+
+  /** Asks (once) for the microphone, notifications and the rest; the result is kept. */
+  ensurePermissions(): Promise<TelecomPermissions> {
+    this.permissionsAsked ??= this.native.telecom.requestPermissions().then((p) => {
+      this.micGranted = p.microphone === 'granted'
+      this.publish({ micDenied: !this.micGranted })
+      return p
+    })
+    return this.permissionsAsked.catch((e: unknown) => {
+      this.permissionsAsked = undefined
+      throw e
+    })
+  }
+
+  /** Whether the microphone is already allowed, asked without a prompt (react-native-webrtc's permission query). */
+  private async micAllowed(): Promise<boolean> {
+    try {
+      return (await this.d.media.microphone()) === 'granted'
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The microphone is refused: an ordinary call cannot be placed (it would be heard as silence). Nothing is asked while it is allowed (the
+   * full-screen-intent page Telecom's permissions can open must not open on every call); when it is not, it asks again.
+   */
+  private async microphoneDenied(): Promise<boolean> {
+    if (await this.micAllowed()) return this.setMic(true)
+    this.permissionsAsked = undefined
+    try {
+      await this.ensurePermissions()
+    } catch {
+      return false // the native side cannot say: placing the call asks again, and the engine reports a microphone it cannot get
+    }
+    return this.micGranted === false
+  }
+
+  private setMic(granted: boolean): boolean {
+    if (this.micGranted !== granted || this.snap.micDenied === granted) {
+      this.micGranted = granted
+      this.publish({ micDenied: !granted })
+    }
+    return !granted
+  }
+
+  /** What the media adapter calls to ask for the microphone: no prompt when it is allowed already. */
+  requestMicrophone = async (): Promise<boolean> => {
+    if (await this.micAllowed()) return !this.setMic(true)
+    this.permissionsAsked = undefined
+    return (await this.ensurePermissions()).microphone === 'granted'
+  }
+
+  async setAudioRoute(route: AudioRoute): Promise<boolean> {
+    try {
+      await this.native.telecom.setAudioRoute(route)
+      await this.refreshAudio()
+      return true
+    } catch {
+      await this.refreshAudio()
+      return false
+    }
+  }
+
+  private async refreshAudio(): Promise<void> {
+    try {
+      const audio = await this.native.telecom.getAudioRoutes()
+      if (audio.current !== this.snap.audio.current || audio.available.join() !== this.snap.audio.available.join()) this.publish({ audio })
+    } catch {
+      // the routes stay as last known
+    }
+  }
+
+  /** The People list asks for presence while it shows. */
+  watchPresence(): () => void {
+    this.watching++
+    if (this.watching === 1) this.session?.presence.watch()
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.watching--
+      if (this.watching === 0) this.session?.presence.unwatch()
+    }
+  }
+
+  // ---- stay connected, background, network ----
+
+  private notification(): { title: string; text: string } {
+    return { title: 'PhotonVox is connected', text: 'Calls to your line ring on this phone.' }
+  }
+
+  async setStayConnected(on: boolean): Promise<void> {
+    if (on) {
+      await this.ensurePermissions().catch(() => undefined)
+      await this.native.foreground.start(this.notification())
+      await this.native.secureStore.set(APP_KEYS.stayConnected, '1')
+      this.session?.client.start()
+    } else {
+      await this.native.foreground.stop()
+      await this.native.secureStore.remove(APP_KEYS.stayConnected)
+    }
+    this.publish({ stayConnected: on })
+    if (!on && !this.visible) this.rest()
+  }
+
+  /** The app came to the front (true) or went to the back. Not staying connected, the socket rests in the background unless a call is up. */
+  setVisible(visible: boolean): void {
+    this.visible = visible
+    const s = this.session
+    if (s === undefined) return
+    if (visible) {
+      const st = s.client.state
+      if (st === 'idle' || st === 'stopped') s.client.start()
+    } else if (!this.snap.stayConnected) this.rest()
+  }
+
+  private rest(): void {
+    const s = this.session
+    if (s !== undefined && s.engine.list().length === 0) s.client.stop()
+  }
+
+  /** A new network: drop the old socket so the client reconnects on this one. */
+  networkChanged(n: NetworkState): void {
+    const before = this.lastNetwork
+    this.lastNetwork = n
+    const s = this.session
+    if (s === undefined || !n.connected || before === undefined) return
+    if (before.connected && before.type === n.type) return
+    if (s.client.state === 'ready' || s.client.state === 'connecting') this.link?.close(1000, 'network_changed')
+    else if (s.client.state === 'idle' || s.client.state === 'stopped') {
+      if (this.visible || this.snap.stayConnected) s.client.start()
+    }
+  }
+
+  // ---- derived ----
+
+  private recents(): RecentEntry[] {
+    const s = this.session
+    const done = (s?.engine.history() ?? []).map((h): RecentEntry => {
+      const t = this.times.get(h.id)
+      const answered = t?.answeredAt !== undefined
+      const outcome: RecentEntry['outcome'] = answered
+        ? 'answered'
+        : h.reason === 'declined' ? 'declined'
+          : h.direction === 'in' ? (h.reason === 'answered_elsewhere' ? 'unanswered' : 'missed')
+            : h.reason === 'failed' ? 'failed' : 'unanswered'
+      return {
+        id: h.id, direction: h.direction, number: h.remote.number, ...(h.remote.name === undefined ? {} : { name: h.remote.name }),
+        startedAt: t?.startedAt ?? 0, ...(t?.answeredAt === undefined ? {} : { answeredAt: t.answeredAt }),
+        ...(t?.endedAt === undefined ? {} : { endedAt: t.endedAt }), outcome, emergency: h.emergency,
+      }
+    })
+    return [...done, ...this.handoffs].sort((a, b) => b.startedAt - a.startedAt)
+  }
+
+  /** Every notice line the screen shows for a call, urgent first (the UI formats; this is for tests and the call screen). */
+  noticeFor(id: string): string | undefined {
+    const n = this.notices.get(id)
+    return n === undefined ? undefined : noticeLine(n).text
+  }
+
+  private async drained(ms: number): Promise<void> {
+    const s = this.session
+    if (s === undefined) return
+    await new Promise<void>((resolve) => {
+      let off: (() => void) | undefined
+      const timer = this.d.clock.setTimeout(() => finish(), ms)
+      const finish = (): void => {
+        this.d.clock.clearTimeout(timer)
+        off?.()
+        resolve()
+      }
+      if (s.engine.list().length === 0) return finish()
+      off = s.engine.on({ calls: (c) => c.length === 0 && finish() })
+    })
+  }
+
+  /** Connection state the way the screens say it. */
+  static linkText(link: string): string {
+    switch (link) {
+      case 'ready':
+        return 'Connected'
+      case 'connecting':
+      case 'waiting':
+        return 'Connecting...'
+      case 'not_recognized':
+        return 'Not recognized'
+      case 'replaced':
+        return 'In use on another device'
+      case 'signed_out':
+        return 'Signed out'
+      case 'stopped':
+      case 'idle':
+        return 'Not connected'
+      default:
+        return 'Not connected'
+    }
+  }
+}

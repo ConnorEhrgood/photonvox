@@ -1,0 +1,92 @@
+// The dialer: a keypad, a number field (long-press pastes), Call, and the calls parked on the phone system.
+
+import React, { useState } from 'react'
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useHub, useSnapshot } from '../calling/HubProvider'
+import { Banner, Body, Button, Card, H1 } from '../ui/kit'
+import { useTheme } from '../ui/theme'
+import { outcomeText } from '../ui/text'
+
+const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const
+
+export function Keypad({ onKey }: { onKey: (k: string) => void }): React.JSX.Element {
+  return (
+    <View style={styles.pad}>
+      {KEYS.map((k) => (
+        <Button key={k} kind="quiet" label={k} accessibilityLabel={`key ${k}`} style={styles.key} onPress={() => onKey(k)} />
+      ))}
+    </View>
+  )
+}
+
+export function DialerScreen({ initial = '', onCalled }: { initial?: string; onCalled?: () => void }): React.JSX.Element {
+  const hub = useHub()
+  const snap = useSnapshot()
+  const t = useTheme()
+  const [number, setNumber] = useState(initial)
+  const [message, setMessage] = useState('')
+
+  const call = async (): Promise<void> => {
+    if (number.trim() === '') return
+    const o = await hub.dial(number)
+    setMessage(outcomeText(o))
+    if (o.kind === 'call') {
+      setNumber('')
+      onCalled?.()
+    }
+  }
+
+  const connected = snap.link === 'ready'
+  return (
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <H1>Dialer</H1>
+      {!connected && <Banner tone="warn">{`${(snap.line?.name ?? '') !== '' ? `${snap.line?.name}: ` : ''}Not connected to the phone system. Emergency numbers still open the phone's dialer.`}</Banner>}
+      <TextInput
+        accessibilityLabel="Number to call"
+        style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
+        value={number}
+        onChangeText={setNumber}
+        placeholder="Enter a number"
+        placeholderTextColor={t.sub}
+        keyboardType="phone-pad"
+        autoCorrect={false}
+        onSubmitEditing={() => void call()}
+      />
+      <Keypad onKey={(k) => setNumber((n) => n + k)} />
+      <View style={styles.row}>
+        <Button kind="quiet" label="Delete" style={styles.flex} onPress={() => setNumber((n) => n.slice(0, -1))} />
+        <Button kind="ok" label="Call" style={styles.flex2} disabled={number.trim() === ''} onPress={() => void call()} />
+      </View>
+      {message !== '' && <Banner tone="info">{message}</Banner>}
+      {snap.presence.parked.length > 0 && (
+        <Card>
+          <Text style={{ color: t.text, fontWeight: '600', fontSize: 16 }}>Parked calls</Text>
+          {snap.presence.parked.map((p) => (
+            <View key={p.slot} style={styles.row}>
+              <Body style={styles.flex}>{`Slot ${p.slot}`}</Body>
+              <Button
+                label="Pick up"
+                accessibilityLabel={`Pick up slot ${p.slot}`}
+                onPress={() => {
+                  const o = hub.pickup(p.slot)
+                  setMessage(outcomeText(o))
+                  if (o.kind === 'call') onCalled?.()
+                }}
+              />
+            </View>
+          ))}
+        </Card>
+      )}
+    </ScrollView>
+  )
+}
+
+const styles = StyleSheet.create({
+  scroll: { padding: 16, paddingTop: 40, gap: 14 },
+  input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 28, minHeight: 64, textAlign: 'center' },
+  pad: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
+  key: { width: '30%', minHeight: 64 },
+  row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  flex: { flex: 1 },
+  flex2: { flex: 2 },
+})
