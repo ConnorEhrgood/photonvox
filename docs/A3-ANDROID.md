@@ -12,7 +12,7 @@ contract that four lanes then build on in parallel. The design it implements is 
 
 | Area | What |
 |---|---|
-| Pairing | Scan or type an admin's code (`https://<web origin>/pair#<CODE>`; only the configured web origin is accepted); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
+| Pairing | Scan the admin's QR code or open its link (`photonvox://pair?...`, section 9), or type the code (the web link `https://<web origin>/pair#<CODE>` also works; only the configured web origin is accepted); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
 | Connected | While the app is open, **or while the foreground service keeps the socket up** ("stay connected" demo mode, below) |
 | Calls | Place and receive calls through the system **Telecom** framework (self-managed `ConnectionService`): the incoming-call notification with a full-screen intent on the lock screen, audio focus, Bluetooth, the system's call arbitration |
 | In a call | Hold, mute, speaker/earpiece/Bluetooth, DTMF, blind and attended transfer, park and pick up, call waiting (the engine's rules) |
@@ -258,3 +258,24 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 6. **Google Play Console** as an organization (Photon's legal entity and D-U-N-S, question 13) and the **upload key**, held like
    PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track; the `release` build then gets its own signing config.
 7. Later, with A4: the test emergency number (GATE A4b), and the release-build check that no test number is in a release bundle.
+
+## 9. The pairing link (lane Q: the admin panel)
+
+Users, Manage, **Pair a phone** shows the admin who just made the code (and no one else, and not after it expires) a QR code, the code to type
+("Enter this code in the app"), the 15-minute countdown, a **Copy link** button and, under Links, both links. `POST /tenants/{tid}/phone-system/users/{user}/pairing-codes`
+answers `{id, code, payload, app_link, expires_at}`: `payload` is the web link (unchanged), `app_link` is what the QR code holds:
+
+```
+photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
+```
+- **Keys, exactly:** `c` the bare code (8 characters, no hyphen; the app also takes it typed with one, in any case), `a` the origin a phone reaches vox-api at
+  (`API_URL`, else the origin the admin's request came to), `g` the line's gateway device URL (`wss://host[:port]/v1/device`, from the instance's `set-gateway`),
+  `p` only when `GATEWAY_PINS` lists that gateway: one or more standard-base64 SPKI SHA-256 pins, comma separated (the form `PVSecureStore` `gateway_pins`
+  and `gatewaySpkiPins` hold). No other key; an unknown one is ignored.
+- **Parsing:** every value is percent-encoded (`%2B` for the `+` of a base64 pin: a parser that turns `+` into a space is wrong); decode each value once.
+  A link without `c`, `a` or `g`, or whose `a` is not `http(s)://host[:port]` or whose `g` is not `wss://`, is refused with no network call. The pairing then
+  is `POST <a>/devices/v1/pair` (A1-PLAN 7.3) with the pins from `p` used for the socket to `g` (no `p`: system roots). A plain `http` `a` works in debug builds only (section 4).
+- **Settings (vox-api):** `API_URL` (empty: the request's origin; set it when the admin's address is not the phone's, as on a LAN demo) and
+  `GATEWAY_PINS` (`wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or `;`; the openssl command in section 6 makes a pin). Both are checked at startup in production.
+- **Care:** the link holds a live code. The web app draws it in the browser (`qrcode-generator` 2.0.4, no request), keeps it in the panel's state only, never in storage,
+  the audit trail or a log, and removes it at expiry. The app must not log it or keep it after the pairing.
