@@ -66,3 +66,45 @@ def test_the_monitor_and_the_worker_refuse_to_start_with_alerts_on_and_no_token(
     monkeypatch.setattr(settings, "postmark_token", "pm")
     collector.check_config()
     worker.check_config()
+
+
+# ---- the PhotonVox app's pairing link: API_URL and GATEWAY_PINS (docs/A3-ANDROID.md "The pairing link") ------------------------------------------
+
+PIN_A = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="           # the SHA-256 of the empty string: 32 bytes, 44 characters, a valid pin
+PIN_B = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+
+
+def test_a_gateway_origin_is_compared_in_one_form():
+    from app.config import ws_origin
+    assert ws_origin("wss://10.10.0.60:8443/v1/device") == "wss://10.10.0.60:8443"
+    assert ws_origin("WSS://GW.Example:443/v1/device") == "wss://gw.example" and ws_origin("wss://gw.example/x") == "wss://gw.example"
+    assert ws_origin("wss://[2001:db8::1]:8443/v1/device") == "wss://[2001:db8::1]:8443"
+    for bad in ("ws://gw.example", "https://gw.example", "gw.example", "", "wss://", "wss://gw.example:99999/x"):
+        assert ws_origin(bad) is None
+
+
+def test_a_pin_is_44_base64_characters_of_32_bytes():
+    from app.config import spki_pin_ok
+    assert spki_pin_ok(PIN_A) and spki_pin_ok(PIN_B)
+    for bad in ("", "short", PIN_A[:-1], PIN_A + "A", "!" * 44, "A" * 44, PIN_A.replace("+", "-")):
+        assert not spki_pin_ok(bad), bad
+
+
+def test_gateway_pins_are_listed_by_gateway_and_a_bad_entry_is_named():
+    s = Settings(gateway_pins=f"wss://10.10.0.60:8443={PIN_A} ; wss://GW.example:443={PIN_A},{PIN_B},{PIN_A}\nwss://gw.example={PIN_B}")
+    assert s.gateway_pin_map == {"wss://10.10.0.60:8443": [PIN_A], "wss://gw.example": [PIN_A, PIN_B]} and s.gateway_pins_problem() is None
+    assert Settings().gateway_pin_map == {} and Settings().gateway_pins_problem() is None
+    for bad in (f"gw.example={PIN_A}", f"ws://gw.example={PIN_A}", "wss://gw.example", "wss://gw.example=", f"wss://gw.example={PIN_A},nope"):
+        s = Settings(gateway_pins=f"wss://ok.example={PIN_B} {bad}")
+        assert "GATEWAY_PINS" in s.gateway_pins_problem() and s.gateway_pin_map == {"wss://ok.example": [PIN_B]}      # the good entry still works
+
+
+def test_api_url_is_an_origin_and_production_wants_https():
+    for ok in ("", "https://api.vox.photonind.com", "http://192.168.1.20:8113", "https://api.vox.photonind.com/"):
+        assert Settings(api_url=ok).api_url_problem() is None
+    for bad in ("api.vox.photonind.com", "ftp://x", "https://x/api", "https://x?y=1", "https://u:p@x", "https://"):
+        assert "API_URL" in Settings(api_url=bad).api_url_problem()
+    assert Settings(**GOOD, api_url="https://api.vox.photonind.com", gateway_pins=f"wss://gw.example={PIN_A}").production_safe() is None
+    assert "https://" in Settings(**GOOD, api_url="http://192.168.1.20:8113").production_safe()
+    assert "API_URL" in Settings(**GOOD, api_url="https://x/api").production_safe()
+    assert "GATEWAY_PINS" in Settings(**GOOD, gateway_pins="wss://gw.example=bad").production_safe()

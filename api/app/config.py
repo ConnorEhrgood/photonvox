@@ -1,8 +1,33 @@
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+import base64
+import binascii
+from typing import Dict, List, Literal, Optional
+from urllib.parse import urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def ws_origin(url: str) -> Optional[str]:
+    """`wss://host[:port]` of a WebSocket URL, lower case, the default port left out; None for anything else. How a gateway is told apart in
+    GATEWAY_PINS (the web app's `wsOrigin` does the same for the browser's list)."""
+    try:
+        u = urlsplit(url.strip())
+        host, port = (u.hostname or ""), u.port
+    except ValueError:
+        return None
+    if u.scheme.lower() != "wss" or not host:
+        return None
+    host = f"[{host}]" if ":" in host else host
+    return f"wss://{host}" if port in (None, 443) else f"wss://{host}:{port}"
+
+
+def spki_pin_ok(pin: str) -> bool:
+    """A standard-base64 SHA-256 of a certificate's public key (44 characters, OkHttp's `sha256/` form without the prefix)."""
+    try:
+        return len(pin) == 44 and len(base64.b64decode(pin, validate=True)) == 32
+    except (binascii.Error, ValueError):
+        return False
 
 
 class Settings(BaseSettings):
@@ -78,6 +103,15 @@ class Settings(BaseSettings):
     # Empty: menus are published without a spoken greeting (they answer and take keys silently) until a recording or a key is added.
     google_tts_api_key: str = ""
 
+    # The PhotonVox phone app's pairing link (docs/A3-ANDROID.md, "The pairing link"): the code, this API's public origin, the line's gateway and,
+    # for a gateway with a self-signed certificate, its pin. API_URL is the origin a phone reaches this API at (https://api.vox.photonind.com);
+    # empty: the origin the admin's own request arrived at (right behind the proxy, wrong when the admin uses another address than the phone,
+    # as on a LAN demo). GATEWAY_PINS: `wss://host[:port]=<pin>[,<pin>]`, entries separated by spaces or semicolons, a pin being the standard
+    # base64 SHA-256 of the gateway certificate's public key (docs/A3-ANDROID.md section 6 has the openssl command). A gateway not listed carries
+    # no pin and is verified against the system roots. Pins are public values, not secrets.
+    api_url: str = ""
+    gateway_pins: str = ""
+
     environment: str = "development"
 
     @property
@@ -91,6 +125,34 @@ class Settings(BaseSettings):
     @property
     def cors_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def gateway_pin_map(self) -> Dict[str, List[str]]:
+        """GATEWAY_PINS by gateway origin (`ws_origin`); an entry that does not parse is left out (`gateway_pins_problem` names it)."""
+        out: Dict[str, List[str]] = {}
+        for entry in self.gateway_pins.replace(";", " ").split():
+            origin, _, pins = entry.partition("=")
+            origin, listed = ws_origin(origin), pins.split(",")
+            if origin is None or not all(spki_pin_ok(p) for p in listed):
+                continue
+            kept = out.setdefault(origin, [])
+            kept.extend(p for p in listed if p not in kept)
+        return out
+
+    def gateway_pins_problem(self) -> Optional[str]:
+        """A reason GATEWAY_PINS cannot be used, or None: an entry whose gateway is not `wss://host[:port]` or whose pin is not 44 base64 characters."""
+        for entry in self.gateway_pins.replace(";", " ").split():
+            origin, _, pins = entry.partition("=")
+            if ws_origin(origin) is None or not pins or not all(spki_pin_ok(p) for p in pins.split(",")):
+                return "GATEWAY_PINS entries are `wss://host[:port]=<base64 SHA-256 of the certificate's public key>[,<pin>]`, separated by spaces or semicolons"
+        return None
+
+    def api_url_problem(self) -> Optional[str]:
+        """A reason API_URL cannot be in the pairing link, or None (empty is fine)."""
+        u = urlsplit(self.api_url.strip()) if self.api_url.strip() else None
+        if u is not None and (u.scheme not in ("http", "https") or not u.netloc or u.path not in ("", "/") or u.query or u.fragment or u.username):
+            return "API_URL must be an origin: https://host[:port] with no path"
+        return None
 
     def production_safe(self) -> Optional[str]:
         """A reason this configuration is unsafe in production, or None."""
@@ -116,6 +178,10 @@ class Settings(BaseSettings):
             return "CORS_ORIGINS must contain only https:// origins in production"
         if self.mail_sink:
             return "MAIL_SINK must be empty in production (it writes email to files instead of sending it)"
+        if self.api_url_problem() or self.gateway_pins_problem():
+            return self.api_url_problem() or self.gateway_pins_problem()
+        if self.api_url and not self.api_url.startswith("https://"):
+            return "API_URL must be an https:// origin in production"
         return self.alerts_problem()
 
     def alerts_problem(self) -> Optional[str]:

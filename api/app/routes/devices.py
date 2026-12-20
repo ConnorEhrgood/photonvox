@@ -26,6 +26,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, StrictInt, field_validator
@@ -35,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app import access, audit, devices
 from app.access import Grant
-from app.config import settings
+from app.config import settings, ws_origin
 from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, current_person, require
 from app.document.model import PhoneSystem as Document, User
@@ -500,8 +501,10 @@ def _web_origin() -> str:
 
 
 @tenant.post("/phone-system/users/{user_key}/pairing-codes", status_code=201)
-def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """A one-time code for a device to pair with this user's line, shown once (the code and its link; A3's app scans the link as a QR code).
+def make_code(request: Request, user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require(ENROLL, sites=True)),
+              db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """A one-time code for a device to pair with this user's line, shown once: the code, `payload` (the web link) and `app_link` (the app's link,
+    which the web app draws as a QR code; docs/A3-ANDROID.md "The pairing link").
     15 minutes; a new code for the same user cancels the earlier one; at most 50 waiting in the organization. Never in a suspended
     organization, also not by Photon staff (tenant_ctx lets them change things there; §7.4: no new codes)."""
     if db.get(Tenant, ctx.tenant_id).status != "active":
@@ -519,11 +522,28 @@ def make_code(user_key: str = Path(pattern=USER_KEY), ctx: Ctx = Depends(require
     if not THROTTLES["pairing_make"].allow(str(ctx.tenant_id)):
         raise _too_many()
     row, code = issue_code(db, ps, user_key, ctx.who.id, ctx.who.label, _who(ctx))
-    return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at)}
+    return {"id": str(row.id), "code": devices.show_code(code), "payload": pairing_link(code), "expires_at": _iso(row.expires_at),
+            "app_link": app_link(code, _api_origin(request), _device_url(pub) or "")}
 
 
 def pairing_link(code: str) -> str:
     return f"{_web_origin()}/pair#{code}"
+
+
+def _api_origin(request: Request) -> str:
+    """The origin a phone reaches this API at: API_URL, else the one this request came to (uvicorn reads the proxy's forwarded headers)."""
+    return settings.api_url.strip().rstrip("/") or str(request.base_url).rstrip("/")
+
+
+def app_link(code: str, api_origin: str, gateway_url: str) -> str:
+    """The link the PhotonVox app opens, and the web app draws as a QR code: `photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]`.
+    `c` is the bare code (no hyphen), `p` the gateway's pins from GATEWAY_PINS, comma separated, only when that setting lists this gateway.
+    Every value is percent-encoded (a base64 `+` must not read as a space). The code is a credential for 15 minutes: it is never logged here."""
+    query = [("c", code), ("a", api_origin), ("g", gateway_url)]
+    pins = settings.gateway_pin_map.get(ws_origin(gateway_url) or "", [])
+    if pins:
+        query.append(("p", ",".join(pins)))
+    return "photonvox://pair?" + urlencode(query, quote_via=quote, safe="")
 
 
 def issue_code(db: Session, ps: PhoneSystem, user_key: str, by: Optional[uuid.UUID], by_label: str, actor: Dict[str, Any]) -> Tuple[PairingCode, str]:
