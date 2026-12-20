@@ -6,6 +6,10 @@
 // c = the pairing code (any form normalizePairingCode takes), a = vox-api's origin, g = the gateway's wss URL (debug builds only: a release
 // build dials the gateway vox-api names, D9), p = the gateway certificate's SPKI pin (base64 SHA-256, as OkHttp's sha256/ pins).
 // Nothing here is a secret except the code, which is never logged.
+//
+// A link is input from outside the app (any app or page can fire the intent), so it never decides where the code goes in a release build:
+// there `a` must be the origin the build (or the developer settings) already names, and so `p` can only pin that server's gateway. A debug
+// build honors `a`, `g` and `p` freely (a demo or dev stack). Whatever the build, the app shows the server and waits for a tap (PairScreen).
 
 import { normalizePairingCode } from '@photonvox/calling'
 
@@ -18,13 +22,15 @@ export interface PairInput {
   pin?: string
 }
 
-export type PairInputError = 'not_a_code' | 'bad_origin' | 'bad_gateway' | 'bad_pin'
+export type PairInputError = 'not_a_code' | 'bad_origin' | 'foreign_origin' | 'bad_gateway' | 'bad_pin'
 
 export type ParsedPair = { ok: true; input: PairInput } | { ok: false; error: PairInputError }
 
 export interface ParseOptions {
   /** A debug build: http:// and ws:// origins are allowed (the debug manifest allows cleartext), and a link's gateway URL is honored. */
   debug: boolean
+  /** The API origin this build is configured for. A release build accepts a link's `a` only when it is this one. */
+  apiOrigin?: string
 }
 
 const SCHEME = /^photonvox:\/\/pair\/?\?(.*)$/isu
@@ -52,6 +58,13 @@ export function cleanPin(text: string): string | null {
   const t = text.trim().replaceAll('-', '+').replaceAll('_', '/').replace(/=+$/u, '')
   if (!/^[A-Za-z0-9+/]{43}$/u.test(t)) return null
   return `${t}=`
+}
+
+/** Two origins as the same server (scheme and host are not case-sensitive). `configured` empty or absent: nothing matches. */
+export function sameOrigin(origin: string, configured: string | undefined): boolean {
+  if (configured === undefined || configured === '') return false
+  const other = cleanOrigin(configured, true)
+  return other !== null && other.toLowerCase() === origin.toLowerCase()
 }
 
 function decode(v: string): string | null {
@@ -89,6 +102,7 @@ export function parsePairInput(text: string, options: ParseOptions): ParsedPair 
     if (a !== undefined && a !== '') {
       const origin = cleanOrigin(a, options.debug)
       if (origin === null) return fail('bad_origin')
+      if (!options.debug && !sameOrigin(origin, options.apiOrigin)) return fail('foreign_origin')
       input.apiOrigin = origin
     }
     const g = q.get('g')
@@ -114,6 +128,7 @@ export function parsePairInput(text: string, options: ParseOptions): ParsedPair 
 export const INPUT_MESSAGES: Record<PairInputError, string> = {
   not_a_code: "That isn't a pairing code. It has 8 letters and numbers, like ABCD-2345.",
   bad_origin: "That link's server address isn't one this app accepts.",
+  foreign_origin: "That link names a different server than this app is set up for, so it can't be used. Ask your admin for a link made for this app.",
   bad_gateway: "That link's gateway address isn't one this app accepts.",
   bad_pin: "That link's certificate pin isn't valid.",
 }

@@ -58,7 +58,7 @@ export function PeopleScreen({ onCalled }: { onCalled?: () => void }): React.JSX
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 40, gap: 10 },
+  scroll: { padding: 16, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, borderRadius: 14, paddingHorizontal: 14, borderWidth: StyleSheet.hairlineWidth },
   dot: { width: 14, height: 14, borderRadius: 7 },
   flex: { flex: 1 },

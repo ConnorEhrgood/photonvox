@@ -7,6 +7,7 @@ import { useHub, useSnapshot } from '../calling/HubProvider'
 import type { NativeBundle } from '../native/registry'
 import { runSelfTest } from '../selftest'
 import type { SelfTestRow } from '../selftest'
+import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
 import { DevSettings } from './DevSettings'
@@ -19,8 +20,20 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
   const [confirm, setConfirm] = useState(false)
   const [rows, setRows] = useState<SelfTestRow[] | undefined>()
   const [error, setError] = useState('')
+  const [blocked, setBlocked] = useState('')
   const config = snap.config
   const line = snap.line
+
+  // A sign-out is refused while an emergency call is up: finishing that call comes first.
+  const signOut = async (): Promise<void> => {
+    setBlocked('')
+    if (!(await hub.signOut())) setBlocked('An emergency call is up. Finish it first; signing out would end it.')
+  }
+
+  // A pairing link that waited here: where it would send this phone is shown before anything is erased, and a link this build can't use
+  // (a release build given another server) cannot erase anything.
+  const parsedLink = pending === undefined || config === undefined ? undefined : parsePairInput(pending, { debug: config.debug, apiOrigin: config.apiOrigin })
+  const linkServer = parsedLink?.ok === true ? (parsedLink.input.apiOrigin ?? config?.apiOrigin ?? '') : ''
 
   const stay = async (on: boolean): Promise<void> => {
     setError('')
@@ -34,16 +47,18 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>Settings</H1>
-      {pending !== undefined && (
-        <Banner tone="warn">A pairing link was opened. Using it signs this phone out of its current line first.</Banner>
+      {pending !== undefined && parsedLink?.ok === false && (
+        <Banner tone="warn">{`A pairing link was opened, but it can't be used. ${INPUT_MESSAGES[parsedLink.error]}`}</Banner>
       )}
+      {pending !== undefined && parsedLink?.ok !== false && (
+        <Banner tone="warn">
+          {`A pairing link was opened${linkServer === '' ? '' : ` for ${linkServer}`}. Using it signs this phone out of its current line first, and you then confirm the pairing.`}
+        </Banner>
+      )}
+      {pending !== undefined && blocked !== '' && <Banner tone="urgent">{blocked}</Banner>}
       {pending !== undefined && (
         <View style={styles.row}>
-          <Button
-            label="Use the link"
-            style={styles.flex}
-            onPress={() => void hub.signOut()}
-          />
+          {parsedLink?.ok !== false && <Button label="Use the link" style={styles.flex} onPress={() => void signOut()} />}
           <Button label="Ignore" kind="quiet" style={styles.flex} onPress={() => onPendingDone?.()} />
         </View>
       )}
@@ -97,13 +112,14 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
       </Card>
 
       <Card>
+        {blocked !== '' && <Banner tone="urgent">{blocked}</Banner>}
         {!confirm && <Button kind="danger" label="Sign out" onPress={() => setConfirm(true)} />}
         {confirm && (
           <>
             <Body>Signing out erases this phone's key and settings. To use PhotonVox again, pair it with a new code.</Body>
             <View style={styles.row}>
               <Button kind="quiet" label="Cancel" style={styles.flex} onPress={() => setConfirm(false)} />
-              <Button kind="danger" label="Sign out and erase" style={styles.flex} onPress={() => void hub.signOut()} />
+              <Button kind="danger" label="Sign out and erase" style={styles.flex} onPress={() => void signOut()} />
             </View>
           </>
         )}
@@ -113,7 +129,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 40, gap: 14 },
+  scroll: { padding: 16, gap: 14 },
   h2: { fontSize: 17, fontWeight: '600' },
   row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   flex: { flex: 1 },

@@ -2,6 +2,7 @@ const path = require('path');
 
 module.exports = {
   preset: '@react-native/jest-preset',
+  setupFilesAfterEnv: [path.resolve(__dirname, 'jest.setup.js')],
   // @photonvox/calling's core, from source, as Metro and tsconfig paths see it. Nothing from its /web entry.
   moduleNameMapper: {
     '^@photonvox/calling$': path.resolve(__dirname, '../../packages/calling/src/core/index.ts'),

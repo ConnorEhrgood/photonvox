@@ -1,5 +1,7 @@
 // The app's frame: which screen shows. Not paired: the Pair screen. Paired: four tabs (Dialer, Recents, People, Settings), and the call
-// screen takes over while a call is up or ringing. A pairing link the system opens goes to Pair (or, when paired, to Settings, which asks).
+// screen takes over while a call is up or ringing. A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
+// paired, to Settings, which asks). The frame also owns the system-bar insets: the app draws edge to edge, so the status bar and the
+// navigation bar would otherwise cover the screens' top and the tab bar (src/ui/insets.ts).
 
 import React, { useEffect, useState } from 'react'
 import { Linking, StatusBar, StyleSheet, Text, View } from 'react-native'
@@ -12,6 +14,7 @@ import { PeopleScreen } from './screens/PeopleScreen'
 import { RecentsScreen } from './screens/RecentsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { Button } from './ui/kit'
+import { useInsets } from './ui/insets'
 import { useTheme } from './ui/theme'
 
 type Tab = 'dialer' | 'recents' | 'people' | 'settings'
@@ -29,7 +32,11 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   const t = useTheme()
   const [tab, setTab] = useState<Tab>('dialer')
   const [adding, setAdding] = useState(false)
-  const [link, setLink] = useState<string | undefined>()
+  const insets = useInsets()
+  // `n` counts the links that arrived, so a newer one (even the same text) replaces what the Pair screen shows.
+  const [linked, setLinked] = useState<{ url: string; n: number } | undefined>()
+  const link = linked?.url
+  const setLink = (url: string | undefined): void => setLinked((p) => (url === undefined ? undefined : { url, n: (p?.n ?? 0) + 1 }))
 
   useEffect(() => {
     void Linking.getInitialURL().then((u) => isPairLink(u) && setLink(u)).catch(() => undefined)
@@ -55,10 +62,12 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   }, [count])
 
   let body: React.JSX.Element
+  let tabbed = false
   if (snap.phase === 'loading') body = <View style={styles.center}><Text style={{ color: t.sub }}>Starting...</Text></View>
-  else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} auto={link !== undefined} />
+  else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} linkKey={linked?.n ?? 0} />
   else if (count > 0 && !adding) body = <CallScreen onAddCall={() => { setTab('dialer'); setAdding(true) }} />
   else {
+    tabbed = true
     const back = (): void => setAdding(false)
     body = (
       <View style={styles.flex}>
@@ -69,7 +78,7 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
           {tab === 'settings' && <SettingsScreen bundle={bundle} pending={link} onPendingDone={() => setLink(undefined)} />}
         </View>
         {adding && <Button kind="quiet" label="Back to the call" style={styles.back} onPress={back} />}
-        <View style={[styles.tabs, { backgroundColor: t.card, borderColor: t.line }]} accessibilityRole="tablist">
+        <View testID="tab-bar" style={[styles.tabs, { backgroundColor: t.card, borderColor: t.line, paddingBottom: 8 + insets.bottom }]} accessibilityRole="tablist">
           {TABS.map((x) => (
             <Button key={x.id} label={x.label} kind="quiet" selected={tab === x.id} style={styles.tab} onPress={() => setTab(x.id)} />
           ))}
@@ -78,7 +87,10 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
     )
   }
   return (
-    <View style={[styles.flex, { backgroundColor: t.bg }]}>
+    <View
+      testID="app-frame"
+      style={[styles.flex, { backgroundColor: t.bg, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: tabbed ? 0 : insets.bottom }]}
+    >
       <StatusBar barStyle={t.dark ? 'light-content' : 'dark-content'} />
       {body}
     </View>

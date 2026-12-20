@@ -51,7 +51,7 @@ export function RecentsScreen(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 40, gap: 12 },
+  scroll: { padding: 16, gap: 12 },
   row: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   flex: { flex: 1 },
 })

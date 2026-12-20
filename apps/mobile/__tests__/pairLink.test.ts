@@ -4,7 +4,7 @@ import { cleanGatewayUrl, cleanOrigin, cleanPin, parsePairInput } from '../src/p
 
 const PIN = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
 const DEBUG = { debug: true }
-const RELEASE = { debug: false }
+const RELEASE = { debug: false, apiOrigin: 'https://api.vox.example' }
 
 describe('parsePairInput', () => {
   test.each(['ABCD-2345', 'abcd2345', ' abcd 2345 ', 'ABCD2345\n'])('a code as typed: %j', (typed) => {
@@ -19,6 +19,25 @@ describe('parsePairInput', () => {
     expect(parsePairInput('https://vox.example.com/pair#ABCD-2345', RELEASE)).toEqual({ ok: true, input: { code: 'ABCD2345' } })
     expect(parsePairInput('https://vox.example.com/pair/#abcd2345', RELEASE)).toEqual({ ok: true, input: { code: 'ABCD2345' } })
     expect(parsePairInput('https://vox.example.com/pair#nope', RELEASE)).toEqual({ ok: false, error: 'not_a_code' })
+  })
+
+  test.each([
+    'https://evil.example',
+    'https://api.vox.example.evil.example',
+    'https://user.api.vox.example',
+    'https://api.vox.example:8443',
+  ])("a release build refuses a link's server that is not the configured one: %s", (origin) => {
+    const link = `photonvox://pair?c=ABCD2345&a=${encodeURIComponent(origin)}&p=${encodeURIComponent(PIN)}`
+    expect(parsePairInput(link, RELEASE)).toEqual({ ok: false, error: 'foreign_origin' })
+    // with nothing configured nothing matches either
+    expect(parsePairInput(link, { debug: false })).toEqual({ ok: false, error: 'foreign_origin' })
+    // a debug build (a demo or dev stack) takes it
+    expect(parsePairInput(link, DEBUG)).toMatchObject({ ok: true, input: { apiOrigin: origin } })
+  })
+
+  test("a release build takes the link's server when it is the configured one, whatever its case or trailing slash", () => {
+    const link = `photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://API.vox.example/')}&p=${encodeURIComponent(PIN)}`
+    expect(parsePairInput(link, RELEASE)).toEqual({ ok: true, input: { code: 'ABCD2345', apiOrigin: 'https://API.vox.example', pin: PIN } })
   })
 
   test('the app link with every parameter, percent-encoded as a QR code carries them', () => {

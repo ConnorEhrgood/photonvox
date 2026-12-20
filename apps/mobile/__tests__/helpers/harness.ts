@@ -8,6 +8,7 @@ import type { GatewayScript, Shim } from './gateway'
 import { CallingHub } from '../../src/calling/hub'
 import type { HubDeps } from '../../src/calling/hub'
 import type { NetworkMonitor, NetworkState } from '../../src/calling/network'
+import type { MediaAdapter } from '@photonvox/calling'
 import { createFakeNative } from '../../src/native/fakes'
 import type { FakeBundle, FakeOptions } from '../../src/native/fakes'
 
@@ -58,6 +59,8 @@ export interface Options {
   testNumber?: string
   /** Start with the phone already paired (the usual) or not. */
   paired?: boolean
+  /** The hub's media: the package's FakeMedia unless a test wires another (it gets the hub, for `hub.requestMicrophone`). */
+  media?: (hub: () => CallingHub) => MediaAdapter
   fetchStatus?: number
   fetchJson?: unknown
 }
@@ -127,11 +130,13 @@ export async function harness(options: Options = {}): Promise<Harness> {
     }
   }) as unknown as typeof fetch
 
+  let made: CallingHub | undefined
   const deps: HubDeps = {
-    bundle: b, media, clock, uuid: () => { const id = uuidN(++n); uuids.push(id); return id }, fetch: fetchFake, network,
+    bundle: b, media: options.media === undefined ? media : options.media(() => made as CallingHub), clock, uuid: () => { const id = uuidN(++n); uuids.push(id); return id }, fetch: fetchFake, network,
     ...(options.testNumber === undefined ? {} : { testNumber: options.testNumber }),
   }
   const hub = new CallingHub(deps)
+  made = hub
   const h: Harness = {
     hub, b, clock, media, gw, fetched, network, uuids,
     settle: () => settle(),

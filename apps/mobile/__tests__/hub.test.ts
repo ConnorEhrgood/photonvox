@@ -4,10 +4,12 @@
 import { FakeMedia } from '../../../packages/calling/test/fakePeer'
 import { SECURE_KEYS } from '../src/native/contract'
 import { stubNative } from '../src/native/fakes'
-import { CallingHub, telecomReason } from '../src/calling/hub'
+import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, telecomReason } from '../src/calling/hub'
+import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
 import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL } from './helpers/harness'
 import type { Harness } from './helpers/harness'
+import { fakeWebrtc } from './helpers/fakeWebrtc'
 
 const IN = uuidN(900)
 const callFrames = (h: Harness): unknown[] => h.gw.frames.filter((f) => f.type === 'call' || f.type === 'pickup' || f.type === 'answer')
@@ -325,7 +327,7 @@ describe('an outgoing call', () => {
     await h.settle()
     // blind
     const b = await active(h, '204')
-    expect(h.hub.transfer(b, '205')).toBe(true)
+    expect(await h.hub.transfer(b, '205')).toBe(true)
     await h.settle()
     expect(h.gw.last('transfer')).toEqual({ call_id: b, to: '205' })
     // park
@@ -353,7 +355,8 @@ describe('an outgoing call', () => {
   test('actions with no session are refused without throwing', async () => {
     const h = await harness({ paired: false })
     for (const f of [() => h.hub.answer('x'), () => h.hub.decline('x'), () => h.hub.hangup('x'), () => h.hub.setMuted('x', true), () => h.hub.hold('x'), () => h.hub.resume('x'),
-      () => h.hub.dtmf('x', '1'), () => h.hub.transfer('x', '1'), () => h.hub.attend('x', 'y'), () => h.hub.park('x')]) expect(f()).toBe(false)
+      () => h.hub.dtmf('x', '1'), () => h.hub.attend('x', 'y'), () => h.hub.park('x')]) expect(f()).toBe(false)
+    expect(await h.hub.transfer('x', '1')).toBe(false)
     expect(await h.hub.dial('202')).toEqual({ kind: 'refused', reason: 'not_paired' })
   })
 
@@ -917,5 +920,149 @@ describe('telecomReason', () => {
     [undefined, 'out', 'error'],
   ] as const)('%s (%s) -> %s', (reason, direction, expected) => {
     expect(telecomReason(reason, direction)).toBe(expected)
+  })
+})
+
+describe('911 with the app\'s real media wiring (rnMedia asking the hub for the microphone)', () => {
+  const wired = (webrtc: ReturnType<typeof fakeWebrtc>) => (hub: () => CallingHub) =>
+    rnMedia({ webrtc: webrtc.api, requestMicrophone: () => hub().requestMicrophone() })
+
+  test('a voip911 call with the microphone not yet allowed is sent at once: no permission flow, no waiting on a dialog, receive-only and said so', async () => {
+    const w = fakeWebrtc('prompt')
+    const h = await harness({ native: { cellular: { hasTelephony: false } }, media: wired(w) })
+    // as if the system's permission dialog were open and unanswered
+    h.b.native.telecom.requestPermissions = () => new Promise(() => undefined)
+    const asked = calls(h).filter((c) => c === 'PVTelecom.requestPermissions').length
+    const o = await h.hub.dial('911')
+    expect(o.kind).toBe('call')
+    await h.settle()
+    await h.clock.advance(100)
+    expect(h.gw.last('call')).toMatchObject({ to: '911' })
+    expect(calls(h).filter((c) => c === 'PVTelecom.requestPermissions')).toHaveLength(asked)
+    expect(w.gotUserMedia).toBe(0)
+    expect(h.hub.snapshot().notices[(o as { id: string }).id]).toMatchObject({ code: 'no_microphone' })
+    expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
+  })
+
+  test('with the microphone already allowed, the voip911 call carries it', async () => {
+    const w = fakeWebrtc('granted')
+    const h = await harness({ native: { cellular: { hasTelephony: false } }, media: wired(w) })
+    h.b.native.telecom.requestPermissions = () => new Promise(() => undefined)
+    const o = await h.hub.dial('911')
+    await h.settle()
+    expect(h.gw.last('call')).toMatchObject({ to: '911' })
+    expect(w.gotUserMedia).toBe(1)
+    expect(h.hub.snapshot().notices[(o as { id: string }).id]).toBeUndefined()
+  })
+
+  test('an ordinary call still asks for the microphone first (the control: the same wiring waits for the permission)', async () => {
+    const w = fakeWebrtc('prompt')
+    const h = await harness({ media: wired(w) })
+    type Granted = Awaited<ReturnType<typeof h.b.native.telecom.requestPermissions>>
+    const granted: Granted = { microphone: 'granted', notifications: 'granted', fullScreenIntent: 'granted', phoneState: 'granted' }
+    let answer: ((p: Granted) => void) | undefined
+    let first = true
+    h.b.native.telecom.requestPermissions = () => {
+      if (!first) return Promise.resolve(granted)
+      first = false
+      return new Promise((resolve) => (answer = resolve))
+    }
+    const dialing = h.hub.dial('202')
+    await h.settle()
+    expect(answer).toBeDefined()
+    expect(h.gw.of('call')).toHaveLength(0)
+    answer?.(granted)
+    expect((await dialing).kind).toBe('call')
+    await h.settle()
+    expect(h.gw.last('call')).toMatchObject({ to: '202' })
+  })
+
+  test('Telecom is told an emergency call under a label, never the dialable 911 (placeCall would treat it as the phone\'s own emergency call)', async () => {
+    const h = await harness({ native: { cellular: { hasTelephony: false } } })
+    const o = await h.hub.dial('911')
+    await h.settle()
+    const told = telecom(h, (o as { id: string }).id)?.call
+    expect(told).toEqual({ callId: (o as { id: string }).id, number: EMERGENCY_LABEL, name: EMERGENCY_NAME })
+    expect(JSON.stringify(told)).not.toMatch(/911/)
+    expect(h.gw.last('call')).toMatchObject({ to: '911' })
+    // an ordinary call keeps its number
+    const n = await h.hub.dial('202')
+    await h.settle()
+    expect(telecom(h, (n as { id: string }).id)?.call).toMatchObject({ number: '202' })
+  })
+})
+
+describe('emergency numbers where they must never go', () => {
+  test.each(['911', '933', '+911', '9911', '(911)', 'tel:911', '8911'])('a blind transfer to %s is refused and nothing is sent to the gateway', async (to) => {
+    const h = await harness()
+    const id = await active(h)
+    expect(await h.hub.transfer(id, to)).toBe(false)
+    await h.settle()
+    expect(h.gw.of('transfer')).toEqual([])
+    expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', expect.anything()])
+  })
+
+  test("the OS's own list and the debug test number are refused as transfer targets too; an ordinary extension still goes", async () => {
+    const h = await harness({ native: { emergencyNumbers: ['112'] }, testNumber: '+15550100911', debug: true })
+    const id = await active(h)
+    expect(await h.hub.transfer(id, '112')).toBe(false)
+    expect(await h.hub.transfer(id, '+15550100911')).toBe(false)
+    expect(await h.hub.transfer(id, '*911')).toBe(true) // a feature code that merely contains 911
+    await h.settle()
+    expect(h.gw.of('transfer')).toHaveLength(1)
+    expect(h.gw.last('transfer')).toEqual({ call_id: id, to: '*911' })
+  })
+
+  test('a call back never opens the phone dialer, even for a number the OS has since said is an emergency number', async () => {
+    const numbers: string[] = []
+    const h = await harness({ native: { emergencyNumbers: numbers } })
+    const id = await active(h, '112')
+    h.hub.hangup(id)
+    await h.settle()
+    const r = h.hub.snapshot().recents.find((x) => x.number === '112')
+    expect(r).toMatchObject({ emergency: false })
+    numbers.push('112')
+    expect(await h.hub.callBack((r as { id: string }).id)).toEqual({ kind: 'refused', reason: 'emergency' })
+    expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', expect.anything()])
+    expect(h.hub.snapshot().recents.filter((x) => x.outcome === 'phone_dialer')).toEqual([])
+  })
+
+  test('Sign out is refused while an emergency call is up, and goes through when it has ended', async () => {
+    const h = await harness({ native: { cellular: { hasTelephony: false } } })
+    const o = await h.hub.dial('911')
+    await h.settle()
+    h.gw.send('answered', { call_id: (o as { id: string }).id, sdp: 'v=0 psap' })
+    await h.settle()
+    expect(h.hub.emergencyUp()).toBe(true)
+    expect(await h.hub.signOut()).toBe(false)
+    expect(h.hub.snapshot().phase).toBe('paired')
+    expect(h.gw.of('bye')).toEqual([])
+    expect(h.b.fake.aliases.size).toBe(1)
+    h.hub.hangup((o as { id: string }).id)
+    await h.settle()
+    expect(h.hub.emergencyUp()).toBe(false)
+    expect(await h.hub.signOut()).toBe(true)
+    expect(h.hub.snapshot().phase).toBe('unpaired')
+  })
+})
+
+describe('a pairing link in a release build', () => {
+  test('is never sent to a server other than the configured one, and leaves nothing behind', async () => {
+    const h = await harness({ paired: false, debug: false })
+    const pin = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
+    const r = await h.hub.pair(`photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://evil.example')}&p=${encodeURIComponent(pin)}`)
+    expect(r).toEqual({ ok: false, message: expect.stringContaining('different server') })
+    expect(h.fetched).toEqual([])
+    expect(h.b.fake.aliases.size).toBe(0)
+    expect(h.b.fake.store.size).toBe(0)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', busy: false })
+    // its own server, with a pin, pairs
+    const ok = await h.hub.pair(`photonvox://pair?c=ABCD2345&a=${encodeURIComponent(API)}&p=${encodeURIComponent(pin)}`)
+    expect(ok).toEqual({ ok: true })
+    expect(h.fetched[0]?.url).toBe(`${API}/devices/v1/pair`)
+    // and a debug build keeps taking a demo stack's server
+    const dbg = await harness({ paired: false, debug: true })
+    expect(await dbg.hub.pair(`photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://evil.example')}`)).toEqual({ ok: true })
+    expect(dbg.fetched[0]?.url).toBe('https://evil.example/devices/v1/pair')
   })
 })

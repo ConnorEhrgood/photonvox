@@ -14,7 +14,7 @@ import {
   BROWSER_DEVICE, CallingEngine, PresenceWatcher, SignalingClient, normalize, route, slotOf,
 } from '@photonvox/calling'
 import type {
-  CallView, Clock, DeviceState, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
+  CallView, Clock, DeviceState, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
 } from '@photonvox/calling'
 import { loadConfig } from '../config'
 import type { AppConfig } from '../config'
@@ -106,6 +106,9 @@ const ANSWERED: ReadonlySet<string> = new Set(['active', 'holding', 'held', 'res
 /** A phone with service, which is what a read that cannot be had is taken to be: an emergency number then goes to the phone's dialer. */
 const ASSUMED_CELL: CellularState = { hasTelephony: true, serviceState: 'in_service', airplaneMode: false, simState: 'ready' }
 const NO_CALLS_MS = 1500
+/** What Telecom is told for an emergency call: not a number (see syncTelecom). */
+export const EMERGENCY_LABEL = 'emergency'
+export const EMERGENCY_NAME = 'Emergency call over PhotonVox'
 
 /** Why Telecom is told a call ended (the engine's reason, and which way the call went). */
 export function telecomReason(reason: EngineEndReason | undefined, direction: 'in' | 'out'): EndReason {
@@ -211,6 +214,10 @@ export class CallingHub {
     for (const l of [...this.listeners]) l()
   }
 
+  private routeConfig(): RouteConfig {
+    return routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
+  }
+
   // ---- start ----
 
   /** Reads the config and the paired device, wires Telecom and the network, and connects when the phone is paired. Once. */
@@ -293,7 +300,7 @@ export class CallingHub {
     if (config === undefined) return { ok: false, message: 'The app is still starting.' }
     if (this.session !== undefined) return { ok: false, message: 'This phone is already paired. Sign out first.' }
     if (this.snap.busy) return { ok: false, message: 'Pairing is already under way.' }
-    const parsed = parsePairInput(text, { debug: config.debug })
+    const parsed = parsePairInput(text, { debug: config.debug, apiOrigin: config.apiOrigin })
     if (!parsed.ok) return { ok: false, message: INPUT_MESSAGES[parsed.error] }
     this.publish({ busy: true, banner: undefined })
     try {
@@ -317,14 +324,24 @@ export class CallingHub {
     }
   }
 
-  /** Signs out on purpose: ends the calls, then wipes the device (the key, the record, every stored value) and stops the engine. */
-  async signOut(): Promise<void> {
+  /** Whether a call to emergency services is up (or being placed): nothing may end it but the person or the far end. */
+  emergencyUp(): boolean {
+    return (this.session?.engine.list() ?? []).some((c) => c.emergency && c.state !== 'ending')
+  }
+
+  /**
+   * Signs out on purpose: ends the calls, then wipes the device (the key, the record, every stored value) and stops the engine. Refused (false)
+   * while an emergency call is up: hanging up on the PSAP and erasing the key is never one tap away (the gateway's own sign-out waits for it too).
+   */
+  async signOut(): Promise<boolean> {
+    if (this.emergencyUp()) return false
     const s = this.session
     if (s !== undefined) {
       for (const c of s.engine.list()) s.engine.hangup(c.id)
       await this.drained(NO_CALLS_MS)
     }
     await this.wipe(undefined)
+    return true
   }
 
   /** The wipe: the session stops, Telecom is told, the foreground service stops, the key and every stored value go. Each step is tried. */
@@ -389,7 +406,7 @@ export class CallingHub {
     const client = new SignalingClient({
       transport, url: paired.gatewayUrl, deviceId: paired.deviceId, signer, platform: 'android', appVersion: this.appVersion, clock: this.d.clock,
     })
-    const config = routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
+    const config = this.routeConfig()
     const engine = new CallingEngine({ client, media: this.d.media, clock: this.d.clock, uuid: this.d.uuid, device: this.device, route: config })
     const presence = new PresenceWatcher({ client, clock: this.d.clock })
     const session: Session = { client, engine, presence, paired, alias, offs: [] }
@@ -470,7 +487,11 @@ export class CallingHub {
     const tel = this.native.telecom
     for (const c of calls) {
       if (!this.told.has(c.id)) {
-        const call = { callId: c.id, number: c.remote.number, name: c.remote.name ?? '' }
+        // An emergency call is registered under a label, never the dialable '911': Telecom treats a tel: address that is an emergency number
+        // as a call for the phone's own emergency path (TelecomManager.placeCall), not for this self-managed account.
+        const call = c.emergency
+          ? { callId: c.id, number: EMERGENCY_LABEL, name: EMERGENCY_NAME }
+          : { callId: c.id, number: c.remote.number, name: c.remote.name ?? '' }
         if (c.direction === 'in') {
           this.told.set(c.id, 'ringing')
           // Telecom refused to ring (another call has the line, a cellular call is up): the caller hears busy.
@@ -563,9 +584,17 @@ export class CallingHub {
     return e === undefined ? false : this.ok(e.dtmf(id, digits))
   }
 
-  transfer(id: string, to: string): boolean {
+  /**
+   * A blind transfer. The target goes through route() like every dial: an emergency number (911, 933, the OS's own list, the test number) is
+   * never sent to the gateway as a transfer target; the answer is false and nothing is sent.
+   */
+  async transfer(id: string, to: string): Promise<boolean> {
+    const target = to.trim()
+    const device = await this.readDevice(target)
+    const r = route(target, device, this.routeConfig())
+    if (r.action !== 'voip') return false
     const e = this.session?.engine
-    return e === undefined ? false : this.ok(e.transfer(id, to))
+    return e === undefined ? false : this.ok(e.transfer(id, target))
   }
 
   /** Completes an attended transfer: `id` goes to the far end of `consult`. */
@@ -604,7 +633,7 @@ export class CallingHub {
     const r = this.recents().find((x) => x.id === recentId)
     if (r === undefined) return Promise.resolve({ kind: 'refused', reason: 'invalid' })
     if (r.emergency) return Promise.resolve({ kind: 'refused', reason: 'emergency' })
-    return this.dial(r.number).then((o) => (o.kind === 'phone' ? ({ kind: 'refused', reason: 'emergency' } as const) : o))
+    return this.dial(r.number, { handoff: false })
   }
 
   /**
@@ -613,12 +642,12 @@ export class CallingHub {
    *   voip911  -> the engine places it at once (no permission asked first, nothing waited for);
    *   voip     -> the engine, after the microphone is allowed.
    */
-  async dial(typed: string): Promise<DialOutcome> {
+  async dial(typed: string, options: { handoff?: boolean } = {}): Promise<DialOutcome> {
     const device = await this.readDevice(typed)
-    const config = routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
-    const r = route(typed, device, config)
+    const r = route(typed, device, this.routeConfig())
     if (r.action === 'refuse') return { kind: 'refused', reason: 'invalid' }
-    if (r.action === 'handoff') return this.handOff(r.number)
+    // A caller that must never open the phone's dialer (call back) refuses an emergency number before anything is handed off.
+    if (r.action === 'handoff') return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(r.number)
     const s = this.session
     if (s === undefined) return { kind: 'refused', reason: 'not_paired' }
     if (r.action === 'voip' && (await this.microphoneDenied())) return { kind: 'refused', reason: 'microphone' }
@@ -627,7 +656,7 @@ export class CallingHub {
     const res = s.engine.dial(typed)
     this.publish()
     if (!res.ok) return { kind: 'refused', reason: refusal(res.reason) }
-    if ('handoff' in res) return this.handOff(res.handoff)
+    if ('handoff' in res) return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(res.handoff)
     return { kind: 'call', id: res.call }
   }
 
@@ -715,9 +744,14 @@ export class CallingHub {
     return !granted
   }
 
-  /** What the media adapter calls to ask for the microphone: no prompt when it is allowed already. */
+  /**
+   * What the media adapter calls to ask for the microphone: no prompt when it is allowed already. While an emergency call is up (voip911) it
+   * never prompts and never waits: the permission flow can sit on a system dialog or open the full-screen-intent settings page, and the 911
+   * offer must go out at once. A microphone not allowed then answers false, and the engine places the call receive-only and says so.
+   */
   requestMicrophone = async (): Promise<boolean> => {
     if (await this.micAllowed()) return !this.setMic(true)
+    if (this.emergencyUp()) return false
     this.permissionsAsked = undefined
     return (await this.ensurePermissions()).microphone === 'granted'
   }

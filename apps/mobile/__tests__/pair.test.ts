@@ -81,11 +81,21 @@ describe('pairDevice', () => {
   })
 
   test("a link's own API origin wins over the configured one, and with no pin an old pin is removed", async () => {
-    const { b, sent, deps } = rig({ status: 201, json: answer() })
+    const { b, sent, deps } = rig({ status: 201, json: answer() }, true)
     await b.native.secureStore.set(SECURE_KEYS.pin, 'old')
     await pairDevice(deps, { code: 'ABCD2345', apiOrigin: 'https://other.example' })
     expect(sent[0]?.url).toBe('https://other.example/devices/v1/pair')
     expect(b.fake.store.has(SECURE_KEYS.pin)).toBe(false)
+  })
+
+  test("a release build never sends the code to a server other than the configured one, and leaves no key behind", async () => {
+    const { b, sent, deps } = rig({ status: 201, json: answer() }, false)
+    await expect(pairDevice(deps, { code: 'ABCD2345', apiOrigin: 'https://evil.example', pin: PIN })).rejects.toMatchObject({ code: 'foreign_origin' })
+    expect(sent).toHaveLength(0)
+    expect(b.fake.aliases.size).toBe(0)
+    // the configured one (any case) goes through
+    await pairDevice(deps, { code: 'ABCD2345', apiOrigin: 'https://API.example' })
+    expect(sent[0]?.url).toBe('https://API.example/devices/v1/pair')
   })
 
   test('a link\'s gateway URL is honored in a debug build only; a release build dials the gateway vox-api names', async () => {

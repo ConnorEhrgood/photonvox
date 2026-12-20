@@ -2,7 +2,8 @@
 // Telecom or the phone's dialer and nothing else.
 
 import React from 'react'
-import { Linking } from 'react-native'
+import { Linking, StyleSheet } from 'react-native'
+import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { AppShell } from '../src/AppShell'
 import { HubProvider } from '../src/calling/HubProvider'
@@ -26,6 +27,7 @@ const press = async (h: Harness, name: string | RegExp): Promise<void> => {
   await flush(h)
 }
 const has = (name: string | RegExp): boolean => screen.queryByRole('button', { name }) !== null
+const field = (): string => screen.getByLabelText('Pairing code or link').props.value as string
 const text = (t: string | RegExp): boolean => screen.queryByText(t) !== null
 
 async function mounted(options: Options = {}): Promise<Harness> {
@@ -79,14 +81,39 @@ describe('Pair', () => {
     expect(screen.getByText(/isn't a pairing code/)).toBeTruthy()
   })
 
-  test('a pairing link the system opened pairs at once, with its own server and pin', async () => {
+  test('a pairing link the system opened is shown with its server and waits for a tap; then it pairs, with its own server', async () => {
     jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
     const h = await mounted({ paired: false })
     await flush(h)
+    expect(field()).toBe('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
+    expect(text('This pairs the phone with https://api.link.example.')).toBe(true)
+    await act(async () => h.clock.advance(1000))
+    expect(h.fetched).toHaveLength(0) // nothing is sent until the person taps
+    await press(h, 'Pair this phone')
     await act(async () => h.clock.advance(10))
     expect(h.fetched[0]?.url).toBe('https://api.link.example/devices/v1/pair')
     expect(h.hub.snapshot().phase).toBe('paired')
     expect(text(/pairing link was opened/)).toBe(false) // the link was spent
+  })
+
+  test('a release build shows a link for a server it is not set up for as unusable and sends nothing, even on a tap', async () => {
+    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fevil.example&p=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%2B%2FAbCdE%3D')
+    const h = await mounted({ paired: false, debug: false })
+    await flush(h)
+    expect(text(/This pairs the phone with/)).toBe(false)
+    await press(h, 'Pair this phone')
+    expect(text(/different server than this app is set up for/)).toBe(true)
+    expect(h.fetched).toHaveLength(0)
+    expect(h.b.fake.aliases.size).toBe(0)
+  })
+
+  test('a release build pairs a link for its own server after a tap', async () => {
+    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.vox.example')
+    const h = await mounted({ paired: false, debug: false })
+    await flush(h)
+    expect(text('This pairs the phone with https://api.vox.example.')).toBe(true)
+    await press(h, 'Pair this phone')
+    expect(h.fetched[0]?.url).toBe('https://api.vox.example/devices/v1/pair')
   })
 
   test('the emergency button is there before pairing and opens the phone dialer only', async () => {
@@ -569,15 +596,49 @@ describe('Settings', () => {
     expect(h.b.fake.aliases.size).toBe(1)
   })
 
-  test('a link opened on a paired phone, then Use the link: signed out, then Pair shows the link\'s code', async () => {
-    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345')
+  test('a link opened on a paired phone names its server before it asks; Use the link signs out, and the Pair screen then waits for a tap', async () => {
+    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
     const h = await mounted()
     await flush(h)
+    expect(screen.getByText(/A pairing link was opened for https:\/\/api.link.example\./)).toBeTruthy()
     await press(h, 'Use the link')
     await act(async () => h.clock.advance(10))
     await flush(h)
+    expect(h.hub.snapshot().phase).toBe('unpaired')
+    expect(field()).toBe('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
+    expect(h.fetched).toHaveLength(1) // only the first pairing: the link waits
+    await press(h, 'Pair this phone')
+    await act(async () => h.clock.advance(10))
     expect(h.hub.snapshot().phase).toBe('paired') // the link paired the phone again, with a fresh key
     expect(h.fetched).toHaveLength(2)
+    expect(h.fetched[1]?.url).toBe('https://api.link.example/devices/v1/pair')
+  })
+
+  test('a link a release build cannot use erases nothing: no "Use the link" button, the reason is shown', async () => {
+    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fevil.example')
+    const h = await mounted({ debug: false })
+    await flush(h)
+    expect(screen.getByText(/can't be used/)).toBeTruthy()
+    expect(has('Use the link')).toBe(false)
+    expect(has('Ignore')).toBe(true)
+    expect(h.b.fake.aliases.size).toBe(1)
+  })
+
+  test('Sign out is refused while an emergency call is up, with the reason, and wipes nothing', async () => {
+    const h = await mounted({ native: { cellular: { hasTelephony: false } } })
+    await act(async () => {
+      await h.hub.dial('911')
+      await h.settle()
+    })
+    await act(async () => {
+      h.gw.send('answered', { call_id: h.hub.snapshot().calls[0]?.id as string, sdp: 'v=0 psap' })
+      await h.settle()
+    })
+    expect(h.hub.snapshot().calls[0]).toMatchObject({ emergency: true, state: 'active' })
+    expect(await act(async () => h.hub.signOut())).toBe(false)
+    expect(h.hub.snapshot().phase).toBe('paired')
+    expect(h.hub.snapshot().calls).toHaveLength(1)
+    expect(h.b.fake.aliases.size).toBe(1)
   })
 
   test('"not recognized" and "in use elsewhere" offer to try again', async () => {
@@ -595,23 +656,86 @@ describe('Settings', () => {
 })
 
 describe('the app link events', () => {
-  test('a link that arrives while the app runs is taken, and one that is not a pairing link is not', async () => {
+  test('a link that arrives while the app runs is shown, and one that is not a pairing link is not; a newer link replaces an older one and its error', async () => {
     let handler: ((e: { url: string }) => void) | undefined
     jest.spyOn(Linking, 'addEventListener').mockImplementation(((_t: string, h: (e: { url: string }) => void) => {
       handler = h
       return { remove: () => undefined }
     }) as never)
-    const h = await mounted({ paired: false })
+    const h = await mounted({ paired: false, fetchStatus: 404, fetchJson: { detail: { code: 'invalid_code', detail: 'x' } } })
     await act(async () => {
       handler?.({ url: 'https://example.com/other' })
       await h.settle()
     })
-    expect(h.fetched).toHaveLength(0)
+    expect(field()).toBe('')
     await act(async () => {
       handler?.({ url: 'photonvox://pair?c=ABCD2345' })
       await h.settle()
     })
-    await act(async () => h.clock.advance(10))
+    expect(field()).toBe('photonvox://pair?c=ABCD2345')
+    expect(h.fetched).toHaveLength(0)
+    await press(h, 'Pair this phone')
     expect(h.fetched).toHaveLength(1)
+    expect(text("That code isn't valid. Ask your admin for a new one.")).toBe(true)
+    // a fresh link after the failed try: the field and the error are the new one's, and a second tap uses it
+    await act(async () => {
+      handler?.({ url: 'photonvox://pair?c=WXYZ6789' })
+      await h.settle()
+    })
+    expect(field()).toBe('photonvox://pair?c=WXYZ6789')
+    expect(text("That code isn't valid. Ask your admin for a new one.")).toBe(false)
+    await press(h, 'Pair this phone')
+    expect(h.fetched).toHaveLength(2)
+    expect(h.fetched[1]?.body).toMatchObject({ code: 'WXYZ6789' })
+    // the same link again, after the person edited the field, puts it back
+    fireEvent.changeText(screen.getByLabelText('Pairing code or link'), 'edited')
+    await act(async () => {
+      handler?.({ url: 'photonvox://pair?c=WXYZ6789' })
+      await h.settle()
+    })
+    expect(field()).toBe('photonvox://pair?c=WXYZ6789')
+  })
+})
+
+describe('system bars', () => {
+  const metrics = { frame: { x: 0, y: 0, width: 360, height: 800 }, insets: { top: 38, bottom: 48, left: 0, right: 0 } }
+  const padding = (name: string): Record<string, number> => StyleSheet.flatten(screen.getByTestId(name).props.style) as Record<string, number>
+
+  async function inBars(h: Harness): Promise<void> {
+    render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <HubProvider hub={h.hub}>
+          <AppShell bundle={h.b} />
+        </HubProvider>
+      </SafeAreaProvider>,
+    )
+    await act(async () => h.settle())
+  }
+
+  test('the frame is padded by the status bar, and the tab bar by the navigation bar (it would draw under both otherwise)', async () => {
+    const h = await harness()
+    await inBars(h)
+    expect(padding('app-frame')).toMatchObject({ paddingTop: 38, paddingBottom: 0 })
+    const tabs = StyleSheet.flatten(screen.getByTestId('tab-bar').props.style) as Record<string, number>
+    expect(tabs.paddingBottom).toBe(8 + 48)
+  })
+
+  test('the call screen, which has no tab bar, is padded at the bottom by the navigation bar so hang up stays clear of it', async () => {
+    const h = await harness()
+    await inBars(h)
+    await inCall(h)
+    expect(padding('app-frame')).toMatchObject({ paddingTop: 38, paddingBottom: 48 })
+    expect(has('Hang up')).toBe(true)
+  })
+
+  test('the Pair screen is padded the same way', async () => {
+    const h = await harness({ paired: false })
+    await inBars(h)
+    expect(padding('app-frame')).toMatchObject({ paddingTop: 38, paddingBottom: 48 })
+  })
+
+  test('with no provider (a screen alone) every inset reads zero instead of throwing', async () => {
+    await mounted()
+    expect(padding('app-frame')).toMatchObject({ paddingTop: 0, paddingBottom: 0 })
   })
 })

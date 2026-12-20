@@ -6,7 +6,7 @@ import { base64url, pairProof, slotOf } from '@photonvox/calling'
 import type { KeyMaker, KeyStore } from '@photonvox/calling'
 import { SECURE_KEYS } from '../native/contract'
 import type { PVKeystore, PVSecureStore } from '../native/contract'
-import { cleanGatewayUrl } from './link'
+import { cleanGatewayUrl, sameOrigin } from './link'
 import type { PairInput } from './link'
 
 /** The extra keys the app keeps in PVSecureStore (SECURE_KEYS has the contract's). All of them go with `clear()`. */
@@ -36,6 +36,7 @@ export interface Paired {
 
 export type PairFailure =
   | 'no_api' // no API origin is configured and the link named none
+  | 'foreign_origin' // a release build was given a server other than the configured one (the hub's parse refuses it first; this is the backstop)
   | 'invalid_code' // 404: wrong, used, expired or canceled; the same answer for all
   | 'too_many' // 429
   | 'stale_proof' // 422: the phone's clock is more than five minutes off
@@ -53,6 +54,7 @@ export class PairError extends Error {
 
 export const PAIR_MESSAGES: Record<PairFailure, string> = {
   no_api: 'No server is set. Open the pairing link your admin gave you, or set the server in Developer settings.',
+  foreign_origin: "That link names a different server than this app is set up for, so it can't be used.",
   invalid_code: "That code isn't valid. Ask your admin for a new one.",
   too_many: 'Too many tries. Wait a minute and try again.',
   stale_proof: "This phone's clock is more than five minutes off. Check its date and time, then try again.",
@@ -152,6 +154,10 @@ function refusal(json: unknown): { code: string; detail: string } {
 export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired> {
   const apiOrigin = input.apiOrigin ?? d.defaultApiOrigin
   if (apiOrigin === '') throw new PairError('no_api', PAIR_MESSAGES.no_api)
+  // The pairing code goes to this server, so in a release build it can only be the configured one, whoever built `input`.
+  if (!d.debug && input.apiOrigin !== undefined && !sameOrigin(input.apiOrigin, d.defaultApiOrigin)) {
+    throw new PairError('foreign_origin', PAIR_MESSAGES.foreign_origin)
+  }
   const alias = await d.keyMaker.generate()
   try {
     const signer = await d.keyMaker.signer(alias)

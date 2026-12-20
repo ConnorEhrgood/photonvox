@@ -130,10 +130,12 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
                   label="Transfer now"
                   style={styles.flex}
                   disabled={to.trim() === ''}
-                  onPress={() => {
-                    if (hub.transfer(focus.id, to.trim())) setTransfer(false)
-                    else setMessage("The call can't be transferred now.")
-                  }}
+                  onPress={() =>
+                    void hub.transfer(focus.id, to.trim()).then((ok) => {
+                      if (ok) setTransfer(false)
+                      else setMessage("The call can't be transferred to that number now. An emergency number can never be a transfer target.")
+                    })
+                  }
                 />
                 <Button
                   label="Ask first"
@@ -202,7 +204,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 48, gap: 14 },
+  scroll: { padding: 16, gap: 14 },
   big: { fontSize: 30, fontWeight: '700' },
   small: { fontSize: 13 },
   status: { fontSize: 18 },

@@ -3,6 +3,7 @@
 
 import React, { useMemo } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
+import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AppShell } from './src/AppShell'
 import { HubProvider } from './src/calling/HubProvider'
 import { createHub } from './src/calling/createHub'
@@ -38,9 +39,11 @@ export default function App({ bundle, hub }: Props): React.JSX.Element {
     )
   }
   return (
-    <HubProvider hub={made.hub}>
-      <AppShell bundle={made.bundle} />
-    </HubProvider>
+    <SafeAreaProvider>
+      <HubProvider hub={made.hub}>
+        <AppShell bundle={made.bundle} />
+      </HubProvider>
+    </SafeAreaProvider>
   )
 }
 

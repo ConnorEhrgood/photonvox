@@ -1,27 +1,27 @@
 // Pairing sign-in: a code (typed, or from a pasted link) or the link the system opened. An admin makes the code in the web app.
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useHub, useSnapshot } from '../calling/HubProvider'
+import { parsePairInput } from '../pairing/link'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
 import { outcomeText } from '../ui/text'
 
 interface Props {
-  /** A link or code to start with (the app opened by a pairing link). */
+  /** A link or code to put in the field (the app was opened by a pairing link). It is never sent on its own: the person taps Pair. */
   initial?: string
-  /** Pair at once with `initial` (the link was opened on purpose). */
-  auto?: boolean
+  /** Changes each time a link arrives, so the same link delivered again (or a new one after a failure) fills the field again. */
+  linkKey?: number
 }
 
-export function PairScreen({ initial = '', auto = false }: Props): React.JSX.Element {
+export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Element {
   const hub = useHub()
   const snap = useSnapshot()
   const t = useTheme()
   const [text, setText] = useState(initial)
   const [message, setMessage] = useState('')
   const [phone, setPhone] = useState('')
-  const started = useRef(false)
 
   const submit = async (value: string): Promise<void> => {
     setMessage('')
@@ -29,12 +29,18 @@ export function PairScreen({ initial = '', auto = false }: Props): React.JSX.Ele
     if (!r.ok) setMessage(r.message)
   }
 
+  // A link the system opened is put in the field for the person to look at; a newer link replaces an older one (and its error).
   useEffect(() => {
-    if (auto && initial !== '' && !started.current && snap.phase === 'unpaired') {
-      started.current = true
-      void submit(initial)
-    }
-  })
+    if (initial === '') return
+    setText(initial)
+    setMessage('')
+  }, [initial, linkKey])
+
+  // Where the code would go: a link can name a server, and the person sees it before anything is sent.
+  const config = snap.config
+  const parsed = text.trim() === '' || config === undefined ? undefined : parsePairInput(text, { debug: config.debug, apiOrigin: config.apiOrigin })
+  const server = parsed?.ok === true ? (parsed.input.apiOrigin ?? config?.apiOrigin ?? '') : ''
+  const gateway = parsed?.ok === true ? parsed.input.gatewayUrl : undefined
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
@@ -58,6 +64,7 @@ export function PairScreen({ initial = '', auto = false }: Props): React.JSX.Ele
           onSubmitEditing={() => void submit(text)}
         />
         <Button label={snap.busy ? 'Pairing...' : 'Pair this phone'} onPress={() => void submit(text)} disabled={snap.busy || text.trim() === ''} />
+        {server !== '' && <Body sub>{`This pairs the phone with ${server}${gateway === undefined ? '' : `, gateway ${gateway}`}.`}</Body>}
         {message !== '' && <Banner tone="warn">{message}</Banner>}
         <Body sub>
           Long-press the field to paste a code or link. The code works once, and only for 15 minutes.
@@ -78,7 +85,7 @@ export function PairScreen({ initial = '', auto = false }: Props): React.JSX.Ele
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 56, gap: 16 },
+  scroll: { padding: 16, gap: 16 },
   label: { fontSize: 13 },
   input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 20, minHeight: 56 },
 })

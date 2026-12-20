@@ -82,7 +82,7 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: 16, paddingTop: 40, gap: 14 },
+  scroll: { padding: 16, gap: 14 },
   input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 28, minHeight: 64, textAlign: 'center' },
   pad: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' },
   key: { width: '30%', minHeight: 64 },
