@@ -95,6 +95,70 @@ class SocketTest {
     assertEquals("open $id []", log.next())
   }
 
+  /**
+   * Serves `held`'s key with `chain` as the certificate list, whether or not the chain is honest: what a man in the middle does (a
+   * keystore refuses to hold such a chain, so a key manager hands it out directly). The handshake runs on the key of `chain[0]`.
+   */
+  private fun serveChain(held: HeldCertificate, vararg rest: HeldCertificate) {
+    server.shutdown()
+    val chain = (listOf(held.certificate) + rest.map { it.certificate }).toTypedArray()
+    val km = object : javax.net.ssl.X509ExtendedKeyManager() {
+      override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = arrayOf("mitm")
+      override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) = "mitm"
+      override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: javax.net.ssl.SSLEngine?) = "mitm"
+      override fun getCertificateChain(alias: String?) = chain
+      override fun getPrivateKey(alias: String?) = held.keyPair.private
+      override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?): Array<String>? = null
+      override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?): String? = null
+    }
+    val ctx = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(arrayOf(km), null, null) }
+    server = MockWebServer().apply { useHttps(ctx.socketFactory, false) }
+    server.start()
+  }
+
+  private fun assertRefused(id: Int) {
+    assertEquals("error $id", log.next())
+    assertEquals("close $id 1006 ", log.next())
+    assertTrue("the forged server must not see a websocket", serverSide.isEmpty())
+  }
+
+  @Test
+  fun anAttackersLeafBehindTheRealLeafDoesNotPassALeafPin() {
+    // The real leaf is public; presenting it second proves nothing: the handshake runs on the first certificate's key.
+    val evil = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
+    serveChain(evil, leaf)
+    upgrade()
+    assertRefused(manager.open(url, emptyList(), listOf(pinOf(leaf)), emptyMap()))
+  }
+
+  @Test
+  fun anAttackersLeafBehindThePinnedCaDoesNotPassACaPin() {
+    val evil = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").build()
+    serveChain(evil, ca)
+    upgrade()
+    assertRefused(manager.open(url, emptyList(), listOf(pinOf(ca)), emptyMap()))
+  }
+
+  @Test
+  fun aPinnedIntermediateCertifiesTheLeafThroughTwoLinks() {
+    val root = HeldCertificate.Builder().certificateAuthority(1).commonName("root").build()
+    val mid = HeldCertificate.Builder().certificateAuthority(0).commonName("mid").signedBy(root).build()
+    val l = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").signedBy(mid).build()
+    serveChain(l, mid, root)
+    upgrade()
+    val id = manager.open(url, emptyList(), listOf(pinOf(mid)), emptyMap())
+    assertEquals("open $id []", log.next())
+  }
+
+  @Test
+  fun aLeafSignedByAnotherCaIsRefusedEvenIfThePinnedCaIsSent() {
+    val other = HeldCertificate.Builder().certificateAuthority(0).commonName("other ca").build()
+    val l = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").signedBy(other).build()
+    serveChain(l, ca)
+    upgrade()
+    assertRefused(manager.open(url, emptyList(), listOf(pinOf(ca)), emptyMap()))
+  }
+
   @Test
   fun aWrongPinFailsTheHandshakeWithErrorThenCloseAndOpensNothing() {
     upgrade()
