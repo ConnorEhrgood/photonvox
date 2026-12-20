@@ -163,6 +163,15 @@ def test_the_same_token_again_changes_nothing_and_does_not_bother_the_gateway(cl
     assert audit_rows("device.push_updated") == []
 
 
+def test_a_sealed_token_that_no_longer_opens_is_replaced_by_the_next_one_the_device_sends(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    with SystemSession() as s:
+        s.execute(text("update app_device set push_token_sealed = 'not-a-sealed-value' where id = :i"), {"i": device_id})
+        s.commit()
+    assert self_push(client, dev, device_id, token=TOKEN).status_code == 200            # the same token as before is still a change: nothing opens
+    assert crypto.unseal(row(device_id).push_token_sealed) == TOKEN and pushed(ready.gw, ready.domain)[device_id]["push"] == PUSH
+
+
 def test_a_device_made_without_a_token_may_register_its_first_later(client, world, ready):
     link(client, world, "u-ada-front", "a-user")
     dev = Dev()
