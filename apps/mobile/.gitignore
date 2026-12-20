@@ -1,0 +1,22 @@
+# apps/mobile (docs/A3-ANDROID.md)
+node_modules/
+# Gradle and the Android build
+android/build/
+android/app/build/
+android/.gradle/
+**/.cxx/
+android/local.properties
+.kotlin/
+*.hprof
+# Firebase: the person who owns the Firebase project drops google-services.json into android/app/ (GATE A3a). Never committed.
+android/app/google-services.json
+# Keys: only the standard debug keystore below is committed (public password "android"; it makes every machine's debug build upgrade the
+# last one). Release and upload keys live in ~/keys, never here.
+*.keystore
+*.jks
+!android/app/debug.keystore
+# Metro, Jest, editors
+.metro-health-check*
+/coverage
+*.jsbundle
+.idea/

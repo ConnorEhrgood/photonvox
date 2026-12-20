@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">PhotonVox</string>
+    <string name="fgs_channel_name">Connection and calls</string>
+    <string name="incoming_channel_name">Incoming calls</string>
+</resources>

@@ -1,4 +1,4 @@
-.PHONY: test test-unit test-web test-api test-gateway test-calling smoke screenshots
+.PHONY: test test-unit test-web test-api test-gateway test-calling test-mobile smoke screenshots
 # The gateway builds with the suite's pinned Go (docs/A1-PLAN.md D18), never a newer one fetched on the fly (GOTOOLCHAIN=local).
 GO ?= $(HOME)/.local/go1.27.5/bin/go
 GO_VERSION := go1.27.5
@@ -26,3 +26,18 @@ test-calling:
 	@if [ -d gateway/cmd/vox-gateway-testbed ]; then cd gateway && $(GO) build -o ../packages/calling/.testbed/vox-gateway-testbed ./cmd/vox-gateway-testbed; fi
 	cd packages/calling && { test -d node_modules || npm ci --no-audit --no-fund; } \
 	  && npx tsc --noEmit -p tsconfig.core.json && npx tsc --noEmit -p tsconfig.web.json && scripts/check-typed.sh && npx vitest run --coverage
+
+# apps/mobile (docs/A3-ANDROID.md): the Android app. Types (strict) and Jest always (Node 22.13+; ~/opt/node24 is used when it exists);
+# then the Gradle build and the JVM tests when the toolchain is there (apps/mobile/scripts/toolchain.sh: JDK 21 and an Android SDK with
+# platform 37), else skipped with a message. Gradle goes --offline first (works with no network once a build has been done) and online
+# only if that fails.
+MOBILE_NODE ?= $(firstword $(wildcard $(HOME)/opt/node24/bin))
+test-mobile:
+	@set -e; export PATH="$(if $(MOBILE_NODE),$(MOBILE_NODE):)$$PATH"; \
+	  cd apps/mobile; test -d node_modules || npm ci --no-audit --no-fund; \
+	  npx tsc --noEmit; npx jest --ci; \
+	  if tc=$$(scripts/toolchain.sh); then \
+	    eval "$$tc"; cd android; \
+	    ./gradlew --offline -q assembleDebug testDebugUnitTest || ./gradlew -q assembleDebug testDebugUnitTest; \
+	    echo "BUILD OK: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk"; \
+	  else echo "test-mobile: Gradle build and JVM tests SKIPPED"; fi

@@ -1,0 +1,18 @@
+{
+  // Strict TypeScript for the app and for @photonvox/calling's core, which this program compiles from source (../../packages/calling/src/core:
+  // ES2022, no DOM, no Node; the same files packages/calling checks under tsconfig.core.json). packages/calling/src/web is never imported here.
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "types": ["jest", "node"],
+    "paths": {
+      "@photonvox/calling": ["../../packages/calling/src/core/index.ts"]
+    }
+  },
+  "include": ["App.tsx", "index.js", "src/**/*.ts", "src/**/*.tsx", "__tests__/**/*.ts", "__tests__/**/*.tsx"],
+  "exclude": ["**/node_modules", "android"]
+}
