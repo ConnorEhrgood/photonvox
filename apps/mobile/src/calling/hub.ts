@@ -184,6 +184,9 @@ export class CallingHub {
 
   // ---- React's side ----
 
+  /** The hub's clock, for timers on screen (call lengths are measured on it). */
+  now = (): number => this.d.clock.now()
+
   snapshot = (): HubSnapshot => this.snap
 
   subscribe = (cb: () => void): (() => void) => {
@@ -214,6 +217,15 @@ export class CallingHub {
   async init(): Promise<void> {
     if (this.started) return
     this.started = true
+    try {
+      await this.start()
+    } catch {
+      // Whatever went wrong, the person gets a screen to pair on, never a spinner that does not end.
+      this.publish({ phase: 'unpaired', banner: { kind: 'error', text: "PhotonVox couldn't start. Pair this phone again, or restart the app." } })
+    }
+  }
+
+  private async start(): Promise<void> {
     const b = this.d.bundle
     const [config, version, model] = await Promise.all([
       loadConfig(b.buildConfig, this.native.secureStore),
@@ -228,6 +240,11 @@ export class CallingHub {
     const found = await readPaired(this.native.secureStore, this.keyStore).catch(() => null)
     this.snap = { ...this.snap, config, stayConnected: stay }
     if (found === null) return this.publish({ phase: 'unpaired' })
+    // A key the Keystore no longer has (the phone was restored from a backup, the key was lost) can never sign in: start over.
+    if (!(await this.native.keystore.hasKey(found.alias).catch(() => true))) {
+      this.session = undefined
+      return void (await this.wipeStored(found, { kind: 'error', text: "This phone's key is gone, so it can't sign in to PhotonVox. Pair it again." }))
+    }
     await this.openSession(found.paired, found.alias)
     this.publish({ phase: 'paired', line: found.paired.line })
     if (stay) void this.native.foreground.start(this.notification()).catch(() => undefined)
@@ -275,6 +292,7 @@ export class CallingHub {
     const config = this.snap.config
     if (config === undefined) return { ok: false, message: 'The app is still starting.' }
     if (this.session !== undefined) return { ok: false, message: 'This phone is already paired. Sign out first.' }
+    if (this.snap.busy) return { ok: false, message: 'Pairing is already under way.' }
     const parsed = parsePairInput(text, { debug: config.debug })
     if (!parsed.ok) return { ok: false, message: INPUT_MESSAGES[parsed.error] }
     this.publish({ busy: true, banner: undefined })
@@ -312,7 +330,16 @@ export class CallingHub {
   /** The wipe: the session stops, Telecom is told, the foreground service stops, the key and every stored value go. Each step is tried. */
   private async wipe(banner: Banner | undefined): Promise<void> {
     const s = this.session
-    const alias = s?.alias
+    return this.wipeData(s === undefined ? undefined : { alias: s.alias, tenantId: s.paired.tenantId, userKey: s.paired.userKey }, banner)
+  }
+
+  /** The wipe of a pairing that never got a session (its key was lost). */
+  private wipeStored(found: { paired: Paired; alias: string }, banner: Banner): Promise<void> {
+    return this.wipeData({ alias: found.alias, tenantId: found.paired.tenantId, userKey: found.paired.userKey }, banner)
+  }
+
+  private async wipeData(device: { alias: string; tenantId: string; userKey: string } | undefined, banner: Banner | undefined): Promise<void> {
+    const alias = device?.alias
     const failures: string[] = []
     const attempt = async (what: string, f: () => Promise<unknown>): Promise<void> => {
       try {
@@ -324,8 +351,8 @@ export class CallingHub {
     for (const id of [...this.told.keys()]) await attempt('telecom', () => this.native.telecom.endCall(id, 'local'))
     this.told.clear()
     this.closeSession()
-    if (s !== undefined) {
-      await attempt('record', () => this.keyStore.remove(slotOf(s.paired.tenantId, s.paired.userKey)))
+    if (device !== undefined) {
+      await attempt('record', () => this.keyStore.remove(slotOf(device.tenantId, device.userKey)))
     }
     if (alias !== undefined) await attempt('key', () => this.native.keystore.deleteKey(alias))
     await attempt('foreground', () => this.native.foreground.stop())

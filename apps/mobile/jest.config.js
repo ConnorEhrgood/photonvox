@@ -8,5 +8,7 @@ module.exports = {
   },
   // Babel's helpers (@babel/runtime) are required from the calling sources, which live outside this folder: look in ours.
   modulePaths: [path.resolve(__dirname, 'node_modules')],
+  // Helpers in __tests__/helpers are not tests.
+  testMatch: ['**/__tests__/**/*.test.[jt]s?(x)'],
   testPathIgnorePatterns: ['/node_modules/', '/android/'],
 };

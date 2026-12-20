@@ -26,7 +26,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
   const [transfer, setTransfer] = useState(false)
   const [to, setTo] = useState('')
   const [message, setMessage] = useState('')
-  const now = useNow(snap.calls.length > 0)
+  const now = useNow(snap.calls.length > 0, hub.now)
 
   const calls = snap.calls
   const ringing = calls.filter((c) => c.state === 'ringing_in')

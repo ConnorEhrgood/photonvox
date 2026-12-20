@@ -18,8 +18,8 @@ const section = (name: ModuleName): string => {
 }
 
 describe('docs/A3-ANDROID.md', () => {
-  test('is at most 300 lines', () => {
-    expect(DOC.split('\n').length).toBeLessThanOrEqual(300)
+  test('is at most 400 lines', () => {
+    expect(DOC.split('\n').length).toBeLessThanOrEqual(400)
   })
 
   test.each(NAMES)('%s: every method, every event and every Kotlin signature is stated', (name) => {

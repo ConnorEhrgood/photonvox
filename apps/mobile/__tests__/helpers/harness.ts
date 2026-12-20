@@ -30,10 +30,13 @@ export class FakeClock extends BaseClock {
   }
 }
 
+/** Captured before any test installs fake timers. */
+const realSetTimeout = setTimeout
+
 /** Lets every promise chain finish, including the WebCrypto signing the fake Keystore does on another thread (which microtasks alone do not wait for). */
-export async function settle(rounds = 6): Promise<void> {
+export async function settle(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i++) {
-    await new Promise<void>((r) => setImmediate(r))
+    await new Promise<void>((r) => realSetTimeout(r, 1))
     await microtasks(50)
   }
 }

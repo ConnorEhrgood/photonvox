@@ -42,9 +42,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
           <Button
             label="Use the link"
             style={styles.flex}
-            onPress={() => {
-              void hub.signOut().then(() => onPendingDone?.())
-            }}
+            onPress={() => void hub.signOut()}
           />
           <Button label="Ignore" kind="quiet" style={styles.flex} onPress={() => onPendingDone?.()} />
         </View>

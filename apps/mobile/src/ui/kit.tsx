@@ -55,7 +55,7 @@ export function Banner({ children, tone }: { children: React.ReactNode; tone: 'i
   const t = useTheme()
   const c = tone === 'urgent' ? t.danger : tone === 'warn' ? t.warn : t.accent
   return (
-    <View accessibilityRole="alert" style={[styles.banner, { borderColor: c, backgroundColor: t.card }]}>
+    <View accessible accessibilityRole="alert" style={[styles.banner, { borderColor: c, backgroundColor: t.card }]}>
       <Text style={[styles.bannerText, { color: t.text }]}>{children}</Text>
     </View>
   )

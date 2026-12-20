@@ -42,9 +42,10 @@ apps/mobile/
   package.json, package-lock.json     React Native 0.88.1, react 19.3.0, react-native-webrtc 155.0.2, every version pinned exactly
   tsconfig.json                       strict; paths: '@photonvox/calling' -> ../../packages/calling/src/core/index.ts
   metro.config.js, jest.config.js     the same alias; Metro watches packages/calling/src; '/web' is deliberately not aliased
-  App.tsx, index.js                   the M0 screen (name, version, config, each module's cheapest call)
+  App.tsx, index.js                   the app: native bundle -> CallingHub -> screens (lane J, section 9)
+  src/calling, media, pairing, ui     the hub over the engine, the react-native-webrtc adapter, pairing, shared UI
   src/config.ts                       build defaults (BuildConfig) overridden by developer settings (PVSecureStore)
-  src/selftest.ts, src/screens/       the module self test; DevSettings (a stub)
+  src/selftest.ts, src/screens/       the module self test (Settings > Run diagnostics); the screens
   src/native/                         THE CONTRACT: contract.ts, events.ts, registry.ts, fakes.ts, adapters.ts, index.ts
   __tests__/                          Jest: the contract-drift test, adapters, config, App, the Android project's facts
   android/                            the Gradle project (AGP 9, Gradle 9.4.1, Kotlin 2.2, Hermes, new architecture)
@@ -258,3 +259,45 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 6. **Google Play Console** as an organization (Photon's legal entity and D-U-N-S, question 13) and the **upload key**, held like
    PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track; the `release` build then gets its own signing config.
 7. Later, with A4: the test emergency number (GATE A4b), and the release-build check that no test number is in a release bundle.
+
+## 9. The app (lane J, as built)
+
+**Layers.** `App.tsx` makes the native bundle (`realNative()`), one `CallingHub` over it (`src/calling/createHub.ts`) and `AppShell`. The hub
+(`src/calling/hub.ts`, the twin of `web/src/calling/hub.ts`) is kept outside React and read through `snapshot()/subscribe()`. It owns the
+`SignalingClient`, `CallingEngine` and `PresenceWatcher` (platform `android`, `pvSocketTransport`, `keystoreKeyMaker`/`deviceKeyStore`), the
+Telecom bridge, `route()` on every dial, the wipe and "Stay connected". `src/media/rnMedia.ts` is the `MediaAdapter` over react-native-webrtc
+(audio only; `bundlePolicy: 'balanced'` and `rtcpMuxPolicy: 'require'` as learned on staging; `MediaFailure` with `what` as browserMedia's; the
+microphone through `PVTelecom.requestPermissions` first; audio routes are PVTelecom's, never the WebRTC session's). react-native-webrtc 155 has
+no RTCDTMFSender, so `insertDTMF` is false and the engine sends the gateway's `dtmf` message.
+
+**Telecom <-> engine.** Engine ring -> `reportIncomingCall`; outgoing -> `startOutgoingCall`; answered -> `setActive`; held -> `setHeld`; ended ->
+`endCall` with the reason (`telecomReason`). System `answer`/`reject`/`disconnect`/`hold`/`unhold`/`mute` -> engine answer/decline/hangup/hold/
+resume/mute; `audioRoute` -> the call screen. Telecom refusing to ring declines the call as busy. All native calls go through one queue, in order.
+
+**911.** Every dial reads `PVDevice.getCellularState` and `isEmergencyNumber` (each bounded to 1 s; on a failure, a phone with service) and runs
+`route()`. `handoff` calls `PVDevice.openDialer` and nothing else: not the engine, Telecom, the permission prompt or the gateway (tests assert no
+frame, no id, no peer). `voip911` (no radio or no service) goes to the engine at once with no permission asked first. Recents never offers a call
+back for an emergency call. The test emergency number is a `RouteConfig.testNumber` only when `debug` is true (`routeConfig()`); nothing sets one yet.
+
+**Pairing.** The Pair screen takes a code (`ABCD-2345`), the web link (`https://<web origin>/pair#CODE`, any https origin: vox-api checks the code)
+or the app link, which Android delivers as a VIEW intent and a QR code carries:
+
+    photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=SPKI_PIN        values percent-encoded; only c is required
+
+`a` is vox-api's origin (https; http only in debug builds), `g` the gateway's wss URL (honored in **debug builds only**; a release build dials
+the gateway vox-api names, D9), `p` the gateway certificate's base64 SHA-256 SPKI pin. The app makes a Keystore key (`pv-device-...`), signs the
+pair string, `POST {origin}/devices/v1/pair` `{code, public_key, key_alg: 'ES256', platform: 'android', model, app_version, label, proof: {t, sig}}`
+and keeps the answer `{device_id, tenant_id, gateway_url, line}`: `device_id`, `tenant_id`, `user_key`, `api_origin`, `gateway_url`, `pin` in
+PVSecureStore (SECURE_KEYS), the device record `device:<tenant>:<user>` (alias), and `line` and `stay_connected`. Any failure deletes the key again.
+Sign out, a gateway `signed_out` (4410) and a lost key wipe: every call ended, Telecom told, session stopped, `deleteKey`, the record, `PVSecureStore.clear()`,
+`PVForeground.stop()`. 4401 is never a wipe ("not recognized", Try again); 4409 offers "Use it here".
+
+**Screens** (system light/dark, 56 dp targets): Pair (+ an emergency button that only opens the dialer); Dialer (keypad, number field, parked-call
+picker); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up,
+timer, line label, the engine's notices, urgent ones for emergency calls); Recents (this session's calls, call back); People (presence by
+extension: names need a PhotonID token the device does not have); Settings (account, Stay connected, microphone, server fields, version, diagnostics,
+sign out). Paste is the text field's long-press (no clipboard module). **Stay connected:** `PVForeground.start/stop`; the client stays up in the
+background (otherwise it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
+
+**Dependencies added** (versions at least two weeks old): `@testing-library/react-native` 13.3.3 (dev; 14 needs a new renderer package) and
+`@react-native-community/netinfo` 12.0.1 (a native module, autolinked; its absence only slows network-change detection).

@@ -90,6 +90,36 @@ describe('pairing', () => {
   })
 })
 
+describe('starting over what is stored', () => {
+  test('a key the Keystore no longer has means the phone starts over: record and values erased, a banner says why', async () => {
+    const h = await harness()
+    const alias = [...h.b.fake.aliases][0] as string
+    h.hub.dispose()
+    await h.b.native.keystore.deleteKey(alias)
+    const second = new CallingHub(h.hub['d'])
+    await second.init()
+    expect(second.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'error', text: expect.stringContaining('key is gone') } })
+    expect(h.b.fake.store.size).toBe(0)
+    second.dispose()
+  })
+
+  test('a start that fails on the way still ends on a screen to pair on', async () => {
+    const h = await harness({ paired: false })
+    const b = h.hub['d'].bundle
+    b.native.telecom.registerPhoneAccount = async () => undefined
+    const hub = new CallingHub({ ...h.hub['d'], bundle: { ...b, buildConfig: undefined as never, native: { ...b.native, secureStore: { ...b.native.secureStore, get: async () => 'x' } } } })
+    await hub.init()
+    expect(hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'error' } })
+  })
+
+  test('a second pairing while the first is under way is refused', async () => {
+    const h = await harness({ paired: false })
+    const first = h.hub.pair('ABCD2345')
+    expect(await h.hub.pair('ABCD2345')).toEqual({ ok: false, message: 'Pairing is already under way.' })
+    expect(await first).toEqual({ ok: true })
+  })
+})
+
 describe('an incoming call through Telecom', () => {
   test('ring -> reportIncomingCall -> the system Answer -> the engine answers -> setActive', async () => {
     const h = await harness()
