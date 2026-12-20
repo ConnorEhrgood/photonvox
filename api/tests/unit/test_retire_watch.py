@@ -266,3 +266,40 @@ def test_a_removals_words_say_what_gdms_confirmed_and_what_the_password_came_to(
     assert retire.words({"reset": {"code": "reset"}, "credential": {"code": "rotated"}})["reset"]["text"] == "The phone was reset (GDMS confirmed)."
     assert retire.words({"reset": {"code": "requested", "why": "offline", "task_status": 1, "ended": "status"}, "credential": {"code": "user_removed"}})["reset"]["text"].startswith(
         "The phone was offline when the reset was asked for. GDMS did not confirm the reset (status 1). The phone's password was changed")
+
+
+def _status_3_only_after(rig, seconds_after_end):
+    """GDMS keeps saying 2 and says 3 only `seconds_after_end` after the task's endTime (the window): a late word."""
+    real = rig.fake.op_task_list
+    rig.fake.reset_latency_s = 100_000
+
+    def listed(d, q):
+        out = real(d, q)
+        return {**out, "result": [{**r, "status": 3 if rig.fake.now_ms >= r["endTime"] + seconds_after_end * 1000 else 2} for r in out["result"]]}
+    rig.fake.op_task_list = listed
+
+
+def test_a_status_3_that_comes_a_few_seconds_after_the_window_is_still_seen_in_the_one_look_after_it():
+    rig = Rig()
+    _status_3_only_after(rig, 8)                                                                       # at 308 s: inside RESET_GRACE_S (15)
+    out = rig.watch()
+    assert (out["code"], out["ended"], out["task_status"]) == ("reset", "finished", 3)
+    assert retire.RESET_WINDOW_S < out["waited_s"] <= retire.RESET_WINDOW_S + retire.RESET_GRACE_S
+
+
+def test_a_status_3_that_comes_after_the_window_and_the_one_look_after_it_is_not_waited_for():
+    rig = Rig()
+    _status_3_only_after(rig, retire.RESET_GRACE_S + 10)
+    out = rig.watch()
+    assert (out["code"], out["ended"], out["task_status"]) == ("requested", "window", 2)
+    assert retire.RESET_WINDOW_S + retire.RESET_GRACE_S <= out["waited_s"] < retire.RESET_WINDOW_S + retire.RESET_GRACE_S + retire.RESET_POLL_S
+
+
+def test_a_removal_that_has_not_waited_yet_is_not_said_to_have_failed_to_confirm_the_reset():
+    pending = {"reset": {"code": "requested", "why": "unconfirmed", "task_id": 7, "waiting": True, "task_status": 2}, "credential": {"code": "rotated", "others": 0}}
+    said = retire.words(pending)["reset"]["text"]
+    assert said == "A factory reset was asked for and GDMS has not finished it yet (the last status GDMS showed was 2). The phone's password is already changed, so it cannot register."
+    assert "did not confirm" not in said
+    assert retire.words({"reset": {"code": "requested", "waiting": True}})["reset"]["text"] == "A factory reset was asked for and GDMS has not finished it yet."
+    done = retire.words({"reset": {**pending["reset"], "waiting": False, "ended": "window"}, "credential": pending["credential"]})["reset"]["text"]
+    assert done.startswith("GDMS did not confirm the reset (status 2).")

@@ -134,7 +134,8 @@ def remove_phone(db: Session, ps: PhoneSystem, mac: str, with_user: bool, dry_ru
         db.commit()
         sleep(WAIT_S)
     e, phone = db.get(Enrollment, e.id), db.get(Phone, phone.id)
-    out.update({"state": e.state, "steps": list(e.steps or []), "phone_state": phone.state, "error": e.error if e.state != "done" else "", "result": retire.words(e.result or {})})
+    out.update({"state": e.state, "steps": list(e.steps or []), "phone_state": phone.state, "error": e.error if e.state != "done" else "", "result": retire.words(e.result or {}),
+                "reset_log": retire.log_of(e.result or {})})
     return out
 
 
@@ -143,8 +144,8 @@ def reset_probe(db: Session, ps: PhoneSystem, mac: str, dry_run: bool, client_fa
     """`gdms reset-probe`: the rehearsal's control (docs/GDMS.md section 9). Asks GDMS for a factory reset of ONE phone PhotonVox enrolled, **keeps the device in GDMS**, waits as a
     removal would (`retire.watch`: task/list until status 3, another end state, the window or `reset_wait_s`) and reports every status it saw with the seconds since the
     request, and what the words would be. It removes nothing and changes no password, and it records nothing but an audit entry. It answers: does a finished reset read
-    status 3 for a phone whose device is kept, and does it wipe the phone (look at the phone). Only a phone PhotonVox enrolled itself (or the operator converted) and that
-    is ready: never an adopted one, never one PhotonVox did not add, never a safety line (the elevator's adapter included, whatever --elevator would say). The phone
+    status 3 for a phone whose device is kept, and does it wipe the phone (look at the phone). Only a phone PhotonVox added itself (never one the operator converted: that is a phone that was there before) and that
+    is ready, with no enrollment queued: never an adopted one, never one PhotonVox did not add, never a safety line (the elevator's adapter included, whatever --elevator would say). The phone
     restarts and comes back with its settings from GDMS: do not use it on a phone someone is on a call with."""
     phone = _phone(db, ps, mac)
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
@@ -156,7 +157,9 @@ def reset_probe(db: Session, ps: PhoneSystem, mac: str, dry_run: bool, client_fa
         out["refused"] = {"code": refused[1], "detail": refused[2]}
     elif retire.safety_line(phone, doc):
         out["refused"] = {"code": "safety_line", "detail": rules.SAFETY_LINE_SENTENCE}
-    elif phone.state != "ready":
+    elif not retire.added(db, phone):
+        out["refused"] = {"code": "not_added", "detail": "PhotonVox did not add this phone itself (it is one the operator converted): the probe only resets phones PhotonVox put in GDMS"}
+    elif phone.state != "ready" or db.execute(select(Enrollment.id).where(Enrollment.phone_id == phone.id, Enrollment.state == "queued")).first() is not None:
         out["refused"] = {"code": "busy", "detail": "the phone is not ready (it is being added or removed)"}
     if out.get("refused"):
         return out

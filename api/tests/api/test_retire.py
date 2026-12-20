@@ -193,9 +193,11 @@ def test_a_reset_gdms_refuses_is_said_plainly_and_the_removal_goes_on(client, wo
 
 def test_a_gdms_that_cannot_be_reached_for_the_reset_is_retried_and_the_reset_is_asked_once(client, world, ada, gdms, factory, connect, eng):
     base = f"/tenants/{world.a}"
+    old = engine_password(eng)
     gdms.fail += [("task/add", "down")] * 3                                                         # the client's own three tries
     assert remove(client, base, ada).status_code == 202
-    assert phone_row(ada).state == "removing" and last_removal().attempts == 1 and last_removal().steps == []     # nothing was deleted: GDMS is needed for that too
+    assert phone_row(ada).state == "removing" and last_removal().attempts == 1 and last_removal().steps == ["credential_done"]     # nothing was deleted (GDMS is needed for that too), but the password is already dead: it does not depend on GDMS
+    assert engine_password(eng) != old and "device/delete" not in ops(gdms)
     with SystemSession() as s:
         e = last_removal()
         e = s.get(Enrollment, e.id)

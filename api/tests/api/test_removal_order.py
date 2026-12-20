@@ -148,7 +148,7 @@ def test_a_task_that_still_reads_running_when_its_window_has_passed_ends_the_wai
     waited = gdms.clock() - before
     assert 300 <= waited <= 330 and gdms.devices == {}                              # the window (5 minutes) and the one look after it
     r = last_removal().result["reset"]
-    assert (r["code"], r["ended"], r["task_status"], r["waited_s"]) == ("requested", "window", 2, int(waited)) or r["ended"] == "window"
+    assert (r["code"], r["ended"], r["task_status"]) == ("requested", "window", 2) and 300 <= r["waited_s"] <= int(waited) and r["waited_s"] >= int(waited) - 3
     assert card(client, base, ada)["enrollment"]["result"]["reset"]["text"] == f"GDMS did not confirm the reset (status 2). {DEAD}"
     assert "(GDMS confirmed)" not in json.dumps(card(client, base, ada)["enrollment"]["result"])
 
@@ -411,6 +411,9 @@ def test_while_the_reset_is_waited_for_the_card_says_so_the_password_is_already_
     p = c["enrollment"]["progress"]
     assert (p["stage"], p["up_to_s"], p["password_changed"], p["phone_online"], p["task_status"]) == ("resetting", 300, True, True, 2) and p["requested_at"].endswith("+00:00")
     assert seen["done_before"] == ["reset_requested", "credential_done"] and any(x["state"] == "removing" for x in seen["list"])
+    # What the card's result says while the wait is under way is not a verdict: the reset is not over (it never says "did not confirm" before the wait has ended).
+    assert c["enrollment"]["result"]["reset"] == {"code": "requested", "text": "A factory reset was asked for and GDMS has not finished it yet (the last status GDMS showed was 2). "
+                                                                                 "The phone's password is already changed, so it cannot register."}
     # A phone for the same user is refused until the removal has finished: its account step would put the extension's new password into the phone that is leaving.
     assert seen["add"].status_code == 409 and seen["add"].json()["detail"]["code"] == "phone_leaving"
     assert "up to 5 minutes" in seen["add"].json()["detail"]["detail"] and ops(gdms).count("device/add") == 1
@@ -565,3 +568,56 @@ def test_the_probe_says_when_gdms_has_no_such_device_or_is_not_connected_and_che
         s.commit()
     with pytest.raises(SystemExit):
         manage.main(["gdms", "reset-probe", world.a, MAC], out=__import__("io").StringIO(), connect=connect, gdms_client=factory)
+
+
+# ---- review fixes (2026-12-20) ----
+
+def test_pressing_remove_again_long_after_a_stopped_removal_asks_for_a_fresh_reset_instead_of_reading_the_old_task(client, world, ada, gdms, eng, agent):
+    """The first removal asked for the reset and stopped at the password (the engine did not answer). An hour later the phone has registered again from GDMS (its device was
+    never deleted): the old task, whatever it reads, says nothing about the phone now. Remove again asks for a new reset and waits for that one."""
+    base = f"/tenants/{world.a}"
+    agent.fail_cache_after = agent.calls.count("cache")
+    assert remove(client, base, ada).status_code == 202
+    first = last_removal()
+    assert first.steps == ["reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] in ([1], [2], [3])
+    gdms.advance(3600)
+    agent.fail_cache_after = None
+    old = engine_password(eng)
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert ops(gdms).count("task/add") == 2 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
+    second = last_removal()
+    assert second.id != first.id and second.result["reset"]["task_id"] != first.result["reset"]["task_id"]
+    assert (second.result["reset"]["code"], second.result["reset"]["ended"]) == ("reset", "finished") and second.result["reset"]["statuses"][0]["t"] == 0
+    assert second.steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+
+
+def test_the_operators_answer_says_the_reset_is_not_over_when_the_removal_stopped_before_the_wait_and_carries_the_status_log(client, world, ada, gdms, eng, agent, factory, connect, monkeypatch):
+    monkeypatch.setattr(operator, "WAIT_S", 0)
+    agent.fail_cache_after = agent.calls.count("cache")
+    stopped = op(world, MAC, connect=connect, factory=factory)
+    assert stopped["state"] == "failed" and stopped["steps"] == ["reset_requested"]
+    text = stopped["result"]["reset"]["text"]
+    assert text == "A factory reset was asked for and GDMS has not finished it yet." and "did not confirm" not in text and "by hand" not in text
+    assert stopped["reset_log"]["code"] == "requested" and stopped["reset_log"]["waiting"] is True and stopped["reset_log"]["statuses"] == []
+    agent.fail_cache_after = None
+    gdms.reset_latency_s = 40
+    done = op(world, MAC, connect=connect, factory=factory)
+    log = done["reset_log"]
+    assert done["state"] == "done" and (log["code"], log["ended"], log["task_status"], log["window_s"]) == ("reset", "finished", 3, 300) and 40 <= log["waited_s"] <= 55
+    assert [x["task"] for x in log["statuses"]] == [2, 3] and set(log["statuses"][0]) == {"t", "task", "device"} and "password" not in json.dumps(done["reset_log"]).lower()
+
+
+def test_the_probe_refuses_a_phone_the_operator_converted_and_one_with_a_run_queued_and_asks_nothing(client, world, ada, gdms, eng, factory, connect):
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada))
+        p.adopted, p.converted_at = False, enroll.utcnow()
+        s.execute(__import__("sqlalchemy").text("update enrollment set steps = '[]'::jsonb where kind = 'add'"))             # PhotonVox never put it in GDMS: a desk phone taken over
+        s.commit()
+    got = probe(world, connect=connect, factory=factory)
+    assert got["refused"]["code"] == "not_added" and "converted" in got["refused"]["detail"] and "reset" not in got and "task/add" not in ops(gdms)
+    with SystemSession() as s:
+        s.get(Phone, uuid.UUID(ada)).converted_at = None
+        s.execute(__import__("sqlalchemy").text("update enrollment set steps = '[\"device\"]'::jsonb where kind = 'add'"))
+        s.add(Enrollment(tenant_id=s.get(Phone, uuid.UUID(ada)).tenant_id, phone_id=uuid.UUID(ada), kind="remove", state="queued"))
+        s.commit()
+    assert probe(world, connect=connect, factory=factory)["refused"]["code"] == "busy" and "task/add" not in ops(gdms) and not gdms.reset_log

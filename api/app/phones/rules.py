@@ -320,6 +320,9 @@ def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: s
     if code == "reset":
         return "The phone was reset (GDMS confirmed)."
     if code == "requested":
+        if not ended:       # asked and not waited out (yet): the wait is under way, or a removal stopped before it. How it ends is not known, so nothing is claimed
+            seen = f" (the last status GDMS showed was {status})" if status is not None else ""
+            return f"A factory reset was asked for and GDMS has not finished it yet{seen}." + (" The phone's password is already changed, so it cannot register." if changed else "")
         if ended in ("restarting", "untracked"):
             what = ("GDMS did not say which task it made, so PhotonVox could not follow the reset"
                     + (" (the phone did restart, as a reset makes it)." if ended == "restarting" else " (it saw nothing change)."))

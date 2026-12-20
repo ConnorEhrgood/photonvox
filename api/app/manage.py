@@ -138,7 +138,8 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     5 to 330: until GDMS says the task finished, or it ends, or its 5-minute
                                                                                     window has passed; an offline phone too, unless --no-wait), and only then
                                                                                     the device is deleted in GDMS. The result says "(GDMS confirmed)" only
-                                                                                    for a finished task and records every status seen (result.reset.statuses).
+                                                                                    for a finished task. The answer's reset_log holds every status seen with the
+                                                                                    seconds since the request (also kept in the database: result.reset.statuses).
                                                                                     An extension another phone shares, or that was there before PhotonVox,
                                                                                     keeps its password and the result says so. An adopted phone is never
                                                                                     reset or re-keyed. --no-reset (an operator's escape for an emergency,
@@ -151,8 +152,8 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     the rehearsal's control: asks for a factory reset of ONE phone PhotonVox
                                                                                     enrolled and KEEPS the device in GDMS; waits like a removal and prints every
                                                                                     status seen with the seconds since the request. Removes nothing, changes
-                                                                                    no password. Never an adopted phone, one PhotonVox did not add, or a safety
-                                                                                    line. The phone restarts: use a spare one (docs/GDMS.md section 9)
+                                                                                    no password. Never an adopted phone, one PhotonVox did not add (a
+                                                                                    converted one included), or a safety line, or one with a run queued. The phone restarts: use a spare one (docs/GDMS.md section 9)
     gdms adopt <organization id> <GDMS site id> <directory site id>                 read only toward GDMS: the devices in that GDMS site (and under
                                                                                     it) recorded as the organization's phones at that site, each on
                                                                                     the user whose extension is on its line 1; nothing is pushed to

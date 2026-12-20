@@ -521,7 +521,7 @@ def _delete_account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: P
 def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client: GdmsClient, connect: service.Connect = service.connect,
             renew: Callable[[], None] = lambda: None, slice_s: Optional[float] = None) -> None:
     from app.phones import retire       # here, not at the top: retire imports convert, which imports this module
-    retire.inherit(db, e, phone)        # a Remove again (a new enrollment) goes on from the reset an earlier one already asked for
+    retire.inherit(db, e, phone, client)        # a Remove again (a new enrollment) goes on from the reset an earlier one already asked for
     done: List[str] = list(e.steps or [])
 
     def mark(step: str) -> None:     # (every step is run only when it is not recorded yet)
@@ -542,14 +542,23 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     who_id, who_label, who_source = _requester(e, phone)
     # The order (Connor, 2026-12-20; docs/GDMS.md section 9): the reset is asked for while GDMS has the device; the credential is killed at once; the reset is waited for;
     # only then is the device deleted. (A removal pressed again takes the earlier one's steps over: `retire.inherit`: GDMS is not asked for a second reset.)
-    if "reset_requested" not in done:
-        retire.request(e, phone, client, leave, mark)
     extension, user_key = phone.extension, phone.user_key
-    if e.with_user and "user_unpublished" not in done:      # the user's extension leaves the engine: for this removal that is the credential dying
-        _unpublish_user(db, e, ps, phone, connect)
-        mark("user_unpublished")
-    if "credential_done" not in done:               # the guarantee: whatever the reset comes to, the password the phone holds stops working (or the result says why not)
-        retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
+
+    def kill_credential() -> None:
+        if e.with_user and "user_unpublished" not in done:  # the user's extension leaves the engine: for this removal that is the credential dying
+            _unpublish_user(db, e, ps, phone, connect)
+            mark("user_unpublished")
+        if "credential_done" not in done:           # the guarantee: whatever the reset comes to, the password the phone holds stops working (or the result says why not)
+            retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
+
+    if "reset_requested" not in done:
+        try:
+            retire.request(e, phone, client, leave, mark)
+        except GdmsError as err:
+            if err.transient:                       # GDMS cannot be reached to ask for the reset: the password is killed anyway, it does not depend on GDMS (the removal is tried again)
+                kill_credential()
+            raise
+    kill_credential()
     if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
         retire.wait(db, e, phone, client, mark, renew, slice_s)
     if "device_deleted" not in done:

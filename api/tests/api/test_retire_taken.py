@@ -6,6 +6,7 @@ Accidentally wiping or re-keying a live office phone is the worst outcome of a r
 from __future__ import annotations
 
 import json
+import types
 import uuid
 
 import pytest
@@ -191,10 +192,11 @@ def test_pressing_remove_again_takes_over_only_what_an_earlier_removal_did_about
     """The inherited steps are the earlier failed removal's that asked for the reset (a later one that stopped before it is passed over); a first removal inherits
     nothing, and one that already holds the steps is left alone."""
     pid = start_new(client, world, taken, connect, factory)
+    now = types.SimpleNamespace(clock=lambda: 1000.0)                                                 # (the GDMS client's clock: the reset was asked 10 s ago)
     with SystemSession() as s:
         phone = s.get(Phone, uuid.UUID(pid))
         first = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", state="failed", steps=["reset_requested"],
-                           result={"reset": {"code": "requested", "why": "offline", "task_id": 7}, "no_reset": True})
+                           result={"reset": {"code": "requested", "why": "offline", "task_id": 7, "requested_at": 990.0}, "no_reset": True})
         s.add(first)
         s.commit()
         stopped_early = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", state="failed", steps=[])
@@ -203,14 +205,45 @@ def test_pressing_remove_again_takes_over_only_what_an_earlier_removal_did_about
         mine = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", result={"reset_wait_s": 30})
         s.add(mine)
         s.commit()
-        retire.inherit(s, mine, phone)
-        assert mine.steps == ["reset_requested"] and mine.result == {"reset_wait_s": 30, "reset": {"code": "requested", "why": "offline", "task_id": 7}}
-        retire.inherit(s, mine, phone)                                                                # already holds them: left alone
+        retire.inherit(s, mine, phone, now)
+        assert mine.steps == ["reset_requested"] and mine.result == {"reset_wait_s": 30, "reset": {"code": "requested", "why": "offline", "task_id": 7, "requested_at": 990.0}}
+        retire.inherit(s, mine, phone, now)                                                                # already holds them: left alone
         assert mine.steps == ["reset_requested"]
         s.execute(text("update enrollment set state = 'done' where id = :i"), {"i": first.id})
         s.commit()
         none = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove")
         s.add(none)
         s.commit()
-        retire.inherit(s, none, phone)
+        retire.inherit(s, none, phone, now)
         assert none.steps == [] and none.result == {}
+        # A reset asked for long ago (its window and the look after it have passed) that was never waited out is not carried: this removal asks for a fresh one. The password
+        # an earlier try changed is still taken over. A wait that was finished, or a device already deleted, is carried whatever its age.
+        old = {"code": "requested", "why": "unconfirmed", "task_id": 8, "requested_at": 100.0, "window_s": 300, "waiting": True}
+        ended = {**old, "waiting": False, "ended": "window"}
+        for steps, reset, carried, kept in ((["reset_requested", "credential_done"], old, ["credential_done"], None),
+                                            (["reset_requested", "credential_done", "reset_checked"], ended, ["reset_requested", "reset_checked", "credential_done"], ended),
+                                            (["reset_requested", "device_deleted"], old, ["reset_requested", "device_deleted"], old)):
+            s.execute(text("delete from enrollment where kind = 'remove' and phone_id = :p"), {"p": phone.id})
+            s.add(Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", state="failed", steps=steps, result={"reset": reset, "credential": {"code": "rotated", "others": 0}}))
+            s.commit()
+            again = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove")
+            s.add(again)
+            s.commit()
+            retire.inherit(s, again, phone, types.SimpleNamespace(clock=lambda: 100.0 + 300 + retire.RESET_GRACE_S))      # exactly window + grace after: over
+            assert sorted(again.steps) == sorted(carried) and again.result.get("reset") == kept
+        s.execute(text("delete from enrollment where kind = 'remove' and phone_id = :p"), {"p": phone.id})
+        s.add(Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", state="failed", steps=["reset_requested"], result={"reset": old}))
+        s.commit()
+        again = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove")
+        s.add(again)
+        s.commit()
+        retire.inherit(s, again, phone, types.SimpleNamespace(clock=lambda: 100.0 + 300 + retire.RESET_GRACE_S - 1))      # one second short: still waited for
+        assert again.steps == ["reset_requested"] and again.result["reset"] == old
+        s.execute(text("delete from enrollment where kind = 'remove' and phone_id = :p"), {"p": phone.id})
+        s.add(Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove", state="failed", steps=["reset_requested"], result={"reset": {"code": "requested", "task_id": 9}}))
+        s.commit()
+        again = Enrollment(tenant_id=phone.tenant_id, phone_id=phone.id, kind="remove")
+        s.add(again)
+        s.commit()
+        retire.inherit(s, again, phone, types.SimpleNamespace(clock=lambda: 1.0))                                           # a record with no time cannot be measured: stale
+        assert again.steps == [] and "reset" not in again.result

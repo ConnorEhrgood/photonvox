@@ -131,20 +131,35 @@ def leaving(db: Session, ps: PhoneSystem, phone: Phone, with_user: bool, doc: Op
                          original_extension=bool(phone.extension and enroll.original_extension(ps, phone.extension)), others=others_on(db, ps, phone))
 
 
-def inherit(db: Session, e: Enrollment, phone: Phone) -> None:
+def _stale(r: Dict[str, Any], client: GdmsClient) -> bool:
+    """Whether a recorded reset request is too old to be waited for again: it was asked for more than its window and the one look after it ago (by the client's clock, which
+    `ask` recorded it with), so GDMS's task is over, and what it says of that task (a finished one included) is not about the phone as it is now. A record without a time is
+    stale (it can be measured against nothing)."""
+    at = _number(r.get("requested_at"))
+    return at is None or client.clock() - at >= int(r.get("window_s") or RESET_WINDOW_S) + RESET_GRACE_S
+
+
+def inherit(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> None:
     """A removal that stopped is finished by pressing Remove again, which is a new enrollment: it takes over what the earlier one already did about the phone's
     memory (the steps and the recorded outcome), so the reset is never asked for twice and its result is not replaced by "GDMS no longer had the phone"
     (the device was deleted by the earlier try); and a password the earlier one already changed (`rotated`), so the outcome is not judged again against a phone
     added since (which would call an extension "shared" whose password this very removal had already changed, and tell the person to reset a phone by hand for
-    nothing). The earlier one's options (the operator's) are not carried: the new request's own are used."""
+    nothing). The earlier one's options (the operator's) are not carried: the new request's own are used.
+    **A reset that was asked for and not waited out, and whose window has passed, is not carried** (it was asked for hours ago, say, and the removal stopped before the
+    device was deleted: the phone has since registered again from GDMS, and the old task's status, even a 3, says nothing about it): this removal asks for a fresh one,
+    which is waited for like any other. One whose wait was finished, or whose device was deleted (no new reset can be asked for then), is always carried."""
     if "reset_requested" in (e.steps or []):
         return
     last = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "remove", Enrollment.id != e.id, Enrollment.state == "failed",
                                                Enrollment.steps.contains(["reset_requested"])).order_by(Enrollment.created_at.desc())).scalars().first()
     if last is None:
         return
+    earlier = (last.result or {}).get("reset") or {}
+    over = "reset_checked" in (last.steps or []) or "device_deleted" in (last.steps or [])
     steps = [x for x in ("reset_requested", "reset_checked", "device_deleted") if x in (last.steps or [])]
-    result = {**(e.result or {}), "reset": (last.result or {}).get("reset") or {}}
+    result = {**(e.result or {}), "reset": earlier}
+    if not over and earlier.get("code") == "requested" and _stale(earlier, client):
+        steps, result = [], {k: v for k, v in result.items() if k != "reset"}
     changed = (last.result or {}).get("credential") or {}
     if "credential_done" in (last.steps or []) and changed.get("code") == "rotated":
         steps.append("credential_done")
@@ -168,6 +183,15 @@ def words(result: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
         out["credential"] = {"code": c["code"], "text": rules.credential_words(c["code"], int(c.get("others") or 0), (result.get("reset") or {}).get("code", ""),
                                                                                (result.get("account") or {}).get("code", ""))}
     return out
+
+
+def log_of(result: Dict[str, Any]) -> Dict[str, Any]:
+    """What a removal recorded of its reset, for the operator's answer and the rehearsal (docs/GDMS.md section 9): the code and why, the task's id and last status, how the wait
+    ended, the seconds waited and the window, and the log of every status seen (`statuses`: seconds since the request, the task's status, the device's). Nothing secret is
+    in it. Empty when no reset was recorded."""
+    r = result.get("reset") or {}
+    keys = ("code", "why", "task_id", "task_status", "ended", "waited_s", "window_s", "phone_online", "waiting", "statuses")
+    return {k: r[k] for k in keys if k in r}
 
 
 # ---- the factory reset ----
