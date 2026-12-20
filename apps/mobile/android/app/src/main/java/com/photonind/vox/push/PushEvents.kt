@@ -1,14 +1,21 @@
 package com.photonind.vox.push
 
+import com.photonind.vox.modules.EventHub
+
 /**
- * Where PhotonMessagingService hands a new FCM token or a data message to PVPush (docs/A3-ANDROID.md). The push lane sets [sink] from
- * PVPushModule and replaces the stub below. Without google-services.json nothing ever calls it.
+ * Where PhotonMessagingService hands a new FCM token or a data message to JS (docs/A3-ANDROID.md, PVPush). Both go through [EventHub],
+ * which holds them until JS subscribes (a push can arrive while the app is not running). Without google-services.json nothing ever
+ * calls it.
  */
 object PushEvents {
-  interface Sink {
-    fun onToken(token: String)
-    fun onMessage(data: Map<String, String>)
+  fun token(token: String) {
+    EventHub.emit("PVPush.token", mapOf("token" to token))
   }
 
-  @Volatile var sink: Sink? = null
+  fun message(data: Map<String, String>) {
+    EventHub.emit("PVPush.message", mapOf("data" to data))
+  }
+
+  /** True while a React instance is up to take the message. */
+  fun jsRunning(): Boolean = EventHub.hasJs()
 }

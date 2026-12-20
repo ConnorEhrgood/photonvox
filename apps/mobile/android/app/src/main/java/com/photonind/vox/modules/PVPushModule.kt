@@ -4,8 +4,12 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.photonind.vox.push.PushBackend
 
-/** M0 stub of PVPush (docs/A3-ANDROID.md, src/native/contract.ts). Every method rejects "not_implemented". */
+/**
+ * PVPush (docs/A3-ANDROID.md, src/native/contract.ts): the FCM token and the wake-up data messages. Inert without google-services.json:
+ * getToken answers null and no event is ever emitted ([PushBackend] is an empty shell in the `nofirebase` source set).
+ */
 class PVPushModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   companion object {
     const val NAME = "PVPush"
@@ -15,14 +19,31 @@ class PVPushModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
 
   override fun getName(): String = NAME
 
+  override fun initialize() {
+    super.initialize()
+    EventHub.attach(reactApplicationContext)
+  }
+
+  override fun invalidate() {
+    EventHub.detach(reactApplicationContext)
+    super.invalidate()
+  }
+
   @ReactMethod
   fun getToken(promise: Promise) {
-    promise.notImplemented(NAME, "getToken")
+    try {
+      PushBackend.getToken(reactApplicationContext) { token -> promise.resolve(token) }
+    } catch (e: Exception) {
+      // Firebase failed to start (a bad google-services.json): the token is simply not there, which the contract allows.
+      promise.resolve(null)
+    }
   }
 
   // NativeEventEmitter calls these on a module it wraps; events themselves go through PVEvents.
   @ReactMethod
-  fun addListener(eventName: String) {}
+  fun addListener(eventName: String) {
+    EventHub.listenerAdded(eventName)
+  }
 
   @ReactMethod
   fun removeListeners(count: Double) {}
