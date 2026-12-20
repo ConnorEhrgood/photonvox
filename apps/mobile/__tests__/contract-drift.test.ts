@@ -50,12 +50,10 @@ describe('the Kotlin modules match contract.ts', () => {
     }
   })
 
-  test('every stub rejects with not_implemented', () => {
-    for (const name of NAMES) {
-      const sigs = reactMethods(kotlin(name)).length
-      const rejects = (kotlin(name).match(/promise\.notImplemented\(NAME, "\w+"\)/g) ?? []).length
-      expect(rejects).toBe(sigs)
-    }
+  test('no module is a stub any more: nothing answers not_implemented', () => {
+    // M0's stubs rejected every call with 'not_implemented'; the N lane replaced them all (docs/A3-ANDROID.md, "As built: native").
+    for (const name of NAMES) expect(kotlin(name)).not.toMatch(/notImplemented\(/)
+    // the code itself stays in the contract for the JS stub (fakes.ts stubNative) and for a future module that is not built yet
     expect(readFileSync(join(MODULES_DIR, 'NotImplemented.kt'), 'utf8')).toContain('const val NOT_IMPLEMENTED = "not_implemented"')
   })
 })
