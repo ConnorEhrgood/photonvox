@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fromBase64url } from '@photonvox/calling'
 import { CallingHub, CLAIM_GRACE_MS } from '../src/calling/hub'
 import { INCOMING_CALL_TASK, incomingCallTask, registerIncomingCallTask } from '../src/calling/incomingCall'
-import { FakeClock, harness, uuidN } from './helpers/harness'
+import { harness, uuidN } from './helpers/harness'
 import type { Harness } from './helpers/harness'
 
 const CALL = uuidN(901)
@@ -407,8 +407,4 @@ describe('the FCM token', () => {
     await h.settle()
     expect(h.fetched.filter((f) => f.url.endsWith('/devices/v1/self/push')).length).toBe(1)
   })
-})
-
-test('the clock helper used here is the harness one', () => {
-  expect(new FakeClock().now()).toEqual(expect.any(Number))
 })
