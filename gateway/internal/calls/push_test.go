@@ -698,3 +698,46 @@ func TestTheEngineReadsThePushRegistrationOfEachDeviceItHolds(t *testing.T) {
 }
 
 var _ = calls.Features
+
+// A caller who hangs up after the app claimed the call but while the ring waits for ICE servers: the app is told the cancel, and the ring that
+// follows is never sent (a ring after a cancel would be a ring screen for a call the gateway no longer holds).
+func TestACallerHangingUpWhileTheClaimedRingWaitsForICEIsNeverRungAfterTheCancel(t *testing.T) {
+	f := newFakeFCM(t)
+	var reached atomic.Int32
+	gate := make(chan struct{})
+	b := newBed(t, withFCM(f), func(o *bedOptions) {
+		minter := b0Minter()
+		o.ice = func(now time.Time) (protocol.ICEConfig, error) {
+			reached.Add(1)
+			<-gate
+			return minter.ICE(now)
+		}
+	})
+	l := b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	b.registered(l, 1)
+	o := b.originate(l)
+	f.wait(1)
+	d := b.connect(l)
+	b.eventually("the ring waits for ICE servers", func() bool { return reached.Load() >= 1 })
+	o.Cancel(false)
+	b.eventually("the cancel reached the app", func() bool { return countFrames(d, `"type":"cancel"`) == 1 })
+	close(gate)
+	time.Sleep(300 * time.Millisecond) // the ring, if it were going to be sent, is sent now
+	if n := countFrames(d, `"type":"ring"`); n != 0 {
+		t.Fatalf("a ring followed the cancel (%d)", n)
+	}
+	if n := countFrames(d, `"type":"cancel"`); n != 1 {
+		t.Fatalf("cancels: %d", n)
+	}
+}
+
+func countFrames(d *fakedevice.Device, marker string) int {
+	n := 0
+	for _, fr := range d.Frames() {
+		if strings.Contains(fr, marker) {
+			n++
+		}
+	}
+	return n
+}

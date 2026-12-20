@@ -339,10 +339,10 @@ echo "binary copied: sha256 $WANT on both sides ($(on '/opt/vox-gateway/vox-gate
     if [ -s \$d/turn-secret ]; then echo 'credential turn-secret kept (coturn'\"'\"'s)'
     elif [ -n \"\$tu\" ]; then put turn-secret \"\$tu\"
     else echo 'STOP: no turn-secret on the engine or this machine' >&2; exit 1; fi"
-# The push credential, when one is given: base64 on one line through ssh's input, so its content is on no command line and in no output. The same
+# The push credential, when one is given: base64 on one line (with its newline: `read` returns 1 at an end of input with none, and set -e would stop the engine's side) through ssh's input, so its content is on no command line and in no output. The same
 # file is kept; a different one replaces it, the old kept beside it (0600).
 if [ -n "$FCMFILE" ]; then
-  base64 -w0 "$FCMFILE" | on "set -euo pipefail; umask 077; d=/etc/vox-gateway/credentials
+  { base64 -w0 "$FCMFILE"; echo; } | on "set -euo pipefail; umask 077; d=/etc/vox-gateway/credentials
     IFS= read -r b64
     mkdir -p \$d; chown root:root \$d; chmod 700 \$d
     printf '%s' \"\$b64\" | base64 -d > \$d/fcm-service-account.new

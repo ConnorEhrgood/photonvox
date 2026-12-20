@@ -117,6 +117,11 @@ func (e *Engine) ringSession(s *session.Session, c *call, offer string, from pro
 		go e.hangup(c, "lost", false)
 		return
 	}
+	c.ringMu.Lock()
+	defer c.ringMu.Unlock()
+	if c.cancelTold {
+		return // the call ended while the ICE servers were made: the cancel is told, and a ring after it would be a phantom
+	}
 	e.logCall("ringing", "ring", c, "from", from.Number)
 	s.Send(protocol.Ring{CallID: c.id, From: from, SDP: offer, ICE: ice})
 }

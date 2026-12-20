@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -196,6 +196,14 @@ def _revoke(d: AppDevice, reason: str, by_label: str) -> None:
     d.revoked_at, d.revoked_reason, d.revoked_by_label = utcnow(), reason, by_label[:120]
 
 
+def _drop_push(device_id: uuid.UUID) -> None:
+    """A signed-out device keeps no push token (data minimization; the snapshot never sends one). The app role's column grant (0011) does not
+    reach wake or the token, so this runs as the system, after the sign-out is committed."""
+    with SystemSession() as s:
+        s.execute(update(AppDevice).where(AppDevice.id == device_id, AppDevice.revoked_at.is_not(None)).values(wake="none", push_token_sealed=""))
+        s.commit()
+
+
 # ---- request bodies ------------------------------------------------------------------------------------------------------------------------
 
 class Proof(BaseModel):
@@ -356,6 +364,7 @@ def sign_out(device_id: uuid.UUID, background: BackgroundTasks, who: Who = Depen
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
         if d.revoked_at is None:
             _revoke(d, "signed_out", who.label)
+            d.wake, d.push_token_sealed = "none", ""
             audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="direct", action="device.signed_out", tenant_id=d.tenant_id,
                          target_type="app_device", target_id=d.id)
             gateway.bump(s, d.phone_system_id)
@@ -391,6 +400,8 @@ def revoke_device(device_id: uuid.UUID, background: BackgroundTasks, ctx: Ctx = 
         _revoke(d, "revoked", ctx.who.label)
         audit.record(db, **_who(ctx), action="device.revoked", target_type="app_device", target_id=d.id, user_key=d.user_key, reason="revoked")
         db.commit()
+        _drop_push(device_id)
+        db.refresh(d)
         _push_soon(background, make, d.phone_system_id)
     return _device(d)
 

@@ -223,7 +223,26 @@ def test_a_signed_out_device_is_a_404_like_one_that_never_was(client, world, rea
     assert client.delete(f"/me/devices/{device_id}", headers=auth("a-user")).status_code == 200
     assert self_push(client, dev, device_id).status_code == 404
     d = row(device_id)
-    assert crypto.unseal(d.push_token_sealed) == TOKEN and d.revoked_at is not None
+    assert d.revoked_at is not None and d.push_token_sealed == "" and d.wake == "none"      # signing out drops the sealed token
+
+
+def test_a_device_an_admin_signs_out_drops_its_token_and_the_answer_says_so(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    r = client.delete(f"/tenants/{world.a}/devices/{device_id}", headers=auth("a-admin"))
+    d = row(device_id)
+    assert r.status_code == 200 and r.json()["state"] == "signed_out" and r.json()["wake"] == "none"
+    assert d.revoked_at is not None and d.push_token_sealed == "" and d.wake == "none"
+
+
+def test_a_device_signed_out_by_the_sweep_or_a_hook_drops_its_token_too(client, world, ready):
+    from app.gateway import sync
+    dev, device_id = enrolled(client, world)
+    assert row(device_id).push_token_sealed != ""
+    with SystemSession() as s:
+        sync.revoke(s, [s.get(AppDevice, uuid.UUID(device_id))], "signed_out", "A User", "direct")
+        s.commit()
+    d = row(device_id)
+    assert d.revoked_at is not None and d.push_token_sealed == "" and d.wake == "none"
 
 
 def test_a_device_that_cannot_be_woken_by_fcm_cannot_register_one(client, world, ready):

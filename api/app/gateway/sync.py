@@ -293,6 +293,7 @@ def revoke(s: Session, rows: Iterable[AppDevice], reason: str, label: str, sourc
     touched: Set[uuid.UUID] = set()
     for d in rows:
         d.revoked_at, d.revoked_reason, d.revoked_by_label = now, reason, label[:120]
+        d.wake, d.push_token_sealed = "none", ""      # a signed-out device keeps no push token
         audit.record(s, actor_id=None, actor_label=label, actor_source=source, action="device.revoked", tenant_id=d.tenant_id,
                      target_type="app_device", target_id=d.id, user_key=d.user_key, reason=reason)
         touched.add(d.phone_system_id)

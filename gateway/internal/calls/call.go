@@ -76,6 +76,11 @@ type call struct {
 	from     protocol.Caller // the caller as the ring will say it
 	pushDone chan struct{}   // closed when the call push's request has finished (a cancel push waits for it, so it can never overtake the call)
 	pushSent atomic.Bool     // the push service accepted the call push
+
+	// ringMu orders a held call's ring (ringSession) against its cancel (tell): once a cancel was told (or tried: no session held the call yet)
+	// the ring is never sent, so a caller who hangs up while the ring waits for ICE servers leaves no ring after the cancel.
+	ringMu     sync.Mutex
+	cancelTold bool // guarded by ringMu
 }
 
 // referWatch is a transfer's wait for its REFER's result.
@@ -149,6 +154,11 @@ func (e *Engine) own(s *session.Session, callID string) *call {
 
 // tell sends the device a message about c, through the session that holds the call; nothing when none does. It says whether a session took it.
 func (e *Engine) tell(c *call, body protocol.Body) bool {
+	if _, cancel := body.(protocol.CancelNotice); cancel {
+		c.ringMu.Lock() // a ring being sent finishes first; one not yet sent is dropped (ringSession)
+		defer c.ringMu.Unlock()
+		c.cancelTold = true
+	}
 	e.mu.Lock()
 	var s *session.Session
 	if c.controlled {

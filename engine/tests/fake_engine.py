@@ -198,6 +198,8 @@ def gateway_start(s: dict) -> str:
     dropin = os.path.join(ROOT, "etc/systemd/system/vox-gateway.service.d/previous-secret.conf")
     if os.path.exists(dropin):
         loaded.append("previous-secret")
+    if os.path.exists(os.path.join(ROOT, "etc/systemd/system/vox-gateway.service.d/fcm-service-account.conf")):
+        loaded.append("fcm-service-account")
     if not all(os.path.exists(os.path.join(creds, c)) for c in loaded):
         return "failed"                       # systemd refuses to start a unit whose LoadCredential= file is missing
     # systemd's copy of the credentials: only what the unit loads (a file the unit does not name is not the gateway's to see)

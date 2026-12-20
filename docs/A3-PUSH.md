@@ -31,7 +31,8 @@ The self route answers 200 `{}`, or: **404** for an unknown or signed-out device
 device id is never confirmed); **422 `stale_proof`** for a `t` more than 5 minutes off or not later than the last accepted one
 (`app_device.push_proof_t`: a captured request never puts an older token back; a retry signs a fresh `t`); **422 `push_platform`** for a
 device that cannot be woken by FCM; **429** for the throttles (30 a minute per address, 600 host-wide, 20 an hour per device, the last counted
-only for a request whose signature held). A token that did not change touches nothing and does not bother the gateway.
+only for a request whose signature held). A token that did not change touches nothing and does not bother the gateway. Signing a device out
+(the user's, an admin's, a hook's or the sweep's) also drops its sealed token and sets `wake` to `none`.
 
 The token is `Fernet`-sealed under SECRETS_KEY in `app_device.push_token_sealed` (a column since 0011), is unsealed only to build the
 registry snapshot, and is never in an API answer, a log line or an audit row (`device.enrolled` and `device.paired` say `wake: "fcm"`;
@@ -79,6 +80,11 @@ or a device signed out ends the held call; **a cancel push** (`t: cancel`, the s
 sent when no session was told (the device had not connected, or its socket had gone), after the call push's request has finished, so it can
 never overtake it, and only if that push was accepted. A device that declines gets no cancel push. A device that cannot be woken (no token, no
 credential, a token FCM dropped, a revoked session) keeps the A1 answer: 480.
+
+A caller who hangs up after the app claimed the call but while the ring waits for its ICE servers: the app gets `cancel` and the ring is
+dropped (`call.ringMu`, `cancelTold`), so a `ring` never follows a `cancel` for the same call. An app that answers or declines a call the gateway
+has dropped gets `call_gone`, and must dismiss its ring screen on it. A call whose push failed for good stays held for the ring time (the desk phone
+rings meanwhile); ending it with 480 sooner is a possible follow-up after GATE A3.
 
 **Logs and metrics.** `push_sent`, `push_failed`, `push_token_refreshed`, `call_held`: call id, the device's first 8 digits, the token's SHA-256
 prefix (`push_ref`, 8 hex digits), attempts and milliseconds, never a token, an access token, a name or a number (the bed's canary sweep fails a
