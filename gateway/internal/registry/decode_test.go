@@ -3,6 +3,8 @@ package registry
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -49,6 +51,7 @@ func TestTheFormsAreTheSchemas(t *testing.T) {
 			"$defs/user_key/pattern": reUserKey.String(), "$defs/line/properties/extension/pattern": reExtension.String(),
 			"$defs/line/properties/name/pattern": reName.String(), "$defs/line/properties/credential/pattern": reSecret.String(),
 			"$defs/public_key/pattern": rePublicKey.String(), "properties/schema/const": Schema,
+			"$defs/push/properties/token/pattern": rePushToken.String(),
 		},
 		env: {"properties/sealed/pattern": reSealed.String(), "$defs/domain/pattern": reDomain.String(), "$defs/uuid/pattern": reUUID.String()},
 	} {
@@ -72,7 +75,7 @@ func TestTheFormsAreTheSchemas(t *testing.T) {
 }
 
 func TestTheSamplesDecode(t *testing.T) {
-	for _, name := range []string{"registry.1.json", "registry.2.json"} {
+	for _, name := range []string{"registry.1.json", "registry.2.json", "registry.3.json"} {
 		s, err := DecodeSnapshot(readFile(t, filepath.Join(gatewayDir, "samples", name)))
 		if err != nil || len(s.Devices) == 0 {
 			t.Fatalf("%s: %v", name, err)
@@ -82,6 +85,11 @@ func TestTheSamplesDecode(t *testing.T) {
 	if s.Lines[0].Credential.Reveal() != "TESTONLYnotApassword0001" || !s.Lines[1].Credential.Empty() || s.Devices[2].Until == "" ||
 		s.Devices[0].Wake != "none" || s.Revision != 1765483200123 || s.Status != "active" || s.Domain != "a1.vox.test" {
 		t.Fatalf("read %+v", s)
+	}
+	p, err := DecodeSnapshot(readFile(t, filepath.Join(gatewayDir, "samples", "registry.3.json")))
+	if err != nil || p.Devices[0].Wake != "fcm" || p.Devices[0].Push.Kind != "fcm" || p.Devices[1].Wake != "none" || !p.Devices[1].Push.Token.Empty() ||
+		p.Devices[0].Push.Token.Reveal() != "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001" {
+		t.Fatalf("registry.3.json: %v %+v", err, p.Devices)
 	}
 	if e, err := DecodeEnvelope(readFile(t, filepath.Join(gatewayDir, "samples", "envelope.1.json"))); err != nil || e.Revision != 1765483200123 {
 		t.Fatalf("envelope.1.json: %v", err)
@@ -176,6 +184,21 @@ func TestTheReaderRefusesEachWrongForm(t *testing.T) {
 			"must be a whole number from 1 to 9007199254740991"},
 		{"revision 0", func(m map[string]any) { m["revision"] = 0 }, "/snapshot/revision", "must be a whole number from 1 to 9007199254740991"},
 		{"revision 1765483200123.0 is the integer", func(m map[string]any) { m["revision"] = json.Number("1765483200123.0") }, "", ""},
+		{"wake an unknown kind", func(m map[string]any) { dev(m, 0)["wake"] = "apns" }, "/snapshot/devices/0/wake", "must be one of none, fcm"},
+		{"push a string", func(m map[string]any) { dev(m, 0)["wake"], dev(m, 0)["push"] = "fcm", "token" }, "/snapshot/devices/0/push", "must be an object"},
+		{"push without a kind", func(m map[string]any) {
+			dev(m, 0)["wake"], dev(m, 0)["push"] = "fcm", map[string]any{"token": goodToken}
+		},
+			"/snapshot/devices/0/push/kind", "is required"},
+		{"push a kind that is a number", func(m map[string]any) {
+			dev(m, 0)["wake"], dev(m, 0)["push"] = "fcm", map[string]any{"kind": 1, "token": goodToken}
+		}, "/snapshot/devices/0/push/kind", "must be one of fcm"},
+		{"push a token that is a number", func(m map[string]any) {
+			dev(m, 0)["wake"], dev(m, 0)["push"] = "fcm", map[string]any{"kind": "fcm", "token": 1}
+		}, "/snapshot/devices/0/push/token", "must be a string"},
+		{"push a good one", func(m map[string]any) {
+			dev(m, 0)["wake"], dev(m, 0)["push"] = "fcm", map[string]any{"kind": "fcm", "token": goodToken}
+		}, "", ""},
 		{"status a number", func(m map[string]any) { m["status"] = 1 }, "/snapshot/status", "must be one of active, suspended"},
 		{"two unknown keys: the first named", func(m map[string]any) { m["zz"], m["aa"] = 1, 1 }, "/snapshot/aa", "is not a field here"},
 	}
@@ -196,6 +219,28 @@ func TestTheReaderRefusesEachWrongForm(t *testing.T) {
 }
 
 func line(m map[string]any, i int) map[string]any { return m["lines"].([]any)[i].(map[string]any) }
+func dev(m map[string]any, i int) map[string]any  { return m["devices"].([]any)[i].(map[string]any) }
+
+const goodToken = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+
+// A push token never prints (fmt, slog, JSON): only Reveal gives it, and Hash is a digest that tells two tokens apart.
+func TestAPushTokenNeverPrints(t *testing.T) {
+	tok := NewPushToken(goodToken)
+	var buf strings.Builder
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "t", tok, "p", Push{Kind: "fcm", Token: tok})
+	j, _ := json.Marshal(map[string]any{"t": tok, "d": Device{Push: Push{Kind: "fcm", Token: tok}}})
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s", tok, Push{Kind: "fcm", Token: tok}, tok, tok), buf.String(), string(j)} {
+		if strings.Contains(out, "APA91b") || strings.Contains(out, "TESTONLY-fcm") || !strings.Contains(out, "[redacted]") {
+			t.Errorf("printed: %s", out)
+		}
+	}
+	if tok.Reveal() != goodToken || tok.Empty() || !(PushToken{}).Empty() {
+		t.Fatal("Reveal and Empty")
+	}
+	if h := tok.Hash(); len(h) != 8 || h != NewPushToken(goodToken).Hash() || h == NewPushToken(goodToken+"x").Hash() || strings.Contains(goodToken, h) {
+		t.Fatalf("hash %q", h)
+	}
+}
 
 func TestBodiesThatAreNotOneObject(t *testing.T) {
 	for body, reason := range map[string]string{"": "is not JSON", "{": "is not JSON", "{} {}": "holds more than one JSON value",

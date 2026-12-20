@@ -1,7 +1,7 @@
 """Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4 and WP7; Step 4's 0017): from head, downgrading
 to the revision before 0016 leaves the schema 0015 made (0016 expands only: new tables and nullable columns), to the revision before 0015 the
 schema it made (0015 expands only), to the revision before 0017 the schema that made (0017 expands only: new tables), to the revision before 0018
-the schema 0016 made (0018 expands only: six columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), to the revision before 0020 the schema 0019 made (0020 expands only: two columns), to the revision before 0021 the schema 0020 made (0021 expands only: one column), to the revision before 0022 the schema 0021 made (0022 expands only: one column), `downgrade 0010` the
+the schema 0016 made (0018 expands only: six columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), to the revision before 0020 the schema 0019 made (0020 expands only: two columns), to the revision before 0021 the schema 0020 made (0021 expands only: one column), to the revision before 0022 the schema 0021 made (0022 expands only: one column), to the revision before 0023 the schema 0022 made (0023 expands only: two columns, and widens `ck_app_device_wake` to allow `fcm`; the downgrade turns every pushed device back to `none`), `downgrade 0010` the
 schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns, functions, grants and policies. These prove
 each migration's downgrade exact; they are not production's rollback path for one step once a later migration is applied: `downgrade 0010`
 now also drops 0017's, 0015's and 0016's tables, so A1's way back is its non-schema switches (A1-PLAN §16, "Kill switches"). Step 5's
@@ -34,6 +34,7 @@ ADDED = {
     "0015": ({"instance_health", "system_status", "endpoint_status", "endpoint_setting", "status_event", "problem", "monitor_state"},
              {("pbx_instance", "monitor"), ("pbx_instance", "monitor_database_url_sealed"), ("pbx_instance", "maintenance_until")},
              {"vx_my_endpoint"}),
+    "0023": (set(), {("app_device", "push_updated_at"), ("app_device", "push_proof_t")}, set()),
     "0022": (set(), {("phone", "converted_at")}, set()),
     "0021": (set(), {("engine_object", "managed")}, set()),
     "0020": (set(), {("enrollment", "result"), ("password_rotation", "purpose")}, set()),
@@ -43,6 +44,9 @@ ADDED = {
     "0016": ({"alert_setting", "alert_mail"},
              {("problem", "staff_notified_at"), ("problem", "staff_recovery_notified_at"), ("system_status", "registrations")}, set()),
 }
+# A constraint a migration widened rather than added: (table, name) -> what the downgrade puts back, which differs from the schema at head by
+# this alone. 0023 allows `wake = 'fcm'` (0011 allowed only 'none').
+CHANGED = {"0023": {("app_device", "ck_app_device_wake")}}
 # Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
 # merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
 HELD_ELSEWHERE = {"0012", "0013", "0014"}
@@ -131,7 +135,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -144,6 +148,7 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
     tables = set().union(*(ADDED[r][0] for r in undone))
     columns = set().union(*(ADDED[r][1] for r in undone))
     functions = set().union(*(ADDED[r][2] for r in undone))
+    changed = set().union(*(CHANGED.get(r, set()) for r in undone))
     assert tables <= {r[0] for r in before["rls"]} and columns <= {(r[0], r[1]) for r in before["columns"]}
     assert functions <= {r[0] for r in before["functions"]}
     command.downgrade(_cfg(), target)
@@ -155,8 +160,10 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
         assert not functions & {r[0] for r in down["functions"]}
         # Nothing else changed: what the target had is all still there, as it was.
         for kind, rows in down.items():
-            kept = {r for r in before[kind] if r[0] not in tables | functions and (r[0], r[1]) not in columns}
-            assert rows == kept, kind
+            kept = {r for r in before[kind] if r[0] not in tables | functions and (r[0], r[1]) not in columns | changed}
+            assert {r for r in rows if (r[0], r[1]) not in changed} == kept, kind
+        old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
+        assert all("none" in d and "fcm" not in d for d in old.values()), old               # the old rule is back: `wake in ('none')`
     finally:
         command.upgrade(_cfg(), "head")
         for e in (engine, system_engine, owner_engine):

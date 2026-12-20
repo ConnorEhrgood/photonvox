@@ -29,6 +29,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from app import devices
+
 SCHEMA = "photonvox-registry.v1"
 TOMBSTONE_DAYS = 30                  # a signed-out device is listed this long, so its holder can be told to wipe (§6.4)
 MAX_DEVICES = 20000                  # registry.schema.json: 2000 lines of at most 10 active devices (app/devices.py MAX_DEVICES_PER_LINE)
@@ -36,6 +38,7 @@ MAX_REVISION = 2 ** 53 - 1           # JavaScript reads it exactly
 NONCE_BYTES = 12
 # The contract's forms: a credential outside it is not sent (the line is then unavailable), a domain outside it is not pushed (sync.py).
 CREDENTIAL = re.compile(r"[!-~]{8,128}")
+PUSH_TOKEN = re.compile(devices.PUSH_TOKEN_RE)           # registry.schema.json $defs/push token
 DOMAIN = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 
 
@@ -59,6 +62,7 @@ class Device:
     public_key: str
     wake: str
     revoked_at: Optional[datetime]
+    push_token: Optional[str] = None        # the FCM registration token, unsealed by the caller, for a device whose wake is fcm (A3, D14)
 
 
 def iso_ms(t: datetime) -> str:
@@ -99,13 +103,26 @@ def build(head: Head, users: Mapping[str, Any], devices: Sequence[Device], links
         credential = secret_for(f"extension:{u.extension}")
         lines.append({"user": user_key, "extension": u.extension, "name": u.name, "ring": u.ring,
                       "credential": credential if credential is not None and CREDENTIAL.fullmatch(credential) else None})
-    listed: List[Dict[str, Any]] = [{"id": str(d.id), "user": d.user_key, "platform": d.platform, "public_key": d.public_key, "wake": d.wake,
-                                     "state": "active"} for d in active]
+    listed: List[Dict[str, Any]] = [_active_entry(d) for d in active]
     listed += [{"id": str(d.id), "user": d.user_key, "platform": d.platform, "public_key": d.public_key, "state": "signed_out",
                 "until": iso_ms(d.revoked_at + timedelta(days=TOMBSTONE_DAYS))} for d in gone]
     body = {"schema": SCHEMA, "instance_id": head.instance_id, "phone_system_id": head.phone_system_id, "tenant_id": head.tenant_id,
             "domain": head.domain, "status": head.status, "lines": lines, "devices": listed}
     return body, content_hash(key, body)
+
+
+def _active_entry(d: Device) -> Dict[str, Any]:
+    """An active device as the snapshot lists it. A device woken by push carries its token (inside the sealed snapshot only); one whose wake is
+    fcm but whose token is missing or outside the contract's form (a sealed token that no longer opens, say) is listed as waking nothing, so it
+    rings only while it is connected and the snapshot is never refused for it."""
+    entry: Dict[str, Any] = {"id": str(d.id), "user": d.user_key, "platform": d.platform, "public_key": d.public_key, "wake": d.wake}
+    if d.wake == "fcm":
+        if d.push_token is not None and PUSH_TOKEN.fullmatch(d.push_token):
+            entry["push"] = {"kind": "fcm", "token": d.push_token}
+        else:
+            entry["wake"] = "none"
+    entry["state"] = "active"
+    return entry
 
 
 def canonical(obj: Any) -> bytes:

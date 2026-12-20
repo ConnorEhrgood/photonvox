@@ -20,3 +20,18 @@ func (e *Engine) WhileDialing(f func(s *session.Session)) {
 	defer e.mu.Unlock()
 	e.landing = f
 }
+
+// WhileHolding has the next INVITE for a device woken by push run f between its checks and its record of the held call, once: f stands for the
+// device connecting, or being signed out, in that gap.
+func (e *Engine) WhileHolding(f func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pushLanding = f
+}
+
+// Devices is how many device records the engine keeps.
+func (e *Engine) Devices() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.devices)
+}

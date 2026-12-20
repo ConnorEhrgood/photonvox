@@ -258,6 +258,54 @@ def test_a_first_install_writes_settings_credentials_binary_and_unit_then_starts
     assert "agent/install.sh root@10.10.0.60" in r.stdout and "--gateway" in r.stdout
 
 
+def service_account(path: Path, project: str = "photonvox-test") -> str:
+    """A service account key file of the form Google's console gives (a throwaway RSA key; the content stays out of every assertion's message)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    path.write_text(json.dumps({"type": "service_account", "project_id": project, "private_key_id": "k1", "private_key": pem,
+                                "client_email": f"push@{project}.iam.gserviceaccount.com", "token_uri": "https://oauth2.googleapis.com/token"}))
+    return pem
+
+
+def test_the_push_credential_given_is_written_kept_replaced_and_never_printed(gw_engine, binaries, tmp_path):
+    """--fcm-service-account: written through ssh's input (the write path once stopped at `read`, which got no newline), 0600, loaded by a drop-in
+    the unit's start sees; the same file kept, a different one replacing it with the old beside it, no option leaving it as it is."""
+    eng = gw_engine
+    d = eng.root / "etc/vox-gateway/credentials"
+    key = tmp_path / "sa.json"
+    pem = service_account(key)
+    args = ("--admin", ADMIN, "--public", PUBLIC, "--test-cert", "--now", "--fcm-service-account", str(key))
+    turn_secret(eng)
+    r = install(eng, binaries[0], *args)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "credential fcm-service-account written" in r.stdout
+    assert (d / "fcm-service-account").read_bytes() == key.read_bytes() and stat.S_IMODE((d / "fcm-service-account").stat().st_mode) == 0o600
+    assert "credential fcm-service-account is there: loaded" in r.stdout
+    dropin = eng.root / "etc/systemd/system/vox-gateway.service.d/fcm-service-account.conf"
+    assert dropin.read_text().splitlines()[-1] == f"LoadCredential=fcm-service-account:/etc/vox-gateway/credentials/fcm-service-account".replace("/etc/", f"{eng.root}/etc/")
+    assert eng.state()["gateway_starts"][-1]["ok"] and "fcm-service-account" in eng.state()["gateway_starts"][-1]["credentials"]
+    assert pem.splitlines()[1] not in out and "private_key" not in out
+    # The same file again: kept.
+    r = install(eng, binaries[0], *args)
+    assert r.returncode == 0 and "credential fcm-service-account kept (the same as the file given)" in r.stdout
+    assert not list(d.glob("fcm-service-account.old-*")) and not list(d.glob("*.new"))
+    # Another file: replaces it, the old one kept 0600.
+    old = key.read_bytes()
+    pem2 = service_account(key, "photonvox-test-2")
+    r = install(eng, binaries[0], *args)
+    assert r.returncode == 0 and "credential fcm-service-account replaced (the old one kept as fcm-service-account.old-" in r.stdout
+    assert (d / "fcm-service-account").read_bytes() == key.read_bytes()
+    kept = list(d.glob("fcm-service-account.old-*"))
+    assert len(kept) == 1 and kept[0].read_bytes() == old and stat.S_IMODE(kept[0].stat().st_mode) == 0o600
+    assert pem2.splitlines()[1] not in r.stdout + r.stderr
+    # No option: the credential stays (and stays loaded).
+    r = install(eng, binaries[0], "--admin", ADMIN, "--public", PUBLIC, "--test-cert", "--now")
+    assert r.returncode == 0 and (d / "fcm-service-account").read_bytes() == key.read_bytes() and dropin.exists()
+
+
 def test_the_check_on_the_engine_runs_before_anything_is_swapped(gw_engine, binaries):
     """The order of what reaches the engine: the new binary copied and its sha256 read, the credentials, its -check over the new settings,
     and only then the swap and the restart."""

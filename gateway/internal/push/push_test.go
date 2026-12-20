@@ -3,28 +3,39 @@ package push
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 )
-
-// fakePusher is what A3's pushers will look like to the gateway: it records what it was asked to wake.
-type fakePusher struct{ woke []string }
-
-func (f *fakePusher) Wake(_ context.Context, device, call string) error {
-	f.woke = append(f.woke, device+"/"+call)
-	return nil
-}
 
 func TestNoPushWakesNothing(t *testing.T) {
 	var p Pusher = NoPush{}
-	if err := p.Wake(context.Background(), "d", "c"); !errors.Is(err, ErrNoPush) {
+	target := Target{Device: "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36"}
+	if p.Can(target) {
+		t.Fatal("NoPush can push")
+	}
+	if err := p.Ring(context.Background(), target, Call{ID: "c"}); !errors.Is(err, ErrNoPush) {
 		t.Fatalf("%v", err)
+	}
+	if err := p.Cancel(context.Background(), target, "c"); !errors.Is(err, ErrNoPush) {
+		t.Fatalf("%v", err)
+	}
+	if p.Stats() != (Stats{}) {
+		t.Fatalf("%+v", p.Stats())
 	}
 }
 
-func TestAPusherIsReachedThroughTheInterface(t *testing.T) {
-	f := &fakePusher{}
-	var p Pusher = f
-	if err := p.Wake(context.Background(), "6a9e2f14", "4f1c2b7e"); err != nil || len(f.woke) != 1 || f.woke[0] != "6a9e2f14/4f1c2b7e" {
-		t.Fatalf("%v %v", err, f.woke)
+// The data is the contract with PVPush: docs/A3-ANDROID.md "The push message".
+func TestTheDataOfACallAndOfACancelIsExactlyWhatTheNativeSideReads(t *testing.T) {
+	c := Call{ID: "4f1c2b7e-9a3d-4e58-b6c0-1d2e3f4a5b6c", Number: "+15551234567", Name: "Ada Park", TTL: 30 * time.Second}
+	if got, want := c.Data(), map[string]string{"t": "call", "c": c.ID, "n": "+15551234567", "name": "Ada Park"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
+	}
+	c.Name = ""
+	if got, want := c.Data(), map[string]string{"t": "call", "c": c.ID, "n": "+15551234567"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a caller with no name: %v", got)
+	}
+	if got, want := CancelData("x"), map[string]string{"t": "cancel", "c": "x"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v", got)
 	}
 }

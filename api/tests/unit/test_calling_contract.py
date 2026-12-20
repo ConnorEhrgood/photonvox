@@ -332,9 +332,10 @@ def signing_string(label: str, fields_: Dict[str, Any]) -> str:
 
 
 def test_the_labels_and_field_orders_are_the_specs():
-    assert VECTORS["labels"] == {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1"}
+    assert VECTORS["labels"] == {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1",
+                                 "push": "photonvox-push.v1"}
     assert VECTORS["fields"] == {"connect": ["device_id", "nonce", "host"], "enroll": ["tenant_id", "user_key", "key_sha256", "t"],
-                                 "pair": ["code", "key_sha256", "t"]}
+                                 "pair": ["code", "key_sha256", "t"], "push": ["device_id", "kind", "token_sha256", "t"]}
 
 
 @pytest.mark.parametrize("name", ["device", "other"])
@@ -372,7 +373,7 @@ def test_every_signature_vector_reproduces(case):
 
 def test_the_negative_cases_cover_the_plan():
     names = " ".join(c["name"] for c in VECTORS["signatures"] if not c["valid"])
-    for needle in ("bit flipped", "DER", "another key", "pair label", "another host", "unpadded"):
+    for needle in ("bit flipped", "DER", "another key", "pair label", "another host", "unpadded", "another token", "another device", "enroll label"):
         assert needle in names
     assert not validator("signature").is_valid(next(c["sig"] for c in VECTORS["signatures"] if "DER" in c["name"]))
 

@@ -30,7 +30,7 @@ the battery-optimization exemption), and the battery cost is real. This mode is 
 **Needs Firebase** (inert until `google-services.json` and the FCM service account arrive, section 8): waking the app from the **killed**
 state with an FCM high-priority data message (decision 22), the gateway's push path to this device, and the token's registration. The lanes
 build all of it inert: `PVPush.getToken()` answers `null`, nothing is emitted, nothing throws. Dropping the file in and rebuilding switches
-it on; no code changes.
+it on; no code changes. The gateway and vox-api side is built (lane G, [A3-PUSH.md](A3-PUSH.md)); its message is under PVPush below.
 
 **Not in the demo:** PhotonID sign-in (PKCE, app link), voicemail, history sync, contacts, branding, the 911 location work of A4 part 2, the
 release-build checks, the Play listing.
@@ -175,6 +175,21 @@ getToken(): Promise<string | null>   // null when Firebase is not configured in 
 Events: `token {token}`, `message {data: Record<string, string>}`. Kotlin: `getToken(promise)`; `push/PushEvents.sink` is where
 `PhotonMessagingService` hands tokens and messages (the `firebase` source set; the `nofirebase` one is an empty service).
 
+### The push message (the gateway's contract with PVPush; lane G, as built; [A3-PUSH.md](A3-PUSH.md))
+
+An FCM **data** message, `android.priority` HIGH, `ttl` 30 s, `collapse_key` = the call id. Every value is a string; nothing else is in it.
+
+| `t` | other keys | The app does |
+|---|---|---|
+| `call` | `c` the call id (a lower-case UUID: exactly the `call_id` of the `ring` that follows), `n` the caller's number (`from.number`), `name` the caller's name (left out when none) | `PVTelecom.reportIncomingCall({callId: c, number: n, name})` at once, then connect (`PVSocket`) and claim it |
+| `cancel` | `c` | `PVTelecom.endCall(c, 'remote')`; no socket needed |
+
+**Claiming:** the gateway holds the INVITE (180 to the caller at once) up to FreeSWITCH's own CANCEL (the extension's ring time). When the device
+connects (`connect`, then `ready`; `ready.calls` does **not** list the held call), the gateway sends `ring {call_id: c, from, sdp, ice}` straight
+after `ready`: answer or decline it as any ring. A connect that gets no `ring` for `c` within about 3 s means the call is gone: end it
+(`'missed'`). **Token:** send `PVPush.getToken()` as `push: {kind: 'fcm', token}` with enrollment or pairing (Android only), and each `token`
+event to `POST /devices/v1/self/push` with `pushProof(signer, deviceId, {kind: 'fcm', token}, nowSeconds)` from `@photonvox/calling`.
+
 ### Configuration (`src/config.ts`)
 
 `loadConfig(build, store)`: the build's `apiOrigin`, `gatewayUrl`, `gatewaySpkiPins` (Gradle properties `photonvox.apiOrigin`,
@@ -255,7 +270,8 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 
 4. **A Firebase project** with an Android app `com.photonind.vox` (add the debug keystore's SHA-1); its `google-services.json` goes into
    `apps/mobile/android/app/` (never committed).
-5. **The FCM service account** (HTTP v1 key) for the gateway hosts: a secret in `~/keys`, Bitwarden and one other place, never in the repo.
+5. **The FCM service account** (HTTP v1 key) for the gateway hosts: a secret in `~/keys`, Bitwarden and one other place, never in the repo;
+   `gateway/install.sh … --fcm-service-account <file>` puts it on an engine (root 0600; A3-PUSH.md section 4).
 6. **Google Play Console** as an organization (Photon's legal entity and D-U-N-S, question 13) and the **upload key**, held like
    PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track; the `release` build then gets its own signing config.
 7. Later, with A4: the test emergency number (GATE A4b), and the release-build check that no test number is in a release bundle.

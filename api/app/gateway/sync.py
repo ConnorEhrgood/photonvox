@@ -122,6 +122,18 @@ def published_users(s: Session, ps: PhoneSystem) -> Dict[str, Any]:
     return dict(Document.model_validate(raw).users)
 
 
+def _push_token(d: AppDevice) -> Optional[str]:
+    """The device's FCM token, unsealed for the snapshot (and nowhere else); None when it has none or the sealed value no longer opens (a key
+    rotated out of SECRETS_KEY): the snapshot then lists the device as waking nothing. Never logged."""
+    if d.wake != "fcm" or d.revoked_at is not None or not d.push_token_sealed:
+        return None
+    try:
+        return crypto.unseal(d.push_token_sealed)
+    except Exception:  # noqa: BLE001 - InvalidToken; what failed is the sealed value, which is never named
+        log.warning("the push token of device %s could not be opened: it is sent as waking nothing", d.id)
+        return None
+
+
 def snapshot(s: Session, ps: PhoneSystem, instance: PbxInstance, key: str, now: datetime) -> Tuple[Dict[str, Any], str]:
     """registry.build over what the database holds now. SIP passwords are unsealed only inside the build, for lines a device uses (D5)."""
     tenant = s.get(Tenant, ps.tenant_id, populate_existing=True)
@@ -130,7 +142,7 @@ def snapshot(s: Session, ps: PhoneSystem, instance: PbxInstance, key: str, now: 
     rows = s.execute(select(AppDevice).where(AppDevice.phone_system_id == ps.id, or_(
         AppDevice.revoked_at.is_(None), AppDevice.revoked_at > now - timedelta(days=registry.TOMBSTONE_DAYS)))
                      .execution_options(populate_existing=True)).scalars()
-    devices = [registry.Device(d.id, d.user_key, d.person_id, d.platform, d.public_key, d.wake, d.revoked_at) for d in rows]
+    devices = [registry.Device(d.id, d.user_key, d.person_id, d.platform, d.public_key, d.wake, d.revoked_at, _push_token(d)) for d in rows]
     links = {x.user_key: x.person_id for x in s.execute(select(PhoneUserLink).where(PhoneUserLink.phone_system_id == ps.id)
                                                          .execution_options(populate_existing=True)).scalars()}
 
@@ -281,6 +293,7 @@ def revoke(s: Session, rows: Iterable[AppDevice], reason: str, label: str, sourc
     touched: Set[uuid.UUID] = set()
     for d in rows:
         d.revoked_at, d.revoked_reason, d.revoked_by_label = now, reason, label[:120]
+        d.wake, d.push_token_sealed = "none", ""      # a signed-out device keeps no push token
         audit.record(s, actor_id=None, actor_label=label, actor_source=source, action="device.revoked", tenant_id=d.tenant_id,
                      target_type="app_device", target_id=d.id, user_key=d.user_key, reason=reason)
         touched.add(d.phone_system_id)

@@ -72,6 +72,22 @@
       },
       "required": ["watchers", "last_poll_ok"],
       "additionalProperties": false
+    },
+    "push": {
+      "description": "A3: the push path's counters since the start. Optional: a gateway built before A3 sends none. Counts only: never a token or a message.",
+      "type": "object",
+      "properties": {
+        "enabled": {"description": "A push credential (the FCM service account) is configured.", "type": "boolean"},
+        "sent": {"description": "Call pushes the push service accepted.", "$ref": "#/$defs/count"},
+        "canceled": {"description": "Cancel pushes it accepted.", "$ref": "#/$defs/count"},
+        "failed": {"description": "Pushes that failed for good.", "$ref": "#/$defs/count"},
+        "retried": {"description": "Attempts made again after a 5xx, a 429 or a lost connection.", "$ref": "#/$defs/count"},
+        "invalid_tokens": {"description": "Tokens the push service said it no longer knows.", "$ref": "#/$defs/count"},
+        "claimed": {"description": "Calls held for a push and handed to the device when it connected.", "$ref": "#/$defs/count"},
+        "unclaimed": {"description": "Calls held for a push that ended with no session ever holding them.", "$ref": "#/$defs/count"}
+      },
+      "required": ["enabled", "sent", "canceled", "failed", "retried", "invalid_tokens", "claimed", "unclaimed"],
+      "additionalProperties": false
     }
   },
   "required": ["version", "started_at", "instance_id", "draining", "registry", "fs", "sessions", "calls", "security_5m", "turn", "tls", "presence"],

@@ -46,7 +46,7 @@ func validate(t *testing.T, doc any, def string) {
 func sample() Status {
 	return Status{Version: "dev", StartedAt: t0.Format(TimeLayout), InstanceID: "3f6b2c1e-8a94-4d57-b0e3-6c2d9f1a7e48",
 		Registry: Registry{Domains: 1, Devices: 2, Lines: 2, Stale: true, LastAdminContact: Time(time.Time{})},
-		FS:       FS{Since: t0.Format(TimeLayout)}, TLS: TLS{NotAfter: t0.Format(TimeLayout)}, Presence: Presence{LastPollOK: Time(t0)}}
+		FS:       FS{Since: t0.Format(TimeLayout)}, TLS: TLS{NotAfter: t0.Format(TimeLayout)}, Presence: Presence{LastPollOK: Time(t0)}, Push: Push{Enabled: true, Sent: 12, Claimed: 9}}
 }
 
 func TestTheDocumentsAreTheSchemas(t *testing.T) {

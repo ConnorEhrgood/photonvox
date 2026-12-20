@@ -29,6 +29,7 @@ type Status struct {
 	TURN       TURN     `json:"turn"`
 	TLS        TLS      `json:"tls"`
 	Presence   Presence `json:"presence"`
+	Push       Push     `json:"push"`
 }
 
 // Registry is the registry's counts and freshness.
@@ -89,6 +90,19 @@ type TLS struct {
 type Presence struct {
 	Watchers   int     `json:"watchers"`
 	LastPollOK *string `json:"last_poll_ok"`
+}
+
+// Push is the push path's counters since the start (A3): calls held for a device that was woken and handed to it when it connected
+// (claimed) or ended with no session ever holding them (unclaimed), and the push service's own results. Counts only: never a token.
+type Push struct {
+	Enabled       bool `json:"enabled"` // a push credential is configured
+	Sent          int  `json:"sent"`
+	Canceled      int  `json:"canceled"`
+	Failed        int  `json:"failed"`
+	Retried       int  `json:"retried"`
+	InvalidTokens int  `json:"invalid_tokens"`
+	Claimed       int  `json:"claimed"`
+	Unclaimed     int  `json:"unclaimed"`
 }
 
 // Health is GET /healthz and /readyz.

@@ -14,8 +14,8 @@ import (
 )
 
 // Incoming is an INVITE from FreeSWITCH to a device's contact (docs/A1-PLAN.md §10.6 "Incoming INVITE"): an unknown contact gets 404, an
-// INVITE that would auto-answer 480 (D16), a device not connected 480 (A3 wakes it here; A1 has no push), a device with 3 calls 486; any
-// other rings the device, with 180 to FreeSWITCH at once.
+// INVITE that would auto-answer 480 (D16), a device not connected 480 unless it is woken by push (A3: the call is held and the device woken,
+// push.go), a device with 3 calls 486; any other rings the device, with 180 to FreeSWITCH at once.
 func (e *Engine) Incoming(in *sipua.Incoming) {
 	id := sipua.DeviceOf(in.User())
 	if id == "" {
@@ -28,7 +28,8 @@ func (e *Engine) Incoming(in *sipua.Incoming) {
 		return
 	}
 	now := e.now()
-	if _, st := e.d.Store.Lookup(id, now); st != registry.Active {
+	view, st := e.d.Store.Lookup(id, now)
+	if st != registry.Active {
 		in.Respond(404, "Not Found")
 		return
 	}
@@ -46,11 +47,12 @@ func (e *Engine) Incoming(in *sipua.Incoming) {
 	e.mu.Unlock()
 	callID := uuid.NewString()
 	if s == nil || s.Revoked() {
-		// Where A3 wakes the device by push and holds the call while it connects. A1's NoPush cannot: FreeSWITCH carries on with the desk
-		// phone or voicemail.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = e.d.Pusher.Wake(ctx, id, callID)
-		cancel()
+		// No session holds the device. A device woken by push is rung through its push: the call is held and the app woken (push.go). Any other
+		// gets 480, and FreeSWITCH carries on with the desk phone or voicemail (D16).
+		if target, ok := e.pushTarget(view); ok && s == nil {
+			e.incomingPushed(in, view, target, callID, held)
+			return
+		}
 		in.Respond(480, "Temporarily Unavailable")
 		return
 	}
@@ -98,6 +100,9 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 			d.settled(nil)
 			e.logCall("not answered", "call_ended", c, "sip_status", d.code)
 			e.canceled.Add(1)
+			if d.reply == nil { // the gateway's stop, not the device's own decline: a device woken for it is told it ended
+				e.cancelPush(c, false)
+			}
 			e.end(c)
 			return
 		}
@@ -133,12 +138,12 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 			why = "answered_elsewhere"
 		}
 		e.logCall("canceled", "call_ended", c, "reason", why)
-		e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: why})
+		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: why}))
 		e.canceled.Add(1)
 		e.end(c)
 	case <-timer.C:
 		in.Respond(408, "Request Timeout")
-		e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: "timeout"})
+		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: "timeout"}))
 		e.canceled.Add(1)
 		e.end(c)
 	}

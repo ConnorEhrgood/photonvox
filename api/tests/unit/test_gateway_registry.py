@@ -5,6 +5,7 @@ content hash that ignores the revision and time and nothing else."""
 from __future__ import annotations
 
 import base64
+import dataclasses
 import itertools
 import json
 import pathlib
@@ -82,6 +83,30 @@ def test_the_build_makes_the_contract_sample_and_the_seal_its_vector_byte_for_by
     assert registry.aad(s["instance_id"], s["domain"], s["revision"]).decode() == s["aad"]
     assert registry.registry_key(SECRET).hex() == VECTORS["hkdf"]["keys"]["current"]
     valid(snap)
+
+
+def test_a_device_woken_by_push_carries_its_token_in_the_sample_form_and_only_when_it_has_a_usable_one():
+    sample = json.loads((ROOT / "samples" / "registry.3.json").read_text())
+    pushed = sample["devices"][0]
+    assert pushed["wake"] == "fcm" and set(pushed["push"]) == {"kind", "token"} and list(pushed) == ["id", "user", "platform", "public_key", "wake", "push", "state"]
+    token = pushed["push"]["token"]
+    ada = Device(id=ADA, user_key="u-ada", person_id=PERSON, platform="android", public_key=KEYS[str(ADA)], wake="fcm", revoked_at=None, push_token=token)
+    body, h = build(devices=[ada, dev(CY, "u-cy"), dev(TOMB, revoked=datetime(2026, 12, 15, tzinfo=UTC))])
+    snap = registry.stamp(body, sample["revision"], NOW)
+    assert snap == sample and list(snap["devices"][0]) == list(pushed)
+    valid(snap)
+    assert build(devices=[dataclasses.replace(ada, push_token=token + "x"), dev(CY, "u-cy"), dev(TOMB, revoked=datetime(2026, 12, 15, tzinfo=UTC))])[1] != h
+    # No usable token (none, one that did not open, one outside the form): the device is listed as waking nothing, and the snapshot stays valid.
+    for bad in (None, "", "short", "has a space in it 0123456789", "x" * 1025):
+        body, _h = build(devices=[dataclasses.replace(ada, push_token=bad)])
+        assert body["devices"][0]["wake"] == "none" and "push" not in body["devices"][0]
+        valid(registry.stamp(body, 1, NOW))
+    # A token the device is not woken by (wake none) is never sent, and a signed-out device carries neither.
+    body, _h = build(devices=[dataclasses.replace(ada, wake="none", push_token=token)])
+    assert "push" not in body["devices"][0]
+    body, _h = build(devices=[dataclasses.replace(ada, revoked_at=NOW, push_token=token)])
+    assert set(body["devices"][0]) == {"id", "user", "platform", "public_key", "state", "until"}
+    assert token not in json.dumps(body)
 
 
 def test_a_suspended_organization_with_only_a_tombstone_is_the_second_sample():

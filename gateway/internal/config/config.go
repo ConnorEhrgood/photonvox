@@ -23,6 +23,7 @@ import (
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/devauth"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push/fcm"
 )
 
 // Version is the commit the binary was built from, set at link time:
@@ -63,6 +64,9 @@ type Config struct {
 	AgentSecret    Secret // credential agent-secret: vox-agent's gateway-only secret (live)
 	TLSCert        string // credential tls.crt: the path
 	TLSKey         string // credential tls.key: the path
+	// FCMAccount is credential fcm-service-account (optional, A3): the Firebase service account key file the push path signs its access token
+	// with (docs/A3-ANDROID.md). Without it the gateway wakes no device: an INVITE to one that is not connected gets 480, as in A1. It never prints.
+	FCMAccount *fcm.Account
 }
 
 // Secrets are the gateway secrets in the order they are tried: the secret, then the previous one when there is one.
@@ -148,6 +152,7 @@ func Load(environ []string) (*Config, error) {
 		c.PreviousSecret = l.secret(creds, "previous-secret", false)
 		c.TURNSecret = l.secret(creds, "turn-secret", true)
 		c.AgentSecret = l.secret(creds, "agent-secret", true)
+		c.FCMAccount = l.serviceAccount(creds, "fcm-service-account")
 		c.TLSCert, c.TLSKey = filepath.Join(creds, "tls.crt"), filepath.Join(creds, "tls.key")
 		for _, f := range []string{c.TLSCert, c.TLSKey} {
 			if _, err := os.Stat(f); err != nil {
@@ -248,6 +253,25 @@ func (l *loader) secret(dir, name string, required bool) Secret {
 		return Secret{}
 	}
 	return Secret{s}
+}
+
+// serviceAccount reads an optional Google service account key file credential: absent is fine (the feature is then off), present must be one.
+// What is wrong with it is named, never what it holds.
+func (l *loader) serviceAccount(dir, name string) *fcm.Account {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		l.fail("credential " + name + " cannot be read")
+		return nil
+	}
+	a, err := fcm.ParseAccount(b)
+	if err != nil {
+		l.fail("credential " + name + ": " + err.Error())
+		return nil
+	}
+	return a
 }
 
 // ---- the forms ----

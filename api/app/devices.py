@@ -34,6 +34,7 @@ PROOF_WINDOW_S = 300
 
 ENROLL_LABEL = "photonvox-enroll.v1"
 PAIR_LABEL = "photonvox-pair.v1"
+PUSH_LABEL = "photonvox-push.v1"
 PAIRING_MAC_LABEL = b"photonvox-pairing.v1"
 KEY_ALG = "ES256"
 PLATFORMS = ("browser", "desktop", "ios", "android")
@@ -49,6 +50,12 @@ TEST_ONLY_KEYS = frozenset({
     "a46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5",
     "82a174c979aa91c4e67a1665be838e2ee41f8e56f8309d1314508b610c36b3f3",
 })
+
+# Waking a device by push (A3, D14; contract/calling/v1 README "Push registration"). The kinds, and the platforms each can wake: an FCM data message
+# reaches Android only. A kind is also the registry's `wake` value for a device that has one (contract/gateway/v1).
+PUSH_KINDS = {"fcm": ("android",)}
+PUSH_TOKEN_RE = r"[A-Za-z0-9_:-]{20,1000}"
+_PUSH_TOKEN = re.compile(PUSH_TOKEN_RE)
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"          # no I, O, 0 or 1
 CODE_LEN = 8
@@ -97,6 +104,23 @@ def enroll_string(tenant_id: str, user_key: str, sha: str, t: int) -> str:
 
 def pair_string(code: str, sha: str, t: int) -> str:
     return "\n".join((PAIR_LABEL, code, sha, str(t)))
+
+
+def push_string(device_id: str, kind: str, token_sha: str, t: int) -> str:
+    return "\n".join((PUSH_LABEL, device_id, kind, token_sha, str(t)))
+
+
+def token_sha256(token: str) -> str:
+    """The lowercase hex SHA-256 of a push token's UTF-8: what the push string carries in place of the token."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def push_refusal(platform: str, kind: str, token: str) -> Optional[str]:
+    """None when a device of this platform may be woken by a push of this kind with this token, else why not: `bad_push` (a kind or a token
+    outside the contract's forms), `push_platform` (the kind cannot wake that platform: an FCM message reaches Android only)."""
+    if kind not in PUSH_KINDS or not _PUSH_TOKEN.fullmatch(token):
+        return "bad_push"
+    return None if platform in PUSH_KINDS[kind] else "push_platform"
 
 
 def verify(pub: ec.EllipticCurvePublicKey, message: bytes, sig_b64url: str) -> bool:
@@ -204,6 +228,33 @@ ENROLL_RULES: Tuple[Tuple[str, Callable[[Enrollment], bool]], ...] = (
     ("bad_proof", lambda e: not e.proof_valid),
     ("stale_proof", lambda e: not e.proof_fresh),
 )
+
+
+@dataclass(frozen=True)
+class PushUpdate:
+    """Everything a device's own registration of a new push token is decided on (POST /devices/v1/self/push)."""
+    active: bool             # there is such a device and it is not signed out
+    proof_valid: bool        # the push string, signed by the key the device enrolled with
+    proof_fresh: bool        # within five minutes of our clock
+    proof_newer: bool        # later than the newest push proof accepted for the device: a captured request is never replayed (README)
+    refusal: Optional[str]   # push_refusal(...) for the device's platform, the kind and the token
+
+
+# In this order. `unknown_device` and `bad_proof` are answered alike (404), so nothing tells a stranger whether a device id exists; `stale_proof`
+# and `replayed_proof` come only after the signature held, so they reveal nothing to anyone but the device itself.
+PUSH_RULES: Tuple[Tuple[str, Callable[[PushUpdate], bool]], ...] = (
+    ("unknown_device", lambda p: not p.active),
+    ("bad_proof", lambda p: not p.proof_valid),
+    ("stale_proof", lambda p: not p.proof_fresh),
+    ("replayed_proof", lambda p: not p.proof_newer),
+    ("bad_push", lambda p: p.refusal == "bad_push"),
+    ("push_platform", lambda p: p.refusal == "push_platform"),
+)
+
+
+def may_push(p: PushUpdate) -> Optional[str]:
+    """None, or the first refusal of PUSH_RULES."""
+    return next((code for code, refused in PUSH_RULES if refused(p)), None)
 
 
 def line_state(line: Line) -> str:
