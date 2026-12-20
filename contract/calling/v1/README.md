@@ -201,7 +201,7 @@ the token only from vox-api, inside the sealed registry (`contract/gateway/v1`).
 
 | Where | Body |
 |---|---|
-| Enrollment (`POST /tenants/{tid}/me/devices`) and pairing (`POST /devices/v1/pair`) | an optional `push: {"kind": "fcm", "token": "<FCM registration token>"}` beside the proof. A token is `^[A-Za-z0-9_:-]{20,1024}$`; only `android` devices may send one |
+| Enrollment (`POST /tenants/{tid}/me/devices`) and pairing (`POST /devices/v1/pair`) | an optional `push: {"kind": "fcm", "token": "<FCM registration token>"}` beside the proof. A token is `^[A-Za-z0-9_:-]{20,1000}$`; only `android` devices may send one |
 | A rotated token (`POST /devices/v1/self/push`, no bearer) | `{"device_id", "push": {"kind", "token"}, "proof": {"t", "sig"}}`, `sig` over the push string above. 200 `{}`; every failure of the lookup or the signature is the same 404; a stale or repeated `t` is 422 `stale_proof` |
 
 The token is never in a response, a log line or an audit row: vox-api keeps it sealed (SECRETS_KEY) and hands it to the gateway inside the

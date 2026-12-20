@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"log/slog"
@@ -363,5 +365,55 @@ func TestWatchReportsChangesUntilStopped(t *testing.T) {
 	defer mu.Unlock()
 	if len(reports) == 0 || reports[0] != "true false" {
 		t.Fatalf("reports %v", reports)
+	}
+}
+
+// ---- the push credential (A3): optional, and when present it must be a service account key file ----
+
+func serviceAccountFile(t *testing.T) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKCS8PrivateKey(key)
+	b, _ := json.Marshal(map[string]string{"type": "service_account", "project_id": "photonvox-test", "private_key_id": "0123456789abcdef",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), "client_email": "vox@photonvox-test.iam.gserviceaccount.com",
+		"token_uri": "https://oauth2.googleapis.com/token"})
+	return b
+}
+
+func TestTheFCMServiceAccountIsAnOptionalCredentialThatIsReadAndNeverPrints(t *testing.T) {
+	env, creds := staging(t)
+	if c, err := Load(environ(env)); err != nil || c.FCMAccount != nil {
+		t.Fatalf("with no push credential the gateway wakes nothing: %v", err)
+	}
+	os.WriteFile(filepath.Join(creds, "fcm-service-account"), serviceAccountFile(t), 0o600)
+	c, err := Load(environ(env))
+	if err != nil || c.FCMAccount == nil || c.FCMAccount.ProjectID != "photonvox-test" {
+		t.Fatalf("%v", err)
+	}
+	var buf strings.Builder
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "fcm", c.FCMAccount)
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s", c, *c, c.FCMAccount, c.FCMAccount), buf.String()} {
+		if strings.Contains(out, "BEGIN") || strings.Contains(out, "photonvox-test") || strings.Contains(out, "0123456789abcdef") {
+			t.Fatalf("printed the service account: %s", out)
+		}
+	}
+}
+
+func TestAServiceAccountThatIsNotOneIsRefusedByNameNotByContent(t *testing.T) {
+	for name, body := range map[string]string{"not json": "{ BEGINSECRETMATERIAL", "not an account": `{"type":"authorized_user"}`} {
+		env, creds := staging(t)
+		os.WriteFile(filepath.Join(creds, "fcm-service-account"), []byte(body), 0o600)
+		_, err := Load(environ(env))
+		if err == nil || !strings.Contains(err.Error(), "credential fcm-service-account: ") || strings.Contains(err.Error(), "BEGINSECRET") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	env, creds := staging(t)
+	os.Mkdir(filepath.Join(creds, "fcm-service-account"), 0o700) // there, but not a file
+	if _, err := Load(environ(env)); err == nil || !strings.Contains(err.Error(), "credential fcm-service-account cannot be read") {
+		t.Errorf("a directory: %v", err)
 	}
 }

@@ -108,7 +108,7 @@ def test_only_an_android_device_may_register_an_fcm_token(client, world, ready, 
 
 
 @pytest.mark.parametrize("push", [{"kind": "apns", "token": TOKEN}, {"kind": "fcm", "token": "short"}, {"kind": "fcm", "token": TOKEN + " x"},
-                                  {"kind": "fcm", "token": "a" * 1025}, {"kind": "fcm"}, {"token": TOKEN}])
+                                  {"kind": "fcm", "token": "a" * 1001}, {"kind": "fcm"}, {"token": TOKEN}])
 def test_a_push_registration_outside_the_forms_is_refused_without_echoing_it(client, world, ready, push):
     link(client, world, "u-ada-front", "a-user")
     dev = Dev()

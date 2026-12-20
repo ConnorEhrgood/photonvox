@@ -31,6 +31,7 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/logx"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/presence"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -67,6 +68,8 @@ type line struct {
 	id, user, ext, name, ring, state, domain string
 	cred                                     *string
 	key                                      *ecdsa.PrivateKey
+	push                                     string // an FCM token: the registry then says wake fcm, with it (A3); "" wakes nothing
+	platform                                 string // default browser
 }
 
 func (l *line) aor() string { return l.ext + "@" + l.domain }
@@ -81,7 +84,10 @@ type bedOptions struct {
 	sip        sipua.Timings
 	maxSilence time.Duration
 	ping       time.Duration
-	presence   *presence.Config // set: the hub's engine is presence.Engine over the call engine, and presence is announced (P11)
+	presence   *presence.Config                            // set: the hub's engine is presence.Engine over the call engine, and presence is announced (P11)
+	pusher     push.Pusher                                 // A3: the push sender the engine wakes devices with; nil is NoPush
+	logs       *syncBuffer                                 // the bed's log, when a test has another component log to it too
+	ice        func(time.Time) (protocol.ICEConfig, error) // replaces the minter's, to make ICE servers fail
 }
 
 type bed struct {
@@ -133,7 +139,10 @@ func newBed(t *testing.T, opts ...func(*bedOptions)) *bed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &bed{t: t, o: o, fs: fs, logs: &syncBuffer{}, dir: t.TempDir()}
+	b := &bed{t: t, o: o, fs: fs, logs: o.logs, dir: t.TempDir()}
+	if b.logs == nil {
+		b.logs = &syncBuffer{}
+	}
 	b.agent = httptest.NewServer(fs.Agent(agentSecret))
 	b.start()
 	t.Cleanup(b.cleanup)
@@ -152,10 +161,14 @@ func (b *bed) start() {
 	b.limits = limits.NewCallLimits(limits.NewEmergency(nil))
 	b.minter = &turn.Minter{Secret: turnSecret, TTL: 4 * time.Hour, STUN: []string{"stun:10.10.0.60:3478"}, TURN: []string{"turn:10.10.0.60:3478"},
 		Random: rand.Reader}
+	ice := b.minter.ICE
+	if b.o.ice != nil {
+		ice = b.o.ice
+	}
 	b.engine, err = calls.New(calls.Config{ParkCode: "*5900", PickupTemplate: "*{slot}", Timings: b.o.timings,
 		SIP: sipua.Config{FSWS: b.fs.URL, UserAgent: "PhotonVox-gateway/test", Timings: b.o.sip}},
-		calls.Deps{Store: b.store, Limits: b.limits, ICE: b.minter.ICE, Agent: &agentclient.Client{URL: b.agent.URL, Secret: agentSecret},
-			Log: log})
+		calls.Deps{Store: b.store, Limits: b.limits, ICE: ice, Agent: &agentclient.Client{URL: b.agent.URL, Secret: agentSecret},
+			Pusher: b.o.pusher, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +183,7 @@ func (b *bed) start() {
 		Features: features, Timings: session.Timings{Ping: b.o.ping, Idle: time.Hour, DrainPoll: 20 * time.Millisecond}},
 		session.Deps{Store: b.store, Engine: engine, ICE: b.minter.ICE, Log: log, Counters: &status.Counters{}, Now: time.Now, Random: rand.Reader})
 	b.engine.SetHub(b.hub)
+	b.engine.SyncPush("") // as serve does: the devices the registry wakes by push are registered before any of them connects
 	b.srv = httptest.NewServer(b.hub)
 	b.url = "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/v1/device"
 	b.store.Contact(time.Now())
@@ -215,7 +229,7 @@ func (b *bed) sweep() {
 	logs := b.logs.String()
 	never := []string{canary, fakefs.FingerprintCanary, fakefs.CandidateCanary, fakefs.IcePwdCanary, fakedevice.FingerprintCanary,
 		fakedevice.CandidateCanary, fakedevice.IcePwdCanary, "a=fingerprint", "a=candidate", "Authorization", "authorization:", "response=",
-		"WWW-Authenticate", "Proxy-Authenticate", turnSecret, agentSecret, gwSecret, "v=0"}
+		"WWW-Authenticate", "Proxy-Authenticate", turnSecret, agentSecret, gwSecret, "v=0", pushCanary, accessCanary}
 	for _, c := range never {
 		if strings.Contains(logs, c) {
 			t.Errorf("a log line holds %q", c)
@@ -231,7 +245,7 @@ func (b *bed) sweep() {
 	defer b.devMu.Unlock()
 	for _, d := range b.devices {
 		for _, f := range d.Frames() {
-			for _, c := range []string{canary, "Authorization", "WWW-Authenticate", "Proxy-Authenticate", "response=", "nonce=\"", turnSecret} {
+			for _, c := range []string{canary, "Authorization", "WWW-Authenticate", "Proxy-Authenticate", "response=", "nonce=\"", turnSecret, pushCanary, accessCanary} {
 				if strings.Contains(f, c) {
 					t.Errorf("a frame holds %q: %s", c, f)
 				}
@@ -297,9 +311,16 @@ func (b *bed) put(domain string) {
 			}
 			lines = append(lines, map[string]any{"user": l.user, "extension": l.ext, "name": l.name, "ring": l.ring, "credential": cred})
 		}
-		dev := map[string]any{"id": l.id, "user": l.user, "platform": "browser", "public_key": l.spki(), "state": l.state}
+		platform := l.platform
+		if platform == "" {
+			platform = "browser"
+		}
+		dev := map[string]any{"id": l.id, "user": l.user, "platform": platform, "public_key": l.spki(), "state": l.state}
 		if l.state == "active" {
 			dev["wake"] = "none"
+			if l.push != "" {
+				dev["wake"], dev["push"] = "fcm", map[string]any{"kind": "fcm", "token": l.push}
+			}
 		} else {
 			dev["until"] = "2099-01-01T00:00:00.000Z"
 		}
@@ -319,7 +340,7 @@ func (b *bed) put(domain string) {
 }
 
 func (b *bed) options(l *line) fakedevice.Options {
-	return fakedevice.Options{URL: b.url, Host: host, DeviceID: l.id, Key: l.key}
+	return fakedevice.Options{URL: b.url, Host: host, DeviceID: l.id, Key: l.key, Platform: l.platform}
 }
 
 // connect connects l's device, which must get ready.

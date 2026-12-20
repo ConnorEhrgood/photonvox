@@ -63,6 +63,9 @@ type Timings struct {
 	// gateway sends one (1 s; a blind transfer's transferor is hung up at once, since confirm-blind-transfer keeps it). Also how long an
 	// ack waits for a call FreeSWITCH is hanging up to end, so that its bye goes first.
 	TransferHangup time.Duration
+	// PushTTL: how long the push service keeps a call push for a device it cannot reach (30 s: a ring's usual length, FusionPBX's
+	// call_timeout default). A push the phone gets later finds the call gone, and a cancel push has replaced it besides.
+	PushTTL time.Duration
 }
 
 func (t Timings) withDefaults() Timings {
@@ -82,6 +85,7 @@ func (t Timings) withDefaults() Timings {
 	def(&t.TransferBudget, 9*time.Second)
 	def(&t.TransferAfterBye, 2*time.Second)
 	def(&t.TransferHangup, time.Second)
+	def(&t.PushTTL, 30*time.Second)
 	return t
 }
 
@@ -120,8 +124,12 @@ type Engine struct {
 	// landing is for tests only (export_test.go): dial runs it once, between its first count of the device's calls and its record of the
 	// new one, to stand for another lane's call landing there.
 	landing func(*session.Session)
+	// pushLanding is for tests only (export_test.go): incomingPushed runs it once, between its checks and its record of the held call, to stand
+	// for a device connecting (or being signed out) in that gap.
+	pushLanding func()
 
-	answered, failed, canceled atomic.Int64
+	answered, failed, canceled         atomic.Int64
+	heldCalls, claimedCalls, unclaimed atomic.Int64 // calls held for a push, handed to a connecting session, and ended with none ever holding them
 }
 
 // device is the engine's record of a device. Its id never changes; every other field is guarded by the engine's lock (the domain, user,
@@ -213,7 +221,15 @@ func (e *Engine) Attach(s *session.Session, resume []string) {
 	for _, id := range resume {
 		listed[id] = true
 	}
+	// Calls held for a push are the new session's to answer (push.go); the others are its own only when it lists them.
+	var claimed []*call
+	if !s.Revoked() {
+		claimed = e.claim(dev, s)
+	}
 	for _, c := range dev.calls {
+		if containsCall(claimed, c) {
+			continue // just claimed: the session's, and never in grace
+		}
 		c.controlled = listed[c.id]
 		if c.controlled {
 			c.stopOrphan()
@@ -226,6 +242,18 @@ func (e *Engine) Attach(s *session.Session, resume []string) {
 	dev.revoked = s.Revoked()
 	e.mu.Unlock()
 	e.reconcile(s.Device())
+	if len(claimed) > 0 {
+		go e.offerHeld(s, claimed)
+	}
+}
+
+func containsCall(cs []*call, c *call) bool {
+	for _, x := range cs {
+		if x == c {
+			return true
+		}
+	}
+	return false
 }
 
 // Detach: the device's session ended. Its calls get the grace; it stays registered for Timings.Registration (D12).
@@ -246,6 +274,9 @@ func (e *Engine) Detach(id string) {
 		e.gc(id)
 	})
 	for _, c := range dev.calls {
+		if c.held {
+			continue // no session ever held it: a push is waking the device for it
+		}
 		c.controlled = false
 		e.orphan(c)
 	}
@@ -261,7 +292,9 @@ func (e *Engine) Calls(id string) []protocol.ResumedCall {
 	}
 	out := make([]protocol.ResumedCall, 0, len(dev.calls))
 	for _, c := range dev.calls {
-		out = append(out, protocol.ResumedCall{CallID: c.id, State: c.state})
+		if !c.held { // a call held for a push reaches the device as a ring, not as one it holds already
+			out = append(out, protocol.ResumedCall{CallID: c.id, State: c.state})
+		}
 	}
 	return out
 }
@@ -317,6 +350,7 @@ func (e *Engine) LineReason(domain, user string) string {
 // desk only, no credential); a device the registry no longer holds that has no session has its calls ended (but an emergency call) here,
 // since no session's revocation will.
 func (e *Engine) Changed(domain string) {
+	e.SyncPush(domain)
 	e.mu.Lock()
 	var ids []string
 	for _, dev := range e.devices {
@@ -329,6 +363,7 @@ func (e *Engine) Changed(domain string) {
 	for _, id := range ids {
 		if v, st := e.d.Store.Lookup(id, now); st == registry.Active && v.Domain == domain {
 			e.reconcile(id)
+			e.gc(id) // a device no longer woken by push has nothing to keep it
 			continue
 		}
 		e.mu.Lock()
@@ -347,6 +382,7 @@ func (e *Engine) Changed(domain string) {
 		for _, c := range drop {
 			go e.hangup(c, "signed_out", false)
 		}
+		e.gc(id) // a device woken by push has no registration timer to do it
 	}
 }
 
@@ -356,8 +392,9 @@ func (e *Engine) reconcile(id string) {
 	v, st := e.d.Store.Lookup(id, now)
 	e.mu.Lock()
 	dev := e.devices[id]
-	want := dev != nil && !dev.revoked && (dev.session != nil || now.Before(dev.regUntil)) && st == registry.Active && v.Domain == dev.domain &&
-		!v.Line.Credential.Empty() && v.Line.Ring != "desk" && !e.closing.Load()
+	// A device woken by push stays registered with no session at all: its calls are held while the app is woken (push.go).
+	want := dev != nil && !dev.revoked && (dev.session != nil || now.Before(dev.regUntil) || e.pushable(v)) && st == registry.Active &&
+		v.Domain == dev.domain && !v.Line.Credential.Empty() && v.Line.Ring != "desk" && !e.closing.Load()
 	e.mu.Unlock()
 	if want {
 		e.ua.Register(id, sipua.Binding{Domain: v.Domain, Extension: v.Line.Extension, Credential: v.Line.Credential.Reveal()})
@@ -371,9 +408,13 @@ func (e *Engine) gc(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	dev := e.devices[id]
-	if dev != nil && dev.session == nil && len(dev.calls) == 0 && !e.now().Before(dev.regUntil) {
-		delete(e.devices, id)
+	if dev == nil || dev.session != nil || len(dev.calls) != 0 || e.now().Before(dev.regUntil) {
+		return
 	}
+	if v, st := e.d.Store.Lookup(id, e.now()); st == registry.Active && !dev.revoked && e.pushable(v) {
+		return // woken by push: its record (and its registration) stay while the registry says so
+	}
+	delete(e.devices, id)
 }
 
 // ---- sipua.Handler (the rest is in incoming.go) ----

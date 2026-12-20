@@ -639,3 +639,56 @@ func TestADomainTooLongToKeepOnDiskIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The devices the registry wakes by push (A3): listed across domains with their line, active ones only, in id order; and Lookup carries the token.
+func TestPushDevicesAreTheActiveOnesWokenByPush(t *testing.T) {
+	s := newStore(t)
+	if got := s.PushDevices(); len(got) != 0 {
+		t.Fatalf("an empty store: %+v", got)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(readFile(t, filepath.Join(gatewayDir, "samples", "registry.3.json")), &m); err != nil {
+		t.Fatal(err)
+	}
+	other := func(domain string, revision int64, id string) {
+		var c map[string]any
+		json.Unmarshal(readFile(t, filepath.Join(gatewayDir, "samples", "registry.3.json")), &c)
+		c["domain"], c["revision"] = domain, revision
+		devs := c["devices"].([]any)
+		for _, d := range devs { // the ids are another domain's: renumber them so none is held twice
+			dm := d.(map[string]any)
+			dm["id"] = strings.Replace(dm["id"].(string), dm["id"].(string)[:8], id, 1)
+		}
+		b, _ := json.Marshal(c)
+		if a := s.Put(domain, putBody(t, instance, domain, revision, b, secret)); a.Status != 200 {
+			t.Fatalf("%+v", a)
+		}
+	}
+	m["domain"], m["revision"] = "a1.vox.test", float64(100)
+	b, _ := json.Marshal(m)
+	if a := s.Put("a1.vox.test", putBody(t, instance, "a1.vox.test", 100, b, secret)); a.Status != 200 {
+		t.Fatalf("%+v", a)
+	}
+	got := s.PushDevices()
+	if len(got) != 1 || got[0].Device.ID != ada || got[0].Domain != "a1.vox.test" || got[0].Line.User != "u-ada" || got[0].Line.Extension != "201" ||
+		got[0].Device.Push.Kind != "fcm" || got[0].Device.Push.Token.Reveal() != goodToken || got[0].TenantID == "" || got[0].Status != "active" {
+		t.Fatalf("%+v", got)
+	}
+	if v, st := s.Lookup(ada, t0); st != Active || v.Device.Wake != "fcm" || v.Device.Push.Token.Reveal() != goodToken {
+		t.Fatalf("%v %+v", st, v)
+	}
+	if _, st := s.Lookup(cy, t0); st != Active {
+		t.Fatal("cy")
+	}
+	other("b1.vox.test", 200, "11111111")
+	if got := s.PushDevices(); len(got) != 2 || got[0].Device.ID > got[1].Device.ID {
+		t.Fatalf("two domains, sorted by id: %+v", got)
+	}
+	// A DELETE drops a domain's devices from the list.
+	if a := s.Delete("b1.vox.test", deleteBody(instance, 300)); a.Status != 200 {
+		t.Fatalf("%+v", a)
+	}
+	if got := s.PushDevices(); len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}

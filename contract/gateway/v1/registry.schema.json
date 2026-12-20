@@ -64,7 +64,7 @@
       "type": "object",
       "properties": {
         "kind": {"description": "The push service. fcm: Firebase Cloud Messaging (Android). APNs VoIP (iOS) is a later kind.", "enum": ["fcm"]},
-        "token": {"description": "The device's FCM registration token.", "type": "string", "pattern": "^[A-Za-z0-9_:-]{20,1024}$"}
+        "token": {"description": "The device's FCM registration token.", "type": "string", "pattern": "^[A-Za-z0-9_:-]{20,1000}$"}
       },
       "required": ["kind", "token"],
       "additionalProperties": false

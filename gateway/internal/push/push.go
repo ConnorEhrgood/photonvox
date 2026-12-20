@@ -1,22 +1,106 @@
-// Package push is where a call wakes an app that is not connected (docs/A1-PLAN.md §10.6 step 3, §10.9). A1 has no push: NoPush is the
-// only Pusher, and an INVITE to a device that is not connected gets 480. A3 adds APNs VoIP and FCM behind the same interface.
+// Package push is where a call wakes an app that is not connected (docs/A1-PLAN.md §10.6 step 3, §10.9; docs/ARCHITECTURE.md §18a "Calls that
+// ring when the app is closed"). A1 had no push: NoPush was the only Pusher, and an INVITE to a device that was not connected got 480. A3 adds FCM
+// (internal/push/fcm) behind the same interface; APNs VoIP (iOS) is a later sender.
+//
+// What a push carries, and nothing else (docs/A3-ANDROID.md "The push message", which PVPush's native lane reads): a high-priority data message
+// with `t` ("call" or "cancel"), `c` (the call's id, the one `ring` will carry), and for a call `n` (the caller's number) and `name` (the caller's
+// display name, left out when there is none). No SDP, no ICE, no extension, no domain, no credential, no organization: the app learns the rest
+// once it has connected and claimed the call.
+//
+// A push token is a registry.PushToken: it never prints, and nothing here logs it (a call is named by its id, a device by its first 8 digits, a
+// token by registry.PushToken.Hash at most).
 package push
 
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 )
 
-// ErrNoPush is NoPush's answer: the device cannot be woken.
-var ErrNoPush = errors.New("push: this gateway cannot wake devices")
+// Errors a Pusher answers with.
+var (
+	// ErrNoPush: this gateway cannot wake devices (NoPush; or a device whose kind no sender here serves).
+	ErrNoPush = errors.New("push: this gateway cannot wake devices")
+	// ErrTokenInvalid: the push service says the token is not registered any more (the app was uninstalled, or its token rotated). The sender
+	// has already stopped offering that token (Can answers false for it); vox-api is not told yet (TODO in docs/A3-ANDROID.md).
+	ErrTokenInvalid = errors.New("push: the push service no longer knows this token")
+	// ErrRejected: the push service refused the message for good (a bad request, a forbidden sender): retrying cannot help.
+	ErrRejected = errors.New("push: the push service refused the message")
+	// ErrUnavailable: the push service could not be reached or kept failing after the retries.
+	ErrUnavailable = errors.New("push: the push service could not be reached")
+)
 
-// Pusher wakes a device for an incoming call.
-type Pusher interface {
-	Wake(ctx context.Context, device, call string) error
+// Target is the device to wake: its id (logs name its first 8 digits) and the registry's push registration for it.
+type Target struct {
+	Device string
+	Push   registry.Push
 }
 
-// NoPush wakes nothing (A1).
+// Call is what an incoming-call push tells the app.
+type Call struct {
+	ID     string        // the gateway's call id: the `call_id` of the ring that follows, and the push's collapse key
+	Number string        // the caller's number as the ring's from.number
+	Name   string        // the caller's display name; "" when the caller has none
+	TTL    time.Duration // how long the push service keeps the message when the device is unreachable: the ring time
+}
+
+// Message kinds, the `t` of a push's data.
+const (
+	KindCall   = "call"
+	KindCancel = "cancel"
+)
+
+// Data is the data of a call push: t, c, n and name (name left out when empty). The values are strings, as every push service requires.
+func (c Call) Data() map[string]string {
+	d := map[string]string{"t": KindCall, "c": c.ID, "n": c.Number}
+	if c.Name != "" {
+		d["name"] = c.Name
+	}
+	return d
+}
+
+// CancelData is the data of a cancel push: the call ended before the device answered it.
+func CancelData(callID string) map[string]string {
+	return map[string]string{"t": KindCancel, "c": callID}
+}
+
+// Stats are a Pusher's counters since the start, for the status. Counts only: never a token or a message.
+type Stats struct {
+	Enabled       bool  // a sender is configured
+	Sent          int64 // call pushes the push service accepted
+	Canceled      int64 // cancel pushes it accepted
+	Failed        int64 // pushes that failed for good (a rejection, a token it no longer knows, the retries used up)
+	Retried       int64 // attempts made again after a 5xx, a 429 or a connection failure
+	InvalidTokens int64 // tokens the push service said it no longer knows (each is also a Failed)
+	TokenRefresh  int64 // access tokens obtained
+}
+
+// Pusher wakes a device for an incoming call and tells it the call ended.
+type Pusher interface {
+	// Can says a push could be sent to t now: a sender for its kind is configured and the token is not one the push service has said it
+	// no longer knows. The engine keeps such a device registered with FreeSWITCH while it has no session, and holds a call for it.
+	Can(t Target) bool
+	// Ring sends the incoming-call push. It returns when the push service accepted the message (or failed for good); ctx bounds it.
+	Ring(ctx context.Context, t Target, c Call) error
+	// Cancel sends the cancel push for a call that ended before the device answered it.
+	Cancel(ctx context.Context, t Target, callID string) error
+	// Stats are the counters since the start.
+	Stats() Stats
+}
+
+// NoPush wakes nothing (A1, and a gateway with no push credential).
 type NoPush struct{}
 
-// Wake answers ErrNoPush.
-func (NoPush) Wake(context.Context, string, string) error { return ErrNoPush }
+// Can is always false.
+func (NoPush) Can(Target) bool { return false }
+
+// Ring answers ErrNoPush.
+func (NoPush) Ring(context.Context, Target, Call) error { return ErrNoPush }
+
+// Cancel answers ErrNoPush.
+func (NoPush) Cancel(context.Context, Target, string) error { return ErrNoPush }
+
+// Stats says nothing is configured.
+func (NoPush) Stats() Stats { return Stats{} }

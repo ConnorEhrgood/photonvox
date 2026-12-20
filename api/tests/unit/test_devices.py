@@ -147,8 +147,8 @@ TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
 
 @pytest.mark.parametrize("platform,kind,token,want", [
     ("android", "fcm", TOKEN, None),
-    ("android", "fcm", "a" * 20, None), ("android", "fcm", "a" * 1024, None), ("android", "fcm", "A_b-c:" * 5, None),
-    ("android", "fcm", "a" * 19, "bad_push"), ("android", "fcm", "a" * 1025, "bad_push"), ("android", "fcm", "", "bad_push"),
+    ("android", "fcm", "a" * 20, None), ("android", "fcm", "a" * 1000, None), ("android", "fcm", "A_b-c:" * 5, None),
+    ("android", "fcm", "a" * 19, "bad_push"), ("android", "fcm", "a" * 1001, "bad_push"), ("android", "fcm", "", "bad_push"),
     ("android", "fcm", TOKEN + " ", "bad_push"), ("android", "fcm", TOKEN + "\n", "bad_push"), ("android", "fcm", TOKEN[:30] + "é" + TOKEN[31:], "bad_push"),
     ("android", "apns", TOKEN, "bad_push"), ("android", "", TOKEN, "bad_push"),
     ("browser", "fcm", TOKEN, "push_platform"), ("ios", "fcm", TOKEN, "push_platform"), ("desktop", "fcm", TOKEN, "push_platform"),

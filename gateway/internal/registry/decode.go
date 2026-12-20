@@ -2,10 +2,13 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -55,10 +58,41 @@ type Device struct {
 	User      string
 	Platform  string // browser, desktop, ios, android
 	PublicKey string // the uncompressed P-256 SPKI, base64url
-	Wake      string // active devices: none (A1)
+	Wake      string // active devices: none, or fcm (A3: Push says where)
+	Push      Push   // zero unless Wake is fcm
 	State     string // active, signed_out
 	Until     string // tombstones: when vox-api stops listing it
 }
+
+// Push is where to wake a device (A3, D14): its push service's kind and its registration token.
+type Push struct {
+	Kind  string // fcm
+	Token PushToken
+}
+
+// PushToken is a device's push registration token. It never prints: fmt, slog and encoding/json show "[redacted]". Only Reveal gives the value
+// (for the push request itself), and Hash gives a short digest for a log line that must tell two tokens apart.
+type PushToken struct{ v string }
+
+// NewPushToken makes a token from its value (the registry decodes them; tests and the push senders' tests make their own).
+func NewPushToken(v string) PushToken { return PushToken{v} }
+
+// Reveal is the token itself.
+func (t PushToken) Reveal() string { return t.v }
+
+// Empty says there is no token.
+func (t PushToken) Empty() bool { return t.v == "" }
+
+// Hash is the first 8 hex digits of the token's SHA-256: enough to tell two tokens apart in a log line, nothing to send a push with.
+func (t PushToken) Hash() string {
+	sum := sha256.Sum256([]byte(t.v))
+	return hex.EncodeToString(sum[:4])
+}
+
+func (PushToken) String() string               { return redacted }
+func (PushToken) GoString() string             { return redacted }
+func (PushToken) LogValue() slog.Value         { return slog.StringValue(redacted) }
+func (PushToken) MarshalJSON() ([]byte, error) { return []byte(`"` + redacted + `"`), nil }
 
 // FieldError is why a body or snapshot was refused. Field is a JSON pointer into the request ("/sealed", "/snapshot/devices/3/id");
 // Reason never quotes the value, which may be a credential.
@@ -80,6 +114,7 @@ var (
 	reName      = regexp.MustCompile(`^[^<>%\x00-\x1f\x7f]+$`)
 	reSecret    = regexp.MustCompile(`^[!-~]{8,128}$`)
 	rePublicKey = regexp.MustCompile(`^MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-]{85}[AQgw]$`)
+	rePushToken = regexp.MustCompile(`^[A-Za-z0-9_:-]{20,1000}$`)
 )
 
 const (
@@ -136,11 +171,17 @@ func DecodeSnapshot(plaintext []byte) (*Snapshot, error) {
 			State: d.enum("state", "active", "signed_out")}
 		switch dev.State {
 		case "active":
-			dev.Wake = d.enum("wake", "none")
+			dev.Wake = d.enum("wake", "none", "fcm")
+			if dev.Wake == "fcm" {
+				dev.Push = d.push()
+			} else {
+				d.absent("push", "is only for a device woken by push")
+			}
 			d.absent("until", "is only for a signed_out tombstone")
 		case "signed_out":
 			dev.Until = d.str("until", reTimestamp, 0, 0)
 			d.absent("wake", "is only for an active device")
+			d.absent("push", "is only for an active device")
 		}
 		s.Devices = append(s.Devices, dev)
 	})
@@ -215,6 +256,18 @@ func (o *object) absent(key, reason string) {
 	if _, ok := o.m[key]; ok {
 		o.r.fail(o.at(key), reason)
 	}
+}
+
+// push reads a device's push registration, which is required (the caller knows its wake is fcm).
+func (o *object) push() Push {
+	v, ok := o.get("push")
+	if !ok {
+		return Push{}
+	}
+	p := o.r.object(v, o.at("push"))
+	out := Push{Kind: p.enum("kind", "fcm"), Token: PushToken{p.str("token", rePushToken, 0, 0)}}
+	p.done()
+	return out
 }
 
 // done refuses the first key (in sorted order) nothing read.

@@ -54,7 +54,7 @@ TEST_ONLY_KEYS = frozenset({
 # Waking a device by push (A3, D14; contract/calling/v1 README "Push registration"). The kinds, and the platforms each can wake: an FCM data message
 # reaches Android only. A kind is also the registry's `wake` value for a device that has one (contract/gateway/v1).
 PUSH_KINDS = {"fcm": ("android",)}
-PUSH_TOKEN_RE = r"[A-Za-z0-9_:-]{20,1024}"
+PUSH_TOKEN_RE = r"[A-Za-z0-9_:-]{20,1000}"
 _PUSH_TOKEN = re.compile(PUSH_TOKEN_RE)
 
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"          # no I, O, 0 or 1
