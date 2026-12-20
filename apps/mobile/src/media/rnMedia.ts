@@ -40,6 +40,7 @@ export interface WebRtcPc {
   iceGatheringState: string
   iceConnectionState: string
   localDescription: { sdp?: string } | null
+  signalingState?: string
   oniceconnectionstatechange: ((e?: unknown) => void) | null
   ontrack: ((e: unknown) => void) | null
   addEventListener(type: string, listener: () => void): void
@@ -59,6 +60,14 @@ export interface RnMediaOptions {
   webrtc: WebRtcApi
   /** Asks for the microphone (PVTelecom.requestPermissions) and resolves true when it is granted. Absent: getUserMedia asks by itself. */
   requestMicrophone?: () => Promise<boolean>
+  /**
+   * Android's WebRTC lists the phone's networks asynchronously after a peer connection is made, so gathering that starts at once ends in
+   * milliseconds with no candidates (found on a Pixel 8 Pro, 2026-12-20: FreeSWITCH answered 488 'no suitable candidates'). The peer waits
+   * this long (ms) after it is made before it sets a local description. Default 400; tests pass 0.
+   */
+  networkSettleMs?: number
+  /** How many times an offer whose gathering ended with no candidate is restarted (ICE restart) before it goes as it is. Default 3. */
+  gatherRetries?: number
 }
 
 /** A failure the engine reports by name (media_failed's `what`), as browserMedia's. */
@@ -89,6 +98,7 @@ class RnPeer implements Peer {
   private closed = false
   /** An emergency call's peer that went on without the microphone (createOffer's `microphone: false`): it receives audio only. */
   private receiveOnly = false
+  private readonly madeAt = Date.now()
 
   constructor(o: RnMediaOptions, iceServers: IceServer[]) {
     this.o = o
@@ -151,6 +161,7 @@ class RnPeer implements Peer {
     if (o?.microphone === false) this.withoutMicrophone()
     else if (!this.receiveOnly) await this.microphone()
     const offer = await this.pc.createOffer({ iceRestart: o?.iceRestart === true })
+    await this.networksKnown()
     await this.pc.setLocalDescription(offer)
     return offer.sdp ?? ''
   }
@@ -158,6 +169,7 @@ class RnPeer implements Peer {
   async createAnswer(): Promise<string> {
     if (!this.receiveOnly) await this.microphone()
     const answer = await this.pc.createAnswer()
+    await this.networksKnown()
     await this.pc.setLocalDescription(answer)
     return answer.sdp ?? ''
   }
@@ -166,20 +178,41 @@ class RnPeer implements Peer {
     await this.pc.setRemoteDescription({ type, sdp })
   }
 
+  /** Waits until the platform has had time to list the phone's networks (see RnMediaOptions.networkSettleMs). */
+  private async networksKnown(): Promise<void> {
+    const wait = (this.o.networkSettleMs ?? 400) - (Date.now() - this.madeAt)
+    if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
+  }
+
+  private async gatheringEnded(maxMs: number): Promise<void> {
+    if (this.pc.iceGatheringState === 'complete') return
+    await new Promise<void>((resolve) => {
+      const check = (): void => {
+        if (this.pc.iceGatheringState === 'complete') finish()
+      }
+      const finish = (): void => {
+        clearTimeout(timer)
+        this.pc.removeEventListener('icegatheringstatechange', check)
+        resolve()
+      }
+      const timer = setTimeout(finish, maxMs)
+      this.pc.addEventListener('icegatheringstatechange', check)
+    })
+  }
+
+  /**
+   * The local SDP after bounded gathering. Non-trickle: FreeSWITCH needs the candidates in the offer. When gathering ended with none
+   * (Android's network list was not ready), an offer is restarted (ICE restart) up to gatherRetries times; an answer cannot be.
+   */
   async gathered(maxMs: number): Promise<string> {
-    if (this.pc.iceGatheringState !== 'complete') {
-      await new Promise<void>((resolve) => {
-        const check = (): void => {
-          if (this.pc.iceGatheringState === 'complete') finish()
-        }
-        const finish = (): void => {
-          clearTimeout(timer)
-          this.pc.removeEventListener('icegatheringstatechange', check)
-          resolve()
-        }
-        const timer = setTimeout(finish, maxMs)
-        this.pc.addEventListener('icegatheringstatechange', check)
-      })
+    await this.gatheringEnded(maxMs)
+    for (let tries = this.o.gatherRetries ?? 3; tries > 0 && !this.closed; tries--) {
+      const sdp = this.pc.localDescription?.sdp ?? ''
+      if (sdp.includes('a=candidate:') || !(this.pc.signalingState === 'have-local-offer')) break
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.max(this.o.networkSettleMs ?? 400, 0)))
+      const offer = await this.pc.createOffer({ iceRestart: true })
+      await this.pc.setLocalDescription(offer)
+      await this.gatheringEnded(maxMs)
     }
     return this.pc.localDescription?.sdp ?? ''
   }

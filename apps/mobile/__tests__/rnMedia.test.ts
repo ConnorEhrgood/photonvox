@@ -30,6 +30,7 @@ class FakeStream implements WebRtcStream {
 class FakePc implements WebRtcPc {
   static made: FakePc[] = []
   iceGatheringState = 'new'
+  signalingState: string | undefined
   iceConnectionState = 'new'
   localDescription: { sdp?: string } | null = null
   oniceconnectionstatechange: (() => void) | null = null
@@ -130,7 +131,7 @@ const pc = (): FakePc => FakePc.made[FakePc.made.length - 1] as FakePc
 describe('rnMedia', () => {
   test('microphone() reports the permission without asking for the microphone', async () => {
     const r = rig({ permission: 'granted' })
-    expect(await rnMedia({ webrtc: r.api }).microphone()).toBe('granted')
+    expect(await rnMedia({ webrtc: r.api, networkSettleMs: 0 }).microphone()).toBe('granted')
     expect(r.queried).toEqual(['microphone'])
     expect(r.asked).toEqual([])
     expect(await rnMedia({ webrtc: rig({ permission: 'prompt' }).api }).microphone()).toBe('prompt')
@@ -142,13 +143,13 @@ describe('rnMedia', () => {
   test("the connection is made with the ICE servers, rtcpMux required and bundlePolicy 'balanced' (FreeSWITCH's answer has no a=mid)", () => {
     const r = rig()
     const ice = [{ urls: ['stun:s.example:3478'] }, { urls: ['turn:t.example:3478'], username: 'u', credential: 'c' }]
-    rnMedia({ webrtc: r.api }).peers.create(ice)
+    rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create(ice)
     expect(pc().config).toEqual({ iceServers: ice, bundlePolicy: 'balanced', rtcpMuxPolicy: 'require' })
   })
 
   test('an offer asks for the microphone once (audio only, voice processing on), adds its track, and reads the SDP after gathering', async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     expect(await peer.createOffer()).toBe('v=0 offer')
     expect(await peer.createOffer({ iceRestart: true })).toBe('v=0 offer')
     expect(r.asked).toEqual([{ audio: AUDIO, video: false }])
@@ -162,7 +163,7 @@ describe('rnMedia', () => {
     jest.useFakeTimers()
     try {
       const r = rig()
-      const peer = rnMedia({ webrtc: r.api }).peers.create([])
+      const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
       await peer.createOffer()
       const done = peer.gathered(2500)
       pc().iceGatheringState = 'complete'
@@ -178,9 +179,75 @@ describe('rnMedia', () => {
     }
   })
 
+  test('gathering that ends with no candidate (Android had not listed its networks yet) is restarted until an offer carries one', async () => {
+    const r = rig()
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
+    await peer.createOffer()
+    const fake = pc()
+    fake.signalingState = 'have-local-offer'
+    fake.iceGatheringState = 'complete'
+    fake.localDescription = { sdp: 'v=0 offer' } // what the phone produced: complete at once, no a=candidate line
+    let restarts = 0
+    fake.createOffer = async (o?: Record<string, unknown>) => {
+      restarts += 1
+      fake.offerOptions = o
+      return { type: 'offer', sdp: 'v=0 offer' }
+    }
+    fake.setLocalDescription = async (d: { type: string; sdp?: string }) => {
+      fake.localDescription = { sdp: restarts >= 2 ? `${d.sdp}\na=candidate:1 1 udp 1 172.25.4.61 5000 typ host` : (d.sdp ?? '') }
+    }
+    const sdp = await peer.gathered(50)
+    expect(sdp).toContain('a=candidate:1')
+    expect(restarts).toBe(2)
+    expect(fake.offerOptions).toEqual({ iceRestart: true })
+  })
+
+  test('an offer that never gets a candidate is sent after gatherRetries restarts, and an answer is never restarted', async () => {
+    const r = rig()
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0, gatherRetries: 2 }).peers.create([])
+    await peer.createOffer()
+    const fake = pc()
+    fake.signalingState = 'have-local-offer'
+    fake.iceGatheringState = 'complete'
+    fake.localDescription = { sdp: 'v=0 offer' }
+    let restarts = 0
+    fake.createOffer = async () => ({ type: 'offer', sdp: `v=0 offer ${(restarts += 1)}` })
+    fake.setLocalDescription = async (d: { type: string; sdp?: string }) => {
+      fake.localDescription = { sdp: d.sdp ?? '' }
+    }
+    expect(await peer.gathered(50)).toBe('v=0 offer 2')
+    expect(restarts).toBe(2)
+    // an answer's peer is in 'stable' once answered: nothing to restart
+    fake.signalingState = 'stable'
+    restarts = 0
+    await peer.gathered(50)
+    expect(restarts).toBe(0)
+  })
+
+  test('the peer waits for the platform to list its networks before it sets the local description', async () => {
+    jest.useFakeTimers()
+    try {
+      const r = rig()
+      const peer = rnMedia({ webrtc: r.api, networkSettleMs: 400 }).peers.create([])
+      let offered = false
+      const started = peer.createOffer().then(() => {
+        offered = true
+      })
+      await jest.advanceTimersByTimeAsync(399)
+      expect(offered).toBe(false)
+      expect(pc().localDescription).toBeNull()
+      await jest.advanceTimersByTimeAsync(2)
+      await started
+      expect(offered).toBe(true)
+      expect(pc().localDescription).not.toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   test('an answer sets the remote offer first, then answers with the microphone', async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     await peer.setRemote('offer', 'v=0 caller')
     expect(await peer.createAnswer()).toBe('v=0 answer')
     expect(pc().remote).toEqual([{ type: 'offer', sdp: 'v=0 caller' }])
@@ -216,7 +283,7 @@ describe('rnMedia', () => {
 
   test('a connection that will not take the track releases the microphone at once', async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     pc().addTrackFails = true
     await expect(peer.createOffer()).rejects.toMatchObject({ what: 'microphone', message: 'InvalidStateError' })
     expect(r.streams[0]?.track.stopped).toBe(true)
@@ -227,7 +294,7 @@ describe('rnMedia', () => {
     let grant!: (s: WebRtcStream) => void
     const stream = new FakeStream()
     const r = rig({ getUserMedia: () => new Promise<WebRtcStream>((resolve) => (grant = resolve)) })
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     const offer = peer.createOffer()
     await Promise.resolve()
     await Promise.resolve()
@@ -240,7 +307,7 @@ describe('rnMedia', () => {
 
   test('mute disables the track (also one added later), hold and resume set every transceiver, close releases everything', async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     peer.setMuted(true)
     await peer.createOffer()
     const track = r.streams[0]?.track as FakeTrack
@@ -268,14 +335,14 @@ describe('rnMedia', () => {
     stream.track.stop = () => { throw new Error('stuck') }
     stream.release = () => { throw new Error('stuck') }
     const r = rig({ getUserMedia: async () => stream })
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     await peer.createOffer()
     expect(() => peer.close()).not.toThrow()
   })
 
   test("an emergency call without the microphone offers receive-only, never asks for it, and holds as inactive", async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     await peer.createOffer({ microphone: false })
     expect(r.asked).toEqual([])
     expect(pc().transceivers).toEqual([{ direction: 'recvonly' }])
@@ -291,7 +358,7 @@ describe('rnMedia', () => {
 
   test('DTMF: false (the engine sends the gateway message) unless the sender has an RTCDTMFSender, which react-native-webrtc has not', async () => {
     const r = rig()
-    const peer = rnMedia({ webrtc: r.api }).peers.create([])
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
     expect(peer.insertDTMF('1')).toBe(false) // no sender yet
     await peer.createOffer()
     expect(peer.insertDTMF('1')).toBe(false) // a sender without dtmf
