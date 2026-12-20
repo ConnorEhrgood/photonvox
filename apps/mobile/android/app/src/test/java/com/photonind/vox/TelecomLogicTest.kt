@@ -74,6 +74,14 @@ class TelecomLogicTest {
   }
 
   @Test
+  fun onlyWhatTheOsSaysAndNineOneOneNineThreeThreeAreRefusedNotExtensionsThatLookLikeEmergencyNumbers() {
+    for (n in listOf("911", " 911 ", "+911", "933")) assertTrue(n, CallAddress.refusesPlaceCall(n, osSaysEmergency = false))
+    for (n in listOf("110", "118", "119", "08", "999", "000", "112", "201")) assertFalse(n, CallAddress.refusesPlaceCall(n, osSaysEmergency = false))
+    for (n in listOf("112", "110", "999")) assertTrue(n, CallAddress.refusesPlaceCall(n, osSaysEmergency = true))
+    assertFalse(CallAddress.refusesPlaceCall(CallAddress.EMERGENCY_LABEL, osSaysEmergency = true))
+  }
+
+  @Test
   fun displayTextFallsBackFromNameToNumberToUnknown() {
     assertEquals("Ada Park", CallDisplay.title(CallInfo("c", "201", "Ada Park")))
     assertEquals("201", CallDisplay.title(CallInfo("c", "201", " ")))

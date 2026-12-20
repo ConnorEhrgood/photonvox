@@ -58,9 +58,9 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks())
 
 describe('Pair', () => {
-  test('it says which server the app talks to: Connected to <host>, and the gateway host', async () => {
+  test('it says which server the app talks to: Will pair with <host>, and the gateway host', async () => {
     await mounted({ paired: false, native: { buildConfig: { apiOrigin: 'http://10.10.0.80:8113', gatewayUrl: 'wss://10.10.0.60:8443/v1/device' } } })
-    expect(screen.getByTestId('pair-server').props.children).toBe('Connected to 10.10.0.80:8113, calls through 10.10.0.60:8443')
+    expect(screen.getByTestId('pair-server').props.children).toBe('Will pair with 10.10.0.80:8113, calls through 10.10.0.60:8443')
   })
 
   test('with no server set it says so instead of a host', async () => {

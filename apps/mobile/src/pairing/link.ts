@@ -4,7 +4,7 @@
 //   photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=SPKI_PIN        (each value percent-encoded; only `c` is required)
 //
 // c = the pairing code (any form normalizePairingCode takes), a = vox-api's origin, g = the gateway's wss URL (debug builds only: a release
-// build dials the gateway vox-api names, D9), p = the gateway certificate's SPKI pin (base64 SHA-256, as OkHttp's sha256/ pins).
+// build dials the gateway vox-api names, D9), p = the gateway certificate's SPKI pin(s) (base64 SHA-256, as OkHttp's sha256/ pins; comma separated for a key rotation).
 // Nothing here is a secret except the code, which is never logged.
 //
 // A link is input from outside the app (any app or page can fire the intent), so it never decides where the code goes in a release build:
@@ -18,7 +18,7 @@ export interface PairInput {
   code: string
   apiOrigin?: string
   gatewayUrl?: string
-  /** Standard base64 with padding, 32 bytes. */
+  /** Standard base64 with padding, 32 bytes; several (key rotation) comma-joined (cleanPins, splitPins). */
   pin?: string
 }
 
@@ -27,7 +27,7 @@ export type PairInputError = 'not_a_code' | 'bad_origin' | 'foreign_origin' | 'b
 export type ParsedPair = { ok: true; input: PairInput } | { ok: false; error: PairInputError }
 
 export interface ParseOptions {
-  /** A debug build: http:// and ws:// origins are allowed (the debug manifest allows cleartext), and a link's gateway URL is honored. */
+  /** A debug build: an http:// origin is allowed (the debug manifest allows cleartext), and a link's gateway URL is honored. */
   debug: boolean
   /** The API origin this build is configured for. A release build accepts a link's `a` only when it is this one. */
   apiOrigin?: string
@@ -44,13 +44,13 @@ export function cleanOrigin(text: string, debug: boolean): string | null {
   return `${m[1]}://${m[2]}${m[3] ?? ''}`
 }
 
-/** A gateway URL: wss://host[:port][/path]; ws:// only in a debug build. No credentials, query or fragment. */
-export function cleanGatewayUrl(text: string, debug: boolean): string | null {
+/**
+ * A gateway URL: wss://host[:port][/path], in every build. No credentials, query or fragment. A ws:// URL is refused here, before any code is
+ * sent: the calling core signs the connect string for wss only (device/sign.ts connectHost), so a plain ws gateway can never connect.
+ */
+export function cleanGatewayUrl(text: string): string | null {
   const t = text.trim()
-  const m = /^(wss?):\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/u.exec(t)
-  if (m === null) return null
-  if (m[1] === 'ws' && !debug) return null
-  return t
+  return /^wss:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(\/[A-Za-z0-9._~/-]*)?$/u.test(t) ? t : null
 }
 
 /** A pin as base64 or base64url, with or without padding, as the standard padded form; null when it is not 32 bytes. */
@@ -58,6 +58,27 @@ export function cleanPin(text: string): string | null {
   const t = text.trim().replaceAll('-', '+').replaceAll('_', '/').replace(/=+$/u, '')
   if (!/^[A-Za-z0-9+/]{43}$/u.test(t)) return null
   return `${t}=`
+}
+
+/** The most pins a link or the stored value may hold (a rotation needs two; a few more is already odd). */
+export const MAX_PINS = 4
+
+/** The pins of a link's `p` (vox-api emits `p=<pin>[,<pin>]`, key rotation) as one comma-joined string of standard padded base64; null when any is not a pin. */
+export function cleanPins(text: string): string | null {
+  const parts = text.split(',')
+  if (parts.length > MAX_PINS) return null
+  const out: string[] = []
+  for (const part of parts) {
+    const pin = cleanPin(part)
+    if (pin === null) return null
+    if (!out.includes(pin)) out.push(pin)
+  }
+  return out.join(',')
+}
+
+/** The pins in a stored or link value, as a list ('' and anything that is not a pin dropped). */
+export function splitPins(value: string | undefined | null): string[] {
+  return (value ?? '').split(',').map((p) => p.trim()).filter((p) => p !== '')
 }
 
 /** Two origins as the same server (scheme and host are not case-sensitive). `configured` empty or absent: nothing matches. */
@@ -107,13 +128,13 @@ export function parsePairInput(text: string, options: ParseOptions): ParsedPair 
     }
     const g = q.get('g')
     if (g !== undefined && g !== '') {
-      const url = cleanGatewayUrl(g, options.debug)
+      const url = cleanGatewayUrl(g)
       if (url === null) return fail('bad_gateway')
       input.gatewayUrl = url
     }
     const p = q.get('p')
     if (p !== undefined && p !== '') {
-      const pin = cleanPin(p)
+      const pin = cleanPins(p)
       if (pin === null) return fail('bad_pin')
       input.pin = pin
     }

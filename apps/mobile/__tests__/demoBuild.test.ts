@@ -21,6 +21,7 @@ describe('build-demo-apk.sh', () => {
     expect(r.stdout).toContain('-Pphotonvox.apiOrigin=http://10.10.0.80:8113')
     expect(r.stdout).toContain('-Pphotonvox.gatewayUrl=wss://10.10.0.60:8443/v1/device')
     expect(r.stdout).toContain('-Pphotonvox.gatewayPins=<1 pin(s)>')
+    expect(r.stdout).toContain('-PpvTargetSdk=36') // not 37: Android 17 would then ask for the local-network permission the app never requests
     expect(r.stdout).toContain('dist/photonvox-demo.apk')
     expect(r.stdout + r.stderr).not.toContain(PIN)
   })
@@ -37,6 +38,7 @@ describe('build-demo-apk.sh', () => {
     expect(r.status).toBe(0)
     expect(r.stdout).toContain('-Pphotonvox.apiOrigin=https://api.example')
     expect(r.stdout).toContain('<2 pin(s)>')
+    expect(run('--dry-run', '--pins', PIN, '--target-sdk', '37').stdout).toContain('-PpvTargetSdk=37')
   })
 
   test.each([
@@ -44,6 +46,7 @@ describe('build-demo-apk.sh', () => {
     [['--pins', PIN, '--gateway-url', 'ws://10.10.0.60:8443/v1/device'], 'wss://'],
     [['--pins', PIN, '--api-origin', 'ftp://x'], 'http(s)://host'],
     [['--pins', PIN, '--api-origin', 'http://10.10.0.80:8113/path'], 'no path'],
+    [['--pins', PIN, '--target-sdk', '35'], 'must be 36 or 37'],
     [['--bogus'], 'unknown option'],
   ])('%j is refused before anything is built', (args, message) => {
     const r = run('--dry-run', ...args)
@@ -56,5 +59,7 @@ describe('build-demo-apk.sh', () => {
     for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins', 'photonvox.gatewaySpkiPins']) expect(gradle).toContain(`"${p}"`)
     const script = readFileSync(SCRIPT, 'utf8')
     for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins']) expect(script).toContain(`-P${p}=`)
+    expect(script).toContain('"-PpvTargetSdk=$target"')
+    expect(readFileSync(join(__dirname, '../android/build.gradle'), 'utf8')).toContain('"pvTargetSdk"')
   })
 })

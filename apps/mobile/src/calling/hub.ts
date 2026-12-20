@@ -25,7 +25,7 @@ import { deviceKeyStore, keystoreKeyMaker, pvSocketTransport, routeDeviceState }
 import type { NativeBundle } from '../native/registry'
 import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, pushable, readPaired } from '../pairing/pair'
 import type { Line, Paired } from '../pairing/pair'
-import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
+import { INPUT_MESSAGES, parsePairInput, splitPins } from '../pairing/link'
 import { noticeLine } from './noticeText'
 import type { NetworkMonitor, NetworkState } from './network'
 import { routeConfig } from './routeConfig'
@@ -432,7 +432,7 @@ export class CallingHub {
 
   /** The pins for the gateway: the pairing's, with the build's and the developer settings'. */
   private pins(paired: Paired): string[] {
-    return [...new Set([...(paired.pin === undefined ? [] : [paired.pin]), ...(this.snap.config?.gatewaySpkiPins ?? [])])]
+    return [...new Set([...splitPins(paired.pin), ...(this.snap.config?.gatewaySpkiPins ?? [])])]
   }
 
   private async openSession(paired: Paired, alias: string): Promise<void> {

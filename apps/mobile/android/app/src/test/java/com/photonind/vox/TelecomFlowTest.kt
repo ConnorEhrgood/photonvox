@@ -264,7 +264,7 @@ class TelecomFlowTest {
   @Test
   fun aRealEmergencyNumberIsRefusedAndNeverGivenToTelecom() {
     val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
-    for (n in listOf("911", "933", "+112", "112", "999", " 911 ")) {
+    for (n in listOf("911", "933", "+911", " 911 ")) {
       assertThrows(TelecomController.EmergencyNumberRefused::class.java) { controller.startOutgoing(CallInfo("x$n", n, "")) }
       assertFalse(controller.registry.isKnown("x$n"))
     }
@@ -278,6 +278,26 @@ class TelecomFlowTest {
     // the label and an ordinary number still go through
     assertTrue(Recorder().also { m.startOutgoingCall(com.facebook.react.bridge.JavaOnlyMap.of("callId", "e3", "number", "emergency"), it) }.await().resolved)
     assertEquals(1, tm.allOutgoingCalls.size)
+  }
+
+  @Test
+  fun anExtensionThatLooksLikeAnEmergencyNumberIsRefusedOnlyWhenTheOsSaysSoAndOtherwisePlacedAsSip() {
+    val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
+    // 110, 118, 119 are valid extensions (route() sends them to the gateway). Whether the OS calls one an emergency number varies (the OS's own
+    // fallback list has them; a SIM's region replaces it), so the rule is: refused if and only if TelephonyManager.isEmergencyNumber says so.
+    var placed = 0
+    for (n in listOf("110", "118", "119", "205")) {
+      if (com.photonind.vox.device.DeviceReader(app).isEmergencyNumber(n)) {
+        assertThrows(TelecomController.EmergencyNumberRefused::class.java) { controller.startOutgoing(CallInfo("x$n", n, "")) }
+      } else {
+        assertTrue(controller.startOutgoing(CallInfo("x$n", n, "")))
+        placed++
+      }
+    }
+    assertTrue("an ordinary extension is placed", placed >= 1)
+    assertEquals(placed, tm.allOutgoingCalls.size)
+    // never as tel:, which Telecom would read as an emergency number
+    assertTrue(tm.allOutgoingCalls.filter { it.address.schemeSpecificPart.startsWith("11") }.all { it.address.scheme == "sip" })
   }
 
   @Test

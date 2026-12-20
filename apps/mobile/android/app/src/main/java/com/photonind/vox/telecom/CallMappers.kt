@@ -53,12 +53,21 @@ object AudioRoutes {
 
 /** The address Telecom is given for a call, as (scheme, scheme-specific part). */
 object CallAddress {
-  /** Numbers the OS itself treats as emergency numbers (TelephonyManager.isEmergencyNumber has the live list; these are the fixed ones). */
-  private val EMERGENCY = setOf("911", "933", "112", "999", "000", "110", "118", "119", "08")
+  /**
+   * The emergency numbers this app refuses to place whatever the OS says: 911 (the PSAP) and 933 (the test line). Nothing else is refused by
+   * digits alone: 110, 118, 119, 112 and the like are also valid extensions (^[1-8][0-9]{1,4}$) that route() sends to the gateway as ordinary
+   * calls; where the OS calls one of them an emergency number (TelephonyManager.isEmergencyNumber), that decides.
+   */
+  private val REFUSED = setOf("911", "933")
+  /** Numbers that are never given to Telecom as `tel:` (it would hand them to the phone's emergency path): the refused two and the world's common ones. */
+  private val NEVER_TEL = REFUSED + setOf("112", "999", "000", "110", "118", "119", "08")
   private val DIALABLE = Regex("^[+*#0-9]+$")
   private val SIP_SAFE = Regex("[^A-Za-z0-9.+_-]")
 
-  fun looksEmergency(number: String): Boolean = number.trim().removePrefix("+") in EMERGENCY
+  private fun bare(number: String): String = number.trim().removePrefix("+")
+
+  /** 911 or 933, with or without a leading plus: refused whatever the OS says. */
+  fun looksEmergency(number: String): Boolean = bare(number) in REFUSED
 
   /**
    * What the app tells Telecom for an emergency call it carries itself over PhotonVox (the engine's voip911: a phone with no cellular
@@ -67,7 +76,7 @@ object CallAddress {
   const val EMERGENCY_LABEL = "emergency"
 
   /**
-   * True for a real emergency number (the fixed list, or what the OS says): PVTelecom.startOutgoingCall refuses it and never gives it to
+   * True for a real emergency number (911 or 933, or what the OS says; never an extension that merely looks like one): PVTelecom.startOutgoingCall refuses it and never gives it to
    * Telecom, whose placeCall would send it to the cellular network. On a phone with service the app hands it to the dialer
    * (PVDevice.openDialer); with none it arrives as [EMERGENCY_LABEL]. The label itself is allowed.
    */
@@ -80,7 +89,7 @@ object CallAddress {
    */
   fun of(number: String, osSaysEmergency: Boolean = false): Pair<String, String> {
     val n = number.trim().take(64)
-    if (n.isNotEmpty() && DIALABLE.matches(n) && !osSaysEmergency && !looksEmergency(n)) return "tel" to n
+    if (n.isNotEmpty() && DIALABLE.matches(n) && !osSaysEmergency && bare(n) !in NEVER_TEL) return "tel" to n
     val user = SIP_SAFE.replace(n, "_").ifEmpty { "anonymous" }
     return "sip" to "$user@photonvox.invalid"
   }

@@ -50,7 +50,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
         <Body sub testID="pair-server">
           {hostOf(config.apiOrigin) === ''
             ? 'No server is set. Open your admin\'s pairing link, or set one in Developer settings.'
-            : `Connected to ${hostOf(config.apiOrigin)}${hostOf(config.gatewayUrl) === '' ? '' : `, calls through ${hostOf(config.gatewayUrl)}`}`}
+            : `Will pair with ${hostOf(config.apiOrigin)}${hostOf(config.gatewayUrl) === '' ? '' : `, calls through ${hostOf(config.gatewayUrl)}`}`}
         </Body>
       )}
       {snap.banner !== undefined && <Banner tone="warn">{snap.banner.text}</Banner>}

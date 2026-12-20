@@ -100,7 +100,7 @@ describe('pairDevice', () => {
 
   test('a link\'s gateway URL is honored in a debug build only; a release build dials the gateway vox-api names', async () => {
     const dbg = rig({ status: 201, json: answer() }, true)
-    expect((await pairDevice(dbg.deps, { code: 'ABCD2345', gatewayUrl: 'ws://10.0.0.5:8443/v1/device' })).gatewayUrl).toBe('ws://10.0.0.5:8443/v1/device')
+    expect((await pairDevice(dbg.deps, { code: 'ABCD2345', gatewayUrl: 'wss://10.0.0.5:8443/v1/device' })).gatewayUrl).toBe('wss://10.0.0.5:8443/v1/device')
     const rel = rig({ status: 201, json: answer() }, false)
     expect((await pairDevice(rel.deps, { code: 'ABCD2345', gatewayUrl: 'wss://evil.example/v1/device' })).gatewayUrl).toBe('wss://gw.example/v1/device')
   })
@@ -178,14 +178,16 @@ describe('pairDevice', () => {
 
 describe('readAnswer', () => {
   test('refuses ids that are not UUIDs, a gateway that is not wss, and a line without its strings', () => {
-    expect(() => readAnswer(answer({ device_id: 'nope' }), false)).toThrow(PairError)
-    expect(() => readAnswer(answer({ tenant_id: 5 }), false)).toThrow(PairError)
-    expect(() => readAnswer(answer({ gateway_url: 'http://gw' }), false)).toThrow(PairError)
-    expect(() => readAnswer(answer({ gateway_url: 7 }), false)).toThrow(PairError)
-    expect(() => readAnswer(answer({ line: { user: 'a' } }), false)).toThrow(PairError)
-    expect(() => readAnswer(answer({ line: null }), false)).toThrow(PairError)
-    expect(() => readAnswer(null, false)).toThrow(PairError)
-    expect(readAnswer(answer({ gateway_url: undefined }), false).gatewayUrl).toBeNull()
+    expect(() => readAnswer(answer({ device_id: 'nope' }))).toThrow(PairError)
+    expect(() => readAnswer(answer({ tenant_id: 5 }))).toThrow(PairError)
+    expect(() => readAnswer(answer({ gateway_url: 'http://gw' }))).toThrow(PairError)
+    // a plain ws gateway can never connect (the connect string is signed for wss only), in every build
+    expect(() => readAnswer(answer({ gateway_url: 'ws://10.10.0.60:8080/v1/device' }))).toThrow(PairError)
+    expect(() => readAnswer(answer({ gateway_url: 7 }))).toThrow(PairError)
+    expect(() => readAnswer(answer({ line: { user: 'a' } }))).toThrow(PairError)
+    expect(() => readAnswer(answer({ line: null }))).toThrow(PairError)
+    expect(() => readAnswer(null)).toThrow(PairError)
+    expect(readAnswer(answer({ gateway_url: undefined })).gatewayUrl).toBeNull()
   })
 })
 

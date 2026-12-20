@@ -12,7 +12,7 @@ contract that four lanes then build on in parallel. The design it implements is 
 
 | Area | What |
 |---|---|
-| Pairing | Scan the admin's QR code or open its link (`photonvox://pair?...`, section 10), or type the code (the web link `https://<web origin>/pair#<CODE>` also works; only the configured web origin is accepted); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
+| Pairing | Scan the admin's QR code or open its link (`photonvox://pair?...`, section 10), or type the code (the web link `https://<web origin>/pair#<CODE>` also works, from any https host: only its code is used and vox-api checks it); `POST /devices/v1/pair` with the device key's proof (A1-PLAN §7.3). The key is made in the Android Keystore (`PVKeystore`) and never leaves it |
 | Connected | While the app is open, **or while the foreground service keeps the socket up** ("stay connected" demo mode, below) |
 | Calls | Place and receive calls through the system **Telecom** framework (self-managed `ConnectionService`): the incoming-call notification with a full-screen intent on the lock screen, audio focus, Bluetooth, the system's call arbitration |
 | In a call | Hold, mute, speaker/earpiece/Bluetooth, DTMF, blind and attended transfer, park and pick up, call waiting (the engine's rules) |
@@ -248,16 +248,14 @@ cd android && ./gradlew assembleDebug \
 # -> apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 Install: copy the APK to the phone (or `adb install -r`), allow "install unknown apps" for the app that opens it, open PhotonVox. On
-first run grant microphone and notifications, "use full-screen notifications", and exempt PhotonVox from battery optimization. The demo
+first run grant microphone and notifications, "use full-screen notifications", and exempt PhotonVox from battery optimization. If a pairing or the connection fails on an Android 17 phone, check Settings > Apps > PhotonVox > Permissions > Nearby devices (local network): allow. The demo
 values can also be typed on the phone in Developer settings. The first build downloads Gradle, the NDK (27.1), React Native's and
 react-native-webrtc's artifacts (a few GB); later builds are quick and work offline. Pin for the self-signed staging gateway:
 `openssl s_client -connect <host>:443 </dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`.
 
 **The demo APK** (staging gateway and the dev vox-api on the LAN): `apps/mobile/scripts/build-demo-apk.sh [--api-origin URL] [--gateway-url URL] [--pins PIN[,PIN]]`.
 The defaults are `http://10.10.0.80:8113`, `wss://10.10.0.60:8443/v1/device` and the pin in `~/.config/photonvox/gateway-10.10.0.60.pin` (public). It runs
-`assembleDebug` with `-Pphotonvox.apiOrigin`, `-Pphotonvox.gatewayUrl` and `-Pphotonvox.gatewayPins` (the same as `gatewaySpkiPins`), uses the toolchain of
-section 5, and prints the APK's path, size and sha256 and nothing else (no pin, no key). The pairing screen says `Connected to <host>` (the API's), so what
-the phone will talk to is visible before pairing. A debug build allows the plain `http` API origin; a release build never does.
+`assembleDebug` with `-Pphotonvox.apiOrigin`, `-Pphotonvox.gatewayUrl` and `-Pphotonvox.gatewayPins` (the same as `gatewaySpkiPins`), uses the toolchain of section 5, targets SDK 36 (`--target-sdk 37` overrides; an app that targets 37 must hold ACCESS_LOCAL_NETWORK on Android 17 to reach a LAN host, and nothing here requests it), and prints the APK's path, size and sha256 and nothing else (no pin, no key). The pairing screen says `Will pair with <host>` (the API's), so what the phone will talk to is visible before pairing (it only echoes the configuration). A debug build allows the plain `http` API origin; a release build never does.
 
 ## 7. Rules for every lane
 
@@ -273,7 +271,7 @@ Nothing blocks the demo on Firebase or the stores. For **the demo** Connor needs
    code** from the staging web app for a phone user linked to a person, on an instance that has a gateway (CT 610 is).
 2. **A phone:** Android 8.0 or newer (14 or newer is the case we design for), "install unknown apps" allowed, a SIM or not, on a network that
    reaches the gateway.
-3. **A decision:** `targetSdk` 37 (as built) or 36 (the conservative fallback) for the demo APK.
+3. **A decision:** `targetSdk` 37 (as built) or 36 for the demo APK: the demo script builds 36 (section 6); 37 needs a runtime local-network request first.
 
 To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 22), and later to ship:
 
@@ -298,7 +296,7 @@ Every stub is replaced; names, `@ReactMethod` lists and events are unchanged (co
   rejects `store_error` and keeps the entry (a bad tag or a permanently lost key drops it). EncryptedSharedPreferences is not used.
 - **PVSocket.** OkHttp 4.12. Pins (`sha256/` prefix tolerated): `PinnedTrustManager` accepts a pinned leaf, else a chain signed link by link
   (each by a CA, in its dates) up to a pinned certificate; no host-name check; an expired pinned certificate is refused (renew the staging one
-  first). `ws://` only in debug builds. Subprotocols build `Sec-WebSocket-Protocol`; JS cannot set Host, Upgrade, Sec-WebSocket-* headers. Ping
+  first). `ws://` only in debug builds (the app itself dials `wss://` only: the calling core signs the connect string for wss, so `link.ts` and the pair answer refuse ws in every build). Subprotocols build `Sec-WebSocket-Protocol`; JS cannot set Host, Upgrade, Sec-WebSocket-* headers. Ping
   20 s. `close` is emitted once and last; the app's own close code is reported. Rejects `bad_url`, `insecure_url`, `bad_pin`, `bad_header`,
   `not_open`. Tested against MockWebServer over TLS (pins, forged chains behind a public pinned certificate, system trust, both closes).
 - **PVTelecom.** Self-managed account (`tel:` and `sip:`); `TelecomController` owns calls by id (a push-reported call and the same call from JS
@@ -307,7 +305,7 @@ Every stub is replaced; names, `@ReactMethod` lists and events are unchanged (co
   MainActivity with a per-call token (it is exported: a forged intent answers nothing), Decline is a receiver; a new process cancels the
   notifications it does not know. An answered call JS does not take (`setActive`/`endCall`) in 30 s ends as `error`. **Mute:**
   `setMuted` only records it; the media lane mutes the track. **Audio:** the legacy `CallAudioState` API; a route set before a call is applied
-  at `setActive`. **Emergency numbers** are given to Telecom as `sip:911@photonvox.invalid`, never `tel:911` (Telecom cannot send them cellular).
+  at `setActive`. **Emergency numbers** never reach Telecom as `tel:` (section 12); a real 911 or 933 is refused.
 - **PVForeground.** `PhotonForegroundService` (`microphone|phoneCall`) runs while a call exists or "stay connected" is on. It tries both types and
   falls back to `phoneCall` alone (Android 14 refuses `microphone` from the background or without RECORD_AUDIO); `setActive` starts it again so
   it can take the microphone once the app is in front. If the system refuses every type it stops and releases "stay connected" (`start` has
@@ -334,11 +332,12 @@ photonvox://pair?c=<code>&a=<API origin>&g=<gateway device URL>[&p=<pins>]
 ```
 - **Keys, exactly:** `c` the bare code (8 characters, no hyphen; the app also takes it typed with one, in any case), `a` the origin a phone reaches vox-api at
   (`API_URL`, else the origin the admin's request came to), `g` the line's gateway device URL (`wss://host[:port]/v1/device`, from the instance's `set-gateway`),
-  `p` only when `GATEWAY_PINS` lists that gateway: one or more standard-base64 SPKI SHA-256 pins, comma separated (the form `PVSecureStore` `gateway_pins`
-  and `gatewaySpkiPins` hold). No other key; an unknown one is ignored.
+  `p` only when `GATEWAY_PINS` lists that gateway: one or more standard-base64 SPKI SHA-256 pins, comma separated (key rotation; the app keeps up to 4, all
+  of them pin the socket; the form `PVSecureStore` `gateway_pins` and `gatewaySpkiPins` hold). No other key; an unknown one is ignored.
 - **Parsing:** every value is percent-encoded (`%2B` for the `+` of a base64 pin: a parser that turns `+` into a space is wrong); decode each value once.
-  A link without `c`, `a` or `g`, or whose `a` is not `http(s)://host[:port]` or whose `g` is not `wss://`, is refused with no network call. The pairing then
-  is `POST <a>/devices/v1/pair` (A1-PLAN 7.3) with the pins from `p` used for the socket to `g` (no `p`: system roots). A plain `http` `a` works in debug builds only (section 4).
+  A link without `c` (the only required key), or whose `a` is not `http(s)://host[:port]`, whose `g` is not `wss://` (`ws://` never) or whose `p` holds a bad pin,
+  is refused with no network call. The pairing then is `POST <a>/devices/v1/pair` (A1-PLAN 7.3). The socket to `g` is pinned with the pins from `p` plus the build's
+  baked ones (`gatewaySpkiPins`) and the developer settings'; only with none at all are system roots and the host name used. A plain `http` `a` works in debug builds only (section 4).
 - **A link that arrives by intent** (a tapped or pasted link, as opposed to a scan made in the app's own scanner) is untrusted: any web page or app can fire one naming a
   server of its own. The app never pairs on open. It first shows the API host (`a`) and the gateway host (`g`) and asks the user to confirm; only then does it POST to
   `/devices/v1/pair`. The intent filter is narrow: scheme `photonvox`, host `pair`, no wildcard host. (A scan in the app's own scanner is the user's own act, but the
@@ -382,7 +381,7 @@ up (`signOut()` answers `false`; Settings says why). Recents never offers a call
 and the link's own host is never used) or the app link. The app link reaches the app as a VIEW intent through the manifest's
 `photonvox://pair` filter (section 12), or is pasted. A QR code carries the same link:
 
-    photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=SPKI_PIN        values percent-encoded; only c is required
+    photonvox://pair?c=CODE&a=API_ORIGIN&g=GATEWAY_URL&p=PIN[,PIN]        values percent-encoded; only c is required
 
 **A link is outside input and decides nothing by itself.** It is put in the field, the screen says which server the code would go to ("This pairs
 the phone with ..."), and nothing is sent until the person taps Pair (a paired phone shows the link's server in Settings before "Use the link"
@@ -392,7 +391,7 @@ honors `a`, `g` and `p` freely, for a demo or dev stack. A demo build therefore 
 code, and the gateway pin comes from the build or from a link.
 
 `a` is vox-api's origin (https; http only in debug builds; in a release build it must equal the configured one), `g` the gateway's wss URL (honored in **debug builds only**; a release build dials
-the gateway vox-api names, D9), `p` the gateway certificate's base64 SHA-256 SPKI pin. The app makes a Keystore key (`pv-device-...`), signs the
+the gateway vox-api names, D9), `p` the gateway certificate's base64 SHA-256 SPKI pin(s). The app makes a Keystore key (`pv-device-...`), signs the
 pair string, `POST {origin}/devices/v1/pair` `{code, public_key, key_alg: 'ES256', platform: 'android', model, app_version, label, proof: {t, sig}}`
 and keeps the answer `{device_id, tenant_id, gateway_url, line}`: `device_id`, `tenant_id`, `user_key`, `api_origin`, `gateway_url`, `pin` in
 PVSecureStore (SECURE_KEYS), the device record `device:<tenant>:<user>` (alias), and `line` and `stay_connected`. Any failure deletes the key again.
@@ -441,7 +440,7 @@ and **paste**: confirm early media on staging; there is no paste button (no clip
   (the screen locked) the app returns to the call screen. People, Recents and Settings are never shown over the keyguard.
 - **Emergency over PhotonVox (voip911).** `route()` hands a number on a phone with cellular service to the dialer (`openDialer`, ACTION_DIAL), and that path never reaches
   Telecom. Only a phone with no service places it itself: the hub tells Telecom `number: 'emergency'`; Kotlin gives Telecom `sip:emergency@photonvox.invalid` for the self-managed
-  account (never `tel:`), and `startOutgoingCall` rejects `emergency_number` for a real emergency number (the fixed list or what the OS says), placing nothing.
+  account (never `tel:`), and `startOutgoingCall` rejects `emergency_number` for 911, 933 or what the OS says (`isEmergencyNumber`), placing nothing; an extension such as 110, 118 or 119 is an ordinary call (as `sip:`).
 - **Ringback.** The engine's tone `ringback` (outgoing call ringing, no early media) is played through `PVTelecom.setRingback(on)` (`ToneGenerator`, `TONE_SUP_RINGTONE`, voice-call stream,
   so it follows the route) and stopped on answer, early media, end, sign-out and by Kotlin at `setActive` and when no call is left. An emergency handoff plays nothing.
 - **Validation errors.** vox-api's 422 on `/devices/v1/*` never names an `input`, and nor does any 422 about a secret field (token, code, sig, password...) or a whole object.

@@ -48,6 +48,16 @@ describe('pairing', () => {
     expect(h.gw.refused).toEqual([])
   })
 
+  test('a pairing link with two pins (key rotation) gives the socket both', async () => {
+    const a = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
+    const b = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210+/ZyXwV='
+    const h = await harness({ paired: false })
+    await h.pair(`photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://api2.vox.example')}&p=${encodeURIComponent(`${a},${b}`)}`)
+    await h.clock.advance(10)
+    expect(h.b.fake.sockets.get(1)?.spkiPinsBase64).toEqual([a, b])
+    expect(h.b.fake.store.get(SECURE_KEYS.pin)).toBe(`${a},${b}`)
+  })
+
   test('a pairing link sets the gateway pin for the socket; the pairing keeps its api origin', async () => {
     const pin = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
     const h = await harness({ paired: false })

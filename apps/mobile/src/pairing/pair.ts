@@ -103,7 +103,7 @@ const isString = (v: unknown): v is string => typeof v === 'string'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
 /** The 201 body, checked: ids in UUID form, a wss gateway, the line's three strings. */
-export function readAnswer(body: unknown, debug: boolean): { deviceId: string; tenantId: string; gatewayUrl: string | null; line: Line } {
+export function readAnswer(body: unknown): { deviceId: string; tenantId: string; gatewayUrl: string | null; line: Line } {
   const b = body as Record<string, unknown> | null
   const line = (b?.line ?? null) as Record<string, unknown> | null
   if (
@@ -114,7 +114,7 @@ export function readAnswer(body: unknown, debug: boolean): { deviceId: string; t
   }
   let gatewayUrl: string | null = null
   if (b.gateway_url !== null && b.gateway_url !== undefined) {
-    gatewayUrl = isString(b.gateway_url) ? cleanGatewayUrl(b.gateway_url, debug) : null
+    gatewayUrl = isString(b.gateway_url) ? cleanGatewayUrl(b.gateway_url) : null
     if (gatewayUrl === null) throw new PairError('bad_answer', PAIR_MESSAGES.bad_answer)
   }
   return { deviceId: b.device_id, tenantId: b.tenant_id, gatewayUrl, line: { user: line.user, extension: line.extension, name: line.name } }
@@ -187,7 +187,7 @@ export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired>
       const r = refusal(json)
       throw new PairError('refused', r.detail !== '' ? r.detail : PAIR_MESSAGES.refused)
     }
-    const answer = readAnswer(json, d.debug)
+    const answer = readAnswer(json)
     // A link's gateway URL is for demos and dev stacks (debug builds); a release build dials the one vox-api names (D9).
     const gatewayUrl = (d.debug ? input.gatewayUrl : undefined) ?? answer.gatewayUrl
     if (gatewayUrl === null || gatewayUrl === undefined) throw new PairError('no_gateway', PAIR_MESSAGES.no_gateway)
