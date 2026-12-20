@@ -1474,6 +1474,7 @@ Each action is written in the same transaction, in the house form.
 | `device.enrolled` | the person | `app_device` | user_key, platform, label, key hint (first 8 of `key_sha256`) |
 | `device.paired` | `actor_id=None`, `actor_source="device"`, label `paired device` | `app_device` | user_key, platform, pairing code id |
 | `pairing_code.made` / `pairing_code.canceled` | admin | `pairing_code` | user_key, expires_at, hint |
+| `device.push_updated` | `actor_id=None`, `actor_source="device"`, label `device` (A3: the device set a new push token itself; [A3-PUSH.md](A3-PUSH.md)) | `app_device` | user_key, kind (never the token) |
 | `device.signed_out` | the person | `app_device` | |
 | `device.revoked` | admin, staff (`platform`) or system (`directory`, `publish`, `system`) | `app_device` | reason |
 | `instance.gateway_set` / `instance.gateway_off` | OPERATOR or staff | `pbx_instance` | admin_url, device_url |
