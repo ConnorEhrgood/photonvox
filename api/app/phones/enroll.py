@@ -524,11 +524,10 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     retire.inherit(db, e, phone)        # a Remove again (a new enrollment) goes on from the reset an earlier one already asked for
     done: List[str] = list(e.steps or [])
 
-    def mark(step: str) -> None:
-        if step not in done:
-            done.append(step)
-            e.steps = list(done)
-            db.commit()      # recorded at once: a later failure must not forget what GDMS and the engine now hold
+    def mark(step: str) -> None:     # (every step is run only when it is not recorded yet)
+        done.append(step)
+        e.steps = list(done)
+        db.commit()      # recorded at once: a later failure must not forget what GDMS and the engine now hold
 
     ps = db.get(PhoneSystem, phone.phone_system_id)
     if e.with_user:                 # re-checked here, not trusted from the request: what the removal is allowed to take, at the moment it takes it
@@ -558,9 +557,10 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
             raise StepFailed(f"gdms_{code}", errors.plain(code))
         mark("device_deleted")
-    if e.with_user:
+    if e.with_user and "account_deleted" not in done:
         _delete_account(db, client, conn, ps, phone)
         mark("account_deleted")
+    if e.with_user and "records" not in done:
         for label in (f"extension:{extension}", f"voicemail:{extension}"):
             secret = db.get(EngineSecret, (ps.id, label))
             if secret is not None:
