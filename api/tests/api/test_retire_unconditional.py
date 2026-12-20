@@ -83,10 +83,11 @@ def rename(eng, old, new):
 
 
 def untouched(client, world, ada, eng, gdms):
-    """The removal went as far as the credential step and no further: the reset was asked for once and the device deleted once."""
+    """The removal went as far as the credential step and no further: the reset was asked for once, and the device is still in GDMS (it is deleted only after the
+    credential and the wait for the reset)."""
     got = card(client, f"/tenants/{world.a}", ada)
-    assert got["state"] == "ready" and got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted"]
-    assert ops(gdms).count("task/add") == 1 and ops(gdms).count("device/delete") == 1 and "sip/account/delete" not in ops(gdms)
+    assert got["state"] == "ready" and got["enrollment"]["steps"] == ["reset_requested"]
+    assert ops(gdms).count("task/add") == 1 and "device/delete" not in ops(gdms) and "sip/account/delete" not in ops(gdms) and gdms.devices
     return got
 
 
@@ -122,7 +123,7 @@ def test_a_removal_with_no_read_function_and_no_held_password_still_rotates(clie
     assert new != old and len(new) == 24 and new.isalnum() and new == stored_password(world)           # PhotonVox records the password it wrote
     assert agent.calls.count("cache") >= 1 and gdms.accounts == {} and gdms.was_reset(MAC) and gdms.held(MAC) is None
     got = card(client, base, ada)
-    assert got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "credential_done", "gdms_account_removed"]
+    assert got["enrollment"]["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
     assert got["enrollment"]["result"]["credential"]["code"] == "rotated" and rotations() == [("forgotten", ["engine_changed"], "", "")]       # no old password kept
     assert old not in json.dumps([got, last_removal().result]) and new not in json.dumps([got, last_removal().result])
 
@@ -362,7 +363,7 @@ def test_an_engine_that_cannot_be_reached_at_all_wrote_nothing_and_leaves_no_rec
 
 
 def test_the_removal_of_207_that_stopped_before_the_credential_is_finished_by_remove_again(client, world, ada, gdms, eng, agent):
-    """Production, 2026-12-17: the reset was asked for, the device deleted, and the credential not done. Remove again: the password changes, GDMS is asked for nothing again."""
+    """Production, 2026-12-17: the credential step stopped (then after the device was deleted; now before it: the device stays in GDMS until the reset has ended). Remove again: the password changes, the reset is not asked for again, the device is deleted once."""
     base = f"/tenants/{world.a}"
     old = engine_password(eng)
 
@@ -375,7 +376,7 @@ def test_the_removal_of_207_that_stopped_before_the_credential_is_finished_by_re
     client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (eng, agent))
     finished(client, world, ada, eng, gdms)
     first, second = removals()
-    assert first.state == "failed" and second.state == "done" and second.steps[:3] == ["reset_requested", "reset_checked", "device_deleted"]
+    assert first.state == "failed" and second.state == "done" and second.steps[:4] == ["reset_requested", "credential_done", "reset_checked", "device_deleted"]
     assert second.result["reset"]["task_id"] == first.result["reset"]["task_id"] and second.result["credential"]["code"] == "rotated"
     assert engine_password(eng) not in (old, HAND) and engine_password(eng) == stored_password(world) and gdms.accounts == {}
 

@@ -19,7 +19,7 @@ import { chromium } from 'playwright-core'
 import { dashboardFixtures } from './fixtures/dashboard.mjs'
 import { alertFixtures } from './fixtures/alerts.mjs'
 import { phoneFixtures } from './fixtures/phones.mjs'
-import { phonesAddFixtures, phonesConvertedFixtures, phonesRemoveFixtures } from './fixtures/phones-add.mjs'
+import { phonesAddFixtures, phonesConvertedFixtures, phonesRemoveFixtures, phonesRemovingFixtures } from './fixtures/phones-add.mjs'
 import { customerFixtures } from './fixtures/customers.mjs'
 import { consoleFixtures } from './fixtures/console.mjs'
 import { usersFlowFixtures } from './fixtures/users-flow.mjs'
@@ -185,6 +185,7 @@ const PAGES = [
   { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   ['phones-taken-over', '/org/cedar-works/phones', 'owner', [], {}, { ...ADD, '/tenants/t1/phones': [200, ADD.LIST[1]] }],
   // Hickory after one phone is converted (hickory/normal-tenant): the page with an adopted phone (why, and what to do), a converted phone (a normal phone), and the elevator's safety line; and Remove on the converted one.
+  ['phones-removing', '/org/cedar-works/phones', 'owner', [], {}, phonesRemovingFixtures()],       // the wait for the reset (2026-12-20): "Removing: resetting the phone, up to 5 minutes", the time so far, the password already changed
   ['phones-normal-tenant', '/org/cedar-works/phones', 'owner', [], {}, phonesConvertedFixtures()],
   ['phones-normal-tenant-remove', '/org/cedar-works/phones', 'owner', [['clicklast', 'button', 'Remove']], {}, phonesConvertedFixtures()],
   // The same removal from the Add page's card (its buttons are as tall as the page's others on a phone), and the result there.

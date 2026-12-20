@@ -47,6 +47,8 @@
 .pv-console-reads { margin: 0.25rem 0 0.75rem; padding-left: 1.25rem; }
 
 /* The setup wizard: its steps as a short numbered line, fields side by side where there is room. */
+.pv-removing-badge .ph-badge { white-space: normal; }
+.pv-removing { display: block; margin-top: 0.25rem; color: var(--text-dim); }
 .pv-steps { display: flex; gap: 1rem; flex-wrap: wrap; margin: 0 0 0.75rem; padding: 0; list-style: none; font-size: 0.85rem; color: var(--text-dim); }
 .pv-steps [aria-current="step"] { color: var(--text); font-weight: 600; }
 .pv-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 0.75rem; }

@@ -128,20 +128,31 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     extension per run; never while a call is in progress on it; the Elevator
                                                                                     (an HT adapter, or a user named for what it is) only with --elevator.
                                                                                     Needs engine/live/gate-ext-password.sh applied. docs/DEPLOY.md, stage 2
-    gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run] [--reset-timeout <seconds>] [--no-reset] [--elevator]
+    gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run] [--reset-timeout <seconds>] [--no-reset] [--no-wait] [--elevator]
                                                                                     the phone removed as the Remove button does it: a phone PhotonVox
-                                                                                    enrolled is asked to factory reset first (waited for 45 s at most; never
-                                                                                    blocks), then deleted in GDMS, and the password it held stops working
-                                                                                    (a new one for the extension, or the extension goes with --with-user: only
-                                                                                    for a user that phone's enrollment added and nobody else uses; the user's
-                                                                                    published version, GDMS account and stored password go with it). An
-                                                                                    extension another phone shares, or that was there before PhotonVox,
+                                                                                    enrolled is asked to factory reset first, the password it held stops
+                                                                                    working AT ONCE (a new one for the extension, or the extension goes with
+                                                                                    --with-user: only for a user that phone's enrollment added and nobody
+                                                                                    else uses; the user's published version, GDMS account and stored password
+                                                                                    go with it), then the reset is WAITED for (up to 330 s, --reset-timeout
+                                                                                    5 to 330: until GDMS says the task finished, or it ends, or its 5-minute
+                                                                                    window has passed; an offline phone too, unless --no-wait), and only then
+                                                                                    the device is deleted in GDMS. The result says "(GDMS confirmed)" only
+                                                                                    for a finished task and records every status seen (result.reset.statuses).
+                                                                                    An extension another phone shares, or that was there before PhotonVox,
                                                                                     keeps its password and the result says so. An adopted phone is never
                                                                                     reset or re-keyed. --no-reset (an operator's escape for an emergency,
-                                                                                    not in the web app) skips the reset only. A safety line that was there
+                                                                                    not in the web app) skips the reset only; --no-wait does not wait for
+                                                                                    a phone that is offline (one look, then on). A safety line that was there
                                                                                     before PhotonVox (the Elevator's adapter, converted) is refused unless
                                                                                     --elevator says it is meant. --dry-run prints the plan and
                                                                                     changes nothing. Each step is safe to run again
+    gdms reset-probe <organization id> <MAC> [--dry-run] [--reset-timeout <seconds>] [--no-wait]
+                                                                                    the rehearsal's control: asks for a factory reset of ONE phone PhotonVox
+                                                                                    enrolled and KEEPS the device in GDMS; waits like a removal and prints every
+                                                                                    status seen with the seconds since the request. Removes nothing, changes
+                                                                                    no password. Never an adopted phone, one PhotonVox did not add, or a safety
+                                                                                    line. The phone restarts: use a spare one (docs/GDMS.md section 9)
     gdms adopt <organization id> <GDMS site id> <directory site id>                 read only toward GDMS: the devices in that GDMS site (and under
                                                                                     it) recorded as the organization's phones at that site, each on
                                                                                     the user whose extension is on its line 1; nothing is pushed to
@@ -653,7 +664,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
         json.dump(report, out, indent=1)
     elif args and args[0] == "manage-phones" and len(args) >= 2:
         return _manage_phones(s, args[1:], out, client_factory(creds), connect)
-    elif args and args[0] == "remove-phone" and len(args) >= 3:
+    elif args and args[0] in ("remove-phone", "reset-probe") and len(args) >= 3:
         from app.phones import operator, retire
         rest, wait = list(args[3:]), retire.RESET_WAIT_S
         if "--reset-timeout" in rest:
@@ -665,10 +676,15 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
             if not retire.RESET_WAIT_MIN <= wait <= retire.RESET_WAIT_MAX:
                 raise SystemExit(f"--reset-timeout is {retire.RESET_WAIT_MIN} to {retire.RESET_WAIT_MAX} seconds")
             del rest[at:at + 2]
-        if not set(rest) <= {"--with-user", "--dry-run", "--no-reset", "--elevator"}:
-            raise SystemExit("gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run] [--reset-timeout <seconds>] [--no-reset] [--elevator]")
-        report = operator.remove_phone(s, _ps(s, args[1]), args[2], "--with-user" in rest, "--dry-run" in rest, client_factory, connect,
-                                       no_reset="--no-reset" in rest, reset_wait_s=wait, elevator="--elevator" in rest)
+        if args[0] == "reset-probe":
+            if not set(rest) <= {"--dry-run", "--no-wait"}:
+                raise SystemExit("gdms reset-probe <organization id> <MAC> [--dry-run] [--reset-timeout <seconds>] [--no-wait]")
+            report = operator.reset_probe(s, _ps(s, args[1]), args[2], "--dry-run" in rest, client_factory, wait, "--no-wait" in rest)
+        else:
+            if not set(rest) <= {"--with-user", "--dry-run", "--no-reset", "--elevator", "--no-wait"}:
+                raise SystemExit("gdms remove-phone <organization id> <MAC> [--with-user] [--dry-run] [--reset-timeout <seconds>] [--no-reset] [--no-wait] [--elevator]")
+            report = operator.remove_phone(s, _ps(s, args[1]), args[2], "--with-user" in rest, "--dry-run" in rest, client_factory, connect,
+                                           no_reset="--no-reset" in rest, reset_wait_s=wait, elevator="--elevator" in rest, no_wait="--no-wait" in rest)
         json.dump(report, out, indent=1, default=str)
     elif args == ["off"]:
         s.delete(row)
@@ -677,8 +693,8 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
         s.commit()
         json.dump({"connected": False}, out)
     else:
-        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] [--reset-timeout <s>] [--no-reset] [--elevator] "
-                         "| manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--other-line-ready] | off")
+        raise SystemExit("gdms set | check | push <https://origin> | adopt <organization> <GDMS site> <site> | remove-phone <organization> <MAC> [--with-user] [--dry-run] [--reset-timeout <s>] [--no-reset] [--no-wait] [--elevator] "
+                         "| reset-probe <organization> <MAC> [--dry-run] [--reset-timeout <s>] [--no-wait] | manage-phones <organization> --extension <N> --dry-run|--apply|--undo|--finalize [--other-line-ready] | off")
     return 0
 
 

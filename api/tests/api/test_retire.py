@@ -63,6 +63,17 @@ def card(client, base, pid, who="tech"):
     return client.get(f"{base}/phones/{pid}", headers=auth(who)).json()
 
 
+def queue_removal(pid, **options):
+    """A removal queued as the Remove button queues it (the phone is `removing`), not yet run."""
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(pid))
+        p.state = "removing"
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech", result=dict(options))
+        s.add(e)
+        s.commit()
+        return e.id
+
+
 def ops(g):
     return [op for _m, op in g.calls if op != "oauth/token"]
 
@@ -94,14 +105,14 @@ def test_an_online_phone_is_reset_then_deleted_and_its_password_stops_working(cl
     assert new != old and len(new) == 24 and new.isalnum() and new == stored_password(world)
     assert any(o == "cache" for o in agent.calls) and (gdms.now_ms - before) < 20_000                  # it took a few seconds, not the whole wait
     # The new password is NOT put into GDMS (Connor, 2026-12-17): the user is dissociated instead, the account PhotonVox made is deleted, and nothing in GDMS holds
-    # either password. In order: the reset is asked for while the device exists; the device is deleted; only then the account.
+    # either password. In order: the reset is asked for while the device exists; the reset is followed to its end (task/list); the device is deleted; only then the account.
     assert gdms.accounts == {} and "sip/account/edit" not in ops(gdms)
     seen = ops(gdms)
-    assert seen.index("task/add") < seen.index("device/delete") < seen.index("sip/account/delete") == len(seen) - 1 - seen[::-1].index("sip/account/delete")
+    assert seen.index("task/add") < seen.index("task/list") < seen.index("device/delete") < seen.index("sip/account/delete") == len(seen) - 1 - seen[::-1].index("sip/account/delete")
     got = card(client, base, ada)
     assert got["state"] == "removed" and got["removal"] is None
-    assert got["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "credential_done", "gdms_account_removed"]
-    assert got["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset."},
+    assert got["enrollment"]["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert got["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset (GDMS confirmed)."},
                                            "credential": {"code": "rotated", "text": "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."}}
     with SystemSession() as s:
         (row,) = s.execute(select(PasswordRotation)).scalars().all()
@@ -130,42 +141,18 @@ def test_the_phone_added_again_gets_the_new_password_and_works(client, world, ad
         assert acct.origin == "created" and enroll.same_secret(acct.secret_hash, engine_password(eng))
 
 
-# ---- a phone that is offline, and the three things nobody knows ----
+# ---- a phone that is offline, and the three things nobody knows: tests/api/test_removal_order.py (the wait, the window, a phone that comes back) ----
 
-@pytest.mark.parametrize("applied_on_connect", [False, True])
-@pytest.mark.parametrize("delete_cancels", [True, False])
-def test_an_offline_phone_never_keeps_a_working_password_whatever_gdms_does_with_the_task(client, world, connected, gdms, eng, applied_on_connect, delete_cancels):
-    base = f"/tenants/{world.a}"
-    gdms.apply_pending_on_connect, gdms.delete_cancels_pending = applied_on_connect, delete_cancels
-    pid = add(client, base, site=world.a1, kind="user", user="u-ada-front").json()["id"]            # added, never plugged in: offline in GDMS
-    old = engine_password(eng)
-    gdms.devices[BARE]["held"] = {1: old}                                                           # (what it was given, as if it had been on once)
-    before = gdms.now_ms
-    assert remove(client, base, pid).status_code == 202
-    assert phone_row(pid).state == "removed" and gdms.now_ms - before < 5_000                      # an offline phone is looked at once: no 45 s wait
-    got = card(client, base, pid)["enrollment"]["result"]
-    assert got["reset"] == {"code": "requested", "text": rules.reset_words("requested", "offline")}
-    assert got["reset"]["text"].startswith("A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects.")
-    assert got["credential"]["code"] == "rotated"
-    # The phone is plugged in later, in the drawer: it is wiped only if GDMS keeps the task for it. Either way what it holds no longer works.
-    gdms.power_on(MAC)
-    gdms.advance(10)
-    assert gdms.was_reset(MAC) == (applied_on_connect and not delete_cancels)
-    held = gdms.held(MAC)
-    assert held in (None, old) and held != engine_password(eng) and gdms.accounts == {}
-
-
-def test_a_reset_that_does_not_finish_in_the_wait_is_requested_not_done_and_the_removal_goes_on(client, world, ada, gdms, eng):
+def test_a_reset_that_does_not_finish_is_requested_not_done_and_the_removal_goes_on(client, world, ada, gdms, eng):
     base = f"/tenants/{world.a}"
     gdms.fail_reset = True                                                                          # the task ends with status 4 and the phone is untouched
     old, before = engine_password(eng), gdms.now_ms
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
-    waited = (gdms.now_ms - before) / 1000
-    assert retire.RESET_WAIT_S - 2 <= waited <= retire.RESET_WAIT_S + 10                              # bounded: the wait, not more
+    assert (gdms.now_ms - before) / 1000 < 15                                                       # GDMS said the task is over: the wait is too
     result = last_removal().result
-    assert result["reset"]["code"] == "requested" and result["reset"]["why"] == "unconfirmed" and result["reset"]["task_status"] == 4
+    assert result["reset"]["code"] == "requested" and result["reset"]["why"] == "unconfirmed" and result["reset"]["task_status"] == 4 and result["reset"]["ended"] == "status"
     assert not gdms.was_reset(MAC) and gdms.held(MAC) == old and engine_password(eng) != old       # not wiped, and it holds a dead password
-    assert "has not confirmed" in card(client, base, ada)["enrollment"]["result"]["reset"]["text"]
+    assert card(client, base, ada)["enrollment"]["result"]["reset"]["text"].startswith("GDMS did not confirm the reset (status 4).")
 
 
 def test_a_phone_that_goes_offline_is_restarting_which_is_not_the_same_as_finished(client, world, ada, gdms):
@@ -349,7 +336,7 @@ def test_a_removal_that_already_changed_the_password_is_finished_without_changin
     with SystemSession() as s:                                  # stopped after the password was changed and its step recorded, before the phone was recorded removed
         p = s.get(Phone, uuid.UUID(ada))
         p.state = "removing"
-        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", steps=["reset_requested", "reset_checked", "device_deleted", "credential_done", "gdms_account_removed"],
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", steps=["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"],
                        result={"reset": {"code": "reset", "why": ""}, "credential": {"code": "rotated", "others": 0}, "account": {"code": "deleted"}})
         s.add(e)
         s.commit()
@@ -365,7 +352,7 @@ def test_a_removal_that_stopped_before_the_account_was_dealt_with_deletes_it_wit
     gdms.fail += [("sip/account/delete", "down")] * 3                                               # the client's three tries: the password is changed, the account stays for now
     assert remove(client, base, ada).status_code == 202
     got = last_removal()
-    assert phone_row(ada).state == "removing" and got.steps == ["reset_requested", "reset_checked", "device_deleted", "credential_done"] and got.attempts == 1
+    assert phone_row(ada).state == "removing" and got.steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted"] and got.attempts == 1
     changed = engine_password(eng)
     assert len(gdms.accounts) == 1 and gdms_password(gdms) != changed                               # the new password is not in GDMS, now or later
     with SystemSession() as s:
@@ -374,7 +361,7 @@ def test_a_removal_that_stopped_before_the_account_was_dealt_with_deletes_it_wit
         s.commit()
         assert enroll.run_due(s, factory, connect) == 1
     assert phone_row(ada).state == "removed" and engine_password(eng) == changed and gdms.accounts == {}
-    assert last_removal().steps[-2:] == ["credential_done", "gdms_account_removed"] and last_removal().result["account"] == {"code": "deleted"}
+    assert last_removal().steps[-2:] == ["device_deleted", "gdms_account_removed"] and last_removal().result["account"] == {"code": "deleted"}
     with SystemSession() as s:
         assert len(s.execute(select(PasswordRotation)).scalars().all()) == 1 and s.execute(select(GdmsSipAccount)).first() is None
 
@@ -408,7 +395,7 @@ def test_an_account_refused_in_the_batch_answer_is_kept_the_same_way_and_one_tha
     gdms.account_delete_refusals[account_id] = 50004                                                  # GDMS's own trouble, in the batch's answer: tried again, like any step
     assert remove(client, base, ada).status_code == 202
     got = last_removal()
-    assert phone_row(ada).state == "removing" and got.attempts == 1 and got.steps[-1] == "credential_done" and got.error_code == "retrying"
+    assert phone_row(ada).state == "removing" and got.attempts == 1 and got.steps[-1] == "device_deleted" and got.error_code == "retrying"
     changed = engine_password(eng)
     gdms.account_delete_refusals[account_id] = 31077                                                 # now a refusal that will not pass: recorded, the removal finishes
     with SystemSession() as s:
@@ -509,25 +496,24 @@ def test_what_the_card_promises_is_what_the_removal_does_whichever_account_gdms_
     assert card(client, base, ada)["enrollment"]["result"]["credential"]["code"] == "account_not_ours" and engine_password(eng) == old and len(gdms.accounts) == 1
 
 
-def test_a_phone_added_while_the_reset_is_waited_for_makes_the_extension_shared_and_nothing_is_changed_under_it(client, world, ada, gdms, eng, monkeypatch):
-    """Swapping a handset: Remove is pressed, and the new phone is added while the removal waits for the reset. Who else is on the extension is asked again when the
-    password would change, so the new phone's password is not taken away, and the result says the extension was shared."""
+def test_a_phone_added_while_the_reset_is_waited_for_is_refused_so_nothing_is_changed_under_it(client, world, ada, gdms, eng, monkeypatch):
+    """Swapping a handset: Remove is pressed, and the new phone is added while the removal waits for the reset. The device of the phone that is leaving is still in
+    GDMS then, holding the extension's account, and the new phone's account step would edit that account to the extension's new password, which GDMS pushes to the
+    phone that is leaving. So the new phone is refused until the removal has finished (409 `phone_leaving`: tests/api/test_removal_order.py has the page's view)."""
     base = f"/tenants/{world.a}"
     old = engine_password(eng)
-    added = []
+    got = []
     real = gdms.advance
 
     def advance(seconds):
-        if not added:
-            added.append(add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"])
-            gdms.power_on(MAC2)
+        if not got:
+            got.append(add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front"))
         real(seconds)
 
     monkeypatch.setattr(gdms, "advance", advance)
-    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed" and added
-    assert card(client, base, added[0])["state"] == "ready"
-    assert last_removal().result["credential"] == {"code": "shared", "others": 1} and "account" not in last_removal().result
-    assert engine_password(eng) == old == gdms_password(gdms) == gdms.held(MAC2) and "sip/account/delete" not in ops(gdms)       # the new phone registers
+    assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
+    assert got[0].status_code == 409 and got[0].json()["detail"]["code"] == "phone_leaving" and ops(gdms).count("device/add") == 1
+    assert last_removal().result["credential"] == {"code": "rotated", "others": 0} and engine_password(eng) != old and gdms.accounts == {}
 
 
 @pytest.mark.parametrize("how", ["heals", "refused", "down"])
@@ -540,8 +526,16 @@ def test_a_phone_added_in_the_instant_before_the_password_changes_gets_the_accou
     real = retire._rotate
 
     def rotate(*args, **kw):
+        # The route refuses a phone for a user whose phone is being removed (`phone_leaving`); the step still defends against one that got there another way (the
+        # operator's tools, a removal that stopped and was pressed again), so the removal is made to look, for a moment, as one that is not running.
+        with SystemSession() as s:
+            s.get(Phone, uuid.UUID(ada)).state = "ready"
+            s.commit()
         added.append(add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="user", user="u-ada-front").json()["id"])
         gdms.power_on(MAC2)
+        with SystemSession() as s:
+            s.get(Phone, uuid.UUID(ada)).state = "removing"
+            s.commit()
         if how == "refused":
             gdms.fail.append(("sip/account/edit", 31077))
         if how == "down":
@@ -554,7 +548,7 @@ def test_a_phone_added_in_the_instant_before_the_password_changes_gets_the_accou
     assert new != old and added and card(client, base, added[0])["state"] == "ready"
     if how == "down":                                                                               # GDMS unreachable: tried again like any step, nothing recorded yet
         got = last_removal()
-        assert phone_row(ada).state == "removing" and got.steps[-1] == "credential_done" and gdms.held(MAC2) == old
+        assert phone_row(ada).state == "removing" and got.steps[-1] == "device_deleted" and gdms.held(MAC2) == old
         with SystemSession() as s:
             s.get(Enrollment, got.id).next_try_at = enroll.utcnow()
             s.commit()
@@ -581,7 +575,7 @@ def test_a_removal_pressed_again_after_it_changed_the_password_is_not_judged_aga
             s.commit()
             enroll.run_due(s, factory, connect)
     gdms.fail.clear()
-    assert last_removal().state == "failed" and phone_row(ada).state == "ready" and last_removal().steps[-1] == "credential_done"
+    assert last_removal().state == "failed" and phone_row(ada).state == "ready" and last_removal().steps[-1] == "device_deleted"
     changed = engine_password(eng)
     assert changed != old
     other = second_phone(client, world, gdms)                                                        # a new phone for the same user: it edits the account to the new password
@@ -599,7 +593,7 @@ def test_a_removal_pressed_again_after_it_changed_the_password_is_not_judged_aga
 def test_a_removal_that_stopped_at_the_account_finds_a_record_that_is_no_longer_ours_and_leaves_the_account_alone(client, world, ada, gdms, eng, factory, connect):
     base = f"/tenants/{world.a}"
     gdms.fail += [("sip/account/delete", "down")] * 3
-    assert remove(client, base, ada).status_code == 202 and last_removal().steps[-1] == "credential_done"
+    assert remove(client, base, ada).status_code == 202 and last_removal().steps[-1] == "device_deleted"
     with SystemSession() as s:
         s.execute(text("update gdms_sip_account set origin = 'existing'"))
         s.get(Enrollment, last_removal().id).next_try_at = enroll.utcnow()
@@ -665,19 +659,19 @@ def test_the_operator_removes_a_phone_the_same_way_with_a_dry_run_and_two_option
     monkeypatch.setattr(operator, "WAIT_S", 0)
     old = engine_password(eng)
     plan = op(world, MAC, "--dry-run", connect=connect, factory=factory)
-    assert plan["refused"] is None and plan["credential"] == {"plan": "rotate", "others": 0} and "factory reset" in plan["would"][0] and "SIP password" in plan["would"][-2]
-    assert "in the engine only, whatever it holds now (no compare" in plan["would"][-2] and "compare-and-set" not in " ".join(plan["would"]) and "delete the GDMS SIP account PhotonVox made for 100" in plan["would"][-1]
-    assert "wait up to 45 s" in plan["would"][0] and engine_password(eng) == old and "task/add" not in ops(gdms)
+    assert plan["refused"] is None and plan["credential"] == {"plan": "rotate", "others": 0} and "factory reset" in plan["would"][0] and "SIP password" in plan["would"][1]
+    assert "in the engine only, whatever it holds now (no compare" in plan["would"][1] and "compare-and-set" not in " ".join(plan["would"]) and "delete the GDMS SIP account PhotonVox made for 100" in plan["would"][-1]
+    assert "wait for the reset to finish" in plan["would"][2] and "up to 330 s" in plan["would"][2] and engine_password(eng) == old and "task/add" not in ops(gdms)
     skipped = op(world, MAC, "--no-reset", "--dry-run", connect=connect, factory=factory)
-    assert "NOT reset" in skipped["would"][0] and "password still stops working" in skipped["would"][0]
-    gdms.fail_reset = True
+    assert "NOT reset" in skipped["would"][0] and "password still stops working" in skipped["would"][0] and not any("wait for the reset" in w for w in skipped["would"])
+    gdms.reset_latency_s = 100_000                                                                  # the task keeps running: only the operator's limit ends the wait
     before = gdms.now_ms
     done = op(world, BARE.lower(), "--reset-timeout", "12", connect=connect, factory=factory)
     assert done["state"] == "done" and done["phone_state"] == "removed" and 10 <= (gdms.now_ms - before) / 1000 <= 24
     assert done["result"]["reset"]["code"] == "requested" and done["result"]["credential"]["code"] == "rotated" and engine_password(eng) != old
     assert "Grandstream account was deleted" in done["result"]["credential"]["text"] and "gdms_account_removed" in done["steps"] and gdms.accounts == {}
     # --no-reset: the reset is not asked for, the password still stops working, and the choice is on the enrollment where a worker would find it.
-    gdms.fail_reset = False
+    gdms.reset_latency_s = 5
     gdms.reset_log.clear()
     tasks = ops(gdms).count("task/add")
     again = add(client, f"/tenants/{world.a}", site=world.a1, kind="user", user="u-ada-front").json()["id"]
@@ -695,7 +689,7 @@ def test_the_operators_dry_run_says_an_account_gdms_had_first_leaves_the_passwor
         s.get(GdmsSipAccount, (ps.id, "100", s.execute(select(GdmsSipAccount.connection_id)).scalar_one())).origin = "existing"
         s.commit()
     plan = op(world, MAC, "--dry-run", connect=connect, factory=factory)
-    assert plan["credential"]["plan"] == "account_not_ours" and "GDMS had its account before PhotonVox" in plan["would"][-1] and not any("delete the GDMS SIP account" in w for w in plan["would"])
+    assert plan["credential"]["plan"] == "account_not_ours" and "GDMS had its account before PhotonVox" in plan["would"][1] and not any("delete the GDMS SIP account" in w for w in plan["would"])
 
 
 def test_the_operators_dry_run_with_no_record_of_an_account_says_gdms_is_only_looked_at(client, world, ada, gdms, eng, factory, connect):
@@ -719,14 +713,19 @@ def test_an_online_phone_that_resets_at_once_ends_the_wait_at_once(client, world
     assert last_removal().result["reset"]["code"] == "reset" and gdms.now_ms - before < 4_000
 
 
-def test_the_waiting_looks_stop_at_the_bound_when_gdms_is_slow(client, world, ada, gdms, factory):
-    """A client whose own clock runs faster than its looks (each look costs 20 s): the wait ends at the bound, not after all the looks."""
-    gdms.fail_reset = True
+def test_the_waiting_looks_stop_at_the_bound_when_gdms_is_slow(client, world, ada, gdms, factory, connect):
+    """A client whose own clock runs faster than its looks (each look costs 20 s): the wait ends at the operator's bound, not after all the looks."""
+    gdms.reset_latency_s = 100_000                                                                  # the task keeps running: only the bound ends the wait
     slow = lambda creds: _Slow(factory(creds), gdms)                                                # noqa: E731
-    client.app.dependency_overrides[phone_routes.get_client_factory] = lambda: slow
-    assert remove(client, f"/tenants/{world.a}", ada).status_code == 202
+    with SystemSession() as s:
+        p = s.get(Phone, uuid.UUID(ada))
+        p.state = "removing"
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech", result={"reset_wait_s": 30})
+        s.add(e)
+        s.commit()
+        assert enroll.run_one(s, e.id, slow, connect) == "done"
     looks = ops(gdms).count("task/list")
-    assert 1 <= looks <= 3 and phone_row(ada).state == "removed"
+    assert 1 <= looks <= 3 and phone_row(ada).state == "removed" and last_removal().result["reset"]["ended"] == "timeout"
 
 
 class _Slow:
@@ -737,7 +736,7 @@ class _Slow:
 
     def __getattr__(self, name):
         attr = getattr(self._inner, name)
-        if name == "task_status":
+        if name == "task_row":
             def slow(task_id):
                 self._g.advance(20)
                 return attr(task_id)
@@ -749,7 +748,7 @@ class _Slow:
 
 def test_a_worker_tick_inside_the_reset_wait_does_not_run_the_removal_a_second_time(client, world, ada, gdms, eng, factory, connect):
     base = f"/tenants/{world.a}"
-    gdms.fail_reset = True                                                                          # the wait runs its whole 45 s
+    gdms.reset_latency_s = 100_000                                                                  # the wait runs its whole 45 s (the operator's limit below)
     ticks = []
 
     def tick(seconds):
@@ -758,9 +757,10 @@ def test_a_worker_tick_inside_the_reset_wait_does_not_run_the_removal_a_second_t
             ticks.append(enroll.run_due(s, factory, connect))                                       # the worker, every few seconds of the wait
 
     ticking = lambda creds: GdmsClient(creds, transport=gdms, clock=gdms.clock, sleep=tick)         # noqa: E731
-    client.app.dependency_overrides[phone_routes.get_client_factory] = lambda: ticking
     old = engine_password(eng)
-    assert remove(client, base, ada).status_code == 202
+    e = queue_removal(ada, reset_wait_s=45)
+    with SystemSession() as s:
+        assert enroll.run_one(s, e, ticking, connect) == "done"
     assert len(ticks) >= 10 and set(ticks) == {0}                                                   # nothing was due for the worker
     assert phone_row(ada).state == "removed" and ops(gdms).count("task/add") == 1 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
     with SystemSession() as s:
@@ -820,13 +820,14 @@ def test_two_presses_of_remove_at_once_are_one_removal(client, world, ada, gdms)
 
 # ---- the reset wait is bounded whatever a stored enrollment says ----
 
-@pytest.mark.parametrize("asked,low,high", [(99999, 290, 310), (1, 3, 6)])
+@pytest.mark.parametrize("asked,low,high", [(99999, 295, 320), (1, 5, 9), (None, 295, 320)])
 def test_the_reset_wait_is_clamped_to_what_the_operator_may_ask_for(client, world, ada, gdms, factory, connect, asked, low, high):
-    gdms.fail_reset = True
+    """99999 is the longest (330 s, and the task's own window of 300 s ends it first: it reads 4 then), 1 is the shortest (5 s), none is the default."""
+    gdms.reset_latency_s = 100_000
     with SystemSession() as s:
         p = s.get(Phone, uuid.UUID(ada))
         p.state = "removing"
-        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech", result={"reset_wait_s": asked})
+        e = Enrollment(tenant_id=p.tenant_id, phone_id=p.id, kind="remove", requested_by_label="tech", result={} if asked is None else {"reset_wait_s": asked})
         s.add(e)
         s.commit()
         before = gdms.now_ms

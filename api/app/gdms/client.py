@@ -23,7 +23,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 Transport = Callable[[str, str, Mapping[str, str], Optional[bytes], float], Tuple[int, Any]]
 PAGE = 50
 TASK_REBOOT, TASK_FACTORY_RESET = 1, 2      # task/add's taskType (reference: 1 reboot, 2 factory reset, 3 upgrade)
-TASK_FINISHED = 3                           # task/list's status for a finished task (seen for a reboot; the other values are undocumented)
+TASK_FINISHED = 3                           # task/list's status for a finished task (seen for a reboot; 2 and 4 were seen for a reset; the others are undocumented)
 TASK_PAGES = 10                             # a task is looked for in the first 10 pages (500 tasks); one not found reads as "not known", never as finished
 UNREADABLE_REFUSAL = 0                      # sip_account_delete's answer for a refusal whose message is not a number: not None (deleted), not a code GDMS has (none is 0)
 REFRESH_EARLY_S = 120          # a token is renewed this long before GDMS says it ends
@@ -216,18 +216,24 @@ class GdmsClient:
         data = self.call("POST", "task/add", self._org({"taskName": name[:64], "taskType": TASK_FACTORY_RESET, "macList": [colon(mac)], "execType": 1})) or {}
         return _int(data.get("taskId", data.get("id"))) if isinstance(data, dict) else None
 
-    def task_status(self, task_id: int) -> Optional[int]:
-        """The `status` of one task (`task/list`: rows `{id, taskType, status, startTime, endTime, orgId, name, creator}`, read on the real API 2026-12-17), or None
-        when the list does not hold it (gone, or older than the pages looked at). **3 is the only status seen so far (a finished reboot)**; every other value is
-        undocumented, so a caller treats 3 as "finished" and anything else as "not finished", never as a failure."""
+    def task_row(self, task_id: int) -> Optional[Dict[str, Any]]:
+        """One task's whole row from `task/list` (`{id, taskType, status, startTime, endTime, orgId, name, creator}`, read on the real API 2026-12-17; the times are
+        milliseconds), or None when the list does not hold it (gone, or older than the pages looked at)."""
         for page in range(1, TASK_PAGES + 1):
             data = self.call("POST", "task/list", self._org({"pageNum": page, "pageSize": PAGE})) or {}
             for row in data.get("result") or []:
                 if _int(row.get("id")) == task_id:
-                    return _int(row.get("status"))
+                    return dict(row)
             if page >= int(data.get("pages") or 1):
                 break
         return None
+
+    def task_status(self, task_id: int) -> Optional[int]:
+        """The `status` of one task, or None when the list does not hold it. **Read on the real API so far: 2 under way (a factory reset, inside its window), 3 finished
+        (a reboot), 4 (the same reset after its window, its device deleted meanwhile)**; every other value is undocumented, so a caller treats 3 as "finished", 0, 1 and
+        2 as "not over yet" and anything else as "over, not confirmed", never as a failure (app/phones/retire.py)."""
+        row = self.task_row(task_id)
+        return _int(row.get("status")) if row else None
 
     def device_add(self, mac: str, serial: str, site_id: int, name: str) -> None:
         """Add one device. A refusal for the device itself comes inside a successful answer (`errorDeviceList`): raised as its code."""

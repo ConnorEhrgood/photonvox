@@ -123,6 +123,8 @@ class Choice:
     user_leaving: bool = False      # the user is being removed with their phone (a removal with the user is queued or stopped)
     removal_pending: bool = False   # the user was taken off the Users page (out of the draft) and that is not published yet: the next publish deletes their extension
     address_unknown: bool = False   # the user's 911 calls show their own number and PhotonVox cannot name the address it is registered at
+    phone_leaving: bool = False     # a phone of this user is being removed now: its device stays in GDMS until its reset has ended, and a new phone's account step would edit the very
+                                    # account that device holds, putting the extension's new password into the phone that is leaving
 
 
 def enroll_refusal(f: Facts, mac_taken: bool, c: Choice, location_confirmed: bool) -> Optional[Refusal]:
@@ -144,6 +146,8 @@ def enroll_refusal(f: Facts, mac_taken: bool, c: Choice, location_confirmed: boo
                     "and silence it, so it is not added here. Ask Photon.")
         if c.user_leaving:
             return (409, "user_leaving", "This user is being removed together with their phone. Add a phone for them once that has finished, or choose another user.")
+        if c.phone_leaving:
+            return (409, "phone_leaving", "A phone for this user is still being removed (GDMS is resetting it, which can take up to 5 minutes). Add the new phone once that has finished.")
         if c.removal_pending:
             return (409, "user_removal_pending", "This user was removed on the Users page, and the removal is not published yet: the next publish takes their extension off the "
                     "phone system, and a phone on it would stop working. Choose another user.")
@@ -308,16 +312,27 @@ def with_account(plan: str, origin: str) -> str:
     return "account_not_ours" if plan == "rotate" and origin not in ("", "created") else plan
 
 
-def reset_words(code: str, why: str = "") -> str:
-    """The sentence for what happened to the phone's memory: `reset` (GDMS finished the task), `requested` (asked, not confirmed: `why` offline or
-    unconfirmed), or `not_reset` (`why`: refused, gone, not_enrolled, skipped)."""
+def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: str = "", changed: Optional[bool] = None) -> str:
+    """The sentence for what happened to the phone's memory (Connor, 2026-12-20: honest, never "reset" without GDMS's word). `code`: `reset` (GDMS says the task finished:
+    status 3, and only that), `requested` (asked, and GDMS did not confirm it: `why` offline or unconfirmed, `status` the last one read, `ended` how the wait ended), or
+    `not_reset` (`why`: refused, gone, not_enrolled, skipped). `changed`: whether the phone's password was changed (True: it cannot register, say so; False: it can, so
+    the phone has to be reset by hand; None: say nothing about it, as the operator's reset probe does, which changes no password)."""
     if code == "reset":
-        return "The phone was reset."
+        return "The phone was reset (GDMS confirmed)."
     if code == "requested":
-        if why == "offline":
-            return "A reset was requested but the phone is offline; GDMS may apply it when the phone reconnects. Reset it by hand if it goes anywhere else."
-        return ("A reset was requested but GDMS has not confirmed that the phone finished it; the phone may still be restarting. "
-                "Reset it by hand if it goes anywhere else.")
+        if ended in ("restarting", "untracked"):
+            what = ("GDMS did not say which task it made, so PhotonVox could not follow the reset"
+                    + (" (the phone did restart, as a reset makes it)." if ended == "restarting" else " (it saw nothing change)."))
+        elif ended == "skipped":
+            what = "The phone was offline when the reset was asked for, and the operator chose not to wait for it, so GDMS did not confirm it."
+        else:
+            seen = f"status {status}" if status is not None else "it showed no status"
+            what = ("The phone was offline when the reset was asked for. " if why == "offline" else "") + f"GDMS did not confirm the reset ({seen})."
+            if ended == "device_gone":
+                what += " The phone's device was no longer in GDMS."
+        if changed:
+            return f"{what} The phone's password was changed so it cannot register; reset it by hand before it goes anywhere else."
+        return f"{what} Reset it by hand before it goes anywhere else." if changed is False else what
     reasons = {"refused": "GDMS would not take the request",
                "gone": "GDMS no longer had the phone",
                "adopted": "this phone was adopted as it was set up, and PhotonVox never resets it",
@@ -329,11 +344,12 @@ def reset_words(code: str, why: str = "") -> str:
 
 def _kept(reset: str) -> str:
     """The end of every sentence where the password was not changed (shared, original, account_not_ours): a phone that holds a live password is only safe once
-    someone resets it by hand. A finished reset (`reset`) does not settle it: the device was still in GDMS, with its line, when the phone restarted, so the phone
-    may have loaded its settings again (docs/GDMS.md section 9 leaves that open). Nothing here says GDMS will wipe it later: the device is deleted."""
+    someone resets it by hand (the reset's own sentence says so when GDMS did not confirm it). A finished reset (`reset`) does not settle it: the device was still in
+    GDMS, with its line, when the phone restarted, so the phone may have loaded its settings again (docs/GDMS.md section 9 leaves that open). Nothing here says GDMS
+    will wipe it later: the device is deleted."""
     if reset == "reset":
         return "The phone was reset, but it may have loaded its settings again before it was removed. Reset it by hand to be sure."
-    return "The removed phone may still hold the password. Reset it by hand."
+    return "The removed phone may still hold the password."
 
 
 def _account_words(account: str) -> str:

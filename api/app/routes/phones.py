@@ -129,6 +129,12 @@ def _leaving(db: Session, ps: PhoneSystem, user_key: str) -> bool:
                              Enrollment.with_user.is_(True), Enrollment.state.in_(("queued", "failed")))).first() is not None
 
 
+def _phone_leaving(db: Session, ps: PhoneSystem, user_key: str) -> bool:
+    """A phone of this user is being removed now (its enrollment is still running): until the removal has finished its device stays in GDMS, holding the extension's account,
+    and a new phone's account step would edit that account to the extension's new password, which GDMS pushes to the phone that is leaving."""
+    return db.execute(select(Phone.id).where(Phone.phone_system_id == ps.id, Phone.user_key == user_key, Phone.state == "removing")).first() is not None
+
+
 def _refuse(r: Optional[rules.Refusal]) -> None:
     if r:
         raise HTTPException(r[0], {"code": r[1], "detail": r[2]})
@@ -158,7 +164,8 @@ def _view(p: Phone, doc: Optional[Document], enrollment: Optional[Enrollment] = 
                              "waiting_for_publish": enrollment.wait_version is not None and enrollment.state == "queued"
                              and not ({"published", "user_unpublished"} & set(enrollment.steps or [])),
                              "removal_stopped": enrollment.kind == "remove" and enrollment.state == "failed",
-                             "result": retire.words(enrollment.result or {}) if enrollment.kind == "remove" else {}}
+                             "result": retire.words(enrollment.result or {}) if enrollment.kind == "remove" else {},
+                             "progress": retire.progress(enrollment)}
     return out
 
 
@@ -362,14 +369,15 @@ def add_phone(body: EnrollIn, background: BackgroundTasks, ctx: Ctx = Depends(re
         taken = s.execute(select(Phone.id).where(Phone.mac == mac, Phone.state != "removed")).first() is not None
     a = body.assign
     u = f.doc.users.get(a.user) if (f.doc is not None and a.user) else None
-    address, own, safety, leaving, pending = f.address, "", False, False, False
+    address, own, safety, leaving, pending, going = f.address, "", False, False, False, False
     if u is not None and f.ps is not None:
         address, own = _user_emergency(db, f, u)
         models = [m or "" for (m,) in db.execute(select(Phone.model).where(Phone.phone_system_id == f.ps.id, Phone.user_key == a.user, Phone.state != "removed")).all()]
-        safety, leaving = rules.is_safety(u.name, models), _leaving(db, f.ps, a.user)
+        safety, leaving, going = rules.is_safety(u.name, models), _leaving(db, f.ps, a.user), _phone_leaving(db, f.ps, a.user)
         pending = a.user not in (f.ps.draft.get("users") or {})       # taken off the Users page, and not published yet: the next publish deletes their extension
     choice = rules.Choice(kind=a.kind, user_exists=u is not None, user_site_matches=u is not None and u.site == str(body.site_id),
-                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, removal_pending=pending, address_unknown=bool(own) and not address)
+                          can_build=ctx.can(BUILD, body.site_id), safety_user=safety, user_leaving=leaving, removal_pending=pending, address_unknown=bool(own) and not address,
+                          phone_leaving=going)
     _refuse(rules.enroll_refusal(f.facts, taken, choice, body.location_confirmed))
     key, ext, wait = (a.user, u.extension, None) if a.kind == "user" else (None, None, None)
     if a.kind == "new":
@@ -413,8 +421,10 @@ def remove_phone(phone_id: uuid.UUID, background: BackgroundTasks, with_user: bo
                  db: Session = Depends(get_db), factory: enroll.ClientFactory = Depends(get_client_factory),
                  connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
     """Factory reset the phone, delete it in GDMS and record it removed; its user and extension stay, and the password it held stops working. A phone PhotonVox
-    enrolled is always asked to reset (before it is deleted, while GDMS still has it; a short wait for evidence, never blocking the removal) and its password
-    always stops working: a new one when the extension stays and no other phone uses it, the extension's removal when the user goes too; an extension shared with
+    enrolled is always asked to reset (while GDMS still has it) and its password always stops working AT ONCE: a new one when the extension stays and no other phone
+    uses it, the extension's removal when the user goes too. The reset is then waited for (up to about 5 minutes, the task's own window; an unplugged phone too) and
+    only then is the device deleted in GDMS, so the delete cannot orphan the task; the wait never blocks the removal for ever or fails it, and the result says what
+    GDMS confirmed (`enrollment.progress` shows the wait on the card); an extension shared with
     another phone, or one that was there before PhotonVox, keeps its password and the result says so (docs/GDMS.md section 9). There is no option here to skip
     either: the operator's `gdms remove-phone --no-reset` is the only escape. With `with_user`, and only for a user this phone's own
     enrollment added (never one that was there before, never one another phone uses), the user goes too: the extension and its voicemail

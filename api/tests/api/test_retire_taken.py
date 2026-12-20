@@ -144,15 +144,26 @@ def test_a_new_user_and_phone_removed_online_is_reset_first_and_its_password_die
     held = gdms.held(NEW[0])
     assert held is not None and card(client, taken, pid)["removal"] == {"reset": True, "password": "rotate", "others": 0, "account": "delete"}
     gdms.calls.clear()
+    seen, real = {}, gdms.op_task_list
+
+    def first_look(d, q):
+        if "list" not in seen:                  # at the first look at the task: the user's extension is already off the engine and the device and account are still in GDMS
+            with SystemSession() as s:
+                seen["list"] = {"extension": engine_password(eng, "103"), "devices": len(gdms.devices), "accounts": len(gdms.accounts),
+                                "steps": list(s.execute(select(Enrollment.steps).where(Enrollment.kind == "remove")).scalar_one())}
+        return real(d, q)
+
+    gdms.op_task_list = first_look
     remove(client, taken, pid)
     settle(connect, factory)
+    assert seen["list"]["extension"] is None and seen["list"]["steps"] == ["reset_requested", "user_unpublished", "credential_done"] and seen["list"]["accounts"] >= 1
     done = card(client, taken, pid)
     assert done["state"] == "removed"
-    assert done["enrollment"]["steps"] == ["reset_requested", "reset_checked", "device_deleted", "user_unpublished", "account_deleted", "records", "credential_done"]
-    assert done["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset."},
+    assert done["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted", "account_deleted", "records"]
+    assert done["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset (GDMS confirmed)."},
                                             "credential": {"code": "user_removed", "text": "Its password no longer works: the user's extension was removed."}}
     seen = [op for _m, op in gdms.calls]
-    assert seen.index("task/add") < seen.index("device/delete") < seen.index("sip/account/delete")
+    assert seen.index("task/add") < seen.index("task/list") < seen.index("device/delete") < seen.index("sip/account/delete")
     assert gdms.was_reset(NEW[0]) and gdms.held(NEW[0]) is None and engine_password(eng, "103") is None and snapshot(eng) == before
     with SystemSession() as s:
         assert s.execute(select(EngineSecret)).first() is None and s.execute(select(GdmsSipAccount)).first() is None
@@ -166,13 +177,13 @@ def test_a_removal_that_stops_and_is_pressed_again_does_not_ask_for_the_reset_tw
     remove(client, taken, pid)
     settle(connect, factory)
     c = card(client, taken, pid)
-    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"][:3] == ["reset_requested", "reset_checked", "device_deleted"]
+    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"][:5] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     assert c["enrollment"]["result"]["reset"]["code"] == "reset"
     assert client.delete(f"{taken['base']}/phones/{pid}", headers=auth("a-owner")).status_code == 202
     settle(connect, factory)
     done = card(client, taken, pid)
     assert done["state"] == "removed" and [op for _m, op in gdms.calls].count("task/add") == 1
-    assert done["enrollment"]["result"]["reset"] == {"code": "reset", "text": "The phone was reset."}      # not "GDMS no longer had the phone"
+    assert done["enrollment"]["result"]["reset"] == {"code": "reset", "text": "The phone was reset (GDMS confirmed)."}      # not "GDMS no longer had the phone"
     assert done["enrollment"]["result"]["credential"]["code"] == "user_removed"
 
 
