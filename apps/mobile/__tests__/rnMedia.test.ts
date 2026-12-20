@@ -67,7 +67,7 @@ class FakePc implements WebRtcPc {
     return { type: 'answer', sdp: 'v=0 answer' }
   }
   async setLocalDescription(d: { type: string; sdp?: string }): Promise<void> {
-    this.localDescription = { sdp: `${d.sdp} a=candidate` }
+    this.localDescription = { sdp: `${d.sdp} a=candidate:1` }
   }
   async setRemoteDescription(d: { type: string; sdp: string }): Promise<void> {
     this.remote.push(d)
@@ -156,7 +156,7 @@ describe('rnMedia', () => {
     expect(pc().added).toHaveLength(1)
     expect(pc().offerOptions).toEqual({ iceRestart: true })
     pc().iceGatheringState = 'complete'
-    expect(await peer.gathered(2500)).toBe('v=0 offer a=candidate')
+    expect(await peer.gathered(2500)).toBe('v=0 offer a=candidate:1')
   })
 
   test('gathered() waits for the end of gathering, and gives up after maxMs', async () => {
@@ -168,12 +168,12 @@ describe('rnMedia', () => {
       const done = peer.gathered(2500)
       pc().iceGatheringState = 'complete'
       pc().fire('icegatheringstatechange')
-      await expect(done).resolves.toBe('v=0 offer a=candidate')
+      await expect(done).resolves.toBe('v=0 offer a=candidate:1')
       expect(pc().listeners.get('icegatheringstatechange')?.size).toBe(0)
       pc().iceGatheringState = 'gathering'
       const late = peer.gathered(2500)
       await jest.advanceTimersByTimeAsync(2500)
-      await expect(late).resolves.toBe('v=0 offer a=candidate')
+      await expect(late).resolves.toBe('v=0 offer a=candidate:1')
     } finally {
       jest.useRealTimers()
     }
@@ -200,6 +200,37 @@ describe('rnMedia', () => {
     expect(sdp).toContain('a=candidate:1')
     expect(restarts).toBe(2)
     expect(fake.offerOptions).toEqual({ iceRestart: true })
+  })
+
+  test('candidates that arrive just after gathering says complete are in the SDP, for an answer too (it cannot be restarted)', async () => {
+    const r = rig()
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
+    await peer.setRemote('offer', 'v=0 caller')
+    await peer.createAnswer()
+    const fake = pc()
+    fake.signalingState = 'stable'
+    fake.iceGatheringState = 'complete'
+    fake.localDescription = { sdp: 'v=0 answer' }
+    let restarts = 0
+    fake.createOffer = async () => ({ type: 'offer', sdp: `v=0 offer ${(restarts += 1)}` })
+    setTimeout(() => {
+      fake.localDescription = { sdp: 'v=0 answer\na=candidate:1 1 udp 1 172.25.4.61 5000 typ host' }
+    }, 60)
+    const sdp = await peer.gathered(1000)
+    expect(sdp).toContain('a=candidate:1')
+    expect(restarts).toBe(0)
+  })
+
+  test('an SDP that already has a candidate is returned without waiting', async () => {
+    const r = rig()
+    const peer = rnMedia({ webrtc: r.api, networkSettleMs: 0 }).peers.create([])
+    await peer.createOffer()
+    const fake = pc()
+    fake.iceGatheringState = 'complete'
+    fake.localDescription = { sdp: 'v=0 offer\na=candidate:1 1 udp 1 172.25.4.61 5000 typ host' }
+    const t0 = Date.now()
+    await peer.gathered(1000)
+    expect(Date.now() - t0).toBeLessThan(20)
   })
 
   test('an offer that never gets a candidate is sent after gatherRetries restarts, and an answer is never restarted', async () => {

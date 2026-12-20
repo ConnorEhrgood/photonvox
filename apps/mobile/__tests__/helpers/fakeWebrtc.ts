@@ -33,7 +33,7 @@ export function fakeWebrtc(permission: FakeWebrtc['permission'] = 'prompt'): Fak
       return { type: 'answer', sdp: 'v=0 answer' }
     }
     async setLocalDescription(d: { type: string; sdp?: string }): Promise<void> {
-      this.localDescription = { sdp: d.sdp ?? '' }
+      this.localDescription = { sdp: `${d.sdp ?? ''}\na=candidate:1 1 udp 1 10.0.0.2 5000 typ host` }
     }
     async setRemoteDescription(): Promise<void> {}
     addTrack(): { dtmf?: undefined } {

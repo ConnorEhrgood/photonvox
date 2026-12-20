@@ -67,6 +67,14 @@ export interface RnMediaOptions {
    * can return 0 while an emergency call is being placed: 911 is never held up (an empty gathering is still restarted, see gatherRetries).
    */
   networkSettleMs?: number | (() => number)
+  /**
+   * libwebrtc on Android starts listing the phone's networks only when the first local description is set, so gathering can report
+   * 'complete' before the networks arrive; their candidates then show up in the local description a few ms later (seen on the Pixel 8 Pro
+   * with the screen locked: 'complete' at +8 ms, candidates at +25 ms, and the answer had gone out with none). When gathering ended with no
+   * candidate, the SDP waits up to this long (ms, never more than the gathering limit) for one. An answer cannot be restarted, so this is
+   * its only remedy. Default 500.
+   */
+  lateCandidateMs?: number
   /** How many times an offer whose gathering ended with no candidate is restarted (ICE restart) before it goes as it is. Default 3. */
   gatherRetries?: number
 }
@@ -212,6 +220,7 @@ class RnPeer implements Peer {
    */
   async gathered(maxMs: number): Promise<string> {
     await this.gatheringEnded(maxMs)
+    await this.lateCandidates(Math.min(maxMs, this.o.lateCandidateMs ?? 500))
     for (let tries = this.o.gatherRetries ?? 3; tries > 0 && !this.closed; tries--) {
       const sdp = this.pc.localDescription?.sdp ?? ''
       if (sdp.includes('a=candidate:') || !(this.pc.signalingState === 'have-local-offer')) break
@@ -219,8 +228,17 @@ class RnPeer implements Peer {
       const offer = await this.pc.createOffer({ iceRestart: true })
       await this.pc.setLocalDescription(offer)
       await this.gatheringEnded(maxMs)
+      await this.lateCandidates(Math.min(maxMs, this.o.lateCandidateMs ?? 500))
     }
     return this.pc.localDescription?.sdp ?? ''
+  }
+
+  /** Polls the local description until it carries a candidate, the peer closes or `ms` pass; returns at once when it already has one. */
+  private async lateCandidates(ms: number): Promise<void> {
+    const end = Date.now() + ms
+    while (!this.closed && Date.now() < end && !(this.pc.localDescription?.sdp ?? '').includes('a=candidate:')) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 25))
+    }
   }
 
   /** Every transceiver is audio, so hold changes them all. Without the microphone nothing is sent either way. */
