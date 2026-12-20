@@ -1,6 +1,6 @@
 // The PhotonVox app on the Users page (docs/A1-PLAN.md §7.2, §13.2), for admins (vox.phone.enroll): who each published user is linked to
 // (or the people whose email matches, as suggestions, never links), the user's app devices with Sign out, and "Pair a phone": a one-time
-// code with its link and a 15-minute countdown (A3's app scans it; the QR image comes then, D13). Shown whether or not the phone system's
+// code with a QR code of the app's link (A3, lane Q), a Copy link button and a 15-minute countdown. Shown whether or not the phone system's
 // engine serves the app yet, so links and devices can be managed ahead of it.
 
 import { useEffect, useState } from 'react'
@@ -10,6 +10,7 @@ import { ApiError } from '../api/client'
 import type { LinkBody, Linked, LinkRow, Links, NewPairingCode, PairingCode, Scope, TeamDevice } from '../api/types'
 import { useCalling } from '../calling/CallingProvider'
 import { CODES_TOO_MANY, NO_PAIRING } from '../calling/copy'
+import { QrCode } from '../components/QrCode'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad, type Loaded } from '../lib/useLoad'
@@ -111,7 +112,7 @@ export function AppModal({ admin, base, row, pairable, onClose }: { admin: AppAd
   if (code) {
     return (
       <Modal title={`Pair a phone for ${row.name}`} onClose={onClose}>
-        <PairingCodeView code={code} />
+        <PairingCodeView code={code} onExpire={() => setCode(scrubbed)} />
         <ErrorText>{error}</ErrorText>
         <div className="ph-modal-footer">
           <button className="ph-btn ph-btn-secondary" disabled={busy} onClick={() => void cancel(code.id)}>Cancel code</button>
@@ -178,22 +179,60 @@ export function AppModal({ admin, base, row, pairable, onClose }: { admin: AppAd
   )
 }
 
-/** The code, once: XXXX-XXXX, its link (the QR code's content in A3), and how long it lasts. */
-export function PairingCodeView({ code }: { code: NewPairingCode }) {
-  const [now, setNow] = useState(() => Date.now())
+/** What an expired code leaves in the panel's state: no code, no link (the view then says Expired). */
+const scrubbed = (c: NewPairingCode | null): NewPairingCode | null => c && { id: c.id, code: '', payload: '', expires_at: c.expires_at, expires_in: 0 }
+
+/** The code, once, for the admin who just made it: a QR code of the app's link (A3's PhotonVox app scans it), the code to type instead, how long
+ *  it lasts, and a button to copy the link (to send it to the phone). Held in this component's state only (nothing is stored, nothing is
+ *  requested), and gone when the code expires or the panel closes (`onExpire` lets the owner of the state drop it too). The countdown runs from the
+ *  server's `expires_in` against this page's own timer, so an admin whose clock is off still sees a fresh code. Printing it prints this panel alone (`.pv-pair` in app.css). */
+export function PairingCodeView({ code, onExpire }: { code: NewPairingCode; onExpire?: () => void }) {
+  const [start] = useState(() => Date.now())
+  const [now, setNow] = useState(start)
+  const [copied, setCopied] = useState<'yes' | 'no' | null>(null)
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
-  const left = new Date(code.expires_at).getTime() - now
+  // An API from before `expires_in` sends only the time of day, which is right when this clock is.
+  const left = (code.expires_in !== undefined ? start + code.expires_in * 1000 : new Date(code.expires_at).getTime()) - now
+  const expired = left <= 0
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (expired) onExpire?.() }, [expired])
+  // An API from before the app link existed sends only the web link, which the app also accepts (docs/A3-ANDROID.md).
+  const link = code.app_link ?? code.payload
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied('yes')
+    } catch {
+      setCopied('no')          // no clipboard (a page on plain http, or permission refused): the link is under "Links", ready to select
+    }
+  }
+  if (expired) return <div className="pv-pair"><p role="alert"><StatusBadge tone="warning">Expired</StatusBadge> Make a new code.</p></div>
   return (
     <div className="pv-pair">
-      <p>Enter this code in the PhotonVox app on the phone. It works once.</p>
-      <p className="pv-code" aria-label="Pairing code">{code.code}</p>
-      <p className="ph-hint">Or open this link on the phone:</p>
-      <p className="pv-payload"><code>{code.payload}</code></p>
-      {left > 0 ? <p role="timer" aria-live="off"><StatusBadge tone="info">Expires in {mmss(left)}</StatusBadge></p>
-        : <p role="alert"><StatusBadge tone="warning">Expired</StatusBadge> Make a new code.</p>}
+      <div className="pv-pair-grid">
+        <figure className="pv-pair-qr">
+          <QrCode text={link} label="QR code to scan with the PhotonVox app" />
+          <figcaption className="ph-hint">Scan with the PhotonVox app</figcaption>
+        </figure>
+        <div className="pv-pair-text">
+          <p className="pv-code-label"><strong>Enter this code in the app</strong> if you can’t scan. It works once.</p>
+          <p className="pv-code" aria-label="Pairing code">{code.code}</p>
+          <p role="timer" aria-live="off"><StatusBadge tone="info">Expires in {mmss(left)}</StatusBadge></p>
+          <p className="pv-noprint">
+            <button className="ph-btn ph-btn-secondary ph-btn-sm" onClick={() => void copy()}>Copy link</button>
+            <span className="ph-hint" role="status"> {copied === 'yes' ? 'Link copied.' : copied === 'no' ? 'Couldn’t copy. Select the link under “Links” instead.' : ''}</span>
+          </p>
+        </div>
+      </div>
+      <details className="pv-noprint pv-pair-links">
+        <summary>Links</summary>
+        <p className="ph-hint">Open on the phone with PhotonVox installed (the app link), or the web link:</p>
+        <p className="pv-payload"><code>{link}</code></p>
+        {link !== code.payload && <p className="pv-payload"><code>{code.payload}</code></p>}
+      </details>
     </div>
   )
 }

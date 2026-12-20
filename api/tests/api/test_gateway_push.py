@@ -757,7 +757,7 @@ class Terminal(io.StringIO):
         return True
 
 
-def test_pairing_code_writes_a_code_for_a_pipe_that_pairs_once(client, world, ready, gateways, connect, fake):
+def test_pairing_code_writes_a_code_for_a_pipe_that_pairs_once(client, world, ready, gateways, connect, fake, monkeypatch):
     with pytest.raises(SystemExit, match="never shown on a terminal"):
         manage_run(gateways, connect, "pairing-code", world.a, "u-ben-office", out=Terminal())
     rc, out = manage_run(gateways, connect, "pairing-code", world.a, "u-ben-office")
@@ -772,6 +772,12 @@ def test_pairing_code_writes_a_code_for_a_pipe_that_pairs_once(client, world, re
     assert pair(client, Dev(), again["code"]).status_code == 404
     with pytest.raises(SystemExit, match="not on the published phone system"):
         manage_run(gateways, connect, "pairing-code", world.a, "u-nobody")
+    assert "app_link" not in again                                                       # no API_URL, no request to take the origin from
+    from urllib.parse import parse_qs, urlsplit
+    monkeypatch.setattr(settings, "api_url", "https://api.vox.example/")
+    rc, linked = manage_run(gateways, connect, "pairing-code", world.a, "u-ben-office")
+    q = parse_qs(urlsplit(linked["app_link"]).query, strict_parsing=True)               # staff-made codes carry the app link too
+    assert rc == 0 and q == {"c": [linked["code"].replace("-", "")], "a": ["https://api.vox.example"], "g": [GATEWAY["device_url"]]}
     set_instance(ready, gateway={})
     with pytest.raises(SystemExit, match="no_gateway"):
         manage_run(gateways, connect, "pairing-code", world.a, "u-ben-office")

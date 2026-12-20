@@ -382,6 +382,30 @@ def test_the_directory_lists_published_people_at_reached_sites_without_emails(cl
 
 # ---- pairing ------------------------------------------------------------------------------------------------------------------------------
 
+def test_the_new_code_carries_the_app_link_with_this_api_the_line_s_gateway_and_a_listed_pin(client, world, ready, monkeypatch, caplog):
+    from urllib.parse import parse_qs, urlsplit
+    from app.config import settings
+    pin = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(settings, "api_url", "")
+    monkeypatch.setattr(settings, "gateway_pins", "")
+    c = make_code(client, world)
+    bare = c["code"].replace("-", "")
+    assert c["app_link"] == ("photonvox://pair?c=" + bare + "&a=http%3A%2F%2Ftestserver&g=wss%3A%2F%2F10.10.0.60%3A8443%2Fv1%2Fdevice")
+    assert c["payload"] == f"http://localhost:5183/pair#{bare}"                     # the web link is unchanged
+    assert 890 <= c["expires_in"] <= 900                                            # the server's own count, for an admin whose clock is off
+    monkeypatch.setattr(settings, "api_url", "https://api.vox.example/")
+    monkeypatch.setattr(settings, "gateway_pins", f"wss://10.10.0.60:8443={pin}")
+    c2 = make_code(client, world)
+    q = parse_qs(urlsplit(c2["app_link"]).query, strict_parsing=True)
+    assert q == {"c": [c2["code"].replace("-", "")], "a": ["https://api.vox.example"], "g": [GATEWAY["device_url"]], "p": [pin]}
+    # the code is in the link and the answer only: not in the audit trail, the code list or a log line
+    trail = json.dumps([[r.action, r.detail] for r in audit_rows()], default=str)
+    listed = json.dumps(client.get(f"{tenant_of(world)}/phone-system/pairing-codes", headers=auth("a-admin")).json())
+    for code in (bare, q["c"][0]):
+        assert code not in trail + listed + caplog.text
+
+
 def test_an_admin_makes_a_code_and_a_device_pairs_with_it_once(client, world, ready):
     c = make_code(client, world)
     bare = c["code"].replace("-", "")

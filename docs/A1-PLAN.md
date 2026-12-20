@@ -1524,7 +1524,7 @@ Revision `"0011"`, down revision `"0010"`. Expand-only: server defaults, named c
 | `DELETE /tenants/{tid}/devices/{device_id}` | `require("vox.phone.enroll", sites=True, while_suspended=True)` | 404 outside reach |
 | `GET /tenants/{tid}/phone-system/links` | `require("vox.phone.enroll", sites=True)` | links and email suggestions for users in reach |
 | `PUT` / `DELETE /tenants/{tid}/phone-system/users/{user_key}/link` | same | `PUT {person_id}`: 422 unless the person has direct access and the user is published |
-| `POST /tenants/{tid}/phone-system/users/{user_key}/pairing-codes` | same | 201 `{id, code, payload, expires_at}`, shown once |
+| `POST /tenants/{tid}/phone-system/users/{user_key}/pairing-codes` | same | 201 `{id, code, payload, app_link, expires_at, expires_in}`, shown once (`app_link`, `expires_in`: A3 lane Q, docs/A3-ANDROID.md §9) |
 | `GET /tenants/{tid}/phone-system/pairing-codes` | same | pending codes: hint and expiry, never the code |
 | `DELETE /tenants/{tid}/phone-system/pairing-codes/{id}` | `…, while_suspended=True` | |
 | `POST /devices/v1/pair` | none | §7.3 |
