@@ -87,6 +87,26 @@ describe('the headless task a pushed call boots', () => {
     expect(h.gw.refused).toEqual([])
   })
 
+  test('a push the native side held until JS subscribed (it arrives while the hub is still starting) is claimed once the session is up, not dropped', async () => {
+    const h = await harness()
+    const hub = await newProcess(h)
+    nativeRings(h)
+    const register = h.b.native.telecom.registerPhoneAccount.bind(h.b.native.telecom)
+    h.b.native.telecom.registerPhoneAccount = async () => {
+      await register()
+      // start() has subscribed and not yet opened the session: this is where EventHub delivers what it held
+      h.b.fake.pushMessage({ t: 'call', c: CALL, n: '+15551234567' })
+      h.b.fake.telecom('answer', { callId: CALL })
+    }
+    await hub.init()
+    await h.clock.advance(10)
+    expect(telecom(h, CALL)?.state).toBe('ringing') // not ended as missed because no session existed yet
+    await h.ring(CALL)
+    await h.clock.advance(10)
+    expect(h.gw.of('answer').map((f) => f.body.call_id)).toEqual([CALL])
+    expect(hub.snapshot().calls).toMatchObject([{ id: CALL, state: 'active' }])
+  })
+
   test('the user declines before the ring arrives: the ring is declined, never shown again', async () => {
     const h = await harness()
     const hub = await newProcess(h)

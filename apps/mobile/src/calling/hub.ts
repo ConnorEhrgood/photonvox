@@ -201,10 +201,14 @@ export class CallingHub {
   private readonly claims = new Map<string, Promise<ClaimResult>>()
   private ringbackOn = false
   private pushChain: Promise<unknown> = Promise.resolve()
+  /** Settles when init() has finished (the session is open, or there is none): a push held by the native side until JS subscribed must wait for it. */
+  private readonly booted: Promise<void>
+  private bootDone: () => void = () => undefined
   private lastPushT = 0
 
   constructor(deps: HubDeps) {
     this.d = deps
+    this.booted = new Promise<void>((resolve) => (this.bootDone = resolve))
     this.native = deps.bundle.native
     this.keyMaker = keystoreKeyMaker(this.native.keystore)
     this.keyStore = deviceKeyStore(this.native.secureStore, this.native.keystore)
@@ -259,6 +263,8 @@ export class CallingHub {
     } catch {
       // Whatever went wrong, the person gets a screen to pair on, never a spinner that does not end.
       this.publish({ phase: 'unpaired', banner: { kind: 'error', text: "PhotonVox couldn't start. Pair this phone again, or restart the app." } })
+    } finally {
+      this.bootDone()
     }
   }
 
@@ -688,7 +694,8 @@ export class CallingHub {
   claimPushed(callId: string): Promise<ClaimResult> {
     const known = this.claims.get(callId)
     if (known !== undefined) return known
-    const p = new Promise<ClaimResult>((resolve) => {
+    // The native side holds a push until JS subscribes, which happens while the hub starts: the session is looked at only once it has.
+    const p = this.booted.then(() => new Promise<ClaimResult>((resolve) => {
       const s = this.session
       const clock = this.d.clock
       const timers: unknown[] = []
@@ -715,7 +722,7 @@ export class CallingHub {
       timers.push(clock.setTimeout(() => finish(has() ? 'claimed' : 'gone'), CLAIM_MAX_MS))
       if (s.client.state === 'ready') arm()
       else s.client.start()
-    })
+    }))
     this.claims.set(callId, p)
     void p.then(() => clearClaim(this.claims, callId, p))
     return p
