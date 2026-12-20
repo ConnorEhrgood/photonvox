@@ -193,9 +193,11 @@ empty property means "not set", never a guessed default.
 - **Debug builds embed the JS bundle** (no Metro needed on the phone); `-PpvDevServer` builds the usual Metro-loading debug app.
 - Signing: the committed standard `debug.keystore` signs debug builds, so a new APK upgrades the last one in place. The release build is
   signed with it too until the upload/release key exists (GATE A3a).
-- Permissions: INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, VIBRATE, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH_CONNECT, MANAGE_OWN_CALLS,
+- Permissions (the Firebase variant was built once with a made-up `google-services.json` to prove it compiles; the real file has not been
+  seen): INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, VIBRATE, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH_CONNECT, MANAGE_OWN_CALLS,
   POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`). **No CALL_PHONE.**
-  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it).
+  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it). React Native adds SYSTEM_ALERT_WINDOW and
+  ACCESS_LOCAL_NETWORK (Android 17's local-network access, for a LAN dev server) to **debug builds only**; the release APK has neither.
 
 ## 5. Tests without an emulator
 
