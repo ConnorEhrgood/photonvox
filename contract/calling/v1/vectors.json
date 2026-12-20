@@ -31,7 +31,8 @@
   "labels": {
     "connect": "photonvox-connect.v1",
     "enroll": "photonvox-enroll.v1",
-    "pair": "photonvox-pair.v1"
+    "pair": "photonvox-pair.v1",
+    "push": "photonvox-push.v1"
   },
   "fields": {
     "connect": [
@@ -48,6 +49,12 @@
     "pair": [
       "code",
       "key_sha256",
+      "t"
+    ],
+    "push": [
+      "device_id",
+      "kind",
+      "token_sha256",
       "t"
     ]
   },
@@ -116,6 +123,20 @@
       "string": "photonvox-pair.v1\nK7MPQ2XR\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
       "key": "device",
       "sig": "e2pxVyP8KlLkzLxJ2rPNjEk8DQ-FJdqvv8B-ubotbkx1IekV3ztjhX6y9hrx-RqkisD9YqciVlsMf5zHwXeUPA",
+      "valid": true
+    },
+    {
+      "name": "push",
+      "label": "push",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "kind": "fcm",
+        "token_sha256": "2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3",
+        "t": 1765900000
+      },
+      "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
+      "key": "device",
+      "sig": "qeGk7X4ibHjx_BtIjD4EZod2E15XV--lgmCzBhjiovoukSVvAlpbskxo4vcGEnQToPFHMROMtur5ClO6QAQTGg",
       "valid": true
     },
     {
@@ -247,6 +268,62 @@
       "string": "photonvox-pair.v1\nK7MPQ2XR\na46aa03aee8f53f09f78f6c0b7a10badd5c75e2fc1555a81c04894654741fad5\n1765900000",
       "key": "device",
       "sig": "3IR1S9e7DXLjO45sSlunWcVeV3Yx4O0NIIFJK87rcSpVLP7GZrxymUbDk1YuKi7ZlrB9KvrjJK4iBfRPgQqVHw",
+      "valid": false
+    },
+    {
+      "name": "push: signed for another token",
+      "label": "push",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "kind": "fcm",
+        "token_sha256": "2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3",
+        "t": 1765900000
+      },
+      "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
+      "key": "device",
+      "sig": "fKqn-LzJ1FZ2dSX69ap76q8V8xQJ_nLDOG_2T-QpBiqYcRzOFuYgA0FbZnycIDHu330TNFVMQAnwpomFWHuKkA",
+      "valid": false
+    },
+    {
+      "name": "push: signed for another device",
+      "label": "push",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "kind": "fcm",
+        "token_sha256": "2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3",
+        "t": 1765900000
+      },
+      "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
+      "key": "device",
+      "sig": "JYNUic4KL2Oh8yiJFwZQ2HfW17kPYCadHSo4PZxio-uFp8RLdxIld5xo85r5jFnGihyjdss_OyPpWDCk60I6ZQ",
+      "valid": false
+    },
+    {
+      "name": "push: signed at another time",
+      "label": "push",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "kind": "fcm",
+        "token_sha256": "2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3",
+        "t": 1765900000
+      },
+      "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
+      "key": "device",
+      "sig": "_J67RaYJe71LEAeHz6xB15PnAtac7hzV0JvxdK6tnj-4q2injyyGz1tAUVtXJSB8b6RTMex1B3oF-WUKlxUgZw",
+      "valid": false
+    },
+    {
+      "name": "push: signed under the enroll label",
+      "label": "push",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "kind": "fcm",
+        "token_sha256": "2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3",
+        "t": 1765900000
+      },
+      "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
+      "key": "device",
+      "sig": "cRy4p4_JJgX5Vy4nXePPrkD34lZ2Kda8fo6-yHwvulE5-_lsSf73sTOjXlH2COc8hqV0lyREOmY41D8Ws7K6cQ",
       "valid": false
     }
   ],

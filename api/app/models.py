@@ -380,8 +380,10 @@ class AppDevice(Base):
     model: Mapped[str] = mapped_column(String(80), default="")
     app_version: Mapped[str] = mapped_column(String(40), default="")
     label: Mapped[str] = mapped_column(String(80), default="")
-    wake: Mapped[str] = mapped_column(String(10), default="none")                # A3 adds push
-    push_token_sealed: Mapped[str] = mapped_column(Text, default="")            # A3
+    wake: Mapped[str] = mapped_column(String(10), default="none")                # none | fcm (A3, migration 0023)
+    push_token_sealed: Mapped[str] = mapped_column(Text, default="")            # the FCM registration token, sealed (crypto.seal); '' for none
+    push_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when the token was last set
+    push_proof_t: Mapped[int] = mapped_column(BigInteger, default=0)            # the newest push proof's t (unix s): only a later t is accepted
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -390,7 +392,7 @@ class AppDevice(Base):
     __table_args__ = (
         CheckConstraint("platform in ('browser', 'desktop', 'ios', 'android')", name="ck_app_device_platform"),
         CheckConstraint("enrolled_via in ('photonid', 'pairing')", name="ck_app_device_enrolled_via"),
-        CheckConstraint("wake in ('none')", name="ck_app_device_wake"),
+        CheckConstraint("wake in ('none', 'fcm')", name="ck_app_device_wake"),
         CheckConstraint("revoked_reason in (" + ", ".join(f"'{r}'" for r in ("",) + REVOKED_REASONS) + ")", name="ck_app_device_revoked_reason"),
         CheckConstraint("(enrolled_via = 'photonid' AND person_id IS NOT NULL AND pairing_code_id IS NULL) OR "
                         "(enrolled_via = 'pairing' AND person_id IS NULL AND pairing_code_id IS NOT NULL)", name="ck_app_device_how"),

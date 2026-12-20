@@ -87,6 +87,8 @@ Every snapshot `registry.schema.json` accepts fits the transport, so a schema-va
   "lines": [{"user": "u-ada", "extension": "201", "name": "Ada Park", "ring": "everywhere", "credential": "<the SIP password>"}],
   "devices": [
     {"id": "…", "user": "u-ada", "platform": "browser", "public_key": "<SPKI base64url>", "wake": "none", "state": "active"},
+    {"id": "…", "user": "u-ada", "platform": "android", "public_key": "<SPKI base64url>", "wake": "fcm",
+     "push": {"kind": "fcm", "token": "<FCM registration token>"}, "state": "active"},
     {"id": "…", "user": "u-ada", "platform": "browser", "public_key": "<SPKI base64url>", "state": "signed_out", "until": "2027-01-14T00:00:00.000Z"}
   ]
 }
@@ -98,7 +100,7 @@ Every snapshot `registry.schema.json` accepts fits the transport, so a schema-va
 | times | RFC 3339 in UTC with milliseconds, as in the calling contract |
 | `status` | `active` or `suspended` (a suspended organization's devices keep calling) |
 | `lines` | only users with at least one active device (D5); `credential` is the extension's SIP password (8–128 printable ASCII), or `null` when PhotonVox holds none (the line is then unavailable). Always present |
-| `devices` | an active device has `wake` (always `none` in A1; A3 adds push, the gateway first) and no `until`; a `signed_out` tombstone has `until` (30 days after revocation, so its holder can be told to wipe) and no `wake` |
+| `devices` | an active device has `wake` (`none`, or `fcm` since A3) and no `until`; `wake: "fcm"` comes with `push: {kind: "fcm", token}` (the device's FCM registration token, `^[A-Za-z0-9_:-]{20,1024}$`) and `wake: "none"` never has `push`; a `signed_out` tombstone has `until` (30 days after revocation, so its holder can be told to wipe) and neither `wake` nor `push`. The token is secret-adjacent: the gateway holds it in memory and in the sealed file only, and never logs or prints it (a hash prefix at most) |
 | `public_key` | the 91-byte **uncompressed** P-256 SubjectPublicKeyInfo in base64url: its fixed 27-byte header (`MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE`), then the point. A compressed point, another curve or any private material is refused by the form |
 | `domain` | the FusionPBX domain, lower case |
 

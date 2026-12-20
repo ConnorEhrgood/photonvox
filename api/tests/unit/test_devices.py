@@ -51,6 +51,15 @@ def test_the_enroll_and_pair_strings_are_the_vectors_byte_for_byte(v):
     assert made.split("\n")[0] == VECTORS["labels"][v["label"]] == {"enroll": devices.ENROLL_LABEL, "pair": devices.PAIR_LABEL}[v["label"]]
 
 
+@pytest.mark.parametrize("v", [v for v in VECTORS["signatures"] if v["label"] == "push"], ids=lambda v: v["name"])
+def test_the_push_string_is_the_vector_byte_for_byte_and_the_token_hash_is_its_sha256(v):
+    f = v["fields"]
+    assert devices.push_string(f["device_id"], f["kind"], f["token_sha256"], f["t"]) == v["string"]
+    assert v["string"].split("\n")[0] == VECTORS["labels"]["push"] == devices.PUSH_LABEL
+    assert devices.token_sha256("TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001") == next(
+        x for x in VECTORS["signatures"] if x["name"] == "push")["fields"]["token_sha256"]
+
+
 def test_the_vector_keys_parse_and_hash_as_published_and_are_refused_as_test_keys():
     for k in KEYS.values():
         _pub, raw = devices.parse_public_key(k["spki"])
@@ -129,6 +138,67 @@ def test_a_time_of_any_size_is_simply_not_fresh():
     now = time.time()
     for t in (10**309, 10**400, -(10**400), 2**1024):
         assert devices.fresh(t, now) is False
+
+
+# ---- waking a device by push ----
+
+TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+
+
+@pytest.mark.parametrize("platform,kind,token,want", [
+    ("android", "fcm", TOKEN, None),
+    ("android", "fcm", "a" * 20, None), ("android", "fcm", "a" * 1024, None), ("android", "fcm", "A_b-c:" * 5, None),
+    ("android", "fcm", "a" * 19, "bad_push"), ("android", "fcm", "a" * 1025, "bad_push"), ("android", "fcm", "", "bad_push"),
+    ("android", "fcm", TOKEN + " ", "bad_push"), ("android", "fcm", TOKEN + "\n", "bad_push"), ("android", "fcm", TOKEN[:30] + "é" + TOKEN[31:], "bad_push"),
+    ("android", "apns", TOKEN, "bad_push"), ("android", "", TOKEN, "bad_push"),
+    ("browser", "fcm", TOKEN, "push_platform"), ("ios", "fcm", TOKEN, "push_platform"), ("desktop", "fcm", TOKEN, "push_platform"),
+])
+def test_a_push_registration_is_refused_for_its_form_or_its_platform(platform, kind, token, want):
+    assert devices.push_refusal(platform, kind, token) == want
+
+
+def test_the_token_form_is_the_contracts():
+    schema = json.loads((pathlib.Path(__file__).resolve().parents[3] / "contract/gateway/v1/registry.schema.json").read_text())
+    assert f"^{devices.PUSH_TOKEN_RE}$" == schema["$defs"]["push"]["properties"]["token"]["pattern"]
+    assert set(devices.PUSH_KINDS) == set(schema["$defs"]["push"]["properties"]["kind"]["enum"])
+    assert set(devices.PUSH_KINDS) | {"none"} == set(schema["$defs"]["device"]["properties"]["wake"]["enum"])
+
+
+PUSHABLE = devices.PushUpdate(active=True, proof_valid=True, proof_fresh=True, proof_newer=True, refusal=None)
+PUSH_BREAKS = {"unknown_device": {"active": False}, "bad_proof": {"proof_valid": False}, "stale_proof": {"proof_fresh": False},
+               "replayed_proof": {"proof_newer": False}, "bad_push": {"refusal": "bad_push"}, "push_platform": {"refusal": "push_platform"}}
+
+
+def test_the_push_rules_are_in_the_documented_order():
+    assert [code for code, _ in devices.PUSH_RULES] == list(PUSH_BREAKS)
+    assert devices.may_push(PUSHABLE) is None
+
+
+@pytest.mark.parametrize("code", PUSH_BREAKS)
+def test_each_push_rule_refuses_with_its_own_code(code):
+    assert devices.may_push(dataclasses.replace(PUSHABLE, **PUSH_BREAKS[code])) == code
+
+
+@pytest.mark.parametrize("i", range(len(PUSH_BREAKS)))
+def test_the_first_push_rule_broken_is_the_one_answered(i):
+    """An unknown device is never told anything but 'unknown' however the rest looks; a bad signature hides the later ones."""
+    codes = list(PUSH_BREAKS)[i:]
+    change = {}
+    for c in codes:
+        change.update(PUSH_BREAKS[c])
+    if "bad_push" in codes:
+        change["refusal"] = "bad_push"          # one refusal field holds one of the last two: the form comes first
+    assert devices.may_push(dataclasses.replace(PUSHABLE, **change)) == codes[0]
+
+
+def test_a_push_proof_is_checked_with_the_devices_own_key():
+    k = ec.generate_private_key(ec.SECP256R1())
+    pub, _raw = devices.parse_public_key(b64u(spki(k)))
+    s = devices.push_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", "fcm", devices.token_sha256(TOKEN), 1765900000)
+    assert devices.verify(pub, s.encode(), sign(k, s))
+    other = devices.push_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", "fcm", devices.token_sha256(TOKEN + "x"), 1765900000)
+    assert not devices.verify(pub, other.encode(), sign(k, s))              # the signature binds the token
+    assert not devices.verify(pub, s.encode().replace(b"push", b"pair"), sign(k, s))
 
 
 # ---- pairing codes ----
