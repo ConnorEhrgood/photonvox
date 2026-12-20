@@ -1,0 +1,12 @@
+const path = require('path');
+
+module.exports = {
+  preset: '@react-native/jest-preset',
+  // @photonvox/calling's core, from source, as Metro and tsconfig paths see it. Nothing from its /web entry.
+  moduleNameMapper: {
+    '^@photonvox/calling$': path.resolve(__dirname, '../../packages/calling/src/core/index.ts'),
+  },
+  // Babel's helpers (@babel/runtime) are required from the calling sources, which live outside this folder: look in ours.
+  modulePaths: [path.resolve(__dirname, 'node_modules')],
+  testPathIgnorePatterns: ['/node_modules/', '/android/'],
+};

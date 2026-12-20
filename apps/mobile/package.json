@@ -1,0 +1,39 @@
+{
+  "name": "@photonvox/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The PhotonVox Android app (docs/A3-ANDROID.md): React Native, the calling engine from packages/calling, and the Kotlin modules in android/.",
+  "scripts": {
+    "start": "react-native start",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "android:debug": "cd android && ./gradlew assembleDebug",
+    "android:release": "cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-webrtc": "155.0.2"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.17",
+    "@babel/preset-env": "7.29.17",
+    "@babel/runtime": "7.29.17",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/jest-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
+    "@react-native/typescript-config": "0.88.1",
+    "@types/jest": "29.5.14",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-test-renderer": "19.3.1",
+    "jest": "29.7.0",
+    "react-test-renderer": "19.3.0",
+    "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": ">= 22.13.0"
+  }
+}
