@@ -1,38 +1,82 @@
 package com.photonind.vox.modules
 
+import android.content.Context
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.photonind.vox.secure.KeystoreKeyProvider
+import com.photonind.vox.secure.SecureStore
+import com.photonind.vox.util.Background
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
 
-/** M0 stub of PVSecureStore (docs/A3-ANDROID.md, src/native/contract.ts). Every method rejects "not_implemented". */
-class PVSecureStoreModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+/**
+ * PVSecureStore (docs/A3-ANDROID.md, src/native/contract.ts): small strings encrypted at rest with an AES-GCM key held in the Android
+ * Keystore, kept in app-private SharedPreferences. Values and key names are never logged.
+ */
+class PVSecureStoreModule(
+  context: ReactApplicationContext,
+  private val store: SecureStore = defaultStore(context),
+  private val executor: ExecutorService = Background.single("pv-secure-store"),
+) : ReactContextBaseJavaModule(context) {
   companion object {
     const val NAME = "PVSecureStore"
     /** Emitted as "PVSecureStore.<event>" through PVEvents. */
     val EVENTS = emptyList<String>()
+
+    internal fun defaultStore(context: Context): SecureStore =
+      SecureStore(context.getSharedPreferences("pv_secure", Context.MODE_PRIVATE), KeystoreKeyProvider())
   }
 
   override fun getName(): String = NAME
 
+  override fun invalidate() {
+    executor.shutdown()
+    super.invalidate()
+  }
+
+  private fun run(promise: Promise, what: String, body: () -> Unit) {
+    try {
+      executor.execute {
+        try {
+          body()
+        } catch (e: Exception) {
+          promise.reject("store_error", "$what failed: ${e.javaClass.simpleName}")
+        }
+      }
+    } catch (e: RejectedExecutionException) {
+      promise.reject("store_error", "$what failed: module closed")
+    }
+  }
+
   @ReactMethod
   fun get(key: String, promise: Promise) {
-    promise.notImplemented(NAME, "get")
+    run(promise, "get") { promise.resolve(store.get(key)) }
   }
 
   @ReactMethod
   fun set(key: String, value: String, promise: Promise) {
-    promise.notImplemented(NAME, "set")
+    run(promise, "set") {
+      store.set(key, value)
+      promise.resolve(null)
+    }
   }
 
   @ReactMethod
   fun remove(key: String, promise: Promise) {
-    promise.notImplemented(NAME, "remove")
+    run(promise, "remove") {
+      store.remove(key)
+      promise.resolve(null)
+    }
   }
 
   @ReactMethod
   fun clear(promise: Promise) {
-    promise.notImplemented(NAME, "clear")
+    run(promise, "clear") {
+      store.clear()
+      promise.resolve(null)
+    }
   }
 
   // NativeEventEmitter calls these on a module it wraps; events themselves go through PVEvents.
