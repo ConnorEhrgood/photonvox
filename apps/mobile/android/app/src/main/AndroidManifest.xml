@@ -51,6 +51,12 @@
         </intent-filter>
       </activity>
 
+      <!-- AndroidX's profile installer receiver is exported (guarded by DUMP, so only adb can reach it) and the app never needs it: the
+           profile installs itself at start through androidx.startup. Removed so that nothing is exported but the launcher and Telecom. -->
+      <receiver
+        android:name="androidx.profileinstaller.ProfileInstallReceiver"
+        tools:node="remove" />
+
       <!-- PVTelecom: the self-managed ConnectionService Telecom binds to (decision 22). -->
       <service
         android:name=".telecom.PhotonConnectionService"
@@ -66,6 +72,16 @@
         android:name=".telecom.PhotonForegroundService"
         android:exported="false"
         android:foregroundServiceType="microphone|phoneCall" />
+
+      <!-- The Decline action of the incoming-call notification (its own PendingIntent only). -->
+      <receiver
+        android:name=".telecom.CallActionReceiver"
+        android:exported="false" />
+
+      <!-- PVPush: boots React Native without an activity for a pushed call (the JS side registers the headless task). -->
+      <service
+        android:name=".push.PhotonHeadlessService"
+        android:exported="false" />
 
       <!-- PVPush: the FCM entry. Inert (an empty service nothing starts) unless app/google-services.json exists: see the firebase and
            nofirebase source sets. -->
