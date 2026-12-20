@@ -576,13 +576,13 @@ def test_pressing_remove_again_long_after_a_stopped_removal_asks_for_a_fresh_res
     """The first removal asked for the reset and stopped at the password (the engine did not answer). An hour later the phone has registered again from GDMS (its device was
     never deleted): the old task, whatever it reads, says nothing about the phone now. Remove again asks for a new reset and waits for that one."""
     base = f"/tenants/{world.a}"
+    old = engine_password(eng)
     agent.fail_cache_after = agent.calls.count("cache")
     assert remove(client, base, ada).status_code == 202
     first = last_removal()
     assert first.steps == ["reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] in ([1], [2], [3])
     gdms.advance(3600)
     agent.fail_cache_after = None
-    old = engine_password(eng)
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert ops(gdms).count("task/add") == 2 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
     second = last_removal()

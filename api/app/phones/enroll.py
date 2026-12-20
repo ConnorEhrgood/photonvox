@@ -554,9 +554,8 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     if "reset_requested" not in done:
         try:
             retire.request(e, phone, client, leave, mark)
-        except GdmsError as err:
-            if err.transient:                       # GDMS cannot be reached to ask for the reset: the password is killed anyway, it does not depend on GDMS (the removal is tried again)
-                kill_credential()
+        except GdmsError:                           # GDMS did not answer the request for the reset: the password is killed anyway, it does not depend on GDMS (the removal is tried again)
+            kill_credential()
             raise
     kill_credential()
     if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
