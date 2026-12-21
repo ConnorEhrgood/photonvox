@@ -30,6 +30,8 @@ export interface FakeOptions {
   pushToken?: string | null
   /** The audio routes the fake phone has (default: earpiece and speaker). */
   routes?: AudioRoutes
+  /** The seed of the fake's deterministic randomBytes (default 7). */
+  randomSeed?: number
 }
 
 export interface FakeSocketRecord {
@@ -72,6 +74,10 @@ export interface FakeControl {
   pushMessage(data: Record<string, string>): void
   // Device
   cellular: CellularState
+  /** Every URL the app asked the browser to open, in order. */
+  readonly browserUrls: string[]
+  /** The next openBrowser() rejects with this code (default 'no_browser'). */
+  failNextBrowser(code?: string): void
   // Keys
   readonly aliases: ReadonlySet<string>
   // Secure store
@@ -131,6 +137,9 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   }
   const ringback = { on: false, starts: 0 }
   let pushToken = options.pushToken ?? null
+  const browserUrls: string[] = []
+  let failBrowser: string | undefined
+  let randomState = (options.randomSeed ?? 7) >>> 0
 
   const native: Native = {
     keystore: {
@@ -320,6 +329,30 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVDevice.requestUnlock')
         return !control.locked || control.unlockAnswer
       },
+      async randomBytes(count) {
+        log('PVDevice.randomBytes', count)
+        if (!Number.isInteger(count) || count < 16 || count > 64) throw new NativeError('invalid_count', 'count must be 16 to 64')
+        // xorshift32: deterministic, different on every call, and not random in any way that matters
+        const out = new Uint8Array(count)
+        for (let i = 0; i < count; i++) {
+          randomState ^= randomState << 13
+          randomState >>>= 0
+          randomState ^= randomState >>> 17
+          randomState ^= randomState << 5
+          randomState >>>= 0
+          out[i] = randomState & 0xff
+        }
+        return base64url(out)
+      },
+      async openBrowser(url) {
+        log('PVDevice.openBrowser', url)
+        if (failBrowser !== undefined) {
+          const code = failBrowser
+          failBrowser = undefined
+          throw new NativeError(code, 'the browser could not be opened')
+        }
+        browserUrls.push(url)
+      },
     },
     push: {
       async getToken() {
@@ -358,6 +391,8 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       emit('PVPush', 'token', { token })
     },
     pushMessage: (data) => emit('PVPush', 'message', { data }),
+    browserUrls,
+    failNextBrowser: (code = 'no_browser') => void (failBrowser = code),
     get cellular() {
       return control.cellular
     },
@@ -385,6 +420,9 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       debug: true,
       versionName: '0.1.0',
       versionCode: 1,
+      oidcIssuer: '',
+      oidcClientId: '',
+      oidcProject: '',
       ...options.buildConfig,
     },
     fake,
@@ -410,7 +448,9 @@ export function stubNative(): NativeBundle {
         'getAudioRoutes', 'setRingback', 'requestPermissions',
       ]),
       foreground: stub('PVForeground', ['start', 'stop']),
-      device: stub('PVDevice', ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock']),
+      device: stub('PVDevice', [
+        'getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock', 'randomBytes', 'openBrowser',
+      ]),
       push: stub('PVPush', ['getToken']),
     },
   }

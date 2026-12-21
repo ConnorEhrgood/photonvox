@@ -78,26 +78,46 @@ def _unauthorized(detail: str = "Invalid token") -> HTTPException:
     return HTTPException(status.HTTP_401_UNAUTHORIZED, detail, headers={"WWW-Authenticate": "Bearer"})
 
 
-def _verified(authorization: Optional[str], verifier: TokenVerifier, any_client: bool) -> Dict[str, Any]:
+# The routes a native app's token may call: its own enrollment and nothing else (docs/A3-SIGNIN.md). (method, route path template)
+APP_ROUTES: FrozenSet[Tuple[str, str]] = frozenset({
+    ("GET", "/me"),
+    ("GET", "/tenants/{tenant_id}/me/lines"),
+    ("POST", "/tenants/{tenant_id}/me/devices"),
+    ("DELETE", "/me/devices/{device_id}"),
+})
+
+
+def _app_may_call(request: Optional[Request]) -> bool:
+    """Is this request one of APP_ROUTES? No request or no matched route: no (fails closed)."""
+    if request is None:
+        return False
+    route = request.scope.get("route")
+    return route is not None and (request.method, getattr(route, "path", "")) in APP_ROUTES
+
+
+def _verified(authorization: Optional[str], verifier: TokenVerifier, any_client: bool, request: Optional[Request] = None) -> Dict[str, Any]:
     try:
         claims = verifier.verify(_bearer(authorization))
     except TokenError:
         raise _unauthorized()
     client = claims.get("client_id") or claims.get("azp")
     # A token PhotonID issued to another app (it can carry PhotonVox's audience: the account app asks for it) is accepted only where that app
-    # is meant to call: the home dashboard's summary (any_client). Everywhere else, only PhotonVox's own web client.
+    # is meant to call: the home dashboard's summary (any_client). Everywhere else, only PhotonVox's own web client, and a native app's client
+    # (OIDC_APP_CLIENT_IDS) on its own enrollment routes (APP_ROUTES).
     if settings.oidc_web_client_id and not any_client and client != settings.oidc_web_client_id:
-        raise _unauthorized("This token was issued to another app")
+        if not (client in settings.app_client_ids and _app_may_call(request)):
+            raise _unauthorized("This token was issued to another app")
     return claims
 
 
 def current_person(
+    request: Request,
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
     verifier: TokenVerifier = Depends(get_verifier),
     directory: Optional[DirectoryFactory] = Depends(get_directory),
 ) -> Who:
-    return _person(_verified(authorization, verifier, False), db, directory)
+    return _person(_verified(authorization, verifier, False, request), db, directory)
 
 
 def current_person_any_app(

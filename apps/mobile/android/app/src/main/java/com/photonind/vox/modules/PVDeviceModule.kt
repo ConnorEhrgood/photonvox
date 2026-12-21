@@ -11,18 +11,28 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.photonind.vox.BuildConfig
 import com.photonind.vox.device.DeviceNames
+import com.photonind.vox.device.BrowserUrl
 import com.photonind.vox.device.DeviceReader
 import com.photonind.vox.device.DialerNumber
+import com.photonind.vox.util.B64Url
+import java.security.SecureRandom
 
 /**
  * PVDevice (docs/A3-ANDROID.md, src/native/contract.ts): what the phone is and the cellular state `route()` needs. 911 is never placed
  * here: [openDialer] uses ACTION_DIAL only (the user taps Call in the system dialer), never ACTION_CALL, never VoIP.
  */
-class PVDeviceModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+class PVDeviceModule(
+  context: ReactApplicationContext,
+  /** The PhotonID issuer openBrowser may open pages of (the build's; a test passes its own). */
+  private val oidcIssuer: String = BuildConfig.PV_OIDC_ISSUER,
+  /** Whether a plain-http sign-in page is allowed (debug builds only). */
+  private val allowHttp: Boolean = BuildConfig.DEBUG,
+) : ReactContextBaseJavaModule(context) {
   companion object {
     const val NAME = "PVDevice"
     /** Emitted as "PVDevice.<event>" through PVEvents. */
     val EVENTS = emptyList<String>()
+    private val random = SecureRandom()
   }
 
   private val reader by lazy { DeviceReader(reactApplicationContext) }
@@ -39,6 +49,9 @@ class PVDeviceModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
       "debug" to BuildConfig.DEBUG,
       "versionName" to BuildConfig.VERSION_NAME,
       "versionCode" to BuildConfig.VERSION_CODE,
+      "oidcIssuer" to BuildConfig.PV_OIDC_ISSUER,
+      "oidcClientId" to BuildConfig.PV_OIDC_CLIENT_ID,
+      "oidcProject" to BuildConfig.PV_OIDC_PROJECT,
     ),
   )
 
@@ -113,6 +126,30 @@ class PVDeviceModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
       } catch (e: Exception) {
         promise.resolve(false)
       }
+    }
+  }
+
+  /** 16 to 64 random bytes from SecureRandom, base64url: the PhotonID sign-in's PKCE verifier and state (Hermes has no secure random). */
+  @ReactMethod
+  fun randomBytes(count: Int, promise: Promise) {
+    if (count < 16 || count > 64) return promise.reject("invalid_count", "count must be 16 to 64")
+    val bytes = ByteArray(count)
+    random.nextBytes(bytes)
+    promise.resolve(B64Url.encode(bytes))
+  }
+
+  /** Opens PhotonID's sign-in page in the phone's browser (BrowserUrl says which pages), for the person to sign in there. */
+  @ReactMethod
+  fun openBrowser(url: String, promise: Promise) {
+    val checked = BrowserUrl.check(url, oidcIssuer, allowHttp) ?: return promise.reject("invalid_url", "not the PhotonID sign-in page")
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(checked)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+      (reactApplicationContext.currentActivity ?: reactApplicationContext).startActivity(intent)
+      promise.resolve(null)
+    } catch (e: ActivityNotFoundException) {
+      promise.reject("no_browser", "this phone has no browser")
+    } catch (e: SecurityException) {
+      promise.reject("browser_blocked", "the system refused to open the browser")
     }
   }
 

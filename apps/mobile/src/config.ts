@@ -15,8 +15,32 @@ export interface AppConfig {
   debug: boolean
   versionName: string
   versionCode: number
+  /** PhotonID sign-in (docs/A3-SIGNIN.md). Undefined when the build has no PhotonID client: the Pair screen then offers the code only. */
+  signIn?: SignInConfig
   /** Where each of the three settings came from, for the developer screen. */
   source: { apiOrigin: 'build' | 'device'; gatewayUrl: 'build' | 'device'; gatewaySpkiPins: 'build' | 'device' }
+}
+
+/** What the in-app PhotonID sign-in needs; all three are public build values. */
+export interface SignInConfig {
+  /** 'https://id.photonind.com' (http only in a debug build): origin only, no path. */
+  issuer: string
+  /** This app's PhotonID client id (digits). */
+  clientId: string
+  /** The PhotonVox project id (what the API checks as the audience). */
+  project: string
+}
+
+/** The sign-in settings of a build, or undefined unless all three are set and the issuer is a bare https origin (http when `debug`). */
+export function signInConfig(build: Pick<BuildConfigValues, 'oidcIssuer' | 'oidcClientId' | 'oidcProject' | 'debug'>): SignInConfig | undefined {
+  const issuer = (build.oidcIssuer ?? '').trim()
+  const clientId = (build.oidcClientId ?? '').trim()
+  const project = (build.oidcProject ?? '').trim()
+  if (issuer === '' || clientId === '' || project === '') return undefined
+  const scheme = build.debug ? /^https?:\/\//u : /^https:\/\//u
+  if (!scheme.test(issuer) || !/^[A-Za-z0-9.:[\]-]+$/u.test(issuer.replace(/^https?:\/\//u, ''))) return undefined // origin only
+  if (!/^[0-9]{10,24}$/u.test(clientId) || !/^[0-9]{10,24}$/u.test(project)) return undefined
+  return { issuer, clientId, project }
 }
 
 export const splitPins = (text: string): string[] =>
@@ -32,6 +56,7 @@ export async function loadConfig(build: BuildConfigValues, store: Pick<PVSecureS
     }
   }
   const [api, gateway, pins] = await Promise.all([read(SECURE_KEYS.apiOrigin), read(SECURE_KEYS.gatewayUrl), read(SECURE_KEYS.gatewayPins)])
+  const signIn = signInConfig(build)
   return {
     apiOrigin: api !== '' ? api : build.apiOrigin,
     gatewayUrl: gateway !== '' ? gateway : build.gatewayUrl,
@@ -40,6 +65,7 @@ export async function loadConfig(build: BuildConfigValues, store: Pick<PVSecureS
     debug: build.debug,
     versionName: build.versionName,
     versionCode: build.versionCode,
+    ...(signIn === undefined ? {} : { signIn }),
     source: {
       apiOrigin: api !== '' ? 'device' : 'build',
       gatewayUrl: gateway !== '' ? 'device' : 'build',

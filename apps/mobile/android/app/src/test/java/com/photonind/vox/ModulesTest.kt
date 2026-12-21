@@ -37,7 +37,7 @@ class ModulesTest {
   }
 
   @Test
-  fun theContractHasThirtyTwoMethodsAndNoStubLeft() {
+  fun theContractHasThirtyFourMethodsAndNoStubLeft() {
     val pkg = PhotonVoxPackage()
     val ctx = TestSupport.reactContext()
     var methods = 0
@@ -49,7 +49,7 @@ class ModulesTest {
       // Every module answers the NativeEventEmitter's two calls.
       assertEquals(name, 2, module.javaClass.methods.count { it.isAnnotationPresent(ReactMethod::class.java) && (it.name == "addListener" || it.name == "removeListeners") })
     }
-    assertEquals(32, methods)
+    assertEquals(34, methods)
   }
 
   @Test
@@ -57,9 +57,12 @@ class ModulesTest {
     val constants = PVDeviceModule(TestSupport.reactContext()).constants!!
     @Suppress("UNCHECKED_CAST")
     val build = constants["buildConfig"] as Map<String, Any>
-    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode"), build.keys)
+    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode", "oidcIssuer", "oidcClientId", "oidcProject"), build.keys)
     assertEquals(BuildConfig.FIREBASE_CONFIGURED, build["firebaseConfigured"])
     assertEquals("0.1.0", build["versionName"])
+    assertEquals(BuildConfig.PV_OIDC_ISSUER, build["oidcIssuer"])
+    assertEquals(BuildConfig.PV_OIDC_CLIENT_ID, build["oidcClientId"])
+    assertEquals(BuildConfig.PV_OIDC_PROJECT, build["oidcProject"])
   }
 
   /** 911 is never placed from the app: no ACTION_CALL, no CALL_PHONE, in any Kotlin source of the main source set. */

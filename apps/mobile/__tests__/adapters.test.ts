@@ -173,3 +173,27 @@ describe('routeDeviceState: the PVDevice reading as route() takes it', () => {
     expect('osSaysEmergency' in routeDeviceState(cell({}))).toBe(false)
   })
 })
+
+
+describe('the fake PVDevice (the contract the sign-in relies on)', () => {
+  test('randomBytes: base64url of 16 to 64 bytes, deterministic per seed, different on every call; other counts reject invalid_count', async () => {
+    const a = createFakeNative({ randomSeed: 1 })
+    const b = createFakeNative({ randomSeed: 1 })
+    const one = await a.native.device.randomBytes(48)
+    expect(one).toMatch(/^[A-Za-z0-9_-]{64}$/u)
+    expect(await b.native.device.randomBytes(48)).toBe(one)
+    expect(await a.native.device.randomBytes(48)).not.toBe(one)
+    expect(await a.native.device.randomBytes(16)).toHaveLength(22)
+    for (const bad of [15, 65, 0, -1, 20.5]) await expect(a.native.device.randomBytes(bad)).rejects.toMatchObject({ code: 'invalid_count' })
+  })
+
+  test('openBrowser records the URL; a failure rejects once with the code asked for', async () => {
+    const f = createFakeNative()
+    await f.native.device.openBrowser('https://id.example/x')
+    expect(f.fake.browserUrls).toEqual(['https://id.example/x'])
+    f.fake.failNextBrowser('browser_blocked')
+    await expect(f.native.device.openBrowser('https://id.example/y')).rejects.toMatchObject({ code: 'browser_blocked' })
+    await f.native.device.openBrowser('https://id.example/z')
+    expect(f.fake.browserUrls).toEqual(['https://id.example/x', 'https://id.example/z'])
+  })
+})

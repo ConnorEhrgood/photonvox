@@ -1,6 +1,6 @@
 // Facts about the Android project the demo and the release depend on, read from its files (nothing can run an emulator here).
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ANDROID = join(__dirname, '../android')
@@ -51,10 +51,10 @@ describe('the Android project', () => {
     expect(manifest).not.toContain('android.permission.CALL_PHONE')
   })
 
-  test('the pairing link opens MainActivity: one VIEW filter, scheme photonvox, host pair, no wildcard host, no camera permission', () => {
+  test('the pairing link opens MainActivity: a VIEW filter with scheme photonvox, host pair, no wildcard host, no camera permission', () => {
     const manifest = read('app/src/main/AndroidManifest.xml')
     const filters = [...manifest.matchAll(/<intent-filter>([\s\S]*?)<\/intent-filter>/gu)].map((m) => m[1] ?? '')
-    const view = filters.filter((f) => f.includes('android.intent.action.VIEW'))
+    const view = filters.filter((f) => f.includes('android.intent.action.VIEW') && f.includes('android:scheme="photonvox"'))
     expect(view).toHaveLength(1)
     const f = view[0] ?? ''
     expect(f).toContain('android.intent.category.BROWSABLE')
@@ -67,5 +67,37 @@ describe('the Android project', () => {
     expect(activity).toContain('android:name=".MainActivity"')
     // no scanner in the app: the link opens from the system camera or a pasted link
     expect(manifest).not.toContain('android.permission.CAMERA')
+  })
+
+  test('the PhotonID redirect opens MainActivity too: its own VIEW filter, scheme com.photonind.vox, no host, nothing else', () => {
+    const manifest = read('app/src/main/AndroidManifest.xml')
+    const filters = [...manifest.matchAll(/<intent-filter>([\s\S]*?)<\/intent-filter>/gu)].map((m) => m[1] ?? '')
+    const view = filters.filter((f) => f.includes('android.intent.action.VIEW'))
+    expect(view).toHaveLength(2) // the pairing link and the sign-in redirect: no third way in
+    const f = filters.find((x) => x.includes('android:scheme="com.photonind.vox"')) ?? ''
+    expect(f).toContain('android.intent.category.BROWSABLE')
+    expect(f).toContain('android.intent.category.DEFAULT')
+    const data = [...f.matchAll(/<data\s([^>]*)\/>/gu)].map((m) => (m[1] ?? '').replace(/\s+/gu, ' ').trim())
+    expect(data).toEqual(['android:scheme="com.photonind.vox"']) // no host and no path: Android matches a host-less scheme:/path URI unreliably
+    expect(f).not.toContain('android:host')
+    const activity = manifest.slice(manifest.indexOf('<activity'), manifest.indexOf('</activity>'))
+    expect(activity).toContain('android:scheme="com.photonind.vox"')
+    expect(activity).toContain('android:launchMode="singleTask"') // the redirect reaches the running app through onNewIntent
+  })
+
+  test('the PhotonID settings are build properties, public, and no client secret exists anywhere in the app', () => {
+    const gradle = read('app/build.gradle')
+    for (const [field, prop] of [['PV_OIDC_ISSUER', 'oidcIssuer'], ['PV_OIDC_CLIENT_ID', 'oidcClientId'], ['PV_OIDC_PROJECT', 'oidcProject']]) {
+      expect(gradle).toContain(`buildConfigField "String", "${field}", pvQuote(pvProp("photonvox.${prop}"))`)
+    }
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        if (['node_modules', 'build', '.gradle'].includes(e.name)) return []
+        const p = join(dir, e.name)
+        return e.isDirectory() ? walk(p) : /\.(ts|tsx|kt|gradle|xml|sh)$/u.test(e.name) ? [p] : []
+      })
+    const files = [...walk(join(__dirname, '../src')), ...walk(join(ANDROID, 'app/src/main')), ...walk(join(__dirname, '../scripts')), join(ANDROID, 'app/build.gradle')]
+    expect(files.length).toBeGreaterThan(30)
+    for (const f of files) expect(readFileSync(f, 'utf8')).not.toMatch(/client_secret|clientSecret/iu)
   })
 })

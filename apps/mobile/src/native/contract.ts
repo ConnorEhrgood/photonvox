@@ -215,6 +215,10 @@ export interface BuildConfigValues {
   debug: boolean
   versionName: string
   versionCode: number
+  /** PhotonID sign-in (docs/A3-SIGNIN.md): the issuer, this app's public client id and the PhotonVox project id. All three empty: no Sign in button. */
+  oidcIssuer: string
+  oidcClientId: string
+  oidcProject: string
 }
 
 export interface PVDevice {
@@ -232,6 +236,16 @@ export interface PVDevice {
    * (KeyguardManager.requestDismissKeyguard), false when they cancel or the system refuses. Never rejects.
    */
   requestUnlock(): Promise<boolean>
+  /**
+   * `count` random bytes (16 to 64; else rejects 'invalid_count') from java.security.SecureRandom, base64url. Hermes has no secure random of its
+   * own, and the sign-in's PKCE verifier and state must not come from Math.random.
+   */
+  randomBytes(count: number): Promise<Base64Url>
+  /**
+   * Opens `url` in the phone's browser (ACTION_VIEW, BROWSABLE) for the PhotonID sign-in. Only an https URL (http in a debug build) on the host of
+   * the build's PhotonID issuer is opened; anything else rejects 'invalid_url'. Rejects 'no_browser' and 'browser_blocked' like openDialer.
+   */
+  openBrowser(url: string): Promise<void>
 }
 
 /** PVDevice's constants (NativeModules.PVDevice.buildConfig). The one thing in the contract that is not a Promise. */
@@ -291,7 +305,9 @@ export const CONTRACT = {
   },
   PVForeground: { methods: ['start', 'stop'], events: [] },
   PVDevice: {
-    methods: ['getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock'],
+    methods: [
+      'getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock', 'randomBytes', 'openBrowser',
+    ],
     events: [],
   },
   PVPush: { methods: ['getToken'], events: ['token', 'message'] },

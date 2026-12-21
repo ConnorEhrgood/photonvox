@@ -1,6 +1,8 @@
 // The app's calling hub (the Android twin of web/src/calling/hub.ts): ONE per app, kept outside React so calls survive navigation. It owns
 //
 //   pairing / sign-out        PVKeystore, PVSecureStore, vox-api's POST /devices/v1/pair (src/pairing)
+//   PhotonID sign-in          the browser, PKCE, then vox-api's POST /tenants/{id}/me/devices with the person's token (src/auth); the token
+//                             lives in this object's memory until the phone is enrolled, and nowhere else
 //   the session               SignalingClient + CallingEngine + PresenceWatcher over PVSocket (pvSocketTransport), keys in the Keystore
 //   Telecom                   engine ring -> reportIncomingCall; system Answer/Reject/Disconnect/Hold/Mute -> engine; engine state -> setActive/
 //                             setHeld/endCall; audio routes
@@ -23,6 +25,9 @@ import type { AppConfig } from '../config'
 import type { AudioRoute, AudioRoutes, CellularState, EndReason, Native, TelecomPermissions } from '../native/contract'
 import { deviceKeyStore, keystoreKeyMaker, pvSocketTransport, routeDeviceState } from '../native/adapters'
 import type { NativeBundle } from '../native/registry'
+import { dropPending, enrollWithToken, findLines, finishSignIn, startSignIn, undoEnrollment } from '../auth/signin'
+import type { Choice, SignInDeps } from '../auth/signin'
+import { SIGNIN_MESSAGES, SignInError } from '../auth/oidc'
 import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, pushable, readPaired } from '../pairing/pair'
 import type { Line, Paired } from '../pairing/pair'
 import { INPUT_MESSAGES, parsePairInput, splitPins } from '../pairing/link'
@@ -69,6 +74,16 @@ export interface LastPark extends ParkedParty {
   at: number
 }
 
+/** Where the PhotonID sign-in is. `message` says why it went back to idle (a failure or a cancel), until the next try. */
+export interface SignInView {
+  step: 'idle' | 'starting' | 'browser' | 'finishing' | 'choose'
+  /** The lines to pick from (step 'choose'). */
+  choices?: readonly Choice[]
+  message?: string
+}
+
+const SIGNED_OUT_IDLE: SignInView = { step: 'idle' }
+
 export interface HubSnapshot {
   phase: Phase
   config: AppConfig | undefined
@@ -93,6 +108,8 @@ export interface HubSnapshot {
   banner: Banner | undefined
   /** A pairing is in progress. */
   busy: boolean
+  /** The PhotonID sign-in (the Pair screen's "Sign in"); `idle` unless the person started one. */
+  signIn: SignInView
 }
 
 export type Refusal = 'invalid' | 'too_many' | 'offline' | 'not_supported' | 'microphone' | 'emergency' | 'not_paired' | 'dialer_failed'
@@ -228,6 +245,9 @@ export class CallingHub {
   private readonly claims = new Map<string, Promise<ClaimResult>>()
   private ringbackOn = false
   private pushChain: Promise<unknown> = Promise.resolve()
+  /** The person's PhotonID access token between the sign-in and the enrollment. In memory only; cleared on every way out. */
+  private token: string | null = null
+  private signInRunning = false
   /** Settles when init() has finished (the session is open, or there is none): a push held by the native side until JS subscribed must wait for it. */
   private readonly booted: Promise<void>
   private bootDone: () => void = () => undefined
@@ -242,7 +262,7 @@ export class CallingHub {
     this.snap = {
       phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [], parkedHere: {}, lastPark: undefined,
       presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
-      micDenied: false, banner: undefined, busy: false,
+      micDenied: false, banner: undefined, busy: false, signIn: SIGNED_OUT_IDLE,
     }
   }
 
@@ -382,17 +402,139 @@ export class CallingHub {
         },
         parsed.input,
       )
-      const found = await readPaired(this.native.secureStore, this.keyStore)
-      if (found === null) throw new PairError('bad_answer', 'The pairing could not be stored on this phone.')
-      this.snap = { ...this.snap, config: await loadConfig(this.d.bundle.buildConfig, this.native.secureStore) }
-      await this.openSession(found.paired, found.alias)
-      this.publish({ busy: false, phase: 'paired', line: paired.line })
-      void this.ensurePermissions()
+      await this.adopt(paired)
       return { ok: true }
     } catch (e) {
       this.publish({ busy: false })
       return { ok: false, message: e instanceof PairError ? e.message : "Pairing didn't work. Try again." }
     }
+  }
+
+  /** The tail both ways in share: read back what was kept, open the session, show the app, ask for the permissions. */
+  private async adopt(paired: Paired): Promise<void> {
+    const found = await readPaired(this.native.secureStore, this.keyStore)
+    if (found === null) throw new PairError('bad_answer', 'The pairing could not be stored on this phone.')
+    this.snap = { ...this.snap, config: await loadConfig(this.d.bundle.buildConfig, this.native.secureStore) }
+    await this.openSession(found.paired, found.alias)
+    this.publish({ busy: false, phase: 'paired', line: paired.line, signIn: SIGNED_OUT_IDLE })
+    void this.ensurePermissions()
+  }
+
+  // ---- PhotonID sign-in (docs/A3-SIGNIN.md) ----
+
+  /** What the sign-in steps need, or undefined when this build has no PhotonID client (or the app is still starting). */
+  private signInDeps(): SignInDeps | undefined {
+    const config = this.snap.config
+    if (config === undefined || config.signIn === undefined) return undefined
+    return {
+      device: this.native.device, keystore: this.native.keystore, secureStore: this.native.secureStore, keyMaker: this.keyMaker, keyStore: this.keyStore,
+      fetch: this.d.fetch, now: () => this.d.clock.now(), model: this.model, appVersion: this.appVersion, config: config.signIn, apiOrigin: config.apiOrigin,
+      debug: config.debug,
+    }
+  }
+
+  /** Back to idle, the token gone, and (when given) the reason in words. Never throws. */
+  private signInEnded(message?: string): void {
+    this.token = null
+    this.publish({ signIn: message === undefined ? SIGNED_OUT_IDLE : { step: 'idle', message } })
+  }
+
+  private signInFailed(e: unknown): PairOutcome {
+    const message = e instanceof SignInError ? (e.detail === undefined ? e.message : `${e.message} (${e.detail})`) : SIGNIN_MESSAGES.refused
+    this.signInEnded(message)
+    return { ok: false, message }
+  }
+
+  /** "Sign in": discovery, then the system browser. The answer comes back through `signInFinish`. */
+  async signInStart(): Promise<PairOutcome> {
+    const d = this.signInDeps()
+    if (d === undefined) return { ok: false, message: SIGNIN_MESSAGES.not_set_up }
+    if (this.session !== undefined) return { ok: false, message: 'This phone is already paired. Sign out first.' }
+    if (this.snap.busy || this.signInRunning || this.snap.signIn.step !== 'idle') return { ok: false, message: SIGNIN_MESSAGES.busy }
+    this.signInRunning = true
+    this.publish({ signIn: { step: 'starting' }, banner: undefined })
+    try {
+      await startSignIn(d)
+      this.publish({ signIn: { step: 'browser' } })
+      return { ok: true }
+    } catch (e) {
+      return this.signInFailed(e)
+    } finally {
+      this.signInRunning = false
+    }
+  }
+
+  /**
+   * The browser handed `url` (the app's redirect) back. Ignored when nothing is waiting or the phone is paired. Otherwise: the code becomes a token,
+   * the token finds the person's line(s), and with one it enrolls; with several the person picks (`signInChoose`).
+   */
+  async signInFinish(url: string): Promise<PairOutcome> {
+    await this.booted
+    const d = this.signInDeps()
+    if (d === undefined || this.session !== undefined || this.snap.phase !== 'unpaired' || this.signInRunning || this.snap.signIn.step === 'finishing') return { ok: true }
+    this.signInRunning = true
+    try {
+      const token = await finishSignIn(d, url, () => this.publish({ signIn: { step: 'finishing' } }))
+      if (token === null) return { ok: true } // nothing was waiting: a replayed link is no error
+      const choices = await findLines(d, token)
+      if (choices.length > 1) {
+        this.token = token // kept on the hub, in memory, for the person's pick
+        this.publish({ signIn: { step: 'choose', choices } })
+        return { ok: true }
+      }
+      return await this.enroll(d, token, choices[0] as Choice)
+    } catch (e) {
+      return this.signInFailed(e)
+    } finally {
+      this.signInRunning = false
+    }
+  }
+
+  /** The person picked line `index` of the list `signIn.choices` showed. */
+  async signInChoose(index: number): Promise<PairOutcome> {
+    const d = this.signInDeps()
+    const choice = this.snap.signIn.step === 'choose' ? this.snap.signIn.choices?.[index] : undefined
+    const token = this.token
+    if (d === undefined || choice === undefined || token === null || this.signInRunning || this.session !== undefined) return { ok: false, message: SIGNIN_MESSAGES.expired }
+    this.signInRunning = true
+    this.publish({ signIn: { step: 'finishing' } })
+    try {
+      return await this.enroll(d, token, choice)
+    } catch (e) {
+      return this.signInFailed(e)
+    } finally {
+      this.signInRunning = false
+    }
+  }
+
+  private async enroll(d: SignInDeps, token: string, choice: Choice): Promise<PairOutcome> {
+    this.publish({ signIn: { step: 'finishing' } })
+    try {
+      const pushToken = (await this.within(this.native.push.getToken(), PUSH_TOKEN_MS)) ?? null
+      const paired = await enrollWithToken({ ...d, pushToken }, token, choice)
+      this.token = null
+      try {
+        await this.adopt(paired)
+      } catch (e) {
+        // vox-api enrolled the phone and it was kept, but the session could not start: leave nothing half there (this phone, and vox-api's row).
+        const kept = await this.keyStore.get(slotOf(paired.tenantId, paired.userKey)).catch(() => undefined)
+        await this.wipeData(kept === undefined ? undefined : { alias: kept.keys, tenantId: paired.tenantId, userKey: paired.userKey }, undefined)
+        await undoEnrollment(d, token, paired.deviceId)
+        throw e instanceof SignInError ? e : new SignInError('storage')
+      }
+      return { ok: true }
+    } finally {
+      this.token = null
+    }
+  }
+
+  /** "Cancel" while the browser is in front (or the list of lines is up): the waiting sign-in and the token are dropped. */
+  async signInCancel(): Promise<void> {
+    if (this.signInRunning) return
+    this.token = null
+    const d = this.signInDeps()
+    if (d !== undefined) await dropPending(d)
+    this.publish({ signIn: SIGNED_OUT_IDLE })
   }
 
   /** Whether a call to emergency services is up (or being placed): nothing may end it but the person or the far end. */
@@ -451,8 +593,9 @@ export class CallingHub {
     this.handoffs.length = 0
     this.early.clear()
     const config = await loadConfig(this.d.bundle.buildConfig, this.native.secureStore).catch(() => this.snap.config)
+    this.token = null
     this.publish({
-      phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off',
+      phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off', signIn: SIGNED_OUT_IDLE,
       banner: failures.length > 0 ? { kind: 'wipe_failed', text: `Signed out, but this phone could not erase everything (${failures.join(', ')}). Try Sign out again.` } : banner,
     })
   }

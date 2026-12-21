@@ -5,6 +5,7 @@ import android.content.Intent
 import android.telephony.TelephonyManager
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
+import com.photonind.vox.device.BrowserUrl
 import com.photonind.vox.device.CellularMapper
 import com.photonind.vox.device.DeviceNames
 import com.photonind.vox.device.DialerNumber
@@ -159,6 +160,61 @@ class DeviceAndPushTest {
     assertEquals("invalid_number", Recorder().also { m.openDialer("911,abc", it) }.await().code)
     assertEquals("invalid_number", Recorder().also { m.openDialer("", it) }.await().code)
     assertNull(shadowOf(app).nextStartedActivity)
+  }
+
+  // --- PhotonID sign-in: random bytes and the browser ------------------------------------------------------------------------
+
+  @Test
+  fun randomBytesAreBase64urlOfTheAskedLengthAndDifferEachTime() {
+    val m = PVDeviceModule(TestSupport.reactContext())
+    val a = Recorder().also { m.randomBytes(48, it) }.await().value as String
+    val b = Recorder().also { m.randomBytes(48, it) }.await().value as String
+    assertEquals(64, a.length) // 48 bytes -> 64 characters, no padding
+    assertTrue(Regex("^[A-Za-z0-9_-]+$").matches(a))
+    assertTrue(a != b)
+    assertEquals(48, com.photonind.vox.util.B64Url.decode(a)!!.size)
+    assertEquals(22, (Recorder().also { m.randomBytes(16, it) }.await().value as String).length)
+    assertEquals(86, (Recorder().also { m.randomBytes(64, it) }.await().value as String).length)
+    assertEquals("invalid_count", Recorder().also { m.randomBytes(15, it) }.await().code)
+    assertEquals("invalid_count", Recorder().also { m.randomBytes(65, it) }.await().code)
+    assertEquals("invalid_count", Recorder().also { m.randomBytes(-1, it) }.await().code)
+  }
+
+  @Test
+  fun openBrowserOpensOnlyTheIssuersPageWithActionViewBrowsable() {
+    val m = PVDeviceModule(TestSupport.reactContext(), "https://id.example", false)
+    val url = "https://id.example/oauth/v2/authorize?client_id=1&state=abc"
+    assertTrue(Recorder().also { m.openBrowser(url, it) }.await().resolved)
+    val started = shadowOf(app).nextStartedActivity
+    assertEquals(Intent.ACTION_VIEW, started.action)
+    assertEquals(url, started.data.toString())
+    assertTrue(started.categories.contains(Intent.CATEGORY_BROWSABLE))
+    assertTrue(started.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+    for (bad in listOf(
+      "https://evil.example/oauth/v2/authorize", "https://id.example.evil.example/x", "http://id.example/x", "javascript:alert(1)", "",
+      "https://user:pw@id.example/x", "https://id.example@evil.example/x", "https://id.example/a b", "intent://id.example#Intent;end", "tel:911",
+    )) {
+      assertEquals(bad, "invalid_url", Recorder().also { m.openBrowser(bad, it) }.await().code)
+    }
+    assertNull(shadowOf(app).nextStartedActivity)
+  }
+
+  @Test
+  fun openBrowserAnswersWhenThereIsNoBrowser() {
+    val m = PVDeviceModule(TestSupport.reactContext(), "https://id.example", false)
+    shadowOf(app).checkActivities(true) // Robolectric then throws ActivityNotFoundException for an intent no activity handles
+    assertEquals("no_browser", Recorder().also { m.openBrowser("https://id.example/x", it) }.await().code)
+  }
+
+  @Test
+  fun browserUrlAllowsPlainHttpOnlyWhenTold() {
+    assertEquals("http://10.10.0.80:8085/x", BrowserUrl.check("http://10.10.0.80:8085/x", "http://10.10.0.80:8085", true))
+    assertNull(BrowserUrl.check("http://10.10.0.80:8085/x", "http://10.10.0.80:8085", false))
+    assertEquals("https://ID.Example/x", BrowserUrl.check("https://ID.Example/x", "https://id.example", false)) // host names are not case-sensitive
+    assertNull(BrowserUrl.check("https://id.example/x", "", false)) // a build with no issuer opens nothing
+    assertNull(BrowserUrl.check("https://id.example/x", "not a url", false))
+    assertNull(BrowserUrl.check("https://id.example/" + "a".repeat(5000), "https://id.example", false))
+    assertNull(BrowserUrl.check("https://id.example/x\ny", "https://id.example", false))
   }
 
   @Test

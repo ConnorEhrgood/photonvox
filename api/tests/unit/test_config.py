@@ -41,6 +41,11 @@ def test_lists_are_split_and_trimmed():
     assert s.cors_list == ["https://a", "https://b"] and s.summary_origin_list == ["https://c"] and s.notice_secrets == ["one", "two"]
 
 
+def test_the_app_client_ids_are_split_and_trimmed():
+    assert Settings(oidc_app_client_ids=" a, ,b ").app_client_ids == ["a", "b"]
+    assert Settings().app_client_ids == [] and Settings(oidc_app_client_ids=" , ").app_client_ids == []
+
+
 def test_the_product_key_is_vox():
     assert Settings().directory_product == "vox"
 

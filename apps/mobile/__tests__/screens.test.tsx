@@ -9,6 +9,10 @@ import { AppShell } from '../src/AppShell'
 import { HubProvider } from '../src/calling/HubProvider'
 import { harness, uuidN } from './helpers/harness'
 import type { Harness, Options } from './helpers/harness'
+import { API, TENANT } from './helpers/harness'
+import { OIDC_BUILD, TENANT2, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
+import type { Routes } from './helpers/signinServer'
+import { SIGNIN_MESSAGES } from '../src/ui/text'
 
 const IN = uuidN(900)
 
@@ -56,6 +60,166 @@ beforeEach(() => {
   jest.spyOn(Linking, 'addEventListener').mockReturnValue({ remove: () => undefined } as never)
 })
 afterEach(() => jest.restoreAllMocks())
+
+/** The newest 'url' listener AppShell gave Linking (the system delivering a link to the running app). */
+const urlListener = (): ((e: { url: string }) => void) => {
+  const found = (Linking.addEventListener as jest.Mock).mock.calls.filter((c) => c[0] === 'url')
+  return found[found.length - 1]?.[1] as (e: { url: string }) => void
+}
+
+async function mountedSignIn(routes: Routes = {}): Promise<Harness & { requests: ReturnType<typeof signInServer>['seen'] }> {
+  const server = signInServer(routes)
+  const h = await mounted({ paired: false, debug: false, fetchImpl: server.fetch, native: { buildConfig: OIDC_BUILD } })
+  return Object.assign(h, { requests: server.seen })
+}
+
+describe('Pair with PhotonID sign-in', () => {
+  test('with sign-in configured the screen leads with Sign in, and the pairing code is the card below it', async () => {
+    await mountedSignIn()
+    expect(text('Sign in with your PhotonID account to use your phone line.')).toBe(true)
+    expect(text('Sign in with the pairing code your admin made for your phone line.')).toBe(false)
+    expect(screen.getByTestId('sign-in')).toBeTruthy()
+    expect(has('Sign in')).toBe(true)
+    expect(text('Have a pairing code instead?')).toBe(true)
+    expect(screen.getByLabelText('Pairing code or link')).toBeTruthy()
+    expect(has('Pair this phone')).toBe(true)
+    expect(has("Call 911 with the phone's dialer")).toBe(true)
+  })
+
+  test('without sign-in configured the screen is exactly the code screen', async () => {
+    await mounted({ paired: false })
+    expect(screen.queryByTestId('sign-in')).toBeNull()
+    expect(has('Sign in')).toBe(false)
+    expect(text('Have a pairing code instead?')).toBe(false)
+    expect(text('Sign in with the pairing code your admin made for your phone line.')).toBe(true)
+  })
+
+  test('Sign in opens the browser at PhotonID with the authorize URL, and shows the wait with Cancel', async () => {
+    const h = await mountedSignIn()
+    await press(h, 'Sign in')
+    expect(h.b.fake.browserUrls).toHaveLength(1)
+    const url = new URL(h.b.fake.browserUrls[0] as string)
+    expect(`${url.origin}${url.pathname}`).toBe('https://id.vox.example/oauth/v2/authorize')
+    expect(url.searchParams.get('response_type')).toBe('code')
+    expect(url.searchParams.get('redirect_uri')).toBe('com.photonind.vox:/auth/callback')
+    expect(text('Finish signing in in your browser, then come back to this app.')).toBe(true)
+    expect(has('Sign in')).toBe(false)
+    expect(has('Cancel')).toBe(true)
+    expect(has("Call 911 with the phone's dialer")).toBe(true)
+    await press(h, 'Cancel')
+    expect(has('Sign in')).toBe(true)
+    expect(text('Finish signing in in your browser, then come back to this app.')).toBe(false)
+  })
+
+  test('the redirect the system opens signs the phone in: the tabs appear, and no code was typed', async () => {
+    const h = await mountedSignIn()
+    await press(h, 'Sign in')
+    jest.spyOn(Linking, 'getInitialURL').mockResolvedValue(null)
+    const listener = urlListener()
+    await act(async () => {
+      listener({ url: callbackFor(h.b.fake.browserUrls) })
+      await h.settle()
+    })
+    await act(async () => h.clock.advance(10))
+    expect(h.hub.snapshot().phase).toBe('paired')
+    expect(screen.getByLabelText('Number to call')).toBeTruthy()
+    expect(h.requests.some((r) => r.url.includes('/devices/v1/pair'))).toBe(false)
+    expect(field).toThrow() // the Pair screen is gone
+  })
+
+  test('the redirect does not reach the Pair field', async () => {
+    const h = await mountedSignIn()
+    await press(h, 'Sign in')
+    const listener = urlListener()
+    await act(async () => {
+      listener({ url: 'com.photonind.vox:/auth/callback?error=access_denied&state=forged' })
+      await h.settle()
+    })
+    expect(field()).toBe('')
+    expect(text(SIGNIN_MESSAGES.state_mismatch)).toBe(true)
+  })
+
+  test('two lines are listed to pick from, then the picked one signs in', async () => {
+    const h = await mountedSignIn({
+      [`GET ${API}/me`]: { json: { tenants: [tenant(TENANT, 'Hickory Church'), tenant(TENANT2, 'Second Org')] } },
+      [`GET ${API}/tenants/${TENANT2}/me/lines`]: { json: { lines: [line({ user: 'bob', extension: '305', name: 'Bob Lee' })], gateway: true } },
+      [`POST ${API}/tenants/${TENANT2}/me/devices`]: {
+        status: 201, json: { device_id: '22222222-2222-4222-8222-222222222222', gateway_url: 'wss://gw.vox.example/v1/device', line: { user: 'bob', extension: '305', name: 'Bob Lee' } },
+      },
+    })
+    await press(h, 'Sign in')
+    await act(async () => {
+      await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+      await h.settle()
+    })
+    expect(text('Pick your line')).toBe(true)
+    expect(has('201 Ada Park, Hickory Church')).toBe(true)
+    expect(has('305 Bob Lee, Second Org')).toBe(true)
+    expect(has("Call 911 with the phone's dialer")).toBe(true)
+    await press(h, '305 Bob Lee, Second Org')
+    await act(async () => h.clock.advance(10))
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', line: { extension: '305' } })
+  })
+
+  test('a failure is a warning under the button, and the button is back for another try', async () => {
+    const h = await mountedSignIn({ [`GET ${API}/tenants/${TENANT}/me/lines`]: { json: { lines: [], gateway: true } } })
+    await press(h, 'Sign in')
+    await act(async () => {
+      await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+      await h.settle()
+    })
+    expect(text(SIGNIN_MESSAGES.no_lines)).toBe(true)
+    expect(has('Sign in')).toBe(true)
+    expect(has("Call 911 with the phone's dialer")).toBe(true)
+    await press(h, 'Sign in')
+    expect(text(SIGNIN_MESSAGES.no_lines)).toBe(false) // a new try clears the old words
+  })
+
+  test('discovery failing answers in words on the screen and opens nothing', async () => {
+    const h = await mountedSignIn({ [`GET https://id.vox.example/.well-known/openid-configuration`]: { throws: true } })
+    await press(h, 'Sign in')
+    expect(text(SIGNIN_MESSAGES.network)).toBe(true)
+    expect(h.b.fake.browserUrls).toEqual([])
+  })
+
+  test('while the sign-in is being set up the screen says so, and Sign in is not offered twice', async () => {
+    const h = await mountedSignIn()
+    await press(h, 'Sign in')
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((r) => (release = r))
+    const original = h.b.native.push.getToken.bind(h.b.native.push)
+    h.b.native.push.getToken = async () => {
+      await gate
+      return original()
+    }
+    let done: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      done = h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+      await h.settle()
+    })
+    expect(text('Setting up your phone...')).toBe(true)
+    expect(has('Sign in')).toBe(false)
+    expect(has('Cancel')).toBe(false)
+    expect(has("Call 911 with the phone's dialer")).toBe(true)
+    await act(async () => {
+      release()
+      await done
+      await h.clock.advance(10)
+    })
+    expect(h.hub.snapshot().phase).toBe('paired')
+  })
+
+  test('the Sign in button is disabled while a pairing is in progress', async () => {
+    const h = await mountedSignIn()
+    expect(screen.getByTestId('sign-in').props.accessibilityState.disabled).toBe(false)
+    await act(async () => {
+      void h.hub.pair('ABCD2345')
+    })
+    expect(h.hub.snapshot().busy).toBe(true)
+    expect(screen.getByTestId('sign-in').props.accessibilityState.disabled).toBe(true)
+    await flush(h)
+  })
+})
 
 describe('Pair', () => {
   test('it says which server the app talks to: Will pair with <host>, and the gateway host', async () => {

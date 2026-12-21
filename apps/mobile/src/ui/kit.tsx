@@ -13,6 +13,7 @@ export function Button(p: {
   style?: StyleProp<ViewStyle>
   accessibilityLabel?: string
   selected?: boolean
+  testID?: string
 }): React.JSX.Element {
   const t = useTheme()
   const kind = p.kind ?? 'primary'
@@ -21,6 +22,7 @@ export function Button(p: {
   return (
     <Pressable
       accessibilityRole="button"
+      {...(p.testID === undefined ? {} : { testID: p.testID })}
       accessibilityLabel={p.accessibilityLabel ?? p.label}
       accessibilityState={{ disabled: p.disabled === true, selected: p.selected === true }}
       disabled={p.disabled}

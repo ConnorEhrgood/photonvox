@@ -17,6 +17,8 @@ export const APP_KEYS = {
   stayConnected: 'stay_connected',
   /** The SHA-256 (hex) of the FCM token vox-api last accepted for this device: the token itself is kept nowhere but Firebase and the server. */
   pushSent: 'push_sent',
+  /** `{state, verifier, issuer, tokenEndpoint, startedAt}` while a PhotonID sign-in waits in the browser (src/auth/signin.ts); gone once used. */
+  signInPending: 'signin_pending',
 } as const
 
 export interface Line {
@@ -102,12 +104,16 @@ export const pushable = (t: string | null | undefined): t is string => typeof t 
 const isString = (v: unknown): v is string => typeof v === 'string'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
-/** The 201 body, checked: ids in UUID form, a wss gateway, the line's three strings. */
-export function readAnswer(body: unknown): { deviceId: string; tenantId: string; gatewayUrl: string | null; line: Line } {
+/**
+ * The 201 body, checked: ids in UUID form, a wss gateway, the line's three strings. The enrollment's answer (PhotonID sign-in) has no
+ * `tenant_id`: the caller passes the organization it enrolled in as `tenantId`, and it is used (a `tenant_id` in the body is then ignored).
+ */
+export function readAnswer(body: unknown, tenantId?: string): { deviceId: string; tenantId: string; gatewayUrl: string | null; line: Line } {
   const b = body as Record<string, unknown> | null
   const line = (b?.line ?? null) as Record<string, unknown> | null
   if (
-    b === null || typeof b !== 'object' || !isString(b.device_id) || !UUID.test(b.device_id) || !isString(b.tenant_id) || !UUID.test(b.tenant_id) ||
+    b === null || typeof b !== 'object' || !isString(b.device_id) || !UUID.test(b.device_id) ||
+    (tenantId === undefined ? !isString(b.tenant_id) || !UUID.test(b.tenant_id) : !UUID.test(tenantId)) ||
     line === null || typeof line !== 'object' || !isString(line.user) || !isString(line.extension) || !isString(line.name)
   ) {
     throw new PairError('bad_answer', PAIR_MESSAGES.bad_answer)
@@ -117,7 +123,7 @@ export function readAnswer(body: unknown): { deviceId: string; tenantId: string;
     gatewayUrl = isString(b.gateway_url) ? cleanGatewayUrl(b.gateway_url) : null
     if (gatewayUrl === null) throw new PairError('bad_answer', PAIR_MESSAGES.bad_answer)
   }
-  return { deviceId: b.device_id, tenantId: b.tenant_id, gatewayUrl, line: { user: line.user, extension: line.extension, name: line.name } }
+  return { deviceId: b.device_id, tenantId: tenantId ?? (b.tenant_id as string), gatewayUrl, line: { user: line.user, extension: line.extension, name: line.name } }
 }
 
 async function post(d: PairDeps, url: string, body: unknown): Promise<{ status: number; json: unknown }> {
@@ -145,7 +151,7 @@ async function post(d: PairDeps, url: string, body: unknown): Promise<{ status: 
 }
 
 /** The refusal vox-api's body carries: `{detail: {code, detail}}`. */
-function refusal(json: unknown): { code: string; detail: string } {
+export function refusal(json: unknown): { code: string; detail: string } {
   const d = (json as { detail?: unknown } | null)?.detail
   if (d !== null && typeof d === 'object') {
     const o = d as { code?: unknown; detail?: unknown }
@@ -200,7 +206,7 @@ export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired>
       ...(input.pin === undefined ? {} : { pin: input.pin }),
       line: answer.line,
     }
-    await keep(d, paired, alias)
+    await keepPairing(d, paired, alias)
     // vox-api took the token with the pairing: remember which one, so a later app start sends only a different one.
     if (pushable(d.pushToken)) await d.secureStore.set(APP_KEYS.pushSent, tokenSha256(d.pushToken)).catch(() => undefined)
     return paired
@@ -210,8 +216,8 @@ export async function pairDevice(d: PairDeps, input: PairInput): Promise<Paired>
   }
 }
 
-/** Writes what a pairing gave, in one place (the hub reads exactly these). */
-async function keep(d: PairDeps, p: Paired, alias: string): Promise<void> {
+/** Writes what a pairing (or a PhotonID enrollment) gave, in one place (the hub reads exactly these). */
+export async function keepPairing(d: Pick<PairDeps, 'secureStore' | 'keyStore' | 'now'>, p: Paired, alias: string): Promise<void> {
   const s = d.secureStore
   await d.keyStore.put(slotOf(p.tenantId, p.userKey), { device_id: p.deviceId, gateway_url: p.gatewayUrl, keys: alias, created_at: new Date(d.now()).toISOString() })
   await s.set(SECURE_KEYS.deviceId, p.deviceId)

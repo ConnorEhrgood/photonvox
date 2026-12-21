@@ -1489,6 +1489,12 @@ volume stays until it is removed on purpose).
 `pg_restore -U photonvox -d photonvox --no-owner --clean --if-exists`, then the `.env` from the encrypted secrets.
 (pg_dump warns about circular foreign keys in TimescaleDB's own catalog, as for PhotonConsole's dump; harmless.)
 
+## Android sign-in with PhotonID
+
+Register the app in PhotonID first (the steps are in [A3-SIGNIN.md](A3-SIGNIN.md) section 5), then set `OIDC_APP_CLIENT_IDS=<its client id>` in the
+host's `.env` and recreate `api` only (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d api`). No web rebuild, no
+migration. Empty (the default): the app signs in with a pairing code only. Roll back by emptying the line and recreating `api`.
+
 ## Telnyx (second carrier): see docs/TELNYX.md
 
 Migration 0024, `manage carrier-set telnyx`, `set-own-gateway`, `carrier-number-adopt` and `set-routing` put a phone system on Telnyx; nothing there is run by a deploy.

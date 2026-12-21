@@ -54,11 +54,41 @@ describe('build-demo-apk.sh', () => {
     expect(r.stderr).toContain(message)
   })
 
+  test('the PhotonID sign-in options: all three go to Gradle as properties; none (the default) leaves them out', () => {
+    const none = run('--dry-run', '--pins', PIN)
+    expect(none.status).toBe(0)
+    expect(none.stdout).not.toContain('oidc')
+    expect(none.stderr).toContain('no PhotonID sign-in')
+    const r = run('--dry-run', '--pins', PIN, '--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012345678', '--oidc-project', '399485154214543363')
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('-Pphotonvox.oidcIssuer=https://id.photonind.com -Pphotonvox.oidcClientId=123456789012345678 -Pphotonvox.oidcProject=399485154214543363')
+    expect(r.stderr).toContain('PhotonID sign-in via id.photonind.com')
+    expect(r.stdout + r.stderr).not.toContain(PIN)
+  })
+
+  test.each([
+    [['--oidc-issuer', 'https://id.photonind.com'], 'go together'],
+    [['--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012'], 'go together'],
+    [['--oidc-client-id', '123456789012', '--oidc-project', '399485154214543363'], 'go together'],
+    [['--oidc-issuer', 'https://id.photonind.com/path', '--oidc-client-id', '123456789012', '--oidc-project', '399485154214543363'], 'no path'],
+    [['--oidc-issuer', 'ftp://id.photonind.com', '--oidc-client-id', '123456789012', '--oidc-project', '399485154214543363'], 'http(s)://host'],
+    [['--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', 'abc', '--oidc-project', '399485154214543363'], '--oidc-client-id must be the digits'],
+    [['--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012', '--oidc-project', 'x1'], '--oidc-project must be'],
+  ])('%j is refused before anything is built', (args, message) => {
+    const r = run('--dry-run', '--pins', PIN, ...args)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(message)
+  })
+
   test('the Gradle build reads the property names the script passes', () => {
     const gradle = readFileSync(join(__dirname, '../android/app/build.gradle'), 'utf8')
-    for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins', 'photonvox.gatewaySpkiPins']) expect(gradle).toContain(`"${p}"`)
+    for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins', 'photonvox.gatewaySpkiPins', 'photonvox.oidcIssuer', 'photonvox.oidcClientId', 'photonvox.oidcProject']) {
+      expect(gradle).toContain(`"${p}"`)
+    }
     const script = readFileSync(SCRIPT, 'utf8')
-    for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins']) expect(script).toContain(`-P${p}=`)
+    for (const p of ['photonvox.apiOrigin', 'photonvox.gatewayUrl', 'photonvox.gatewayPins', 'photonvox.oidcIssuer', 'photonvox.oidcClientId', 'photonvox.oidcProject']) {
+      expect(script).toContain(`-P${p}=`)
+    }
     expect(script).toContain('"-PpvTargetSdk=$target"')
     expect(readFileSync(join(__dirname, '../android/build.gradle'), 'utf8')).toContain('"pvTargetSdk"')
   })

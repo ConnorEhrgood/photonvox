@@ -104,6 +104,10 @@ android {
         buildConfigField "String", "PV_API_ORIGIN", pvQuote(pvProp("photonvox.apiOrigin"))
         buildConfigField "String", "PV_GATEWAY_URL", pvQuote(pvProp("photonvox.gatewayUrl"))
         buildConfigField "String", "PV_GATEWAY_SPKI_PINS", pvQuote(pvPins)
+        // The PhotonID sign-in (docs/A3-SIGNIN.md): all three public values, or none (no Sign in button).
+        buildConfigField "String", "PV_OIDC_ISSUER", pvQuote(pvProp("photonvox.oidcIssuer"))
+        buildConfigField "String", "PV_OIDC_CLIENT_ID", pvQuote(pvProp("photonvox.oidcClientId"))
+        buildConfigField "String", "PV_OIDC_PROJECT", pvQuote(pvProp("photonvox.oidcProject"))
         buildConfigField "boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString()
         // Only the ABIs the app builds (gradle.properties reactNativeArchitectures): react-native-webrtc's AAR carries every ABI.
         ndk { abiFilters.addAll(pvAbis) }

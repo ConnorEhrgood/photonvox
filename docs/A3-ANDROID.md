@@ -163,10 +163,12 @@ getModel(): Promise<string>
 getOsVersion(): Promise<string>
 getAppVersion(): Promise<string>
 requestUnlock(): Promise<boolean>   // true when the keyguard is not showing or the person unlocks it (section 12)
+randomBytes(count: number): Promise<string>   // 16..64 bytes from SecureRandom, base64url; else rejects invalid_count (the PhotonID sign-in's PKCE)
+openBrowser(url: string): Promise<void>       // ACTION_VIEW, BROWSABLE; only an https page on the PhotonID issuer's host (A3-SIGNIN.md); invalid_url, no_browser, browser_blocked
 ```
 Kotlin: `getCellularState(promise)`, `isEmergencyNumber(number: String, promise)`, `openDialer(number: String, promise)`, `getModel(promise)`,
-`getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
-is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode}` from BuildConfig, and works in
+`getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`, `randomBytes(count: Int, promise)`, `openBrowser(url: String, promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
+is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, oidcIssuer, oidcClientId, oidcProject}` from BuildConfig, and works in
 the M0 stub. `adapters.ts` `routeDeviceState(cell, osSaysEmergency?)` makes the calling package's `DeviceState` (`power_off` reads `radio_off`;
 an unknown SIM reads `absent`, which never blocks a handoff).
 
@@ -257,9 +259,14 @@ react-native-webrtc's artifacts (a few GB); later builds are quick and work offl
 The defaults are `http://10.10.0.80:8113`, `wss://10.10.0.60:8443/v1/device` and the pin in `~/.config/photonvox/gateway-10.10.0.60.pin` (public). It runs
 `assembleDebug` with `-Pphotonvox.apiOrigin`, `-Pphotonvox.gatewayUrl` and `-Pphotonvox.gatewayPins` (the same as `gatewaySpkiPins`), uses the toolchain of section 5, targets SDK 36 (`--target-sdk 37` overrides; an app that targets 37 must hold ACCESS_LOCAL_NETWORK on Android 17 to reach a LAN host, and nothing here requests it), and prints the APK's path, size and sha256 and nothing else (no pin, no key). The pairing screen says `Will pair with <host>` (the API's), so what the phone will talk to is visible before pairing (it only echoes the configuration). A debug build allows the plain `http` API origin; a release build never does.
 
+**PhotonID sign-in** (A3-SIGNIN.md): `build-demo-apk.sh` also takes `--oidc-issuer URL --oidc-client-id ID --oidc-project ID` (all three or none; public values, passed as
+`-Pphotonvox.oidcIssuer`, `oidcClientId`, `oidcProject`). With none, the Pair screen is the code-only screen; with all three it shows **Sign in** above the code card. The manifest has a second
+`MainActivity` filter, scheme `com.photonind.vox` with no host, for the redirect `com.photonind.vox:/auth/callback`; `src/AppShell.tsx` sends that link to `hub.signInFinish`, never to the Pair field.
+The code lives in `src/auth/` (PKCE, discovery, the code exchange, the line search and the enrollment), and the access token stays in the hub's memory until the phone is enrolled.
+
 ## 7. Rules for every lane
 
-This file stays at most 450 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
+This file stays at most 470 lines (a Jest test checks). Work on your own branch; do not edit `docs/BUILD-LOG.md`; keep `make test-mobile` and `make test-calling` green; no runtime dependency in
 `packages/calling`; never log or display a key, signature, token or code; 911 is never delayed, refused or sent over ACTION_CALL (`route()`
 decides, `openDialer` hands off); every new native method goes into contract.ts, the Kotlin stub, `fakes.ts` and this file together.
 

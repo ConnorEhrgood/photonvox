@@ -1,4 +1,5 @@
-// Pairing sign-in: a code (typed, or from a pasted link) or the link the system opened. An admin makes the code in the web app.
+// Sign-in. Two ways in: PhotonID ("Sign in", the system browser; only when the build has a PhotonID client) or a pairing code (typed, or from a
+// pasted link, or the link the system opened; an admin makes the code in the web app). The code way is always there.
 
 import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
@@ -39,13 +40,17 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
   // Where the code would go: a link can name a server, and the person sees it before anything is sent.
   const config = snap.config
   const parsed = text.trim() === '' || config === undefined ? undefined : parsePairInput(text, { debug: config.debug, apiOrigin: config.apiOrigin })
+  const signIn = config?.signIn !== undefined
+  const step = snap.signIn.step
   const server = parsed?.ok === true ? (parsed.input.apiOrigin ?? config?.apiOrigin ?? '') : ''
   const gateway = parsed?.ok === true ? parsed.input.gatewayUrl : undefined
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>PhotonVox</H1>
-      <Body sub>Sign in with the pairing code your admin made for your phone line.</Body>
+      <Body sub>
+        {signIn ? 'Sign in with your PhotonID account to use your phone line.' : 'Sign in with the pairing code your admin made for your phone line.'}
+      </Body>
       {config !== undefined && (
         <Body sub testID="pair-server">
           {hostOf(config.apiOrigin) === ''
@@ -54,7 +59,39 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
         </Body>
       )}
       {snap.banner !== undefined && <Banner tone="warn">{snap.banner.text}</Banner>}
+      {signIn && (
+        <Card>
+          {(step === 'idle' || step === 'starting') && (
+            <>
+              <Button
+                testID="sign-in"
+                label={step === 'starting' ? 'Opening PhotonID...' : 'Sign in'}
+                onPress={() => void hub.signInStart()}
+                disabled={snap.busy || step === 'starting'}
+              />
+              {snap.signIn.message !== undefined && <Banner tone="warn">{snap.signIn.message}</Banner>}
+            </>
+          )}
+          {step === 'browser' && (
+            <>
+              <Banner tone="info">Finish signing in in your browser, then come back to this app.</Banner>
+              <Button kind="quiet" label="Cancel" onPress={() => void hub.signInCancel()} />
+            </>
+          )}
+          {step === 'finishing' && <Body>Setting up your phone...</Body>}
+          {step === 'choose' && (
+            <>
+              <Body>Pick your line</Body>
+              {(snap.signIn.choices ?? []).map((c, i) => (
+                <Button key={`${c.tenantId}:${c.userKey}`} label={c.org === '' ? c.label : `${c.label}, ${c.org}`} onPress={() => void hub.signInChoose(i)} />
+              ))}
+              <Button kind="quiet" label="Cancel" onPress={() => void hub.signInCancel()} />
+            </>
+          )}
+        </Card>
+      )}
       <Card>
+        {signIn && <Body sub>Have a pairing code instead?</Body>}
         <Text style={[styles.label, { color: t.sub }]}>Pairing code or link</Text>
         <TextInput
           accessibilityLabel="Pairing code or link"

@@ -13,6 +13,7 @@ import { PairScreen } from './screens/PairScreen'
 import { PeopleScreen } from './screens/PeopleScreen'
 import { RecentsScreen } from './screens/RecentsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
+import { isCallback } from './auth/oidc'
 import { Banner, Button } from './ui/kit'
 import { useInsets } from './ui/insets'
 import { useTheme } from './ui/theme'
@@ -33,6 +34,8 @@ function PresenceWatch(): null {
 }
 
 const isPairLink = (url: string | null | undefined): url is string => url != null && /^photonvox:\/\/pair/iu.test(url)
+/** The PhotonID sign-in's redirect (com.photonind.vox:/auth/callback?...): it goes to the hub, never to the Pair field. */
+const isAuthLink = (url: string | null | undefined): url is string => url != null && isCallback(url)
 
 export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Element {
   const snap = useSnapshot()
@@ -47,10 +50,14 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   const setLink = (url: string | undefined): void => setLinked((p) => (url === undefined ? undefined : { url, n: (p?.n ?? 0) + 1 }))
 
   useEffect(() => {
-    void Linking.getInitialURL().then((u) => isPairLink(u) && setLink(u)).catch(() => undefined)
-    const sub = Linking.addEventListener('url', (e) => isPairLink(e.url) && setLink(e.url))
+    const arrived = (u: string | null | undefined): void => {
+      if (isPairLink(u)) setLink(u)
+      else if (isAuthLink(u)) void hub.signInFinish(u)
+    }
+    void Linking.getInitialURL().then(arrived).catch(() => undefined)
+    const sub = Linking.addEventListener('url', (e) => arrived(e.url))
     return () => sub.remove()
-  }, [])
+  }, [hub])
 
   // A link used to pair is spent; one that arrives on a paired phone waits in Settings for the person's say.
   const phase = snap.phase

@@ -65,6 +65,8 @@ export interface Options {
   /** The status POST /devices/v1/self/push answers (default 200). */
   pushStatus?: number
   fetchJson?: unknown
+  /** Replaces the fake vox-api altogether (the sign-in tests script PhotonID and vox-api's own routes with it). */
+  fetchImpl?: typeof fetch
 }
 
 export interface Harness {
@@ -139,6 +141,7 @@ export async function harness(options: Options = {}): Promise<Harness> {
     bundle: b, media: options.media === undefined ? media : options.media(() => made as CallingHub), clock, uuid: () => { const id = uuidN(++n); uuids.push(id); return id }, fetch: fetchFake, network,
     ...(options.testNumber === undefined ? {} : { testNumber: options.testNumber }),
   }
+  if (options.fetchImpl !== undefined) deps.fetch = options.fetchImpl
   const hub = new CallingHub(deps)
   made = hub
   const h: Harness = {

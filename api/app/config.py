@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # PhotonVox's own web app's PhotonID client id: a token issued to any other app (the PhotonID account app, for the home dashboard) is
     # accepted on GET /v1/summary only, and refused everywhere else. Empty: not checked (development).
     oidc_web_client_id: str = ""
+    # PhotonVox's native apps' PhotonID client ids (the Android app), comma separated. A token from one of them is accepted on the few routes in
+    # deps.APP_ROUTES only (its own enrollment), and refused everywhere else. Empty: no native app can sign in with PhotonID (the pairing code
+    # still works).
+    oidc_app_client_ids: str = ""
     # The home dashboard's origin(s): CORS on GET /v1/summary only (comma separated).
     summary_origins: str = "https://account.photonind.com"
 
@@ -121,6 +125,10 @@ class Settings(BaseSettings):
     @property
     def summary_origin_list(self) -> List[str]:
         return [o.strip() for o in self.summary_origins.split(",") if o.strip()]
+
+    @property
+    def app_client_ids(self) -> List[str]:
+        return [c.strip() for c in self.oidc_app_client_ids.split(",") if c.strip()]
 
     @property
     def cors_list(self) -> List[str]:

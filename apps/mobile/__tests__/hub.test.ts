@@ -7,9 +7,13 @@ import { stubNative } from '../src/native/fakes'
 import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, telecomReason } from '../src/calling/hub'
 import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
-import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL } from './helpers/harness'
+import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL, TENANT } from './helpers/harness'
 import type { Harness } from './helpers/harness'
 import { fakeWebrtc } from './helpers/fakeWebrtc'
+import { OIDC_BUILD, TENANT2, TOKEN, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
+import type { Routes } from './helpers/signinServer'
+import { APP_KEYS } from '../src/pairing/pair'
+import { SIGNIN_MESSAGES } from '../src/ui/text'
 
 const IN = uuidN(900)
 const callFrames = (h: Harness): unknown[] => h.gw.frames.filter((f) => f.type === 'call' || f.type === 'pickup' || f.type === 'answer')
@@ -1087,5 +1091,313 @@ describe('a pairing link in a release build', () => {
     const dbg = await harness({ paired: false, debug: true })
     expect(await dbg.hub.pair(`photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://evil.example')}`)).toEqual({ ok: true })
     expect(dbg.fetched[0]?.url).toBe('https://evil.example/devices/v1/pair')
+  })
+})
+
+
+describe('PhotonID sign-in', () => {
+  async function signInHarness(routes: Routes = {}, options: { debug?: boolean; build?: Record<string, string> } = {}) {
+    const server = signInServer(routes)
+    const h = await harness({
+      paired: false, debug: options.debug ?? false, fetchImpl: server.fetch, native: { buildConfig: { ...OIDC_BUILD, ...options.build } },
+    })
+    return { h, server }
+  }
+  const steps = (h: Harness): string[] => {
+    const seen: string[] = []
+    h.hub.subscribe(() => {
+      const step = h.hub.snapshot().signIn.step
+      if (seen[seen.length - 1] !== step) seen.push(step)
+    })
+    return seen
+  }
+  const everything = (h: Harness): string =>
+    `${JSON.stringify(h.hub.snapshot())} ${[...h.b.fake.store.values()].join(' ')} ${JSON.stringify(h.b.fake.calls)} ${h.b.fake.browserUrls.join(' ')}`
+
+  test('the snapshot says whether the build has a sign-in, and starts idle', async () => {
+    const { h } = await signInHarness()
+    expect(h.hub.snapshot().config?.signIn).toEqual({ issuer: 'https://id.vox.example', clientId: '1234567890123', project: '399485154214543363' })
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle' })
+    const plain = await harness({ paired: false })
+    expect(plain.hub.snapshot().config?.signIn).toBeUndefined()
+    expect(await plain.hub.signInStart()).toEqual({ ok: false, message: SIGNIN_MESSAGES.not_set_up })
+    expect(plain.b.fake.browserUrls).toEqual([])
+  })
+
+  test('Sign in, the browser, the callback: one line enrolls the phone with no code, in order, and the session opens', async () => {
+    const { h, server } = await signInHarness()
+    const seen = steps(h)
+    expect(await h.hub.signInStart()).toEqual({ ok: true })
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'browser' })
+    expect(h.b.fake.browserUrls).toHaveLength(1)
+    expect(await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))).toEqual({ ok: true })
+    await h.clock.advance(10)
+    const s = h.hub.snapshot()
+    expect(seen).toEqual(['starting', 'browser', 'finishing', 'idle'])
+    expect(s).toMatchObject({ phase: 'paired', signIn: { step: 'idle' }, line: { user: 'ada', extension: '201', name: 'Ada Park' }, link: 'ready', busy: false })
+    expect(s.signIn.message).toBeUndefined()
+    expect(h.gw.of('connect')[0]?.body).toMatchObject({ device_id: DEVICE, platform: 'android' })
+    expect(h.b.fake.sockets.get(1)?.url).toBe(GATEWAY_URL)
+    expect(calls(h)).toContain('PVTelecom.requestPermissions')
+    expect(h.gw.refused).toEqual([])
+    expect(server.seen.filter((x) => x.url.includes('/devices/v1/pair'))).toEqual([]) // no code was involved
+    // the enrollment went to this API with the token; PhotonID never saw it
+    const enroll = server.seen.find((x) => x.url === `${API}/tenants/${TENANT}/me/devices`)
+    expect(enroll?.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    for (const x of server.seen.filter((y) => y.url.startsWith('https://id.vox.example'))) expect(x.headers.authorization).toBeUndefined()
+    // the token is nowhere: not the snapshot, the store, a native call or a URL
+    expect(everything(h)).not.toContain('HUB-SIGNATURE-PART')
+    expect(h.b.fake.store.has(APP_KEYS.signInPending)).toBe(false)
+  })
+
+  test('two lines: the person picks; the token waits in memory only, and the pick enrolls that line', async () => {
+    const { h } = await signInHarness({
+      [`GET ${API}/me`]: { json: { tenants: [tenant(TENANT, 'Hickory Church'), tenant(TENANT2, 'Second Org')] } },
+      [`GET ${API}/tenants/${TENANT2}/me/lines`]: { json: { lines: [line({ user: 'bob', extension: '305', name: 'Bob Lee' })], gateway: true } },
+      [`POST ${API}/tenants/${TENANT2}/me/devices`]: {
+        status: 201, json: { device_id: DEVICE, gateway_url: GATEWAY_URL, line: { user: 'bob', extension: '305', name: 'Bob Lee' } },
+      },
+    })
+    const seen = steps(h)
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    const s = h.hub.snapshot()
+    expect(s.phase).toBe('unpaired')
+    expect(s.signIn.step).toBe('choose')
+    expect(s.signIn.choices).toEqual([
+      { tenantId: TENANT, userKey: 'ada', label: '201 Ada Park', org: 'Hickory Church' },
+      { tenantId: TENANT2, userKey: 'bob', label: '305 Bob Lee', org: 'Second Org' },
+    ])
+    expect(everything(h)).not.toContain('HUB-SIGNATURE-PART')
+    expect(h.b.fake.aliases.size).toBe(0) // nothing is enrolled until the person picks
+    expect(await h.hub.signInChoose(1)).toEqual({ ok: true })
+    await h.clock.advance(10)
+    expect(seen).toEqual(['starting', 'browser', 'finishing', 'choose', 'finishing', 'idle'])
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', line: { user: 'bob', extension: '305' } })
+    expect(h.b.fake.store.get('tenant_id')).toBe(TENANT2)
+    expect(everything(h)).not.toContain('HUB-SIGNATURE-PART')
+    // a pick that does not exist, or a second pick, does nothing
+    expect(await h.hub.signInChoose(0)).toEqual({ ok: false, message: SIGNIN_MESSAGES.expired })
+  })
+
+  test('a pick out of range, with no list up, says the sign-in is over and sends nothing', async () => {
+    const { h, server } = await signInHarness()
+    expect(await h.hub.signInChoose(0)).toEqual({ ok: false, message: SIGNIN_MESSAGES.expired })
+    expect(server.seen).toEqual([])
+  })
+
+  test('Cancel in the browser forgets the pending sign-in; a callback after it is ignored without a word', async () => {
+    const { h, server } = await signInHarness()
+    await h.hub.signInStart()
+    const cb = callbackFor(h.b.fake.browserUrls)
+    await h.hub.signInCancel()
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle' })
+    expect(h.b.fake.store.has(APP_KEYS.signInPending)).toBe(false)
+    const before = server.seen.length
+    expect(await h.hub.signInFinish(cb)).toEqual({ ok: true })
+    expect(server.seen).toHaveLength(before)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', signIn: { step: 'idle' } })
+    expect(h.hub.snapshot().signIn.message).toBeUndefined()
+    // and Sign in works again
+    expect(await h.hub.signInStart()).toEqual({ ok: true })
+  })
+
+  test('Cancel from the list of lines drops the token', async () => {
+    const { h, server } = await signInHarness({
+      [`GET ${API}/me`]: { json: { tenants: [tenant(TENANT, 'A'), tenant(TENANT2, 'B')] } },
+      [`GET ${API}/tenants/${TENANT2}/me/lines`]: { json: { lines: [line({ user: 'bob' })], gateway: true } },
+    })
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    expect(h.hub.snapshot().signIn.step).toBe('choose')
+    await h.hub.signInCancel()
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle' })
+    expect(await h.hub.signInChoose(0)).toEqual({ ok: false, message: SIGNIN_MESSAGES.expired })
+    expect(server.seen.some((x) => x.method === 'POST' && x.url.endsWith('/me/devices'))).toBe(false)
+  })
+
+  test('a callback with nothing waiting (a link replayed at a cold start) is silent', async () => {
+    const { h, server } = await signInHarness()
+    expect(await h.hub.signInFinish('com.photonind.vox:/auth/callback?code=a&state=b')).toEqual({ ok: true })
+    expect(server.seen).toEqual([])
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle' })
+  })
+
+  test.each([
+    ['PhotonID cannot be reached', { [`GET https://id.vox.example/.well-known/openid-configuration`]: { throws: true } }, 'network', 'start'],
+    ['the person cancels in the browser', {}, 'cancelled', 'cancel'],
+    ['the code is spent', { [`POST https://id.vox.example/oauth/v2/token`]: { status: 400, json: { error: 'invalid_grant' } } }, 'expired', 'finish'],
+    ['PhotonID does not know this app', { [`POST https://id.vox.example/oauth/v2/token`]: { status: 400, json: { error: 'invalid_client' } } }, 'not_set_up', 'finish'],
+    ['vox-api does not take the token', { [`GET ${API}/me`]: { status: 401, json: { detail: 'x' } } }, 'not_accepted', 'finish'],
+    ['the account has no access', { [`GET ${API}/me`]: { status: 403, json: { detail: { code: 'no_access', detail: 'x' } } } }, 'no_access', 'finish'],
+    ['the access is still being set up', { [`GET ${API}/me`]: { status: 503, json: { detail: { code: 'access_pending', detail: 'x' } } } }, 'access_pending', 'finish'],
+    ['no line is linked', { [`GET ${API}/tenants/${TENANT}/me/lines`]: { json: { lines: [], gateway: true } } }, 'no_lines', 'finish'],
+    ['the line has ten phones already', { [`POST ${API}/tenants/${TENANT}/me/devices`]: { status: 409, json: { detail: { code: 'too_many_devices', detail: 'x' } } } }, 'too_many_devices', 'finish'],
+    ['the clock is wrong', { [`POST ${API}/tenants/${TENANT}/me/devices`]: { status: 422, json: { detail: { code: 'stale_proof', detail: 'x' } } } }, 'stale_proof', 'finish'],
+  ] as Array<[string, Routes, keyof typeof SIGNIN_MESSAGES, string]>)('%s: back to idle with the words, no key, nothing stored', async (_n, routes, want, at) => {
+    const { h } = await signInHarness(routes)
+    const started = await h.hub.signInStart()
+    let r = started
+    if (at === 'start') expect(h.b.fake.browserUrls).toEqual([])
+    else if (at === 'cancel') r = await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls, (st) => `error=access_denied&state=${st}`))
+    else r = await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    expect(r).toEqual({ ok: false, message: SIGNIN_MESSAGES[want] })
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', busy: false, signIn: { step: 'idle', message: SIGNIN_MESSAGES[want] } })
+    expect(h.b.fake.aliases.size).toBe(0)
+    expect(h.b.fake.store.has(APP_KEYS.signInPending)).toBe(false)
+    expect(h.b.fake.store.has('device_id')).toBe(false)
+    expect(everything(h)).not.toContain('HUB-SIGNATURE-PART')
+    // the next try starts clean (the message goes with the new attempt)
+    if (at !== 'start') {
+      await h.hub.signInStart()
+      expect(h.hub.snapshot().signIn).toEqual({ step: 'browser' })
+    }
+  })
+
+  test('a debug build says what the refused token carried; a release build does not', async () => {
+    const routes = { [`GET ${API}/me`]: { status: 401, json: { detail: 'x' } } }
+    const dbg = await signInHarness(routes, { debug: true })
+    await dbg.h.hub.signInStart()
+    await dbg.h.hub.signInFinish(callbackFor(dbg.h.b.fake.browserUrls))
+    expect(dbg.h.hub.snapshot().signIn.message).toBe(`${SIGNIN_MESSAGES.not_accepted} (aud 399485154214543363; client 1234567890123)`)
+    const rel = await signInHarness(routes)
+    await rel.h.hub.signInStart()
+    await rel.h.hub.signInFinish(callbackFor(rel.h.b.fake.browserUrls))
+    expect(rel.h.hub.snapshot().signIn.message).toBe(SIGNIN_MESSAGES.not_accepted)
+  })
+
+  test('a state that is not this sign-in\'s is refused and sends nothing to PhotonID', async () => {
+    const { h, server } = await signInHarness()
+    await h.hub.signInStart()
+    const tokenCalls = (): number => server.seen.filter((x) => x.url.endsWith('/oauth/v2/token')).length
+    const r = await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls, () => 'code=AUTHCODE&state=forged'))
+    expect(r).toEqual({ ok: false, message: SIGNIN_MESSAGES.state_mismatch })
+    expect(tokenCalls()).toBe(0)
+    expect(h.b.fake.store.has(APP_KEYS.signInPending)).toBe(false)
+  })
+
+  test('no browser on the phone: the words, and the screen is back to idle', async () => {
+    const { h } = await signInHarness()
+    h.b.fake.failNextBrowser('no_browser')
+    expect(await h.hub.signInStart()).toEqual({ ok: false, message: SIGNIN_MESSAGES.browser })
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle', message: SIGNIN_MESSAGES.browser })
+  })
+
+  test('a second Sign in while one is under way is refused; so is one on a paired phone', async () => {
+    const { h } = await signInHarness()
+    const [a, b] = await Promise.all([h.hub.signInStart(), h.hub.signInStart()])
+    expect([a.ok, b.ok].sort()).toEqual([false, true])
+    expect(h.b.fake.browserUrls).toHaveLength(1)
+    expect(await h.hub.signInStart()).toEqual({ ok: false, message: SIGNIN_MESSAGES.busy })
+    await h.hub.signInCancel()
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    await h.clock.advance(10)
+    expect(h.hub.snapshot().phase).toBe('paired')
+    expect(await h.hub.signInStart()).toEqual({ ok: false, message: expect.stringContaining('already paired') })
+  })
+
+  test('a callback that arrives on a paired phone is ignored: no token request, nothing changes', async () => {
+    const { h, server } = await signInHarness()
+    await h.hub.signInStart()
+    const cb = callbackFor(h.b.fake.browserUrls)
+    // the person pairs with a code while the browser is open
+    expect(await h.pair('ABCD-2345')).toEqual({ ok: true })
+    await h.clock.advance(10)
+    expect(h.hub.snapshot().phase).toBe('paired')
+    const tokenCalls = (): number => server.seen.filter((x) => x.url.endsWith('/oauth/v2/token')).length
+    expect(await h.hub.signInFinish(cb)).toEqual({ ok: true })
+    expect(tokenCalls()).toBe(0)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', signIn: { step: 'idle' } })
+    expect(h.b.fake.aliases.size).toBe(1)
+  })
+
+  test('pairing by code still works on a build with sign-in, and leaves the sign-in idle', async () => {
+    const { h } = await signInHarness()
+    expect(await h.pair('abcd 2345')).toEqual({ ok: true })
+    await h.clock.advance(10)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', signIn: { step: 'idle' }, line: { extension: '201' } })
+  })
+
+  test('sign-out after a sign-in enrollment wipes the key, the record and every stored value, like a paired phone', async () => {
+    const { h } = await signInHarness()
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    await h.clock.advance(10)
+    expect(h.b.fake.aliases.size).toBe(1)
+    expect(await h.hub.signOut()).toBe(true)
+    await h.settle()
+    expect(h.b.fake.aliases.size).toBe(0)
+    expect(h.b.fake.store.size).toBe(0)
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', line: undefined, signIn: { step: 'idle' } })
+    expect(h.hub.snapshot().config?.signIn).toBeDefined() // and the button is back
+    expect(await h.hub.signInStart()).toEqual({ ok: true })
+  })
+
+  test('an emergency call blocks sign-out on a phone that signed in, exactly as on a paired one', async () => {
+    const server = signInServer()
+    const h = await harness({ paired: false, fetchImpl: server.fetch, native: { buildConfig: OIDC_BUILD, cellular: { hasTelephony: false } } })
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    await h.clock.advance(10)
+    const o = await h.hub.dial('911')
+    await h.settle()
+    h.gw.send('answered', { call_id: (o as { id: string }).id, sdp: 'v=0 psap' })
+    await h.settle()
+    expect(await h.hub.signOut()).toBe(false)
+    expect(h.hub.snapshot().phase).toBe('paired')
+    h.hub.hangup((o as { id: string }).id)
+    await h.settle()
+    expect(await h.hub.signOut()).toBe(true)
+  })
+
+  test('the FCM token goes with the enrollment, as with a pairing', async () => {
+    const server = signInServer()
+    const h = await harness({ paired: false, fetchImpl: server.fetch, native: { buildConfig: OIDC_BUILD, pushToken: 'fcm-token-0123456789-abcdefghij' } })
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    const body = JSON.parse(server.seen.find((x) => x.url.endsWith('/me/devices') && x.method === 'POST')?.body ?? '{}') as Record<string, unknown>
+    expect(body.push).toEqual({ kind: 'fcm', token: 'fcm-token-0123456789-abcdefghij' })
+  })
+
+  test('enrolled, but the phone cannot read back what it kept: it is wiped, the device is signed out at vox-api, and the words say so', async () => {
+    const { h, server } = await signInHarness()
+    await h.hub.signInStart()
+    const get = h.b.native.secureStore.get.bind(h.b.native.secureStore)
+    h.b.native.secureStore.get = async (k) => (k === 'device_id' ? null : get(k))
+    const r = await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    expect(r).toEqual({ ok: false, message: SIGNIN_MESSAGES.storage })
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', signIn: { step: 'idle', message: SIGNIN_MESSAGES.storage } })
+    expect(h.b.fake.aliases.size).toBe(0)
+    expect(server.seen.some((x) => x.method === 'DELETE' && x.url === `${API}/me/devices/${DEVICE}`)).toBe(true)
+  })
+
+  test('picking a line that vox-api then refuses is answered in words and the list is gone (the token with it)', async () => {
+    const { h } = await signInHarness({
+      [`GET ${API}/me`]: { json: { tenants: [tenant(TENANT, 'A'), tenant(TENANT2, 'B')] } },
+      [`GET ${API}/tenants/${TENANT2}/me/lines`]: { json: { lines: [line({ user: 'bob' })], gateway: true } },
+      [`POST ${API}/tenants/${TENANT}/me/devices`]: { status: 409, json: { detail: { code: 'too_many_devices', detail: 'x' } } },
+    })
+    await h.hub.signInStart()
+    await h.hub.signInFinish(callbackFor(h.b.fake.browserUrls))
+    expect(await h.hub.signInChoose(0)).toEqual({ ok: false, message: SIGNIN_MESSAGES.too_many_devices })
+    expect(h.hub.snapshot().signIn).toEqual({ step: 'idle', message: SIGNIN_MESSAGES.too_many_devices })
+    expect(h.b.fake.aliases.size).toBe(0)
+    expect(await h.hub.signInChoose(1)).toEqual({ ok: false, message: SIGNIN_MESSAGES.expired })
+  })
+
+  test('a callback before the app has started waits for it (a cold start through the redirect)', async () => {
+    const server = signInServer()
+    const h = await harness({ paired: false, fetchImpl: server.fetch, native: { buildConfig: OIDC_BUILD } })
+    await h.hub.signInStart()
+    const cb = callbackFor(h.b.fake.browserUrls)
+    // a second hub over the same phone: the process was killed in the browser, and starts again from the redirect
+    const second = new CallingHub((h.hub as unknown as { d: ConstructorParameters<typeof CallingHub>[0] }).d)
+    const finished = second.signInFinish(cb)
+    await second.init()
+    expect(await finished).toEqual({ ok: true })
+    await h.clock.advance(10)
+    expect(second.snapshot().phase).toBe('paired')
+    second.dispose()
   })
 })

@@ -64,7 +64,7 @@ The lead may overturn any of these. Items marked **Connor** are listed again in 
 
 | Fact | Where |
 |---|---|
-| `_verified` accepts only `OIDC_WEB_CLIENT_ID` tokens except on `current_person_any_app` (GET /v1/summary). A1's browser uses the web client, so nothing changes there. | `api/app/deps.py` |
+| `_verified` accepts only `OIDC_WEB_CLIENT_ID` tokens except on `current_person_any_app` (GET /v1/summary), plus `OIDC_APP_CLIENT_IDS` (the Android app) on `deps.APP_ROUTES` only ([A3-SIGNIN.md](A3-SIGNIN.md)). A1's browser uses the web client, so nothing changes there. | `api/app/deps.py` |
 | `tenant_ctx` refuses every non-read on a suspended organization for non-staff (403 `organization_suspended`). Sign-out must not go through it unmodified. | `api/app/deps.py` |
 | `vox.self.manage` is in every role; `vox.phone.enroll` is admin and owner. `ORG_ONLY` holds only `vox.entry.manage`. | `api/app/roles.py`, `access.py` |
 | `engine_secret(phone_system_id, label "extension:<ext>", tenant_id, sealed)` has no app policy and is in `test_rls.SYSTEM_ONLY`. | `models.py`, `tests/api/test_rls.py` |
@@ -3127,7 +3127,7 @@ only a gateway from P6c on hangs it up; P6c review, 2026-12-12):
 | Item | Where it goes |
 |---|---|
 | Push wake-ups (APNs VoIP, FCM), CallKit/Telecom, the push sender (only the `Pusher` hook and the `wake`/token columns exist) | A3 |
-| Mobile and desktop apps; native PhotonID clients (`oidc_app_client_ids` in `deps._verified`) | A2, A3 |
+| Mobile and desktop apps (A2, A3). Native PhotonID clients: **done for Android** (`OIDC_APP_CLIENT_IDS`, `deps.APP_ROUTES`, [A3-SIGNIN.md](A3-SIGNIN.md)) | A2, A3 |
 | Device-signed requests to vox-api (`current_device`, nonces, the `X-PhotonVox-Device` header, its CORS entry) | A3 |
 | The QR image and scanning | A3 |
 | 911 location for devices without cellular, the handoff on phones, the test number, Kari's Law events from the app (`route()` itself is built now) | A4 |

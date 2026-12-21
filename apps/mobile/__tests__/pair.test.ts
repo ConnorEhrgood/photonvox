@@ -189,6 +189,15 @@ describe('readAnswer', () => {
     expect(() => readAnswer(null)).toThrow(PairError)
     expect(readAnswer(answer({ gateway_url: undefined })).gatewayUrl).toBeNull()
   })
+
+  test("the enrollment's answer has no tenant_id: the caller's organization is used, and must itself be a UUID", () => {
+    const { tenant_id: _gone, ...enrolled } = answer()
+    expect(readAnswer(enrolled, TENANT)).toMatchObject({ deviceId: DEVICE, tenantId: TENANT, gatewayUrl: 'wss://gw.example/v1/device' })
+    expect(() => readAnswer(enrolled)).toThrow(PairError) // a pairing's answer must name its organization
+    expect(() => readAnswer(enrolled, '../x')).toThrow(PairError)
+    // the body's own tenant_id never overrides what the caller enrolled in
+    expect(readAnswer(answer({ tenant_id: '99999999-9999-4999-8999-999999999999' }), TENANT).tenantId).toBe(TENANT)
+  })
 })
 
 describe('readPaired', () => {

@@ -1,4 +1,4 @@
-import { loadConfig, saveOverrides, splitPins } from '../src/config'
+import { loadConfig, saveOverrides, signInConfig, splitPins } from '../src/config'
 import { SECURE_KEYS } from '../src/native/contract'
 import type { BuildConfigValues } from '../src/native/contract'
 import { createFakeNative } from '../src/native/fakes'
@@ -11,6 +11,9 @@ const build: BuildConfigValues = {
   debug: true,
   versionName: '0.1.0',
   versionCode: 1,
+  oidcIssuer: '',
+  oidcClientId: '',
+  oidcProject: '',
 }
 
 describe('config', () => {
@@ -42,5 +45,49 @@ describe('config', () => {
   test('splitPins', () => {
     expect(splitPins(' a=, ,b= ,')).toEqual(['a=', 'b='])
     expect(splitPins('')).toEqual([])
+  })
+})
+
+describe('signIn (PhotonID)', () => {
+  const full = { oidcIssuer: 'https://id.photonind.com', oidcClientId: '123456789012345678', oidcProject: '399485154214543363' }
+
+  test('is there only when all three are set, and the issuer is a bare https origin', async () => {
+    const b = createFakeNative()
+    expect((await loadConfig({ ...build, ...full }, b.native.secureStore)).signIn).toEqual({ issuer: 'https://id.photonind.com', clientId: '123456789012345678', project: '399485154214543363' })
+    expect(await loadConfig(build, b.native.secureStore)).not.toHaveProperty('signIn')
+    for (const missing of ['oidcIssuer', 'oidcClientId', 'oidcProject'] as const) {
+      expect(signInConfig({ ...build, ...full, [missing]: '' })).toBeUndefined()
+      expect(signInConfig({ ...build, ...full, [missing]: '  ' })).toBeUndefined()
+    }
+  })
+
+  test.each([
+    ['a path', 'https://id.photonind.com/ui'],
+    ['a query', 'https://id.photonind.com?x=1'],
+    ['user info', 'https://me@id.photonind.com'],
+    ['another scheme', 'ftp://id.photonind.com'],
+    ['no scheme', 'id.photonind.com'],
+    ['a space', 'https://id photonind.com'],
+  ])('an issuer with %s is not a sign-in (the button stays hidden)', (_n, issuer) => {
+    expect(signInConfig({ ...build, ...full, oidcIssuer: issuer })).toBeUndefined()
+  })
+
+  test('ids must be digits; a client id that is not is not a sign-in', () => {
+    expect(signInConfig({ ...build, ...full, oidcClientId: 'my-client' })).toBeUndefined()
+    expect(signInConfig({ ...build, ...full, oidcProject: '12' })).toBeUndefined()
+  })
+
+  test('an http issuer (a dev stack) is taken in a debug build only', () => {
+    const dev = { ...full, oidcIssuer: 'http://10.10.0.80:8085' }
+    expect(signInConfig({ ...build, ...dev, debug: true })?.issuer).toBe('http://10.10.0.80:8085')
+    expect(signInConfig({ ...build, ...dev, debug: false })).toBeUndefined()
+  })
+
+  test('a build from an older native binary (the constants missing) simply has no sign-in', () => {
+    const old = { ...build } as Partial<typeof build>
+    delete old.oidcIssuer
+    delete old.oidcClientId
+    delete old.oidcProject
+    expect(signInConfig(old as typeof build)).toBeUndefined()
   })
 })
