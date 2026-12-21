@@ -111,9 +111,10 @@ def test_an_online_phone_is_reset_then_deleted_and_its_password_stops_working(cl
     assert seen.index("task/add") < seen.index("task/list") < seen.index("device/delete") < seen.index("sip/account/delete") == len(seen) - 1 - seen[::-1].index("sip/account/delete")
     got = card(client, base, ada)
     assert got["state"] == "removed" and got["removal"] is None
-    assert got["enrollment"]["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert got["enrollment"]["steps"] == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
     assert got["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset (GDMS confirmed)."},
-                                           "credential": {"code": "rotated", "text": "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."}}
+                                           "credential": {"code": "rotated", "text": "Its password no longer works. Its Grandstream account was deleted; a new phone for this user gets a new one."},
+                                           "line": {"code": "cleared", "text": "The phone's line was cleared in GDMS before the reset, so it comes back without its account."}}
     with SystemSession() as s:
         (row,) = s.execute(select(PasswordRotation)).scalars().all()
         assert (row.purpose, row.state, row.old_sealed, row.new_sealed, row.extension) == ("removal", "forgotten", "", "", "100")
@@ -196,7 +197,7 @@ def test_a_gdms_that_cannot_be_reached_for_the_reset_is_retried_and_the_reset_is
     old = engine_password(eng)
     gdms.fail += [("task/add", "down")] * 3                                                         # the client's own three tries
     assert remove(client, base, ada).status_code == 202
-    assert phone_row(ada).state == "removing" and last_removal().attempts == 1 and last_removal().steps == ["credential_done"]     # nothing was deleted (GDMS is needed for that too), but the password is already dead: it does not depend on GDMS
+    assert phone_row(ada).state == "removing" and last_removal().attempts == 1 and last_removal().steps == ["line_cleared", "credential_done"]     # nothing was deleted (GDMS is needed for that too), but the password is already dead: it does not depend on GDMS
     assert engine_password(eng) != old and "device/delete" not in ops(gdms)
     with SystemSession() as s:
         e = last_removal()
@@ -231,8 +232,7 @@ def test_an_extension_another_phone_uses_keeps_its_password_and_the_result_says_
     assert "gdms_account_removed" not in card(client, base, ada)["enrollment"]["steps"]
     r = card(client, base, ada)["enrollment"]["result"]
     assert r["reset"]["code"] == "reset" and r["credential"] == {"code": "shared", "text": (
-        "This extension is shared with 1 other phone, so its password was not changed. The phone was reset, but it may have loaded its settings again before it "
-        "was removed. Reset it by hand to be sure.")}
+        "This extension is shared with 1 other phone, so its password was not changed. The phone was reset after its line was cleared in GDMS, so it should hold no password.")}
     assert "wiped" not in json.dumps(r)
     with SystemSession() as s:
         assert s.execute(select(PasswordRotation)).first() is None
@@ -354,7 +354,7 @@ def test_a_removal_that_stopped_before_the_account_was_dealt_with_deletes_it_wit
     gdms.fail += [("sip/account/delete", "down")] * 3                                               # the client's three tries: the password is changed, the account stays for now
     assert remove(client, base, ada).status_code == 202
     got = last_removal()
-    assert phone_row(ada).state == "removing" and got.steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted"] and got.attempts == 1
+    assert phone_row(ada).state == "removing" and got.steps == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted"] and got.attempts == 1
     changed = engine_password(eng)
     assert len(gdms.accounts) == 1 and gdms_password(gdms) != changed                               # the new password is not in GDMS, now or later
     with SystemSession() as s:
@@ -920,7 +920,7 @@ def test_recent_removals_are_listed_with_what_they_came_to_for_the_people_who_ma
     assert remove(client, base, ada).status_code == 202
     (row,) = got().json()
     assert row["id"] == ada and row["state"] == "removed" and row["enrollment"]["result"]["credential"]["code"] == "shared"
-    assert "Reset it by hand" in row["enrollment"]["result"]["credential"]["text"]
+    assert "should hold no password" in row["enrollment"]["result"]["credential"]["text"]
     assert got("a-admin-s1").json()[0]["id"] == ada and got("a-user-s2").status_code == 403
     assert client.get(f"/tenants/{world.b}/phones/removed", headers=auth("b-owner")).json() == []     # another organization's removals are not here
     assert got("stranger").status_code == 404

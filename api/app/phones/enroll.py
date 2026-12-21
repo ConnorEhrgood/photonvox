@@ -12,6 +12,8 @@ Then the phone is ready, and the status job shows it come online in GDMS and reg
 
 Removing a phone (the steps are recorded as they are done, in this order; every one is safe to run again; the memory and the password are app/phones/retire.py's;
 the order is Connor's of 2026-12-20: the device is never deleted while its reset is still under way, because deleting it most likely orphaned the task):
+  line_cleared       a phone PhotonVox may reset has the account taken off its line 1 in GDMS first (Connor, 2026-12-21: the reset is immediate and a phone that restarts blank while
+                     GDMS holds its line fetches the old account again); a refusal never blocks the removal (the result says so); no other phone is touched, nothing recorded
   reset_requested    a phone PhotonVox enrolled is asked of GDMS for a factory reset (task type 2, immediate), while GDMS still has it; the task's id and the time are recorded
   user_unpublished   (with the user only) a version without the user is published: the extension and its voicemail box leave the engine (the writer removes what the
                      last publish wrote and this one does not), so the number is free and the password dies with the extension, at once like the new password below
@@ -26,7 +28,7 @@ the order is Connor's of 2026-12-20: the device is never deleted while its reset
                      record), so the removed phone cannot end up registered again and the next phone enrolled to the user gets a new account. Never blocks: an
                      account already gone counts as done, a refusal leaves it and the result says it still holds the old (dead) password; never an account
                      GDMS had before PhotonVox, never on a shared extension
-and the phone is recorded removed. The outcome of both (`enrollment.result`: `reset`, `credential`) is what the card tells the person. The user and their
+and the phone is recorded removed. The outcome of all three (`enrollment.result`: `line`, `reset`, `credential`) is what the card tells the person. The user and their
 extension stay for a phone alone; the GDMS account does not (a new password dissociates the user from it, above), and a new phone for them gets a new one. A phone that is adopted, or that PhotonVox neither enrolled nor took over (`Phone.converted_at`, the operator's conversion), or is a safety line, is removed without a
 reset and without a new password (rules.leaving_refusal). Whether GDMS applies a reset to a phone that is offline is unproven (docs/GDMS.md section 9),
 which is why the password, not the reset, is the guarantee.
@@ -536,12 +538,13 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         if (not phone.created_user or phone.user_key is None or not phone.extension or others is not None
                 or original_extension(ps, phone.extension)):
             raise StepFailed("user_not_removable", "This user is not removed with the phone: they were there before it, or another phone uses them.")
-        if "reset_requested" not in done:       # nothing irreversible before every refusal the user's removal can meet has been looked at (the reset is asked for next)
+        if "line_cleared" not in done and "reset_requested" not in done:       # nothing irreversible before every refusal the user's removal can meet has been looked at (the line is cleared and the reset asked for next)
             check_user_removable(db, ps, phone, _published_doc(db, ps), connect)
     leave = retire.leaving(db, ps, phone, bool(e.with_user), _published_doc(db, ps) if "user_unpublished" not in done else None)
     who_id, who_label, who_source = _requester(e, phone)
-    # The order (Connor, 2026-12-20; docs/GDMS.md section 9): the reset is asked for while GDMS has the device; the credential is killed at once; the reset is waited for;
-    # only then is the device deleted. (A removal pressed again takes the earlier one's steps over: `retire.inherit`: GDMS is not asked for a second reset.)
+    # The order (Connor, 2026-12-20 and 2026-12-21; docs/GDMS.md section 9): the phone's line 1 is cleared in GDMS (a phone PhotonVox may reset: the reset is immediate, and a phone
+    # that restarts blank would fetch the old account again); the reset is asked for while GDMS has the device; the credential is killed at once; the reset is waited for;
+    # only then is the device deleted. (A removal pressed again takes the earlier one's steps over: `retire.inherit`: GDMS is not asked for a second reset or line clearing.)
     extension, user_key = phone.extension, phone.user_key
 
     def kill_credential() -> None:
@@ -551,12 +554,14 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
         if "credential_done" not in done:           # the guarantee: whatever the reset comes to, the password the phone holds stops working (or the result says why not)
             retire.credential(db, e, ps, phone, conn, connect, leave, mark, {"actor_id": who_id, "actor_label": who_label, "actor_source": who_source})
 
-    if "reset_requested" not in done:
-        try:
+    try:
+        if "line_cleared" not in done:
+            retire.clear_line(e, phone, client, leave, mark)        # first: the reset task is immediate (nothing is called for a phone PhotonVox may not reset, and nothing is recorded)
+        if "reset_requested" not in done:
             retire.request(e, phone, client, leave, mark)
-        except GdmsError:                           # GDMS did not answer the request for the reset: the password is killed anyway, it does not depend on GDMS (the removal is tried again)
-            kill_credential()
-            raise
+    except GdmsError:                               # GDMS did not answer the clearing or the request for the reset: the password is killed anyway, it does not depend on GDMS (the removal is tried again)
+        kill_credential()
+        raise
     kill_credential()
     if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
         retire.wait(db, e, phone, client, mark, renew, slice_s)

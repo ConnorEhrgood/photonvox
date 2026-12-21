@@ -312,7 +312,25 @@ def with_account(plan: str, origin: str) -> str:
     return "account_not_ours" if plan == "rotate" and origin not in ("", "created") else plan
 
 
-def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: str = "", changed: Optional[bool] = None) -> str:
+def line_words(code: str, why: str = "", changed: Optional[bool] = None) -> str:
+    """The sentence for what became of the phone's line 1 in GDMS before the reset was asked for (docs/GDMS.md section 9; Connor, 2026-12-21: a reset phone that
+    GDMS still holds with its line comes back with the old account). `code`: `cleared` (GDMS took the account off the line; `why` `gone`: GDMS had no such device, so
+    there was nothing to clear) or `not_cleared` (GDMS would not). `changed`: whether the phone's password was changed (True: say it no longer works)."""
+    if code == "not_cleared":
+        return "GDMS would not clear the phone's line, so it may come back with its old account" + (" (its password no longer works)." if changed else ".")
+    if why == "gone":
+        return "GDMS no longer had the phone, so there was no line to clear."
+    return "The phone's line was cleared in GDMS before the reset, so it comes back without its account."
+
+
+def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: str = "", changed: Optional[bool] = None, line: str = "") -> str:
+    """The sentence for what happened to the phone's memory, and (`line` `not_cleared`: GDMS would not clear the phone's line first) the warning that it may come back
+    with its old account. See `_reset_sentence`; `line` is the line's own code (`line_words`), "" when none was recorded (a removal that never touched the line)."""
+    text = _reset_sentence(code, why, status, ended, changed)
+    return f"{text} {line_words(line, '', changed)}" if line == "not_cleared" else text
+
+
+def _reset_sentence(code: str, why: str, status: Optional[int], ended: str, changed: Optional[bool]) -> str:
     """The sentence for what happened to the phone's memory (Connor, 2026-12-20: honest, never "reset" without GDMS's word). `code`: `reset` (GDMS says the task finished:
     status 3, and only that), `requested` (asked, and GDMS did not confirm it: `why` offline or unconfirmed, `status` the last one read, `ended` how the wait ended), or
     `not_reset` (`why`: refused, gone, not_enrolled, skipped). `changed`: whether the phone's password was changed (True: it cannot register, say so; False: it can, so
@@ -345,12 +363,15 @@ def reset_words(code: str, why: str = "", status: Optional[int] = None, ended: s
     return f"The phone was not reset: {reasons.get(why, 'GDMS could not do it')}. It keeps its settings until someone resets it by hand."
 
 
-def _kept(reset: str) -> str:
+def _kept(reset: str, line: str = "") -> str:
     """The end of every sentence where the password was not changed (shared, original, account_not_ours): a phone that holds a live password is only safe once
-    someone resets it by hand (the reset's own sentence says so when GDMS did not confirm it). A finished reset (`reset`) does not settle it: the device was still in
-    GDMS, with its line, when the phone restarted, so the phone may have loaded its settings again (docs/GDMS.md section 9 leaves that open). Nothing here says GDMS
-    will wipe it later: the device is deleted."""
+    someone resets it by hand (the reset's own sentence says so when GDMS did not confirm it). A finished reset (`reset`) settles it when the phone's line was cleared in GDMS
+    first (`line` `cleared`: the phone came back from the reset with no account to load, proven on a real phone 2026-12-21; this touches only this phone's line, never the
+    extension's other phones or the account). Without that (`line` `not_cleared`, or a result written before the line was cleared: ""), the device was still in GDMS, with its
+    line, when the phone restarted, so the phone may have loaded its settings again."""
     if reset == "reset":
+        if line == "cleared":
+            return "The phone was reset after its line was cleared in GDMS, so it should hold no password."
         return "The phone was reset, but it may have loaded its settings again before it was removed. Reset it by hand to be sure."
     return "The removed phone may still hold the password."
 
@@ -370,10 +391,10 @@ def _account_words(account: str) -> str:
     return ""
 
 
-def credential_words(code: str, others: int = 0, reset: str = "", account: str = "") -> str:
+def credential_words(code: str, others: int = 0, reset: str = "", account: str = "", line: str = "") -> str:
     """The sentence for what happened to the password the phone holds. `reset`: the reset's code (`reset_words`), which changes what is said where the password
     stays. `account`: what became of the extension's GDMS account after a new password (`retire.account`: deleted, none, in_use, kept, unrecorded; "" when not recorded yet,
-    or in a result written before the account was deleted)."""
+    or in a result written before the account was deleted). `line`: the phone's line step's code (`line_words`), which changes what a finished reset says where the password stays."""
     if code == "rotated":
         return "Its password no longer works." + _account_words(account)
     if code == "user_removed":
@@ -382,11 +403,11 @@ def credential_words(code: str, others: int = 0, reset: str = "", account: str =
         return "The phone had no extension, so there was no password to change."
     if code == "shared":
         n = f"{others} other phone{'' if others == 1 else 's'}"
-        return f"This extension is shared with {n}, so its password was not changed. {_kept(reset)}"
+        return f"This extension is shared with {n}, so its password was not changed. {_kept(reset, line)}"
     if code == "original":
-        return f"This extension was there before PhotonVox managed the phone system, so its password was not changed. {_kept(reset)}"
+        return f"This extension was there before PhotonVox managed the phone system, so its password was not changed. {_kept(reset, line)}"
     if code == "account_not_ours":
-        return f"GDMS had this extension's account before PhotonVox, so its password was not changed. {_kept(reset)}"
+        return f"GDMS had this extension's account before PhotonVox, so its password was not changed. {_kept(reset, line)}"
     if code == "adopted":
         return "This phone was adopted as it was set up, so PhotonVox never changes its password."
     if code == "safety_user":

@@ -19,6 +19,12 @@ section 9), each a switch, so PhotonVox is proven correct under every combinatio
                              the phone is wiped at its time, GDMS says so late
   reset_latency_s            how long an online phone takes to apply a reset task
   fail_reset                 the task ends with status 4 and the phone is untouched
+Taking an account off a device's line (`device/account/configuration` with `sipAccountId: null`, proven on the real GDMS and a real phone 2026-12-21): the line is empty afterwards
+(`device/account/status` lists nothing for it), the ACCOUNT stays (and every other device's line), and the phone keeps showing what it holds until it reloads (`held` is not
+touched; a reset wipes it). The empty-list form `sipAccountDeviceList: []` is refused 50005 "Param invalid", as the real one was. `unassigned` lists the clears made, in order.
+A phone that restarts blank after a reset fetches its configuration from GDMS **if GDMS still has its device**, and so comes back with whatever line GDMS holds for it: the switch
+`returns_after_reset_s` (default None: the phone stays offline until a test plugs it in, as before) makes it come back that many seconds after it was wiped, with the lines GDMS
+holds at that moment (a phone whose device was deleted meanwhile comes back blank). The real one was seen to finish a reset task after about 108 s (status 3).
 Deleting a SIP account (`sip/account/delete`, the only way PhotonVox has to dissociate a user from an extension: no "unassign" form of
 device/account/configuration is known) removes it from every device's lines at once, and a device's line is then empty (its status no longer lists it); an account
 GDMS does not have is 50025 in the batch's errorIdList, an empty list 31000, and `account_delete_refusals` makes one account's deletion refused (it stays).
@@ -78,6 +84,8 @@ class FakeGdms:
         self.finish_after_window = False
         self.reset_latency_s = 5
         self.fail_reset = False
+        self.returns_after_reset_s: Optional[float] = None  # a wiped phone comes back online this long after the wipe (None: it stays offline until a test plugs it in)
+        self.unassigned: List[Tuple[str, int]] = []         # (bare MAC, line) of every successful clear of a device's line (device/account/configuration with a null account id)
         self.account_delete_refusals: Dict[int, Any] = {}   # account id -> what GDMS answers for it in the batch's errorIdList, a code or words (the account stays)
 
     # ---- helpers for tests ----
@@ -155,11 +163,26 @@ class FakeGdms:
                 t["status"] = 3 if (not self.finish_after_window or self.now_ms >= t["end"]) else 2
             elif t["status"] in (1, 2) and self.now_ms >= t["end"]:
                 t["status"] = 4                                          # the window ended without the phone taking it
+        self._returns()
 
     def _wipe(self, mac: str, hw: Dict[str, Any]) -> None:
         """A factory reset reached the phone: it forgets every account (its memory is blank) and restarts (offline until it is plugged in or reconnects)."""
         hw["held"], hw["status"], hw["accountStatus"], hw["isSynchronized"] = {}, 0, 0, 0
+        hw["wiped_at"], hw["returned"] = self.now_ms, False
         self.reset_log.append(mac)
+
+    def _returns(self) -> None:
+        """A wiped phone restarts (`returns_after_reset_s`): online again, and if GDMS still has its device it fetches the lines GDMS holds for it (blank where the line was cleared)."""
+        if self.returns_after_reset_s is None:
+            return
+        for mac, hw in [*self.devices.items(), *self.graveyard.items()]:
+            at = hw.get("wiped_at")
+            if at is None or hw.get("returned") or self.now_ms < at + self.returns_after_reset_s * 1000:
+                continue
+            hw["returned"], hw["status"] = True, 1
+            if mac in self.devices and hw["lines"]:
+                hw["accountStatus"] = 1
+                self.sync(mac)
 
     def notice(self, mac: str, status: int) -> Dict[str, Any]:
         return {"messages": [{"type": 1, "enterpriseId": 48, "projectId": 1, "orgId": self.org_id, "mac": _colon(mac), "statusType": 0,
@@ -411,7 +434,14 @@ class FakeGdms:
         dev = self.devices.get(_bare(d.get("mac", "")))
         if dev is None:
             raise _Refuse(30000)
-        for x in d.get("sipAccountDeviceList") or []:
+        if not d.get("sipAccountDeviceList"):
+            raise _Refuse(50005, "Param invalid")                # the empty list: refused on the real GDMS (2026-12-21)
+        assigned = False
+        for x in d["sipAccountDeviceList"]:
+            if x.get("sipAccountId") is None and "sipAccountId" in x:
+                dev["lines"].pop(x["accountIndex"], None)        # the null id: the line is emptied, the account stays, the phone keeps what it holds until it reloads
+                self.unassigned.append((_bare(d["mac"]), x["accountIndex"]))
+                continue
             if x.get("sipAccountId") not in self.accounts:
                 raise _Refuse(31000)
             held = dev["lines"].get(x["accountIndex"])
@@ -420,7 +450,9 @@ class FakeGdms:
             if held is not None:
                 raise _Refuse(31019)
             dev["lines"][x["accountIndex"]] = x["sipAccountId"]
-        self.sync(d["mac"])                      # a newly assigned line is part of the phone's next configuration, fetched at once
+            assigned = True
+        if assigned:
+            self.sync(d["mac"])                  # a newly assigned line is part of the phone's next configuration, fetched at once (a cleared one is not: the phone reloads later)
         return ""
 
     def op_device_account_status(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:

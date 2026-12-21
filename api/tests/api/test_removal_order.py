@@ -110,13 +110,13 @@ def test_the_reset_is_asked_for_the_password_dies_then_the_reset_is_waited_for_a
     before = gdms.clock()
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     # At the first look at the task: the reset was asked for, the password is already dead, and the device and its account are still in GDMS (the phone is not yet wiped).
-    assert seen["list"] == {"engine_changed": True, "steps": ["reset_requested", "credential_done"], "devices": 1, "wiped": False, "accounts": 1}
+    assert seen["list"] == {"engine_changed": True, "steps": ["line_cleared", "reset_requested", "credential_done"], "devices": 1, "wiped": False, "accounts": 1}
     # At the delete: the task reads finished, the phone is wiped, and the account is still there (it goes after the device).
     assert seen["delete"] == {"tasks": [3], "wiped": True, "accounts": 1}
     names = ops(gdms)
     assert names.index("task/add") < names.index("task/list") < names.index("device/delete") < names.index("sip/account/delete")
     got = card(client, base, ada)
-    assert got["enrollment"]["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert got["enrollment"]["steps"] == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
     assert got["enrollment"]["result"]["reset"] == {"code": "reset", "text": CONFIRMED}
     assert got["enrollment"]["result"]["credential"]["code"] == "rotated" and engine_password(eng) == stored_password(world) != old
     r = last_removal().result["reset"]
@@ -239,7 +239,7 @@ def test_the_operators_no_wait_does_not_wait_for_an_offline_phone_and_says_so(cl
     assert done["result"]["reset"]["text"] == ("The phone was offline when the reset was asked for, and the operator chose not to wait for it, so GDMS did not confirm it. "
                                               f"{DEAD}")
     assert last_removal().result["no_wait"] is True and last_removal().result["reset"]["ended"] == "skipped"
-    assert done["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"] and gdms.devices == {}
+    assert done["steps"] == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"] and gdms.devices == {}
     # (An online phone is waited for whatever --no-wait says: the option is about the phone that cannot answer.)
     again = add(client, base, mac=MAC2, sn=SN2, site=world.a1, kind="none").json()["id"]
     gdms.power_on(MAC2)
@@ -282,7 +282,7 @@ def test_a_worker_that_restarts_in_the_middle_of_the_wait_goes_on_from_the_time_
     with pytest.raises(Crash):
         go(e, first.factory(), connect)
     mid = row(e)
-    assert mid.state == "queued" and mid.steps == ["reset_requested", "credential_done"] and phone_row(ada).state == "removing"
+    assert mid.state == "queued" and mid.steps == ["line_cleared", "reset_requested", "credential_done"] and phone_row(ada).state == "removing"
     asked = mid.result["reset"]
     assert asked["waiting"] is True and asked["statuses"] == [{"t": 0, "task": 2, "device": "online"}] and gdms.devices                   # what was seen so far was kept; the device is still there
     assert ops(gdms).count("task/add") == 1 and "device/delete" not in ops(gdms) and engine_password(eng) == stored_password(world)
@@ -356,7 +356,7 @@ def test_a_run_that_finds_the_enrollment_taken_over_stops_and_changes_nothing_mo
     e = queue(ada)
     assert go(e, clock.factory(), connect) == "queued"
     got = row(e)
-    assert got.state == "queued" and got.steps == ["reset_requested", "credential_done"] and "device/delete" not in ops(gdms) and gdms.devices and phone_row(ada).state == "removing"
+    assert got.state == "queued" and got.steps == ["line_cleared", "reset_requested", "credential_done"] and "device/delete" not in ops(gdms) and gdms.devices and phone_row(ada).state == "removing"
 
 
 def test_the_worker_takes_a_long_wait_in_slices_so_its_one_thread_is_not_held_and_the_reset_is_still_asked_once(client, world, ada, gdms, eng, connect):
@@ -373,7 +373,7 @@ def test_the_worker_takes_a_long_wait_in_slices_so_its_one_thread_is_not_held_an
             runs.append(clock.elapsed() - before)
         if len(runs) == 1:                                                                # after the first slice: the removal is as it was, waiting
             mid = row(e)
-            assert mid.state == "queued" and mid.steps == ["reset_requested", "credential_done"] and gdms.devices and phone_row(ada).state == "removing"
+            assert mid.state == "queued" and mid.steps == ["line_cleared", "reset_requested", "credential_done"] and gdms.devices and phone_row(ada).state == "removing"
             assert mid.result["reset"]["waiting"] is True and mid.next_try_at > enroll.utcnow() and engine_password(eng) == stored_password(world)
         if row(e).state != "queued":
             break
@@ -410,7 +410,7 @@ def test_while_the_reset_is_waited_for_the_card_says_so_the_password_is_already_
     assert c["state"] == "removing" and c["enrollment"]["kind"] == "remove"
     p = c["enrollment"]["progress"]
     assert (p["stage"], p["up_to_s"], p["password_changed"], p["phone_online"], p["task_status"]) == ("resetting", 300, True, True, 2) and p["requested_at"].endswith("+00:00")
-    assert seen["done_before"] == ["reset_requested", "credential_done"] and any(x["state"] == "removing" for x in seen["list"])
+    assert seen["done_before"] == ["line_cleared", "reset_requested", "credential_done"] and any(x["state"] == "removing" for x in seen["list"])
     # What the card's result says while the wait is under way is not a verdict: the reset is not over (it never says "did not confirm" before the wait has ended).
     assert c["enrollment"]["result"]["reset"] == {"code": "requested", "text": "A factory reset was asked for and GDMS has not finished it yet (the last status GDMS showed was 2). "
                                                                                  "The phone's password is already changed, so it cannot register."}
@@ -448,9 +448,9 @@ def test_an_extension_another_phone_uses_is_still_waited_for_and_its_password_is
     gdms.op_device_delete = lambda d, q: (seen.update(tasks=[t["status"] for t in gdms.tasks.values()]), real(d, q))[1]
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert seen["tasks"] == [3] and engine_password(eng) == old and gdms.held(MAC2) == old                  # waited for, then deleted; the other phone not interrupted
-    assert last_removal().steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted"]
+    assert last_removal().steps == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted"]
     r = card(client, base, ada)["enrollment"]["result"]
-    assert r["reset"]["text"] == CONFIRMED and r["credential"]["code"] == "shared" and r["credential"]["text"].endswith("Reset it by hand to be sure.")
+    assert r["reset"]["text"] == CONFIRMED and r["credential"]["code"] == "shared" and r["credential"]["text"].endswith("The phone was reset after its line was cleared in GDMS, so it should hold no password.")
 
 
 def test_an_extension_another_phone_uses_says_to_reset_by_hand_when_the_reset_was_not_confirmed(client, world, ada, gdms, eng):
@@ -471,12 +471,12 @@ def test_a_removal_that_stopped_at_the_password_asked_for_the_reset_once_and_fin
     old = engine_password(eng)
     assert remove(client, base, ada).status_code == 202
     got = card(client, base, ada)
-    assert got["state"] == "ready" and got["enrollment"]["steps"] == ["reset_requested"] and got["enrollment"]["removal_stopped"] is True
+    assert got["state"] == "ready" and got["enrollment"]["steps"] == ["line_cleared", "reset_requested"] and got["enrollment"]["removal_stopped"] is True
     assert gdms.devices and ops(gdms).count("task/add") == 1 and "device/delete" not in ops(gdms)
     agent.fail_cache_after = None
     assert remove(client, base, ada).status_code == 202 and phone_row(ada).state == "removed"
     assert ops(gdms).count("task/add") == 1 and ops(gdms).count("device/delete") == 1 and engine_password(eng) != old
-    assert last_removal().steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert last_removal().steps == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
     assert last_removal().result["reset"]["code"] == "reset"                       # the task the first try asked for was followed to its end
 
 
@@ -581,7 +581,7 @@ def test_pressing_remove_again_long_after_a_stopped_removal_asks_for_a_fresh_res
     agent.fail_cache_after = agent.calls.count("cache")
     assert remove(client, base, ada).status_code == 202
     first = last_removal()
-    assert first.steps == ["reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] == [2]
+    assert first.steps == ["line_cleared", "reset_requested"] and ops(gdms).count("task/add") == 1 and [t["status"] for t in gdms.tasks.values()] == [2]
     gdms.advance(3600)
     assert [t["status"] for t in gdms.tasks.values()] == [4] and not gdms.was_reset(MAC)
     gdms.reset_latency_s = 5
@@ -591,14 +591,14 @@ def test_pressing_remove_again_long_after_a_stopped_removal_asks_for_a_fresh_res
     second = last_removal()
     assert second.id != first.id and second.result["reset"]["task_id"] != first.result["reset"]["task_id"]
     assert (second.result["reset"]["code"], second.result["reset"]["ended"]) == ("reset", "finished") and second.result["reset"]["statuses"][0]["t"] == 0
-    assert second.steps == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert second.steps == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
 
 
 def test_the_operators_answer_says_the_reset_is_not_over_when_the_removal_stopped_before_the_wait_and_carries_the_status_log(client, world, ada, gdms, eng, agent, factory, connect, monkeypatch):
     monkeypatch.setattr(operator, "WAIT_S", 0)
     agent.fail_cache_after = agent.calls.count("cache")
     stopped = op(world, MAC, connect=connect, factory=factory)
-    assert stopped["state"] == "failed" and stopped["steps"] == ["reset_requested"]
+    assert stopped["state"] == "failed" and stopped["steps"] == ["line_cleared", "reset_requested"]
     text = stopped["result"]["reset"]["text"]
     assert text == "A factory reset was asked for and GDMS has not finished it yet." and "did not confirm" not in text and "by hand" not in text
     assert stopped["reset_log"]["code"] == "requested" and stopped["reset_log"]["waiting"] is True and stopped["reset_log"]["statuses"] == []

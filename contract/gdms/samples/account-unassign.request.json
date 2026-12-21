@@ -1,0 +1,13 @@
+{
+ "_source": "verified 2026-12-21 (a real GRP2602G in organization 196883: accepted, retCode 0; the account stays; the empty list sipAccountDeviceList [] is refused 50005 'Param invalid')",
+ "_method": "POST",
+ "_path": "device/account/configuration",
+ "mac": "00:0B:82:ED:16:CF",
+ "sipAccountDeviceList": [
+  {
+   "sipAccountId": null,
+   "accountIndex": 1
+  }
+ ],
+ "orgId": 196883
+}

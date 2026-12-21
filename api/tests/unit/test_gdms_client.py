@@ -254,6 +254,71 @@ def test_a_reset_of_an_online_phone_finishes_after_its_latency_and_the_phone_for
     assert c.device_list(MAC)[0]["status"] == 0 and c.device_list(MAC)[0]["isSynchronized"] == 0     # restarting, blank
 
 
+def test_taking_an_account_off_a_line_empties_the_line_keeps_the_account_and_the_phone_keeps_what_it_holds_until_it_reloads(fake):
+    """Proven on the real GDMS and a real phone, 2026-12-21: the null id is accepted, the status then lists nothing, the account stays, the phone shows it until it reloads;
+    the empty list is refused 50005."""
+    from app.gdms.errors import GdmsError
+    c = make(fake)
+    server = c.sip_server_add("d.example.test", "d.example.test", None, 0)
+    account = c.sip_account_add(server, "103", "pw-103", "Visitor")
+    other = c.sip_account_add(server, "104", "pw-104", "Other")
+    phone(fake, c)
+    c.assign_line(MAC, account, 1)
+    c.assign_line(MAC, other, 2)
+    assert [x["account"] for x in c.account_status(MAC)["sipAccountInfoList"]] == [1, 2]
+    c.unassign_line(MAC)
+    assert [x["account"] for x in c.account_status(MAC)["sipAccountInfoList"]] == [2] and fake.unassigned == [(MAC, 1)]
+    assert account in fake.accounts and fake.held(MAC) == "pw-103"                       # the account stays; the phone still shows it until it reloads
+    fake.sync(MAC)
+    assert fake.held(MAC) is None and fake.held(MAC, 2) == "pw-104"
+    c.unassign_line(MAC)                                                               # a line with nothing on it: accepted (as the fake does; the real answer for it was not tried)
+    with pytest.raises(GdmsError) as err:
+        fake.fail.append(("device/account/configuration", 50005))
+        c.unassign_line(MAC)
+    assert err.value.code == 50005 and not err.value.transient
+    with pytest.raises(GdmsError) as err:
+        c.call("POST", "device/account/configuration", c._org({"mac": "00:0B:82:ED:16:CF", "sipAccountDeviceList": []}))        # the empty list: refused on the real GDMS
+    assert err.value.code == 50005
+    with pytest.raises(GdmsError) as err:
+        c.unassign_line("EC74D7999999")
+    assert err.value.code == 30000
+
+
+def test_a_phone_that_restarts_after_a_reset_comes_back_with_the_lines_gdms_still_holds_for_it(fake):
+    c = make(fake)
+    server = c.sip_server_add("d.example.test", "d.example.test", None, 0)
+    account = c.sip_account_add(server, "103", "pw-103", "Visitor")
+    phone(fake, c)
+    c.assign_line(MAC, account, 1)
+    fake.returns_after_reset_s = 10
+    c.factory_reset(MAC)
+    fake.advance(6)
+    assert fake.held(MAC) is None and c.device_list(MAC)[0]["status"] == 0                  # wiped, restarting
+    fake.advance(20)
+    assert fake.held(MAC) == "pw-103" and c.device_list(MAC)[0]["status"] == 1             # back, with the account GDMS still holds for it
+
+
+def test_a_phone_that_restarts_after_a_reset_with_its_line_cleared_or_its_device_deleted_comes_back_blank(fake):
+    c = make(fake)
+    server = c.sip_server_add("d.example.test", "d.example.test", None, 0)
+    account = c.sip_account_add(server, "103", "pw-103", "Visitor")
+    phone(fake, c)
+    c.assign_line(MAC, account, 1)
+    fake.returns_after_reset_s = 10
+    c.unassign_line(MAC)
+    c.factory_reset(MAC)
+    fake.advance(6)
+    fake.advance(40)
+    assert fake.held(MAC) is None and c.device_list(MAC)[0]["status"] == 1 and c.account_status(MAC)["sipAccountInfoList"] == []
+    # a phone whose device GDMS no longer has comes back online and fetches nothing
+    c.assign_line(MAC, account, 1)
+    c.factory_reset(MAC)
+    fake.advance(6)
+    assert c.device_delete(MAC) is None
+    fake.advance(40)
+    assert fake.held(MAC) is None and fake.was_reset(MAC) and fake.graveyard[MAC]["status"] == 1
+
+
 def test_a_reset_that_fails_leaves_the_phone_as_it_was(fake):
     c = make(fake)
     phone(fake, c)

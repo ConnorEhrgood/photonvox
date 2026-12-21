@@ -132,7 +132,7 @@ def test_a_safety_line_is_never_reset_or_re_keyed_even_when_photonvox_enrolled_i
     assert client.delete(f"{taken['base']}/phones/{got['id']}", params={"with_user": "true"}, headers=auth("a-owner")).status_code == 202
     settle(connect, factory)
     done = card(client, taken, got["id"])
-    assert done["state"] == "removed" and not gdms.reset_log and "task/add" not in writes(gdms)
+    assert done["state"] == "removed" and not gdms.reset_log and "task/add" not in writes(gdms) and gdms.unassigned == []
     r = done["enrollment"]["result"]
     assert r["reset"]["code"] == "not_reset" and "safety line" in r["reset"]["text"] and r["credential"]["code"] == "safety_user"
     assert "safety line" in r["credential"]["text"]
@@ -157,12 +157,13 @@ def test_a_new_user_and_phone_removed_online_is_reset_first_and_its_password_die
     gdms.op_task_list = first_look
     remove(client, taken, pid)
     settle(connect, factory)
-    assert seen["list"]["extension"] is None and seen["list"]["steps"] == ["reset_requested", "user_unpublished", "credential_done"] and seen["list"]["accounts"] >= 1
+    assert seen["list"]["extension"] is None and seen["list"]["steps"] == ["line_cleared", "reset_requested", "user_unpublished", "credential_done"] and seen["list"]["accounts"] >= 1
     done = card(client, taken, pid)
     assert done["state"] == "removed"
-    assert done["enrollment"]["steps"] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted", "account_deleted", "records"]
+    assert done["enrollment"]["steps"] == ["line_cleared", "reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted", "account_deleted", "records"]
     assert done["enrollment"]["result"] == {"reset": {"code": "reset", "text": "The phone was reset (GDMS confirmed)."},
-                                            "credential": {"code": "user_removed", "text": "Its password no longer works: the user's extension was removed."}}
+                                            "credential": {"code": "user_removed", "text": "Its password no longer works: the user's extension was removed."},
+                                            "line": {"code": "cleared", "text": "The phone's line was cleared in GDMS before the reset, so it comes back without its account."}}
     seen = [op for _m, op in gdms.calls]
     assert seen.index("task/add") < seen.index("task/list") < seen.index("device/delete") < seen.index("sip/account/delete")
     assert gdms.was_reset(NEW[0]) and gdms.held(NEW[0]) is None and engine_password(eng, "103") is None and snapshot(eng) == before
@@ -178,7 +179,7 @@ def test_a_removal_that_stops_and_is_pressed_again_does_not_ask_for_the_reset_tw
     remove(client, taken, pid)
     settle(connect, factory)
     c = card(client, taken, pid)
-    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"][:5] == ["reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
+    assert c["enrollment"]["removal_stopped"] is True and c["enrollment"]["steps"][:6] == ["line_cleared", "reset_requested", "user_unpublished", "credential_done", "reset_checked", "device_deleted"]
     assert c["enrollment"]["result"]["reset"]["code"] == "reset"
     assert client.delete(f"{taken['base']}/phones/{pid}", headers=auth("a-owner")).status_code == 202
     settle(connect, factory)

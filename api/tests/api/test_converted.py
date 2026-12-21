@@ -134,7 +134,7 @@ def test_removing_a_converted_phone_resets_it_changes_the_extensions_password_an
     assert client.delete(f"{taken['base']}/phones/{pid}", headers=auth("a-owner")).status_code == 202
     settle(connect, factory)
     done = card(client, taken, pid)
-    assert done["state"] == "removed" and done["enrollment"]["steps"] == ["reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
+    assert done["state"] == "removed" and done["enrollment"]["steps"] == ["line_cleared", "reset_requested", "credential_done", "reset_checked", "device_deleted", "gdms_account_removed"]
     r = done["enrollment"]["result"]
     assert r["reset"]["code"] == "reset" and r["credential"]["code"] == "rotated" and r["credential"]["text"].startswith("Its password no longer works.")
     assert "account was deleted" in r["credential"]["text"]

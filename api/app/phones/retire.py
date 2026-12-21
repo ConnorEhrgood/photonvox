@@ -35,7 +35,9 @@ removal itself never waits on either of them:
        not PhotonVox's (`account_not_ours`): nothing is changed, and the result says so in words. A rotation would interrupt the other phone (and a call it
        places in that moment, 911 included, would be refused), which is not a thing a Remove button does; that is the known limit (docs/GDMS.md section 9).
   2. **The phone is factory reset, best effort, and the device is not deleted while the reset is under way** (`reset`; Connor, 2026-12-20, after the first real
-     observation: docs/GDMS.md section 9): the order of a removal is the reset asked for (task/add type 2, immediate; `request`), the credential killed at once
+     observation: docs/GDMS.md section 9): **its line 1 is cleared in GDMS first** (`line_cleared`, `clear_line`; Connor, 2026-12-21, proven on a real phone: the reset task
+     is immediate, and a phone that restarts blank while GDMS still holds its line fetches the old account again; with the line cleared first it comes back with none; a refusal
+     does not block the removal, the result says the phone may come back with its old account), then the order of a removal is the reset asked for (task/add type 2, immediate; `request`), the credential killed at once
      (above: it no longer waits for anything), the reset **waited for** (`wait`: task/list until status 3, "finished"; or another end state; or the task's own
      five-minute window has passed; or the operator's `--reset-timeout`, 5 to 330 s, default 330), and only then the device deleted in GDMS and the GDMS account
      PhotonVox made deleted. Deleting the device first (the old order, after a wait of 45 s) most likely orphaned the running task: the first real reset read status 4 and
@@ -58,9 +60,9 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
@@ -85,6 +87,7 @@ RUNNING = (0, 1, 2)                         # task/list statuses that mean "not 
 STATUS_LOG_MAX = 60                         # entries kept in `reset.statuses`
 DEVICE_WORDS = {1: "online", 0: "offline", -1: "abnormal"}
 REFUSED = ("not_allowed", "not_installed", "ProgrammingError", "DataError")   # what the engine's own refusal of the write is called (passwords._kind): not "did not answer"
+NO_SUCH_DEVICE = (30000, 30014, 50025)      # GDMS's answers that mean it has no such device (as enroll's device delete reads them): nothing to clear, nothing to reset
 Mark = Callable[[str], None]
 Save = Callable[[Dict[str, Any]], None]
 
@@ -145,23 +148,34 @@ def inherit(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> Non
     (the device was deleted by the earlier try); and a password the earlier one already changed (`rotated`), so the outcome is not judged again against a phone
     added since (which would call an extension "shared" whose password this very removal had already changed, and tell the person to reset a phone by hand for
     nothing). The earlier one's options (the operator's) are not carried: the new request's own are used.
+    **A line that was cleared (`line_cleared`, outcome `cleared`) is always carried**: the earlier try took the account off the phone's line in GDMS, which nothing puts
+    back, so it is not asked again (a refusal, `not_cleared`, is not carried: pressing Remove again is a new try at it).
     **A reset that was asked for and not waited out, and whose window has passed, is not carried** (it was asked for hours ago, say, and the removal stopped before the
     device was deleted: the phone has since registered again from GDMS, and the old task's status, even a 3, says nothing about it): this removal asks for a fresh one,
     which is waited for like any other. One whose wait was finished, or whose device was deleted (no new reset can be asked for then), is always carried."""
-    if "reset_requested" in (e.steps or []):
+    if "reset_requested" in (e.steps or []) or "line_cleared" in (e.steps or []):
         return
     last = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "remove", Enrollment.id != e.id, Enrollment.state == "failed",
-                                               Enrollment.steps.contains(["reset_requested"])).order_by(Enrollment.created_at.desc())).scalars().first()
+                                               or_(Enrollment.steps.contains(["reset_requested"]), Enrollment.steps.contains(["line_cleared"])))
+                      .order_by(Enrollment.created_at.desc())).scalars().first()
     if last is None:
         return
-    earlier = (last.result or {}).get("reset") or {}
-    over = "reset_checked" in (last.steps or []) or "device_deleted" in (last.steps or [])
-    steps = [x for x in ("reset_requested", "reset_checked", "device_deleted") if x in (last.steps or [])]
-    result = {**(e.result or {}), "reset": earlier}
-    if not over and earlier.get("code") == "requested" and _stale(earlier, client):
-        steps, result = [], {k: v for k, v in result.items() if k != "reset"}
+    before = last.steps or []
+    steps: List[str] = []
+    result = dict(e.result or {})
+    if "reset_requested" in before:
+        earlier = (last.result or {}).get("reset") or {}
+        over = "reset_checked" in before or "device_deleted" in before
+        steps = [x for x in ("reset_requested", "reset_checked", "device_deleted") if x in before]
+        result["reset"] = earlier
+        if not over and earlier.get("code") == "requested" and _stale(earlier, client):
+            steps, result = [], {k: v for k, v in result.items() if k != "reset"}
+    line = (last.result or {}).get("line") or {}
+    if "line_cleared" in before and line.get("code") == "cleared":
+        steps.insert(0, "line_cleared")
+        result["line"] = line
     changed = (last.result or {}).get("credential") or {}
-    if "credential_done" in (last.steps or []) and changed.get("code") == "rotated":
+    if "credential_done" in before and changed.get("code") == "rotated":
         steps.append("credential_done")
         result["credential"] = changed
     e.steps = [*(e.steps or []), *steps]
@@ -170,18 +184,22 @@ def inherit(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> Non
 
 
 def words(result: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
-    """A removal's recorded outcome as sentences, for the card and the operator: `reset` and `credential`, each with its code and its text. The GDMS
+    """A removal's recorded outcome as sentences, for the card and the operator: `reset`, `credential` and `line`, each with its code and its text. The GDMS
     account's outcome (`account`) is said in the credential's sentence. A part not recorded (the removal has not got there, or it ended before) is left out."""
     out: Dict[str, Dict[str, str]] = {}
     if result.get("reset"):
         r = result["reset"]
         c = result.get("credential") or {}
         changed = c.get("code") in ("rotated", "user_removed") if c else None       # whether the password was changed (None: not decided yet), for what the reset's words add
-        out["reset"] = {"code": r["code"], "text": rules.reset_words(r["code"], r.get("why", ""), r.get("task_status"), r.get("ended", ""), changed)}
+        out["reset"] = {"code": r["code"], "text": rules.reset_words(r["code"], r.get("why", ""), r.get("task_status"), r.get("ended", ""), changed, (result.get("line") or {}).get("code", ""))}
     if result.get("credential"):
         c = result["credential"]
         out["credential"] = {"code": c["code"], "text": rules.credential_words(c["code"], int(c.get("others") or 0), (result.get("reset") or {}).get("code", ""),
-                                                                               (result.get("account") or {}).get("code", ""))}
+                                                                               (result.get("account") or {}).get("code", ""), (result.get("line") or {}).get("code", ""))}
+    if result.get("line"):
+        li = result["line"]
+        c = result.get("credential") or {}
+        out["line"] = {"code": li["code"], "text": rules.line_words(li["code"], li.get("why", ""), c.get("code") in ("rotated", "user_removed") if c else None)}
     return out
 
 
@@ -325,6 +343,32 @@ def watch(client: GdmsClient, phone: Phone, state: Dict[str, Any], cap_s: int, s
     if ended == "finished":
         out.update(code="reset", why="")
     return out
+
+
+def clear_line(e: Enrollment, phone: Phone, client: GdmsClient, leave: rules.Leaving, mark: Mark) -> None:
+    """The removal's first step, `line_cleared` (docs/GDMS.md section 9; Connor, 2026-12-21): **for a phone PhotonVox may reset** (the same conditions as `ask`: not adopted,
+    enrolled or converted, not a safety line, and the operator did not say `--no-reset`), the account is taken off the device's line 1 in GDMS (`GdmsClient.unassign_line`)
+    **before** the reset is asked for. The reset task is immediate, and a phone that restarts blank while GDMS still holds its line fetches the account again; with the line
+    cleared first it comes back with no account (seen on a real phone). It only detaches this one device's line: the account, and any other phone on the extension, are untouched,
+    so it applies to a shared extension too. Any other phone is not touched at all: nothing is called and no step is recorded.
+    The outcome is recorded in the result as `line`: `cleared` (also `why` `gone` when GDMS has no such device: nothing to clear), or `not_cleared` with `gdms_code` when GDMS
+    refused (the removal goes on exactly as without it: the password is the guarantee, and the words say the phone may come back with its old account). GDMS unreachable, or its
+    own service errors, raise (`GdmsError`): nothing irreversible was done, so the removal is tried again."""
+    if rules.leaving_refusal(leave) is not None or (e.result or {}).get("no_reset"):
+        return
+    outcome: Dict[str, Any] = {"code": "cleared"}
+    try:
+        client.unassign_line(phone.mac)
+    except GdmsError as err:
+        if err.transient:
+            raise
+        if err.code in NO_SUCH_DEVICE:
+            outcome["why"] = "gone"
+        else:
+            log.warning("removal %s: GDMS would not clear line 1 of a phone (code %s): the removal goes on", e.id, err.code)
+            outcome = {"code": "not_cleared", "gdms_code": err.code}
+    e.result = {**(e.result or {}), "line": outcome}
+    mark("line_cleared")
 
 
 def request(e: Enrollment, phone: Phone, client: GdmsClient, leave: rules.Leaving, mark: Mark) -> None:

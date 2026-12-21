@@ -253,6 +253,15 @@ class GdmsClient:
         self.call("POST", "device/account/configuration", self._org({"mac": colon(mac), "sipAccountDeviceList": [
             {"sipAccountId": account_id, "accountIndex": index}]}))
 
+    def unassign_line(self, mac: str, index: int = 1) -> None:
+        """Take the account off one line of one device (`device/account/configuration`, with `"sipAccountId": null` for that line). **Proven on the real GDMS and a real phone,
+        2026-12-21** (Connor's GRP2602G, organization 196883; docs/GDMS.md section 9): the call is accepted (retCode 0), `device/account/status` then shows `sipAccountInfoList: []`,
+        and the account itself is NOT deleted (it only detaches from this device; every other device's line and the account stay as they are). An empty `sipAccountDeviceList`
+        is refused (50005 "Param invalid"): it must name the line with a null id. A phone that is running keeps showing the account until it reloads its settings or reboots,
+        and one that is factory reset after this comes back with no account on that line. A refusal is the call's own GdmsError (30000/30014/50025: GDMS has no such device;
+        a code PhotonVox has not seen for a line with nothing on it is a refusal like any other). Other shapes (an id of 0, no id at all) were not tried after null worked."""
+        self.call("POST", "device/account/configuration", self._org({"mac": colon(mac), "sipAccountDeviceList": [{"sipAccountId": None, "accountIndex": index}]}))
+
     def set_callback(self, url: str) -> None:
         self.call("POST", "callback/set_url", {"callbackUrl": url})
 

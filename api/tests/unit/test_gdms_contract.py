@@ -82,6 +82,17 @@ def test_each_request_is_the_samples_method_path_and_fields(path):
     assert set(query) == {"access_token", "timestamp", "signature"}
 
 
+def test_taking_an_account_off_a_line_sends_the_null_id_the_real_gdms_accepted_and_never_the_empty_list():
+    c, rec = client()
+    c.unassign_line("000B82ED16CF")
+    method, body, _query = rec.sent["device/account/configuration"]
+    want = meta("account-unassign.request.json")
+    assert (method, want["_path"]) == (want["_method"], "device/account/configuration")
+    assert body == sample("account-unassign.request.json") and body["sipAccountDeviceList"] == [{"sipAccountId": None, "accountIndex": 1}]
+    c.unassign_line("000B82ED16CF", 2)
+    assert rec.sent["device/account/configuration"][1]["sipAccountDeviceList"] == [{"sipAccountId": None, "accountIndex": 2}]
+
+
 def test_the_add_sample_carries_the_voicemail_code_the_client_sends_by_default():
     from app.gdms.client import VOICEMAIL_ACCESS_NUMBER
     assert sample("sip-account-add-single.request.json")["voiceMailAccessNumber"] == VOICEMAIL_ACCESS_NUMBER == "*97"
