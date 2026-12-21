@@ -93,7 +93,7 @@ describe('the Phones card', () => {
     const words = 'This engine doesn’t ping phones, so a pulled cable shows only when the registration expires.'
     page({ ...BUSY, phones: card({ online: 22, total: 22, offline: [], unverified: 22, unverified_words: words }) })
     const c = await phonesCard()
-    expect(c).toHaveTextContent(`Every phone is registered.${words}`)
+    expect(c).toHaveTextContent(`Every phone is registered.More about these phones${words}`)   // the longer notes sit behind one line
     expect(c).not.toHaveTextContent('Every phone is connected.')
   })
 

@@ -25,16 +25,18 @@ const GDMS: Partial<Record<Sources['gdms']['state'], string>> = {
 }
 
 /** Where the status comes from: the phone system (through PhotonVox's monitor) and, from Step 4, Grandstream's GDMS, which reads "not
- *  connected yet" in neutral gray until then, never as a failure (STEP5-PLAN §3.6), and "connected" once Photon's GDMS account is (the
- *  monitor does not read it yet). */
-function From({ sources, tz }: { sources?: Sources; tz?: string }) {
+ *  connected yet" until then, never as a failure (STEP5-PLAN §3.6), and "connected" once Photon's GDMS account is (the monitor does not
+ *  read it yet). */
+function fromWords(sources: Sources | undefined, tz?: string): string | null {
   if (!sources) return null
   const read = sources.engine.as_of && sources.engine.state === 'ok' ? `, read ${timeIn(sources.engine.as_of, tz)}` : ''
-  return (
-    <p className="ph-hint pv-dash-from">
-      From the phone system{read} · Grandstream GDMS: {GDMS[sources.gdms.state] ?? sources.gdms.state}
-    </p>
-  )
+  return `From the phone system${read} · Grandstream GDMS: ${GDMS[sources.gdms.state] ?? sources.gdms.state}`
+}
+
+/** The same line for the cards that show only a state. */
+function From({ sources, tz }: { sources?: Sources; tz?: string }) {
+  const words = fromWords(sources, tz)
+  return words ? <p className="ph-hint pv-dash-from">{words}</p> : null
 }
 
 /** The Dashboard's Phones card (STEP5-PLAN §3.12), from what the monitor stored: "6 of 7 phones online", each offline phone with since
@@ -70,6 +72,13 @@ export function PhonesCard({ data }: { data: Dashboard }) {
   const tone = outages.length ? 'error' : p.offline.length === 0 ? (checking ? 'info' : 'ok')
     : p.online / Math.max(1, p.total - checking) >= 0.8 ? 'warning' : 'error'
   const counted = !(checking && p.online === 0)          // not one phone known online: no "0 of N", which reads as an outage
+  const notes = [
+    p.unverified_words,
+    [p.no_phone > 0 && `${plural(p.no_phone, 'extension')} without a phone${p.app_only ? ` (${p.app_only} ${p.app_only === 1 ? 'uses' : 'use'} only the PhotonVox app)` : ''}`,
+      p.apps > 0 && `${plural(p.apps, 'PhotonVox app')} connected, not counted as phones`,
+      p.not_monitored > 0 && `${plural(p.not_monitored, 'extension')} not monitored`].filter(Boolean).join(' · '),
+    fromWords(data.sources, tz),
+  ].filter((n): n is string => !!n)
   return (
     <div className="ph-card pv-dash-card pv-dash-phones">
       <div className="pv-dash-big pv-dash-small"><b>{counted ? `${p.online} of ${p.total}` : '—'}</b><span>phones online</span></div>
@@ -86,16 +95,14 @@ export function PhonesCard({ data }: { data: Dashboard }) {
       )}
       {checking ? <p className="ph-hint">{plural(checking, 'phone')} being checked.</p> : null}
       {all && <p className="ph-hint">{p.unverified === p.online ? 'Every phone is registered.' : 'Every phone is connected.'}</p>}
-      {p.unverified_words && <p className="ph-hint">{p.unverified_words}</p>}
       {p.total === 0 && <p className="ph-hint">No phone has connected yet.</p>}
-      {(p.no_phone > 0 || p.apps > 0 || p.not_monitored > 0) && (
-        <p className="ph-hint">
-          {[p.no_phone > 0 && `${plural(p.no_phone, 'extension')} without a phone${p.app_only ? ` (${p.app_only} ${p.app_only === 1 ? 'uses' : 'use'} only the PhotonVox app)` : ''}`,
-            p.apps > 0 && `${plural(p.apps, 'PhotonVox app')} connected, not counted as phones`,
-            p.not_monitored > 0 && `${plural(p.not_monitored, 'extension')} not monitored`].filter(Boolean).join(' · ')}
-        </p>
+      {/* The longer notes sit behind one line so the card stays short and the page's useful rows stay near the top. */}
+      {notes.length > 0 && (
+        <details className="pv-dash-notes">
+          <summary className="ph-hint">More about these phones</summary>
+          {notes.map((n) => <p key={n} className="ph-hint">{n}</p>)}
+        </details>
       )}
-      <From sources={data.sources} tz={tz} />
     </div>
   )
 }
