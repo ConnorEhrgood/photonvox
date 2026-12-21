@@ -133,6 +133,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     phone system's carrier override exists
     carrier-number-adopt telnyx <+E.164>                                            a number already on the Telnyx account (and on our connection)
                                                                                     recorded as Photon's stock: no order, nothing spent
+    carrier-register-911 telnyx <+E.164> <911 location id>                          the staff button's registration: the number's 911 address made
+                                                                                    at Telnyx from the organization's validated location, 911 turned
+                                                                                    on; "registered" only when Telnyx says active there. No call is made
     set-own-gateway <instance name> <key> [<gateway id>] [--skip-engine-check]      the engine's own gateway (hand-built; PhotonVox never writes it)
                                                                                     recorded under that key; the id defaults to the one
                                                                                     engine/live/telnyx-gateway.sh makes; the engine is read once to
@@ -1187,6 +1190,8 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump(carrier_service.status(s), out, indent=1)
         elif cmd == "carrier-clear" and args == ["telnyx", "--yes"]:
             json.dump(carrier_operate.carrier_clear(s), out)
+        elif cmd == "carrier-register-911" and len(args) == 3 and args[0] == "telnyx":
+            json.dump(carrier_operate.register_911(s, args[1], args[2], telnyx_client), out)
         elif cmd == "carrier-number-adopt" and len(args) == 2 and args[0] == "telnyx":
             json.dump(carrier_operate.adopt_number(s, args[1], telnyx_client), out)
         elif cmd == "set-own-gateway" and len(args) >= 2:

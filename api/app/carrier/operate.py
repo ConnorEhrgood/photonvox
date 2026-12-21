@@ -106,6 +106,27 @@ def adopt_number(s: Session, number: str, client_for: Callable[[str], TelnyxClie
     return {"number": number, "state": row.state, "provider_ref_set": bool(row.provider_ref), "adopted": True}
 
 
+def register_911(s: Session, number: str, location_id: str, client_for: Callable[[str], TelnyxClient]) -> Dict[str, Any]:
+    """The same registration the staff button makes (service.register_e911): the number's address record at Telnyx from a validated 911 location of its
+    organization, 911 turned on, and Telnyx's answer read. It writes to Telnyx (an address record and the number's emergency setting), never calls anyone.
+    The answer carries the 911 state: `registered` only when Telnyx says active at that address."""
+    try:
+        loc = uuid.UUID(location_id)
+    except ValueError:
+        raise SystemExit("the 911 location id is a UUID") from None
+    if not re.fullmatch(r"^\+1[2-9][0-9]{2}[2-9][0-9]{6}$", number):
+        raise SystemExit("a North American number in +1 form")
+    was = service.client_factory
+    service.client_factory = client_for
+    try:
+        code, out = service.register_e911(s, WHO, number, loc)
+    except service.CarrierError as e:
+        raise SystemExit(e.body["detail"]) from None
+    finally:
+        service.client_factory = was
+    return {"http": code, **out}
+
+
 def set_own_gateway(s: Session, name: str, key: str, gateway_id: Optional[str], skip_engine_check: bool, remove: bool,
                     connect: engine_service.Connect) -> Dict[str, Any]:
     """Record that the engine has its own gateway under this key (hand-built, never written by PhotonVox), so a phone system's routing may name it.

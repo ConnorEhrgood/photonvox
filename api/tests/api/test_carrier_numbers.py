@@ -556,3 +556,35 @@ def test_a_registration_whose_answer_has_no_status_is_in_progress_for_the_sweep(
     connected._emergency = no_status
     r = register(client, office["loc"])
     assert r.status_code == 202 and r.json()["e911"]["status"] == "provisioning"
+
+
+# ---- the operator's registration (manage carrier-register-911): the button's registration, from the command line ----
+
+def _manage(*argv, tfake):
+    import io
+    from app import manage
+    out = io.StringIO()
+    rc = manage.main(list(argv), io.StringIO(""), out, telnyx_client=tfake.factory())
+    return rc, json.loads(out.getvalue())
+
+
+def test_the_operators_registration_is_the_buttons_registration(office, connected):
+    from app.carrier import service
+    was = service.client_factory
+    rc, out = _manage("carrier-register-911", "telnyx", N, office["loc"], tfake=connected)
+    assert rc == 0 and out["http"] == 200 and out["e911"]["status"] == "registered"
+    assert row().e911_status == "registered" and str(row().e911_location_id) == office["loc"]
+    assert [a.action for a in audits("number.e911_requested", "number.e911_registered")] == ["number.e911_requested", "number.e911_registered"]
+    assert service.client_factory is was                    # the injected client was put back
+
+
+@pytest.mark.parametrize("number, loc, sentence", [
+    ("7243504845", "00000000-0000-0000-0000-000000000000", "a North American number in +1 form"),
+    (N, "not-a-uuid", "the 911 location id is a UUID"),
+    (N, "00000000-0000-0000-0000-000000000000", "There is no such 911 location."),
+])
+def test_the_operators_registration_refuses_in_words(office, connected, number, loc, sentence):
+    with pytest.raises(SystemExit) as e:
+        _manage("carrier-register-911", "telnyx", number, loc, tfake=connected)
+    assert str(e.value) == sentence
+    assert row().e911_status == "none"
