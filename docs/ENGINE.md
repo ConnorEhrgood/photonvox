@@ -298,6 +298,8 @@ lack what it expects (`core/upgrade/upgrade.php`, `update_php_fpm`). The copy is
 protections' own rows are PhotonVox's and are written as the builder writes them (details enabled, boxes with both columns set), so they
 would not change. A fresh export (docs/DEPLOY.md, R1) lets this run again on today's HUEPC.
 
+The first publish of a phone system adds its domain before it puts anything on the engine, the spoken greetings included (`publish.ensure_domain`, called by the service before the greetings and again by `publish`): vox-agent takes a sound only for a domain it manages, and `domain/add` is what makes it managed (2026-12-21: the first publish with a menu failed with HTTP 400 on `/v1/sound` when the greetings went first).
+
 ## Backup and restore (BUILD-GUIDE Step 2; 2026-12-12)
 
 - `engine/live/backup_engine.sh <out dir> [<certificate>]`, on an engine as root: `pg_dump -Fc` of the FusionPBX database, a tar of
@@ -1273,6 +1275,7 @@ recorded greeting, groups of both strategies, every ring mode, voicemail off, th
 Each file holds the plan, or every row the builder writes (secrets by kind), its manifest hashes, each object's meaning, the cache entries and the per-row cache. A later change that alters a plan or a row for a
 document that says nothing new fails with the first paths that differ; a change meant to alter them regenerates the files (`VOX_UPDATE_GOLDEN=1 pytest tests/unit/test_golden.py`) and the diff is reviewed.
 The one intended change so far, `Box.number` below, shows in the golden files as the number in each plan's box and the changed meaning hash of each box object, and nothing else.
+The second intended change (2026-12-21, menu timing): every menu PhotonVox builds waits 8 seconds for a key after the greeting and plays it three times in all (`ivr_menu_timeout` 8000, `ivr_menu_max_timeouts` 3, `ivr_menu_max_failures` 3; `MENU_KEY_WAIT_MS` and `MENU_TRIES` in `app/engine/fusionpbx.py`) before it takes its timeout action; each menu's short greeting (`ivr_menu_greet_short`, played on the repeats) is its long greeting's file, so a repeat is the whole greeting, and is none when there is no speech provider, as for the long one. It shows in `small-office`, `everything` and `telnyx-office` as those three columns plus the short greeting of each menu row and that row's manifest hash, and nowhere else; `hickory-shaped` (adopted rows, kept as the engine has them) is byte-identical.
 
 `hickory-shaped` is the takeover fixture's domain (a menu on the main numbers, a direct number, voicemail off on the elevator, the elevator's 120-second ring time) with values a person set by hand in FusionPBX on
 some extensions (ring times 25 and 45, call forwarding on no answer and on busy): more than the real one has. The real one was read (a read-only report, kept on the runner and not committed: `~/vox-callrules/hickory-differences.json`

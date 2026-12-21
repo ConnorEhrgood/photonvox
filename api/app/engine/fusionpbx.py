@@ -33,6 +33,13 @@ INBOUND_APP = "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4"
 TIME_APP = "4b821450-926b-175a-af93-a03c441818b1"
 RING_GROUP_APP = "1d61fb65-1eec-bc73-a6ee-a6203b4fe6f2"
 IVR_APP = "a5788e9b-58bc-bd1b-df59-fff5d51253ab"
+# Menu timing (Connor, 2026-12-21). FreeSWITCH's IVR plays the greeting and waits MENU_KEY_WAIT_MS for a key; on each silence it counts a timeout
+# and plays again, and on each key that matches nothing it counts a failure. A count that reaches max-timeouts (or max-failures) runs the menu's
+# exit action, so MENU_TRIES = 3 is meant to give three plays in all (two repeats), then the timeout action. (Believed from mod_ivr's
+# `++count >= max`; to be confirmed on a call: stay silent and count the plays.)
+# The short greeting (what FreeSWITCH plays on the repeats) is the long one's file, so each play is the whole greeting.
+MENU_KEY_WAIT_MS = 8000
+MENU_TRIES = 3
 # FusionPBX's standard per-domain dial plans that let one phone reach into another's calls (switched off unless the document says otherwise).
 FEATURE_APPS = {"eavesdrop": ("e944af7e-8fcc-429b-a32f-0dcdce1585d8",),
                 "intercept": ("2b7b2f82-edfe-4339-8cc5-7d0cf36e1e68", "15332e83-12f5-44d3-8472-633736eb4b9b")}
@@ -689,9 +696,10 @@ class _Builder:
         else:
             greeting = speech.file_name(m["greeting"], self.p.get("voice", speech.DEFAULT_VOICE)) if self.t.speech else None
         self.row("v_ivr_menus", ivr_menu_uuid=menu, dialplan_uuid=dp, ivr_menu_name=key, ivr_menu_extension=number, ivr_menu_greet_long=greeting,
-                 ivr_menu_dialect="us", ivr_menu_voice="callie", ivr_menu_confirm_attempts=1, ivr_menu_timeout=3000, ivr_menu_exit_app=app,
-                 ivr_menu_exit_data=data, ivr_menu_inter_digit_timeout=2000, ivr_menu_max_failures=1, ivr_menu_max_timeouts=1,
-                 ivr_menu_digit_len=1, ivr_menu_direct_dial=False, ivr_menu_ringback="local_stream://default", ivr_menu_context=self.domain,
+                 ivr_menu_greet_short=greeting,
+                 ivr_menu_dialect="us", ivr_menu_voice="callie", ivr_menu_confirm_attempts=1, ivr_menu_timeout=MENU_KEY_WAIT_MS,
+                 ivr_menu_exit_app=app, ivr_menu_exit_data=data, ivr_menu_inter_digit_timeout=2000, ivr_menu_max_failures=MENU_TRIES,
+                 ivr_menu_max_timeouts=MENU_TRIES, ivr_menu_digit_len=1, ivr_menu_direct_dial=False, ivr_menu_ringback="local_stream://default", ivr_menu_context=self.domain,
                  ivr_menu_enabled=True, ivr_menu_description=m["greeting"][:255])
         for i, (digits, dest) in enumerate(sorted(m["options"].items())):
             oa, od = self.transfer(dest)

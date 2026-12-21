@@ -131,3 +131,17 @@ def test_a_publish_that_does_change_something_writes_exactly_that_objects_rows_a
     assert sorted((d["table"], d["kind"]) for d in diff) == [("v_extensions", "changed"), ("v_voicemails", "changed")]
     ext = next(r for r in b.rows["v_extensions"] if r["extension"] == "101")
     assert ext["call_timeout"] == 45 and "forward_no_answer_enabled" not in ext and "do_not_disturb" not in ext      # the hand-set values stay
+
+
+def test_a_menu_waits_eight_seconds_for_a_key_and_plays_its_greeting_three_times():
+    """Menu timing (2026-12-21): every menu PhotonVox builds is heard three times (timeouts and wrong keys alike) before its timeout action, and a
+    key is waited for 8 seconds after each play; the hand-built (adopted) menu keeps its own values."""
+    for name in ("small-office", "everything", "telnyx-office"):
+        menus = json.loads(g.path(name, "rows").read_text())["rows"]["v_ivr_menus"]
+        assert menus and all((m["ivr_menu_timeout"], m["ivr_menu_max_timeouts"], m["ivr_menu_max_failures"], m["ivr_menu_inter_digit_timeout"],
+                              m["ivr_menu_digit_len"]) == (8000, 3, 3, 2000, 1) for m in menus), name
+        # the repeats play the same file as the first play (a menu with no short greeting may play nothing on them); a recording is referenced, no speech: none
+        assert all(m["ivr_menu_greet_short"] == m["ivr_menu_greet_long"] for m in menus), name
+    assert [m["ivr_menu_greet_short"] for m in json.loads(g.path("everything", "rows").read_text())["rows"]["v_ivr_menus"]][0] == "AfterHours.wav"
+    hickory = json.loads(g.path("hickory-shaped", "rows").read_text())["rows"]["v_ivr_menus"]
+    assert [(m["ivr_menu_timeout"], m["ivr_menu_max_failures"]) for m in hickory] == [(5000, 3)]

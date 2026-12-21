@@ -193,12 +193,12 @@
    "uuid": "cc2f74d6-6998-5924-b06e-fe3e290852da"
   },
   {
-   "hash": "8fd09684b1beea54c17b24d7c80f09b2da139eb7469203de38f4856f4faff29b",
+   "hash": "82a6d9081588bdd90806b459ee96baa521e2b79f8ee9d785fa6e69587a90215a",
    "table": "v_ivr_menus",
    "uuid": "0dbee468-d2b6-521f-8186-b51ccbcac4c9"
   },
   {
-   "hash": "43c8dae798ef6969a476070969e699fb552bb6cfe3c426929ccfb776f65a9ee9",
+   "hash": "ad0d959fe2eb5bbcc6dba6c624e9dc2c7062a5c8caf2ca3cde908a162484a2c0",
    "table": "v_ivr_menus",
    "uuid": "4a97c6c0-9446-50e1-8ff4-0be9f0cc9795"
   },
@@ -4881,12 +4881,13 @@
     "ivr_menu_exit_data": "NORMAL_CLEARING",
     "ivr_menu_extension": "menu-after",
     "ivr_menu_greet_long": "AfterHours.wav",
+    "ivr_menu_greet_short": "AfterHours.wav",
     "ivr_menu_inter_digit_timeout": 2000,
-    "ivr_menu_max_failures": 1,
-    "ivr_menu_max_timeouts": 1,
+    "ivr_menu_max_failures": 3,
+    "ivr_menu_max_timeouts": 3,
     "ivr_menu_name": "after",
     "ivr_menu_ringback": "local_stream://default",
-    "ivr_menu_timeout": 3000,
+    "ivr_menu_timeout": 8000,
     "ivr_menu_uuid": "4a97c6c0-9446-50e1-8ff4-0be9f0cc9795",
     "ivr_menu_voice": "callie"
    },
@@ -4904,12 +4905,13 @@
     "ivr_menu_exit_data": "group-office XML k3x9q2.sip.photoninfra.xyz",
     "ivr_menu_extension": "menu-main",
     "ivr_menu_greet_long": null,
+    "ivr_menu_greet_short": null,
     "ivr_menu_inter_digit_timeout": 2000,
-    "ivr_menu_max_failures": 1,
-    "ivr_menu_max_timeouts": 1,
+    "ivr_menu_max_failures": 3,
+    "ivr_menu_max_timeouts": 3,
     "ivr_menu_name": "main",
     "ivr_menu_ringback": "local_stream://default",
-    "ivr_menu_timeout": 3000,
+    "ivr_menu_timeout": 8000,
     "ivr_menu_uuid": "0dbee468-d2b6-521f-8186-b51ccbcac4c9",
     "ivr_menu_voice": "callie"
    }

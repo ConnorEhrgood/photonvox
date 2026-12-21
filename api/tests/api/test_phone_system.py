@@ -632,6 +632,63 @@ def test_greetings_are_spoken_once_cached_and_named_by_their_menus(client, world
     assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready"
 
 
+class ManagedAgent(FakeAgent):
+    """vox-agent as it really answers a sound: only for a domain it manages, and `domain/add` is what makes it managed (2026-12-21, production)."""
+
+    def __init__(self, eng):
+        super().__init__(eng)
+        self.managed = set()
+
+    def domain_add(self, name):
+        super().domain_add(name)
+        self.managed.add(name)
+
+    def put_sound(self, domain_name, name, audio):
+        if domain_name not in self.managed:
+            from app.engine.agent import AgentError
+            raise AgentError("vox-agent /v1/sound: HTTP 400 domain_name: not a domain PhotonVox manages on this engine", 400,
+                             "domain_name: not a domain PhotonVox manages on this engine")
+        super().put_sound(domain_name, name, audio)
+
+
+def _menu_first_publish(client, world, built, monkeypatch):
+    monkeypatch.setattr(service, "get_speech", lambda: FakeSpeech())
+    client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
+                json={"template": "front-desk-menu", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": USERS})
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code < 300
+
+
+def test_the_first_publish_adds_the_domain_before_it_puts_a_greeting_on_the_engine(client, world, built, eng, monkeypatch):
+    agent = ManagedAgent(eng)
+    _menu_first_publish(client, world, built, monkeypatch)
+    assert run(lambda instance: (eng, agent)) == 1
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready"
+    sounds = [i for i, c in enumerate(agent.calls) if isinstance(c, tuple) and c[0] == "sound"]
+    assert len(sounds) == 1 and agent.calls.index("backup") < agent.calls.index("add") < sounds[0]
+    # The domain is there, so the republish adds nothing again (no second backup, no second add) and speaks from the cache.
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert run(lambda instance: (eng, agent)) == 1
+    assert agent.calls.count("backup") == 1 and agent.calls.count("add") == 1
+    assert len([c for c in agent.calls if isinstance(c, tuple) and c[0] == "sound"]) == 2
+
+
+def test_the_old_order_is_what_vox_agent_refused_in_production(client, world, built, eng, monkeypatch, caplog):
+    """The same publish with the domain added only inside `publish` (after the greetings: the order before the fix) fails with the agent's 400."""
+    from app.engine import publish
+    agent, real, seen = ManagedAgent(eng), publish.ensure_domain, []
+
+    def late(*a):
+        seen.append(a)
+        if len(seen) > 1:           # the service's own call, before the greetings, does nothing; `publish`'s call (after them) is the real one
+            real(*a)
+    monkeypatch.setattr(publish, "ensure_domain", late)
+    _menu_first_publish(client, world, built, monkeypatch)
+    run(lambda instance: (eng, agent))
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "failed"
+    assert "HTTP 400 domain_name: not a domain PhotonVox manages on this engine" in caplog.text
+    assert "add" not in agent.calls and not any(isinstance(c, tuple) for c in agent.calls)
+
+
 def test_without_a_provider_menus_publish_without_a_greeting(client, world, built, connect, eng):
     client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
                 json={"template": "front-desk-menu", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": USERS})

@@ -25,13 +25,21 @@ def with_managed(target: fusionpbx.Target, previous: Sequence[Mapping[str, Any]]
     return dataclasses.replace(target, managed=managed) if managed else target
 
 
-def publish(engine: Engine, agent: Agent, plan: Mapping[str, Any], target: fusionpbx.Target,
-            previous: Sequence[Mapping[str, Any]] = (), on_written: Optional[Callable[[writer.Result], None]] = None) -> writer.Result:
-    built = fusionpbx.build(plan, with_managed(target, previous))
+def ensure_domain(engine: Engine, agent: Agent, plan: Mapping[str, Any], target: fusionpbx.Target) -> None:
+    """Step 1 on its own: the domain is on the engine (added, guarded, when it is not; nothing done when it is). The service calls it before it
+    puts the spoken greetings on the engine, because vox-agent takes a sound only for a domain it manages, and `domain/add` is what makes it
+    managed (the first publish of a new phone system failed with HTTP 400 on /v1/sound when the greetings went first). `publish` calls it too,
+    so it stays whole for every other caller."""
     with engine.connect() as conn:
         now = domains.state(conn, target.domain_uuid, plan["domain"])
     if now != "present":
         domains.add(engine, agent, target.domain_uuid, plan["domain"])
+
+
+def publish(engine: Engine, agent: Agent, plan: Mapping[str, Any], target: fusionpbx.Target,
+            previous: Sequence[Mapping[str, Any]] = (), on_written: Optional[Callable[[writer.Result], None]] = None) -> writer.Result:
+    built = fusionpbx.build(plan, with_managed(target, previous))
+    ensure_domain(engine, agent, plan, target)
     with engine.begin() as conn:
         result = writer.write(conn, built, target.domain_uuid, previous)
         if result.cache and not getattr(agent, "available", True):

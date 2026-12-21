@@ -94,7 +94,7 @@
    "uuid": "624266d5-d50f-57d3-afcc-ac0b0628b886"
   },
   {
-   "hash": "f2c93520f4557e893e17a23a12b6e4362b583e08353bdb1f62f6325fd738e315",
+   "hash": "13990a23c59121b1145360e3c3b2bc5ab57c576cf3d3427700f25d8aa95b11cf",
    "table": "v_ivr_menus",
    "uuid": "0dbee468-d2b6-521f-8186-b51ccbcac4c9"
   },
@@ -2550,12 +2550,13 @@
     "ivr_menu_exit_data": "group-office XML k3x9q2.sip.photoninfra.xyz",
     "ivr_menu_extension": "menu-main",
     "ivr_menu_greet_long": null,
+    "ivr_menu_greet_short": null,
     "ivr_menu_inter_digit_timeout": 2000,
-    "ivr_menu_max_failures": 1,
-    "ivr_menu_max_timeouts": 1,
+    "ivr_menu_max_failures": 3,
+    "ivr_menu_max_timeouts": 3,
     "ivr_menu_name": "main",
     "ivr_menu_ringback": "local_stream://default",
-    "ivr_menu_timeout": 3000,
+    "ivr_menu_timeout": 8000,
     "ivr_menu_uuid": "0dbee468-d2b6-521f-8186-b51ccbcac4c9",
     "ivr_menu_voice": "callie"
    }

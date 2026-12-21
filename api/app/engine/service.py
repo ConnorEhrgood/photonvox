@@ -399,11 +399,13 @@ emergency_live = live911.read          # (a name of this module's own: the publi
 
 def _write(db: Session, ps: PhoneSystem, instance: PbxInstance, plan: Optional[Mapping[str, Any]], eng: Engine, agent: Agent) -> writer.Result:
     """Write a plan (or, with None, remove everything this phone system wrote) and record what is now on the engine. Greetings are spoken and
-    put on the engine first, so no menu ever names a file that is not there."""
+    put on the engine first, so no menu ever names a file that is not there; the domain itself is there before them (a new phone system's domain is
+    added first: vox-agent takes a sound only for a domain it manages)."""
     provider = get_speech()
-    if plan is not None and provider is not None and plan["ivr_menus"]:
-        speak(db, provider, agent, plan)
     t = target(ps, instance, provider is not None)
+    if plan is not None and provider is not None and plan["ivr_menus"]:
+        publish.ensure_domain(eng, agent, plan, t)
+        speak(db, provider, agent, plan)
 
     def written(res: writer.Result) -> None:
         # Recorded and committed the moment the engine has it, before the cache clear can fail (audit VOX-B-5).
