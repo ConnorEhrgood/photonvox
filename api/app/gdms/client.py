@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -33,6 +34,29 @@ voicemail" prompt use). On the FusionPBX engine `*97` is the caller's own box wi
 Without it a new phone asks to be set up for voicemail. Only accounts PhotonVox creates carry it: an account GDMS already had is left as it is."""
 
 
+class Multipart(bytes):
+    """A multipart/form-data body, with the Content-Type (the boundary) it must be sent under. A bytes value, so a transport that does not know it still
+    carries it as the body; `fields` and `files` are what it was built from (the signature is made from them, never from the framing)."""
+    content_type: str
+    fields: Dict[str, str]
+    files: Dict[str, bytes]
+
+
+def multipart(fields: Mapping[str, str], files: Mapping[str, Tuple[str, str, bytes]]) -> Multipart:
+    """`fields`: name -> text. `files`: field name -> (file name, media type, bytes). The names are ours (letters), never a caller's text."""
+    boundary = "photonvox" + uuid.uuid4().hex
+    out = b""
+    for name, value in fields.items():
+        out += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode() + str(value).encode() + b"\r\n"
+    for name, (filename, media, data) in files.items():
+        out += (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: {media}\r\n\r\n'.encode()
+                + data + b"\r\n")
+    body = Multipart(out + f"--{boundary}--\r\n".encode())
+    body.content_type = f"multipart/form-data; boundary={boundary}"
+    body.fields, body.files = {k: str(v) for k, v in fields.items()}, {k: v[2] for k, v in files.items()}
+    return body
+
+
 @dataclass(frozen=True)
 class Credentials:
     """One GDMS account's API access. `password_hash` is sha256(md5(password)) (what the token call sends); the password itself is never
@@ -48,7 +72,7 @@ class Credentials:
 
 def httpx_transport(method: str, url: str, query: Mapping[str, str], body: Optional[bytes], timeout: float) -> Tuple[int, Any]:  # pragma: no cover - the network
     import httpx
-    headers = {"Content-Type": "application/json"} if body is not None else {}
+    headers = ({"Content-Type": body.content_type if isinstance(body, Multipart) else "application/json"} if body is not None else {})
     try:
         r = httpx.request(method, url, params=dict(query), content=body, headers=headers, timeout=timeout)
     except httpx.HTTPError as e:
@@ -99,11 +123,14 @@ class GdmsClient:
 
     # ---- one signed call ----
 
-    def _once(self, method: str, path: str, query: Mapping[str, Any], body: Optional[Any], version: Optional[str]) -> Any:
-        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode() if body is not None else None
+    def _once(self, method: str, path: str, query: Mapping[str, Any], body: Optional[Any], version: Optional[str], form: Optional[Multipart] = None) -> Any:
+        raw = form if form is not None else (json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode() if body is not None else None)
         params = {k: str(v) for k, v in query.items()}
         params.update({"access_token": self.token(), "timestamp": str(int(self.clock() * 1000))})
-        params["signature"] = signing.sign(params, self.creds.client_id, self.creds.client_secret, raw)
+        if form is not None:        # a form's fields and its file's MD5 are signed; the body's own hash is not (docs/GDMS.md section 2)
+            params["signature"] = signing.sign_form(params, form.fields, form.files, self.creds.client_id, self.creds.client_secret)
+        else:
+            params["signature"] = signing.sign(params, self.creds.client_id, self.creds.client_secret, raw)
         url = f"{self._base()}/{version or self.creds.api_version}/{path}"
         status, data = self.transport(method, url, params, raw, self.timeout_s)
         if status == 401:
@@ -117,12 +144,12 @@ class GdmsClient:
         return data.get("data")
 
     def call(self, method: str, path: str, body: Optional[Any] = None, query: Optional[Mapping[str, Any]] = None,
-             version: Optional[str] = None) -> Any:
+             version: Optional[str] = None, form: Optional[Multipart] = None) -> Any:
         """One API call, tried again after a short wait (0.5 s, then 1.5 s) when what failed may pass (the network, GDMS's own errors)."""
         wait = 0.5
         for attempt in range(self.retries + 1):
             try:
-                return self._once(method, path, query or {}, body, version)
+                return self._once(method, path, query or {}, body, version, form)
             except GdmsError as e:
                 if not e.transient or attempt == self.retries:
                     raise
@@ -261,6 +288,16 @@ class GdmsClient:
         and one that is factory reset after this comes back with no account on that line. A refusal is the call's own GdmsError (30000/30014/50025: GDMS has no such device;
         a code PhotonVox has not seen for a line with nothing on it is a refusal like any other). Other shapes (an id of 0, no id at all) were not tried after null worked."""
         self.call("POST", "device/account/configuration", self._org({"mac": colon(mac), "sipAccountDeviceList": [{"sipAccountId": None, "accountIndex": index}]}))
+
+    def config_xml(self, mac: str, xml: bytes, apply: bool = True) -> None:
+        """Set parameters on one device from an XML file (reference: `device/config/xml`, v1.0.0; a multipart form, not JSON). The form: `mac` (colon form), `orgId`,
+        `applyConfig` (true: merged into the device's settings now, so the phone fetches them) and the file as the field `xml`. **Proven by hand on the real GDMS and a GSC3516,
+        2026-12-21** (docs/GDMS.md "Paging speakers"): answer `{"data":"","msg":"","retCode":0}`. GDMS accepting the file does not say the device has it yet (a minute or two).
+        A refusal is the call's own GdmsError (30014 no such device, 30050 not in this organization, 80002 the XML is not what GDMS reads)."""
+        fields = {"mac": colon(mac), "applyConfig": "true" if apply else "false"}
+        if self.creds.org_id is not None:
+            fields["orgId"] = str(self.creds.org_id)
+        self.call("POST", "device/config/xml", form=multipart(fields, {"xml": ("config.xml", "application/xml", xml)}))
 
     def set_callback(self, url: str) -> None:
         self.call("POST", "callback/set_url", {"callbackUrl": url})

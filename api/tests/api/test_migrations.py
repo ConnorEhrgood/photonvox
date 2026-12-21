@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0025": (set(), {("phone", c) for c in ("paging_allow", "paging_pushed_at", "paging_push_state", "paging_push_detail")}, set()),
     "0024": ({"carrier_connection", "phone_system_carrier"},
              {("held_number", c) for c in ("provider_ref", "provider_order_ref", "state", "state_detail", "monthly_cents", "upfront_cents", "ordered_at",
                                            "ordered_by_label", "e911_status", "e911_address_ref", "e911_location_id", "e911_address_hash", "e911_at",
@@ -141,7 +142,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite

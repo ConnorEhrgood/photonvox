@@ -23,7 +23,7 @@ def test_there_are_tenant_routes_to_check():
                                    "/tenants/{tenant_id}/phone-system/pairing-codes", "/tenants/{tenant_id}/phone-system/templates",
                                    "/tenants/{tenant_id}/phone-system/users/{key}/removal", "/tenants/{tenant_id}/phone-system/versions", "/tenants/{tenant_id}/phones", "/tenants/{tenant_id}/phones/ext",
                                    "/tenants/{tenant_id}/phones/ext/{extension}", "/tenants/{tenant_id}/phones/removed", "/tenants/{tenant_id}/phones/setup",
-                                   "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/problems",
+                                   "/tenants/{tenant_id}/phones/{phone_id}", "/tenants/{tenant_id}/phones/{phone_id}/paging", "/tenants/{tenant_id}/problems",
                                    "/tenants/{tenant_id}/sites"]
 
 

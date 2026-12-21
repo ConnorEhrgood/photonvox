@@ -37,6 +37,7 @@ CRITICAL = [
     "app/gateway/registry.py",  # what each gateway is sent: which devices may call, credentials only for their lines, the seal
     "app/gdms/signing.py",      # GDMS request signing (docs/GDMS.md §2)
     "app/gdms/credentials.py",  # Photon's GDMS credentials at rest, what is ever printed of them, the push token
+    "app/phones/paging.py",     # a paging speaker's allow list: who counts as a speaker, what a list may hold, and that everyone not on it is always blocked (P22209 = 0)
     "app/phones/rules.py",      # who may add a phone where; the 911 rule before the first phone; what a removal may take
     "app/phones/enroll.py",     # adding and removing a phone: the steps, the SIP passwords it reads and sends, what it may delete
     "app/engine/passwords.py",  # one extension's SIP password on the engine: read through the one function, changed only from the value seen, never in an error

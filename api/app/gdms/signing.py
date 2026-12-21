@@ -12,6 +12,12 @@ and, for a request with a body, the body's own lowercase hex SHA-256 and a closi
 client_id and client_secret are part of what is hashed and are never sent. The token call sends the password as sha256(md5(password)), both
 lowercase hex: PhotonVox stores only that value (sealed), never the password itself.
 
+A request that carries a FORM (a multipart upload, e.g. `device/config/xml`) is signed without the body's hash: every text field of the form is one more
+parameter beside the query's, and each file field is one more whose value is the lowercase hex MD5 of the file's bytes (the reference's "Signature Calculation
+2"; docs/GDMS.md "Paging speakers"):
+
+    sha256("&access_token=…&client_id=…&client_secret=…&mac=…&orgId=…&timestamp=…&xml=<md5 of the file>&")
+
 Pure: no clock and no network; `verify` is what the fake GDMS (tests/fake_gdms.py) checks, so both sides share one definition.
 """
 from __future__ import annotations
@@ -56,3 +62,31 @@ def verify(params: Mapping[str, str], client_id: str, client_secret: str, body: 
         return False
     rest = {k: v for k, v in params.items() if k != "signature"}
     return hmac.compare_digest(sign(rest, client_id, client_secret, body), str(got))
+
+
+def file_hash(data: bytes) -> str:
+    """What a form's file field counts as in the signature: the lowercase hex MD5 of the file's bytes."""
+    return hashlib.md5(data).hexdigest()
+
+
+def form_params(params: Mapping[str, str], fields: Mapping[str, str], files: Mapping[str, bytes]) -> dict:
+    """The query's parameters, the form's text fields and each file's MD5, as one set (the form's names may not repeat the query's: a clash is a bug)."""
+    out = {k: str(v) for k, v in params.items()}
+    for k, v in {**{k: str(v) for k, v in fields.items()}, **{k: file_hash(v) for k, v in files.items()}}.items():
+        if k in out:
+            raise ValueError(f"{k} is both a query parameter and a form field")
+        out[k] = v
+    return out
+
+
+def sign_form(params: Mapping[str, str], fields: Mapping[str, str], files: Mapping[str, bytes], client_id: str, client_secret: str) -> str:
+    return sign(form_params(params, fields, files), client_id, client_secret, None)
+
+
+def verify_form(params: Mapping[str, str], fields: Mapping[str, str], files: Mapping[str, bytes], client_id: str, client_secret: str) -> bool:
+    """`verify` for a request with a form: `params` is the query (with `signature`), `fields` and `files` the form's parts."""
+    got = params.get("signature")
+    if not got:
+        return False
+    rest = {k: v for k, v in params.items() if k != "signature"}
+    return hmac.compare_digest(sign_form(rest, fields, files, client_id, client_secret), str(got))

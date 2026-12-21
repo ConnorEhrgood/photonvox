@@ -31,6 +31,12 @@ GDMS does not have is 50025 in the batch's errorIdList, an empty list 31000, and
 A deleted device's hardware is kept in `graveyard` (a test's view of the phone in the drawer): what it still holds for its lines, and whether it was reset.
 task/list rows are as the real API answered (2026-12-17): {id, taskType, status, startTime, endTime, orgId, name, creator}, the times in milliseconds.
 
+Configuring a device by XML (`device/config/xml`, a multipart form: `mac`, `orgId`, `applyConfig` and the file `xml`; proven on the real GDMS 2026-12-21): the form is
+parsed from the bytes the client sent and its signature checked as the reference writes it (every text field a parameter, the file as its MD5, no body hash:
+`signing.verify_form`). `config_calls` records each call (bare MAC, the P-values in the file, `applyConfig`, the file as sent); with `applyConfig` true the values are merged into the
+device's settings (`settings(mac)`), otherwise they are only recorded. Refused as the real one does: 50007 a MAC that is not 12 hex digits, 32008 no file, 80002 a file that is not
+`gs_provision` XML, 30014 a device GDMS does not have, 14007 no orgId; and any switch of `fail` (`("device/config/xml", code)`).
+
 It is a transport (app/gdms/client.py `Transport`): no sockets. Not production code.
 """
 from __future__ import annotations
@@ -38,10 +44,14 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from email import policy
+from email.parser import BytesParser
+from xml.etree import ElementTree
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 from app.gdms import signing
+from app.gdms.client import Multipart
 
 WINDOW_MS = 5 * 60 * 1000
 HARDWARE = ("lines", "held", "connected_at")        # what the phone has, not what GDMS answers
@@ -86,6 +96,8 @@ class FakeGdms:
         self.fail_reset = False
         self.returns_after_reset_s: Optional[float] = None  # a wiped phone comes back online this long after the wipe (None: it stays offline until a test plugs it in)
         self.unassigned: List[Tuple[str, int]] = []         # (bare MAC, line) of every successful clear of a device's line (device/account/configuration with a null account id)
+        self.config_calls: List[Dict[str, Any]] = []        # every device/config/xml that was accepted: {mac, values, apply, xml}
+        self.device_settings: Dict[str, Dict[str, str]] = {}  # bare MAC -> the P-values GDMS merged into the device (applyConfig true), by name ("P22313")
         self.account_delete_refusals: Dict[int, Any] = {}   # account id -> what GDMS answers for it in the batch's errorIdList, a code or words (the account stays)
 
     # ---- helpers for tests ----
@@ -124,6 +136,10 @@ class FakeGdms:
         dev = self.devices[_bare(mac)]
         dev["held"] = {idx: self.accounts[aid]["sipAuthenticationPassword"] for idx, aid in dev["lines"].items()}
         dev["isSynchronized"] = 1
+
+    def settings(self, mac: str) -> Dict[str, str]:
+        """What GDMS has merged into a device's own settings by XML (a test's view of the speaker's configuration)."""
+        return dict(self.device_settings.get(_bare(mac), {}))
 
     def held(self, mac: str, line: int = 1) -> Optional[str]:
         """The password the phone holds for a line (a test's view of the phone; never in any answer GDMS gives)."""
@@ -211,10 +227,13 @@ class FakeGdms:
                 if how == 401:
                     return 401, None
                 return 200, {"data": "", "msg": "injected", "retCode": how}
-        refused = self._check(query, body)
+        form = _form(body) if isinstance(body, Multipart) else None
+        refused = self._check(query, body, form)
         if refused:
             return 200, {"data": "", "msg": "refused", "retCode": refused}
-        data = json.loads(body) if body else {}
+        data = json.loads(body) if (body and form is None) else ({**form[0], **form[1]} if form else {})
+        if form is not None and str(data.get("orgId", "")).isdigit():
+            data["orgId"] = int(data["orgId"])
         if op not in ACCOUNT_WIDE:
             # Photon's API user has no default organization (verified 2026-12-12): an organization's call without orgId in its body is 14007.
             items = data if isinstance(data, list) else [data]
@@ -243,14 +262,17 @@ class FakeGdms:
         self.refresh[ref] = tok
         return 200, {"access_token": tok, "token_type": "bearer", "refresh_token": ref, "expires_in": self.token_expires_in, "scope": "read write"}
 
-    def _check(self, q: Mapping[str, str], body: Optional[bytes]) -> Optional[int]:
+    def _check(self, q: Mapping[str, str], body: Optional[bytes], form: Optional[Tuple[Dict[str, str], Dict[str, bytes]]] = None) -> Optional[int]:
         if not q.get("signature"):
             return 40000
         if not q.get("timestamp"):
             return 40001
         if abs(int(q["timestamp"]) - self.now_ms) > WINDOW_MS:
             return 40002
-        if not signing.verify(q, self.client_id, self.client_secret, body):
+        if form is not None:
+            if not signing.verify_form(q, form[0], form[1], self.client_id, self.client_secret):
+                return 40003
+        elif not signing.verify(q, self.client_id, self.client_secret, body):
             return 40003
         if self.tokens.get(q.get("access_token", ""), 0) <= self.now_ms:
             return 403
@@ -465,6 +487,29 @@ class FakeGdms:
              "accountStatus": "Up" if dev["accountStatus"] == 1 else "Disabled", "callStatus": "Idle", "dnd": 0}
             for idx, aid in sorted(dev["lines"].items())]}
 
+    def op_device_config_xml(self, d: Dict[str, Any], q: Mapping[str, str]) -> Any:
+        mac = _bare(str(d.get("mac", "")))
+        if not re.fullmatch(r"[0-9A-F]{12}", mac):
+            raise _Refuse(50007, "invalid mac")
+        raw = d.get("xml")
+        if not isinstance(raw, bytes) or not raw:
+            raise _Refuse(32008, "The file not found")
+        try:
+            root = ElementTree.fromstring(raw)
+            if root.tag != "gs_provision" or _bare(root.findtext("mac") or "") != mac:
+                raise ValueError("not for this device")
+            config = root.find("config")
+            values = {c.tag: (c.text or "") for c in (list(config) if config is not None else [])}
+        except (ElementTree.ParseError, ValueError):
+            raise _Refuse(80002, "xml config format error")
+        if mac not in self.devices:
+            raise _Refuse(30014, "device mac not exists")
+        apply = str(d.get("applyConfig", "false")).lower() == "true"
+        self.config_calls.append({"mac": mac, "values": values, "apply": apply, "xml": raw})
+        if apply:
+            self.device_settings.setdefault(mac, {}).update(values)
+        return ""
+
     def op_callback_set_url(self, d: Dict[str, Any], _q: Mapping[str, str]) -> Any:
         self.callback = d.get("callbackUrl")
         return ""
@@ -477,6 +522,20 @@ class FakeGdms:
 class _Refuse(Exception):
     def __init__(self, code: int, msg: str = "refused") -> None:
         self.code, self.msg = code, msg
+
+
+def _form(body: Multipart) -> Tuple[Dict[str, str], Dict[str, bytes]]:
+    """A multipart body's text fields and files, read from the bytes as a server would (the framing the client built, not what it kept in memory)."""
+    msg = BytesParser(policy=policy.default).parsebytes(b"MIME-Version: 1.0\r\nContent-Type: " + body.content_type.encode() + b"\r\n\r\n" + bytes(body))
+    fields: Dict[str, str] = {}
+    files: Dict[str, bytes] = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if part.get_filename() is not None:
+            files[name] = part.get_payload(decode=True)
+        else:
+            fields[name] = part.get_content()
+    return fields, files
 
 
 def _bare(mac: str) -> str:

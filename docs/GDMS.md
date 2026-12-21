@@ -9,7 +9,7 @@ reference or from the real API).
 **What was verified on the real API (2026-12-12, read only, nothing created or changed):** the token, `org/list`, `site/list`, `device/list` and
 `sip/server/list`, first by the operator and then by PhotonVox's own client (`api/scripts/gdms_check.py`), so the client's token call and its
 signatures are proven. **Everything that writes to GDMS (sites, SIP servers, SIP accounts, devices, line assignment, push) has been tested only
-against the fake GDMS** (`api/tests/fake_gdms.py`), which follows the reference. The first real write waits for Connor's go.
+against the fake GDMS** (`api/tests/fake_gdms.py`), which follows the reference. The first real write waits for Connor's go. (Since then Connor has proven writes by hand; the one PhotonVox's own code makes for paging speakers, section 10, was proven by hand on 2026-12-21.)
 
 ## 1. Address, organization, token
 
@@ -38,7 +38,10 @@ hex SHA-256 of
 e.g. `sha256("&access_token=…&client_id=…&client_secret=…&timestamp=…&" + sha256(body) + "&")`. `client_id` and `client_secret` are hashed,
 never sent. The body is hashed exactly as sent (PhotonVox sends compact JSON). `timestamp` must be close to GDMS's clock (`40002` otherwise;
 the fake allows five minutes). Code: `api/app/gdms/signing.py` (100% branch coverage); the fake GDMS checks with the same function.
-**Verified** on the real API for calls with a body (GET and POST). The reference's own sample signature (`c6c61b44…`) could not be reproduced
+**Verified** on the real API for calls with a body (GET and POST). A request with a **form** (a multipart upload: `device/config/xml`, section 10) is signed
+without the body's hash: each text field of the form is one more parameter beside the query's, and each file field is one more whose value is the lowercase
+hex MD5 of the file's bytes (the reference's "Signature Calculation 2"): `sha256("&access_token=…&applyConfig=true&client_id=…&client_secret=…&mac=…&orgId=…&timestamp=…&xml=<md5 of the file>&")`.
+`signing.sign_form` / `verify_form`; the URL still carries only `access_token`, `timestamp` and `signature`. The reference's own sample signature (`c6c61b44…`) could not be reproduced
 from its sample inputs under any reading tried; the real API, not the sample, is the authority.
 
 ## 3. Credentials (ARCHITECTURE §12: encrypted, never logged)
@@ -381,3 +384,55 @@ Only one real factory reset has been seen (above). The fake GDMS (`tests/fake_gd
 Write what was seen in the BUILD-LOG (including every distinct status code in `statuses`), and turn the answers into the fake's defaults (`apply_pending_on_connect`, `delete_cancels_pending`, `finish_after_window`) and, if the reset can be relied on, into a better word than "did not confirm" where it fits.
 
 **One run at a time, and what stays visible** (review fixes, 2026-12-17; the lease 2026-12-20). A removal waits for the reset for up to 330 s, so `enroll.run_one` claims the enrollment before any step: it moves `next_try_at` out by a lease (**5 minutes** for a removal, 2 for an add) in one conditional update, a run that did not win the claim does nothing (the API's background task, the worker's tick and the operator's loop all come through it), and **a removal renews its lease at every look of the wait** (compare and set on the value it holds, so one that was taken over stops). A run that died leaves the lease to run out and the worker goes on, from the recorded request time. `_fail` never moves a phone that is already `removed`. The DELETE and retry routes lock the phone's row while they decide, so a double click is one removal. `GET /phones/removed` lists the last day's removals with their results, which the Phones page shows until each is dismissed (kept in the browser), so "reset it by hand" does not depend on the page that asked for the removal.
+
+## 10. Paging speakers (2026-12-21)
+
+A Grandstream GSC35xx paging speaker (GSC3516, GSC3506, ...; the phone row's model starts with `GSC35`) answers a call by itself **only when the caller's number is on
+its own allow list**. PhotonVox keeps that list per speaker (admins edit it on the Phones page) and sends it to the speaker through GDMS. Code: `api/app/phones/paging.py`
+(CRITICAL, 100% branch coverage), the routes in `api/app/routes/phones.py`, the call in `api/app/gdms/client.py` (`config_xml`).
+
+**The call.** `POST /oapi/v1.0.0/device/config/xml` (reference: "Configure devices through XML"), a **multipart form**, not JSON. Form fields: `mac` (colon form),
+`orgId`, `applyConfig=true` (merge into the device's settings now), and the file as the field `xml` (`config.xml`, `application/xml`). The URL carries `access_token`, `timestamp` and
+`signature` only; the signature is the form signature of section 2 (the file counts as its MD5). The file:
+
+    <?xml version="1.0" encoding="UTF-8"?><gs_provision version="1"><mac>EC74D7C1B728</mac><config version="1"><P22313>[["101","User 1"]]</P22313><P22209>0</P22209></config></gs_provision>
+
+The JSON list sits inside the element as text (`&`, `<`, `>` escaped; a quote is plain text there). **Proven by hand on the real GDMS and a GSC3516 on 2026-12-21**: the answer was
+`{"data":"","msg":"","retCode":0}` and the speaker let user 101's call through while extension 101 was on its list (the speaker sees the caller as the extension number).
+Pinned in `contract/gdms/samples/device-config-xml.request.json` (`verified`). GDMS answering 0 means it accepted the file; a setting can take a minute or two to reach the speaker.
+Errors the reference lists for it: 30050 (device not in this organization), 50023 (upload limit), 50007 (invalid MAC), 32008 (no file), 30001 (no MAC), 80002 (XML format error),
+30014 (no such device), 14009 (organization not bound); each has a plain sentence in `app/gdms/errors.py`.
+
+**The two settings, and only these.**
+- `P22313`, the allow list: `[["number","name"],...]`, up to 150 numbers, the name optional (PhotonVox always writes the pair, with `""` when there is none). Sending it **replaces** the speaker's
+  list; `[]` clears it. So PhotonVox always sends the whole list it holds.
+- `P22209`, what the speaker does with a number that is NOT on the list: 0 block (the speaker's default), 1 password, 2 auto answer, 3 ringing. **PhotonVox always sends 0**: the allow list
+  is the default and the only mode, never "answer anyone". No route or request field can carry another value (a body with one is refused as unreadable).
+- `P28127` (the block list) is not used.
+
+**Routes** (`/tenants/{id}/phones/{phone_id}/paging`): `GET` reads it (`supported`, `allow`, `state`, `detail`, `pushed_at`, `people`, `suggest`, `can_edit`, `unavailable`); `PUT` with `{"allow":
+[{"number","name"?}]}` validates, saves, sends and answers the saved state; `POST .../paging/push` sends the saved list again. A number is 2 to 15 digits with an optional leading `+`, or a star
+code (`*` and 1 to 14 digits); trimmed, no duplicates; a name is up to 64 characters with no control characters; at most 150 numbers. A send that fails keeps the list and says so (`state` "failed",
+`detail` "Saved, but the speaker was not updated: <why>. Try again."). The audit records `phone.paging_allow_set` (`phone.paging_pushed` for the resend) with who and how many numbers, never the
+numbers or names. The list and the last outcome live on the phone row (migration 0025: `paging_allow`, `paging_pushed_at`, `paging_push_state`, `paging_push_detail`).
+
+**Who may.** The same people who manage phones: `vox.phone.control` (owner and admin; it is the capability for changing what a phone is set to: reboot, re-provision, reset), at the speaker's
+site. Looking needs `vox.phone_system.view`. Another organization's phone reads as "not found". A speaker must be `ready` (not being set up, failed or removed), the model must be `GSC35*`, and
+PhotonVox's GDMS connection must exist (else 409, nothing saved).
+
+**Adopted phones.** Nothing is ever pushed to a phone adopted from GDMS (section 4a, 4b), so Hickory Church's ordinary phones stay as they are. **A paging speaker is the one deliberate exception**,
+allowed in an adopted phone system and for an adopted phone, for this feature only and only for `P22313` and `P22209`: the speaker's list is what an organization's admins must be able to keep,
+and no SIP account, password or other setting of it is touched. The model is the gate, checked by the route and again by `paging.push`; a phone whose model does not start with `GSC35`
+is never sent anything (a 409 `not_a_speaker`, adopted or not). The model comes from GDMS's device list (the status job fills `phone.model`): a speaker added a moment ago may read as "not a
+paging speaker" until its first status read.
+
+**The page.** The Phones page shows "Who can page it" on a ready GSC35 phone, an adopted speaker included, to a person who has both `vox.phone.enroll` (the page's actions) and `vox.phone.control` (what the API needs). The list opens
+from the API's own word (`can_edit`, `unavailable`, `max`), so a speaker that cannot be changed now says why and its controls are off. An empty list shows "Nobody can page this speaker yet." and asks "Nobody will be able to page this speaker. Save anyway?"
+before it replaces a list that was not empty. A speaker never sent to shows "PhotonVox cannot read the speaker's current list. Saving replaces it with this one." and asks once before the first save. "Allow everyone in this phone system"
+adds only the people in the phone system (drafts too, marked "not live yet"), cut to what fits under 150, and says how many were left out. Names are cut to 64 letters (a person's name can be 100). A number is checked as the server checks it, and a row the
+API names in a refusal carries the message. The list is not updated automatically when someone is added: the page says to open it again after adding someone. Door stations come from `suggest` as quick-add buttons. PhotonVox cannot read the speaker's list back,
+so it only ever shows the list it last sent.
+
+**Paging groups.** What number a paging GROUP presents to a speaker (the group's extension or the caller's) has not been proven on a real speaker: test a group call before relying on a list of extensions.
+
+**Not done.** Reading the list back from the speaker (GDMS has no read for a P-value here): PhotonVox shows the list it last sent. A list edited on the speaker's own page is replaced by the next send.

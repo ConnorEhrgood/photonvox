@@ -63,6 +63,10 @@ SITE_AWARE = {
     ("POST", T + "/phones"): "the capability at the named site (rules.site_refusal), and build there for a new user",
     ("POST", T + "/phones/{phone_id}/retry"): "not found unless the phone's site is one where they may enroll",
     ("DELETE", T + "/phones/{phone_id}"): "not found unless the phone's site is one where they may enroll",
+    # A paging speaker's allow list (docs/GDMS.md section 10): reading needs view at the phone's site, changing or resending needs control there.
+    ("GET", T + "/phones/{phone_id}/paging"): "not found unless the phone's site is one where they may view; people are only users at sites they may view",
+    ("PUT", T + "/phones/{phone_id}/paging"): "not found unless the phone's site is one where they may control phones",
+    ("POST", T + "/phones/{phone_id}/paging/push"): "not found unless the phone's site is one where they may control phones",
     # The extension and phone level (STEP5-PLAN §3.12, WP8): each extension is at its site in the published document.
     ("GET", T + "/phones/ext"): "only extensions at the sites where they may view (row-level security too); ?site= 404 unless theirs",
     ("GET", T + "/phones/ext/{extension}"): "not found unless the extension's site is one where they may view",

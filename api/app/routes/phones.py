@@ -14,7 +14,7 @@ from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -28,8 +28,9 @@ from app.document.validate import RESERVED
 from app.engine import service
 from app.gdms import credentials
 from app.gdms.client import colon
+from app.gdms.errors import GdmsError
 from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
-from app.phones import enroll, retire, rules
+from app.phones import enroll, paging, retire, rules
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
@@ -37,6 +38,7 @@ router = APIRouter(prefix="/tenants/{tenant_id}")
 notify = APIRouter()
 platform = APIRouter(prefix="/platform")
 ENROLL, BUILD, VIEW = "vox.phone.enroll", "vox.phone_system.build", "vox.phone_system.view"
+CONTROL = "vox.phone.control"      # changing what a phone is set to (re-provision, reset): a paging speaker's allow list is one such setting
 EXT = re.compile(r"^[1-8][0-9]{1,4}$")
 
 
@@ -302,6 +304,115 @@ def get_phone(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True))
     p = _phone(db, ctx, phone_id, VIEW)
     ps, doc = _ps(db, ctx), _published(db, _ps(db, ctx))
     return _view(p, doc, _latest(db, p.id), _removable(db, ctx, ps, doc, p), _effects(db, ps, doc, p))
+
+
+# ---- a paging speaker's allow list (docs/GDMS.md "Paging speakers"; the rules are app/phones/paging.py's) ----
+
+class AllowEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    number: str = Field(max_length=100)         # the real limits are paging.clean's, which say so in words; these only bound what is read
+    name: Optional[str] = Field(None, max_length=500)
+
+
+class PagingIn(BaseModel):
+    """Only the list. There is no field for what the speaker does with a number that is not on it: that is always "block" (paging.BLOCK_THE_REST)."""
+    model_config = ConfigDict(extra="forbid")
+    allow: List[AllowEntry] = Field(max_length=1000)
+
+
+def _speaker(db: Session, ctx: Ctx, phone_id: uuid.UUID, capability: str) -> Phone:
+    p = _phone(db, ctx, phone_id, capability)
+    db.refresh(p, with_for_update=True)     # one change to a speaker's list at a time: a second request waits for the first one's send
+    return p
+
+
+def _short(name: str) -> str:
+    """A name as the allow list can hold it: a person's name may be longer than the speaker's list allows (paging.MAX_NAME), so the list is offered the part that fits."""
+    return (name or "")[:paging.MAX_NAME].strip()
+
+
+def _people(db: Session, ctx: Ctx, doc: Optional[Document]) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """The people (users, published or only in the draft) at the sites this person reaches, to pick from by name, and the door stations' numbers to suggest."""
+    reached = {str(s.id) for s in visible_sites(db, ctx, VIEW)}
+    ps = _ps(db, ctx)
+    draft = _draft(ps)
+    people: Dict[str, Dict[str, Any]] = {}
+    for source, docs in (("published", doc), ("draft", draft)):
+        for key, u in (docs.users.items() if docs is not None else []):
+            if u.site in reached:
+                people.setdefault(u.extension, {"key": key, "name": _short(u.name), "extension": u.extension, "draft_only": source == "draft"})
+    suggest = {d.extension: {"number": d.extension, "name": _short(d.name), "kind": "door"} for part in (doc, draft) if part is not None
+               for d in part.doors.values() if d.site in reached}
+    return sorted(people.values(), key=lambda x: (x["name"].lower(), x["extension"])), sorted(suggest.values(), key=lambda x: x["number"])
+
+
+def _paging_view(db: Session, ctx: Ctx, p: Phone) -> Dict[str, Any]:
+    model = p.model or (p.gdms or {}).get("model", "")
+    refused = paging.refusal(model, p.state, _connected())
+    doc = _published(db, _ps(db, ctx))
+    people, suggest = _people(db, ctx, doc) if paging.supported(model) else ([], [])
+    return {"phone_id": str(p.id), "mac": colon(p.mac), "model": model, "supported": paging.supported(model), "adopted": bool(p.adopted),
+            "phone_state": p.state, "can_edit": ctx.can(CONTROL, p.site_id) and refused is None, "unavailable": ({"code": refused[1], "detail": refused[2]} if refused else None),
+            "allow": [{"number": a["number"], "name": a.get("name", "")} for a in (p.paging_allow or [])], "max": paging.MAX_NUMBERS,
+            "others": "block",          # what the speaker does with a number that is not on the list; always this, never set by the person
+            "pushed_at": p.paging_pushed_at.isoformat() if p.paging_pushed_at else None, "state": p.paging_push_state, "detail": p.paging_push_detail,
+            "people": people, "suggest": suggest}
+
+
+def _send(db: Session, ctx: Ctx, p: Phone, factory: enroll.ClientFactory, action: str) -> Dict[str, Any]:
+    """Send the speaker its whole saved list through GDMS, record how it went on the phone and in the audit, commit. A send that fails keeps the list."""
+    model = p.model or (p.gdms or {}).get("model", "")
+    code: Optional[int] = None
+    try:
+        with SystemSession() as s:
+            loaded = credentials.load(s)
+        if loaded is None:
+            raise GdmsError(None, "not connected", transient=True)
+        paging.push(factory(loaded[1]), p.mac, model, p.paging_allow)
+        p.paging_pushed_at, p.paging_push_state, p.paging_push_detail = utcnow(), "pushed", ""
+    except GdmsError as err:
+        code = err.code
+        p.paging_push_state, p.paging_push_detail = "failed", paging.SAVED_BUT.format(why=paging.words(err))[:300]
+    except credentials.CredentialError:
+        p.paging_push_state, p.paging_push_detail = "failed", paging.SAVED_BUT.format(why="PhotonVox cannot use its GDMS connection right now (Photon has been told)")[:300]
+    audit.record(db, **_who(ctx), action=action, target_type="phone", target_id=p.id, mac=p.mac, numbers=len(p.paging_allow or []), push=p.paging_push_state,
+                 gdms_code=code)
+    db.commit()
+    return _paging_view(db, ctx, p)
+
+
+@router.get("/phones/{phone_id}/paging")
+def get_paging(phone_id: uuid.UUID, ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """A paging speaker's allow list, how the last send went, and who to pick from (users at the sites this person reaches, and the door stations).
+    `supported` false for any other phone (its list is empty and nothing can be saved). `others` is always "block"."""
+    return _paging_view(db, ctx, _phone(db, ctx, phone_id, VIEW))
+
+
+@router.put("/phones/{phone_id}/paging")
+def put_paging(phone_id: uuid.UUID, body: PagingIn, ctx: Ctx = Depends(require(CONTROL, sites=True)), db: Session = Depends(get_db),
+               factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+    """Replace the speaker's allow list with this one and send it (P22313; P22209 = 0 every time: a number not on the list is blocked, never answered).
+    An adopted phone IS allowed here, but only a paging speaker (GSC35*): the one setting PhotonVox pushes to a phone in a phone system it took over in place,
+    because the speaker's list is what that organization's admins need to keep and no ordinary phone is touched (docs/GDMS.md "Paging speakers"). A send that
+    fails keeps the list: the answer says so (`state` "failed", `detail`) and POST .../paging/push sends it again."""
+    p = _speaker(db, ctx, phone_id, CONTROL)
+    _refuse(paging.refusal(p.model or (p.gdms or {}).get("model", ""), p.state, _connected()))
+    try:
+        allow = paging.clean([e.model_dump() for e in body.allow])
+    except paging.ListError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": e.code, "detail": str(e), "index": e.index})
+    p.paging_allow = allow
+    db.flush()
+    return _send(db, ctx, p, factory, "phone.paging_allow_set")
+
+
+@router.post("/phones/{phone_id}/paging/push")
+def push_paging(phone_id: uuid.UUID, ctx: Ctx = Depends(require(CONTROL, sites=True)), db: Session = Depends(get_db),
+                factory: enroll.ClientFactory = Depends(get_client_factory)) -> Dict[str, Any]:
+    """Send the saved list again (after a send that failed, or to make sure). Same refusals as PUT; the saved list is not changed."""
+    p = _speaker(db, ctx, phone_id, CONTROL)
+    _refuse(paging.refusal(p.model or (p.gdms or {}).get("model", ""), p.state, _connected()))
+    return _send(db, ctx, p, factory, "phone.paging_pushed")
 
 
 class Assign(BaseModel):

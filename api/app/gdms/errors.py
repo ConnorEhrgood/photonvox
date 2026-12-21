@@ -28,6 +28,10 @@ KNOWN: Dict[int, Tuple[str, bool]] = {
     40003: ("GDMS refused PhotonVox's signature (Photon has been told).", False),
     50004: ("GDMS had a problem of its own. PhotonVox will try again.", True),
     50012: ("GDMS had a problem of its own. PhotonVox will try again.", True),
+    30014: ("GDMS does not have this device. Check that it is still in Photon's GDMS account.", False),
+    30050: ("This device is not in Photon's GDMS account.", False),
+    80002: ("GDMS could not read the settings PhotonVox sent (Photon has been told).", False),
+    50023: ("GDMS would not take the file just now. Try again in a few minutes.", False),
     13000: ("GDMS could not check the device just now. PhotonVox will try again.", True),
 }
 GENERIC = "GDMS refused the change (Photon has been told)."

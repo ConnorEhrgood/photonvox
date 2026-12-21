@@ -9,8 +9,10 @@ import { useLoad } from '../lib/useLoad'
 import { formatMac, type Label, parsePasted, readLabel } from '../phones/label'
 import { beep, type Camera, type Detector, openCamera, pickDetector, scanLoop } from '../phones/scanner'
 import { NotForYou } from './Hubs'
+import { isPagingSpeaker, PagingListDialog } from './PagingList'
 
 const ENROLL = 'vox.phone.enroll'
+const CONTROL = 'vox.phone.control'       // what the API needs to change a paging speaker's list
 const POLL_MS = 3000
 
 /** Where a phone is on its way (ARCHITECTURE §13): added in GDMS, online in GDMS, registered on the phone system. Word and color, never color alone. */
@@ -76,6 +78,12 @@ export const LOCKED_WORDS = {
   adopted: 'This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon.',
   safety: 'This phone is an analog adapter or carries a safety line (such as the elevator’s emergency line), so it is changed only by Photon staff. Ask Photon.',
 } as const
+/** A paging speaker that was set up before PhotonVox took over: its list of who can page it is the one thing that can still be changed here (the API allows only that). */
+const PAGING_LOCKED = 'This speaker was set up before PhotonVox took over. Only who can page it can be changed here.'
+/** The button for a paging speaker's allow list: on a ready speaker, taken over or not (not on a safety line). */
+/** A ready phone whose model GDMS has not told PhotonVox yet (the status job fills it): it may be a speaker, so it says so instead of showing nothing. */
+const pagingChecking = (p: PhoneCard) => p.state === 'ready' && !p.model && lockOf(p) !== 'safety'
+const pagingSpeaker = (p: PhoneCard) => isPagingSpeaker(p) && p.state === 'ready' && lockOf(p) !== 'safety'
 export const lockOf = (p: PhoneCard): '' | 'adopted' | 'safety' => p.locked ?? (p.adopted ? 'adopted' : '')
 
 /** Remove: the phone alone (its user and extension stay), and, for a user this phone was added with that nothing else uses, the phone and the user. */
@@ -240,6 +248,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
   const chosen = (sites.data ?? []).find((s) => [s.slug, s.id].includes(params.get('site') ?? ''))?.id
   const shown = (phones.data ?? []).filter((p) => !chosen || p.site_id === chosen)
   const removals = useRecentRemovals(base, current!.id)
+  const [paging, setPaging] = useState<PhoneCard | null>(null)
   const reloadPhones = phones.reload
   const reloadRemovals = removals.reload
   const reload = useCallback(() => { void reloadPhones(); void reloadRemovals() }, [reloadPhones, reloadRemovals])
@@ -289,7 +298,9 @@ function AllPhones({ pollMs }: { pollMs: number }) {
                     <td data-label="Status"><PhoneProgress card={p} />{p.error && <small className="ph-error">{p.error}</small>}</td>
                     {can(ENROLL) && (
                       <td data-label="">
-                        {lockOf(p) ? <small className="ph-hint pv-locked">{LOCKED_WORDS[lockOf(p) as 'adopted' | 'safety']}</small> : <>
+                        {pagingChecking(p) && <small className="ph-hint">Checking what this phone is…</small>}
+                        {can(CONTROL) && pagingSpeaker(p) && <button className="ph-btn ph-btn-sm ph-btn-secondary" aria-label={`Who can page ${p.model} ${p.mac}`} onClick={() => setPaging(p)}>Who can page it</button>}
+                        {lockOf(p) ? <small className="ph-hint pv-locked">{can(CONTROL) && pagingSpeaker(p) ? PAGING_LOCKED : LOCKED_WORDS[lockOf(p) as 'adopted' | 'safety']}</small> : <>
                         {p.state === 'failed' && <button className="ph-btn ph-btn-sm" disabled={actions.busy} onClick={() => actions.retry(p)}>Try again</button>}
                         <RemoveButtons card={p} busy={actions.busy} onRemove={(withUser) => actions.remove(p, withUser)} />
                         </>}
@@ -302,6 +313,7 @@ function AllPhones({ pollMs }: { pollMs: number }) {
           </div>
         )}
       </section>
+      {paging && <PagingListDialog phone={paging} onClose={() => setPaging(null)} />}
     </>
   )
 }

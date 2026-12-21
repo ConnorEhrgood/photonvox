@@ -54,3 +54,37 @@ def test_the_password_is_sent_as_sha256_of_its_lowercase_md5():
 
 def test_the_secret_parameters_are_never_sent():
     assert set(signing.SENT) == {"access_token", "timestamp", "signature"}
+
+
+# ---- a request with a form (the reference's "Signature Calculation 2": text fields as parameters, a file as its MD5) ----
+
+XML = b'<?xml version="1.0" encoding="UTF-8"?><gs_provision version="1"><mac>EC74D7C1B728</mac></gs_provision>'
+
+
+def test_a_form_is_signed_with_its_fields_as_parameters_and_a_files_md5_and_no_body_hash():
+    q = {"access_token": TOKEN, "timestamp": TS}
+    fields = {"mac": "EC:74:D7:C1:B7:28", "orgId": "196883", "applyConfig": "true"}
+    want = ("&access_token=" + TOKEN + "&applyConfig=true&client_id=" + CID + "&client_secret=" + SECRET + "&mac=EC:74:D7:C1:B7:28&orgId=196883&timestamp=" + TS
+            + "&xml=" + hashlib.md5(XML).hexdigest() + "&")
+    assert signing.sign_form(q, fields, {"xml": XML}, CID, SECRET) == hashlib.sha256(want.encode()).hexdigest()
+    assert signing.file_hash(XML) == hashlib.md5(XML).hexdigest() == signing.file_hash(XML).lower()
+    # the file's own bytes matter, not its name or the body's framing
+    assert signing.sign_form(q, fields, {"xml": XML + b" "}, CID, SECRET) != signing.sign_form(q, fields, {"xml": XML}, CID, SECRET)
+
+
+def test_a_forms_names_may_not_repeat_the_querys():
+    with pytest.raises(ValueError):
+        signing.form_params({"timestamp": TS}, {"timestamp": "1"}, {})
+    with pytest.raises(ValueError):
+        signing.form_params({"timestamp": TS}, {}, {"timestamp": b"x"})
+    assert signing.form_params({"timestamp": TS}, {"a": 1}, {"f": b"x"}) == {"timestamp": TS, "a": "1", "f": hashlib.md5(b"x").hexdigest()}
+
+
+def test_verify_form_accepts_the_right_signature_and_refuses_any_change():
+    q = {"access_token": TOKEN, "timestamp": TS}
+    fields = {"mac": "EC:74:D7:C1:B7:28"}
+    q["signature"] = signing.sign_form(q, fields, {"xml": XML}, CID, SECRET)
+    assert signing.verify_form(q, fields, {"xml": XML}, CID, SECRET)
+    assert not signing.verify_form(q, {"mac": "EC:74:D7:C1:B7:29"}, {"xml": XML}, CID, SECRET)
+    assert not signing.verify_form(q, fields, {"xml": XML + b" "}, CID, SECRET)
+    assert not signing.verify_form({"access_token": TOKEN, "timestamp": TS}, fields, {"xml": XML}, CID, SECRET)       # no signature

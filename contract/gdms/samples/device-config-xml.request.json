@@ -1,0 +1,17 @@
+{
+ "_source": "verified 2026-12-21 (by hand on the real GDMS and a GSC3516, organization 196883: answered retCode 0)",
+ "_method": "POST",
+ "_path": "device/config/xml",
+ "_form": {
+  "mac": "EC:74:D7:C1:B7:28",
+  "orgId": "196883",
+  "applyConfig": "true"
+ },
+ "_file": {
+  "field": "xml",
+  "name": "config.xml",
+  "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><gs_provision version=\"1\"><mac>EC74D7C1B728</mac><config version=\"1\"><P22313>[[\"101\",\"User 1\"]]</P22313><P22209>0</P22209></config></gs_provision>"
+ },
+ "_note": "the JSON list sits inside the element as text: only & < > are escaped (a quote is plain text there)",
+ "_signature": "every text field of the form is a parameter beside access_token, client_id, client_secret and timestamp; the file field counts as the lowercase md5 hex of the file's bytes; no body hash; the URL carries access_token, timestamp and signature only"
+}

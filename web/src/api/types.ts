@@ -388,6 +388,29 @@ export interface PhonesSetup {
   /** The phone system was taken over as it was (Hickory's): phones added here join its existing GDMS site and accounts. */
   taken_over?: boolean
 }
+/** One number on a paging speaker's allow list. */
+export interface PagingEntry { number: string; name?: string }
+/** GET/PUT /tenants/{id}/phones/{phone_id}/paging and POST .../paging/push: a paging speaker's allow list (the numbers that may page it; anyone else is blocked). */
+export interface PagingList {
+  /** False for a phone that has no allow list to manage from here. */
+  supported: boolean
+  allow: { number: string; name: string }[]
+  /** The most numbers the speaker holds (150). */
+  max?: number
+  /** Whether this person may change the list now (they may, and the speaker is ready and PhotonVox is connected to GDMS). */
+  can_edit?: boolean
+  /** Why the list cannot be changed now, in a sentence, or null. */
+  unavailable?: { code: string; detail: string } | null
+  /** When the saved list was last sent to the speaker (ISO), or null. */
+  pushed_at: string | null
+  /** '' = not sent yet, 'pushed' = Grandstream accepted it, 'failed' = it was not sent (`detail` says why). */
+  state: '' | 'pushed' | 'failed'
+  detail: string
+  /** The organization's people, to pick from (names are cut to what the list holds). `draft_only`: in the draft phone system, not live yet. */
+  people: { name: string; extension: string; draft_only?: boolean }[]
+  /** Numbers worth a quick add: door stations (and paging groups, when the API sends them). */
+  suggest?: { number: string; name: string; kind: string }[]
+}
 export type PhoneState = 'enrolling' | 'ready' | 'failed' | 'removing' | 'removed'
 /** A phone's live card: added (in GDMS), online (GDMS sees it), registered (the phone system sees it). */
 export interface PhoneCard {

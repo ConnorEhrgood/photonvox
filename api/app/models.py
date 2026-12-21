@@ -631,6 +631,13 @@ class Phone(Base):
     created_by_label: Mapped[str] = mapped_column(String(320), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     removed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # A paging speaker's allow list (GSC35xx; app/phones/paging.py, docs/GDMS.md "Paging speakers"): the numbers whose calls it answers by itself, `[{number, name}]`.
+    # PhotonVox keeps the list whole and sends it whole (it replaces the speaker's own). `paging_push_state`: '' never sent, 'pushed' GDMS accepted the last send,
+    # 'failed' it did not (the list is kept; `paging_push_detail` says why, in a sentence). Empty for every other phone.
+    paging_allow: Mapped[List[Dict[str, str]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    paging_pushed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    paging_push_state: Mapped[str] = mapped_column(String(12), default="", server_default="")
+    paging_push_detail: Mapped[str] = mapped_column(String(300), default="", server_default="")
     __table_args__ = (CheckConstraint("state in ('enrolling', 'ready', 'failed', 'removing', 'removed')", name="ck_phone_state"),
                       CheckConstraint("mac ~ '^[0-9A-F]{12}$'", name="ck_phone_mac"),
                       Index("uq_phone_live_mac", "mac", unique=True, postgresql_where=text("state <> 'removed'")))

@@ -6,7 +6,8 @@ import pathlib
 
 import pytest
 
-from app.gdms.client import Credentials, GdmsClient
+from app.gdms import signing
+from app.gdms.client import Credentials, GdmsClient, Multipart
 from tests.fake_gdms import FakeGdms
 
 SAMPLES = pathlib.Path(__file__).resolve().parents[3] / "contract" / "gdms" / "samples"
@@ -32,6 +33,9 @@ class Recorder:
         if url.endswith("/oauth/token"):
             return 200, sample("token.response.json")
         path = url.split("/oapi/", 1)[1].split("/", 1)[1]
+        if isinstance(body, Multipart):                  # a form: its text fields and its files, as the client built them
+            self.sent[path] = (method, {"_form": body.fields, "_files": body.files, "_type": body.content_type}, dict(query))
+            return 200, self.answers.get(path, {"data": "", "msg": "", "retCode": 0})
         self.sent[path] = (method, json.loads(body) if body else None, dict(query))
         return 200, self.answers.get(path, {"data": "", "msg": "", "retCode": 0})
 
@@ -91,6 +95,29 @@ def test_taking_an_account_off_a_line_sends_the_null_id_the_real_gdms_accepted_a
     assert body == sample("account-unassign.request.json") and body["sipAccountDeviceList"] == [{"sipAccountId": None, "accountIndex": 1}]
     c.unassign_line("000B82ED16CF", 2)
     assert rec.sent["device/account/configuration"][1]["sipAccountDeviceList"] == [{"sipAccountId": None, "accountIndex": 2}]
+
+
+def test_the_xml_push_sends_the_samples_form_and_file_and_signs_them_as_the_reference_says():
+    c, rec = client({"device/config/xml": sample("device-config-xml.response.json")})
+    want = meta("device-config-xml.request.json")
+    assert want["_source"].startswith("verified 2026-12-21")
+    xml = want["_file"]["content"].encode()
+    c.config_xml("EC74D7C1B728", xml)
+    method, body, query = rec.sent["device/config/xml"]
+    assert (method, "device/config/xml") == (want["_method"], want["_path"])
+    assert body["_form"] == want["_form"] and body["_files"] == {want["_file"]["field"]: xml}
+    assert body["_type"].startswith("multipart/form-data; boundary=") and set(query) == {"access_token", "timestamp", "signature"}
+    q = {k: v for k, v in query.items() if k != "signature"}
+    assert query["signature"] == signing.sign_form(q, body["_form"], body["_files"], "100000", "s")
+    c.config_xml("EC74D7C1B728", xml, apply=False)
+    assert rec.sent["device/config/xml"][1]["_form"]["applyConfig"] == "false"
+
+
+def test_the_xml_push_leaves_orgid_out_for_a_connection_with_no_organization_recorded():
+    rec = Recorder({})
+    creds = Credentials(host="www.gdms.cloud", client_id="100000", client_secret="s", username="u", password_hash="h")
+    GdmsClient(creds, transport=rec, clock=lambda: 1_765_500_000.0, sleep=lambda s: None).config_xml("EC74D7C1B728", b"<x/>")
+    assert "orgId" not in rec.sent["device/config/xml"][1]["_form"]
 
 
 def test_the_add_sample_carries_the_voicemail_code_the_client_sends_by_default():
