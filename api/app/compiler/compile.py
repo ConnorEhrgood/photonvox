@@ -282,6 +282,10 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         for r in routes:
             if r.get("gateways") and all(gw in ctx.carrier_gate.gateway_keys for gw in r["gateways"]):
                 r["sip_cid_type"] = "pid"
+                if r["key"] == "emergency":
+                    # A 911 or 933 call must never hide the number: FusionPBX's *67 (call_privacy) sets privacy before it re-enters this route, so the
+                    # route cancels it before the bridge (proved on the live engine 2026-12-21: Privacy: id and privacy=full on the carrier leg).
+                    r["clear_privacy"] = True
 
     return {
         "domain": ctx.domain,

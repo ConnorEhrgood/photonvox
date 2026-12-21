@@ -65,6 +65,13 @@ def test_every_route_that_goes_through_the_carrier_reads_the_caller_from_p_asser
     assert "sip_cid_type" not in route(p, "block")
 
 
+def test_only_the_carriers_emergency_route_cancels_caller_id_privacy():
+    p = compiled(document(information=True, directory_assistance=True))
+    assert route(p, "emergency")["clear_privacy"] is True
+    assert [r["key"] for r in p["outbound_routes"] if "clear_privacy" in r] == ["emergency"]
+    assert not any("clear_privacy" in r for r in hickory_plan(document())["outbound_routes"])        # no carrier override: the plan is what it was
+
+
 def test_a_route_that_also_uses_another_gateway_is_left_alone():
     p = compiled(g=gate(gateway_keys=frozenset({"telnyx"})), upstreams={"national": ["telnyx", "htc"], "toll_free": ["htc"], "service": ["telnyx"]})
     assert "sip_cid_type" not in route(p, "national") and "sip_cid_type" not in route(p, "toll_free") and route(p, "service")["sip_cid_type"] == "pid"

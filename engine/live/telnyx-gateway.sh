@@ -2,7 +2,8 @@
 # Telnyx as an upstream on the live engine (CT 600), written by hand because live-a is hand-built: api/app/engine/upstreams.py (the writer
 # PhotonVox uses for engines it builds itself) is refused for it, and its write role cannot touch gateways or access lists. The rows are the
 # ones that writer makes, so a later PhotonVox-managed upstream finds them as its own (the MARK in the description):
-#   - one gateway (`telnyx`, no registration, IP-authenticated, on the `external` profile), instance-wide (domain_uuid null);
+#   - one gateway (`telnyx`, no registration, IP-authenticated, on the `external` profile), instance-wide (domain_uuid null); the caller's number is
+#     the From user and travels in P-Asserted-Identity (caller_id_in_from, sip_cid_type pid): Telnyx identifies a number, and its 911, from them;
 #   - the two US signaling addresses Telnyx calls from, as /32 `allow` nodes in FusionPBX's `providers` list, which the `external` profile
 #     applies to inbound calls (apply-inbound-acl = providers). SPIKES §1c: FusionPBX applies `providers` on the internal profile too, so
 #     these addresses must never host phones (they are Telnyx's proxies; they never will).
@@ -55,11 +56,11 @@ case "$CMD" in
     [ -n "$PROVIDERS" ] || { echo "STOP: this engine has no providers access list" >&2; exit 1; }
     sql="begin;
 insert into v_gateways (gateway_uuid, domain_uuid, gateway, username, password, proxy, register, expire_seconds, retry_seconds, distinct_to,
-  caller_id_in_from, supress_cng, contact_in_ping, channels, context, profile, enabled, description, insert_date)
-values ('$GID', null, '$KEY', 'photonvox', 'ip-authenticated', '$PROXY', false, 800, 30, false, false, false, false, 0, 'public', 'external',
+  caller_id_in_from, sip_cid_type, supress_cng, contact_in_ping, channels, context, profile, enabled, description, insert_date)
+values ('$GID', null, '$KEY', 'photonvox', 'ip-authenticated', '$PROXY', false, 800, 30, false, true, 'pid', false, false, 0, 'public', 'external',
   true, '${MARK}${KEY}', now())
 on conflict (gateway_uuid) do update set gateway = excluded.gateway, proxy = excluded.proxy, profile = excluded.profile, enabled = true,
-  description = excluded.description, update_date = now();
+  caller_id_in_from = excluded.caller_id_in_from, sip_cid_type = excluded.sip_cid_type, description = excluded.description, update_date = now();
 delete from v_access_control_nodes where access_control_uuid = '$PROVIDERS' and node_description = '${MARK}${KEY}';"
     for cidr in "${SIGNALING[@]}"; do
       nid=$(python3 -c "import uuid; print(uuid.uuid5(uuid.UUID('$INSTANCE'), 'acl:$KEY:$cidr'))")
@@ -73,6 +74,7 @@ commit;"
     echo "rows written (one transaction)"
     rm -f "$CACHE1" "$CACHE2"
     fs_cli -x 'reloadacl' | tr -d '\r' | head -n 1
+    fs_cli -x "sofia profile external killgw $GID" | tr -d '\r' | head -n 1 || true     # a changed gateway setting is read only when the gateway is made again
     fs_cli -x 'sofia profile external rescan' | tr -d '\r' | head -n 2
     sleep 2
     show

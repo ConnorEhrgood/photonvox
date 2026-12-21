@@ -617,6 +617,11 @@ class _Builder:
                    ("set", f"continue_on_fail={CONTINUE_ON_FAIL}", False),
                    # The number to send is captured here: $1 means the matching condition's capture, and the bridges below sit in another one.
                    ("set", f"photonvox_dial={r['send']}", False)]
+        if r.get("clear_privacy"):
+            # The carrier's emergency route only: undo what FusionPBX's call_privacy (*67 before 911 or 933) set, so the caller ID is never hidden from
+            # the carrier on an emergency call. Its privacy(full) sets the caller profile's hide-name and hide-number flags and sip_h_Privacy=id;
+            # `privacy no` clears both flags (mod_dptools), the unsets and privacy=no remove the rest. All of it sits before the bridge.
+            actions[5:5] = [("unset", "sip_h_Privacy", False), ("unset", "origination_privacy", False), ("set", "privacy=no", False), ("privacy", "no", False)]
         if r.get("sip_cid_type"):
             # A carrier that reads the caller from P-Asserted-Identity (Telnyx, docs/TELNYX.md): only the plan of a route on its gateways says so.
             actions.insert(5, ("set", f"sip_cid_type={r['sip_cid_type']}", False))
@@ -789,7 +794,7 @@ def _exact(number: str) -> str:
 
 # What PhotonVox's dial plans may do. Every dial plan is parsed and checked against this before it is written, so nothing a document says can
 # become another application (FreeSWITCH's `system`, `eavesdrop`, a bridge to anywhere): security review C1, 2026-11-13.
-ALLOWED_APPS = {"answer", "bridge", "export", "hangup", "ivr", "log", "lua", "ring_ready", "set", "sleep", "transfer", "unset"}
+ALLOWED_APPS = {"answer", "bridge", "export", "hangup", "ivr", "log", "lua", "privacy", "ring_ready", "set", "sleep", "transfer", "unset"}
 ALLOWED_ELEMENTS = {"extension", "condition", "action", "anti-action"}
 
 

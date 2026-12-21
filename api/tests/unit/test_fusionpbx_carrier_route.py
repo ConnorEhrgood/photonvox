@@ -44,3 +44,48 @@ def test_the_emergency_route_of_a_telnyx_plan_goes_through_the_carriers_gateway_
     assert results and all(r["ok"] for r in results)
     missing = fusionpbx.emergency_read(plan, fusionpbx.Target(g.PS, g.DOMAIN_UUID, g.GATEWAYS))      # the engine's own gateway not recorded: not ok
     assert not all(r["ok"] for r in missing)
+
+
+PRIVACY_CANCEL = [("unset", "sip_h_Privacy"), ("unset", "origination_privacy"), ("set", "privacy=no"), ("privacy", "no")]
+
+
+def action_pairs(xml):
+    return re.findall(r'<action application="(\w+)" data="([^"]*)"', xml)
+
+
+def test_the_carriers_emergency_route_cancels_caller_id_privacy_before_the_bridge():
+    """*67933 and *67911 go through FusionPBX's call_privacy (privacy full, sip_h_Privacy=id) and then re-enter this route: proved on the live engine
+    2026-12-21 that the Telnyx INVITE then carried Privacy: id. A 911 or 933 call must never hide the number."""
+    plan, plans, b = dialplans("telnyx-office")
+    row = plans["photonvox.emergency"]
+    xml = row["dialplan_xml"]
+    fusionpbx.check_xml(xml)
+    acts = action_pairs(xml)
+    first = acts.index(PRIVACY_CANCEL[0])
+    assert acts[first:first + 4] == PRIVACY_CANCEL                                          # all four, in this order, together
+    assert all(acts.count(a) == 1 for a in PRIVACY_CANCEL)
+    assert acts.index(("set", "sip_cid_type=pid")) < first                                  # right after the caller ID and sip_cid_type
+    assert first < acts.index(("set", "inherit_codec=true"))
+    assert first < acts.index(("set", "photonvox_dial=$1")) < len(acts)
+    assert first < xml.index('application="bridge"')                                         # every cancel sits before the bridge
+    assert xml.index('data="privacy=no"') < xml.index('application="bridge"') and xml.index('application="privacy"') < xml.index('application="bridge"')
+    rows = sorted((d for d in details(b, row["dialplan_uuid"]) if d["dialplan_detail_tag"] == "action"), key=lambda d: d["dialplan_detail_order"])
+    pairs = [(d["dialplan_detail_type"], d["dialplan_detail_data"]) for d in rows]
+    assert pairs[pairs.index(PRIVACY_CANCEL[0]):][:4] == PRIVACY_CANCEL                     # the rows say the same as the XML
+
+
+def test_no_other_route_and_no_other_phone_system_cancels_privacy():
+    _plan, plans, b = dialplans("telnyx-office")
+    for key in ("service", "national", "toll_free", "block"):
+        assert not any(a in action_pairs(plans[f"photonvox.{key}"]["dialplan_xml"]) for a in PRIVACY_CANCEL), key
+    for name in ("small-office", "app-users", "everything", "hickory-shaped"):
+        plan, plans, b = dialplans(name)
+        assert not any("clear_privacy" in r for r in plan["outbound_routes"]), name
+        assert not any("privacy" in r["dialplan_xml"].lower() for r in plans.values()), name
+        assert not any("privacy" in str(d["dialplan_detail_data"]).lower() or d["dialplan_detail_type"] == "privacy" for d in b.rows["v_dialplan_details"]), name
+    _plan, plans, _b = dialplans("small-office")        # the default emergency route is exactly its old ten actions, then the bridge
+    assert [a for a, _d in action_pairs(plans["photonvox.emergency"]["dialplan_xml"])][:11] == ["export", "unset"] + ["set"] * 8 + ["bridge"]
+
+
+def test_the_privacy_application_is_one_the_writer_may_use():
+    fusionpbx.check_xml('<extension name="x"><condition><action application="privacy" data="no"/></condition></extension>')

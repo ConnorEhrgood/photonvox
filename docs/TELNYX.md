@@ -85,13 +85,17 @@ Hickory's phone systems never use the override, so nothing below changes them; t
 9. (check) the Hickory checks again, and `manage show-routing $OFFICE` shows the override and no problems.
 
 ## Open proof items
-- **Caller-ID privacy on 911 (not fixed in code, to be proved).** A caller dialing `*67933` or `*67911` goes through FusionPBX's `call_privacy` (privacy full)
-  and then re-enters the emergency route; nothing in PhotonVox's route undoes that privacy, so the Telnyx leg may carry `Privacy: id` and the 911 caller ID may
-  be hidden from the carrier. PhotonVox does not unset `privacy`, `origination_privacy` or `sip_h_Privacy` on the emergency route: that is not proved safe on
-  FreeSWITCH, and the Hickory-shaped output must stay byte-identical. Proof, in step 8: from a phone of the Photon office dial **933**, **\*67933** and
-  **9933**, with a SIP capture of the Telnyx leg: for each, does the INVITE carry `P-Asserted-Identity` with the number, and does it carry a `Privacy:` header?
-  If `*67933` carries `Privacy: id`, the fix is a decision (an `unset` and `sip_h_Privacy` set to `none` on the override route only, proved the same way),
-  and until then a customer whose phone system is on Telnyx can hide the caller ID of a 911 call by dialing `*67911`.
+- **Caller-ID privacy on 911 (proved 2026-12-21, fixed in code; the proof after deploy is still to repeat).** A caller dialing `*67933` (also `*67911`, `9933`
+  with the prefix) goes through FusionPBX's `call_privacy` (`^\*67(\d+)$`: `privacy(full)`, `set(sip_h_Privacy=id)`, `set(privacy=yes)`, then a transfer to the
+  digits) and re-enters the emergency route. A SIP capture on the live engine on 2026-12-21 showed the Telnyx INVITE with `Privacy: id` and
+  `Remote-Party-ID: "101" <sip:+17243504845@...>;party=calling;screen=yes;privacy=full`: the caller ID hidden from the carrier on a 911/933 call.
+  The fix is on the carrier override's emergency route only (the plan says `clear_privacy` there; every other route, the default emergency route and the
+  Hickory-shaped output are byte-identical). Before the bridge, right after `sip_cid_type=pid`, it runs `unset sip_h_Privacy`, `unset origination_privacy`,
+  `set privacy=no` and the application `privacy no` (mod_dptools: `no` is `switch_false`, which clears the hide-name and hide-number flags that
+  `privacy(full)` set on the caller profile; read in the FreeSWITCH 1.10 source). **To repeat after deploy:** from a phone of the Photon office dial `*67933`
+  (and `9933`; never `*67911`, a real 911 call) with a capture on CT 600: `tcpdump -i eth0 -s0 -w /tmp/p.pcap
+  'udp port 5080 and host <telnyx signaling>'`. The INVITE to Telnyx must have no `Privacy:` header and no `privacy=full` in `Remote-Party-ID`, and
+  `P-Asserted-Identity` must carry the number. If it still does, the fix is not enough on that FreeSWITCH build and stays open.
 - **No staff alert yet** for a refused key or a lost 911 registration (`number.e911_lost`): they are in the audit log and on the Upstreams card only.
 
 ## Starting a customer's phone system over

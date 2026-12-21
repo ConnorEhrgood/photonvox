@@ -134,7 +134,7 @@
    "uuid": "35b1086d-1f52-5add-b8cf-2da751e36897"
   },
   {
-   "hash": "015b13e1ba48f371120c695287393443e46a75508397f8f42243da72df884663",
+   "hash": "bbc6d0d57eaa1e02f3a2963d38f4a45be433330b414659b6ad3f7482189344c6",
    "table": "v_dialplans",
    "uuid": "716f34fe-6906-5882-ae11-0f3459a764a0"
   },
@@ -209,7 +209,7 @@
    "uuid": "1377511c-bba4-501f-b1a0-4ed81bc06e88"
   },
   {
-   "hash": "2867082d3f512230459992b975febf0cd45e6fd5ce8348060bbd0e2a5ac2b0d9",
+   "hash": "5c6c862eb47a1fbcda4f1b9ddeb75e2da90cac5cf352a1fa912e66af96286333",
    "table": "v_dialplan_details",
    "uuid": "1f4ef611-540a-5524-bfe8-f95334584843"
   },
@@ -234,7 +234,7 @@
    "uuid": "2b14a71e-b6ed-5b89-b5a3-60b6271507da"
   },
   {
-   "hash": "a718a09cf0cd42146605c3597e698a247b67d76df7a8ebbd18792384b85504b4",
+   "hash": "1b7555442351e0dbb99431abcd37be33af9078098fa103054693a9035871524a",
    "table": "v_dialplan_details",
    "uuid": "2c760554-6c23-5ec2-a828-19b766fc2e64"
   },
@@ -309,7 +309,7 @@
    "uuid": "4ccea08b-e6ba-50cd-9380-0380e2189cd1"
   },
   {
-   "hash": "91b2f5cbb41f8e6d1096a660ee2399e14fcd912909c09d7db91aba86dab3ae8e",
+   "hash": "2bfbd48909de0df43f9bcd451a53b90ab13bf2934de367b125917f00924aadbf",
    "table": "v_dialplan_details",
    "uuid": "54ab3b85-f62b-5cb3-91b3-1f4b681df4cd"
   },
@@ -359,7 +359,7 @@
    "uuid": "76a4138b-f672-5867-8de8-2754adf05aff"
   },
   {
-   "hash": "d4a50e74361ac0ca8e64c18b0cf0badd89015f9b5e59cab89cee7a6241fc30ad",
+   "hash": "5c07902836cc90d0b499524bafbf4633671a47dd698213b1b4211b4d853dd34c",
    "table": "v_dialplan_details",
    "uuid": "7786fb50-96ff-570a-8261-e088c22f9f69"
   },
@@ -389,9 +389,14 @@
    "uuid": "7b68b8f6-1cdb-5951-8bd8-e2bdff7955e9"
   },
   {
-   "hash": "b1268be690f82e1fd5fe39aaa1ba91e1d6f7999b634080a0dae931f9016fca5c",
+   "hash": "7a5a3665f4cc326ce28da7a38b0ae335c91b2a7d7bdc81999a5fff2fe046d390",
    "table": "v_dialplan_details",
    "uuid": "7c1618fe-f11b-5997-ab2f-41bb1006d5ea"
+  },
+  {
+   "hash": "c525a24e88629613f3ee936d07503e4597c0fb9bc28488357dc9e38b5cd2e718",
+   "table": "v_dialplan_details",
+   "uuid": "7dd085d1-1d70-51f8-a7b2-d13dc83bac7e"
   },
   {
    "hash": "51aa64256605ebe959a3bd41d72c1c6e48494019f1b42530ad415e9c4bfd6ff6",
@@ -399,19 +404,29 @@
    "uuid": "7e3d6c5f-a91d-50d3-951d-cced9eff5717"
   },
   {
-   "hash": "75b9871207530548164cc23c8b622cfc24e29e06cb722bb393076da1a4e092c5",
+   "hash": "149970eb57c281f23db384aa71da055535502992e70673e6c94222364ed12ca0",
    "table": "v_dialplan_details",
    "uuid": "7ec47c5a-e406-57df-b2d5-aebd96bdbcd9"
   },
   {
-   "hash": "89a7440d4a34ceac83051c4d6eaa3416a461e00c57a8ea8595d4c9478923e194",
+   "hash": "dcd0f9e3265764b9d29692e17b9eb428dfda7c5c9ddf7ac18d07e066515409ed",
    "table": "v_dialplan_details",
    "uuid": "811a206d-afe8-5bf2-8a93-6267b5f07bb7"
+  },
+  {
+   "hash": "2f112102feac25a54304df7a5640c971aec05aa5531734bc8d7d8d650f2f24a3",
+   "table": "v_dialplan_details",
+   "uuid": "81247d98-d501-5b9e-a981-a46ed11906d3"
   },
   {
    "hash": "9a9c94a49aee54329b17be1872054cbeb4fb855faf2c79a8f38373e9a6683248",
    "table": "v_dialplan_details",
    "uuid": "839213b4-f62a-52b4-933d-2238432f5457"
+  },
+  {
+   "hash": "b9a9d2d2b04cd9148141d3993ca923dd639f21639467cfb3c338528f5d19e36c",
+   "table": "v_dialplan_details",
+   "uuid": "851d92a0-9fc6-5167-a8a6-35fd62890f40"
   },
   {
    "hash": "4d1523eb0e8a8e80fdac765f679fe1352d9ca8999569569b7460138081fe7438",
@@ -479,12 +494,17 @@
    "uuid": "9ca79838-399e-5fc8-b250-34f11e0448c4"
   },
   {
+   "hash": "8219e9e84b13e63a358786209b5c929c0dc4c783c2f08145e5f0d592dcd92b1c",
+   "table": "v_dialplan_details",
+   "uuid": "a26f407c-baf2-5852-9588-6438bf71a17a"
+  },
+  {
    "hash": "338aff525266c62ea411aa775b7b496a4547360363aeab9b9175532ac34481a7",
    "table": "v_dialplan_details",
    "uuid": "a3e17ea1-5ccd-559b-9e9a-582b99e1e322"
   },
   {
-   "hash": "bdf2683f63ede9cd4b2594622366827ea80371482fc524b2d460632167735e8d",
+   "hash": "e23f25a9626d8addb69a91383b64984df861243350d08766e1f37a04791c60cf",
    "table": "v_dialplan_details",
    "uuid": "a51d0bc9-f30f-5abb-b768-d39ec1182738"
   },
@@ -584,7 +604,7 @@
    "uuid": "d680fa27-a0c3-593f-bb6c-a04341502864"
   },
   {
-   "hash": "05b1fa8a69484a0373344d270b58e7da3346f02b8f249b4c8697e862b2f1d43d",
+   "hash": "e847bf07b91b43639a6a300543df6e864dd6ac43f1f0a2828f078e21b38733e2",
    "table": "v_dialplan_details",
    "uuid": "d7db41bc-acf9-5d20-9788-714d8d181442"
   },
@@ -974,31 +994,31 @@
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "inherit_codec=true",
+    "dialplan_detail_data": "sip_h_Privacy",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
     "dialplan_detail_order": 90,
     "dialplan_detail_tag": "action",
-    "dialplan_detail_type": "set",
+    "dialplan_detail_type": "unset",
     "dialplan_detail_uuid": "7786fb50-96ff-570a-8261-e088c22f9f69",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "ignore_display_updates=true",
+    "dialplan_detail_data": "origination_privacy",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
     "dialplan_detail_order": 100,
     "dialplan_detail_tag": "action",
-    "dialplan_detail_type": "set",
+    "dialplan_detail_type": "unset",
     "dialplan_detail_uuid": "7c1618fe-f11b-5997-ab2f-41bb1006d5ea",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "callee_id_number=$1",
+    "dialplan_detail_data": "privacy=no",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
@@ -1010,19 +1030,19 @@
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809",
+    "dialplan_detail_data": "no",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
     "dialplan_detail_order": 120,
     "dialplan_detail_tag": "action",
-    "dialplan_detail_type": "set",
+    "dialplan_detail_type": "privacy",
     "dialplan_detail_uuid": "d7db41bc-acf9-5d20-9788-714d8d181442",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "photonvox_dial=$1",
+    "dialplan_detail_data": "inherit_codec=true",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
@@ -1034,14 +1054,62 @@
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
+    "dialplan_detail_data": "ignore_display_updates=true",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 140,
+    "dialplan_detail_tag": "action",
+    "dialplan_detail_type": "set",
+    "dialplan_detail_uuid": "a51d0bc9-f30f-5abb-b768-d39ec1182738",
+    "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
+    "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
+   },
+   {
+    "dialplan_detail_data": "callee_id_number=$1",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 150,
+    "dialplan_detail_tag": "action",
+    "dialplan_detail_type": "set",
+    "dialplan_detail_uuid": "811a206d-afe8-5bf2-8a93-6267b5f07bb7",
+    "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
+    "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
+   },
+   {
+    "dialplan_detail_data": "continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 160,
+    "dialplan_detail_tag": "action",
+    "dialplan_detail_type": "set",
+    "dialplan_detail_uuid": "2c760554-6c23-5ec2-a828-19b766fc2e64",
+    "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
+    "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
+   },
+   {
+    "dialplan_detail_data": "photonvox_dial=$1",
+    "dialplan_detail_enabled": true,
+    "dialplan_detail_group": 0,
+    "dialplan_detail_inline": null,
+    "dialplan_detail_order": 170,
+    "dialplan_detail_tag": "action",
+    "dialplan_detail_type": "set",
+    "dialplan_detail_uuid": "1f4ef611-540a-5524-bfe8-f95334584843",
+    "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
+    "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
+   },
+   {
     "dialplan_detail_data": "^$",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 1,
     "dialplan_detail_inline": null,
-    "dialplan_detail_order": 140,
+    "dialplan_detail_order": 180,
     "dialplan_detail_tag": "condition",
     "dialplan_detail_type": "${photonvox_synthetic}",
-    "dialplan_detail_uuid": "a51d0bc9-f30f-5abb-b768-d39ec1182738",
+    "dialplan_detail_uuid": "851d92a0-9fc6-5167-a8a6-35fd62890f40",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
@@ -1050,10 +1118,10 @@
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 1,
     "dialplan_detail_inline": null,
-    "dialplan_detail_order": 150,
+    "dialplan_detail_order": 190,
     "dialplan_detail_tag": "action",
     "dialplan_detail_type": "bridge",
-    "dialplan_detail_uuid": "811a206d-afe8-5bf2-8a93-6267b5f07bb7",
+    "dialplan_detail_uuid": "a26f407c-baf2-5852-9588-6438bf71a17a",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
@@ -1062,10 +1130,10 @@
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 1,
     "dialplan_detail_inline": null,
-    "dialplan_detail_order": 160,
+    "dialplan_detail_order": 200,
     "dialplan_detail_tag": "anti-action",
     "dialplan_detail_type": "log",
-    "dialplan_detail_uuid": "2c760554-6c23-5ec2-a828-19b766fc2e64",
+    "dialplan_detail_uuid": "81247d98-d501-5b9e-a981-a46ed11906d3",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
@@ -1074,10 +1142,10 @@
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 1,
     "dialplan_detail_inline": null,
-    "dialplan_detail_order": 170,
+    "dialplan_detail_order": 210,
     "dialplan_detail_tag": "anti-action",
     "dialplan_detail_type": "hangup",
-    "dialplan_detail_uuid": "1f4ef611-540a-5524-bfe8-f95334584843",
+    "dialplan_detail_uuid": "7dd085d1-1d70-51f8-a7b2-d13dc83bac7e",
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
@@ -1984,7 +2052,7 @@
     "dialplan_number": null,
     "dialplan_order": 100,
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
-    "dialplan_xml": "<extension name=\"photonvox.emergency\" continue=\"false\" uuid=\"716f34fe-6906-5882-ae11-0f3459a764a0\">\n\t<condition field=\"${user_exists}\" expression=\"false\"/>\n\t<condition field=\"destination_number\" expression=\"^(?:9)?(911|933)$\">\n\t\t<action application=\"export\" data=\"call_direction=outbound\" inline=\"true\"/>\n\t\t<action application=\"unset\" data=\"call_timeout\"/>\n\t\t<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${emergency_caller_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${emergency_caller_id_number}\"/>\n\t\t<action application=\"set\" data=\"sip_cid_type=pid\"/>\n\t\t<action application=\"set\" data=\"inherit_codec=true\"/>\n\t\t<action application=\"set\" data=\"ignore_display_updates=true\"/>\n\t\t<action application=\"set\" data=\"callee_id_number=$1\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809\"/>\n\t\t<action application=\"set\" data=\"photonvox_dial=$1\"/>\n\t</condition>\n\t<condition field=\"${photonvox_synthetic}\" expression=\"^$\">\n\t\t<action application=\"bridge\" data=\"sofia/gateway/30b9acea-fc2f-5621-bef1-a22cd9b70c0a/${photonvox_dial}\"/>\n\t\t<anti-action application=\"log\" data=\"NOTICE PhotonVox-synthetic token=${photonvox_token} route=emergency gateways=30b9acea-fc2f-5621-bef1-a22cd9b70c0a dial=${photonvox_dial}\"/>\n\t\t<anti-action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n\t</condition>\n</extension>",
+    "dialplan_xml": "<extension name=\"photonvox.emergency\" continue=\"false\" uuid=\"716f34fe-6906-5882-ae11-0f3459a764a0\">\n\t<condition field=\"${user_exists}\" expression=\"false\"/>\n\t<condition field=\"destination_number\" expression=\"^(?:9)?(911|933)$\">\n\t\t<action application=\"export\" data=\"call_direction=outbound\" inline=\"true\"/>\n\t\t<action application=\"unset\" data=\"call_timeout\"/>\n\t\t<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${emergency_caller_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${emergency_caller_id_number}\"/>\n\t\t<action application=\"set\" data=\"sip_cid_type=pid\"/>\n\t\t<action application=\"unset\" data=\"sip_h_Privacy\"/>\n\t\t<action application=\"unset\" data=\"origination_privacy\"/>\n\t\t<action application=\"set\" data=\"privacy=no\"/>\n\t\t<action application=\"privacy\" data=\"no\"/>\n\t\t<action application=\"set\" data=\"inherit_codec=true\"/>\n\t\t<action application=\"set\" data=\"ignore_display_updates=true\"/>\n\t\t<action application=\"set\" data=\"callee_id_number=$1\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809\"/>\n\t\t<action application=\"set\" data=\"photonvox_dial=$1\"/>\n\t</condition>\n\t<condition field=\"${photonvox_synthetic}\" expression=\"^$\">\n\t\t<action application=\"bridge\" data=\"sofia/gateway/30b9acea-fc2f-5621-bef1-a22cd9b70c0a/${photonvox_dial}\"/>\n\t\t<anti-action application=\"log\" data=\"NOTICE PhotonVox-synthetic token=${photonvox_token} route=emergency gateways=30b9acea-fc2f-5621-bef1-a22cd9b70c0a dial=${photonvox_dial}\"/>\n\t\t<anti-action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n\t</condition>\n</extension>",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
