@@ -152,7 +152,8 @@ def _offers_app(tenant_id: uuid.UUID) -> bool:
     with SystemSession() as s:
         ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tenant_id)).scalar_one_or_none()
         instance = s.get(PbxInstance, ps.instance_id) if ps is not None else None
-        return instance is not None and service.serves_apps(instance)
+        # An adopted phone system (a hand-built one PhotonVox manages in place, like Hickory's) never offers the app: its lines are never app lines.
+        return instance is not None and service.serves_apps(instance) and ps.adoption is None
 
 
 def _line(pub: Optional[Published], user_key: str) -> Tuple[Optional[User], devices.Line]:
@@ -301,7 +302,7 @@ def my_lines(ctx: Ctx = Depends(require(SELF, sites=True)), db: Session = Depend
         lines.append(out)
     # `gateway`: this organization's phone system has a gateway, so the app and the browser softphone are offered here at all (A1 lands
     # dormant without one). It lets the page say "not offered yet" apart from "you have no line yet"; it shows nothing of any other person.
-    return {"lines": lines, "gateway": service.serves_apps(pub.instance) if pub is not None else _offers_app(ctx.tenant_id)}
+    return {"lines": lines, "gateway": service.serves_apps(pub.instance) and pub.ps.adoption is None if pub is not None else _offers_app(ctx.tenant_id)}
 
 
 @tenant.get("/me/directory")

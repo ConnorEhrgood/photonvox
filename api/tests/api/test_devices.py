@@ -223,6 +223,20 @@ def test_my_lines_says_whether_the_app_is_offered_here_even_for_a_person_with_no
         with SystemSession() as s:
             s.get(PbxInstance, ready.instance_id).gateway = dict(GATEWAY)
             s.commit()
+    # An adopted phone system (a live customer taken over in place) never offers the app, whatever its engine has: no Calls tab for its people.
+    with SystemSession() as s:
+        s.get(PhoneSystem, ready.ps_id).adoption = {"objects": {}}
+        s.commit()
+    try:
+        assert client.get(f"{a}/me/lines", headers=auth("a-user")).json()["gateway"] is False        # with a link
+        with SystemSession() as s:
+            s.query(PhoneUserLink).delete()
+            s.commit()
+        assert client.get(f"{a}/me/lines", headers=auth("a-user")).json() == {"lines": [], "gateway": False}       # and with none
+    finally:
+        with SystemSession() as s:
+            s.get(PhoneSystem, ready.ps_id).adoption = None
+            s.commit()
 
 
 def test_a_line_at_a_site_the_person_does_not_reach_is_refused_and_not_listed(client, world, ready):
