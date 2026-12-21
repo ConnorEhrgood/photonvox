@@ -220,6 +220,9 @@ class PhoneSystemVersion(Base):
     created_by_label: Mapped[str] = mapped_column(String(320), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # The carrier override this version was published under (provider, routing, emergency_gateway), or None: the instance's own routes. The drift check
+    # and the put-back after a failed publish rebuild the RUNNING version from this, not from the override as it is now (it may not be published yet).
+    carrier: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     __table_args__ = (UniqueConstraint("phone_system_id", "number", name="uq_phone_system_version_number"),
                       CheckConstraint("state in ('queued', 'publishing', 'ready', 'failed', 'superseded')", name="ck_phone_system_version_state"))
 
@@ -323,6 +326,63 @@ class HeldNumber(Base):
     carrier: Mapped[str] = mapped_column(String(40), default="htc")
     note: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # A carrier with an API (Telnyx, migration 0024). The rows of HTC numbers keep the defaults: active, no 911 state of PhotonVox's own.
+    provider_ref: Mapped[str] = mapped_column(String(40), default="")                 # Telnyx's phone_number id
+    provider_order_ref: Mapped[str] = mapped_column(String(40), default="")           # Telnyx's number_orders id
+    state: Mapped[str] = mapped_column(String(12), default="active")                  # ordering | active | failed | releasing
+    state_detail: Mapped[str] = mapped_column(String(300), default="")
+    monthly_cents: Mapped[Optional[int]] = mapped_column(Integer)
+    upfront_cents: Mapped[Optional[int]] = mapped_column(Integer)
+    ordered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    ordered_by_label: Mapped[str] = mapped_column(String(320), default="")
+    e911_status: Mapped[str] = mapped_column(String(14), default="none")              # none | provisioning | registered | failed
+    e911_address_ref: Mapped[str] = mapped_column(String(40), default="")             # the carrier's address record
+    e911_location_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))  # the EmergencyLocation it was registered from
+    e911_address_hash: Mapped[str] = mapped_column(String(64), default="")            # of the address registered: "stale" is computed from it
+    e911_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))      # when `registered` was last confirmed by a read-back
+    e911_detail: Mapped[str] = mapped_column(String(300), default="")
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when the worker or staff last read it back from the carrier
+    __table_args__ = (CheckConstraint("state in ('ordering', 'active', 'failed', 'releasing')", name="ck_held_number_state"),
+                      CheckConstraint("e911_status in ('none', 'provisioning', 'registered', 'failed')", name="ck_held_number_e911_status"),
+                      CheckConstraint("e911_status = 'none' OR provider_ref <> ''", name="ck_held_number_e911_provider"))
+
+
+class CarrierConnection(Base):
+    """Photon's account with a carrier that has an API (Telnyx), one row per provider. Platform-wide and the system's own: the API's role has no
+    privilege on it, so the sealed key can be read only by the system (the staff routes and the worker open a system session for it). The key
+    is never returned, logged or audited; `last_error` is a plain sentence, never a response body."""
+    __tablename__ = "carrier_connection"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(20), unique=True)
+    api_key_sealed: Mapped[str] = mapped_column(Text)
+    gateway_key: Mapped[str] = mapped_column(String(40), default="telnyx")      # the key the engine's own gateway has in pbx_instance.own_gateways
+    connection_id: Mapped[str] = mapped_column(String(40))                      # the carrier's IP connection
+    connection_name: Mapped[str] = mapped_column(String(80), default="")
+    profile_id: Mapped[str] = mapped_column(String(40))                         # its outbound voice profile
+    profile_name: Mapped[str] = mapped_column(String(80), default="")
+    engine_address: Mapped[str] = mapped_column(String(64), default="")         # informational: PhotonVox never writes it to the carrier
+    engine_port: Mapped[int] = mapped_column(Integer, default=5080)
+    last_balance: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict)   # as the carrier sends it (strings)
+    last_ok_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (CheckConstraint("provider in ('telnyx')", name="ck_carrier_connection_provider"),)
+
+
+class PhoneSystemCarrier(Base):
+    """An organization's phone system uses a carrier other than its instance's own routing (Telnyx): which gateways carry each call class and 911. Its own
+    table, read-only for the API's role, so a customer-facing bug can never write it. Without a row the phone system follows its instance. Keyed by the
+    ORGANIZATION (not the phone system row), so the setting survives removing the phone system and building it again."""
+    __tablename__ = "phone_system_carrier"
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    routing: Mapped[Dict[str, List[str]]] = mapped_column(JSONB)                # {"national": ["telnyx"], "toll_free": [...], "service": [...]}
+    emergency_gateway: Mapped[str] = mapped_column(String(60))
+    note: Mapped[str] = mapped_column(String(200), default="")
+    set_by_label: Mapped[str] = mapped_column(String(320), default="")
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (CheckConstraint("provider in ('telnyx')", name="ck_phone_system_carrier_provider"),)
 
 
 class IntegrationToken(Base):

@@ -82,6 +82,18 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     app's links, devices and pairing codes end (a republish needs them again).
                                                                                     Never a domain taken over in place, never the demo. The rollback
                                                                                     of a first publish (docs/DEPLOY.md, the Step 4 demo)
+    reset-phone-system <organization id> <its domain, typed again>                  a phone system PhotonVox built, taken off its engine as `unpublish`
+                                                                                    does, and then removed from PhotonVox: its versions, document, app
+                                                                                    links, devices, pairing codes and the phone system itself. The
+                                                                                    organization then has no phone system and Start makes a new one (a
+                                                                                    new domain). Kept: the organization, its sites and 911 addresses,
+                                                                                    every number it holds (Telnyx's too, with their 911 registration),
+                                                                                    its carrier override, Photon's carrier connection, and HTC's 911
+                                                                                    records and requests. Refused: a phone system taken over in place,
+                                                                                    the demo, a simulated engine, a version being published, a phone
+                                                                                    still added (remove its phones first), a gateway that could not be
+                                                                                    told. Again: "no phone system". The domain on the engine is not
+                                                                                    removed (`remove-domain` first, docs/DEPLOY.md "Starting over")
     demo seed <simulated instance name>                                             the demo organization's phone system (docs/DEMO.md): made if it
                                                                                     is missing, its document put back as written, published. Run
                                                                                     again, it is as written again (scripts/demo-sim.sh reset does the
@@ -110,6 +122,27 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     set-sip-access <instance name> [port=<n>] [transport=udp|tcp|tls] [outbound_proxy=<host[:port]>|outbound_proxy=]
                                                                                     how devices reach the engine over SIP (GDMS's SIP server and
                                                                                     PhotonEntry's intercoms use it); with no setting: shows it
+    carrier-set telnyx [--connection <name>] [--profile <name>] [--engine <ip>:<port>] < key
+                                                                                    Photon's Telnyx connection (docs/TELNYX.md): the API key on
+                                                                                    standard input, proved by reading the balance first, and the ids
+                                                                                    of Telnyx's IP connection and outbound profile found by name
+                                                                                    (default photonvox-live-a, made by engine/telnyx/telnyx_setup.py);
+                                                                                    then sealed. Again with a new key: the key rotated. Never printed
+    carrier-show [telnyx]                                                           the carrier as Platform shows it (no Telnyx call, no key)
+    carrier-clear telnyx --yes                                                      the connection removed; refused while a Telnyx number or a
+                                                                                    phone system's carrier override exists
+    carrier-number-adopt telnyx <+E.164>                                            a number already on the Telnyx account (and on our connection)
+                                                                                    recorded as Photon's stock: no order, nothing spent
+    set-own-gateway <instance name> <key> [<gateway id>] [--skip-engine-check]      the engine's own gateway (hand-built; PhotonVox never writes it)
+                                                                                    recorded under that key; the id defaults to the one
+                                                                                    engine/live/telnyx-gateway.sh makes; the engine is read once to
+                                                                                    prove it is there and enabled. Never changes the instance's routing
+    set-own-gateway <instance name> <key> --remove                                  the record removed, refused while any routing names the key
+    set-routing <organization id> telnyx [--dry-run]                                the phone system's outside calls and 911 through Telnyx, from
+                                                                                    the next publish; prints what still stops a publish (numbers,
+                                                                                    911 registrations). Never an adopted phone system or a demo
+    set-routing <organization id> clear                                             back to the instance's routes (from the next publish)
+    show-routing <organization id>                                                  the override (or the instance default) and what compiling finds
     gdms set < key-file                                                             Photon's GDMS connection from a key file on standard input
                                                                                     (docs/GDMS.md §3): sealed; prints only which names were present.
                                                                                     Without GDMS_ORG_ID, the one organization the account sees
@@ -175,6 +208,8 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 
 from app import audit, crypto, demo, devices
+from app.carrier import PROVIDER_CARRIERS, operate as carrier_operate, service as carrier_service
+from app.carrier.telnyx import TelnyxClient
 from app.config import settings
 from app.db import SystemSession
 from app.engine import domains, features, service, takeover
@@ -183,8 +218,9 @@ from app.gateway import hooks, registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.gdms import credentials as gdms_credentials
 from app.gdms.client import GdmsClient
-from app.models import (AppDevice, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, GatewayPush, HeldNumber,
-                        PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
+from app.models import (AppDevice, Base, CarrierRequest, EmergencyLocation, EmergencyNumber, Enrollment, EngineObject, EngineSecret, GatewayPush,
+                        HeldNumber, PairingCode, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, PhoneUserLink, Site, Tenant,
+                        utcnow)
 from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
 
 OPERATOR = "operator (app.manage)"
@@ -274,6 +310,18 @@ def _secret_line(stdin: Any, prompt: str) -> str:
     return stdin.readline().strip()
 
 
+def _options(args: List[str], defaults: Mapping[str, Optional[str]]) -> Dict[str, Optional[str]]:
+    """`--name value` pairs, each from `defaults` (its value when not given); anything else is refused."""
+    out = dict(defaults)
+    it = iter(args)
+    for flag in it:
+        value = next(it, None)
+        if flag not in defaults or value is None:
+            raise SystemExit(f"not an option: {flag!r} (allowed: {', '.join(defaults)}, each with a value)")
+        out[flag] = value
+    return out
+
+
 def _ps(s, tenant: str) -> PhoneSystem:
     ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(tenant))).scalar_one_or_none()
     if ps is None:
@@ -352,11 +400,69 @@ def _demo_remove(s, connect: service.Connect, make: gateway.Make = HttpGateway) 
     # and they must not come back with it.
     for model in (PhoneSystemVersion, EngineObject, EngineSecret, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
         s.execute(delete(model).where(model.phone_system_id == ps.id))
-    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation, HeldNumber):
+    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation):
         s.execute(delete(model).where(model.tenant_id == ps.tenant_id))
+    # The organization's numbers go, except those held through a carrier with an API (Telnyx): they cost money and are registered there. The carrier
+    # override (`phone_system_carrier`, keyed by the organization) is not touched either: the phone system built again for the organization uses it.
+    s.execute(delete(HeldNumber).where(HeldNumber.tenant_id == ps.tenant_id, HeldNumber.carrier.notin_(PROVIDER_CARRIERS)))
     out = {"removed": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed, "gateway": on_gateway}
     audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.removed", tenant_id=ps.tenant_id,
                  target_type="phone_system", target_id=ps.id, domain=ps.domain_name, instance=str(i.id), engine_rows_removed=removed)
+    s.delete(ps)
+    return out
+
+
+# What a reset forgets of a phone system, and what it keeps (`reset-phone-system`). Everything keyed by the phone system's id is derived from
+# its document or from what it wrote, and a new Start gets a new id; the organization's own things (sites, 911 addresses, numbers, the carrier
+# override: all keyed by the organization) are not touched.
+def _reset_phone_system(s, tenant: str, domain: str, connect: service.Connect, make: gateway.Make = HttpGateway) -> dict:
+    ps = _ps(s, tenant)
+    i, org = s.get(PbxInstance, ps.instance_id), s.get(Tenant, ps.tenant_id)
+    if ps.adoption is not None or org is None or org.demo or i.simulated or domain != ps.domain_name:
+        raise SystemExit("only a phone system PhotonVox built (not taken over, not the demo, not on a simulated engine), with its domain typed again")
+    _not_busy(s, ps)
+    phones = s.execute(select(Phone.id, Phone.state).where(Phone.phone_system_id == ps.id)).all()
+    queued = s.execute(select(Enrollment.id).where(Enrollment.phone_id.in_([p for p, _ in phones]), Enrollment.state != "done")).first() if phones else None
+    if queued is not None or any(state != "removed" for _, state in phones):
+        raise SystemExit("this phone system still has phones (or a phone being added or removed): remove its phones first")
+    on_gateway = None
+    if service.serves_apps(i):                  # the domain off the gateway first (its devices told to sign out). The phone system is forgotten
+        try:                                    # below, so nothing could take the domain off later: a gateway that cannot be told stops the reset
+            on_gateway = gateway.delete_phone_system(s, ps, i, gateway.client_for(i, make)) or "deleted"
+        except GatewayError as e:
+            raise SystemExit(f"the gateway could not be told ({e}); nothing was changed: try again when it answers") from None
+        if on_gateway != "deleted":
+            raise SystemExit(f"the gateway could not be told ({on_gateway}); nothing was changed: try again when it answers")
+    removed = service.remove(s, ps, i, connect) if ps.published_version or service.manifest(s, ps) else 0
+    ps.published_version, ps.status, ps.drift = None, "new", {}
+    hooks.unpublished(s, ps)                    # links end, devices are signed out, waiting codes are canceled
+    gone: Dict[str, int] = {}
+    # Every table that has a phone system id (versions, engine rows and secrets, app links, devices, codes, gateway pushes, monitor readings,
+    # password rotations, finished phone rows and their enrollments, GDMS records): read from the models, so one added later is not forgotten.
+    ids = [p for p, _ in phones]
+    if ids:
+        gone["enrollment"] = s.execute(delete(Enrollment).where(Enrollment.phone_id.in_(ids))).rowcount
+    for table in Base.metadata.sorted_tables:
+        if "phone_system_id" in table.c:
+            n = s.execute(delete(table).where(table.c.phone_system_id == ps.id)).rowcount
+            if n:
+                gone[table.name] = n
+    # 911 records. A number held through Telnyx has a mirror row (`EmergencyNumber`, carrier "telnyx") that every publish rebuilds from the
+    # number's own registration (`emergency.sync_provider_numbers`) and whose "confirmed" also depends on the phone system's carrier override:
+    # with no phone system it would claim a state nothing backs (and PhotonVox's alert mail reads unconfirmed rows), so those rows go; the number's
+    # registration itself (HeldNumber) stays and the next publish makes the mirror again. The rows of a carrier that is told by email (HTC) and the
+    # requests to it are NOT derived: they are what that carrier has on file (or was asked for), and `sync_numbers` compares the next publish
+    # with them; deleting them would make a new phone system ask the carrier to add numbers it already has and lose a request in flight.
+    gone["emergency_number"] = s.execute(delete(EmergencyNumber).where(EmergencyNumber.tenant_id == ps.tenant_id,
+                                                                       EmergencyNumber.carrier.in_(PROVIDER_CARRIERS))).rowcount
+    out = {"reset": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed, "gateway": on_gateway,
+           "removed": {k: v for k, v in sorted(gone.items()) if v},
+           "kept": {"held_numbers": len(s.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == ps.tenant_id)).all()),
+                    "emergency_locations": len(s.execute(select(EmergencyLocation.id).where(EmergencyLocation.tenant_id == ps.tenant_id)).all()),
+                    "carrier_override": s.get(PhoneSystemCarrier, ps.tenant_id) is not None}}
+    audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.reset", tenant_id=ps.tenant_id,
+                 target_type="phone_system", target_id=ps.id, domain=ps.domain_name, instance=str(i.id), engine_rows_removed=removed,
+                 gateway=on_gateway, rows_removed=out["removed"])
     s.delete(ps)
     return out
 
@@ -704,7 +810,7 @@ def _gdms(s, args: List[str], stdin: Any, out: Any, client_factory: Any, connect
 
 
 def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Connect = service.connect, agent=None, probe=None,
-         make: Optional[gateway.Make] = None, gdms_client=GdmsClient) -> int:
+         make: Optional[gateway.Make] = None, gdms_client=GdmsClient, telnyx_client=TelnyxClient) -> int:
     if not argv:
         out.write(__doc__ or "")
         return 2
@@ -1069,6 +1175,38 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             s.commit()
             json.dump({"unpublished": str(ps.id), "domain": ps.domain_name, "instance": i.name, "engine_rows_removed": removed,
                        "gateway": on_gateway}, out)
+        elif cmd == "reset-phone-system" and len(args) == 2:
+            res = _reset_phone_system(s, args[0], args[1], connect, make)
+            s.commit()
+            json.dump(res, out)
+        elif cmd == "carrier-set" and args[:1] == ["telnyx"]:
+            options = _options(args[1:], {"--connection": "photonvox-live-a", "--profile": "photonvox-live-a", "--engine": None})
+            key = _secret_line(stdin, "the Telnyx API v2 key: ")
+            json.dump(carrier_operate.carrier_set(s, key, options["--connection"], options["--profile"], options["--engine"], telnyx_client), out)
+        elif cmd == "carrier-show" and args in ([], ["telnyx"]):
+            json.dump(carrier_service.status(s), out, indent=1)
+        elif cmd == "carrier-clear" and args == ["telnyx", "--yes"]:
+            json.dump(carrier_operate.carrier_clear(s), out)
+        elif cmd == "carrier-number-adopt" and len(args) == 2 and args[0] == "telnyx":
+            json.dump(carrier_operate.adopt_number(s, args[1], telnyx_client), out)
+        elif cmd == "set-own-gateway" and len(args) >= 2:
+            flags = [a for a in args[2:] if a.startswith("--")]
+            rest = [a for a in args[2:] if not a.startswith("--")]
+            if set(flags) - {"--skip-engine-check", "--remove"} or len(rest) > 1 or ("--remove" in flags and (rest or "--skip-engine-check" in flags)):
+                raise SystemExit("set-own-gateway <instance> <key> [<gateway id>] [--skip-engine-check], or <instance> <key> --remove")
+            json.dump(carrier_operate.set_own_gateway(s, args[0], args[1], rest[0] if rest else None, "--skip-engine-check" in flags, "--remove" in flags,
+                                                      connect), out)
+        elif cmd == "set-routing" and len(args) in (2, 3) and args[1] in ("telnyx", "clear") and args[2:] in ([], ["--dry-run"]):
+            ps = _ps(s, args[0])
+            _not_busy(s, ps)
+            if args[1] == "clear":
+                if args[2:]:
+                    raise SystemExit("clear takes no options")
+                json.dump(carrier_operate.clear_routing(s, ps), out)
+            else:
+                json.dump(carrier_operate.set_routing(s, ps, args[1], bool(args[2:])), out, indent=1)
+        elif cmd == "show-routing" and len(args) == 1:
+            json.dump(carrier_operate.show_routing(s, _ps(s, args[0])), out, indent=1)
         elif cmd == "gdms":
             rc = _gdms(s, args, stdin, out, gdms_client, connect)
         elif cmd == "busy":

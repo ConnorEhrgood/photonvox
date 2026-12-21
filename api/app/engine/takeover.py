@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document
 from app.engine import compare, fusionpbx, importer, publish
+from app.carrier import PROVIDER_CARRIERS
 from app.models import EngineObject, HeldNumber, PbxInstance, PhoneSystem, Site, utcnow
 
 DENY = {
@@ -119,6 +120,8 @@ def adopt(db: Session, instance: PbxInstance, tenant_id: uuid.UUID, site_id: uui
         held = db.get(HeldNumber, number)
         if held is not None and held.tenant_id not in (None, tenant_id):
             raise TakeoverError(f"number …{number[-4:]} is assigned to another organization")
+        if held is not None and held.carrier in PROVIDER_CARRIERS:
+            raise TakeoverError(f"number …{number[-4:]} is held through Telnyx, and a phone system taken over in place keeps its own routes: take it out of the domain, or use a phone system built here")
         if held is None:
             db.add(HeldNumber(number=number, tenant_id=tenant_id, carrier="htc", note="adopted with its domain (decision 32)"))
         else:

@@ -9,7 +9,6 @@ describe('pages for later steps', () => {
   const pages: [string, () => React.ReactElement, string][] = [
     ['Templates', Soon.TemplatesPage, 'Step 3'],
     ['Audit log', Soon.AuditPage, 'Step 3'],
-    ['Upstreams', Soon.UpstreamsPage, 'Step 3'],
   ]
   it.each(pages)('%s says it is not built and when it comes', (name, Page, step) => {
     renderApp(<Page />, { routes: {} })

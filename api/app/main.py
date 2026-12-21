@@ -10,7 +10,8 @@ from sqlalchemy.exc import DataError
 
 from app.config import settings
 from app.db import engine, system_engine
-from app.routes import (alerts, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones,
+from app.carrier.service import CarrierError
+from app.routes import (alerts, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones,
                         platform, summary, tenants)
 
 problem = settings.production_safe()
@@ -25,6 +26,7 @@ app.include_router(phone_system.router)
 app.include_router(dashboard.router)
 app.include_router(alerts.router)
 app.include_router(platform.router)
+app.include_router(carriers.router)
 app.include_router(directory_notify.router)
 app.include_router(summary.router)
 app.include_router(monitor.router)
@@ -122,6 +124,12 @@ async def validation_failed(request: Request, exc: RequestValidationError):
 async def unstorable_value(request: Request, exc: DataError):
     """The database refused a value as malformed (a NUL character in text, a number that does not fit): the request's fault, a 422, not a 500."""
     return JSONResponse({"detail": "The request holds a value that can't be stored"}, status_code=422)
+
+
+@app.exception_handler(CarrierError)
+async def carrier_refused(request: Request, exc: CarrierError):
+    """A staff route's plain refusal about a carrier (app/carrier/service.py): {"detail": {"code", "detail", ...}}, like every platform route's."""
+    return JSONResponse({"detail": exc.body}, status_code=exc.status)
 
 
 @app.get("/healthz")

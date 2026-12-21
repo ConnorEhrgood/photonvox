@@ -146,3 +146,30 @@ class World:
 @pytest.fixture()
 def world(fake) -> World:
     return World(fake)
+
+
+# ---- Telnyx (docs/TELNYX.md): the fake account, and Photon's connection to it ----
+
+@pytest.fixture()
+def telnyx(monkeypatch):
+    """A fake Telnyx account: every client the app makes from the sealed key talks to it (tests/fake_telnyx.py); the order's waits are zero."""
+    from app.carrier import service
+    from tests.fake_telnyx import FakeTelnyx
+    fake = FakeTelnyx()
+    monkeypatch.setattr(service, "client_factory", fake.factory())
+    monkeypatch.setattr(service, "POLL_WAIT_S", 0)
+    return fake
+
+
+@pytest.fixture()
+def connected(telnyx):
+    """Photon's Telnyx connection, as `manage carrier-set telnyx` leaves it, sealed with the fake's key."""
+    from app import crypto
+    from app.models import CarrierConnection
+    from tests.fake_telnyx import CONNECTION_ID, CONNECTION_NAME, PROFILE_ID, PROFILE_NAME
+    with SystemSession() as s:
+        s.add(CarrierConnection(provider="telnyx", api_key_sealed=crypto.seal(telnyx.key), gateway_key="telnyx", connection_id=CONNECTION_ID,
+                                connection_name=CONNECTION_NAME, profile_id=PROFILE_ID, profile_name=PROFILE_NAME, engine_address="192.234.34.66",
+                                engine_port=5080))
+        s.commit()
+    return telnyx

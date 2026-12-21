@@ -52,7 +52,7 @@ def test_the_plan_and_the_rows_are_the_frozen_ones(name):
                                    + " (if it is meant: VOX_UPDATE_GOLDEN=1, and review the diff)")
 
 
-@pytest.mark.parametrize("name", [n for n in g.CASES if n != "hickory-shaped"])
+@pytest.mark.parametrize("name", [n for n in g.CASES if n not in ("hickory-shaped", "telnyx-office")])
 def test_the_frozen_documents_are_publishable(name):
     doc = PhoneSystem.model_validate(g._doc(name))
     assert problems(doc, g.VALID, apps=True) == []

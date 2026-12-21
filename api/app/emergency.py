@@ -17,8 +17,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import mail
+from app.carrier import PROVIDER_CARRIERS
 from app.config import settings
-from app.models import CarrierRequest, EmergencyLocation, EmergencyNumber, PhoneSystem, Tenant, utcnow
+from app.models import CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PhoneSystem, PhoneSystemCarrier, Tenant, utcnow
 
 log = logging.getLogger("photonvox.emergency")
 RETRY_FIRST_S, RETRY_MAX_S = 60.0, 3600.0
@@ -40,8 +41,13 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
     """Register every number of the published document at its site's emergency location; returns the carrier request made, if any."""
     locs = {(str(loc.site_id), loc.key): loc for loc in db.execute(
         select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()}
+    # Not a number held through a carrier with an API (Telnyx): it is registered through that carrier's API, never by an email. Every other number (no
+    # held row, or any other carrier's name) takes the default way, as it always did.
+    carriers = dict(db.execute(select(HeldNumber.number, HeldNumber.carrier).where(HeldNumber.number.in_(list(document.get("numbers", {}))))).all())
     desired: Dict[str, EmergencyLocation] = {}
     for number, n in document.get("numbers", {}).items():
+        if carriers.get(number) in PROVIDER_CARRIERS:
+            continue
         site = document["sites"][n["site"]]
         desired[number] = locs[(n["site"], site["emergency_location"])]       # the compiler refused any site without a validated location
     rows = {r.number: r for r in db.execute(select(EmergencyNumber).where(EmergencyNumber.tenant_id == ps.tenant_id)).scalars()}
@@ -54,6 +60,9 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
         if row is None and number in moved:
             row = moved[number]
             row.tenant_id, row.location_id, row.confirmed_location_id, row.request_id, row.status = ps.tenant_id, None, None, None, "unconfirmed"
+        if row is not None and row.carrier in PROVIDER_CARRIERS:
+            # The number moved here from a carrier with an API (Telnyx's registration is that carrier's, not this one's): it starts again here.
+            row.carrier, row.location_id, row.confirmed_location_id, row.confirmed_at, row.request_id, row.status = carrier, None, None, None, None, "unconfirmed"
         if row is None:
             row = EmergencyNumber(number=number, tenant_id=ps.tenant_id, carrier=carrier, status="unconfirmed")
             db.add(row)
@@ -66,8 +75,8 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
         row.status = "unconfirmed"
         items.append({"number": number, "action": "change" if row.confirmed_location_id else "add", "address": dict(loc.address)})
     for number, row in sorted(rows.items()):
-        if number in desired or (row.location_id is None and row.request_id is not None):
-            continue                                       # still held, or its removal already asked for
+        if row.carrier in PROVIDER_CARRIERS or number in desired or (row.location_id is None and row.request_id is not None):
+            continue                                       # a carrier with an API's, or still held, or its removal already asked for
         pending = db.get(CarrierRequest, row.request_id) if row.request_id else None
         if row.confirmed_location_id is None and (pending is None or pending.status == "open"):
             if pending is not None:                        # never sent: take it out of the request instead of asking twice
@@ -92,6 +101,57 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
     for row in db.execute(select(EmergencyNumber).where(EmergencyNumber.tenant_id == ps.tenant_id, EmergencyNumber.number.in_(asked))).scalars():
         row.request_id = req.id
     return req
+
+
+def _mirror(row: EmergencyNumber, h: HeldNumber, loc: Optional[EmergencyLocation], on_carrier: bool) -> None:
+    """The mirror row of a carrier-with-an-API number: `confirmed` only when the phone system has the carrier's override AND the number is registered at
+    the address the site has now (a hash of it) and in service, else `unconfirmed`."""
+    from app.carrier.e911 import address_hash       # (e911 reads address_line from here)
+    if loc is not None and on_carrier and h.state == "active" and h.e911_status == "registered" and h.e911_address_hash == address_hash(loc.address):
+        row.status, row.confirmed_location_id, row.confirmed_at = "confirmed", loc.id, h.e911_at
+    else:
+        row.status, row.confirmed_location_id, row.confirmed_at = "unconfirmed", None, None
+
+
+def sync_provider_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], provider: str = "telnyx") -> None:
+    """The organization's numbers held through a carrier with an API (Telnyx): each one's 911 record mirrors what the carrier has (the staff route
+    registered it: app/carrier/service.py), so the organization's emergency page is honest. No carrier request and no email: a number is
+    `confirmed` only when the phone system has the carrier's override AND the number is registered at the address its site has now, else `unconfirmed`.
+    Numbers of this provider the document no longer holds are forgotten."""
+    held = {h.number: h for h in db.execute(select(HeldNumber).where(HeldNumber.number.in_(list(document.get("numbers", {}))),
+                                                                     HeldNumber.carrier == provider)).scalars()}
+    locs = {(str(loc.site_id), loc.key): loc for loc in db.execute(
+        select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()}
+    override = db.get(PhoneSystemCarrier, ps.tenant_id)
+    on_carrier = override is not None and override.provider == provider
+    mine = {r.number: r for r in db.execute(select(EmergencyNumber).where(EmergencyNumber.tenant_id == ps.tenant_id,
+                                                                         EmergencyNumber.carrier == provider)).scalars()}
+    for number, n in sorted(document.get("numbers", {}).items()):
+        h = held.get(number)
+        if h is None:
+            continue
+        loc = locs[(n["site"], document["sites"][n["site"]]["emergency_location"])]
+        row = db.get(EmergencyNumber, number)
+        if row is None:
+            row = EmergencyNumber(number=number)
+            db.add(row)
+        row.tenant_id, row.carrier, row.location_id, row.request_id = ps.tenant_id, provider, loc.id, None
+        _mirror(row, h, loc, on_carrier)
+    for number, row in mine.items():
+        if number not in held:
+            db.delete(row)
+    db.flush()
+
+
+def refresh_provider_number(db: Session, h: HeldNumber) -> None:
+    """One carrier-with-an-API number's 911 status moved (registered, lost, failed, stale on a read: app/carrier/service.py): its mirror row, if a publish
+    made one, is brought to what the carrier has now, the same way `sync_provider_numbers` does, so the organization's emergency page never stays
+    `confirmed` for a registration the carrier no longer holds. A number no publish has mirrored has no row: nothing to refresh."""
+    row = db.get(EmergencyNumber, h.number)
+    if h.carrier not in PROVIDER_CARRIERS or row is None or row.carrier != h.carrier or row.tenant_id != h.tenant_id:
+        return
+    override = db.get(PhoneSystemCarrier, h.tenant_id)
+    _mirror(row, h, db.get(EmergencyLocation, row.location_id) if row.location_id else None, override is not None and override.provider == h.carrier)
 
 
 def compose(req: CarrierRequest, organization: str) -> Dict[str, str]:

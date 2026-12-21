@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from app import demo, manage
 from app.db import SystemSession
 from app.models import (AppDevice, AuditLog, CarrierRequest, EmergencyLocation, EmergencyNumber, EngineObject, GatewayPush, HeldNumber,
-                        PairingCode, PbxInstance, PhoneSystem, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
+                        PairingCode, PbxInstance, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, PhoneUserLink, Site, Tenant, utcnow)
 from tests.api import fpbx
 from tests.api.test_phone_system import FakeAgent
 
@@ -184,3 +184,16 @@ def test_remove_is_never_for_a_customer_or_a_live_engine(run, eng):
     with pytest.raises(SystemExit, match="only the demo"):
         run("demo", "remove")
     assert len(_rows(PhoneSystem)) == 1 and _count(eng) > 0
+
+
+def test_remove_keeps_the_organizations_carrier_override_and_its_telnyx_numbers(run, eng):
+    """The override is the organization's (keyed by it) and a Telnyx number costs money: removing the phone system takes neither."""
+    run("add-instance", "demo-sim", "vox-staging", f"sipp-upstream={GATEWAY}", "simulated", stdin=URL)
+    run("demo", "seed", "demo-sim")
+    with SystemSession() as s:
+        s.add_all([PhoneSystemCarrier(tenant_id=ORG, provider="telnyx", routing={"national": ["telnyx"]}, emergency_gateway="telnyx"),
+                   HeldNumber(number="+17243504845", tenant_id=ORG, carrier="telnyx", provider_ref="1")])
+        s.commit()
+    assert run("demo", "remove")[0] == 0
+    assert _rows(PhoneSystem) == [] and [n.number for n in _rows(HeldNumber)] == ["+17243504845"]
+    assert [c.tenant_id for c in _rows(PhoneSystemCarrier)] == [ORG]

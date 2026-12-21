@@ -3,6 +3,7 @@
 Now: keep the directory copy current (a periodic pull, so a lost notice delays a change and never loses it) and publish our role catalog to the
 directory; keep each engine's vox-gateway current (pushes first, every tick; the sweep every five minutes: docs/A1-PLAN.md §8.4); publish
 queued phone-system versions (with the post-publish check); look for hand edits on the engines; email open 911 address requests to carriers;
+finish Telnyx's orders and 911 registrations (a minute's sweep);
 add and remove phones in GDMS and keep their status (Step 4); and watch the monitor (its own service, `python -m app.monitor`, which collects
 the engines' status): staff are emailed when it stops (app/monitor/watchdog.py, every minute). Later steps add the fraud breaker.
 """
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app import emergency, sync
+from app.carrier import sweep as carrier_sweep
 from app.phones import enroll
 from app.config import settings
 from app.db import SystemSession
@@ -30,6 +32,7 @@ TICK_S = 15
 PUBLISH_RETRY_S = 600
 DRIFT_EVERY_S = 300
 GATEWAY_SWEEP_EVERY_S = 300
+CARRIER_SWEEP_EVERY_S = 60
 HEARTBEAT_FILE = os.environ.get("WORKER_HEARTBEAT_FILE", "/tmp/worker.ok")   # the container healthcheck reads its age
 
 
@@ -60,6 +63,9 @@ def engine_jobs(state: dict, now: float, connect: service.Connect = service.conn
         log.info("published %d version(s)", published)
         run_job("gateway registry", lambda db: gateway.push_due(db, make))
     run_job("carrier requests", emergency.send_open)
+    if now - state.get("carrier_sweep", float("-inf")) >= CARRIER_SWEEP_EVERY_S:       # Telnyx's orders and 911 registrations (docs/TELNYX.md)
+        state["carrier_sweep"] = now
+        run_job("carrier sweep", lambda db: carrier_sweep.run(db))
     # Phones (Step 4): enrollments whose time has come (a new user's publish, just above, lets its phone go on at once), then status.
     run_job("enrollment", lambda db: enroll.run_due(db, connect=connect))
     run_job("phone status", lambda db: enroll.refresh_status(db, connect=connect))

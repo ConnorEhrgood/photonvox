@@ -1,7 +1,7 @@
 """Migrations undo exactly what they add (docs/A1-PLAN.md §8.1, P2; docs/STEP5-PLAN.md WP4 and WP7; Step 4's 0017): from head, downgrading
 to the revision before 0016 leaves the schema 0015 made (0016 expands only: new tables and nullable columns), to the revision before 0015 the
 schema it made (0015 expands only), to the revision before 0017 the schema that made (0017 expands only: new tables), to the revision before 0018
-the schema 0016 made (0018 expands only: six columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), to the revision before 0020 the schema 0019 made (0020 expands only: two columns), to the revision before 0021 the schema 0020 made (0021 expands only: one column), to the revision before 0022 the schema 0021 made (0022 expands only: one column), to the revision before 0023 the schema 0022 made (0023 expands only: two columns, and widens `ck_app_device_wake` to allow `fcm`; the downgrade turns every pushed device back to `none`), `downgrade 0010` the
+the schema 0016 made (0018 expands only: six columns), to the revision before 0019 the schema 0018 made (0019 expands only: one table), to the revision before 0020 the schema 0019 made (0020 expands only: two columns), to the revision before 0021 the schema 0020 made (0021 expands only: one column), to the revision before 0022 the schema 0021 made (0022 expands only: one column), to the revision before 0023 the schema 0022 made (0023 expands only: two columns, and widens `ck_app_device_wake` to allow `fcm`; the downgrade turns every pushed device back to `none`), to the revision before 0024 the schema 0023 made (0024 expands only: two tables, fifteen columns on `held_number` and one on `phone_system_version`, three checks; the downgrade loses the carrier data), `downgrade 0010` the
 schema 0010 made (0011 expands only), and `upgrade head` brings back the same tables, columns, functions, grants and policies. These prove
 each migration's downgrade exact; they are not production's rollback path for one step once a later migration is applied: `downgrade 0010`
 now also drops 0017's, 0015's and 0016's tables, so A1's way back is its non-schema switches (A1-PLAN §16, "Kill switches"). Step 5's
@@ -28,6 +28,10 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0024": ({"carrier_connection", "phone_system_carrier"},
+             {("held_number", c) for c in ("provider_ref", "provider_order_ref", "state", "state_detail", "monthly_cents", "upfront_cents", "ordered_at",
+                                           "ordered_by_label", "e911_status", "e911_address_ref", "e911_location_id", "e911_address_hash", "e911_at",
+                                           "e911_detail", "checked_at")} | {("phone_system_version", "carrier")}, set()),
     "0011": ({"phone_user_link", "app_device", "pairing_code", "gateway_push"},
              {("pbx_instance", "gateway"), ("pbx_instance", "gateway_secret_sealed"), ("pbx_instance", "gateway_status")}, set()),
     "0017": ({"gdms_connection", "gdms_site", "gdms_sip_server", "gdms_sip_account", "phone", "enrollment"}, set(), set()),
@@ -46,7 +50,9 @@ ADDED = {
 }
 # A constraint a migration widened rather than added: (table, name) -> what the downgrade puts back, which differs from the schema at head by
 # this alone. 0023 allows `wake = 'fcm'` (0011 allowed only 'none').
-CHANGED = {"0023": {("app_device", "ck_app_device_wake")}}
+CHANGED = {"0023": {("app_device", "ck_app_device_wake")},
+           # 0024 added three checks on held_number (the downgrade drops them): not a widened rule, so they are listed to be left out of the comparison.
+           "0024": {("held_number", "ck_held_number_state"), ("held_number", "ck_held_number_e911_status"), ("held_number", "ck_held_number_e911_provider")}}
 # Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
 # merged). Whoever merges second sets down_revision to the head they find, whatever its number; a number taken twice is two heads.
 HELD_ELSEWHERE = {"0012", "0013", "0014"}
@@ -135,7 +141,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -164,6 +170,7 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
             assert {r for r in rows if (r[0], r[1]) not in changed} == kept, kind
         old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
         assert all("none" in d and "fcm" not in d for d in old.values()), old               # the old rule is back: `wake in ('none')`
+        assert not {c for c in changed if c[0] == "held_number"} & {(r[0], r[1]) for r in down["constraints"]}      # 0024's checks are gone
     finally:
         command.upgrade(_cfg(), "head")
         for e in (engine, system_engine, owner_engine):

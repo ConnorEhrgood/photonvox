@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
-import type { EmergencyState, ImportRow, Site, Template } from '../api/types'
+import type { CustomerNumber, EmergencyState, ImportRow, Site, Template } from '../api/types'
 import { ErrorText, Loading, Modal } from '../components/ui'
 import { useLoad } from '../lib/useLoad'
 
@@ -16,7 +16,7 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
   const base = `/tenants/${current!.id}`
   const sites = useLoad(() => api.get<Site[]>(`${base}/sites`), [api, base])
   const templates = useLoad(() => api.get<Template[]>(`${base}/phone-system/templates`), [api, base])
-  const assigned = useLoad(() => api.get<{ number: string }[]>(`${base}/numbers`), [api, base])
+  const assigned = useLoad(() => api.get<CustomerNumber[]>(`${base}/numbers`), [api, base])
   const [step, setStep] = useState(0)
   const [site, setSite] = useState('')
   const [address, setAddress] = useState(EMPTY)
@@ -88,6 +88,7 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
               {(assigned.data ?? []).map((n) => <option key={n.number} value={n.number}>{n.number}</option>)}
             </select>
           </div>
+          {assigned.data?.find((n) => n.number === number)?.e911 && <p className="ph-hint">{assigned.data.find((n) => n.number === number)!.e911!.text}</p>}
           {assigned.data?.length === 0 && <p className="ph-error">Photon has not assigned this customer any numbers yet: ask Photon for one (from stock or ported).</p>}
           <p className="ph-hint">One of this customer’s numbers. It is also the number a 911 call from the site shows, so the dispatcher can call back.</p>
           <fieldset className="ph-field">

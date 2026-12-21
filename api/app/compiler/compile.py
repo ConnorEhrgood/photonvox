@@ -11,12 +11,24 @@ tests, drift checks and "undo" possible.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import AbstractSet, Any, Dict, List, Mapping, Optional
+from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional
 
 from app.compiler import blocking, classes
 from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
 from app.document.validate import Problem, problems
+
+
+@dataclass(frozen=True)
+class CarrierGate:
+    """What a phone system on a carrier's own routes (Telnyx, docs/TELNYX.md) must prove before it publishes: built fresh from the database at each
+    compile (app/carrier/gate.py), so a lost or stale 911 registration blocks the next publish with the same plain sentence everywhere."""
+    provider: str                                        # "telnyx"
+    gateway_keys: FrozenSet[str]                         # the gateway keys the phone system's override uses
+    known_gateways: FrozenSet[str]                       # the instance's upstream keys and its own gateways' keys
+    held: FrozenSet[str]                                 # the numbers assigned to the organization that this provider holds, in service
+    registered: Mapping[str, str]                        # number -> hash of the address registered, for every number registered for 911
+    location_hashes: Mapping[str, Mapping[str, str]]     # site id -> emergency location key -> hash of its validated address
 
 
 @dataclass(frozen=True)
@@ -40,6 +52,17 @@ class Context:
     # The instance's engine serves the PhotonVox app (it has a gateway, docs/A1-PLAN.md §8.1). Until then every user's calls ring everywhere: a
     # dial string that reaches only the `apps` profile would reach no phone (A1 lands dormant, §1).
     apps: bool = False
+    # Set when the phone system uses a carrier's own routes (a `phone_system_carrier` row): the proofs the carrier needs (app/carrier/gate.py).
+    carrier_gate: Optional[CarrierGate] = None
+    # False when the context rebuilds a version that is ALREADY running (the drift check, the put-back after a failed publish): the carrier's proofs
+    # (the gate, and the rule below) are for what is about to be published, never for what already runs. The carrier's routes still apply.
+    enforce_carrier: bool = True
+    # The numbers of the organization held through a carrier with an API (Telnyx), whatever their state. Without a carrier gate (a phone system on the
+    # instance's own routes) none of them may be a caller ID or a 911 number: the instance's routes would send it out through another carrier.
+    provider_held: FrozenSet[str] = frozenset()
+    # The carrier override these routes are built from, as a version keeps it (`phone_system_version.carrier`), or None: read once with the rest of the
+    # context, so a publish stores exactly what it compiled (app/engine/service.py).
+    applied_carrier: Optional[Mapping[str, Any]] = None
 
 
 class CompileError(Exception):
@@ -71,6 +94,75 @@ def _send(ctx: Context, cls: str) -> str:
     return "$1" if gws and all(ctx.dial_formats.get(g) == "nanp10" for g in gws) else "+1$1"
 
 
+def _e911_reason(g: CarrierGate, number: str, site_hash: Optional[str]) -> Optional[str]:
+    """Why a 911 caller ID is not ready at this site, in the words staff and admins read; None when the carrier has it registered at the site's address."""
+    if number not in g.registered:
+        return (f"911 can't be published for this site yet: {number} is not registered for 911 at the site's 911 address with the carrier. "
+                "Photon staff register it (Platform, Number stock).")
+    if g.registered[number] != site_hash:
+        return f"911 can't be published for this site yet: the site's 911 address changed after {number} was registered; Photon staff must register it again."
+    return None
+
+
+def carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """What a carrier's own routes need beyond the document's own rules (docs/TELNYX.md): every caller ID one of the carrier's numbers, no
+    international calls, the gateway on the engine, and 911 published only from a number the carrier has registered at the site's address."""
+    g = ctx.carrier_gate
+    assert g is not None
+    out: List[Problem] = []
+    if ctx.adopted:
+        out.append(Problem("instance", "carrier_adopted", "An adopted phone system keeps its own routes; it can not use a carrier override."))
+    if not g.gateway_keys <= g.known_gateways:
+        out.append(Problem("instance", "carrier_gateway_missing",
+                           "This engine has no Telnyx gateway yet. Photon staff must add it before this phone system can publish."))
+    if doc.calling.international:
+        out.append(Problem("calling.international", "carrier_international", "International calling is not available on this carrier yet."))
+    not_ours = "Calls out use this carrier's numbers only. Pick one of the numbers Photon assigned from Telnyx."
+    for sid, site in sorted(doc.sites.items()):
+        if site.caller_id not in g.held:
+            out.append(Problem(f"sites.{sid}.caller_id", "caller_id_not_carrier", not_ours))
+        site_hash = g.location_hashes.get(sid, {}).get(site.emergency_location)
+        if site.emergency_number not in g.held:         # the 911 caller ID is an outside call's identity too: the carrier's own number, before its registration is looked at
+            out.append(Problem(f"sites.{sid}.emergency_number", "caller_id_not_carrier", not_ours))
+        elif reason := _e911_reason(g, site.emergency_number, site_hash):
+            out.append(Problem(f"sites.{sid}.emergency_number", "e911_not_registered", reason))
+        for uid, u in sorted(doc.users.items()):
+            if u.site != sid:
+                continue
+            if u.show == "direct" and u.direct_number and u.direct_number not in g.held:
+                out.append(Problem(f"users.{uid}.direct_number", "caller_id_not_carrier", not_ours))
+            if not u.caller_id or u.caller_id == site.emergency_number:
+                continue                                    # nothing of its own to prove (the site's emergency number is proven above)
+            if u.caller_id not in g.held:
+                out.append(Problem(f"users.{uid}.caller_id", "caller_id_not_carrier", not_ours))
+                continue
+            reason = _e911_reason(g, u.caller_id, site_hash)
+            if reason:
+                out.append(Problem(f"users.{uid}.caller_id", "e911_not_registered", reason))
+    return out
+
+
+def other_carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """A phone system on the instance's own routes may not use a number held through a carrier with an API (Telnyx) as a caller ID or as a 911 number:
+    its calls would go out through the other carrier. The gate has the same rule the other way (every caller ID must be the carrier's)."""
+    out: List[Problem] = []
+
+    def check(path: str, number: Optional[str]) -> None:
+        if number and number in ctx.provider_held:
+            out.append(Problem(path, "caller_id_other_carrier",
+                               f"{number} is a Telnyx number, and this phone system's calls do not go out through Telnyx. "
+                               "Pick another number, or ask Photon staff to switch the phone system to Telnyx."))
+
+    for sid, site in sorted(doc.sites.items()):
+        check(f"sites.{sid}.caller_id", site.caller_id)
+        check(f"sites.{sid}.emergency_number", site.emergency_number)
+    for uid, u in sorted(doc.users.items()):
+        check(f"users.{uid}.caller_id", u.caller_id)
+        if u.show == "direct":
+            check(f"users.{uid}.direct_number", u.direct_number)
+    return out
+
+
 def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
     found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
     protected = ctx.adopted and doc.protections is True      # the adopted domain's protections version: routes generated, 911 address validated
@@ -82,6 +174,10 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         raise CompileError([Problem("calling.blocking.allow", "premium_staff_only", "Only Photon staff can let premium numbers through.")])
     if not ctx.emergency_gateway or not ctx.upstreams.get("national"):
         raise CompileError([Problem("instance", "no_upstream", "This instance has no upstream for 911 or national calls; nothing can be published to it.")])
+    if ctx.enforce_carrier:
+        carrier = carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)
+        if carrier:
+            raise CompileError(carrier)
 
     allowed: List[str] = ["service"]
     if doc.calling.national:
@@ -180,6 +276,12 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         routes.append({"key": f"international-{code}", "locked": False, "pattern": _prefixed(classes.international_pattern(code), prefixes),
                        "requires": "international", "gateways": list(ctx.upstreams.get("international") or ctx.upstreams["national"]),
                        "caller_id": "caller_id_number", "send": ("+1$1" if len(code) == 4 else "+$1")})
+
+    if ctx.carrier_gate is not None:
+        # The carrier reads who is calling from P-Asserted-Identity: every route that goes only through its gateways says so (docs/TELNYX.md).
+        for r in routes:
+            if r.get("gateways") and all(gw in ctx.carrier_gate.gateway_keys for gw in r["gateways"]):
+                r["sip_cid_type"] = "pid"
 
     return {
         "domain": ctx.domain,

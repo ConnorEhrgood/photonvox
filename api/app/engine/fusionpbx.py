@@ -617,6 +617,9 @@ class _Builder:
                    ("set", f"continue_on_fail={CONTINUE_ON_FAIL}", False),
                    # The number to send is captured here: $1 means the matching condition's capture, and the bridges below sit in another one.
                    ("set", f"photonvox_dial={r['send']}", False)]
+        if r.get("sip_cid_type"):
+            # A carrier that reads the caller from P-Asserted-Identity (Telnyx, docs/TELNYX.md): only the plan of a route on its gateways says so.
+            actions.insert(5, ("set", f"sip_cid_type={r['sip_cid_type']}", False))
         bridges = [f"sofia/gateway/{self.t.gateways[g]}/${{photonvox_dial}}" for g in r["gateways"]]
         gws = ",".join(self.t.gateways[g] for g in r["gateways"])
         # The bridges sit behind a condition every real call passes (the variable is never set on one). The post-publish check's synthetic

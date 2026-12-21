@@ -240,6 +240,27 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
   Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
   (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
 
+## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
+
+For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and
+that must start from the Start button again. Run on the production API container as the other `manage` commands; each step is safe to run again.
+
+1. Its phones removed first, in the app (Remove on each card). The command refuses while any phone is still added or being added or removed, and
+   while a version is being published.
+2. `… manage unpublish <org> <domain>` then `… manage remove-domain <org>`: the phone system's rows and then its (now empty) domain off the engine.
+   Skip both and the domain stays on the engine, empty and harmless; `remove-domain` needs the phone system, so it cannot be run after step 3.
+3. `… manage reset-phone-system <org> <domain>` (the domain typed again). It takes the phone system off its engine as `unpublish` does (a no-op after
+   step 2), the domain off the gateway when the engine has one (the reset stops, changing nothing, if the gateway cannot be told), and then removes the
+   phone system from PhotonVox: versions, document, engine rows and passwords, app links, devices, pairing codes, gateway record, monitor readings, and
+   finished phone rows. It prints what went and what it kept, and audits `phone_system.reset`.
+4. The organization sees no phone system and the Start button. A new Start picks a new random domain; the first publish adds it to the engine.
+
+Kept, so nothing that costs money or took a person's time is redone: the organization and its sites, each site's validated 911 address, every number it
+holds (Telnyx's with their 911 registration), its carrier override (Telnyx's routes; no `set-routing` again), Photon's carrier connection, and the
+911 rows and requests of an email carrier (HTC: what that carrier has on file). Cleared: Telnyx's per-number 911 mirror rows (the next publish makes
+them again from the number's registration). Not touched: GDMS (a SIP server made there for the old domain stays; the reset makes no GDMS call). Undo:
+none for the phone system itself (the document is gone with it); `audit_log` keeps the record.
+
 ## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; NOTHING in it has been run). Connor's go for each
 
 Step 5 (the monitoring pane, alerts, the PhotonConsole feed) is merged on `lead` and ships with the next deploy of `main`. Its three
@@ -1467,6 +1488,10 @@ volume stays until it is removed on purpose).
 **Restore:** the nightly `vox-db.dump.enc` (decrypted with the backup key, which is on neither machine) into a fresh `db`:
 `pg_restore -U photonvox -d photonvox --no-owner --clean --if-exists`, then the `.env` from the encrypted secrets.
 (pg_dump warns about circular foreign keys in TimescaleDB's own catalog, as for PhotonConsole's dump; harmless.)
+
+## Telnyx (second carrier): see docs/TELNYX.md
+
+Migration 0024, `manage carrier-set telnyx`, `set-own-gateway`, `carrier-number-adopt` and `set-routing` put a phone system on Telnyx; nothing there is run by a deploy.
 
 ## Reaching the engines
 

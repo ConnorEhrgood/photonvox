@@ -13,7 +13,7 @@ import json
 import pathlib
 from typing import Any, Dict, Mapping, Optional
 
-from app.compiler.compile import Context, compile_plan
+from app.compiler.compile import CarrierGate, Context, compile_plan
 from app.document.model import PhoneSystem
 from app.engine import fusionpbx
 from app.engine.fusionpbx import Secret
@@ -35,6 +35,16 @@ CTX_EVERYTHING = Context(domain="k3x9q2.sip.photoninfra.xyz", timezones={S1: "Am
                          upstreams={"national": ["htc"], "toll_free": ["upstream-b", "htc"], "international": ["upstream-b", "htc"],
                                     "service": ["htc"]}, emergency_gateway="htc", validated_locations=VALID, apps=True, premium_allowed=False,
                          dial_formats={"upstream-b": "nanp10"})
+
+# A phone system on Telnyx's own routes (docs/TELNYX.md): the small office with no international calling, each site's emergency number held through
+# the carrier and registered at its site's address. Telnyx's gateway is the engine's own, hand-built one (engine/live/telnyx-gateway.sh's id).
+TELNYX_GATEWAYS = {**GATEWAYS, "telnyx": "30b9acea-fc2f-5621-bef1-a22cd9b70c0a"}
+TELNYX_HELD = frozenset({"+17245550100", "+17245550110", "+17245550123"})
+TELNYX_CTX = Context(domain="k3x9q2.sip.photoninfra.xyz", timezones={S1: "America/New_York", S2: "America/New_York"},
+                     upstreams={"national": ["telnyx"], "toll_free": ["telnyx"], "service": ["telnyx"]}, emergency_gateway="telnyx", validated_locations=VALID,
+                     apps=True, carrier_gate=CarrierGate(provider="telnyx", gateway_keys=frozenset({"telnyx"}), known_gateways=frozenset({"htc", "telnyx"}),
+                                                         held=TELNYX_HELD, registered={"+17245550100": "hash-main", "+17245550110": "hash-annex"},
+                                                         location_hashes={S1: {"loc-main": "hash-main"}, S2: {"loc-annex": "hash-annex"}}))
 
 # The Hickory-shaped domain: the takeover fixture's site, phone system id and gateway, and what a live church has by hand on some extensions.
 HICKORY_SITE = "5c0a0000-0000-4000-8000-0000000000a1"
@@ -91,13 +101,19 @@ def _doc(name: str) -> Dict[str, Any]:
 
 
 # case -> (the document's file, how it is compiled and built)
-CASES = ("small-office", "app-users", "everything", "hickory-shaped")
+CASES = ("small-office", "app-users", "everything", "hickory-shaped", "telnyx-office")
 
 
 def plan_and_build(name: str):
     if name == "hickory-shaped":
         doc = PhoneSystem.model_validate(_doc("hickory-shaped"))
         return compile_plan(doc, hickory_context(doc)), hickory_build(_doc("hickory-shaped"))
+    if name == "telnyx-office":
+        d = copy.deepcopy(_doc("small-office"))
+        d["calling"]["international"] = []                      # the carrier's profile is US only: the gate refuses an international country
+        doc = PhoneSystem.model_validate(d)
+        plan = compile_plan(doc, TELNYX_CTX)
+        return plan, fusionpbx.build(plan, fusionpbx.Target(PS, DOMAIN_UUID, TELNYX_GATEWAYS))
     sample = {"small-office": "small-office", "app-users": "app-users"}.get(name, name)
     doc = PhoneSystem.model_validate(_doc(sample))
     plan = compile_plan(doc, CTX_EVERYTHING if name == "everything" else CTX)

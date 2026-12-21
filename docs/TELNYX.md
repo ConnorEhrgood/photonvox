@@ -1,0 +1,101 @@
+# PhotonVox and Telnyx: numbers, 911 and outside calls (backend, written 2026-12-21)
+
+Telnyx is a second carrier beside Hickory (HTC). It has an API, so PhotonVox orders numbers, registers their 911 address and reads them back itself.
+Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on production or an engine until the lead runs the steps in "Going live".
+
+## What is where
+- **Key and connection:** `carrier_connection` (migration 0024), one row, the API key sealed, platform-only (the API's database role has no privilege on it).
+  Set with `manage carrier-set telnyx < key` (stdin only; proved by reading the balance first). No route takes the key.
+- **Telnyx's side** (connection `photonvox-live-a`, outbound profile, the engine's IP) is made by `engine/telnyx/telnyx_setup.py`; PhotonVox only finds them by name.
+- **Numbers:** `held_number` gains the carrier's id, an order state (ordering, active, failed, releasing), the price paid and the 911 state (none, provisioning,
+  registered, failed; "stale" is computed). Staff order in Platform, Number stock (`POST /platform/numbers/order`: staff only, at the price quoted, never twice).
+- **911:** `POST /platform/numbers/{n}/e911 {location_id}` makes Telnyx's address record from a validated emergency location, turns emergency on, and waits for
+  Telnyx to say `active` with that address. Registered means exactly that; a number whose site's address changed afterward reads "stale".
+- **A phone system on Telnyx:** `phone_system_carrier` (its own table, keyed by the ORGANIZATION so it survives the phone system being removed and built again;
+  the API role reads, never writes). `manage set-routing <org> telnyx`; `clear` goes back. The instance's own routes are untouched, so Hickory's phone systems
+  (HUEPC) cannot change. Each version keeps the override it was published under (`phone_system_version.carrier`): the drift check and the put-back after a
+  failed publish rebuild the RUNNING version from that, never from an override set since and not yet published.
+- **The gate:** `compile_plan` refuses a Telnyx phone system until every caller ID is one of its Telnyx numbers, no international calling is on, the engine has the
+  gateway, and each site's 911 number is registered at the site's address. Every route that checks a draft or publishes reports it, in the words the publish refusal shows.
+  The gate is for what is about to be published only (never the drift check, never the put-back). The other way round: a phone system WITHOUT the override
+  may not use a Telnyx number as a caller ID, 911 number or direct number (`caller_id_other_carrier`).
+- **The worker** (`app/carrier/sweep.py`, every minute) finishes orders and registrations left waiting, reads each registered number once an hour (a lost
+  registration is audited `number.e911_lost`, and only when two reads in a row say so), reads a number marked failed once an hour so it heals (audited), and fails
+  what waited 30 minutes. It never orders, releases or registers; it may set the connection of a number whose order completed. Its client asks each call once
+  (no retry inside a pass, 8 s a call) and starts no call after the pass's 45 seconds. A pass stops at the first answer that says Telnyx is down or the key
+  refused; after "not answering" the next passes do nothing for 5 minutes. While the connection holds the refused-key sentence the pass makes one call at most
+  every 5 minutes, a `GET /balance` with the key itself: when Telnyx accepts it the sentence is cleared and the pass goes on (`carrier-set` or Check clears it too).
+  Only a 401 or Telnyx's code 10009 says the key is refused; a 403 is that one call's refusal. A row that fails in a way of its own is logged by the exception's
+  type only, rolled back and skipped; a refusal about one row (a 4xx) still ages it (a waiting order or registration is failed after 30 minutes) and marks it read.
+  There is no staff alert for a refused key or a lost 911 registration yet: both are in the audit log (`number.e911_lost`) and on the Upstreams card only.
+
+## Rules
+- Orders spend Photon's money: staff only, the price re-checked, `ordering` committed before Telnyx is asked, the number is the primary key.
+- An order for a number the account already has is refused (`already_on_account`) unless `adopt: true` is sent; a number whose last order failed is refused
+  (`held_failed`: give it back, then order again).
+- Adopting a number the account already has (`adopt: true`, or `carrier-number-adopt`) never moves a live number: one with no connection is put on ours, one on
+  another connection is refused (`on_other_connection`). A demo organization is never given an ordered number (`demo_never_ordered`), and a phone system taken
+  over in place never takes a number held through Telnyx.
+- Giving a Telnyx number back (`DELETE /platform/numbers/{n}`) and turning its 911 off (`DELETE /platform/numbers/{n}/e911`) need `?confirm=<the number>`
+  (URL-encoded: `%2B1724...`); without it, 422 `confirm_required`. Hickory's numbers are unchanged. A number is "in use" (no 911 removal, no unassigning) when the
+  draft or the published version names it as an inbound number, a site's 911 number or caller ID, or a user's caller ID or direct number.
+- A registration at a new address is stored as `provisioning` and committed before Telnyx is asked to turn 911 on there, so a stored address and hash never
+  name a registration Telnyx does not hold while the row says `registered` (the gate refuses until Telnyx says `active` at that address). The organization's
+  emergency page (the `emergency_number` mirror) follows every move, and a read that finds the address stale.
+- A POST to Telnyx is never repeated by the client; an unknown outcome is read back, never re-sent.
+- 911 is never test-dialed. Telnyx's 933 is the test number. A demo organization or a simulated engine never registers a real address.
+- The key is in no log, error, audit row or response. Tests inject `tests/fake_telnyx.py`; a conftest guard fails any test that would reach the network.
+
+## Going live (the lead, with Connor's go; none of it is run by the build)
+Define these once in the shell on the runner (`VOX` is the one docs/DEPLOY.md uses); `manage <command>` below is short for
+`ssh prod "$VOX exec -T api python -m app.manage <command>"`:
+
+```bash
+VOX='cd /opt/photon/vox && docker compose -f docker-compose.yml -f docker-compose.prod.yml'
+HUEPC=<Hickory Church organization id>      # the organization that must not change
+OFFICE=<Photon office organization id>      # the first, and only, phone system that goes on Telnyx until the proof below passes
+```
+
+Hickory's phone systems never use the override, so nothing below changes them; the checks prove it. Run the two before and after every step marked (check):
+`ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` shows `changed`, `missing`, `extra`, `hand_built_changed` and `standard_changed` all `[]`, and
+`ssh prod "$VOX exec -T api python -m app.manage show $HUEPC"` shows state `ready`. Anything else: stop and look before going on.
+
+1. **Deploy** (check before and after): `scripts/deploy.sh` from a committed tree. Migration 0024 is applied by the one-shot `migrate` service the deploy starts
+   before the API (there is no separate `alembic upgrade` to run). Verify: `ssh prod "$VOX run --rm migrate alembic current"` shows `0024 (head)`. Nothing is on
+   Telnyx yet: no connection, no override, no number.
+2. **Connect** (check): `ssh prod "$VOX exec -T api python -m app.manage carrier-set telnyx --engine 192.234.34.66:5080" < ~/keys/telnyx.key`. The key comes from
+   the file, outside the quotes, so it is on no command line and in no history. It prints the balance and the ids, never the key. `manage carrier-show` then reads
+   the status (no call to Telnyx).
+3. **The engine's gateway:** `manage set-own-gateway live-a telnyx` (reads the engine once; the gateway itself is made by `engine/live/telnyx-gateway.sh`, on
+   the engine, by hand).
+4. **Adopt the number:** `manage carrier-number-adopt telnyx +17243504845` (no order, nothing spent; refused when the number is on another Telnyx connection).
+5. **Register 911, and wait** (Platform > Number stock, staff): assign the number to the Photon office organization, then "Register 911 address" at 57 East
+   Chestnut Street. Go on only when the row reads **Registered**: that is Telnyx saying `active` with that address (Check again every few minutes while it reads
+   "In progress"; "Failed" says why). A number that is not Registered stops every later publish, by design.
+6. **Prove it, by hand, with Connor there** (no script or tool ever dials 911 or 933): first one call out through the engine's `telnyx` gateway with a SIP capture
+   (`From` and `P-Asserted-Identity` show +17243504845); then **933**, Telnyx's test number, which reads back the number and the registered address. Do not go
+   on while either is wrong.
+7. **Route the Photon office through Telnyx, and publish it:** `manage set-routing $OFFICE telnyx --dry-run` (the problems it prints are what still stops a
+   publish; none may remain), then `manage set-routing $OFFICE telnyx`, then `manage publish $OFFICE "Telnyx"`. Only the Photon office organization is
+   switched. **Nobody publishes the organization between `set-routing` and the proof that follows** (the worker publishes queued versions too: queue nothing
+   else for it), and no customer organization gets `set-routing` until the proof passes.
+8. **Prove 911's forms on the published routes** (a phone of the Photon office, with Connor): **933**, **9933** and **\*67933** each reach Telnyx's test
+   recording (the `\*67` form re-enters the 911 route through FusionPBX's `call_privacy`, docs/ENGINE.md). Capture the SIP: see "Open proof items". If any is
+   wrong, `manage set-routing $OFFICE clear` and publish again puts the instance's routes back.
+9. (check) the Hickory checks again, and `manage show-routing $OFFICE` shows the override and no problems.
+
+## Open proof items
+- **Caller-ID privacy on 911 (not fixed in code, to be proved).** A caller dialing `*67933` or `*67911` goes through FusionPBX's `call_privacy` (privacy full)
+  and then re-enters the emergency route; nothing in PhotonVox's route undoes that privacy, so the Telnyx leg may carry `Privacy: id` and the 911 caller ID may
+  be hidden from the carrier. PhotonVox does not unset `privacy`, `origination_privacy` or `sip_h_Privacy` on the emergency route: that is not proved safe on
+  FreeSWITCH, and the Hickory-shaped output must stay byte-identical. Proof, in step 8: from a phone of the Photon office dial **933**, **\*67933** and
+  **9933**, with a SIP capture of the Telnyx leg: for each, does the INVITE carry `P-Asserted-Identity` with the number, and does it carry a `Privacy:` header?
+  If `*67933` carries `Privacy: id`, the fix is a decision (an `unset` and `sip_h_Privacy` set to `none` on the override route only, proved the same way),
+  and until then a customer whose phone system is on Telnyx can hide the caller ID of a 911 call by dialing `*67911`.
+- **No staff alert yet** for a refused key or a lost 911 registration (`number.e911_lost`): they are in the audit log and on the Upstreams card only.
+
+## Starting a customer's phone system over
+`manage reset-phone-system <org> <domain>` (docs/DEPLOY.md, "Starting over") removes the organization's phone system but keeps everything Telnyx-related: its
+held numbers and their 911 registrations (`held_number`), the carrier override (`phone_system_carrier`, keyed by the organization) and the connection. Only the
+per-number mirror rows (`emergency_number`, carrier telnyx) go, since every publish makes them again from the registration. The next Start and publish go
+out through Telnyx with no `set-routing` and no new 911 registration (an address changed meanwhile still reads "stale").

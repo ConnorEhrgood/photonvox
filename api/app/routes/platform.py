@@ -5,12 +5,13 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import audit, crypto, emergency
+from app.carrier import service as carrier_service
 from app.config import settings
 from app.engine import service, upstreams
 from app.db import SystemSession, get_db
@@ -18,7 +19,7 @@ from app.deps import Who, platform_admin
 from app.document.model import E164
 from app.netaddr import inside
 from app.models import (AlertMail, CarrierRequest, EmergencyLocation, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance,
-                        PhoneSystem, PhoneSystemVersion, SyncState, Tenant, utcnow)
+                        PhoneSystem, SyncState, Tenant, utcnow)
 from app.monitor import reads, watchdog
 from app.monitor.classify import MonitorSettings
 
@@ -403,32 +404,44 @@ def adopt_domain(instance_id: uuid.UUID, body: AdoptIn, who: Who = Depends(platf
 
 class NumberIn(BaseModel):
     tenant_id: Optional[uuid.UUID] = None      # None: Photon's stock
-    carrier: str = Field("htc", pattern=r"^[a-z0-9-]{1,40}$")
-    note: str = Field("", max_length=200)
+    # None: keep what the number has (a new number is HTC's, with no note). The Number stock page sends only the organization, so a Telnyx
+    # number assigned there must not turn into an HTC one.
+    carrier: Optional[str] = Field(None, pattern=r"^[a-z0-9-]{1,40}$")
+    note: Optional[str] = Field(None, max_length=200)
 
 
 @router.get("/numbers")
 def held_numbers(who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    rows = db.execute(select(HeldNumber, Tenant.name).outerjoin(Tenant, Tenant.id == HeldNumber.tenant_id).order_by(HeldNumber.number)).all()
-    return [{"number": n.number, "tenant_id": str(n.tenant_id) if n.tenant_id else None, "organization": name, "carrier": n.carrier, "note": n.note}
-            for n, name in rows]
+    return carrier_service.held_rows(db)
 
 
 @router.put("/numbers/{number}")
 def put_number(number: str, body: NumberIn, who: Who = Depends(platform_admin)) -> Dict[str, Any]:
-    """Add a number to Photon's stock, or assign it to an organization (or back to the stock). As the system: only staff assign numbers."""
+    """Add a number to Photon's stock, or assign it to an organization (or back to the stock). As the system: only staff assign numbers.
+    A Telnyx number is added by ordering it (POST /platform/numbers/order), and its carrier never changes."""
     if not re.fullmatch(E164, number):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_number", "detail": "A North American number in +1 form."})
     with SystemSession() as s:
         if body.tenant_id is not None and s.get(Tenant, body.tenant_id) is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_organization", "detail": "There is no such organization."})
-        n = s.get(HeldNumber, number) or HeldNumber(number=number)
+        n = s.get(HeldNumber, number)
+        if n is None:
+            if body.carrier == carrier_service.PROVIDER:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "carrier_by_order", "detail": "Telnyx numbers are added by ordering them."})
+            n = HeldNumber(number=number, carrier=body.carrier or "htc", note="")
+        elif body.carrier is not None and body.carrier != n.carrier:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "carrier_fixed", "detail": "A number's carrier does not change."})
         before = n.tenant_id
         if before is not None and before != body.tenant_id and _in_use(s, before, number):
             # (audit VOX-A-10) moved away while its organization still uses it, that organization's next publish would fail
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "in_use", "detail": "Its organization's phone system still uses this number "
                                 "(published or in the draft): take it out there first."})
-        n.tenant_id, n.carrier, n.note = body.tenant_id, body.carrier, body.note
+        if n.carrier == carrier_service.PROVIDER and n.e911_status != "none" and before != body.tenant_id:
+            # otherwise the number would keep a former organization's 911 address
+            raise HTTPException(status.HTTP_409_CONFLICT, {"code": "e911_registered", "detail": "Remove its 911 registration first."})
+        n.tenant_id = body.tenant_id
+        if body.note is not None:
+            n.note = body.note
         s.add(n)
         audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="platform", action="number.assigned", tenant_id=body.tenant_id or before,
                      target_type="number", target_id=number, before=str(before) if before else None, after=str(body.tenant_id) if body.tenant_id else None)
@@ -438,24 +451,20 @@ def put_number(number: str, body: NumberIn, who: Who = Depends(platform_admin)) 
 
 def _in_use(s: Session, tenant_id: uuid.UUID, number: str) -> bool:
     """Whether the organization's draft or published version names the number."""
-    ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tenant_id)).scalar_one_or_none()
-    if ps is None:
-        return False
-    docs = [ps.draft or {}]
-    if ps.published_version is not None:
-        live = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
-                                                          PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none()
-        docs.append(live.document if live else {})
-    return any(number in (d.get("numbers") or {}) for d in docs)
+    return carrier_service.in_use(s, tenant_id, number)
 
 
 @router.delete("/numbers/{number}", status_code=204)
-def release_number(number: str, who: Who = Depends(platform_admin)) -> None:
-    """Give a number back to the carrier: only once it is assigned to no organization."""
+def release_number(number: str, confirm: Optional[str] = Query(None, max_length=20), who: Who = Depends(platform_admin)) -> None:
+    """Give a number back to the carrier: only once it is assigned to no organization. HTC's: the record only (Hickory is told by hand). A
+    Telnyx number is released at Telnyx first (irreversible; the one-time cost is not refunded), and only with `?confirm=<the number>`."""
     with SystemSession() as s:
         n = s.get(HeldNumber, number)
         if n is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+        if n.carrier == carrier_service.PROVIDER:
+            carrier_service.release_number(s, carrier_service.Actor(who.id, who.label), number, confirm)
+            return
         if n.tenant_id is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "assigned", "detail": "Unassign it from its organization first."})
         s.delete(n)

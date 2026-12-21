@@ -49,6 +49,10 @@ CRITICAL = [
     "app/tokens.py",            # which organization an integration token reads, and that a token of one scope never opens another's routes (WP10)
     "app/monitor/feed.py",      # what PhotonConsole records of an organization's phones: nulls never false or zero, its point keys kept (WP10)
     "app/routes/console.py",    # the PhotonConsole feed: one organization's stored readings only, its timezone, the throttle (WP10)
+    "app/carrier/telnyx.py",    # Telnyx's client: what is retried (never a POST), the sentence each failure becomes, the key in no message, "registered" (docs/TELNYX.md)
+    "app/carrier/e911.py",      # the same 911 address however typed, a registered number's address changed ("stale"), what staff and customers are told
+    "app/carrier/gate.py",      # the proofs a Telnyx phone system's publish needs, read fresh from the database at each compile
+    "app/carrier/service.py",   # ordering (money: once, at the price quoted), registering 911, releasing; every refusal in plain words
 ]
 
 data = json.load(open(sys.argv[1]))["files"]

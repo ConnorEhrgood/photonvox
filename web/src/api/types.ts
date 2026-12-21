@@ -490,3 +490,32 @@ export interface CallPreview {
   problems: Problem[]; notes: Problem[]; view?: CallPerson; layer?: CallLayer
   replaces?: { user: string; name: string; extension: string; was: string }[]
 }
+
+// ---- Carriers: Telnyx numbers, 911 registration and the Upstreams page (docs/TELNYX.md; Photon staff only except CustomerNumber) ----
+
+/** A number's 911 state with the carrier. `stale`: registered, but the site's 911 address changed afterwards. */
+export type E911Status = 'none' | 'provisioning' | 'registered' | 'failed' | 'stale'
+export interface E911Info { status: E911Status; detail: string; location_id: string | null; address_line: string | null; at: string | null }
+/** A row of Photon's number stock. The carrier fields are absent on an API that only knows HTC numbers. */
+export interface HeldNumber {
+  number: string; tenant_id: string | null; organization: string | null; carrier: string; note: string
+  state?: 'ordering' | 'active' | 'failed' | 'releasing'; state_detail?: string; provider?: 'telnyx' | null
+  monthly_cents?: number | null; upfront_cents?: number | null; ordered_at?: string | null; e911?: E911Info | null
+}
+export interface CarrierStatus {
+  provider: 'telnyx'; connected: boolean; gateway_key: string; connection_id: string | null; connection_name: string | null
+  profile_id: string | null; profile_name: string | null; engine: { address: string; port: number } | null
+  balance: { balance: string; available_credit: string; currency: string } | null; checked_at: string | null; last_error: string
+  numbers: { active: number; ordering: number; e911_registered: number }; instances: { name: string; gateway_present: boolean }[]
+}
+export interface NumberSearchResult {
+  number: string; type: 'local' | 'toll_free'; city: string; state: string; monthly_cents: number; upfront_cents: number; currency: string; e911_capable: boolean | null
+}
+export interface NumberSearch { results: NumberSearchResult[]; searched_at: string }
+export interface OrderResult { number: string; state: 'active' | 'ordering' | 'failed' | 'releasing'; tenant_id: string | null; monthly_cents: number; upfront_cents: number; adopted: boolean }
+export interface E911Location { id: string; site_name: string; key: string; address_line: string }
+/** What an organization sees of its own numbers (never carrier ids or prices). */
+export interface CustomerNumber {
+  number: string; carrier?: string; carrier_label?: string
+  e911?: { state: 'registered' | 'in_progress' | 'needs_attention' | 'not_set_up'; text: string } | null
+}

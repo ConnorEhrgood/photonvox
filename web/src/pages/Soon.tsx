@@ -15,12 +15,6 @@ export const AuditPage = () => (
   </NotYet>
 )
 
-export const UpstreamsPage = () => (
-  <NotYet as="h2" title="Upstreams" arrives="Step 3: the builder">
-    <p>PhotonVox Trunking’s upstreams (Hickory Telephone first), their order per call class, and their state on each instance.</p>
-  </NotYet>
-)
-
 export const GdmsPage = () => (
   <NotYet as="h2" title="GDMS" badge="Not connected yet" arrives="Step 4: GDMS and barcode enrollment">
     <p>The connection to Grandstream’s device management: the API’s health, the site tree, the model templates in use.</p>

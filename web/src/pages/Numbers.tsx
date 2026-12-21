@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useAuth } from '../auth/AuthContext'
 import { useTenant } from '../auth/TenantContext'
 import { useLoad } from '../lib/useLoad'
-import type { Draft, DraftNumber } from '../api/types'
+import type { CustomerNumber, Draft, DraftNumber } from '../api/types'
 import { TargetPicker, targetText, targetValue, toTarget, useDraft, useSiteNames } from '../components/draft'
 import { ErrorText, Loading, Modal, PageHeader } from '../components/ui'
 
@@ -68,7 +68,7 @@ function NumberForm({ draft, names, number, saving, error, onClose, onSave, onRe
   const sites = Object.keys(draft.sites ?? {})
   const { api } = useAuth()
   const { current } = useTenant()
-  const assigned = useLoad(() => api.get<{ number: string }[]>(`/tenants/${current!.id}/numbers`), [api, current?.id])
+  const assigned = useLoad(() => api.get<CustomerNumber[]>(`/tenants/${current!.id}/numbers`), [api, current?.id])
   const free = (assigned.data ?? []).map((n) => n.number).filter((n) => n === number || !draft.numbers?.[n])
   const [num, setNum] = useState(number)
   const [site, setSite] = useState(was?.site ?? sites[0])
@@ -86,6 +86,7 @@ function NumberForm({ draft, names, number, saving, error, onClose, onSave, onRe
           <option value="">Choose…</option>
           {free.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
+        {assigned.data?.find((n) => n.number === num)?.e911 && <small className="ph-hint">{assigned.data.find((n) => n.number === num)!.e911!.text}</small>}
         {assigned.data && free.length === 0 && <small className="ph-hint">Every number Photon has assigned to this customer is in use. Ask Photon for another.</small>}
       </div>
       <div className="ph-field">

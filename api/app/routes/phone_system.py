@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import audit
+from app.carrier import service as carrier_service
 from app.compiler.compile import CompileError, compile_plan
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
@@ -22,7 +23,7 @@ from app.document import calls, clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import notes, problems
 from app.engine import service
-from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
+from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
@@ -693,7 +694,7 @@ def _request(r: CarrierRequest) -> Dict[str, Any]:
 
 
 @router.get("/numbers")
-def assigned_numbers(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> List[Dict[str, str]]:
-    """The numbers Photon has assigned to this organization: the only ones its phone system may use (review C2)."""
-    return [{"number": n.number, "carrier": n.carrier} for n in
-            db.execute(select(HeldNumber).where(HeldNumber.tenant_id == ctx.tenant_id).order_by(HeldNumber.number)).scalars()]
+def assigned_numbers(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    """The numbers Photon has assigned to this organization: the only ones its phone system may use (review C2). Each with its carrier's name and,
+    for a Telnyx number, where its 911 stands in plain words (never a carrier id or a price)."""
+    return carrier_service.customer_rows(db, ctx.tenant_id)

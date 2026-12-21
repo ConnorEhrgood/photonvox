@@ -39,7 +39,10 @@ from app.phones import rules
 from app.engine.agent import Agent, HttpAgent, MonitorAgent, NoAgentError, ReadAgent
 from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
-from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, SpeechAudio, Tenant, utcnow)
+from app.carrier import PROVIDER_CARRIERS
+from app.carrier.gate import carrier_gate
+from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
+                        SpeechAudio, Tenant, utcnow)
 
 Connect = Callable[[PbxInstance], Tuple[Engine, Agent]]
 log = logging.getLogger("photonvox.publish")
@@ -298,18 +301,38 @@ def serves_apps(instance: PbxInstance) -> bool:
     return bool(instance.gateway)
 
 
-def context(db: Session, ps: PhoneSystem, instance: PbxInstance) -> Context:
+def applied_carrier(override: Optional[PhoneSystemCarrier]) -> Optional[Dict[str, Any]]:
+    """The carrier override as a version keeps it (`phone_system_version.carrier`): what its routes were built from."""
+    if override is None:
+        return None
+    return {"provider": override.provider, "routing": {k: list(v) for k, v in override.routing.items()}, "emergency_gateway": override.emergency_gateway}
+
+
+def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: bool = True, running: Optional[PhoneSystemVersion] = None) -> Context:
     """What the compiler needs from outside the document: the sites' time zones (the directory copy), the validated emergency locations, the
-    instance's upstreams in Photon's order and 911's upstream, and whether its engine serves the PhotonVox app."""
+    instance's upstreams in Photon's order and 911's upstream, and whether its engine serves the PhotonVox app.
+
+    The carrier's proofs (the gate) are for what is about to be published, never for a version that already runs: a caller that rebuilds a RUNNING
+    version (the drift check, the put-back after a failed publish) passes `enforce_gate=False` and `running=` that version, and then gets the routes the
+    version was published under (`running.carrier`), not the override as it is now (it may not be published yet, or may have been cleared)."""
+    held = db.execute(select(HeldNumber.number, HeldNumber.carrier).where(HeldNumber.tenant_id == ps.tenant_id)).all()
     sites = db.execute(select(Site).where(Site.tenant_id == ps.tenant_id)).scalars().all()
     locs = db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ps.tenant_id, EmergencyLocation.status == "validated")).scalars()
     validated: Dict[str, set] = {}
     for loc in locs:
         validated.setdefault(str(loc.site_id), set()).add(loc.key)
-    assigned = set(db.execute(select(HeldNumber.number).where(HeldNumber.tenant_id == ps.tenant_id)).scalars())
-    return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=dict(instance.routing or {}),
-                   emergency_gateway=instance.emergency_upstream, validated_locations=validated, assigned_numbers=assigned,
-                   adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance))
+    assigned = {n for n, _ in held}
+    routing, emergency, gate = dict(instance.routing or {}), instance.emergency_upstream, None
+    override = db.get(PhoneSystemCarrier, ps.tenant_id) if running is None else None
+    applied = applied_carrier(override) if running is None else running.carrier
+    if applied is not None:
+        # This phone system goes out through a carrier's own routes (docs/TELNYX.md): its gateways and 911's, and the proofs that carrier needs.
+        routing, emergency = {k: list(v) for k, v in applied["routing"].items()}, applied["emergency_gateway"]
+        gate = carrier_gate(db, ps, instance, applied)
+    return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=routing,
+                   emergency_gateway=emergency, validated_locations=validated, assigned_numbers=assigned,
+                   adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance), carrier_gate=gate,
+                   applied_carrier=applied, enforce_carrier=enforce_gate and running is None, provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
 
 
 def get_speech() -> Optional[Speech]:
@@ -458,10 +481,12 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         # Never a demo on a live engine, never a customer on a simulated one (docs/DEMO.md): refused before anything is compiled or connected.
         return _fail(db, ps, v, "not publishable: a demo organization is published only to a simulated engine, and a simulated engine takes only "
                      "demo organizations", None)
+    ctx = context(db, ps, instance)
     try:
-        plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance))
+        plan = compile_plan(Document.model_validate(v.document), ctx)
     except CompileError as e:
         return _fail(db, ps, v, f"not publishable: {e}", None)
+    v.carrier = ctx.applied_carrier        # the override this very compile used (read once): what this version's routes are built from, and what the drift check rebuilds from
     refused = dropped_refusal(db, ps, Document.model_validate(v.document), connect, instance)
     if refused:
         return _fail(db, ps, v, f"not publishable: {refused[2]}", None)
@@ -509,7 +534,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     v.state, v.published_at = "ready", utcnow()
     ps.published_version, ps.status, ps.drift = v.number, "ready", {}
     _app_devices(db, ps, v, users)
-    from app.emergency import sync_numbers     # 911 registrations follow what is published (decision 31)
+    from app.emergency import sync_numbers, sync_provider_numbers     # 911 registrations follow what is published (decision 31)
     try:
         if plan.get("adopted"):
             raise _Kept()           # an adopted domain's 911 stays hand-built: no registrations or carrier requests until the protections version
@@ -517,6 +542,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
             raise _Kept()           # a demo's numbers are fictional: never registered, never sent to a carrier (docs/DEMO.md; audit DEMO-1)
         with db.begin_nested():
             sync_numbers(db, ps, v.document)
+            sync_provider_numbers(db, ps, v.document)
     except _Kept:
         pass
     except Exception:  # noqa: BLE001 - the engine is published; a 911 bookkeeping error must not leave it "publishing"
@@ -565,7 +591,8 @@ def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engin
     if engine is not None:
         instance = db.get(PbxInstance, ps.instance_id)
         try:
-            plan = compile_plan(Document.model_validate(previous.document), context(db, ps, instance)) if previous else None
+            plan = (compile_plan(Document.model_validate(previous.document), context(db, ps, instance, enforce_gate=False, running=previous))
+                    if previous else None)
             _write(db, ps, instance, plan, *engine)
             restored = f"version {previous.number} restored" if previous else "removed what it had written"
         except Exception as e:  # noqa: BLE001
@@ -852,7 +879,7 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
     dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
     instance = db.get(PbxInstance, ps.instance_id)
-    plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance))
+    plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance, enforce_gate=False, running=v))
     b = fusionpbx.build(plan, target(ps, instance, get_speech() is not None))     # the running version as built, without put-backs (publish.with_managed): those belong to the next publish
     eng, _agent = connect(instance)
     try:
@@ -876,8 +903,15 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
 
 
 def check_all_drift(db: Session, connect: Connect = connect) -> int:
+    """Check every running phone system; returns how many were checked. One that fails (its engine down, a version that no longer compiles) is
+    logged and skipped, never allowed to stop the checks of the phone systems after it."""
     n = 0
     for ps in db.execute(select(PhoneSystem).where(PhoneSystem.status.in_(("ready", "changed")))).scalars().all():
-        check_drift(db, ps, connect)
-        n += 1
+        pid = ps.id
+        try:
+            check_drift(db, ps, connect)
+            n += 1
+        except Exception as e:  # noqa: BLE001 - one phone system's failure must not skip the others
+            db.rollback()
+            log.warning("drift check of %s failed: %s: %s", pid, type(e).__name__, e)
     return n

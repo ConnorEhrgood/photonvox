@@ -25,8 +25,9 @@ import { PlatformOrganizationsPage } from './pages/Platform'
 import { SitesPage } from './pages/Sites'
 import {
   AuditPage, GdmsPage,
-  TemplatesPage, UpstreamsPage,
+  TemplatesPage,
 } from './pages/Soon'
+import { UpstreamsPage } from './pages/Upstreams'
 import { ConsolePage } from './pages/Console'
 import { InstancesPage } from './pages/Instances'
 import { AlertsPage } from './pages/Alerts'

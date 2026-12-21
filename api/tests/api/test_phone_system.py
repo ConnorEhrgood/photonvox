@@ -652,7 +652,10 @@ def test_the_provider_is_google_when_a_key_is_set(monkeypatch):
 # ---- security review fixes (2026-11-13) ----
 
 def test_only_photon_staff_assign_numbers_and_a_document_may_use_only_its_organizations(client, world, built):
-    assert client.get(f"/tenants/{world.a}/numbers", headers=auth("tech")).json() == [{"number": MAIN, "carrier": "htc"}, {"number": "+17245550111", "carrier": "htc"}]
+    mine = client.get(f"/tenants/{world.a}/numbers", headers=auth("tech")).json()
+    # (docs/TELNYX.md: each number also names its carrier and, for Telnyx's, where 911 stands; an HTC number has no 911 state of PhotonVox's own)
+    assert [{"number": n["number"], "carrier": n["carrier"]} for n in mine] == [{"number": MAIN, "carrier": "htc"}, {"number": "+17245550111", "carrier": "htc"}]
+    assert [(n["carrier_label"], n["e911"]) for n in mine] == [("Hickory Telephone", None)] * 2
     assert client.put("/platform/numbers/+17245550199", headers=auth("tech"), json={"tenant_id": world.a}).status_code == 403
     assert client.put("/platform/numbers/7245550199", headers=auth("staff"), json={}).status_code == 422
     assert client.put("/platform/numbers/+17245550199", headers=auth("staff"), json={"tenant_id": world.b}).status_code == 200
