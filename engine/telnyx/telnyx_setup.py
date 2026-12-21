@@ -6,6 +6,8 @@
                                                          limited to the US, a call limit), an IP connection that sends the engine its calls
                                                          as +E.164 over UDP from the US region, and the engine's public IP and SIP port on it
     engine/telnyx/telnyx_setup.py search <area code>     read only: available local numbers with their prices
+    engine/telnyx/telnyx_setup.py order <+E.164> --yes   ORDER one number (this spends money: the upfront price, then a monthly one) and put it on
+                                                         the connection; without --yes it only says what it would do
 
 The key is read from a file (default ~/keys/telnyx.key, mode 600) and is never printed or put on a command line. Everything is found by
 NAME, so a second run changes nothing. Nothing here orders or releases a number and nothing touches an engine: those are separate steps.
@@ -126,6 +128,38 @@ def ensure_ip(key: str, apply: bool, connection_id: Optional[str], address: str,
     print(f"IP {address}:{port}: registered on the connection (id {ip['id']})")
 
 
+def order(key: str, number: str, yes: bool) -> int:
+    import re
+    import time
+    if not re.fullmatch(r"\+1[2-9][0-9]{9}", number):
+        raise TelnyxError("order takes a US number in +E.164, for example +17243504845")
+    conn = find_by_name(key, "/ip_connections", "connection_name", CONNECTION_NAME)
+    if not conn:
+        raise TelnyxError("run apply first: there is no IP connection to put the number on")
+    d = call(key, "GET", "/available_phone_numbers", query={"filter[phone_number][contains]": number[2:], "filter[country_code]": "US", "filter[limit]": "5"})
+    found = [n for n in d.get("data", []) if n["phone_number"] == number]
+    if not found:
+        raise TelnyxError(f"{number} is not available any more")
+    c = found[0].get("cost_information") or {}
+    print(f"{number}: upfront {c.get('upfront_cost')} {c.get('currency')}, monthly {c.get('monthly_cost')}; it goes on connection {conn['id']}")
+    if not yes:
+        print("not ordered (add --yes to place the order)")
+        return 0
+    o = call(key, "POST", "/number_orders", {"phone_numbers": [{"phone_number": number}], "connection_id": conn["id"]})["data"]
+    print(f"order {o['id']}: {o.get('status')}")
+    for _ in range(20):
+        time.sleep(3)
+        o = call(key, "GET", f"/number_orders/{o['id']}")["data"]
+        if o.get("status") in ("success", "failure"):
+            break
+    print(f"order {o['id']}: {o.get('status')}")
+    mine = call(key, "GET", "/phone_numbers", query={"filter[phone_number]": number})
+    for n in mine.get("data", []):
+        print(f"on the account: {n['phone_number']} id {n['id']} status {n.get('status')} connection {n.get('connection_id')} "
+              f"emergency enabled {n.get('emergency_enabled')}")
+    return 0 if o.get("status") == "success" else 1
+
+
 def numbers(key: str) -> List[str]:
     d = call(key, "GET", "/phone_numbers", query={"page[size]": "100"})
     return [f"{n['phone_number']} ({n.get('status')}, connection {n.get('connection_id')})" for n in d.get("data", [])]
@@ -133,8 +167,9 @@ def numbers(key: str) -> List[str]:
 
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("check", "apply", "search"))
-    ap.add_argument("area_code", nargs="?")
+    ap.add_argument("command", choices=("check", "apply", "search", "order"))
+    ap.add_argument("area_code", nargs="?", help="search: a 3-digit area code; order: the number in +E.164")
+    ap.add_argument("--yes", action="store_true", help="order: really place the order")
     ap.add_argument("--key-file", default="~/keys/telnyx.key")
     ap.add_argument("--engine-ip", default="192.234.34.66", help="the engine's public IPv4 address (what Telnyx sees our SIP from)")
     ap.add_argument("--engine-port", type=int, default=5080, help="where the engine takes Telnyx's inbound INVITEs (the external profile)")
@@ -154,6 +189,8 @@ def main(argv: List[str]) -> int:
                 ri = (n.get("region_information") or [{}])[0].get("region_name", "")
                 print(f"{n['phone_number']}  {ri:<18} upfront {c.get('upfront_cost')} monthly {c.get('monthly_cost')} {c.get('currency')}")
             return 0
+        if a.command == "order":
+            return order(key, a.area_code or "", a.yes)
         bal = call(key, "GET", "/balance")["data"]
         print(f"balance {bal.get('balance')} {bal.get('currency')} (available credit {bal.get('available_credit')})")
         apply = a.command == "apply"
