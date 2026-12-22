@@ -161,14 +161,14 @@ isEmergencyNumber(number: string): Promise<boolean>   // TelephonyManager (API 2
 openDialer(number: string): Promise<void>             // ACTION_DIAL only, never ACTION_CALL
 getModel(): Promise<string>
 getOsVersion(): Promise<string>
-getAppVersion(): Promise<string>
+getAppVersion(): Promise<string>      // '0.1.0+<commit>'
 requestUnlock(): Promise<boolean>   // true when the keyguard is not showing or the person unlocks it (section 12)
 randomBytes(count: number): Promise<string>   // 16..64 bytes from SecureRandom, base64url; else rejects invalid_count (the PhotonID sign-in's PKCE)
 openBrowser(url: string): Promise<void>       // ACTION_VIEW, BROWSABLE; only an https page on the PhotonID issuer's host (A3-SIGNIN.md); invalid_url, no_browser, browser_blocked
 ```
 Kotlin: `getCellularState(promise)`, `isEmergencyNumber(number: String, promise)`, `openDialer(number: String, promise)`, `getModel(promise)`,
 `getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`, `randomBytes(count: Int, promise)`, `openBrowser(url: String, promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
-is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, oidcIssuer, oidcClientId, oidcProject}` from BuildConfig, and works in
+is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, commit, oidcIssuer, oidcClientId, oidcProject}` from BuildConfig, and works in
 the M0 stub. `adapters.ts` `routeDeviceState(cell, osSaysEmergency?)` makes the calling package's `DeviceState` (`power_off` reads `radio_off`;
 an unknown SIM reads `absent`, which never blocks a handoff).
 
@@ -212,8 +212,8 @@ empty property means "not set", never a guessed default.
 - **Cleartext HTTP** (a dev vox-api on a LAN address) is allowed by `src/debug/` only (a network security config and
   `usesCleartextTraffic`). `src/main` says `usesCleartextTraffic="false"` and has no network security config; a Jest test pins that.
 - **Debug builds embed the JS bundle** (no Metro needed on the phone); `-PpvDevServer` builds the usual Metro-loading debug app.
-- Signing: the committed standard `debug.keystore` signs debug builds, so a new APK upgrades the last one in place. The release build is
-  signed with it too until the upload/release key exists (GATE A3a).
+- Signing: the committed standard `debug.keystore` signs debug builds, so a new APK upgrades the last one in place. A release is signed with Photon's own
+  key, kept outside the repo, or not made at all; the version code and commit come from git: [ANDROID-RELEASE.md](ANDROID-RELEASE.md) (also pins and the certificate's renewal).
 - Permissions (the Firebase variant was built once with a made-up `google-services.json` to prove it compiles; the real file has not been
   seen): INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, VIBRATE, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH_CONNECT, MANAGE_OWN_CALLS,
   POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`). **No CALL_PHONE.**
@@ -287,7 +287,7 @@ To **switch on ringing a killed app** (BUILD-GUIDE A3 and ARCHITECTURE decision 
 5. **The FCM service account** (HTTP v1 key) for the gateway hosts: a secret in `~/keys`, Bitwarden and one other place, never in the repo;
    `gateway/install.sh … --fcm-service-account <file>` puts it on an engine (root 0600; A3-PUSH.md section 4).
 6. **Google Play Console** as an organization (Photon's legal entity and D-U-N-S, question 13) and the **upload key**, held like
-   PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track; the `release` build then gets its own signing config.
+   PhotonBoard's (`~/keys`, mode 600, never printed), for the internal-test track (the `release` build's signing: [ANDROID-RELEASE.md](ANDROID-RELEASE.md) section 2).
 7. Later, with A4: the test emergency number (GATE A4b), and the release-build check that no test number is in a release bundle.
 
 ## 9. As built: native modules (lane N, 2026-12-20)

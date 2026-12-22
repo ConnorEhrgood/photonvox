@@ -9,12 +9,14 @@ export interface AppConfig {
   apiOrigin: string
   /** The calling gateway's WSS URL. '' = not set. */
   gatewayUrl: string
-  /** Base64 SHA-256 SPKI pins; empty = normal TLS. */
+  /** Base64 SHA-256 SPKI pins; empty = normal TLS unless the pairing brought a pin; [NO_PINS] = normal TLS whatever the pairing brought. */
   gatewaySpkiPins: string[]
   firebaseConfigured: boolean
   debug: boolean
   versionName: string
   versionCode: number
+  /** The git commit of the build, '' when unknown. */
+  commit: string
   /** PhotonID sign-in (docs/A3-SIGNIN.md). Undefined when the build has no PhotonID client: the Pair screen then offers the code only. */
   signIn?: SignInConfig
   /** Where each of the three settings came from, for the developer screen. */
@@ -43,6 +45,9 @@ export function signInConfig(build: Pick<BuildConfigValues, 'oidcIssuer' | 'oidc
   return { issuer, clientId, project }
 }
 
+/** In place of a pin: this build uses the ordinary certificate check, also on a phone whose pairing kept a pin (build-release-apk.sh --no-pins). */
+export const NO_PINS = 'none'
+
 export const splitPins = (text: string): string[] =>
   text.split(',').map((p) => p.trim()).filter((p) => p !== '')
 
@@ -65,6 +70,7 @@ export async function loadConfig(build: BuildConfigValues, store: Pick<PVSecureS
     debug: build.debug,
     versionName: build.versionName,
     versionCode: build.versionCode,
+    commit: build.commit,
     ...(signIn === undefined ? {} : { signIn }),
     source: {
       apiOrigin: api !== '' ? 'device' : 'build',

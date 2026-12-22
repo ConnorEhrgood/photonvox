@@ -62,6 +62,19 @@ describe('pairing', () => {
     expect(h.b.fake.store.get(SECURE_KEYS.pin)).toBe(`${a},${b}`)
   })
 
+  test("a new build's spare pin covers a phone that was paired with one pin; a build that says 'none' uses the ordinary certificate check", async () => {
+    const live = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
+    const spare = 'ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210+/ZyXwV='
+    const link = `photonvox://pair?c=ABCD2345&a=${encodeURIComponent('https://api2.vox.example')}&p=${encodeURIComponent(live)}`
+    for (const [build, want] of [[[live, spare], [live, spare]], [['none'], []]] as const) {
+      const h = await harness({ paired: false, native: { buildConfig: { gatewaySpkiPins: [...build] } } })
+      await h.pair(link)
+      await h.clock.advance(10)
+      expect(h.b.fake.store.get(SECURE_KEYS.pin)).toBe(live)
+      expect(h.b.fake.sockets.get(1)?.spkiPinsBase64).toEqual(want)
+    }
+  })
+
   test('a pairing link sets the gateway pin for the socket; the pairing keeps its api origin', async () => {
     const pin = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE='
     const h = await harness({ paired: false })

@@ -11,6 +11,7 @@ const build: BuildConfigValues = {
   debug: true,
   versionName: '0.1.0',
   versionCode: 1,
+  commit: '1a2b3c4d5e',
   oidcIssuer: '',
   oidcClientId: '',
   oidcProject: '',
@@ -20,7 +21,7 @@ describe('config', () => {
   test('the build values apply when the phone has no override', async () => {
     const b = createFakeNative()
     const c = await loadConfig(build, b.native.secureStore)
-    expect(c).toMatchObject({ apiOrigin: build.apiOrigin, gatewayUrl: build.gatewayUrl, gatewaySpkiPins: ['pinA='] })
+    expect(c).toMatchObject({ apiOrigin: build.apiOrigin, gatewayUrl: build.gatewayUrl, gatewaySpkiPins: ['pinA='], commit: '1a2b3c4d5e' })
     expect(c.source).toEqual({ apiOrigin: 'build', gatewayUrl: 'build', gatewaySpkiPins: 'build' })
   })
 

@@ -54,7 +54,8 @@ if [ -n "$oidc_issuer$oidc_client$oidc_project" ]; then
 fi
 if [ -z "$pins" ]; then
   [ -r "$pin_file" ] || die "no pin: $pin_file is not readable (make one with the openssl command in docs/A3-ANDROID.md section 6, or pass --pins)"
-  pins=$(tr -d ' \r\n\t' < "$pin_file")
+  pins=$(tr -s ' ,\r\n\t' ',' < "$pin_file") # one pin, or several (one per line)
+  pins=${pins#,}; pins=${pins%,}
 fi
 pins=${pins//sha256\//}
 IFS=',' read -r -a list <<< "$pins"
@@ -62,6 +63,9 @@ IFS=',' read -r -a list <<< "$pins"
 for p in "${list[@]}"; do
   [[ $p =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "a pin is not the base64 of a SHA-256 (44 characters ending in =)"
 done
+if [ "$(printf '%s\n' "${list[@]}" | sort -u | wc -l)" = 1 ]; then
+  echo "note: only one pin. When the gateway's certificate gets a new key, a phone with this build can't connect; add the spare key's pin (docs/ANDROID-RELEASE.md)" >&2
+fi
 signin="no PhotonID sign-in"
 [ -n "$oidc_issuer" ] && signin="PhotonID sign-in via ${oidc_issuer#*://}"
 echo "building for API ${api#*://} and gateway ${gateway#*://} with ${#list[@]} pin(s), targetSdk $target, $signin" >&2

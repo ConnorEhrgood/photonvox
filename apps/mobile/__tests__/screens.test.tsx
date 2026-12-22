@@ -825,11 +825,12 @@ describe('People', () => {
 
 describe('Settings', () => {
   test('shows the account, the connection, the version and the server', async () => {
-    const h = await mounted({ native: { buildConfig: { versionName: '9.9.9', versionCode: 99 } } })
+    const h = await mounted({ native: { buildConfig: { versionName: '9.9.9', versionCode: 99, commit: '1a2b3c4d5e-dirty' } } })
     await press(h, 'Settings')
     expect(screen.getByText('Ada Park, extension 201')).toBeTruthy()
     expect(screen.getByText('Connected')).toBeTruthy()
     expect(screen.getByText('Version 9.9.9 (99), debug build')).toBeTruthy()
+    expect(screen.getByText('Commit 1a2b3c4d5e-dirty')).toBeTruthy()
     expect(screen.getByText('Server: https://api.vox.example')).toBeTruthy()
   })
 

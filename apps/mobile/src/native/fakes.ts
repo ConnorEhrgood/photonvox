@@ -426,6 +426,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       debug: true,
       versionName: '0.1.0',
       versionCode: 1,
+      commit: '',
       oidcIssuer: '',
       oidcClientId: '',
       oidcProject: '',

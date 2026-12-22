@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "android:debug": "cd android && ./gradlew assembleDebug",
-    "android:release": "cd android && ./gradlew assembleRelease"
+    "android:release": "scripts/build-release-apk.sh"
   },
   "dependencies": {
     "@react-native-community/netinfo": "12.0.1",

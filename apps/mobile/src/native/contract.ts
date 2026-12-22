@@ -212,12 +212,14 @@ export interface CellularState {
 export interface BuildConfigValues {
   apiOrigin: string
   gatewayUrl: string
-  /** Base64 SHA-256 SPKI pins (PVSocketOpenOptions.spkiPinsBase64); empty = normal TLS. */
+  /** Base64 SHA-256 SPKI pins (PVSocketOpenOptions.spkiPinsBase64); empty = normal TLS; 'none' (config.ts NO_PINS) also drops a pairing's pin. */
   gatewaySpkiPins: string[]
   firebaseConfigured: boolean
   debug: boolean
   versionName: string
   versionCode: number
+  /** The git commit the build was made from (10 hex digits, "-dirty" when there were changes that were not committed); '' when unknown. */
+  commit: string
   /** PhotonID sign-in (docs/A3-SIGNIN.md): the issuer, this app's public client id and the PhotonVox project id. All three empty: no Sign in button. */
   oidcIssuer: string
   oidcClientId: string
@@ -232,6 +234,7 @@ export interface PVDevice {
   openDialer(number: string): Promise<void>
   getModel(): Promise<string>
   getOsVersion(): Promise<string>
+  /** The version with the commit it was built from, '0.1.0+1a2b3c4d5e': what the phone reports to the servers as `app_version`. */
   getAppVersion(): Promise<string>
   /**
    * The lock screen shows the app only while a call exists, and then only the call screen may be reachable there. Leaving it (to the

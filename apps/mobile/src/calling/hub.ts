@@ -20,7 +20,7 @@ import {
 import type {
   CallView, Clock, DeviceState, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
 } from '@photonvox/calling'
-import { loadConfig } from '../config'
+import { NO_PINS, loadConfig } from '../config'
 import type { AppConfig } from '../config'
 import type { AudioRoute, AudioRoutes, CellularState, EndReason, Native, TelecomPermissions } from '../native/contract'
 import { deviceKeyStore, keystoreKeyMaker, pvSocketTransport, routeDeviceState } from '../native/adapters'
@@ -638,9 +638,13 @@ export class CallingHub {
 
   // ---- the session ----
 
-  /** The pins for the gateway: the pairing's, with the build's and the developer settings'. */
+  /**
+   * The pins for the gateway: the pairing's, with the build's and the developer settings'. A new build that carries the spare key's pin therefore
+   * covers a phone that was paired with the first one only. A build that says NO_PINS uses the ordinary certificate check instead.
+   */
   private pins(paired: Paired): string[] {
-    return [...new Set([...splitPins(paired.pin), ...(this.snap.config?.gatewaySpkiPins ?? [])])]
+    const own = this.snap.config?.gatewaySpkiPins ?? []
+    return own.includes(NO_PINS) ? [] : [...new Set([...splitPins(paired.pin), ...own])]
   }
 
   private async openSession(paired: Paired, alias: string): Promise<void> {

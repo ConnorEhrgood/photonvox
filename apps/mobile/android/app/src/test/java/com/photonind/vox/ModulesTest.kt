@@ -8,6 +8,7 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -57,9 +58,15 @@ class ModulesTest {
     val constants = PVDeviceModule(TestSupport.reactContext()).constants!!
     @Suppress("UNCHECKED_CAST")
     val build = constants["buildConfig"] as Map<String, Any>
-    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode", "oidcIssuer", "oidcClientId", "oidcProject"), build.keys)
+    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode", "commit", "oidcIssuer", "oidcClientId", "oidcProject"), build.keys)
     assertEquals(BuildConfig.FIREBASE_CONFIGURED, build["firebaseConfigured"])
     assertEquals("0.1.0", build["versionName"])
+    // The code and the commit come from git (app/build.gradle), so two builds of different code differ. This checkout always has both.
+    assertTrue(BuildConfig.VERSION_CODE.toString(), BuildConfig.VERSION_CODE in 200_000_000..999_999_999)
+    assertTrue(BuildConfig.PV_COMMIT, Regex("[0-9a-f]{10,}(-dirty)?").matches(BuildConfig.PV_COMMIT))
+    assertEquals(BuildConfig.PV_COMMIT, build["commit"])
+    // No code from a server on the phone's localhost unless the build asked for one (-PpvDevServer).
+    assertEquals(false, BuildConfig.PV_DEV_SERVER)
     assertEquals(BuildConfig.PV_OIDC_ISSUER, build["oidcIssuer"])
     assertEquals(BuildConfig.PV_OIDC_CLIENT_ID, build["oidcClientId"])
     assertEquals(BuildConfig.PV_OIDC_PROJECT, build["oidcProject"])

@@ -220,7 +220,11 @@ class DeviceAndPushTest {
   @Test
   fun deviceStringsResolve() {
     val m = PVDeviceModule(TestSupport.reactContext())
-    assertEquals("0.1.0", Recorder().also { m.getAppVersion(it) }.await().value)
+    // What the servers are told: the version and the commit, in vox-api's form for app_version.
+    val version = Recorder().also { m.getAppVersion(it) }.await().value as String
+    assertEquals("0.1.0+${BuildConfig.PV_COMMIT}", version)
+    assertTrue(version, Regex("^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$").matches(version))
+    assertEquals("0.1.0", DeviceNames.appVersion("0.1.0", ""))
     assertTrue((Recorder().also { m.getModel(it) }.await().value as String).isNotEmpty())
     assertTrue((Recorder().also { m.getOsVersion(it) }.await().value as String).startsWith("Android "))
     assertEquals(false, Recorder().also { m.isEmergencyNumber("911; x", it) }.await().value)

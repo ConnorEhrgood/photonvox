@@ -49,6 +49,7 @@ class PVDeviceModule(
       "debug" to BuildConfig.DEBUG,
       "versionName" to BuildConfig.VERSION_NAME,
       "versionCode" to BuildConfig.VERSION_CODE,
+      "commit" to BuildConfig.PV_COMMIT,
       "oidcIssuer" to BuildConfig.PV_OIDC_ISSUER,
       "oidcClientId" to BuildConfig.PV_OIDC_CLIENT_ID,
       "oidcProject" to BuildConfig.PV_OIDC_PROJECT,
@@ -100,7 +101,7 @@ class PVDeviceModule(
 
   @ReactMethod
   fun getAppVersion(promise: Promise) {
-    promise.resolve(BuildConfig.VERSION_NAME)
+    promise.resolve(DeviceNames.appVersion(BuildConfig.VERSION_NAME, BuildConfig.PV_COMMIT))
   }
 
   /**

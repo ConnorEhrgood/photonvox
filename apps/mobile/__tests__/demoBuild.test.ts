@@ -41,6 +41,16 @@ describe('build-demo-apk.sh', () => {
     expect(run('--dry-run', '--pins', PIN, '--target-sdk', '37').stdout).toContain('-PpvTargetSdk=37')
   })
 
+  test('a pin file may hold the spare key too, one pin per line; a single pin is said to be a risk', () => {
+    const two = join(dir, 'two.pin')
+    writeFileSync(two, `${PIN}\n${PIN.replace('AbCd', 'ZyXw')}\n`)
+    const r = run('--dry-run', '--pin-file', two)
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('<2 pin(s)>')
+    expect(r.stderr).not.toContain('only one pin')
+    expect(run('--dry-run', '--pin-file', pinFile).stderr).toContain('only one pin')
+  })
+
   test.each([
     [['--pins', 'not-a-pin'], 'a pin is not the base64'],
     [['--pins', PIN, '--gateway-url', 'ws://10.10.0.60:8443/v1/device'], 'wss://'],
