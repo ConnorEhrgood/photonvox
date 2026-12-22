@@ -22,6 +22,7 @@ from app.deps import Ctx, load_ctx, require
 from app.document import calls, clone as cloning, importer, policy, templates
 from app.document.model import PhoneSystem as Document, keep_box_numbers
 from app.document.validate import notes, problems
+from app.emergency import not_checked
 from app.engine import service
 from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant, utcnow)
 from app.phones import enroll, rules
@@ -669,13 +670,17 @@ def _location(loc: EmergencyLocation) -> Dict[str, Any]:
 
 @router.get("/emergency")
 def emergency(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Sites' emergency addresses, each number's 911 registration with the carrier, and the requests in flight (decision 31). A person who
-    views only some sites sees those sites' addresses, numbers and request lines (audit VOX-A-5)."""
+    """Sites' emergency addresses, each number's 911 registration with the carrier, and the requests in flight (decision 31); and the numbers
+    PhotonVox does not compare with the carrier (`not_checked`; none are named for the demo organization, whose numbers are fictional). A
+    person who views only some sites sees those sites' addresses, numbers and request lines (audit VOX-A-5)."""
     locs = db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == ctx.tenant_id).order_by(EmergencyLocation.created_at)).scalars().all()
     nums = db.execute(select(EmergencyNumber).where(EmergencyNumber.tenant_id == ctx.tenant_id).order_by(EmergencyNumber.number)).scalars().all()
     reqs = db.execute(select(CarrierRequest).where(CarrierRequest.tenant_id == ctx.tenant_id).order_by(CarrierRequest.created_at.desc()).limit(20)).scalars().all()
+    tenant = db.get(Tenant, ctx.tenant_id)
+    unchecked = [] if tenant is None or tenant.demo else not_checked(db, ctx.tenant_id)
     if not ctx.reach(VIEW).reach_all:
         sites = {s.id for s in visible_sites(db, ctx, VIEW)}
+        unchecked = [n for n in unchecked if uuid.UUID(n["site_id"]) in sites]
         locs = [x for x in locs if x.site_id in sites]
         mine = {x.id for x in locs}
         nums = [n for n in nums if (n.location_id or n.confirmed_location_id) in mine]
@@ -686,7 +691,7 @@ def emergency(ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depen
     return {"locations": [_location(x) for x in locs],
             "numbers": [{"number": n.number, "status": n.status, "location_id": str(n.location_id) if n.location_id else None,
                          "confirmed_at": n.confirmed_at.isoformat() if n.confirmed_at else None} for n in nums],
-            "requests": reqs}
+            "not_checked": unchecked, "requests": reqs}
 
 
 def _request(r: CarrierRequest) -> Dict[str, Any]:

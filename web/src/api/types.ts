@@ -168,6 +168,8 @@ export interface EmergencyAddress { street: string; unit: string; city: string; 
 export interface EmergencyState {
   locations: { id: string; site_id: string; key: string; address: EmergencyAddress; status: 'pending' | 'validated' | 'rejected'; note: string }[]
   numbers: { number: string; status: 'unconfirmed' | 'requested' | 'confirmed'; location_id: string | null; confirmed_at: string | null }[]
+  /** Published numbers PhotonVox doesn't compare with the carrier (a phone system taken over in place). Absent from an older server. */
+  not_checked?: { number: string; site_id: string; location_id: string | null }[]
   requests: { id: string; status: string; items: { number: string; action: string }[]; reference: string; sent_at: string | null }[]
 }
 

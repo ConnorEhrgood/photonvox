@@ -495,6 +495,9 @@ def test_the_daily_summary_lists_unconfirmed_911_numbers_unrecognized_phones_and
     assert subject == "PhotonVox (staff): 1 unconfirmed 911 number" and "to (nobody)" in body
     subject, _body, anything = alerts.summary([], [], [], T0)
     assert not anything and subject == "PhotonVox (staff): the daily summary"
+    # Numbers taken over in place are named each day the summary goes, and are no reason to send it by themselves (December audit VOX-A-1).
+    _subject, body, anything = alerts.summary([], [], [], T0, [("Hickory Church", 4)])
+    assert not anything and "911 numbers PhotonVox does not check with the carrier" in body and "• Hickory Church: 4\n" in body
 
 
 # ---- the mail module: the alert stream, and the development sink ----

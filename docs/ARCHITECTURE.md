@@ -477,6 +477,10 @@ Hickory keeps, by hand, which address each number is at. PhotonVox therefore hol
   subject, one line per number with the address as Hickory needs it), or staff note a ticket number if Hickory prefers its portal. Photon staff
   see open requests on the Platform page, record Hickory's answer (**confirmed** or **rejected** with a note) and the numbers follow. A request
   open longer than Hickory's usual turnaround is flagged.
+- **Not a phone system taken over in place** (HUEPC, Hickory Church): its 911 records with the carrier stay Photon's, by hand, protections
+  version or not. A publish there makes no `emergency_number` row and no carrier request, so nothing notices when a number or an address
+  changes. Its numbers are named as **Not checked** on the Overview, each with the address PhotonVox has, and counted in the staff daily summary
+  (`emergency.not_checked`, read only; December audit VOX-A-1). Before a number, a site or an address changes there, tell the carrier by hand.
 - **Shown:** the number is marked unconfirmed wherever it appears (numbers list, the site, the phone system's overview) until confirmed, and
   Photon staff get a daily summary. 911 keeps routing meanwhile (decision 31's recommendation), with the address the carrier last confirmed.
 - **Carriers with an API later:** the same request record is submitted and polled by the carrier's adapter (`app/carriers/`), so only the

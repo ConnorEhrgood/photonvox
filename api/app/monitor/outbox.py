@@ -39,6 +39,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
+from app.emergency import not_checked
 from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, HeldNumber,
                         MonitorProblem, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
@@ -383,7 +384,10 @@ class Outbox:
                 select(AlertMail).where(AlertMail.status == "failed", AlertMail.created_at >= now - timedelta(days=1))
                 .order_by(AlertMail.created_at)).scalars()]
             top = sorted(agents.items(), key=lambda kv: (-kv[1], kv[0]))[:AGENTS_MAX]
-            subject, body, anything = alerts.summary(numbers, top, failed, now)
+            unchecked = [(name, len(not_checked(db, t))) for t, name in db.execute(
+                select(Tenant.id, Tenant.name).join(PhoneSystem, PhoneSystem.tenant_id == Tenant.id)
+                .where(PhoneSystem.published_version.is_not(None), Tenant.demo.is_(False)).order_by(Tenant.name)).all()]
+            subject, body, anything = alerts.summary(numbers, top, failed, now, [(name, n) for name, n in unchecked if n])
             reason = (None if anything and settings.monitor_alerts != "off" and settings.ops_alert_email else
                       alerts.NOTHING if not anything else alerts.OFF if settings.monitor_alerts == "off" else alerts.NO_STAFF)
             self._record(db, [alerts.Mail("staff", "digest", (), "skipped" if reason else "queued", subject, body, settings.ops_alert_email,

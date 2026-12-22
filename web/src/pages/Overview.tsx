@@ -60,6 +60,11 @@ export function OverviewPage() {
   const empty = !p.draft.users || Object.keys(p.draft.users).length === 0
   const s = STATUS[p.status]
   const inFlight = pub.inFlight
+  const unchecked = e911.data?.not_checked ?? []
+  const addressOf = (id: string | null) => {
+    const a = e911.data?.locations.find((l) => l.id === id)?.address
+    return a ? `${a.street}${a.unit ? `, ${a.unit}` : ''}, ${a.city}, ${a.state} ${a.zip}` : 'No address in PhotonVox'
+  }
   return (
     <>
       <PageHeader title={current!.name}>
@@ -90,10 +95,17 @@ export function OverviewPage() {
           <ul>{p.problems.map((x) => <li key={x.path + x.code}>{x.message} <small className="ph-hint">({x.path})</small></li>)}</ul>
         </section>
       )}
-      {e911.data && e911.data.numbers.length > 0 && (
+      {e911.data && e911.data.numbers.length + unchecked.length > 0 && (
         <section aria-label="911 addresses">
           <h2>911 addresses with the carrier</h2>
+          {unchecked.length > 0 && (
+            <p className="ph-banner ph-banner-warning" role="note">
+              PhotonVox doesn’t check {unchecked.length === 1 ? 'this number’s 911 address' : 'these numbers’ 911 addresses'} with the carrier. The address
+              shown is the one in PhotonVox. Contact Photon before you add a number, move one to another site or change a site’s address, so the carrier is told.
+            </p>
+          )}
           <ul className="pv-plain">
+            {unchecked.map((n) => <li key={n.number}>{n.number} <StatusBadge tone="warning">Not checked</StatusBadge> <span className="ph-hint">{addressOf(n.location_id)}</span></li>)}
             {e911.data.numbers.map((n) => {
               const [tone, text] = NUMBER_STATUS[n.status]
               return <li key={n.number}>{n.number} <StatusBadge tone={tone}>{text}</StatusBadge></li>

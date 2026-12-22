@@ -695,13 +695,17 @@ def digest_due(now: datetime, last: Optional[datetime]) -> bool:
 
 
 def summary(numbers: Sequence[Tuple[str, str, str]], agents: Sequence[Tuple[str, int]], failed: Sequence[Tuple[datetime, str, str, str]],
-            now: datetime) -> Tuple[str, str, bool]:
+            now: datetime, unchecked: Sequence[Tuple[str, int]] = ()) -> Tuple[str, str, bool]:
     """(subject, body, anything to report) of the staff daily summary: numbers whose 911 address the carrier has not confirmed
     (organization, number, unconfirmed | requested), User-Agents no table recognizes (with how many phones send them: the vendor list grows
-    from evidence, decision 6), and alert emails that failed in the last day (when, to, subject, why)."""
+    from evidence, decision 6), and alert emails that failed in the last day (when, to, subject, why). And how many numbers of which
+    organizations PhotonVox never compares with the carrier (`unchecked`): said each day, no reason to send by itself."""
     lines = [f"PhotonVox daily summary, {when(now, 'America/New_York')}.", ""]
     lines.append(f"911 numbers not confirmed by the carrier: {len(numbers)}")
     lines += [f"• {clean(org, 120)}: {num} ({state})" for org, num, state in numbers]
+    if unchecked:
+        lines += ["", "911 numbers PhotonVox does not check with the carrier (taken over in place; Photon keeps them with the carrier by hand):"]
+        lines += [f"• {clean(org, 120)}: {n}" for org, n in unchecked]
     lines += ["", f"Phones whose User-Agent is not recognized: {len(agents)}"]
     lines += [f"• {clean(ua, 120) or '(empty)'}: {n} phone{'s' if n != 1 else ''}" for ua, n in agents]
     lines += ["", f"Alert emails that failed in the last day: {len(failed)}"]

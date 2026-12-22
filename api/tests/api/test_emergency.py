@@ -8,9 +8,9 @@ from sqlalchemy import select
 from app import emergency
 from app.config import settings
 from app.db import SystemSession
-from app.models import CarrierRequest, EmergencyLocation, EmergencyNumber, PhoneSystem
+from app.models import CarrierRequest, EmergencyLocation, EmergencyNumber, PhoneSystem, PhoneSystemVersion, Tenant
 
-N1, N2 = "+17245550100", "+17245550111"
+N1, N2, N3 = "+17245550100", "+17245550111", "+17245550122"
 ADDR = {"street": "100 Main St", "unit": "", "city": "Pittsburgh", "state": "PA", "zip": "15222"}
 
 
@@ -45,6 +45,31 @@ def confirm(req_id, ok=True):
 def numbers():
     with SystemSession() as s:
         return {n.number: n.status for n in s.execute(select(EmergencyNumber)).scalars()}
+
+
+def test_a_published_number_with_no_911_row_is_named_as_not_checked_and_nothing_is_stored(setup, world, client):
+    """December audit VOX-A-1: the page showed nothing at all for a phone system PhotonVox does not keep in step with the carrier."""
+    from tests.api.conftest import auth
+    tid = uuid.UUID(world.a)
+    with SystemSession() as s:
+        assert emergency.not_checked(s, tid) == [] and emergency.not_checked(s, uuid.UUID(world.b)) == []      # nothing published; no phone system
+        ps = s.get(PhoneSystem, setup["ps"])
+        document = doc(setup["a1"], "main", [N1, N2])
+        document["sites"][world.a2], document["numbers"][N3] = {"emergency_location": "gone"}, {"site": world.a2}
+        s.add(PhoneSystemVersion(tenant_id=tid, phone_system_id=ps.id, number=1, document=document, state="ready"))
+        ps.published_version = 1
+        s.add(EmergencyNumber(number=N1, tenant_id=tid, carrier="htc", status="confirmed", location_id=setup["main"], confirmed_location_id=setup["main"]))
+        s.commit()
+    want = [{"number": N2, "site_id": setup["a1"], "location_id": str(setup["main"])}, {"number": N3, "site_id": world.a2, "location_id": None}]
+    with SystemSession() as s:
+        assert emergency.not_checked(s, tid) == want
+    got = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-owner")).json()
+    assert got["not_checked"] == want and [n["number"] for n in got["numbers"]] == [N1]
+    with SystemSession() as s:
+        s.get(Tenant, tid).demo = True
+        s.commit()
+        assert s.execute(select(CarrierRequest)).first() is None and len(s.execute(select(EmergencyNumber)).scalars().all()) == 1
+    assert client.get(f"/tenants/{world.a}/emergency", headers=auth("a-owner")).json()["not_checked"] == []     # a demo's numbers are fictional
 
 
 def test_nothing_is_asked_twice_and_an_unchanged_publish_asks_nothing(setup):

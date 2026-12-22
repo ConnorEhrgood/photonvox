@@ -404,6 +404,16 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     rc, published = run_("publish", world.a, "the protections version")
     assert published["state"] == "ready", published
     assert all(c["ok"] for c in published["checks"]) and {c["kind"] for c in published["checks"]} == {"inbound", "route", "emergency, read", "emergency, live read"}
+    # Its 911 records with the carrier stay Photon's by hand, protections or not: nothing is asked, and each number is named as not checked
+    # with the address PhotonVox has for it (December audit VOX-A-1).
+    with SystemSession() as s:
+        assert s.execute(select(EmergencyNumber)).first() is None and s.execute(select(CarrierRequest)).first() is None
+        held = sorted(s.execute(select(PhoneSystemVersion.document).order_by(PhoneSystemVersion.number.desc())).scalars().first()["numbers"])
+    e911 = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-owner")).json()
+    assert e911["numbers"] == [] and len(held) > 1
+    assert e911["not_checked"] == [{"number": n, "site_id": world.a1, "location_id": loc["id"]} for n in held]
+    with SystemSession() as s:
+        assert s.execute(select(EmergencyNumber)).first() is None                 # reading it stores nothing
     with eng.connect() as c:
         names = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and dialplan_enabled"), {"d": F.D}).scalars())
         off = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and not dialplan_enabled"), {"d": F.D}).scalars())
