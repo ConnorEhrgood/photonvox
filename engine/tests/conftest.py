@@ -133,7 +133,13 @@ create table v_access_control_nodes (access_control_node_uuid uuid primary key, 
 create table v_modules (module_uuid uuid primary key, module_label text, module_name text, module_category text, module_order numeric,
   module_enabled boolean, module_default_enabled boolean, module_description text, insert_date timestamptz, insert_user uuid,
   update_date timestamptz, update_user uuid);
-create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, proxy text);
+create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gateway text, proxy text, username text, password text, distinct_to boolean,
+  register boolean, expire_seconds numeric, retry_seconds numeric, ping numeric, ping_min numeric, ping_max numeric, contact_in_ping boolean,
+  caller_id_in_from boolean, supress_cng boolean, sip_cid_type text, channels numeric, context text, profile text, enabled boolean, description text,
+  insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
+create table v_dialplans (dialplan_uuid uuid primary key, domain_uuid uuid, dialplan_context text, dialplan_name text, dialplan_xml text);
+create table v_dialplan_details (dialplan_detail_uuid uuid primary key, domain_uuid uuid, dialplan_uuid uuid, dialplan_detail_type text,
+  dialplan_detail_data text);
 create table v_domains (domain_uuid uuid primary key, domain_name text, domain_enabled boolean);
 create table v_extensions (extension_uuid uuid primary key, domain_uuid uuid, extension text, password text, user_context text,
   number_alias text, follow_me_uuid uuid);

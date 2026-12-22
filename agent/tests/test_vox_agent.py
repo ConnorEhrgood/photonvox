@@ -158,7 +158,8 @@ def test_status_reports_freeswitch_profiles_gateways_and_registrations(agent):
     code, s = call(agent, "GET", "/v1/status")
     assert code == 200 and s["agent"] == va.VERSION and "1.11.1" in s["freeswitch"] and s["uptime_s"] == 3600
     assert s["profiles"] == [{"name": "external", "state": "RUNNING"}, {"name": "internal", "state": "RUNNING"}]
-    assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG"}] and s["registrations"] == 2
+    assert s["gateways"] == [{"profile": "external", "gateway": UUID1, "state": "NOREG", "registers": False, "pings": False, "checked_by": None,
+                              "reach": "not_checked"}] and s["registrations"] == 2
     # 0.3.0 (STEP5-PLAN §3.10): the engine's load, and what this agent allows (every operation here; domains not limited)
     assert s["calls"] == 1 and s["domains_limited"] is False
     # 0.4.0: everything but adding domains, which an engine allows only when its operations list names it (off by default)
@@ -411,7 +412,8 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
         ("b1", "b1", "inbound", True, "external", "RINGING", "", 1794674263),
         (PARKED, PARKED, "inbound", True, "external", "ACTIVE", "", 1794674250)]
     assert r["gateways"] == [{"gateway": UUID1, "profile": "external", "state": "NOREG", "status": "UP", "pingtime": 0.0, "calls_in": 4,
-                              "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739}]
+                              "calls_out": 155, "failed_calls_in": 0, "failed_calls_out": 2, "uptime_usec": 79396114739,
+                              "registers": False, "pings": False, "checked_by": None, "reach": "not_checked"}]
     # x.test's lot only, with who is parked (0.6.0): the parked leg's caller ID, which its channel in `channels` shows too
     assert r["parked"] == [{"slot": "5901", "lot_key": "*5901", "since": 1794674300, "number": "3105550123", "name": "Ada Park"}]
     # A parked call's entry carries no channel id or address. Its channel is still in `channels`, as every channel in the domain is.
@@ -422,6 +424,40 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
             "valet_info park@x.test", f"uuid_getvar {PARKED} transfer_source"} <= set(FakeESL.commands)
     for bad in ({}, {"domain_name": "x.test; hupall"}, {"domain_name": "*"}):
         assert call(agent, "POST", "/v1/live", bad)[0] == 400
+
+
+def _gw(name, state="NOREG", status="UP", freq=0):
+    return (f"<gateway><name>{name}</name><profile>htc</profile><password>canary</password><proxy>sip:203.0.113.5</proxy>"
+            f"<pingfreq>{freq}</pingfreq><state>{state}</state><status>{status}</status></gateway>")
+
+
+def test_a_trunk_nobody_asks_is_not_checked_never_up(agent, monkeypatch):
+    """0.7.0 (December audit, VOX-B-2): Hickory's trunk signs in by address, so FreeSWITCH says NOREG and UP whether HTC answers or not."""
+    probe = va.probe_id(UUID1)
+    for rows, want in [
+        ([_gw(UUID1)], (None, "not_checked")),
+        ([_gw(UUID1, status="DOWN")], (None, "down")),                           # FreeSWITCH refuses calls through a gateway it holds DOWN
+        ([_gw(UUID1, "REGED")], ("registration", "up")),
+        ([_gw(UUID1, "FAIL_WAIT")], ("registration", "down")),
+        ([_gw(UUID1, "REGED", "DOWN", 30)], ("registration", "down")),           # registered, and its ping fails
+        ([_gw(UUID1, freq=30)], ("ping", "up")),
+        ([_gw(UUID1, status="DOWN", freq=30)], ("ping", "down")),
+        ([_gw(UUID1), _gw(probe, freq=30)], ("probe", "up")),
+        ([_gw(UUID1), _gw(probe, status="DOWN", freq=30)], ("probe", "down")),
+        ([_gw(probe, status="DOWN", freq=30), _gw(UUID1)], ("probe", "down")),
+    ]:
+        monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "<gateways>" + "".join(rows) + "</gateways>")
+        listing = "Profile::Gateway-Name\tData\tState\n" + "".join(f"htc::{g}\tsip:x\tNOREG\n" for g in ([UUID1, probe] if len(rows) == 2 else [UUID1]))
+        monkeypatch.setitem(REPLIES, "sofia status gateway", listing)
+        for answer in (call(agent, "POST", "/v1/live", {"domain_name": "x.test"}), call(agent, "GET", "/v1/status")):
+            assert answer[0] == 200 and "canary" not in json.dumps(answer) and "203.0.113" not in json.dumps(answer)
+            [g] = answer[1]["gateways"]                                          # the probe is nobody's trunk: an older PhotonVox never sees it
+            assert g["gateway"] == UUID1 and (g["checked_by"], g["reach"]) == want, (rows, g)
+    monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "not xml")            # the second listing could not be read: not known, never up
+    monkeypatch.setitem(REPLIES, "sofia status gateway", f"htc::{UUID1}\tsip:x\tNOREG\n")
+    [g] = call(agent, "GET", "/v1/status")[1]["gateways"]
+    assert g == {"profile": "htc", "gateway": UUID1, "state": "NOREG", **va.NOT_READ}
+    assert va.probe_id("not a uuid") == "" and va.probe_id(UUID1) == va.probe_id(UUID1.upper())
 
 
 def test_live_with_nothing_registered_and_no_calls(agent, monkeypatch):

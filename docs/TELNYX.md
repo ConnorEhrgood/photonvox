@@ -88,7 +88,8 @@ Hickory's phone systems never use the override, so nothing below changes them; t
    the file, outside the quotes, so it is on no command line and in no history. It prints the balance and the ids, never the key. `manage carrier-show` then reads
    the status (no call to Telnyx).
 3. **The engine's gateway:** `manage set-own-gateway live-a telnyx` (reads the engine once; the gateway itself is made by `engine/live/telnyx-gateway.sh`, on
-   the engine, by hand).
+   the engine, by hand: `check`, then `apply --target <hostname>`; `undo` keeps a copy first and refuses while a dial plan sends calls through it, 911 among them). Never
+   set a ping on it: an unanswered ping makes FreeSWITCH refuse every call through it (docs/911-SECOND-WAY-OUT.md).
 4. **Adopt the number:** `manage carrier-number-adopt telnyx +17243504845` (no order, nothing spent; refused when the number is on another Telnyx connection).
 5. **Register 911, and wait** (Platform > Number stock, staff): assign the number to the Photon office organization, then "Register 911 address" at 57 East
    Chestnut Street. Go on only when the row reads **Registered**: that is Telnyx saying `active` with that address (Check again every few minutes while it reads

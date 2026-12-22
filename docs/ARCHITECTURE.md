@@ -445,6 +445,8 @@ A partner may add its own VoIP trunk (credentials or IP authentication) and make
 
 **911 must work from every phone, during a billing restriction, during a fraud block and during a failover, and no user can break it**
 (decision 6).
+*(2026-12-22, December audit VOX-B-2: "during a failover" is **not true yet**. 911 leaves through one trunk; when that carrier is unreachable it fails.
+The design for a second way out, its questions, and the card for the building are in `docs/911-SECOND-WAY-OUT.md`.)*
 
 - **Generated, per site:** the compiler writes each site's emergency route; it is not an outcome anyone edits. Dialing **911** works without a
   prefix, and **9-911** too (Kari's Law); **933** (address read-back) is allowed where the upstream supports it.
