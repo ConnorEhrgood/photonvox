@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/devauth"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/limits"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 )
@@ -582,6 +583,98 @@ func TestTooManyFailedConnectsBlockTheAddress(t *testing.T) {
 	c := b.open(h)
 	if a := c.ackFor(c.send(protocol.Connect{DeviceID: ada.id, Sig: ada.sign(c.hello.Nonce, host), Platform: "browser", AppVersion: "1"})); !a.OK {
 		t.Fatal("unblocked after 15 minutes")
+	}
+}
+
+// VOX-B-12 (December audit 2026-12-22): one office, one address. Once a device there has proven itself, the office may hold more than 20
+// apps, and one broken app never cuts the others off, 911 included.
+func TestAnOfficeBehindOneAddressIsNotCutOff(t *testing.T) {
+	b := newBed(t)
+	ada, broken := b.add("u-ada"), b.add("u-broken")
+	b.push(domain)
+	office := http.Header{"X-Test-Addr": {"203.0.113.40"}}
+	works := func(d *device) *client {
+		t.Helper()
+		c := b.open(office)
+		if a := c.ackFor(c.send(protocol.Connect{DeviceID: d.id, Sig: d.sign(c.hello.Nonce, host), Platform: "browser", AppVersion: "1"})); !a.OK {
+			t.Fatalf("a good device was refused: %+v", a.Error)
+		}
+		return c
+	}
+	fails := func(id string) {
+		t.Helper()
+		c := b.open(office)
+		c.send(protocol.Connect{DeviceID: id, Sig: ada.sign(c.hello.Nonce, "another.host"), Platform: "browser", AppVersion: "1"})
+		if code := c.closed(); code != protocol.CloseUnauthorized {
+			t.Fatalf("a broken device: %d", code)
+		}
+	}
+	// One broken app counts once, before anybody there has proven a device: a gateway that has just started knows no address yet.
+	for range FailedConnects + 5 {
+		fails(broken.id)
+	}
+	first := works(ada)
+	// Now the address is known: many broken apps, and the address is still open. It is in the log.
+	for range FailedConnects + 5 {
+		fails(newID())
+	}
+	works(ada)
+	if !strings.Contains(b.logs.String(), `"event":"address_failing"`) || strings.Contains(b.logs.String(), `"event":"address_blocked"`) ||
+		b.hub.counters.BlockedIPs.Count(b.clock.now()) != 0 {
+		t.Fatal("named, not blocked")
+	}
+	first.conn.CloseNow()
+
+	// More than 20 apps at once, and more than 30 connects a minute; but not without end.
+	for range KnownSocketsPerIP - 1 {
+		b.open(office)
+	}
+	if code := b.refusedSocket(office); code != protocol.CloseTooMany {
+		t.Fatalf("socket %d from one address: %d", KnownSocketsPerIP+1, code)
+	}
+}
+
+func TestAnAddressStaysKnownWhileADeviceIsThere(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada")
+	b.push(domain)
+	c, _ := b.connect(ada)
+	key := limits.IPKey(b.hub.Session(ada.id).ip)
+	for range 30 { // a day and a bit, the gateway's own Prune in between
+		b.clock.advance(time.Hour)
+		b.hub.Prune()
+	}
+	if !b.hub.known.Has(key, b.clock.now()) {
+		t.Fatal("forgotten while a device is connected from it")
+	}
+	b.clock.advance(20 * time.Hour)
+	c.conn.CloseNow()
+	eventually(t, "detached", func() bool { return b.hub.Sessions() == 0 })
+	b.clock.advance(KnownFor - time.Minute)
+	b.hub.Prune()
+	if !b.hub.known.Has(key, b.clock.now()) {
+		t.Fatal("forgotten within a day of the last device")
+	}
+	b.clock.advance(time.Minute)
+	b.hub.Prune()
+	if b.hub.known.Len() != 0 {
+		t.Fatal("not forgotten")
+	}
+}
+
+// Failed connects that name another device each time are an attack, not a broken app: an address nobody has proven a device from is blocked.
+func TestManyUnknownDevicesBlockAnUnknownAddress(t *testing.T) {
+	b := newBed(t)
+	h := http.Header{"X-Test-Addr": {"198.51.100.8"}}
+	for range FailedConnects + 1 {
+		c := b.open(h)
+		c.send(protocol.Connect{DeviceID: newID(), Sig: b.add("u-x").sign(c.hello.Nonce, host), Platform: "browser", AppVersion: "1"})
+		if code := c.closed(); code != protocol.CloseUnauthorized {
+			t.Fatalf("%d", code)
+		}
+	}
+	if code := b.refusedSocket(h); code != protocol.CloseTooMany {
+		t.Fatalf("blocked: %d", code)
 	}
 }
 

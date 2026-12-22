@@ -191,7 +191,7 @@ func (s *Session) run() {
 	m, derr := protocol.Decode(frame, protocol.ToGateway)
 	c, isConnect := m.Body.(protocol.Connect)
 	if derr != nil || !isConnect {
-		h.authFailed(s, h.now())
+		h.authFailed(s, "", h.now())
 		return
 	}
 	v, ok := h.connect(s, c, ch)

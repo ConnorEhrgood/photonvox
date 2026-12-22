@@ -179,7 +179,7 @@ func TestWhatGoesOn(t *testing.T) {
 		"a=candidate:1 1 udp 5 192.0.2.1 9 typ prflx raddr x rport 0":           "a=candidate:1 1 udp 5 192.0.2.1 9 typ prflx",
 		"a=candidate:1 1 udp 5 192.0.2.1 9 typ host ufrag x generation 2 y z":   "a=candidate:1 1 udp 5 192.0.2.1 9 typ host generation 2",
 		"a=candidate:1 1 udp 5 192.0.2.1 9 typ host generation x":               "a=candidate:1 1 udp 5 192.0.2.1 9 typ host",
-		"a=rtcp-fb:111 transport-cc": "a=rtcp-fb:111 transport-cc", "a=fmtp:111 useinbandfec=1": "a=fmtp:111 useinbandfec=1",
+		"a=rtcp-fb:111 transport-cc":                                            "a=rtcp-fb:111 transport-cc", "a=fmtp:111 useinbandfec=1": "a=fmtp:111 useinbandfec=1",
 	} {
 		got, err := Clean(small + l + "\r\n")
 		if err != nil || !slices.Contains(lines(got), want) {

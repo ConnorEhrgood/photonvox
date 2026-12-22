@@ -1751,6 +1751,9 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 - `Origin` must be in the allowlist, or absent;
 - per IP (IPv6 by /64): at most 20 sockets and 30 upgrades a minute;
 - at most 10 failed connects per 15 minutes, then 4429 for 15 minutes;
+- *(2026-12-22, December audit VOX-B-12)* an address a device has proven itself from in the last 24 hours gets 200 sockets and 300 upgrades a
+  minute and is never blocked for failed connects: an office shares one address, and a 911 call needs the same connection. A device id that
+  keeps failing counts once in the 15 minutes, so one broken app does not block an address either;
 - `MAX_SESSIONS` overall.
 
 **After the upgrade:**

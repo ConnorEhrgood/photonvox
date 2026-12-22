@@ -107,7 +107,8 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
   data; outside numbers as their last four digits). Events worth a search: `connect_refused`, `address_blocked`, `signed_out`,
   `fs_unreachable` and `fs_connected`, `registry_put`/`registry_delete` with a status other than 200, `presence_poll_failed`,
   `presence_stale`, `drain_start`, `listener_failed`, `connection_refused` (an address over the cap on connections before the upgrade; at
-  most one line a minute per address). coturn logs to syslog.
+  most one line a minute per address), `address_failing` (many failed connects from an office whose apps work: a broken or signed-out app
+  there; nothing is blocked), `sdp_refused` (an app sent an audio description the gateway does not pass on: never from our own apps). coturn logs to syslog.
 - **On staging:** `scripts/staging-check.sh` before and after every change (A1's checks are listed in its header).
 
 ## 6. Troubleshooting
@@ -149,7 +150,7 @@ Never print one: the installers take secrets on standard input and compare by ha
 - **vox-gateway:** about 7.6 MB resident with a handful of devices (L1 on CT 610); in tests about 115 KiB of heap per connected device
   (scenario 20, with fakefs and the fake devices in the same process), so 5,000 sessions fit its `MemoryMax=256M` (`GOMEMLIMIT=200MiB`).
   Limits: 20 connections per address and 1,000 in all before their upgrade (each held at most 10 s), 5,000 sessions, 20 sockets and 30
-  upgrades a minute per address, 20 messages a second per session; per device 3 calls (16 with
+  upgrades a minute per address (200 and 300 for an address a device has proven itself from in the last 24 hours), 20 messages a second per session; per device 3 calls (16 with
   emergency calls), 10 attempts a minute; 20 per extension and 200 per organization a minute. Registrations are paced at 50 a second.
   L2's 200-device swarm with 8 browser calls (memory and CPU on CT 610) is still to run.
 - **FreeSWITCH:** about 2.5% of one core per app call with Opus ↔ G.711 transcoding (SPIKES §2a: 8 calls, 21% of a core on staging's
