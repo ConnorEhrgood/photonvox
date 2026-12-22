@@ -1146,16 +1146,21 @@ def _installer(tmp_path):
     (root / "etc" / "systemd" / "system").mkdir(parents=True)
     bin_.mkdir()
     (bin_ / "ssh").write_text(f'#!/bin/bash\ncmd="${{@: -1}}"\ncmd="${{cmd//\\/etc\\//{root}/etc/}}"\ncmd="${{cmd//\\/opt\\//{root}/opt/}}"\nexec bash -c "$cmd"\n')
-    (bin_ / "scp").write_text(f'#!/bin/bash\nsrc="${{@: -2:1}}"; dst="${{@: -1}}"; cp "$src" "{root}${{dst#*:}}"\n')
-    for name in ("chown", "systemctl"):
-        (bin_ / name).write_text("#!/bin/bash\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
+    (bin_ / "scp").write_text(f'#!/bin/bash\nsrc="${{@: -2:1}}"; dst="${{@: -1}}"; cp "$src" "{root}${{dst#*:}}"\n[ ! -e "{root}/damage" ] || echo "cut sh" >> "{root}${{dst#*:}}"\n')
+    (bin_ / "chown").write_text("#!/bin/bash\nexit 0\n")
+    (bin_ / "sleep").write_text("#!/bin/bash\nexit 0\n")
+    (bin_ / "hostname").write_text('#!/bin/bash\n[ "$1" = -I ] && echo "10.10.0.60 fd00::1" || echo vox-staging\n')
+    # vox-agent runs while the file in place is one that starts (a line "# broken" never does), and then listens where its settings say.
+    running = f'! grep -q "^# broken" "{root}/opt/vox-agent/vox_agent.py"'
+    (bin_ / "systemctl").write_text(f'#!/bin/bash\necho "$1" >> "{tmp_path}/systemctl"\n[ "$1" = is-active ] || exit 0\n{running} && echo active || {{ echo failed; exit 3; }}\n')
+    (bin_ / "ss").write_text(f'#!/bin/bash\n{running} && echo "LISTEN 0 5 $(sed -n "s/^VOX_AGENT_BIND=//p" "{root}/etc/vox-agent.env" | tail -n 1 | grep . || echo 127.0.0.1:8780) 0.0.0.0:*"\nexit 0\n')
     for f in bin_.iterdir():
         f.chmod(0o755)
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(tmp_path / "home")}
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "install.sh")
 
-    def run(*args):
-        return subprocess.run(["bash", script, "root@engine", "key", *args], env=env, capture_output=True, text=True, timeout=30)
+    def run(*args, host="root@engine", script=script):
+        return subprocess.run(["bash", script, host, "key", *args], env=env, capture_output=True, text=True, timeout=60)
     return root / "etc" / "vox-agent.env", run
 
 
@@ -1176,6 +1181,61 @@ def test_an_update_keeps_the_engines_settings_and_changes_only_what_it_is_given(
     assert "door-calls" in envfile.read_text()
     envfile.write_text("VOX_AGENT_BIND=1.2.3.4:1\n")
     assert run().returncode != 0                                                 # a file without a secret is not "repaired"
+
+
+def test_an_update_keeps_the_version_before_and_puts_it_back(tmp_path):
+    """December audit VOX-B-11: a bad file used to replace the running agent, and publishing stopped until someone repaired it by hand."""
+    import shutil
+    envfile, run = _installer(tmp_path)
+    live = "VOX_AGENT_SECRET=" + "k" * 64 + "\nVOX_AGENT_BIND=10.10.0.60:8780\nVOX_AGENT_ESL_PASSWORD=x\n"
+    envfile.write_text(live)
+    d, unit = tmp_path / "engine/opt/vox-agent", tmp_path / "engine/etc/systemd/system/vox-agent.service"
+    mine = tmp_path / "agent"                                                    # an installer with a vox_agent.py of its own beside it
+    shutil.copytree(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), mine, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    good = (mine / "vox_agent.py").read_text()
+
+    def install(text, *args, **kw):
+        (mine / "vox_agent.py").write_text(text)
+        (tmp_path / "systemctl").unlink(missing_ok=True)
+        r = run(*args, script=str(mine / "install.sh"), **kw)
+        return r, (tmp_path / "systemctl").read_text().split() if (tmp_path / "systemctl").exists() else []
+
+    def version(text, v):
+        return text.replace(f'VERSION = "{va.VERSION}"', f'VERSION = "{v}"')
+    r, _ = install(version(good, "0.0.1"))
+    assert r.returncode == 0 and "active: vox-agent 0.0.1" in r.stdout, r.stdout + r.stderr
+    r, _ = install(version(good, "0.0.2"))
+    assert r.returncode == 0 and "active: vox-agent 0.0.2; before it: 0.0.1 (--rollback)" in r.stdout
+    r, _ = install(version(good, "0.0.2"))                                        # the same again: the way back is not lost
+    assert r.returncode == 0 and "before it: 0.0.1" in r.stdout
+    # A file that Python cannot read, or that refuses this engine's settings, never replaces the running one.
+    now = (d / "vox_agent.py").read_text()
+    r, calls = install(good + "\ndef (:\n")
+    assert r.returncode == 1 and "SyntaxError" in r.stderr and not calls and (d / "vox_agent.py").read_text() == now
+    envfile.write_text(live + "VOX_AGENT_OPERATIONS=status,an-operation-the-new-version-dropped\n")
+    r, calls = install(version(good, "0.0.5"))
+    assert r.returncode == 1 and "refuses this engine's settings" in r.stderr and "restart" not in calls and (d / "vox_agent.py").read_text() == now
+    assert "kkkk" not in r.stdout + r.stderr
+    envfile.write_text(live)
+    (tmp_path / "engine/damage").touch()                                          # the copy arrives damaged
+    r, calls = install(version(good, "0.0.4"))
+    assert r.returncode == 1 and "did not arrive whole" in r.stderr and "restart" not in calls and (d / "vox_agent.py").read_text() == now
+    (tmp_path / "engine/damage").unlink()
+    # One that starts and dies: the version before runs again, and the run fails.
+    r, _ = install(version(good, "0.0.3") + "\n# broken\n")
+    assert r.returncode == 1 and "0.0.3 did not come up" in r.stderr and "ran before, 0.0.2, runs again" in r.stderr
+    assert (d / "vox_agent.py").read_text() == now and '"0.0.1"' in (d / "vox_agent.py.prev").read_text()
+    # --rollback goes back, and again forward; it touches no setting and takes no other argument.
+    unit_now = unit.read_text()
+    for want in ("0.0.1; before it: 0.0.2", "0.0.2; before it: 0.0.1"):
+        r, _ = install(good, "--rollback")
+        assert r.returncode == 0 and "active: vox-agent " + want in r.stdout, r.stdout + r.stderr
+    assert unit.read_text() == unit_now and envfile.read_text() == live
+    assert install(good, "10.10.0.60:8780", "--rollback")[0].returncode == 2
+    # The wrong machine: 10.10.0.21 is not an address of the one that answers.
+    r, calls = install(good, host="root@10.10.0.21")
+    assert r.returncode == 1 and "vox-staging and does not have that address" in r.stderr and not calls and (d / "vox_agent.py").read_text() == now
+    assert install(good, host="root@10.10.0.60")[0].returncode == 0
 
 
 def test_a_first_install_writes_the_secret_bind_and_operations(tmp_path):

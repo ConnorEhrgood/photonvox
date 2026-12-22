@@ -41,7 +41,8 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
 - **coturn:** `engine/coturn/install.sh` (§10). Undo: `systemctl disable --now coturn`, then the firewall's undo.
 - **The `apps` profile:** `engine/staging/apps-profile.sh check | apply | verify | undo` on staging; `engine/live/apps-profile.sh` (on the
   engine) for CT 600. `apply` never restarts FreeSWITCH by itself; `undo` stops the profile and removes its rows.
-- **vox-agent:** `agent/install.sh` (keeps `/etc/vox-agent.env`); `--gateway` adds the gateway's `live`-only secret, `--gateway-off`
+- **vox-agent:** `agent/install.sh` (keeps `/etc/vox-agent.env`; since 2026-12-22 it checks the new version on the engine before it swaps, puts the old one
+  back when the new one does not come up, and `--rollback` puts the version before in place); `--gateway` adds the gateway's `live`-only secret, `--gateway-off`
   removes it.
 - **The order on a new engine** (A1-PLAN §16): the relay drop line, then coturn; the gateway with an empty registry; Opus; the `apps`
   profile; the agent's gateway secret; the cloud deploy; `set-gateway`; proof calls. The gateway goes before the profile: the profile's
