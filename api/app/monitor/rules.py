@@ -115,11 +115,14 @@ KINDS: Dict[str, Kind] = {
     "emergency_call": Kind("customer", "site", "error", timedelta(0)),    # closes when the call ends
     "emergency_address_invalid": Kind("customer", "config", "error"),
     "fraud_breaker": Kind("staff", "carrier", "error"),                    # reserved for Step 2: never opened here
+    # Telnyx (docs/TELNYX.md), opened and closed by the alerts' sweep (outbox.Outbox._carrier), no cycle owns them: staff's own.
+    "carrier_key_refused": Kind("staff", "carrier", "error"),               # Telnyx refused PhotonVox's key
+    "e911_lost": Kind("staff", "carrier", "error"),                         # a number a published phone system uses for 911 is no longer registered
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")
 SEVERITIES = ("error", "warning")
-# The kinds `cycle` opens and closes. Any other open problem (911, a rejected address, the breaker) belongs to its own code path: `cycle`
+# The kinds `cycle` opens and closes. Any other open problem (911, a rejected address, the breaker, Telnyx's) belongs to its own code path: `cycle`
 # carries it through untouched and never puts it in `tracked`.
 CYCLE_KINDS = frozenset({"site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_route_down", "upstream_down",
                          "engine_restarted", "monitoring_blind", "registrations_drop"})

@@ -57,12 +57,12 @@ def test_the_constants():
 def test_the_problem_kinds_and_who_they_are_for():
     assert set(r.KINDS) == {"site_offline", "phone_offline", "engine_down", "trunk_trouble", "emergency_route_down", "upstream_down",
                             "engine_restarted", "monitoring_blind", "registrations_drop", "emergency_call", "emergency_address_invalid",
-                            "fraud_breaker"}
-    assert r.CYCLE_KINDS == set(r.KINDS) - {"emergency_call", "emergency_address_invalid", "fraud_breaker"}
+                            "fraud_breaker", "carrier_key_refused", "e911_lost"}
+    assert r.CYCLE_KINDS == set(r.KINDS) - {"emergency_call", "emergency_address_invalid", "fraud_breaker", "carrier_key_refused", "e911_lost"}
     for k in r.KINDS.values():
         assert k.audience in r.AUDIENCES and k.whose in r.WHOSE and k.severity in ("error", "warning")
     staff = {n for n, k in r.KINDS.items() if k.audience == "staff"}
-    assert staff == {"upstream_down", "engine_restarted", "monitoring_blind", "registrations_drop", "fraud_breaker"}
+    assert staff == {"upstream_down", "engine_restarted", "monitoring_blind", "registrations_drop", "fraud_breaker", "carrier_key_refused", "e911_lost"}
     assert r.KINDS["emergency_call"].hold == timedelta(0) and r.KINDS["site_offline"].hold == r.RECOVER_AFTER
     assert (r.KINDS["emergency_route_down"].audience, r.KINDS["emergency_route_down"].whose) == ("customer", "carrier")
 

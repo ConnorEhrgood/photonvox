@@ -411,6 +411,38 @@ def test_a_malformed_list_is_not_a_number_that_left_the_account():
     assert c.find_number("+17243504845") is None            # an empty list is an answer
 
 
+TOS = "You must accept the Emergency Terms of Service before you can enable emergency services for a phone number."
+
+
+def test_telnyxs_own_sentence_is_used_when_it_has_one_else_the_title_else_no_reason():
+    """The production case of 2026-12-21: Telnyx said why in `detail`, and PhotonVox showed only the title 'Bad Request'."""
+    from tests.fake_telnyx import FakeTelnyx
+    f = FakeTelnyx()
+    f.put_number("+17243504845")
+    for given, said in (({"title": "Bad Request", "detail": TOS}, "Telnyx refused it: " + TOS), ({"title": "Bad Request"}, "Telnyx refused it: Bad Request"),
+                        ({"title": None}, "Telnyx refused it: no reason given"), ({"title": "Bad Request", "detail": "   "}, "Telnyx refused it: Bad Request")):
+        f.fail_next("POST /phone_numbers/*", 422, "10015", **given)
+        with pytest.raises(TelnyxError) as e:
+            f.client().enable_emergency(f.numbers["+17243504845"]["id"], "addr", True)
+        assert e.value.message == said and e.value.status == 422 and e.value.code == "10015" and not e.value.transient and not e.value.key_refused
+
+
+def test_a_detail_is_cut_and_never_quotes_a_key_an_id_or_a_number():
+    long = "Word " * 80
+    assert plain(422, None, "T", long) == ("Telnyx refused it: " + long.strip()[:telnyx.DETAIL_MAX].strip(), False)
+    assert len(plain(422, None, "T", long)[0]) <= len("Telnyx refused it: ") + telnyx.DETAIL_MAX
+    # long words (keys, ids, links), long numbers (a phone number) and control characters are taken out; the rest is still Telnyx's sentence
+    assert plain(422, None, "T", "Key KEY0123456789ABCDEF_fake0123456789ABCDEF is bad for +1 (724) 350-4845\nnow") == ("Telnyx refused it: Key is bad for now", False)
+    assert plain(422, None, "T", "id 3119458000000000001") == ("Telnyx refused it: id", False)
+    # nothing readable left: the title
+    assert plain(422, None, "Bad Request", "+17243504845") == ("Telnyx refused it: Bad Request", False)
+    assert plain(422, None, "Bad Request", "12345678901234567890123456789") == ("Telnyx refused it: Bad Request", False)
+    # the special cases keep their own sentences whatever the detail says
+    assert plain(401, None, "x", TOS) == (telnyx.REFUSED_KEY, False) and plain(400, "10009", "x", TOS) == (telnyx.REFUSED_KEY, False)
+    assert plain(422, "85009", "x", TOS) == (telnyx.BY_HAND, False) and plain(404, None, "x", TOS) == (telnyx.NOT_THERE, False)
+    assert plain(429, None, "x", TOS) == (telnyx.NOT_ANSWERING, True) and plain(503, None, "x", TOS) == (telnyx.NOT_ANSWERING, True)
+
+
 def test_only_a_401_or_code_10009_says_the_key_is_refused_a_403_is_that_calls_own_refusal():
     c, _t, _s = client((403, {"errors": [{"code": "10010", "title": "Forbidden by role"}]}))
     with pytest.raises(TelnyxError) as e:

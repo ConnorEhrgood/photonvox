@@ -52,10 +52,12 @@ MAIL_EVENTS = ("start", "recovery", "digest")
 MAIL_STATUSES = ("queued", "sent", "skipped", "failed")
 VIEW = "vox.phone_system.view"                   # who may see the pane: who is told (today the owners and admins)
 # 911: no hold, ceiling, snooze, acknowledgement, maintenance window or re-announcement rule
-EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid"})
+EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid", "e911_lost"})
 NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid"})      # a call that ended, an address entered again: no "back to normal"
 # Customer problems Photon staff are copied on, at once: what affects every call (the engine, outside calls), 911, a rejected address.
 STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", "emergency_call", "emergency_address_invalid"})
+# Staff's own problems that name a carrier number in full (an email to Photon staff; a customer's email shows the last four digits only).
+NUMBERS_SHOWN = frozenset({"e911_lost"})
 RECOVERED = "recovered"                          # rules.track's close reason after RECOVER_AFTER of good state
 SNOOZE_MAX = timedelta(days=7)                   # a site's alerts are snoozed for a week at most: never forever by mistake
 RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries, then failed
@@ -84,7 +86,8 @@ HEADLINE = {
     "trunk_trouble": "outside calls are not getting through", "emergency_route_down": "911 calls will not go through",
     "emergency_call": "911 was called", "emergency_address_invalid": "a 911 address needs fixing", "upstream_down": "a carrier gateway is down",
     "engine_restarted": "an engine restarted", "monitoring_blind": "PhotonVox can't see an engine", "registrations_drop": "registrations fell",
-    "fraud_breaker": "the fraud breaker tripped",
+    "fraud_breaker": "the fraud breaker tripped", "carrier_key_refused": "Telnyx refused PhotonVox's key",
+    "e911_lost": "a number's 911 registration is lost",
 }
 WHOSE = {"phone": "the phone (its cable or power)", "site": "the site (its internet or power)", "photon": "Photon's",
          "carrier": "the carrier's (Photon is on it)", "config": "a setting in PhotonVox"}
@@ -454,6 +457,12 @@ def _todo(it: Item) -> Optional[str]:
     return TODO.get(it.kind)
 
 
+def _words(it: Item, staff: bool) -> str:
+    """A problem's words for an email: outside numbers cut to their last four digits, except in the few staff problems that name a number."""
+    words = clean(it.words)
+    return words if staff and it.kind in NUMBERS_SHOWN else mask_numbers(words)
+
+
 def _sort(parts: Sequence[Part]) -> List[Part]:
     return sorted(parts, key=lambda p: (p.due.event != "start", ORDER.get(p.due.item.kind, 3), p.due.item.start, p.due.item.subject))
 
@@ -485,7 +494,7 @@ def compose(audience: str, parts: Sequence[Part], link: str, last: bool = False,
         lines += ["New:"] if back else []
         for p in starts:
             it = p.due.item
-            lines += [f"• {_where(p, staff)}", f"  {mask_numbers(clean(it.words))}",
+            lines += [f"• {_where(p, staff)}", f"  {_words(it, staff)}",
                       f"  Since {when(it.start, p.zone)}. Whose problem: {WHOSE.get(it.whose, it.whose)}."]
             lines += [f"  {clean(p.meanwhile)}"] if p.meanwhile else []
             todo = None if staff else _todo(it)
@@ -496,7 +505,7 @@ def compose(audience: str, parts: Sequence[Part], link: str, last: bool = False,
         for p in back:
             it = p.due.item
             ended = it.closed_at or it.cleared_at or it.start
-            lines += [f"• {_where(p, staff)}", f"  {mask_numbers(clean(it.words))}",
+            lines += [f"• {_where(p, staff)}", f"  {_words(it, staff)}",
                       f"  From {when(it.start, p.zone)} to {when(ended, p.zone)}.", ""]
     lines.append(f"See it in PhotonVox: {link}")
     if last:

@@ -16,6 +16,7 @@ from tests.fake_telnyx import DEFAULT_KEY
 
 N, N2 = "+17243504845", "+17243504846"
 QN, QN2 = "%2B17243504845", "%2B17243504846"           # the number as a query value (a bare + would read as a space)
+TOS = "You must accept the Emergency Terms of Service before you can enable emergency services for a phone number."
 ADDR = {"street": "57 East Chestnut Street", "unit": "", "city": "Washington", "state": "PA", "zip": "15301"}
 FLOOR = {**ADDR, "unit": "Floor 2"}
 
@@ -482,6 +483,118 @@ def test_a_number_registered_again_at_its_own_address_reuses_its_own_address_rec
     connected.async_emergency, connected.emergency_outcome = False, "active"
     assert register(client, office["loc"]).json()["e911"]["status"] == "registered"
     assert row().e911_address_ref == ref and len(connected.posts("/addresses")) == 1 and len(connected.posts("/addresses/actions/validate")) == 1
+
+
+# ---- an address record Telnyx no longer has ----
+
+ENABLE = lambda office: f"POST /phone_numbers/{office['id']}/actions/enable_emergency"  # noqa: E731
+
+
+def failed_once(client, office, connected):
+    """The number registered once and failed, so its address record is stored (and reused by the next registration)."""
+    connected.async_emergency, connected.emergency_outcome = True, "provisioning-failed"
+    register(client, office["loc"])
+    staff(client, "post", f"/platform/numbers/{N}/refresh")
+    assert staff(client, "post", f"/platform/numbers/{N}/refresh").json()["e911"]["status"] == "failed"
+    connected.async_emergency, connected.emergency_outcome = False, "active"
+    return row().e911_address_ref
+
+
+def trail():
+    return [a.action for a in audits("number.e911_requested", "number.e911_address_dropped", "number.e911_registered")]
+
+
+@pytest.mark.parametrize("how", ["422", "404"])
+def test_a_reused_address_record_telnyx_no_longer_has_is_dropped_a_new_one_made_and_911_asked_once_more(client, world, office, connected, how):
+    old = failed_once(client, office, connected)
+    before = trail()
+    if how == "422":
+        del connected.addresses[old]                                  # deleted in Telnyx's portal: Telnyx answers 422 "address not found"
+    else:
+        connected.fail_next(ENABLE(office), status=404, title="Not Found")
+    r = register(client, office["loc"])
+    assert r.status_code == 200 and r.json()["e911"]["status"] == "registered", r.text
+    n = row()
+    assert n.e911_address_ref not in ("", old) and n.e911_address_ref in connected.addresses and n.e911_status == "registered"
+    assert len(connected.posts("/addresses")) == 2 and len(connected.posts("/addresses/actions/validate")) == 2           # the new record is validated, then made
+    assert [c["body"]["emergency_address_id"] for c in connected.posts(f"/phone_numbers/{office['id']}/actions/enable_emergency")][-2:] == [old, n.e911_address_ref]
+    assert trail()[len(before):] == ["number.e911_requested", "number.e911_address_dropped", "number.e911_requested", "number.e911_registered"]
+    dropped = audits("number.e911_address_dropped")[0]
+    assert dropped.detail["address_ref"] == old and DEFAULT_KEY not in json.dumps(dropped.detail) and "Chestnut" not in json.dumps(dropped.detail)
+
+
+def test_another_numbers_dead_address_record_is_dropped_from_this_number_only(client, world, office, connected):
+    make_number(connected, N2, world.a)
+    register(client, office["loc"])
+    shared = row(N).e911_address_ref
+    del connected.addresses[shared]
+    r = register(client, office["loc"], N2)
+    assert r.status_code == 200 and r.json()["e911"]["status"] == "registered"
+    assert row(N2).e911_address_ref not in ("", shared) and row(N2).e911_address_ref in connected.addresses and row(N).e911_address_ref == shared
+    assert "number.e911_address_dropped" in [a.action for a in audits()] and len(connected.posts("/addresses")) == 2
+
+
+def test_a_record_made_just_now_that_telnyx_refuses_is_not_made_again_and_911_is_asked_once(client, world, office, connected):
+    connected.fail_next(ENABLE(office), status=422, code="10015", title="Bad Request", detail=TOS)
+    r = register(client, office["loc"])
+    assert r.status_code == 200 and r.json()["e911"]["status"] == "failed" and r.json()["e911"]["detail"] == "Telnyx refused it: " + TOS
+    assert len(connected.posts("/addresses")) == 1 and len(connected.posts(f"/phone_numbers/{office['id']}/actions/enable_emergency")) == 1
+    assert row().e911_address_ref in connected.addresses and trail() == ["number.e911_requested"]
+    assert audits("number.e911_address_dropped") == [] and [a.action for a in audits("number.e911_failed")] == ["number.e911_failed"]
+
+
+def test_a_second_refusal_after_a_new_record_is_stored_with_no_stale_record_and_never_a_third_ask(client, world, office, connected):
+    old = failed_once(client, office, connected)
+    del connected.addresses[old]
+    connected.fail_next(ENABLE(office), status=422, code="10015", title="Bad Request", detail="No.")       # the first ask of the second registration
+    connected.fail_next(ENABLE(office), status=422, code="10015", title="Bad Request", detail=TOS)          # and the second, with the new record
+    r = register(client, office["loc"])
+    asks = connected.posts(f"/phone_numbers/{office['id']}/actions/enable_emergency")
+    assert r.status_code == 200 and r.json()["e911"]["status"] == "failed" and r.json()["e911"]["detail"] == "Telnyx refused it: " + TOS
+    assert len(asks) == 3 and asks[-1]["body"]["emergency_address_id"] == row().e911_address_ref != old and row().e911_address_ref in connected.addresses
+    assert row().e911_address_ref != old and len(audits("number.e911_address_dropped")) == 1
+
+
+def test_a_refused_key_or_a_busy_telnyx_is_no_reason_to_drop_the_address_record(client, world, office, connected):
+    old = failed_once(client, office, connected)
+    for status, code, want in ((401, "10009", 502), (503, None, 202), (429, None, 202), (None, None, 202)):
+        with SystemSession() as db:
+            db.get(HeldNumber, N).e911_status = "failed"                  # asked again from the state a failure leaves
+            db.commit()
+        connected.fail_next(ENABLE(office), status=status, code=code)
+        r = register(client, office["loc"])
+        assert r.status_code == want and row().e911_address_ref == old
+    assert audits("number.e911_address_dropped") == [] and len(connected.posts("/addresses")) == 1
+
+
+def test_when_the_new_record_can_not_be_made_the_number_is_failed_in_words_and_holds_no_record(client, world, office, connected):
+    old = failed_once(client, office, connected)
+    del connected.addresses[old]
+    connected.fail_next("POST /addresses", status=422, title="Bad address")
+    r = register(client, office["loc"])
+    assert r.status_code == 502 and r.json()["detail"] == {"code": "carrier_error", "detail": "Telnyx refused it: Bad address"}
+    n = row()
+    assert (n.e911_status, n.e911_address_ref, n.e911_address_hash, n.e911_detail) == ("failed", "", "", "Telnyx refused it: Bad address")
+
+
+def test_a_dead_record_then_telnyx_refusing_the_key_while_the_new_one_is_made_is_a_502(client, world, office, connected):
+    old = failed_once(client, office, connected)
+    del connected.addresses[old]
+    connected.fail_next("POST /addresses/actions/validate", status=401, code="10009")
+    r = register(client, office["loc"])
+    assert r.status_code == 502 and r.json()["detail"]["code"] == "carrier_refused"
+    n = row()
+    assert (n.e911_status, n.e911_address_ref, n.e911_detail) == ("failed", "", t.REFUSED_KEY)
+
+
+def test_a_new_record_the_address_check_refuses_fails_the_number_with_telnyxs_words(client, world, office, connected):
+    old = failed_once(client, office, connected)
+    del connected.addresses[old]
+    connected.invalid_addresses["57 East Chestnut Street"] = {"errors": [{"detail": "The house number is missing"}]}
+    r = register(client, office["loc"])
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "address_invalid"
+    n = row()
+    assert (n.e911_status, n.e911_address_ref) == ("failed", "") and "house number is missing" in n.e911_detail
 
 
 # ---- one bad read is not a lost number ----

@@ -27,7 +27,19 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   every 5 minutes, a `GET /balance` with the key itself: when Telnyx accepts it the sentence is cleared and the pass goes on (`carrier-set` or Check clears it too).
   Only a 401 or Telnyx's code 10009 says the key is refused; a 403 is that one call's refusal. A row that fails in a way of its own is logged by the exception's
   type only, rolled back and skipped; a refusal about one row (a 4xx) still ages it (a waiting order or registration is failed after 30 minutes) and marks it read.
-  There is no staff alert for a refused key or a lost 911 registration yet: both are in the audit log (`number.e911_lost`) and on the Upstreams card only.
+  A refused key and a lost 911 registration also reach Photon staff by email (next item); the audit log (`number.e911_lost`) and the Upstreams card still show them.
+- **Staff alerts** (`app/monitor/outbox.py` `_carrier`, migration 0026): through the alerts' own problem rows and outbox, the way a rejected 911 address is,
+  not a system of their own. Every minute the monitor's sweep opens, keeps and clears two staff problems; `app/alerts.py` decides who is told and when (the
+  one-problem-per-subject index, the start and recovery notices and the hold before an announcement is repeated are the existing ones), and the outbox
+  sends to `OPS_ALERT_EMAIL` (`MONITOR_ALERTS` off or the shadow week apply as for every alert). Each is one plain sentence naming the organization and the
+  number; never the key or the street.
+  - `carrier_key_refused` (subject `carrier:telnyx`): the connection holds the refused-key sentence. One email when it starts; it clears when the worker's
+    sweep clears the sentence (Telnyx accepts the key again, or `carrier-set`), and one "back to normal" follows once it has stayed clear for 5 minutes.
+    An email is not repeated inside the hour after a recovery (`alerts.REANNOUNCE_AFTER`).
+  - `e911_lost` (subject `number:<number>`): a Telnyx number that a published phone system uses for 911 (a site's 911 number, or a user's caller ID) is not
+    `registered`: Telnyx lost or refused it, its site's address changed after it was registered (`stale`), or Telnyx no longer has the number. Like 911
+    itself it has no hold or ceiling. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until Telnyx says
+    `active`. The email shows the full number (staff only; a customer's alert shows the last four digits).
 
 ## Rules
 - Orders spend Photon's money: staff only, the price re-checked, `ordering` committed before Telnyx is asked, the number is the primary key.
@@ -43,6 +55,15 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   name a registration Telnyx does not hold while the row says `registered` (the gate refuses until Telnyx says `active` at that address). The organization's
   emergency page (the `emergency_number` mirror) follows every move, and a read that finds the address stale.
 - A POST to Telnyx is never repeated by the client; an unknown outcome is read back, never re-sent.
+- **Telnyx's own sentence.** When Telnyx refuses a call with a 4xx that is not about the key, staff read what Telnyx said: its error's `detail` when it has one
+  (one line, cut to 200 characters; any long word such as a key or an id and any long number is left out; the key is removed if Telnyx echoes it), else its
+  `title`, else "no reason given". Example: `Telnyx refused it: You must accept the Emergency Terms of Service before you can enable emergency services for a
+  phone number.` The special cases keep their own sentences: 401 or code 10009 (the key), 85009 (by hand), 404, 429 and 5xx (not answering).
+- **A dead address record.** An address record is reused (this number's own, or another number's at the same address). If it was deleted in Telnyx's portal,
+  `enable_emergency` is refused with a 4xx. PhotonVox then drops the reference from the number (audited `number.e911_address_dropped`, with Telnyx's sentence),
+  makes a new record from the location (validated, then created, as the first time) and asks once more (audited `number.e911_requested` again). Never a third
+  time, and never for a record made in the same request: a second refusal is stored as the number's failure sentence. A refused key or a busy Telnyx never
+  drops a record. Other numbers that shared the dead record keep the reference until they are registered again, which then does the same.
 - 911 is never test-dialed. Telnyx's 933 is the test number. A demo organization or a simulated engine never registers a real address.
 - The key is in no log, error, audit row or response. Tests inject `tests/fake_telnyx.py`; a conftest guard fails any test that would reach the network.
 
@@ -96,7 +117,6 @@ Hickory's phone systems never use the override, so nothing below changes them; t
   (and `9933`; never `*67911`, a real 911 call) with a capture on CT 600: `tcpdump -i eth0 -s0 -w /tmp/p.pcap
   'udp port 5080 and host <telnyx signaling>'`. The INVITE to Telnyx must have no `Privacy:` header and no `privacy=full` in `Remote-Party-ID`, and
   `P-Asserted-Identity` must carry the number. If it still does, the fix is not enough on that FreeSWITCH build and stays open.
-- **No staff alert yet** for a refused key or a lost 911 registration (`number.e911_lost`): they are in the audit log and on the Upstreams card only.
 
 ## Starting a customer's phone system over
 `manage reset-phone-system <org> <domain>` (docs/DEPLOY.md, "Starting over") removes the organization's phone system but keeps everything Telnyx-related: its

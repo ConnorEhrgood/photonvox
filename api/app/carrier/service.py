@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app import audit, crypto
 from app.carrier import e911
 from app.emergency import address_line, refresh_provider_number
-from app.carrier.telnyx import REFUSED_KEY, AccountNumber, NumberQuery, TelnyxClient, TelnyxError, is_registered
+from app.carrier.telnyx import REFUSED_KEY, AccountNumber, Address, EmergencyState, NumberQuery, TelnyxClient, TelnyxError, is_registered
 from app.models import (CarrierConnection, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 
 PROVIDER = "telnyx"
@@ -381,16 +381,10 @@ def register_e911(s: Session, who: Actor, number: str, location_id: uuid.UUID) -
                                                   HeldNumber.e911_address_ref != "").limit(1)).scalar()
     _audit(s, who, "number.e911_requested", row.tenant_id, number, provider=PROVIDER, location=str(loc.id), address_ref=ref or "")
     s.commit()                                   # the request is on record before Telnyx is written to
+    reused = ref is not None
     try:
         if ref is None:
-            check = client.validate_address(address)
-            if not check.valid:
-                raise CarrierError(422, "address_invalid", f"Telnyx can not use this address for 911: {check.message or 'it did not validate'}",
-                                   suggested=None if check.suggested is None else {"street": check.suggested.street, "unit": check.suggested.unit,
-                                                                                    "city": check.suggested.city, "state": check.suggested.state,
-                                                                                    "zip": check.suggested.zip})
-            tenant = s.get(Tenant, row.tenant_id)
-            ref = client.create_address(address, (tenant.name if tenant else "")[:80], f"photonvox:{loc.id}")
+            ref = _new_address(s, client, row.tenant_id, loc, address)
     except TelnyxError as e:
         raise failure(s, conn, e)
     # The new address is stored as `provisioning`, committed BEFORE Telnyx is asked to turn 911 on there: a stored address and its hash never name a
@@ -399,9 +393,24 @@ def register_e911(s: Session, who: Actor, number: str, location_id: uuid.UUID) -
     row.e911_address_ref, row.e911_location_id, row.e911_address_hash, row.e911_at = ref, loc.id, digest, utcnow()
     _apply(s, row, who, "provisioning", "")
     s.commit()
-    try:
-        state = client.enable_emergency(row.provider_ref, ref, True)
-    except TelnyxError as e:
+    state, e = _enable(client, row, ref)
+    if e is not None and reused and _dead_record(e):
+        # The address record we reused is gone at Telnyx (deleted in its portal): drop it from the number, make a new record from the location, and
+        # ask once more. Never again: a second refusal is stored as it is, with no stale reference left on the number.
+        _audit(s, who, "number.e911_address_dropped", row.tenant_id, number, provider=PROVIDER, address_ref=ref, detail=e.message[:200])
+        row.e911_address_ref, row.e911_address_hash = "", ""
+        s.commit()
+        try:
+            ref = _new_address(s, client, row.tenant_id, loc, address)
+        except (CarrierError, TelnyxError) as again:
+            _apply(s, row, who, "failed", again.message if isinstance(again, TelnyxError) else again.body["detail"])
+            s.commit()
+            raise failure(s, conn, again) if isinstance(again, TelnyxError) else again
+        row.e911_address_ref, row.e911_address_hash, row.e911_at = ref, digest, utcnow()
+        _audit(s, who, "number.e911_requested", row.tenant_id, number, provider=PROVIDER, location=str(loc.id), address_ref=ref)
+        s.commit()
+        state, e = _enable(client, row, ref)
+    if e is not None:
         if e.key_refused:                        # nothing was done at Telnyx; the row says so (staff register again once the key is proved)
             _apply(s, row, who, "failed", e.message)
             raise failure(s, conn, e)
@@ -416,6 +425,31 @@ def register_e911(s: Session, who: Actor, number: str, location_id: uuid.UUID) -
     _apply(s, row, who, new, detail)
     s.commit()
     return (202 if new == "provisioning" else 200), e911_body(s, row)
+
+
+def _new_address(s: Session, client: TelnyxClient, tenant_id: uuid.UUID, loc: EmergencyLocation, address: Address) -> str:
+    """A new address record at Telnyx from the location: validated first (an address Telnyx can not use is a CarrierError that suggests its own), then made."""
+    check = client.validate_address(address)
+    if not check.valid:
+        raise CarrierError(422, "address_invalid", f"Telnyx can not use this address for 911: {check.message or 'it did not validate'}",
+                           suggested=None if check.suggested is None else {"street": check.suggested.street, "unit": check.suggested.unit,
+                                                                            "city": check.suggested.city, "state": check.suggested.state,
+                                                                            "zip": check.suggested.zip})
+    tenant = s.get(Tenant, tenant_id)
+    return client.create_address(address, (tenant.name if tenant else "")[:80], f"photonvox:{loc.id}")
+
+
+def _enable(client: TelnyxClient, row: HeldNumber, ref: str) -> Tuple[Optional[EmergencyState], Optional[TelnyxError]]:
+    """One enable_emergency, as (what Telnyx answered, None) or (None, the refusal). A POST: never repeated by the client."""
+    try:
+        return client.enable_emergency(row.provider_ref, ref, True), None
+    except TelnyxError as e:
+        return None, e
+
+
+def _dead_record(e: TelnyxError) -> bool:
+    """Telnyx answered with a 4xx that is about this call (not the key, not a rate limit or an outage): a reused address record may be the cause."""
+    return not e.key_refused and not e.transient and e.status is not None and 400 <= e.status < 500
 
 
 def _on_account(client: TelnyxClient, number: str) -> Optional[AccountNumber]:

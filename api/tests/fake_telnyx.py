@@ -71,8 +71,10 @@ class FakeTelnyx:
         self.numbers[number] = n
         return n
 
-    def fail_next(self, where: str, status: Optional[int] = None, code: Optional[str] = None, title: str = "Refused", applied: bool = False) -> None:
-        self.failures.append({"where": where, "status": status, "code": code, "title": title, "applied": applied})
+    def fail_next(self, where: str, status: Optional[int] = None, code: Optional[str] = None, title: Optional[str] = "Refused", applied: bool = False,
+                  detail: Optional[str] = None) -> None:
+        """`title=None` and `detail=None`: Telnyx's error has no such field (title and detail are Telnyx's own sentences, as in its real 422s)."""
+        self.failures.append({"where": where, "status": status, "code": code, "title": title, "detail": detail, "applied": applied})
 
     @property
     def writes(self) -> List[Dict[str, Any]]:
@@ -110,7 +112,10 @@ class FakeTelnyx:
     def _fail(self, f: Mapping[str, Any]) -> Tuple[int, Any]:
         if f["status"] is None:
             raise TelnyxError(None, None, NOT_ANSWERING, transient=True)
-        err: Dict[str, Any] = {"title": f["title"], "detail": "details Telnyx would add"}
+        err: Dict[str, Any] = {}
+        for field in ("title", "detail"):
+            if f.get(field) is not None:
+                err[field] = f[field]
         if f["code"]:
             err["code"] = f["code"]
         return f["status"], {"errors": [err]}

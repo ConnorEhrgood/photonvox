@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -34,6 +35,10 @@ NOT_THERE = "Telnyx does not have that."
 BY_HAND = "Telnyx could not check this address for 911 by itself. It must be validated by hand: ask Telnyx support."
 LOCKED = "Telnyx will not let this number go (deletion lock). Unlock it in Telnyx first."
 OUT_OF_TIME = "The pass ran out of time before Telnyx was asked."
+DETAIL_MAX = 200
+_LONG_WORD = re.compile(r"\S{24,}")                       # a key, an id, a link: never quoted
+_DIGITS = re.compile(r"\+?\d[\d\s().-]{5,}\d")             # a phone number or any long number: never quoted
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class TelnyxError(Exception):
@@ -54,8 +59,17 @@ class TelnyxError(Exception):
         return self.message == OUT_OF_TIME
 
 
-def plain(status: Optional[int], code: Optional[str], title: str = "") -> Tuple[str, bool]:
-    """The sentence for staff and whether to try again later: from Telnyx's HTTP status, its error code and its error's title (never its body)."""
+def quotable(detail: str) -> str:
+    """Telnyx's own sentence (an error's `detail`) as it may be shown: one line, long words and long numbers taken out (a key, an id, a phone
+    number), cut to DETAIL_MAX. Empty when nothing readable is left."""
+    text = _DIGITS.sub(" ", _LONG_WORD.sub(" ", _CONTROL.sub(" ", detail)))
+    text = " ".join(text.split())[:DETAIL_MAX].strip()
+    return text if any(c.isalpha() for c in text) else ""
+
+
+def plain(status: Optional[int], code: Optional[str], title: str = "", detail: str = "") -> Tuple[str, bool]:
+    """The sentence for staff and whether to try again later: from Telnyx's HTTP status, its error code and its error's detail (its own sentence,
+    when it has one) or title (never its body)."""
     if status == 401 or code == "10009":              # only these say the KEY is refused: a 403 is Telnyx's answer about this one call
         return REFUSED_KEY, False
     if code == "85009":
@@ -64,7 +78,7 @@ def plain(status: Optional[int], code: Optional[str], title: str = "") -> Tuple[
         return NOT_THERE, False
     if status is None or status == 429 or status >= 500:
         return NOT_ANSWERING, True
-    return f"Telnyx refused it: {title.strip()[:160] or 'no reason given'}", False
+    return f"Telnyx refused it: {quotable(detail) or title.strip()[:160] or 'no reason given'}", False
 
 
 def httpx_transport(method: str, url: str, query: Mapping[str, str], body: Optional[bytes], timeout: float,
@@ -229,7 +243,8 @@ class TelnyxClient:
         first = ((data or {}).get("errors") or [{}])[0] if isinstance(data, dict) else {}
         first = first if isinstance(first, dict) else {}
         code = str(first["code"]) if first.get("code") is not None else None
-        message, transient = plain(status, code, str(first.get("title") or ""))
+        detail = str(first.get("detail") or "")
+        message, transient = plain(status, code, str(first.get("title") or ""), detail.replace(self._key, " ") if self._key else detail)
         return TelnyxError(status, code, message.replace(self._key, "…") if self._key else message, transient)
 
     def request(self, method: str, path: str, query: Optional[Mapping[str, str]] = None, body: Optional[Any] = None,

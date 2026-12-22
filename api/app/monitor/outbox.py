@@ -33,12 +33,14 @@ from sqlalchemy.orm import Session
 
 from app import alerts, mail
 from app.access import Grant, is_active
+from app.carrier.e911 import address_hash, state_for_staff
+from app.carrier.telnyx import REFUSED_KEY
 from app.config import settings
 from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
-from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, EndpointStatus, MonitorProblem, PbxInstance,
-                        Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
+from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, HeldNumber,
+                        MonitorProblem, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
 
 log = logging.getLogger("photonvox.monitor.alerts")
@@ -101,6 +103,7 @@ class Outbox:
         if self.addresses_at is None or now - self.addresses_at >= ADDRESSES_EVERY:
             self.addresses_at = now
             self._addresses(now)
+            self._carrier(now)
         with self.sessions() as db:
             rows = self._candidates(db, now)
             items = [item(r) for r in rows]
@@ -284,6 +287,61 @@ class Outbox:
             if t.opened:
                 db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
             db.commit()
+
+    # ---- Telnyx (carrier_key_refused, e911_lost: no cycle owns them either) ----
+
+    def _carrier(self, now: datetime) -> None:
+        """Open and close staff's two Telnyx problems (docs/TELNYX.md): the key is refused (the connection holds the refused-key sentence, which the
+        worker's sweep clears when Telnyx accepts the key again), and a number a published phone system uses for 911 is not registered any more.
+        Each is one problem per subject while it lasts: staff are told once at its start (alerts.due), and once when it has been good for
+        RECOVER_AFTER. The words name the organization and the number, never the key or the address."""
+        with self.sessions() as db:
+            wants = []
+            conn = db.execute(select(CarrierConnection).where(CarrierConnection.provider == "telnyx")).scalar_one_or_none()
+            if conn is not None and conn.last_error == REFUSED_KEY:
+                wants.append(rules.Want("carrier_key_refused", "carrier:telnyx",
+                                        "Telnyx refused PhotonVox's key. Numbers can not be ordered or registered and 911 registrations can not be "
+                                        "checked until a new key is set (manage carrier-set telnyx).", min(conn.updated_at, now)))
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("carrier_key_refused", "e911_lost")),
+                                                                MonitorProblem.closed_at.is_(None))).scalars().all()
+            wants += self._lost_911(db, {r.subject for r in open_rows if r.kind == "e911_lost"}, now)
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)
+            changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
+            if changed:
+                db.execute(update(MonitorProblem), changed)
+            if t.opened:
+                db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
+            db.commit()
+
+    def _lost_911(self, db: Session, open_subjects: Set[str], now: datetime) -> List[rules.Want]:
+        """A want for each Telnyx number that a published phone system uses for 911 (a site's 911 number, or a user's caller ID) and that is no
+        longer registered for it: Telnyx lost it or refused it, its site's address changed after it was registered, or Telnyx no longer has the
+        number. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until it is registered."""
+        numbers = db.execute(select(HeldNumber).where(HeldNumber.carrier == "telnyx", HeldNumber.tenant_id.is_not(None),
+                                                      HeldNumber.e911_status != "none").order_by(HeldNumber.number)).scalars().all()
+        out: List[rules.Want] = []
+        for n in numbers:
+            tenant = db.get(Tenant, n.tenant_id)
+            doc = self._doc(db, str(n.tenant_id))                      # the published document; None before the first publish
+            if tenant is None or tenant.status == "removed" or doc is None or not self._uses_for_911(doc, n.number):
+                continue
+            ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == n.tenant_id)).scalar_one()
+            loc = db.get(EmergencyLocation, n.e911_location_id) if n.e911_location_id else None
+            state = state_for_staff(n, address_hash(loc.address) if loc is not None else None)
+            subject = f"number:{n.number}"
+            why = ("Telnyx no longer has the number" if n.state == "failed" else
+                   "its site's 911 address changed after it was registered" if state == "stale" else
+                   "Telnyx does not show it registered" if state == "failed" else
+                   "it is being registered again" if state == "provisioning" and subject in open_subjects else None)
+            if why is not None:
+                out.append(rules.Want("e911_lost", subject, f"{alerts.clean(tenant.name, 120)}: {n.number} is no longer registered for 911 ({why}), "
+                                      "and a published phone system uses it for 911 calls.", min(n.checked_at or n.e911_at or now, now),
+                                      tenant_id=str(n.tenant_id), instance_id=str(ps.instance_id), data={"number": n.number}))
+        return out
+
+    @staticmethod
+    def _uses_for_911(doc: Document, number: str) -> bool:
+        return any(s.emergency_number == number for s in doc.sites.values()) or any(u.caller_id == number for u in doc.users.values())
 
     def _keys_in_use(self, db: Session, ps: Optional[PhoneSystem], site_id: str) -> Set[str]:
         """The emergency address keys a site uses: in the published document (what 911 calls use now) and in the draft (an address being
