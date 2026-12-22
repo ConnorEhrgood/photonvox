@@ -308,9 +308,14 @@ The first publish of a phone system adds its domain before it puts anything on t
 - `engine/live/backup_engine.sh <out dir> [<certificate>]`, on an engine as root: `pg_dump -Fc` of the FusionPBX database, a tar of
   FusionPBX's and FreeSWITCH's configuration, voicemail and faxes, recordings and greetings, the Lua scripts, and what runs beside
   FusionPBX (vox-agent, the firewall's saved rules, fail2ban's local settings, WireGuard, nginx's site and certificates, PhotonConsole's
-  shim), and a MANIFEST (versions, counts, sizes, sha256, seconds). With the suite's backup certificate both parts are sealed as they
-  stream (openssl cms, as `backup-host.sh`); the private key is never on the engine.
-- `engine/live/restore_engine.sh <backup> [--key --cert] [--keep-gateways] [--start]`, on the target as root: checks the parts against
+  shim; since 2026-12-22 also vox-gateway, coturn and FreeSWITCH's unit), and a MANIFEST (versions, counts, sizes, sha256, seconds). With the
+  suite's backup certificate (checked by its SHA-256) both parts are sealed as they stream, in pieces of 512 MB, because openssl cannot open a
+  sealed file of 2 GB or more; the private key is never on the engine. The folder gets its name only when it is whole; a run that breaks
+  off leaves a `.partial-…-FAILED` note.
+- `engine/live/restore_engine.sh <backup> --target <hostname> [--key --cert] [--keep-gateways] [--start]`, on the target as root. **It erases the
+  database of the machine it runs on**, so since 2026-12-22 (audit VOX-B-10) it wants that machine's own name, refuses while a call is up, refuses
+  `--keep-gateways` for another engine's backup, and first saves what is there now to `/root/photon-changes/before-restore-<time>/`. At the end it
+  says that all gateways are off and 911 does not work, and what turns them on. Then: checks the parts against
   the MANIFEST, stops FreeSWITCH, restores the whole database (the roles its grants and row-level policies name are made first, without a
   login), **switches every gateway off** unless `--keep-gateways` (a real recovery onto the engine's own address only), puts the files back,
   gives FusionPBX's login its restored password, empties the cache, puts SIP text messages and XML DTDs off where the backup is older than that

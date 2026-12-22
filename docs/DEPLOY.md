@@ -125,13 +125,13 @@ Expected: `active`, then `'agent'` the repository's version (`agent/vox_agent.py
 
 **10. P9: one sealed engine backup by hand, then to the NAS** [tonight; reads FusionPBX at low priority]: run block P9 (the suite's
 backup certificate onto CT 600, `backup_engine.sh` into `/root/engine-backups`). Expected: the MANIFEST (FusionPBX 5.5.12, 2 domains, the
-counts, two `.enc` parts with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
+counts, two parts sealed in pieces (`.enc.000`, one piece for each 512 MB) with sizes and sha256; the drill's unsealed run took 4.4 s in all). Copy to the NAS:
 
 ```bash
 d=$(ssh py 'pct exec 600 -- bash -c "ls -1d /root/engine-backups/engine-* | tail -1"'); n=$(basename "$d")
 mkdir -p -m 700 ~/backups/ct600/"$n"
-for f in fusionpbx.dump.enc files.tar.gz.enc MANIFEST; do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
-chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc)
+for f in $(ssh py "pct exec 600 -- ls $d"); do ssh py "pct exec 600 -- cat $d/$f" > ~/backups/ct600/"$n"/$f; done
+chmod 600 ~/backups/ct600/"$n"/*; grep -i sha256 ~/backups/ct600/"$n"/MANIFEST; (cd ~/backups/ct600/"$n" && sha256sum *.enc.*)
 ```
 Expected: the sums in MANIFEST equal the local ones. Undo: `ssh py 'pct exec 600 -- rm -r /root/engine-backups'`.
 
@@ -205,7 +205,7 @@ ssh py 'pct exec 600 -- systemctl is-active cron'                       # read: 
 scp engine/live/vox-engine-backup.cron py:/tmp/
 ssh py 'pct push 600 /tmp/vox-engine-backup.cron /etc/cron.d/vox-engine-backup --perms 0644 && rm /tmp/vox-engine-backup.cron && pct exec 600 -- cat /etc/cron.d/vox-engine-backup'
 ```
-Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two `.enc` parts and MANIFEST) and
+Expected: `active`, then the file. The next morning: a new `engine-fusionpbx-<stamp>` folder (two parts in `.enc.NNN` pieces and MANIFEST) and
 `/var/log/vox-engine-backup.log`. Undo: `ssh py 'pct exec 600 -- rm /etc/cron.d/vox-engine-backup'`. Open: nothing alerts when a night's
 backup fails (the morning copy finds no new folder); the copy to the NAS is by hand until it has a scheduler (OPERATIONS O1).
 
