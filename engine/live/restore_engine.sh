@@ -7,7 +7,8 @@
 # so every grant and row-level policy restores: their passwords are set again with gate-1c.sh / gate-rw.sh); **every gateway switched off**
 # (v_gateways.enabled), unless --keep-gateways (a real recovery onto the engine's own address, never a drill); the files put back where they
 # were (owners and modes as saved); FusionPBX's login given the password its restored config.conf names (never printed); the cache
-# emptied; then, with --start, FreeSWITCH started. Prints each step's time and the counts against MANIFEST's.
+# emptied; SIP text messages and XML DTDs put off where the backup is from before 2026-12-22 (docs/ENGINE-CHAT-OFF.md); then, with --start,
+# FreeSWITCH started. Prints each step's time and the counts against MANIFEST's.
 # A DRILL TARGET MUST NOT REACH A CARRIER: on LXC 800 it runs on an internal Docker network (engine/scratch/restore-drill.sh); a staging
 # container has its nftables guard. Gateways are off anyway.
 set -euo pipefail
@@ -17,6 +18,28 @@ while [ $# -gt 0 ]; do
   case $1 in --key) KEY=$2; shift 2;; --cert) CERT=$2; shift 2;; --keep-gateways) KEEP=1; shift;; --start) START=1; shift;;
              *) echo "unknown option $1" >&2; exit 2;; esac
 done
+# >>> engine settings: the same block in engine/staging/build.sh, engine/scratch/install.sh and engine/live/restore_engine.sh
+# FreeSWITCH has SIP text messages and XML DTDs on by default, and up to 1.11.2 each opens a hole (docs/ENGINE-CHAT-OFF.md). This adds the
+# rows every SIP profile and FusionPBX's Variables need, where they are missing, and the line in vars.xml that FreeSWITCH reads at its start
+# (the statements are engine/live/chat-off's). Safe to run again. A running FreeSWITCH changes only when it is started again or told to.
+engine_settings() {   # engine_settings <command that runs SQL from its standard input>
+  "$@" <<'SQL'
+insert into v_sip_profile_settings (sip_profile_setting_uuid, sip_profile_uuid, sip_profile_setting_name, sip_profile_setting_value, sip_profile_setting_enabled, sip_profile_setting_description, insert_date)
+select gen_random_uuid(), p.sip_profile_uuid, 'enable-chat', 'false', true, 'Photon: SIP text messages off (GHSA-mg63-h38w-8p9p)', now()
+from v_sip_profiles p
+where not exists (select 1 from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat');
+insert into v_vars (var_uuid, var_category, var_name, var_value, var_command, var_hostname, var_enabled, var_description, insert_date)
+select gen_random_uuid(), 'Security', 'xml_disable_dtd', 'true', 'set', null, true, 'Photon: ignore DTD entity and attribute declarations in XML (GHSA-f73w)', now()
+where not exists (select 1 from v_vars where var_name = 'xml_disable_dtd');
+SQL
+  if ! grep -q 'data="xml_disable_dtd=' "${VARS_XML:=/etc/freeswitch/vars.xml}"; then
+    dtd_line='<X-PRE-PROCESS cmd="set" data="xml_disable_dtd=true" />'
+    if grep -q '^[[:space:]]*</include>' "$VARS_XML"; then sed -i "s|^[[:space:]]*</include>|$dtd_line\n&|" "$VARS_XML"; else echo "$dtd_line" >> "$VARS_XML"; fi
+  fi
+  grep -q 'data="xml_disable_dtd=true"' "$VARS_XML"
+}
+# <<< engine settings
+
 pg() { ( cd / && runuser -u postgres -- psql -qtAX -v ON_ERROR_STOP=1 "$@" ); }
 t() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(t)" 'BEGIN { printf "%.2f", b - a }'; }
@@ -72,13 +95,20 @@ unset pw
 find /var/cache/fusionpbx -mindepth 1 -delete
 step "files restored ($(tar -tzf "$WORK/files.tar.gz" | wc -l) entries), FusionPBX's login set, cache emptied"
 
-# 6. FreeSWITCH, when asked
+# 6. What every engine must have, also when the backup is from before it did
+engine_settings pg -d fusionpbx
+on=$(pg -d fusionpbx -c "select coalesce(string_agg(p.sip_profile_name, ', ' order by p.sip_profile_name), '') from v_sip_profiles p where p.sip_profile_enabled is true and coalesce((select string_agg(s.sip_profile_setting_value, ',') from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true), '') <> 'false'")
+[ -z "$on" ] || echo "   LOOK: the backup turns SIP text messages ON for $on; turn them off before phones reach this engine (docs/ENGINE-CHAT-OFF.md)"
+step "SIP text messages and XML DTDs off"
+
+# 7. FreeSWITCH, when asked
 if [ $START = 1 ]; then
   if command -v systemctl > /dev/null && systemctl list-unit-files freeswitch.service > /dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl start freeswitch
   else /usr/bin/freeswitch -u www-data -g www-data -ncwait -nonat > /var/log/freeswitch/console.log 2>&1; fi
   for i in $(seq 1 30); do fs_cli -x status > /dev/null 2>&1 && break; sleep 1; done
   sleep 3
   step "FreeSWITCH started: $(fs_cli -x 'sofia status' | awk '$2 == "profile" && /RUNNING/' | wc -l) SIP profiles running, $(fs_cli -x 'sofia status gateway' | awk '$1 ~ /::/ && $1 != "Profile::Gateway-Name"' | wc -l) gateways"
+  echo "   XML DTDs off in FreeSWITCH: $(fs_cli -x 'global_getvar xml_disable_dtd' | tr -d '[:space:]' || true) (true expected)"
 fi
 
 pgc() { pg -d fusionpbx -c "$1"; }

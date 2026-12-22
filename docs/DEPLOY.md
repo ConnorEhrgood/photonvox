@@ -361,6 +361,8 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
   (until it is installed, each publish leaves one or two records; the dashboard leaves them out from the next deploy).
   Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; not installed anywhere) only adds read-only facts to `status` and `live` for the monitor and
   needs no new line in `/etc/vox-agent.env`. It goes on CT 600 only with Connor's go-ahead (STEP5-PLAN §9 #4), after staging (§6 S4).
+- **SIP text messages and XML DTDs are off since 2026-12-22** (every SIP profile, no restart; `docs/ENGINE-CHAT-OFF.md` has the procedure, the way
+  back and what it does not close). A SIP profile added on this engine has text messages ON until its row is written.
 - **Undo (take PhotonVox's write access away):** `engine/live/gate-rw.sh undo` (drops `photonvox_rw` and its `pg_hba` line), stop and
   disable vox-agent (`systemctl disable --now vox-agent`) and remove its iptables line (backup `rules.v4.bak-vox-8781`); the read role:
   `engine/live/gate-1c.sh undo`. The domain's rows stay as PhotonVox last wrote them; the protections' own undo is `app.manage republish

@@ -51,7 +51,7 @@ def internal_state(target_like: str = "staging") -> dict:
     rows.sort(key=lambda r: (r[0].encode(), r[1].encode()))
     return {"hostname": "vox-staging" if target_like == "staging" else "fusionpbx-a", "internal_profiles": 1, "internal": rows,
             "fingerprint": "0" * 32, "apps_profiles": [], "apps": [], "apps_domains": [], "port_users": [], "guard": [], "guard_refs": [],
-            "guard_global_refs": 0}
+            "guard_global_refs": 0, "chat": [["external", ["false"]], ["internal", ["false"]]], "dtd": [["set", "true"]]}
 
 
 def inserted_settings(sql: str) -> list[tuple[str, str]]:
@@ -177,19 +177,19 @@ def test_verify_fs_reads_freeswitch_and_the_sockets():
     ss = ('tcp LISTEN 0 4096 127.0.0.1:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=2))\n'
           'udp UNCONN 0 0 127.0.0.1:5190 0.0.0.0:* users:(("freeswitch",pid=1,fd=3))\n'
           'tcp LISTEN 0 4096 10.10.0.60:5060 0.0.0.0:* users:(("freeswitch",pid=1,fd=4))\n')
-    assert all(ok for ok, _ in ap.verify_fs(status, detail, ss))
+    assert all(ok for ok, _ in ap.verify_fs(status, detail, ss, "true"))
     # mod_sofia prints no WSS-BIND-URL, TLS-URL or TLS-BIND-URL key when those are unset (the detail above has none), and an empty one
     # would mean the same.
     assert "WSS-BIND-URL" not in detail and "TLS-BIND-URL" not in detail
-    assert all(ok for ok, _ in ap.verify_fs(status, detail + "WSS-BIND-URL     \t\nTLS-BIND-URL     \t\n", ss))
+    assert all(ok for ok, _ in ap.verify_fs(status, detail + "WSS-BIND-URL     \t\nTLS-BIND-URL     \t\n", ss, "true"))
     bad = {
-        "tls": ap.verify_fs(status, detail + "TLS-URL          \tsips:mod_sofia@127.0.0.1:5061\n", ss),
-        "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss),
-        "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss),
-        "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss),
-        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n'),
-        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5190 [::]:* users:(("freeswitch",pid=1,fd=6))\n'),
-        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5191", "10.10.0.60:5191"), ss),
+        "tls": ap.verify_fs(status, detail + "TLS-URL          \tsips:mod_sofia@127.0.0.1:5061\n", ss, "true"),
+        "not running": ap.verify_fs(status.replace("apps", "appz"), detail, ss, "true"),
+        "wss": ap.verify_fs(status, detail + "WSS-BIND-URL     \tsips:mod_sofia@127.0.0.1:7443;transport=wss\n", ss, "true"),
+        "g722 first": ap.verify_fs(status, detail.replace("IN        \tOPUS,G722", "IN        \tG722,OPUS"), ss, "true"),
+        "wildcard": ap.verify_fs(status, detail, ss + 'tcp LISTEN 0 4096 0.0.0.0:5191 0.0.0.0:* users:(("freeswitch",pid=1,fd=5))\n', "true"),
+        "ipv6": ap.verify_fs(status, detail, ss + 'udp UNCONN 0 0 [::]:5190 [::]:* users:(("freeswitch",pid=1,fd=6))\n', "true"),
+        "ws off loopback": ap.verify_fs(status, detail.replace("127.0.0.1:5191", "10.10.0.60:5191"), ss, "true"),
     }
     for why, results in bad.items():
         assert not all(ok for ok, _ in results), why

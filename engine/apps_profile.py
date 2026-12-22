@@ -7,11 +7,13 @@ engine/staging/apps-profile.sh. Pure and stdlib only: the shell script runs SQL 
   apps_profile.py diff   --target …                         the rendered settings against internal's, for review
   apps_profile.py same   --target …                         exit 0 when the engine's apps rows are the render's, 1 (and what differs) when not
   apps_profile.py verify-db --target …                      ok/FAIL lines from the JSON (exit 1 on a FAIL)
-  apps_profile.py verify-fs                                 ok/FAIL lines from `sofia status`, `sofia status profile apps` and `ss`
+  apps_profile.py verify-fs                                 ok/FAIL lines from `sofia status`, `sofia status profile apps`, `ss` and
+                                                            `global_getvar xml_disable_dtd`
 
 What the profile is: internal's enabled settings, minus every apply-* ACL, every setting that opens or changes a listener (the WS and WSS
 bindings, TLS, alias, bind-params), plus fixed overrides (overrides()). One of them, confirm-blind-transfer (P6c), makes FreeSWITCH report
 what came of a device's blind transfer (its target answered, or the dial plan refused it) instead of 200 before its dial plan runs.
+Another, enable-chat=false, turns SIP text messages (MESSAGE) off, as on every profile of the engine (GHSA-mg63-h38w-8p9p).
 It binds SIP and WS on 127.0.0.1 only (5190, 5191: free on staging; not 5090/5091, which staging's guard table inet vox_guard drops
 because it counts 127.0.0.1 among the public addresses SIP ports 5060-5099 may not reach, found in L1 2026-12-12), and lists codecs literally with Opus first. The candidate
 ACL is the only difference between the targets: rfc1918.auto on staging (all private addresses), wan.auto in production (SPIKES §2a).
@@ -20,6 +22,10 @@ The event guard's loopback allow (SPIKES §2e "FusionPBX's event guard") is in t
 allow node 127.0.0.1/32. FusionPBX's event guard blocks an address after one register failure unless an allow node of ANY access control
 covers it, so this stops a gateway's first wrong password from blocking localhost. No profile may ever apply the list: verify-db fails if
 any profile setting or global setting names it.
+
+Two checks are about the whole engine, not only this profile (docs/ENGINE-CHAT-OFF.md): verify-db wants enable-chat=false on every enabled
+SIP profile and the xml_disable_dtd row, verify-fs wants xml_disable_dtd=true in the running engine. FreeSWITCH has both the other way by
+default, so an engine that lost them (a new build, a restore, a profile added by hand) has to show up here.
 """
 from __future__ import annotations
 
@@ -60,6 +66,10 @@ def overrides(target: str) -> list[tuple[str, str]]:
         # hands the call to the dial plan, so a transfer to a number the transferor's class refuses read as done (L2's proof 13). It also
         # parks the transferor instead of hanging it up; vox-gateway hangs it up (a transfer's 200, a park's 202).
         ("confirm-blind-transfer", "true"),
+        # SIP MESSAGE off: up to 1.11.2 a text message can make FreeSWITCH run commands (GHSA-mg63-h38w-8p9p). Nothing here sends one. It is
+        # set here, not only copied from internal, so a render never depends on internal's row. FreeSWITCH reads it at `sofia profile apps
+        # rescan`; without the row a running profile keeps what it had, and a started one has chat ON.
+        ("enable-chat", "false"),
     ]
 
 
@@ -116,6 +126,11 @@ def read_sql(hostname: str) -> str:
                  where p.sip_profile_name <> 'apps' and p.sip_profile_enabled is true and s.sip_profile_setting_enabled is true
                    and ((s.sip_profile_setting_name like '%port' and s.sip_profile_setting_value in ('{SIP_PORT}', '{WS_PORT}'))
                      or s.sip_profile_setting_value ~ ':({SIP_PORT}|{WS_PORT})$')),
+  'chat', (select coalesce(json_agg(json_build_array(p.sip_profile_name, (
+             select coalesce(json_agg(coalesce(s.sip_profile_setting_value, '')), '[]') from v_sip_profile_settings s
+              where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true))
+             order by p.sip_profile_name), '[]') from v_sip_profiles p where p.sip_profile_enabled is true),
+  'dtd', (select coalesce(json_agg(json_build_array(var_command, var_value)), '[]') from v_vars where var_name = 'xml_disable_dtd' and var_enabled is true),
   'guard', (select coalesce(json_agg(json_build_array(c.access_control_name, c.access_control_default, n.node_type, n.node_cidr)
                                      order by n.node_cidr), '[]')
               from v_access_controls c left join v_access_control_nodes n using (access_control_uuid) where c.access_control_name = '{GUARD_LIST}'),
@@ -175,6 +190,7 @@ def _invariants(rows: list[tuple[str, str]], target: str) -> None:
     assert got.get("apply-candidate-acl") == [TARGETS[target]]
     assert got.get("auth-calls") == ["true"] and got.get("accept-blind-reg") == ["false"] and got.get("accept-blind-auth") == ["false"]
     assert got.get("confirm-blind-transfer") == ["true"], "a blind transfer would be reported done before its dial plan runs"
+    assert got.get("enable-chat") == ["false"], "SIP text messages would be on (GHSA-mg63-h38w-8p9p)"
 
 
 def _q(v: str) -> str:
@@ -299,6 +315,8 @@ def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
        and on.get("inbound-reg-force-matching-username") == ["true"], "digest on every call and registration, no blind registration")
     ok(on.get("confirm-blind-transfer") == ["true"],
        f"confirm-blind-transfer is true: a blind transfer's real outcome is reported (found {on.get('confirm-blind-transfer')})")
+    ok(on.get("enable-chat") == ["false"], f"enable-chat is false: SIP text messages are off (found {on.get('enable-chat')})")
+    out += verify_engine(state)
     ok(state.get("apps_domains") == [["all", "false", "false"]], f"one domain row, all (found {state.get('apps_domains')})")
     g = state.get("guard") or []
     ok(g == [[GUARD_LIST, "deny", "allow", GUARD_CIDR]], f"event guard: {GUARD_LIST} holds exactly one allow node {GUARD_CIDR} (found {g})")
@@ -307,6 +325,16 @@ def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
        f"no profile or global setting applies {GUARD_LIST}" + (f" (found {refs}, {state.get('guard_global_refs')} global)" if refs or
                                                                 state.get("guard_global_refs") else ""))
     return out
+
+
+def verify_engine(state: dict) -> list[tuple[bool, str]]:
+    """What every SIP profile and the core must have until FreeSWITCH is 1.11.5 (docs/ENGINE-CHAT-OFF.md), whatever `apps` holds."""
+    chat = state.get("chat") or []
+    on = [name for name, values in chat if values != ["false"]]
+    dtd = state.get("dtd") or []
+    return [(chat and not on, "SIP text messages are off (enable-chat=false) on every enabled SIP profile"
+             + (f" (not on {', '.join(on)})" if on else "" if chat else " (no profile was read)")),
+            (dtd == [["set", "true"]], f"XML DTDs are off: one Variables row sets xml_disable_dtd=true (found {dtd})")]
 
 
 def _ss_local(line: str) -> tuple[str, str, str, int] | None:
@@ -349,7 +377,7 @@ def _host_port(url: str) -> tuple[str, int] | None:
     return (m.group(1), int(m.group(2))) if m else None
 
 
-def verify_fs(status: str, detail: str, ss: str) -> list[tuple[bool, str]]:
+def verify_fs(status: str, detail: str, ss: str, dtd: str) -> list[tuple[bool, str]]:
     out: list[tuple[bool, str]] = []
     ok = lambda cond, what: out.append((bool(cond), what))   # noqa: E731
     profiles = sofia_profiles(status)
@@ -363,6 +391,7 @@ def verify_fs(status: str, detail: str, ss: str) -> list[tuple[bool, str]]:
     ok((d.get("CODECS IN", "").split(",") or [""])[0].upper() == "OPUS" and (d.get("CODECS OUT", "").split(",") or [""])[0].upper() == "OPUS",
        f"Opus first both ways (in {d.get('CODECS IN')}, out {d.get('CODECS OUT')})")
     ok(any(s.startswith("RUNNING") for _, s in profiles.get("internal", [])), "internal still runs")
+    ok(dtd.strip() == "true", f"XML DTDs are off in the running engine: xml_disable_dtd is true (found {dtd.strip() or 'nothing'})")
     socks = [x for x in map(_ss_local, ss.splitlines()) if x and x[3] in (SIP_PORT, WS_PORT)]
     off = [f"{n} {a}:{p} ({pr})" for n, a, pr, p in socks if a != LOOPBACK]
     ok(socks and not off, f"every socket on {SIP_PORT} and {WS_PORT} is on {LOOPBACK}" + (f" (off loopback: {', '.join(off)})" if off else
@@ -400,7 +429,8 @@ def main(argv: list[str]) -> int:
             return 0
         if a.command == "verify-fs":
             s = _sections(sys.stdin.read())
-            return _print(verify_fs(s.get("sofia status", ""), s.get("sofia status profile apps", ""), s.get("ss", "")))
+            return _print(verify_fs(s.get("sofia status", ""), s.get("sofia status profile apps", ""), s.get("ss", ""),
+                                    s.get("global_getvar xml_disable_dtd", "")))
         state = json.loads(sys.stdin.read())
         if a.command == "render":
             import os

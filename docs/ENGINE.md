@@ -16,7 +16,7 @@ From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE Â
 | Container | unprivileged LXC, 4 cores, 4 GB memory, 1 GB swap, 32 GB root disk on local LVM |
 | SIP profiles | internal (5060), external (5080), `htc` (5082, the HTC trunk), and their IPv6 twins |
 | NAT | FreeSWITCH autonat for SIP and RTP |
-| Protection | fail2ban, FusionPBX's event guard, iptables policy DROP |
+| Protection | fail2ban, FusionPBX's event guard, iptables policy DROP. Since 2026-12-22 SIP text messages are off on every profile and XML DTDs are off (`docs/ENGINE-CHAT-OFF.md`), a stopgap until FreeSWITCH 1.11.5 |
 | The PhotonVox app (A1) | **Nothing installed** (no `apps` profile, vox-gateway or coturn; vox-agent without the gateway's secret). GATE A1a: the proposal and its read-only checks are in DEPLOY.md, "Proposed for GATE A1a" (`engine/live/a1-check.sh` first) |
 
 ## Staging: `vox-staging` (Proxmox CT 610, 10.10.0.60)
@@ -51,6 +51,9 @@ Changes to the script, all made by `build.sh` with `sed` so the diff is short an
 - **Unprivileged container:** the realtime scheduling lines of the FreeSWITCH service are commented out, as the install script itself does since
   `6794bc1` (2026-10-14); an unprivileged LXC refuses them.
 - The sound tarballs are deleted once unpacked; the FreeSWITCH build objects are cleaned at the end (the sources stay in `/usr/src`).
+- **SIP text messages and XML DTDs off** at the end (`docs/ENGINE-CHAT-OFF.md`; since 2026-12-22): a row on every SIP profile, a row in Variables, the
+  line in `vars.xml`, and a restart of the new engine's FreeSWITCH. The build stops with FAIL when FreeSWITCH does not have both. *This part was
+  written after the last real build: watch it on the next one.*
 - The admin's password, which the install prints, goes to `/root/vox-staging-admin.txt` (mode 600) and never into `/root/vox-build.log`.
 
 Left as the script does it, like production: the iptables rules (legacy iptables, policy DROP; they sit beside Connor's nftables guard and do not
@@ -310,7 +313,8 @@ The first publish of a phone system adds its domain before it puts anything on t
 - `engine/live/restore_engine.sh <backup> [--key --cert] [--keep-gateways] [--start]`, on the target as root: checks the parts against
   the MANIFEST, stops FreeSWITCH, restores the whole database (the roles its grants and row-level policies name are made first, without a
   login), **switches every gateway off** unless `--keep-gateways` (a real recovery onto the engine's own address only), puts the files back,
-  gives FusionPBX's login its restored password, empties the cache, starts FreeSWITCH, and prints the counts against the MANIFEST.
+  gives FusionPBX's login its restored password, empties the cache, puts SIP text messages and XML DTDs off where the backup is older than that
+  (`docs/ENGINE-CHAT-OFF.md`), starts FreeSWITCH, and prints the counts against the MANIFEST.
 - **The drill, run 2026-12-12** (`engine/scratch/restore-drill.sh`): from scratch engine `hue` (the HUEPC copy, the live roles and grants,
   two greetings and a voicemail file) to a fresh engine on an internal network. Backup 1.5 s (dump 0.24 s, files 0.06 s; 1.5 MB dump and
   0.4 MB of files, sealed), moved 0.8 s, a fresh engine 2.2 s, restore 8.2 s (database 1.9 s, files 0.4 s, FreeSWITCH 4.8 s); 31.5 s in

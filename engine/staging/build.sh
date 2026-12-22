@@ -3,7 +3,8 @@
 #   scp engine/staging/build.sh staging:/root/ && ssh staging 'setsid sh /root/build.sh > /root/vox-build.log 2>&1 < /dev/null &'
 #
 # It is the FusionPBX install script as it stood when production was installed, with every version pinned to production's
-# (ARCHITECTURE §17a) and the changes docs/ENGINE.md lists. It configures no gateway: staging never reaches a carrier (Connor, 2026-11-13).
+# (ARCHITECTURE §17a) and the changes docs/ENGINE.md lists. It ends with SIP text messages and XML DTDs off (docs/ENGINE-CHAT-OFF.md) and says
+# FAIL when either is on. It configures no gateway: staging never reaches a carrier (Connor, 2026-11-13).
 # The install prints the web admin's password; it goes to /root/vox-staging-admin.txt (mode 600), never into the log.
 set -eu
 
@@ -14,6 +15,28 @@ PIN_DATE=2026-07-31                                     # libks, spandsp and the
 
 export DEBIAN_FRONTEND=noninteractive
 log() { echo "== $(date -u +%H:%M:%S) $*"; }
+
+# >>> engine settings: the same block in engine/staging/build.sh, engine/scratch/install.sh and engine/live/restore_engine.sh
+# FreeSWITCH has SIP text messages and XML DTDs on by default, and up to 1.11.2 each opens a hole (docs/ENGINE-CHAT-OFF.md). This adds the
+# rows every SIP profile and FusionPBX's Variables need, where they are missing, and the line in vars.xml that FreeSWITCH reads at its start
+# (the statements are engine/live/chat-off's). Safe to run again. A running FreeSWITCH changes only when it is started again or told to.
+engine_settings() {   # engine_settings <command that runs SQL from its standard input>
+  "$@" <<'SQL'
+insert into v_sip_profile_settings (sip_profile_setting_uuid, sip_profile_uuid, sip_profile_setting_name, sip_profile_setting_value, sip_profile_setting_enabled, sip_profile_setting_description, insert_date)
+select gen_random_uuid(), p.sip_profile_uuid, 'enable-chat', 'false', true, 'Photon: SIP text messages off (GHSA-mg63-h38w-8p9p)', now()
+from v_sip_profiles p
+where not exists (select 1 from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat');
+insert into v_vars (var_uuid, var_category, var_name, var_value, var_command, var_hostname, var_enabled, var_description, insert_date)
+select gen_random_uuid(), 'Security', 'xml_disable_dtd', 'true', 'set', null, true, 'Photon: ignore DTD entity and attribute declarations in XML (GHSA-f73w)', now()
+where not exists (select 1 from v_vars where var_name = 'xml_disable_dtd');
+SQL
+  if ! grep -q 'data="xml_disable_dtd=' "${VARS_XML:=/etc/freeswitch/vars.xml}"; then
+    dtd_line='<X-PRE-PROCESS cmd="set" data="xml_disable_dtd=true" />'
+    if grep -q '^[[:space:]]*</include>' "$VARS_XML"; then sed -i "s|^[[:space:]]*</include>|$dtd_line\n&|" "$VARS_XML"; else echo "$dtd_line" >> "$VARS_XML"; fi
+  fi
+  grep -q 'data="xml_disable_dtd=true"' "$VARS_XML"
+}
+# <<< engine settings
 
 # Only on a fresh container: the install script is not safe to run twice.
 [ ! -e /var/www/fusionpbx ] && [ ! -e /etc/freeswitch ] || { echo "not a fresh container (FusionPBX or FreeSWITCH already present)"; exit 1; }
@@ -63,6 +86,19 @@ apt-get clean
 # fail2ban was started in the same step that installed rsyslog, before /var/log/auth.log existed, so its sshd jail failed; the install's advice
 # is a reboot, which would also clear it.
 systemctl restart fail2ban
+
+log "SIP text messages and XML DTDs off, and FreeSWITCH started again with both"
+pg() { ( cd / && runuser -u postgres -- psql -d fusionpbx -qtAX -v ON_ERROR_STOP=1 "$@" ); }
+engine_settings pg
+rm -f /var/cache/fusionpbx/*.configuration.sofia.conf
+systemctl restart freeswitch      # nothing uses this engine yet; a live one is never restarted for this (docs/ENGINE-CHAT-OFF.md)
+for i in $(seq 1 60); do [ "$(fs_cli -x 'global_getvar xml_disable_dtd' 2>/dev/null)" = true ] && break; sleep 1; done
+# What FreeSWITCH itself reads: sofia.conf as FusionPBX renders it (counted only: it would hold a trunk's password), and the variable.
+profiles=$(pg -c "select count(*) from v_sip_profiles where sip_profile_enabled is true")
+chat_off=$(fs_cli -x 'xml_locate configuration configuration name sofia.conf' | grep -c 'name="enable-chat" value="false"' || true)
+dtd=$(fs_cli -x 'global_getvar xml_disable_dtd' | tr -d '[:space:]')
+[ "$profiles" -gt 0 ] && [ "$chat_off" = "$profiles" ] && [ "$dtd" = true ] && log "text messages off on all $profiles SIP profiles, DTDs off" \
+  || { log "FAIL: text messages off on $chat_off of $profiles SIP profiles, xml_disable_dtd is '$dtd': do not use this engine (docs/ENGINE-CHAT-OFF.md)"; exit 1; }
 
 [ "$(nft -s list table inet vox_guard)" = "$guard_before" ] && log "vox_guard unchanged" || log "WARNING: vox_guard changed"
 freeswitch -version

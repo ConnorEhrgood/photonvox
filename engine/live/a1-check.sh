@@ -39,6 +39,10 @@ echo "  registrations $(fs_cli -x 'show registrations count' 2>&1 | grep -oE '[0
 pub=$(fs_cli -x 'sofia status profile internal' 2>&1 | awk -F'\t' 'tolower($1) ~ /^ext-rtp-ip[[:space:]]*$/ { gsub(/[[:space:]]/, "", $2); print $2; exit }')
 [ -z "$pub" ] || echo "  registrations from the public address $pub (0 expected): $(fs_cli -x 'show registrations' 2>&1 | awk -F, -v ip="$pub" '$6 == ip' | wc -l)"
 
+section "text messages and DTDs (docs/ENGINE-CHAT-OFF.md)"
+echo "  enabled SIP profiles without enable-chat=false (none expected): $(psql_ "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_profile_name), 'none') from v_sip_profiles p where p.sip_profile_enabled is true and coalesce((select string_agg(s.sip_profile_setting_value, ',') from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true), '') <> 'false'")"
+echo "  xml_disable_dtd in the engine (true expected): $(fs_cli -x 'global_getvar xml_disable_dtd' 2>&1 | head -n 1); rows that keep it (1 expected): $(psql_ "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
+
 section "dial strings"
 d=$(psql_ "select default_setting_value from v_default_settings where default_setting_category = 'domain' and default_setting_subcategory = 'dial_string' and default_setting_enabled = 'true'")
 if [ "$d" = "$DEFAULT_DIAL" ]; then echo "  ok    the domain dial string is FusionPBX 5.5.12's default, as staging's (SPIKES §2e)"

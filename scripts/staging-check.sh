@@ -9,6 +9,7 @@
 #   A1 (each check passes while its piece is not installed):
 #   - a SIP profile other than FusionPBX's four and `apps` runs, or FreeSWITCH listens off loopback on a SIP port other than 5060, 5080 and
 #     spike 2a's 7443;
+#   - an enabled SIP profile takes text messages (enable-chat is not false), or XML DTDs are on (docs/ENGINE-CHAT-OFF.md);
 #   - the `apps` profile runs and fails engine/apps_profile.py verify-fs (SIP and WS on 127.0.0.1 only, no WSS or TLS, Opus first);
 #   - 127.0.0.1 is in an event-guard chain; any profile or global setting applies photonvox-local; the apps rows exist and photonvox-local
 #     does not allow exactly 127.0.0.1/32;
@@ -77,10 +78,18 @@ if grep -qE '^[[:space:]]*apps[[:space:]]+profile[[:space:]]' <<<"$fsstatus"; th
   while IFS= read -r l; do
     case $l in "ok    "*) ok "apps: ${l#ok    }" ;; "FAIL  "*) bad "apps: ${l#FAIL  }" ;; esac
   done < <({ echo "== sofia status"; echo "$fsstatus"; echo "== sofia status profile apps"; on "fs_cli -x 'sofia status profile apps'"
+             echo "== global_getvar xml_disable_dtd"; on "fs_cli -x 'global_getvar xml_disable_dtd'"; echo
              echo "== ss"; echo "$socks"; } | python3 "$(dirname "$0")/../engine/apps_profile.py" verify-fs || true)
 else
   ok "apps profile: not running (nothing to check)"
 fi
+
+# Until FreeSWITCH is 1.11.5 (docs/ENGINE-CHAT-OFF.md): SIP text messages off on every profile, XML DTDs off, in the rows and in the engine.
+# FreeSWITCH has both the other way by default, so a new build, a restore or a profile added by hand could bring them back.
+chat="$(q "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_profile_name), '') from v_sip_profiles p where p.sip_profile_enabled is true and coalesce((select string_agg(s.sip_profile_setting_value, ',') from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true), '') <> 'false'")"
+[ -z "$chat" ] && ok "SIP text messages are off on every enabled SIP profile (enable-chat=false)" || bad "SIP text messages are ON (no enable-chat=false) on: $chat; engine/live/chat-off"
+dtd="$(on "fs_cli -x 'global_getvar xml_disable_dtd'" | tr -d '[:space:]')" row="$(q "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
+[ "$dtd" = true ] && [ "$row" = 1 ] && ok "XML DTDs are off, now and after a restart (xml_disable_dtd)" || bad "XML DTDs are not off for good: xml_disable_dtd is '${dtd:-not set}' in the engine, $row row(s) keep it; engine/live/chat-off"
 
 # The event guard (SPIKES §2e): 127.0.0.1 is never blocked, it is allowed by photonvox-local whenever the apps rows exist, and no profile
 # applies that list (an applied list would let localhost skip digest).

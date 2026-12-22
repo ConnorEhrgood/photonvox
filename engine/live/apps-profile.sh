@@ -56,6 +56,7 @@ verify() {
   state | ap verify-db --target $TARGET || bad=1
   { echo "== sofia status"; fs_cli -x 'sofia status'
     echo "== sofia status profile apps"; fs_cli -x 'sofia status profile apps'
+    echo "== global_getvar xml_disable_dtd"; fs_cli -x 'global_getvar xml_disable_dtd'; echo
     echo "== ss"; ss -H -lntup; } | ap verify-fs || bad=1
   return $bad
 }

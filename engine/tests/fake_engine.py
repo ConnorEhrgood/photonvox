@@ -137,6 +137,8 @@ def fs_cli(args: list[str]) -> int:
         out = "+OK Reloading XML\n+OK\n"
     elif cmd == "show codec":
         out = "type,name,ikey\ncodec,PCMU,CORE_PCM_MODULE\n" + ("codec,OPUS (STANDARD),mod_opus\n" if s["opus"] else "") + "\n"  # OPUS as FreeSWITCH 1.11.1 prints it (read on CT 610, L1)
+    elif cmd == "global_getvar xml_disable_dtd":        # FreeSWITCH prints a variable's value without a newline
+        out = s.get("dtd") or "-ERR no reply\n"
     elif cmd == "global_getvar global_codec_prefs":
         out = "G722,PCMU,PCMA,OPUS"
     elif cmd.startswith("originate "):

@@ -4,6 +4,28 @@
 # that restart services are left out, and `upgrade.php --services` (which copies systemd units) is run but may find no systemd. The install
 # domain is named after a documentation address, as the script names it after the machine's address. Nothing here is ever a production value.
 set -eu
+# >>> engine settings: the same block in engine/staging/build.sh, engine/scratch/install.sh and engine/live/restore_engine.sh
+# FreeSWITCH has SIP text messages and XML DTDs on by default, and up to 1.11.2 each opens a hole (docs/ENGINE-CHAT-OFF.md). This adds the
+# rows every SIP profile and FusionPBX's Variables need, where they are missing, and the line in vars.xml that FreeSWITCH reads at its start
+# (the statements are engine/live/chat-off's). Safe to run again. A running FreeSWITCH changes only when it is started again or told to.
+engine_settings() {   # engine_settings <command that runs SQL from its standard input>
+  "$@" <<'SQL'
+insert into v_sip_profile_settings (sip_profile_setting_uuid, sip_profile_uuid, sip_profile_setting_name, sip_profile_setting_value, sip_profile_setting_enabled, sip_profile_setting_description, insert_date)
+select gen_random_uuid(), p.sip_profile_uuid, 'enable-chat', 'false', true, 'Photon: SIP text messages off (GHSA-mg63-h38w-8p9p)', now()
+from v_sip_profiles p
+where not exists (select 1 from v_sip_profile_settings s where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat');
+insert into v_vars (var_uuid, var_category, var_name, var_value, var_command, var_hostname, var_enabled, var_description, insert_date)
+select gen_random_uuid(), 'Security', 'xml_disable_dtd', 'true', 'set', null, true, 'Photon: ignore DTD entity and attribute declarations in XML (GHSA-f73w)', now()
+where not exists (select 1 from v_vars where var_name = 'xml_disable_dtd');
+SQL
+  if ! grep -q 'data="xml_disable_dtd=' "${VARS_XML:=/etc/freeswitch/vars.xml}"; then
+    dtd_line='<X-PRE-PROCESS cmd="set" data="xml_disable_dtd=true" />'
+    if grep -q '^[[:space:]]*</include>' "$VARS_XML"; then sed -i "s|^[[:space:]]*</include>|$dtd_line\n&|" "$VARS_XML"; else echo "$dtd_line" >> "$VARS_XML"; fi
+  fi
+  grep -q 'data="xml_disable_dtd=true"' "$VARS_XML"
+}
+# <<< engine settings
+
 DOMAIN=${SCRATCH_INSTALL_DOMAIN:-192.0.2.10}
 FPBX=/var/www/fusionpbx
 cd /tmp
@@ -47,6 +69,11 @@ cd $FPBX && php $FPBX/core/upgrade/upgrade.php --permissions >> /var/log/scratch
 mkdir -p /var/run/fusionpbx && chown -R www-data:www-data /var/run/fusionpbx
 cd $FPBX && php $FPBX/core/upgrade/upgrade.php --services >> /var/log/scratch-install.log 2>&1 || echo "upgrade.php --services: no systemd here (expected)"
 chmod 664 /etc/fusionpbx/config.conf
+# SIP text messages and XML DTDs off, as on every engine; the profiles read it at the container's first start.
+engine_settings psql -qX -v ON_ERROR_STOP=1 --host=127.0.0.1 --username=fusionpbx -d fusionpbx
+rm -f /var/cache/fusionpbx/*.configuration.sofia.conf
+/usr/bin/fs_cli -x reloadxml > /dev/null
+[ "$(/usr/bin/fs_cli -x 'global_getvar xml_disable_dtd')" = true ] || { echo "xml_disable_dtd is not true after reloadxml (docs/ENGINE-CHAT-OFF.md)" >&2; exit 1; }
 psql -qtAX --host=127.0.0.1 --username=fusionpbx -d fusionpbx -c "select 'switch settings: ' || count(*) filter (where default_setting_value like '/%') || ' of ' || count(*) || ' set' from v_default_settings where default_setting_category = 'switch'"
 unset PGPASSWORD
 

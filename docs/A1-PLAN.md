@@ -2207,6 +2207,7 @@ asks to be told, and `presence {stale: true}` keeps the states as the last known
 | `dtmf-type` / `rfc2833-pt` | `rfc2833` / `101` | PhotonEntry's `#` |
 | `liberal-dtmf` | `true` | The Android app has no `RTCDTMFSender`, so its digits reach FreeSWITCH as the gateway's SIP INFO; without this FreeSWITCH drops them (found on a Pixel 8 Pro, 2026-12-20). The SDP is unchanged: RFC 4733 from browsers still works |
 | `confirm-blind-transfer` | `true` (P6c, 2026-12-12; `verify` refuses rows without it) | FreeSWITCH reports a blind transfer's real outcome (its target answered, or the dial plan refused it), not 200 before the dial plan runs (§12.8 item 19) |
+| `enable-chat` | `false` (2026-12-22; `verify` refuses rows without it) | SIP text messages off, as on every profile of the engine (GHSA-mg63-h38w-8p9p, `docs/ENGINE-CHAT-OFF.md`). FreeSWITCH's default is on |
 
 **`check`** prints the rendered settings as a diff against `internal`, for review. **`apply`:**
 1. Delete `/var/cache/fusionpbx/<hostname>.configuration.sofia.conf`.
