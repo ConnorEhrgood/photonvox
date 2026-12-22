@@ -395,6 +395,37 @@ def test_the_ceilings_hold_back_email_say_so_in_the_last_one_and_never_hold_911(
     assert m.status == "queued"                                             # staff's address has no per-person ceiling
 
 
+def test_the_911_email_says_to_check_on_the_caller_and_never_that_help_is_coming():
+    """December audit VOX-B-3: it said "Emergency services answered the call", also after a call that failed."""
+    call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
+    [m] = mails(dues((call, "partner", "start")), world(), Counts())
+    assert m.subject == "PhotonVox: Cedar Works: 911 was called" and "What to do: 911 was dialed. Check on the caller.\n" in m.body
+    assert "answered" not in m.body and "Emergency services" not in m.body
+
+
+def test_the_shadow_week_sends_911_email_to_the_addresses_the_organization_set_and_nothing_else():
+    call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
+    site = it("site_offline")
+    person = Recipient("tech", "tech@example.com", "tech", "Tom Tech")
+    desk = Recipient("address:office@church.test", "office@church.test")
+    w = world("staff", people={(ORG, S1): [person, desk]})
+    out = mails(dues((call, "partner", "start"), (site, "partner", "start"), (call, "staff", "start")), w, Counts())
+    [direct] = [m for m in out if m.to_address == "office@church.test" and m.status == "queued"]
+    assert (direct.audience, direct.exempt, direct.to_person_id, direct.tenant_id, direct.problem_ids) == ("partner", True, None, ORG, (call.id,))
+    assert "911 was dialed. Check on the caller." in direct.body and "lost its connection" not in direct.body and "Shadow copy" not in direct.body
+    held = [m for m in out if m.audience == "partner" and m.status == "skipped"]
+    assert sorted((m.to_address, m.reason, len(m.problem_ids)) for m in held) == [
+        ("office@church.test", alerts.STAFF_MODE, 1), ("tech@example.com", alerts.STAFF_MODE, 2)]          # the site outage waits; a person's 911 copy too
+    assert all(m.to_address == "ops@photon.test" for m in out if m.status == "queued" and m is not direct)
+    only = mails(dues((call, "partner", "start")), world("staff", people={(ORG, S1): [desk]}), Counts())
+    assert [(m.to_address, m.status) for m in only] == [("office@church.test", "queued")]                    # nothing left to shadow
+    # with no address set nobody new is mailed, and alerts off stay off, an address set or not
+    none = mails(dues((call, "partner", "start")), world("staff", people={(ORG, S1): [person]}), Counts())
+    assert [(m.to_address, m.status) for m in none] == [("tech@example.com", "skipped"), ("ops@photon.test", "queued")]
+    off = mails(dues((call, "partner", "start"), (site, "partner", "start")), replace(w, mode="off"), Counts())
+    assert {(m.status, m.reason) for m in off} == {("skipped", alerts.OFF)}
+
+
 def test_a_recovery_email_and_the_words_of_each_part():
     back = replace(it("site_offline"), notified_at=at(5), cleared_at=at(20), closed_at=at(25), close_reason="recovered")
     [m] = mails(dues((back, "partner", "recovery")), world(), Counts())

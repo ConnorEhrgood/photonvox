@@ -454,7 +454,10 @@ A partner may add its own VoIP trunk (credentials or IP authentication) and make
   any phone at the site shows that number and leaves through Photon trunking (HTC for numbers in its area: native 911 routing to the local
   PSAP). Which phone is at which site comes from the phone's enrollment (its site), never from free text.
 - **Notification (Kari's Law):** every 911 call notifies the organization's designated contacts at once (email, and on screen in PhotonVox),
-  with the phone, user and location; it never delays the call. Photon staff are told too (a record that one happened).
+  with the phone, user and location; it never delays the call. Photon staff are told too (a record that one happened). The email says "911 was
+  dialed. Check on the caller.", and "The call was answered." or "The call did not connect." only when the call's own record says so
+  (December audit VOX-B-3). **It leaves only when `MONITOR_ALERTS` is `on`, or `staff` and the organization has set an extra address
+  (Settings, Alerts); with `off`, the default, nobody is emailed.**
 - **Moved phones:** a phone that registers from a public address that is not its site's known address is flagged on the pane ("this phone may
   have moved: its 911 address may be wrong"). The PhotonVox app hands 911 to the cellular network on phones, and locates devices without cellular automatically (§18a).
 - **Customer notice of VoIP 911 limits**, accepted and recorded when a phone system is created (§19).
@@ -654,7 +657,7 @@ at `OPS_ALERT_EMAIL`.
 
 Acknowledging a problem (with a note), snoozing a site (at most a week) and an engine's maintenance window (staff) hold partners' email,
 never staff's, and never 911's. `MONITOR_ALERTS` is `off` (recorded, not sent: the default), `staff` (every email to staff only: the shadow
-week) or `on`. The fraud breaker's alert is reserved for Step 2.
+week; an organization's 911 email also goes to the extra addresses it has set) or `on`. The fraud breaker's alert is reserved for Step 2.
 
 ### PhotonEntry (door stations; photonaccess docs/VOX.md, contract/vox/, agreed with a1 2026-11-14)
 

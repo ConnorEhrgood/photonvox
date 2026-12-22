@@ -745,7 +745,27 @@ def test_a_911_call_in_progress_opens_its_problem_at_once_and_closes_when_it_end
     record(owner, o.a, "101", "911", 20, 44, uid=call)
     record(owner, o.a, "101", "911", 21, 44)
     o.run(60, 60, script)
-    assert len(problems(kind="emergency_call", open_only=False)) == 1
+    [ended] = problems(kind="emergency_call", open_only=False)
+    assert ended.words == "911 was called from Pat Pastor (101) at Main office. The call was answered." and ended.data["result"] == "answered"
+    assert ended.closed_at == at(45)
+
+
+def test_a_911_call_told_from_live_says_it_did_not_connect_once_its_record_does_and_never_from_another_calls(office, engine_db):
+    """December audit VOX-B-3: nothing is said about the call's end until its own record arrives."""
+    o = office
+    owner, _ = engine_db
+    call = str(uuid.uuid4())
+    def script(s):
+        o.i1.fake.lives["cedar.vox.test"] = live(*everyone_a(), channels=emergency_legs(call, created=epoch(20)) if s == 30 else [])
+    o.run(0, 45, script)
+    record(owner, o.a, "101", "911", 25, 50)                              # a second try within the minute, answered: the same problem, another call
+    o.run(60, 60, script)
+    [p] = problems(kind="emergency_call", open_only=False)
+    assert p.words == "911 was called from Pat Pastor (101) at Main office." and "result" not in p.data
+    record(owner, o.a, "101", "911", 20, 24, uid=call, cause="NORMAL_TEMPORARY_FAILURE", billsec=0)
+    o.run(75, 120, script)
+    [p] = problems(kind="emergency_call", open_only=False)
+    assert p.words == "911 was called from Pat Pastor (101) at Main office. The call did not connect." and p.data["result"] == "not_connected"
 
 
 def test_a_911_call_shorter_than_a_read_is_found_in_its_record_and_933_says_what_it_is(office, engine_db):
@@ -759,8 +779,8 @@ def test_a_911_call_shorter_than_a_read_is_found_in_its_record_and_933_says_what
     found = sorted(problems(kind="emergency_call", open_only=False), key=lambda p: p.data["extension"])
     assert [(p.data["extension"], p.data["dialed"], p.data["source"], p.since, p.opened_at, p.closed_at, p.close_reason) for p in found] \
         == [("102", "911", "record", at(20), at(60), at(60), "call ended"), ("200", "933", "record", at(21), at(60), at(60), "call ended")]
-    assert found[0].words == "911 was called from Olive Office (102) at Main office."
-    assert found[1].words == "933 was called from Cy Annex (200) at Annex. (933 is the 911 address check.)"
+    assert found[0].words == "911 was called from Olive Office (102) at Main office. The call was answered."
+    assert found[1].words == "933 was called from Cy Annex (200) at Annex. The call was answered. (933 is the 911 address check.)"
     o.run(75, 120)                                                                    # read again: nothing new
     assert len(problems(kind="emergency_call", open_only=False)) == 2
 

@@ -283,6 +283,10 @@ class EmergencyCall:
     extension: Optional[str]
     started: Optional[datetime]
     source: str                        # live | record
+    result: Optional[str] = None       # answered | not_connected, from the call's record only; None: not known
+
+
+RESULT_WORDS = {"answered": " The call was answered.", "not_connected": " The call did not connect."}
 
 
 def live_emergency_calls(answer: Mapping[str, Any], sh: dashboard.Shape) -> List[EmergencyCall]:
@@ -313,21 +317,24 @@ def recorded_emergency_calls(rows: Iterable[Mapping[str, Any]], now: datetime) -
         if ended < since:
             continue
         start = dashboard._int(r.get("start_epoch"))
+        result = "answered" if dashboard._int(r.get("billsec")) > 0 else "not_connected" if r.get("hangup_cause") else None
         out.append(EmergencyCall(f"call:{r['id']}", _dialed(r.get("destination_number") or r.get("caller_destination")) or "911",
-                                 r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record"))
+                                 r.get("extension") or None, datetime.fromtimestamp(start, timezone.utc) if start else None, "record", result))
     return out
 
 
 def emergency_want(call: EmergencyCall, system: rules.System, sh: dashboard.Shape, iid: str) -> rules.Want:
     """The problem a 911 or 933 call opens: the organization's, at the caller's site when the extension is known. Plain words; never
-    described as a Kari's Law notification; never a caller's number."""
+    described as a Kari's Law notification; never a caller's number; and whether it was answered only when the call's record says."""
     ext = call.extension
     who = f"{sh.ext_name[ext]} ({ext})" if ext in sh.ext_name else f"extension {ext}" if ext else "a phone"
     site = sh.ext_site.get(ext or "")
     where = f" at {system.site_names[site]}" if site in system.site_names else ""
-    words = f"{call.dialed} was called from {who}{where}." + (" (933 is the 911 address check.)" if call.dialed == "933" else "")
+    words = (f"{call.dialed} was called from {who}{where}." + RESULT_WORDS.get(call.result or "", "")
+             + (" (933 is the 911 address check.)" if call.dialed == "933" else ""))
     return rules.Want("emergency_call", call.subject, words, call.started, tenant_id=system.tenant_id, site_id=site, instance_id=iid,
-                      data={"dialed": call.dialed, "extension": ext, "phone_system": system.id, "source": call.source})
+                      data={"dialed": call.dialed, "extension": ext, "phone_system": system.id, "source": call.source,
+                            **({"result": call.result} if call.result else {})})
 
 
 def same_call(p: Any, call: EmergencyCall, system_id: str) -> bool:
@@ -649,8 +656,9 @@ class Collector:
     def _store_emergency(self, db: Session, r: Round, lives: Mapping[str, rules.LiveRead],
                          calls: Optional[Mapping[str, List[Dict[str, Any]]]], now: datetime, iid: str) -> None:
         """911 and 933 calls (§3.7): a call seen in `live` opens its problem at once, kept while the call lasts and closed on the first read
-        of its phone system that no longer shows it; a call found only in its record (shorter than a read) opens and closes at once. Its own
-        path, apart from the rules' cycle, which carries these problems through untouched."""
+        of its phone system that no longer shows it; a call found only in its record (shorter than a read) opens and closes at once. A call
+        told from `live` learns from its record whether it was answered (its words say so from then on). Its own path, apart from the rules'
+        cycle, which carries these problems through untouched."""
         if not lives and calls is None:
             return
         by_id = {p.system.id: p for p in r.placed}
@@ -668,14 +676,19 @@ class Collector:
         if changed:
             db.execute(update(MonitorProblem), changed)
         known: List[Any] = list(r.recent_emergency) + opened
+        learned: Dict[Any, Dict[str, Any]] = {}
         for k, rows in sorted((calls or {}).items()):
             p = by_id.get(k)
             if p is None:
                 continue
             for call in recorded_emergency_calls(rows, now):
-                if any(same_call(x, call, k) for x in known):
-                    continue
                 w = emergency_want(call, p.system, p.shape, iid)
+                told = next((x for x in known if same_call(x, call, k)), None)
+                if told is not None:
+                    # by its own id only: a second try within the minute is the same problem, and its record is not this call's
+                    if call.result and told.subject == call.subject and not (told.data or {}).get("result"):
+                        learned[told.id] = {"id": uuid.UUID(str(told.id)), "words": w.words, "data": {**told.data, "result": call.result}}
+                    continue
                 first = rules.track([], [w], now)
                 [ended] = rules.track(first.opened, [], now, forced={("emergency_call", w.subject): CALL_ENDED}).closed
                 ended = replace(ended, id=str(uuid.uuid4()))
@@ -683,6 +696,8 @@ class Collector:
                 known.append(ended)
         if opened:
             db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in opened]))
+        if learned:
+            db.execute(update(MonitorProblem), list(learned.values()))
 
     # ---- the heartbeat and the clean-up ----
 

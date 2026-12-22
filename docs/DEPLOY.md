@@ -323,6 +323,9 @@ The API reads `.env` once, when its container starts, and it is what tells peopl
 "trial week: every email goes to Photon staff only"), so it is recreated with the monitor and the worker: without it Platform still says
 `off`, and after B2 customers would see the trial-week banner while their contacts are already emailed. Recreating it costs a few seconds of
 API restarts (as a deploy's). Expected: Platform → Instances shows the mode `staff`; the next problems are mailed to `OPS_ALERT_EMAIL` only.
+**911 is the exception (December audit VOX-B-3):** in `staff` mode an organization's 911 email (a 911 call, the 911 route down, a rejected
+911 address) also goes to the extra addresses set for it (Settings, Alerts). With none set, nobody at the customer is emailed. So before B1
+look at which organizations have an extra address, and tell the people there; to have Hickory told of its 911 calls, set its contact there.
 B2, **on** (after the week, Connor's go): B1's `grep -c "^POSTMARK_TOKEN=."` again (1), then `ssh prod "cd /opt/photon/vox && sed -i
 's/^MONITOR_ALERTS=staff$/MONITOR_ALERTS=on/' .env"`, the same `up -d monitor worker api` and both checks (`on`, then Settings → Alerts
 without the trial-week banner). Without `POSTMARK_TOKEN` all three refuse to start on `on`, **the API included** (in production it refuses

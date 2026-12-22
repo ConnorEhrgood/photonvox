@@ -103,7 +103,7 @@ export type TroubleAction = 'acknowledge' | 'withdraw' | 'snooze'
 // ---- alerts (docs/STEP5-PLAN.md §3.7, WP7: api/app/routes/alerts.py) ----
 
 /** MONITOR_ALERTS on the server: `off` records what would be sent and sends nothing; `staff` sends everything to Photon staff only (the
- *  shadow week); `on` sends. */
+ *  shadow week), but 911 email also to the extra addresses the organization has set; `on` sends. */
 export type AlertMode = 'off' | 'staff' | 'on'
 
 /** One site's alert settings. `phone_offline_min` null: the per-phone alert is off (the default). `has_hours`: the site has open hours in

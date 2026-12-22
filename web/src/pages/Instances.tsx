@@ -18,7 +18,7 @@ const MONITOR: Record<PlatformMonitor['monitor']['state'], ['ok' | 'error' | 'wa
 }
 const MODE: Record<AlertMode, string> = {
   off: 'Off: each alert is recorded with its words, and nothing is sent.',
-  staff: 'Photon staff only (the shadow week): partners’ alerts are recorded, and staff get a copy of each.',
+  staff: 'Photon staff only (the shadow week): partners’ alerts are recorded, and staff get a copy of each. 911 alerts also go to the extra addresses an organization has set.',
   on: 'On: partners and Photon staff are emailed.',
 }
 const ROLE: Record<PlatformInstance['role'], string> = { active: 'Active', standby: 'Standby', draining: 'Draining' }

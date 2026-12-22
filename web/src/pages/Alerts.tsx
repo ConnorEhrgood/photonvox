@@ -22,8 +22,8 @@ export const FIXED: { what: string; when: string; who: string }[] = [
 ]
 
 const MODE: Record<AlertSettings['mode'], { tone: 'info' | 'warning'; words: string } | null> = {
-  off: { tone: 'warning', words: 'Alert email is off on this server: PhotonVox records what it would send and sends nothing. Problems still show on the Dashboard.' },
-  staff: { tone: 'info', words: 'Alert email is in its trial week: every email goes to Photon staff only, so they can check the wording. Problems still show on the Dashboard.' },
+  off: { tone: 'warning', words: 'Alert email is off on this server: PhotonVox records what it would send and sends nothing, not even for a 911 call. Problems still show on the Dashboard.' },
+  staff: { tone: 'info', words: 'Alert email is in its trial week: every email goes to Photon staff only, so they can check the wording. 911 email also goes to the extra addresses this organization has set. Problems still show on the Dashboard.' },
   on: null,
 }
 

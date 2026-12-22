@@ -26,7 +26,8 @@ The model is photonboard's alerts.py (BUILD-GUIDE §3):
   ceiling held it back); ceilings of PER_HOUR and PER_DAY per person and ALL_PER_HOUR for the installation (the last email before a person's ceiling says
   so), 911 exempt; nothing external for the demo organization or a simulated engine; and the mode: `off` records every email as not sent,
   `staff` sends partners' email to Photon staff only (one copy of each distinct email, saying who would have received it: the shadow week),
-  `on` sends.
+  `on` sends. One exception in the shadow week: an organization's 911 email goes to the extra addresses it has set (Settings, Alerts), so
+  a 911 call never waits for the trial to end (December audit VOX-B-3); with no address set nobody new is mailed.
 - **Words** (`compose`): plain sentences: which organization and site, since when, whose problem it is, what callers get meanwhile, what to
   do, and a link to the pane. Outside numbers show their last four digits only.
 - The staff daily summary (`summary`, ARCHITECTURE §11a): unconfirmed 911 numbers, unrecognized User-Agents, emails that failed.
@@ -97,7 +98,7 @@ TODO = {
     "engine_down": "Nothing to do: Photon is on it.",
     "trunk_trouble": "Nothing to do: Photon is working on it with the carrier. Calls inside the organization still work.",
     "emergency_route_down": "Use a mobile phone for 911 until this clears. Photon is on it.",
-    "emergency_call": "Emergency services answered the call; this email is a record that it was made.",
+    "emergency_call": "911 was dialed. Check on the caller.",         # never whether help is coming: nothing here can know that
     "emergency_address_invalid": "Enter the site's 911 address again in PhotonVox (Sites).",
 }
 TODO_PHONE = {"site": "Check the site's internet and power, then the phone's cable and power.",
@@ -141,6 +142,12 @@ class Item:
 def exempt(it: Item) -> bool:
     """911: exempt from every hold and ceiling."""
     return it.kind in EXEMPT_KINDS
+
+
+def direct(r: "Recipient", it: Item) -> bool:
+    """Whether the shadow week sends this to the organization itself: its 911 email, to an address it has set (never to a person whose only
+    link is their access)."""
+    return r.person_id is None and exempt(it)
 
 
 def address_check(it: Item) -> bool:
@@ -646,6 +653,14 @@ def mails(dues: Sequence[Due], w: World, counts: Counts) -> List[Mail]:
 
     shadows: Dict[Tuple[str, str], Tuple[List[str], List[Due]]] = {}
     for key, (r, group) in sorted(partner.items(), key=lambda kv: (kv[1][0].name.lower(), kv[1][0].address.lower())):
+        if w.mode == "staff" and any(direct(r, d.item) for d in group):
+            now911 = [d for d in group if direct(r, d.item)]
+            parts = [_part(d, w) for d in now911]
+            subject, body = compose("partner", parts, _link(w, parts, False))
+            out.append(Mail("partner", _event(now911), _ids(now911), "queued", subject, body, r.address, None, _one_tenant(now911), True))
+            group = [d for d in group if not direct(r, d.item)]
+            if not group:
+                continue
         parts = [_part(d, w) for d in group]
         hot = any(exempt(d.item) for d in group)
         last = not hot and w.mode == "on" and ceiling(counts.hour.get(key, 0), counts.day.get(key, 0), counts.all_hour, True) == (None, True)

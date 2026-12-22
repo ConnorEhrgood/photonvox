@@ -268,6 +268,10 @@ def test_a_911_record_counts_once_its_call_ended_in_the_last_ten_minutes():
         ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r5", "911", "102", "record"),
         ("call:r6", "911", None, "record")]
     assert found[0].started == NOW - timedelta(seconds=35) and found[3].started is None
+    assert [c.result for c in found] == [None] * 4                            # nothing is said that the record does not say
+    ends = collector.recorded_emergency_calls([rec(1, billsec=30, hangup_cause="NORMAL_CLEARING"), rec(2, billsec=0, hangup_cause="NORMAL_TEMPORARY_FAILURE"),
+                                               rec(3, billsec=None, hangup_cause=None)], NOW)
+    assert [c.result for c in ends] == ["answered", "not_connected", None]
 
 
 def test_a_911_problem_says_who_and_where_in_plain_words():
@@ -280,6 +284,9 @@ def test_a_911_problem_says_who_and_where_in_plain_words():
     assert other.words == "933 was called from extension 199. (933 is the 911 address check.)" and other.site_id is None
     assert collector.emergency_want(collector.EmergencyCall("call:y", "911", None, None, "record"), SYSTEM, SHAPE, "i1").words \
         == "911 was called from a phone."
+    for result, words in (("answered", " The call was answered."), ("not_connected", " The call did not connect.")):
+        w = collector.emergency_want(collector.EmergencyCall("call:z", "911", "101", NOW, "record", result), SYSTEM, SHAPE, "i1")
+        assert w.words == "911 was called from Pat Pastor (101) at Main office." + words and w.data["result"] == result
 
 
 @dataclass

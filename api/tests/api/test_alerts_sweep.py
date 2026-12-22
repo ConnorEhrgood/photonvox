@@ -518,6 +518,30 @@ def test_switching_alerts_off_or_to_the_shadow_week_stops_what_is_queued(alertin
     assert {m.reason for m in mails() if m.id in {q.id for q in queued}} == {alerts.OFF}
 
 
+def test_the_shadow_week_sends_911_to_the_address_the_organization_set_and_off_sends_nothing(alerting, engine_db, monkeypatch):
+    """December audit VOX-B-3: in the shadow week a 911 call reached Photon staff only."""
+    o = alerting
+    owner, _ = engine_db
+    monkeypatch.setattr(settings, "monitor_alerts", "staff")
+    with SystemSession() as s:
+        s.add(AlertSetting(tenant_id=uuid.UUID(o.world.a), sites={}, extra_emails=["office@church.test"]))
+        s.commit()
+    o.run(0, 15)
+    record(owner, o.a, "102", "911", 20, 25, billsec=0, cause="NORMAL_TEMPORARY_FAILURE")
+    o.run(30, 60)
+    [(to, subject, body)] = [x for x in flush(o) if x[0] != "ops@photon.test"]
+    assert (to, subject) == ("office@church.test", "PhotonVox: Cedar Works: 911 was called")
+    assert "Olive Office (102) at Main office. The call did not connect." in body and "What to do: 911 was dialed. Check on the caller." in body
+    record(owner, o.a, "101", "911", 80, 85)
+    o.run(75, 120)
+    assert mails(status="queued", audience="partner")
+    monkeypatch.setattr(settings, "monitor_alerts", "off")                 # switched off before it went: it does not go
+    assert flush(o) == [] and not mails(status="queued")
+    record(owner, o.a, "200", "911", 130, 135)
+    o.run(135, 240)
+    assert flush(o) == [] and {m.reason for m in mails(status="skipped", to_address="office@church.test")} == {alerts.OFF}
+
+
 def test_the_staff_daily_summary_is_made_once_a_day(alerting, monkeypatch):
     o = alerting
     o.outbox.digest_day = None

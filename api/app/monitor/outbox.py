@@ -10,7 +10,7 @@
   sent through mail.alert (the alert stream; MAIL_SINK in development) and committed as sent at once. A failure is tried again after a
   growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times, then failed (the daily summary lists it). A person
   whose access has ended meanwhile (to any organization the email is about) is not mailed, and what is queued goes only as the mode now
-  allows (alerts switched off send nothing more; the shadow week, Photon staff's only). So a slow or failing mail service never delays
+  allows (alerts switched off send nothing more; the shadow week, Photon staff's, and 911 email to the addresses an organization set). So a slow or failing mail service never delays
   the collection, a monitor stopped between recording and sending sends after its restart, once, and a stop between sending and its
   commit resends one email at most: for alerts a duplicate is better than a loss.
 
@@ -430,13 +430,14 @@ class Outbox:
 
     def _withhold(self) -> None:
         """The mode now, not when an email was queued: alerts switched off (the way back) send nothing more, the retries waiting included,
-        and the shadow week sends Photon staff's email only. What is held back is recorded as not sent, with why."""
+        and the shadow week sends Photon staff's email, and 911 email to the addresses an organization has set (alerts.direct). What is held
+        back is recorded as not sent, with why."""
         mode = settings.monitor_alerts
         if mode == "on":
             return
         q = update(AlertMail).where(AlertMail.status == "queued")
         if mode == "staff":
-            q = q.where(AlertMail.audience == "partner")
+            q = q.where(AlertMail.audience == "partner", or_(AlertMail.exempt.is_(False), AlertMail.to_person_id.is_not(None)))
         with self.sessions() as db:
             db.execute(q.values(status="skipped", reason=alerts.OFF if mode == "off" else SHADOWED))
             db.commit()

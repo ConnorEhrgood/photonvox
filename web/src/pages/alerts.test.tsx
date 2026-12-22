@@ -180,6 +180,7 @@ describe('Settings → Alerts', () => {
   it('a person limited to some sites changes only theirs, never the extra addresses; the mode says when email is off or on trial', async () => {
     alertsPage({ ...SETTINGS, mode: 'staff', extra_emails: null, can_change_extra: false, sites: [siteRow(), siteRow({ id: 's9', name: 'Annex', can_change: false })] })
     expect(await screen.findByRole('status')).toHaveTextContent('every email goes to Photon staff only')
+    expect(screen.getByRole('status')).toHaveTextContent('911 email also goes to the extra addresses this organization has set')
     expect(screen.queryByLabelText(/Extra addresses/)).toBeNull()
     const annex = screen.getByRole('heading', { name: 'Annex' }).closest('li') as HTMLElement
     expect(within(annex).getByLabelText('Email a site outage after (minutes)')).toBeDisabled()
@@ -188,6 +189,7 @@ describe('Settings → Alerts', () => {
   it('a viewer who may not change alerts reads them, with no Save; alerts off say so', async () => {
     alertsPage({ ...SETTINGS, mode: 'off' }, RECENT, meWith(VIEWER))
     expect(await screen.findByRole('status')).toHaveTextContent('Alert email is off on this server')
+    expect(screen.getByRole('status')).toHaveTextContent('sends nothing, not even for a 911 call')
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'End the snooze' })).toBeNull()
     expect(screen.getByLabelText(/Email me these alerts/)).toBeDisabled()
