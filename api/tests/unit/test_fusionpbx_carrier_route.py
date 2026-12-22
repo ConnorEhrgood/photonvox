@@ -74,17 +74,28 @@ def test_the_carriers_emergency_route_cancels_caller_id_privacy_before_the_bridg
     assert pairs[pairs.index(PRIVACY_CANCEL[0]):][:4] == PRIVACY_CANCEL                     # the rows say the same as the XML
 
 
-def test_no_other_route_and_no_other_phone_system_cancels_privacy():
-    _plan, plans, b = dialplans("telnyx-office")
-    for key in ("service", "national", "toll_free", "block"):
-        assert not any(a in action_pairs(plans[f"photonvox.{key}"]["dialplan_xml"]) for a in PRIVACY_CANCEL), key
-    for name in ("small-office", "app-users", "everything", "hickory-shaped"):
-        plan, plans, b = dialplans(name)
-        assert not any("clear_privacy" in r for r in plan["outbound_routes"]), name
-        assert not any("privacy" in r["dialplan_xml"].lower() for r in plans.values()), name
-        assert not any("privacy" in str(d["dialplan_detail_data"]).lower() or d["dialplan_detail_type"] == "privacy" for d in b.rows["v_dialplan_details"]), name
-    _plan, plans, _b = dialplans("small-office")        # the default emergency route is exactly its old ten actions, then the bridge
-    assert [a for a, _d in action_pairs(plans["photonvox.emergency"]["dialplan_xml"])][:11] == ["export", "unset"] + ["set"] * 8 + ["bridge"]
+def test_every_phone_systems_emergency_route_cancels_privacy_and_no_other_route_does():
+    """December audit VOX-B-6: *67911 hid the caller's number at every phone system without the carrier."""
+    for name in ("telnyx-office", "small-office", "app-users", "everything"):
+        _plan, plans, b = dialplans(name)
+        acts = action_pairs(plans["photonvox.emergency"]["dialplan_xml"])
+        first = acts.index(PRIVACY_CANCEL[0])
+        assert acts[first:first + 4] == PRIVACY_CANCEL and first < next(i for i, (a, _d) in enumerate(acts) if a == "bridge"), name
+        ours = plans["photonvox.emergency"]["dialplan_uuid"]
+        assert not any("privacy" in r["dialplan_xml"].lower() for n, r in plans.items() if n != "photonvox.emergency"), name
+        assert not any("privacy" in str(d["dialplan_detail_data"]).lower() or d["dialplan_detail_type"] == "privacy"
+                       for d in b.rows["v_dialplan_details"] if d["dialplan_uuid"] != ours), name
+    _plan, plans, b = dialplans("hickory-shaped")        # adopted and not yet protected: PhotonVox writes no outbound route there at all
+    assert not any("privacy" in r["dialplan_xml"].lower() for r in plans.values())
+
+
+def test_the_read_fails_an_emergency_route_that_would_let_the_number_be_hidden():
+    plan, _plans, _b = dialplans("small-office")
+    target = fusionpbx.Target("0b5e8c1a-0000-4000-8000-000000000001", "0b5e8c1a-0000-4000-8000-0000000000d0", {g: "gw" for r in plan["outbound_routes"] for g in r.get("gateways", ())})
+    assert all(r["ok"] for r in fusionpbx.emergency_read(plan, target))
+    next(r for r in plan["outbound_routes"] if r["key"] == "emergency").pop("clear_privacy")
+    read = fusionpbx.emergency_read(plan, target)
+    assert not any(r["ok"] for r in read) and all("the caller's number can be hidden" in r["got"] for r in read)
 
 
 def test_the_privacy_application_is_one_the_writer_may_use():

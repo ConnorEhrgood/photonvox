@@ -104,7 +104,7 @@
    ],
    "key": "emergency",
    "locked": true,
-   "pattern": "^(?:9)?(911|933)$",
+   "pattern": "^(?:8|9)?(911|933)$",
    "requires": null,
    "send": "$1",
    "sip_cid_type": "pid"

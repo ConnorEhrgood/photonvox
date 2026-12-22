@@ -249,10 +249,13 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
 
     prefixes = sorted({s.outside_prefix for s in doc.sites.values() if s.outside_prefix})
     routes = [
-        # First and locked: 911 and 933, with or without an outside-line prefix, always to the emergency upstream, showing the site's emergency
-        # number. No call class, spend limit or restriction applies to it (§11).
-        {"key": "emergency", "locked": True, "pattern": _prefixed(r"^(" + "|".join(classes.EMERGENCY) + r")$", prefixes),
-         "requires": None, "gateways": [ctx.emergency_gateway], "caller_id": "emergency_caller_id_number", "send": "$1"},
+        # First and locked: 911 and 933, always to the emergency upstream, showing the site's emergency number. No call class, spend limit or
+        # restriction applies to it (§11). An 8 or a 9 in front is taken at EVERY site, whether or not it has an outside-line prefix (December
+        # audit VOX-B-5): people dial 9 first from habit, and 8911 and 9911 are never extensions (validate.RESERVED), so nothing else is lost.
+        # And a 911 or 933 call never hides its number, on any carrier (VOX-B-6): FusionPBX's *67 (call_privacy) sets privacy before it
+        # re-enters this route, so the route cancels it before the bridge (proved on the live engine 2026-12-21).
+        {"key": "emergency", "locked": True, "pattern": _prefixed(r"^(" + "|".join(classes.EMERGENCY) + r")$", list(classes.HABIT_PREFIXES)),
+         "requires": None, "gateways": [ctx.emergency_gateway], "caller_id": "emergency_caller_id_number", "send": "$1", "clear_privacy": True},
         # Second and locked: the blocked destinations, rejected and recorded (decision 29). The emergency routes come first, so 911 never reaches it.
         blocking.block_route(list(doc.calling.blocking.allow), list(doc.calling.blocking.block), list(doc.calling.blocking.allow_numbers),
                              countries, prefixes, ctx.premium_allowed),
@@ -282,10 +285,6 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         for r in routes:
             if r.get("gateways") and all(gw in ctx.carrier_gate.gateway_keys for gw in r["gateways"]):
                 r["sip_cid_type"] = "pid"
-                if r["key"] == "emergency":
-                    # A 911 or 933 call must never hide the number: FusionPBX's *67 (call_privacy) sets privacy before it re-enters this route, so the
-                    # route cancels it before the bridge (proved on the live engine 2026-12-21: Privacy: id and privacy=full on the carrier leg).
-                    r["clear_privacy"] = True
 
     return {
         "domain": ctx.domain,

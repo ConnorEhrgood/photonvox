@@ -533,17 +533,19 @@ def test_911_with_a_nine_dry_run_applied_refused_without_the_retirement_and_undo
     assert dry["outside_prefix"] == {"site": world.a1, "now": None, "after": "9"} and dry["retired"] == ["Emergency-911"]
     forms = dry["forms"]
     assert forms["forms"] == len(forms["changed"]) + len(forms["unchanged"])
-    assert set(forms["changed"]) >= {"9911", "9933", "92125550123", "9988", "911"} and "2125550123" in forms["unchanged"]
-    assert forms["changed"]["9911"]["now"].startswith("no route") and forms["changed"]["9911"]["after"] == "photonvox.emergency (order 100): bridge gateway/…/911"
+    assert set(forms["changed"]) >= {"9911", "92125550123", "9988", "911"} and {"9933", "2125550123"} <= set(forms["unchanged"])
+    assert forms["changed"]["9911"]["now"].startswith("photonvox.emergency (order 100): bridge gateway/…/911; on a transfer within the domain: Emergency-911 (order 5)")
+    assert forms["changed"]["9911"]["after"] == "photonvox.emergency (order 100): bridge gateway/…/911"      # taken at every site, prefix or not (VOX-B-5)
     assert forms["changed"]["911"]["now"].endswith("on a transfer within the domain: Emergency-911 (order 5): bridge gateway/…/911")      # retired
     assert {"933", "2125550123", "12125550123", "+12125550123", "8005550100", "988", "711", "311", "411", "5550123", "100"} <= set(forms["unchanged"])
     assert all(forms["changed"][n]["what"].startswith("9 ") or n == "911" for n in forms["changed"]), sorted(forms["changed"])
     wrote = {(x["table"], x["what"], x["kind"]) for x in dry["would_write"]}
-    assert ("v_dialplans", "Emergency-911", "changed") in wrote and ("v_dialplans", "photonvox.emergency", "changed") in wrote
+    assert ("v_dialplans", "Emergency-911", "changed") in wrote and ("v_dialplans", "photonvox.national", "changed") in wrote
+    assert not any("photonvox.emergency" in w for _t, w, _k in wrote)                 # 911's own route takes the 9 already
     assert {x["kind"] for x in dry["would_write"]} == {"changed"} and dry["changed_rows"] == len(dry["would_write"]) and dry["new_rows"] == 0
-    assert all(e["ok"] for e in dry["emergency"]) and {e["number"] for e in dry["emergency"] if e["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
-    emergency_detail = next(x for x in dry["would_write"] if x["what"] == "photonvox.emergency: condition destination_number")
-    assert emergency_detail["data"] == {"live": "^(911|933)$", "build": "^(?:9)?(911|933)$"}
+    assert all(e["ok"] for e in dry["emergency"]) and {e["number"] for e in dry["emergency"] if e["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
+    service_detail = next(x for x in dry["would_write"] if x["what"] == "photonvox.service: condition destination_number")
+    assert service_detail["data"]["build"] == service_detail["data"]["live"].replace("^(", "^(?:9)?(")
     # Applied twice (the second changes nothing), published twice (the second writes nothing).
     applied = run_("protect-apply", world.a, *change)
     assert applied == {"protections": True, "retire": ["Emergency-911"], "outside_prefix": {"site": world.a1, "was": None, "now": "9"}}
@@ -551,8 +553,8 @@ def test_911_with_a_nine_dry_run_applied_refused_without_the_retirement_and_undo
     version = protected["version"]
     first = run_("publish", world.a, "911 with a 9")
     assert first["state"] == "ready" and all(c["ok"] for c in first["checks"])
-    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
-    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, read"} == {"911", "933", "9911", "9933"}
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, read"} == {"911", "933", "8911", "8933", "9911", "9933"}
     after = snapshot(eng)
     assert run_("publish", world.a, "the same again")["state"] == "ready" and snapshot(eng) == after
     assert run_("drift", world.a)["changed"] == [] and enabled("Emergency-911") is False
@@ -654,7 +656,7 @@ def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(clie
     assert not any(k.split(":", 1)[1] in adoption["retire"] for k in adoption["extras"])      # retired is managed, not a watched hand-built extra
     again = run_("publish", world.a, "after the readoption")
     assert again["state"] == "ready" and {c["kind"] for c in again["checks"]} >= {"emergency, read", "emergency, live read"}
-    assert {c["number"] for c in again["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
+    assert {c["number"] for c in again["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
     assert enabled("Emergency-911") is False and enabled("Outbound NANP") is False
     drift = run_("drift", world.a)
     assert drift["changed"] == [] and drift["hand_built_changed"] == [] and drift["missing"] == []

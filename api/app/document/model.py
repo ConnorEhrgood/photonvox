@@ -96,7 +96,8 @@ class Site(Strict):
     hours: Optional[str] = Field(None, pattern=NAME)
     unreachable: Literal["voicemail", "none"] = "voicemail"     # where calls go when a user's phones are not registered
     # The digit people at this site dial from habit before an outside number. Accepted before every outbound route, never required (the compiler
-    # writes it as an optional `^(?:9)?`: what is dialed without it routes as before); 9-911 and 9-933 then reach the emergency route too.
+    # writes it as an optional `^(?:9)?`: what is dialed without it routes as before). 911 and 933 need none of it: they are taken behind an 8 or
+    # a 9 at every site.
     outside_prefix: Optional[Literal["8", "9"]] = None
     call_rules: Optional[CallRules] = None      # this site's people's calls, over the organization's and under their own
 

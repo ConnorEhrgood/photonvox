@@ -11,6 +11,9 @@ from __future__ import annotations
 from typing import Dict, Tuple
 
 EMERGENCY = ("911", "933")                          # 933: the address read-back test, routed exactly like 911 (§11)
+# The outside-line digits people dial from habit, at any site: the emergency route takes 911 and 933 behind either one everywhere, and
+# app/document/validate.py keeps 8911 and 9911 from being extensions.
+HABIT_PREFIXES = ("8", "9")
 # Routed to the carrier for every phone system, whatever its classes block (decision 33, Connor 2026-11-14): the crisis line, the relay service
 # and the city's information line. 933 follows 911 (EMERGENCY).
 SERVICES = ("988", "711", "311")

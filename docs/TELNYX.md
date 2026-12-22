@@ -110,8 +110,8 @@ Hickory's phone systems never use the override, so nothing below changes them; t
   with the prefix) goes through FusionPBX's `call_privacy` (`^\*67(\d+)$`: `privacy(full)`, `set(sip_h_Privacy=id)`, `set(privacy=yes)`, then a transfer to the
   digits) and re-enters the emergency route. A SIP capture on the live engine on 2026-12-21 showed the Telnyx INVITE with `Privacy: id` and
   `Remote-Party-ID: "101" <sip:+17243504845@...>;party=calling;screen=yes;privacy=full`: the caller ID hidden from the carrier on a 911/933 call.
-  The fix is on the carrier override's emergency route only (the plan says `clear_privacy` there; every other route, the default emergency route and the
-  Hickory-shaped output are byte-identical). Before the bridge, right after `sip_cid_type=pid`, it runs `unset sip_h_Privacy`, `unset origination_privacy`,
+  The fix was first on the carrier override's emergency route only; since the December audit (VOX-B-6) every phone system's emergency route has it, HTC's
+  included (docs/ENGINE.md, "911 at every site"); no other route does. Before the bridge, right after `sip_cid_type=pid`, it runs `unset sip_h_Privacy`, `unset origination_privacy`,
   `set privacy=no` and the application `privacy no` (mod_dptools: `no` is `switch_false`, which clears the hide-name and hide-number flags that
   `privacy(full)` set on the caller profile; read in the FreeSWITCH 1.10 source). **To repeat after deploy:** from a phone of the Photon office dial `*67933`
   (and `9933`; never `*67911`, a real 911 call) with a capture on CT 600: `tcpdump -i eth0 -s0 -w /tmp/p.pcap

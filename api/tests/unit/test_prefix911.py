@@ -1,6 +1,6 @@
 """911 with a 9 (docs/ENGINE.md, "HUEPC: 911 with a 9"): the outside-line prefix is optional on every outbound route, never required, so a site that
-sets it changes nothing for the people who dial without it; the emergency read covers the habit forms and refuses a route that takes one; the
-engine's own dial plans are read for 911 after a publish; the protections' commands set and clear the prefix and retire a plan once."""
+sets it changes nothing for the people who dial without it; the emergency route takes 911 and 933 behind an 8 or a 9 at every site; the engine's
+own dial plans are read for 911 after a publish; the protections' commands set and clear the prefix and retire a plan once."""
 import copy
 import random
 
@@ -17,6 +17,7 @@ from tests.unit.test_document import SAMPLE
 
 GW = {"htc": "0b5e8c1a-0000-4000-8000-0000000000a1", "upstream-b": "0b5e8c1a-0000-4000-8000-0000000000a2"}
 TARGET = Target("0b5e8c1a-0000-4000-8000-000000000001", "0b5e8c1a-0000-4000-8000-0000000000d0", GW)
+FORMS = ["911", "933", "8911", "8933", "9911", "9933"]          # what people dial for help, at every site
 
 
 def plan_with(prefix, ctx=CTX):
@@ -76,7 +77,8 @@ def test_the_prefix_is_never_required_on_any_route():
     p = plan_with("9")
     for r in p["outbound_routes"]:
         patterns = [c["pattern"] for c in r["categories"]] if r.get("reject") else [r["pattern"]]
-        assert all(pat.startswith("^(?:9)?") for pat in patterns), r["key"]        # optional (the ?), at the start, on every route
+        start = "^(?:8|9)?" if r["key"] == "emergency" else "^(?:9)?"          # optional (the ?), at the start, on every route
+        assert all(pat.startswith(start) for pat in patterns), r["key"]
     assert [routed(p, d) for d in ("3125550123", "13125550123", "+13125550123", "8005550100", "988")] == [
         ("national", "+13125550123")] * 3 + [("toll_free", "+18005550100"), ("service", "988")]
 
@@ -97,29 +99,26 @@ def test_with_the_prefix_the_emergency_forms_and_what_follows_it_route_to_where_
 
 # ---- the emergency read: the habit forms ----
 
-def test_the_read_lists_the_declared_forms_only_and_says_nothing_about_a_habit_form_nothing_takes():
-    assert [r["number"] for r in fusionpbx.emergency_read(plan_with(None), TARGET)] == ["911", "933"]
-    read = fusionpbx.emergency_read(plan_with("9"), TARGET)
-    assert [(r["number"], r["ok"]) for r in read] == [("911", True), ("933", True), ("9911", True), ("9933", True)]
+@pytest.mark.parametrize("prefix", [None, "8", "9"])
+def test_the_read_lists_every_form_at_every_site_and_each_goes_to_the_emergency_route(prefix):
+    """December audit VOX-B-5: a site without an outside-line prefix had no route for 9911, and the read said nothing about it."""
+    read = fusionpbx.emergency_read(plan_with(prefix), TARGET)
+    assert [(r["number"], r["ok"]) for r in read] == [(n, True) for n in FORMS]
 
 
-def test_a_route_that_takes_a_habit_form_the_site_does_not_declare_fails_the_read():
-    p = plan_with(None)
-    nat = next(r for r in p["outbound_routes"] if r["key"] == "national")
-    nat["pattern"] = r"^(?:8|9)?(?:\+1|1)?(911|933|[2-9]\d{9})$"            # takes 8911, 9933 and the rest, though the emergency route does not
-    bad = [(r["number"], r["got"], r["ok"]) for r in fusionpbx.emergency_read(p, TARGET) if not r["ok"]]
-    assert bad == [("8911", "route national", False), ("8933", "route national", False), ("9911", "route national", False), ("9933", "route national", False)]
-    p = plan_with(None)
-    blk = next(r for r in p["outbound_routes"] if r.get("reject"))
-    blk["categories"].append({"category": "oops", "pattern": "^9911$"})
-    assert [(r["number"], r["got"]) for r in fusionpbx.emergency_read(p, TARGET) if not r["ok"]] == [("9911", "route block oops")]
-    # An exception gate lets a number past the block route; the emergency route taking it is no hazard either.
-    blk["except"] = "^9911$"
-    assert all(r["ok"] for r in fusionpbx.emergency_read(p, TARGET))
+def test_an_emergency_route_that_does_not_take_a_habit_form_fails_the_read():
     p = plan_with(None)
     em = next(r for r in p["outbound_routes"] if r["key"] == "emergency")
-    em["pattern"] = r"^(?:8|9)?(911|933)$"                                    # the emergency route itself takes the habit forms: fine
-    assert [r["ok"] for r in fusionpbx.emergency_read(p, TARGET)] == [True, True]
+    em["pattern"] = r"^(911|933)$"                                            # what a site without a prefix had before
+    assert [(r["number"], r["got"]) for r in fusionpbx.emergency_read(p, TARGET) if not r["ok"]] == [(n, None) for n in FORMS[2:]]
+    nat = next(r for r in p["outbound_routes"] if r["key"] == "national")
+    nat["pattern"] = r"^(?:8|9)?(?:\+1|1)?(911|933|[2-9]\d{9})$"            # and another route takes them instead
+    bad = [(r["number"], r["got"]) for r in fusionpbx.emergency_read(p, TARGET) if not r["ok"]]
+    assert bad == [(n, "route national") for n in FORMS[2:]]
+    p = plan_with(None)
+    blk = next(r for r in p["outbound_routes"] if r.get("reject"))
+    blk["categories"].append({"category": "oops", "pattern": "^9911$"})      # a blocked category that says it too, though the emergency route is first
+    assert [r["number"] for r in fusionpbx.emergency_read(p, TARGET) if not r["ok"]] == ["9911"]
 
 
 def test_taken_by_follows_the_order_of_the_routes():
@@ -140,7 +139,7 @@ def row(order, name, xml, enabled=True, domain=D, context=NAME):
             "dialplan_context": context}
 
 
-def emergency_xml(gw, pattern=r"^(?:9)?(911|933)$", send="${photonvox_dial}"):
+def emergency_xml(gw, pattern=r"^(?:8|9)?(911|933)$", send="${photonvox_dial}"):
     return (f'<extension name="photonvox.emergency" continue="false"><condition field="${{user_exists}}" expression="false"/>'
             f'<condition field="destination_number" expression="{pattern}"><action application="set" data="photonvox_dial=$1"/>'
             f'<action application="bridge" data="sofia/gateway/{gw}/{send}"/></condition></extension>')
@@ -165,16 +164,15 @@ def live(rows, prefix="9"):
 def test_the_engines_dial_plans_take_911_only_through_the_emergency_route():
     good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
     got = live(engine(good))
-    assert [(r["number"], r["ok"], r["kind"]) for r in got] == [("911", True, "emergency, live read"), ("933", True, "emergency, live read"),
-                                                                   ("9911", True, "emergency, live read"), ("9933", True, "emergency, live read")]
+    assert [(r["number"], r["ok"], r["kind"]) for r in got] == [(n, True, "emergency, live read") for n in FORMS]
     assert all(r["got"] == "only the emergency route (photonvox.emergency)" for r in got)
-    assert [r["number"] for r in compare.emergency_live(engine(good), D, NAME, plan_with(None), GW)] == ["911", "933"]
+    assert compare.emergency_live(engine(good), D, NAME, plan_with(None), GW) == got                 # with no prefix at the site: the same
 
 
 def test_a_hand_built_dial_plan_ahead_of_it_fails_911_on_a_transfer_and_9911_where_it_takes_them():
     good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
     got = live(engine(good, row(5, "Emergency-911", HAND)))
-    assert [(r["number"], r["ok"]) for r in got] == [("911", False), ("933", True), ("9911", False), ("9933", True)]
+    assert [r["number"] for r in got if not r["ok"]] == ["911", "9911"]
     assert got[0]["got"] == "extension 100, on a transfer: Emergency-911 (order 5): bridge gateway/…/911"
     # off, in another domain, or ordered after the emergency route: no hazard
     for other in (row(5, "Emergency-911", HAND, enabled="false"), row(5, "Emergency-911", HAND, domain="other", context="other.test"),
@@ -183,30 +181,30 @@ def test_a_hand_built_dial_plan_ahead_of_it_fails_911_on_a_transfer_and_9911_whe
     # a global dial plan before it does the same
     assert not live(engine(good, row(60, "redial", HAND, domain=None, context="global")))[0]["ok"]
     # an extension's toll classes never change what 911 does: every enabled extension of the domain is read, the disabled and other domains' never
-    # a domain with no enabled extension: no caller was read, which is not a pass (review finding): each declared form fails, the habit forms say nothing
+    # a domain with no enabled extension: no caller was read, which is not a pass (review finding): each form fails
     none = live(engine(good, row(5, "Emergency-911", HAND), extensions=()))
-    assert [(r["number"], r["ok"]) for r in none] == [("911", False), ("933", False), ("9911", False), ("9933", False)]
+    assert [(r["number"], r["ok"]) for r in none] == [(n, False) for n in FORMS]
     assert all(r["got"] == "no enabled extension in the domain: no caller was read" for r in none)
-    assert [r["number"] for r in live(engine(good, extensions=()), None)] == ["911", "933"]
 
 
 def test_911_to_a_wrong_gateway_or_a_wrong_number_or_nowhere_fails_the_live_read():
     assert not any(r["ok"] for r in live(engine(row(100, "photonvox.emergency", emergency_xml("other-gateway")))))
     wrong = row(100, "photonvox.emergency", emergency_xml(GW["htc"], send="933"))
-    assert [r["ok"] for r in live(engine(wrong))] == [False, True, False, True]
+    assert [r["ok"] for r in live(engine(wrong))] == [False, True] * 3
     nothing = live(engine())
-    assert [r["ok"] for r in nothing] == [False] * 4 and nothing[0]["got"] == "extension 100: no dial plan"
+    assert [r["ok"] for r in nothing] == [False] * 6 and nothing[0]["got"] == "extension 100: no dial plan"
     assert not any(r["ok"] for r in compare.emergency_live(engine(row(100, "photonvox.emergency", emergency_xml(GW["htc"]))), D, NAME, plan_with("9"), {}))
 
 
-def test_a_habit_form_the_site_does_not_declare_must_reach_no_other_dial_plan():
-    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"], pattern=r"^(?:8|9)?(911|933)$"))
-    got = live(engine(good), None)                                       # the engine's route takes 8911 and 9911 although the site declares none: fine
-    assert [r["number"] for r in got] == ["911", "933"] and all(r["ok"] for r in got)
+def test_a_habit_form_must_reach_the_emergency_route_and_no_other_dial_plan():
+    good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
     hand = row(5, "Eight", HAND.replace("^9?911$", "^8911$"))
-    got = live(engine(row(100, "photonvox.emergency", emergency_xml(GW["htc"])), hand), None)
-    assert [(r["number"], r["ok"]) for r in got] == [("911", True), ("933", True), ("8911", False)]
+    got = live(engine(good, hand), None)
+    assert [r["number"] for r in got if not r["ok"]] == ["8911"]
     assert got[2]["got"] == "extension 100, on a transfer: Eight (order 5): bridge gateway/…/911"
+    # what the engine holds at a site without a prefix until its next publish: 9911 went nowhere, which is a failure now
+    got = live(engine(row(100, "photonvox.emergency", emergency_xml(GW["htc"], pattern=r"^(911|933)$"))), None)
+    assert [(r["number"], r["got"]) for r in got if not r["ok"]] == [(n, "extension 100: no dial plan") for n in FORMS[2:]]
 
 
 def gated(order, condition, name="Gated", extra="", continue_="false"):
@@ -221,10 +219,10 @@ def test_a_condition_the_read_cannot_value_counts_as_holding_and_the_failure_say
     good = row(100, "photonvox.emergency", emergency_xml(GW["htc"]))
     header = gated(5, 'field="${sip_h_X-Line}" expression="^church$"')
     got = live(engine(good, header))
-    assert [(r["number"], r["ok"]) for r in got] == [("911", False), ("933", True), ("9911", False), ("9933", True)]
+    assert [r["number"] for r in got if not r["ok"]] == ["911", "9911"]
     assert got[0]["got"] == ("extension 100: Gated (order 5): bridge gateway/…/911 (read as taking the call, on conditions this read cannot value: "
                              "Gated (order 5): ${sip_h_X-Line})")
-    assert [(r["number"], r["ok"]) for r in live(engine(good, header), None)] == [("911", False), ("933", True), ("9911", False)]     # (9911: a habit form)
+    assert live(engine(good, header), None) == got                          # (with no prefix at the site: the same)
     # the outbound reading the dry run prints is unchanged: it still says what it can value
     plans = compare._plans(engine(good, header), D, NAME)
     assert compare.takes(plans, "9911", "100", "national", False)[0] == "photonvox.emergency"
@@ -259,7 +257,7 @@ def test_call_direction_is_empty_before_the_dial_plan_that_sets_it_and_unknown_a
     assert all(r["ok"] for r in live(engine(good, gated(10, cond))))                # FreeSWITCH has set nothing yet: it does not take the call
     assert all(r["ok"] for r in live(engine(good, gated(compare.CALL_DIRECTION_ORDER, cond))))
     after = live(engine(good, gated(compare.CALL_DIRECTION_ORDER + 1, cond)))
-    assert [r["ok"] for r in after] == [False, True, False, True] and "${call_direction}" in after[0]["got"]
+    assert [r["number"] for r in after if not r["ok"]] == ["911", "9911"] and "${call_direction}" in after[0]["got"]
     assert [compare._modeled(f, 30) for f in ("destination_number", "caller_id_number", "${user_exists}", "${toll_allow}", "${call_direction}", "${x}")] == [
         True, True, True, True, False, False]
 
@@ -487,7 +485,7 @@ def test_the_rows_a_publish_would_write_are_named_one_by_one():
     assert any(x["table"] == "v_dialplans" and x["what"] == "photonvox.emergency" and x["kind"] == "new row" for x in lines)
     assert any(x["table"] == "v_dialplan_details" and x["what"].startswith("photonvox.emergency: condition") for x in lines)
     # a changed detail shows its data now and as built; a changed row of another table is named by its id
-    live_rows = {k: ({**r, "dialplan_detail_data": "^old$"} if r.get("dialplan_detail_data") == "^(?:9)?(911|933)$" else r) for k, r in live_rows.items()}
+    live_rows = {k: ({**r, "dialplan_detail_data": "^old$"} if r.get("dialplan_detail_data") == "^(?:8|9)?(911|933)$" else r) for k, r in live_rows.items()}
     changed = [x for x in takeover._would_write(b, compare.rows_diff(b, live_rows)) if x["kind"] == "changed"]
     assert changed == [] or all("data" in x for x in changed if x["table"] == "v_dialplan_details")
     fake = [{"table": "v_extensions", "id": b.rows["v_extensions"][0]["extension_uuid"], "kind": "changed", "columns": ["toll_allow"]}]

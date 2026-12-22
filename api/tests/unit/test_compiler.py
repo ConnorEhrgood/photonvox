@@ -83,7 +83,20 @@ def test_without_an_outside_prefix_anywhere_the_patterns_take_plain_digits_only(
     d = copy.deepcopy(SAMPLE)
     d["sites"][S1].pop("outside_prefix")
     p = plan(d)
-    assert routed(p, "911")[0] == "emergency" and routed(p, "9911") == (None, None)
+    assert routed(p, "917245550100") == (None, None) and routed(p, "9988") == (None, None) and routed(p, "17245550100")[0] == "national"
+    assert next(r["pattern"] for r in p["outbound_routes"] if r["key"] == "service") == "^(988|711|311)$"
+
+
+@pytest.mark.parametrize("prefix", [None, "8", "9"])
+def test_911_and_933_go_out_behind_an_8_or_a_9_at_every_site_and_never_hide_the_number(prefix):
+    """December audit VOX-B-5 and VOX-B-6: 9911 reached no route at a site without an outside-line prefix, and only the carrier's route canceled *67."""
+    d = copy.deepcopy(SAMPLE)
+    d["sites"][S1]["outside_prefix"] = prefix
+    p = plan(d)
+    for first in ("", "8", "9"):
+        assert routed(p, first + "911") == ("emergency", "911") and routed(p, first + "933") == ("emergency", "933")
+    assert [routed(p, n) for n in ("99911", "89911", "1911", "7911", "91911", "9112", "9912")] == [(None, None)] * 7
+    assert [r["key"] for r in p["outbound_routes"] if r.get("clear_privacy")] == ["emergency"]
 
 
 # ---- call classes ----

@@ -197,7 +197,7 @@ def test_publish_writes_checks_and_records_it(client, world, built, connect, age
     ps = ps_row(world)
     assert ps.status == "ready" and ps.published_version == 1
     v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
-    assert v["state"] == "ready" and v["checks"]["passed"] == v["checks"]["total"] == 4 and v["checks"]["failed"] == []   # 1 number, premium; 911 and 933 read
+    assert v["state"] == "ready" and v["checks"]["passed"] == v["checks"]["total"] == 8 and v["checks"]["failed"] == []   # 1 number, premium; 911 and 933 read, alone and behind 8 and 9
     assert agent.calls[:2] == ["backup", "add"]                    # the domain added, guarded, before anything else
     with SystemSession() as s:
         objs = s.execute(select(EngineObject).where(EngineObject.phone_system_id == ps.id)).scalars().all()
@@ -218,7 +218,7 @@ def test_a_failed_check_puts_the_previous_version_back(client, world, built, con
     agent.answers["19005550100"] = "national htc"    # a premium number would leave instead of being blocked
     run(connect)
     v2, v1 = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()
-    assert v2["state"] == "failed" and "1 of 4 checks failed" in v2["error"] and "version 1 restored" in v2["error"]
+    assert v2["state"] == "failed" and "1 of 8 checks failed" in v2["error"] and "version 1 restored" in v2["error"]
     assert v2["checks"]["failed"] == [{"kind": "route", "number": "19005550100", "expected": ["blocked premium"], "got": "national htc"}]
     assert v1["state"] == "ready"
     ps = ps_row(world)

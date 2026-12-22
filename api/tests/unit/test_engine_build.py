@@ -282,15 +282,15 @@ def test_the_checks_cover_every_number_and_a_premium_number_and_never_call_911_o
 
 def test_the_emergency_route_is_verified_by_reading_it():
     read = fusionpbx.emergency_read(plan(), TARGET)
-    assert [(r["number"], r["ok"]) for r in read] == [("911", True), ("933", True), ("9911", True), ("9933", True)]
-    assert read[2]["got"] == f"emergency {GW['htc']} 911" and read[2]["expect"] == [f"emergency {GW['htc']} 911"]
+    assert [(r["number"], r["ok"]) for r in read] == [(n, True) for n in ("911", "933", "8911", "8933", "9911", "9933")]
+    assert read[4]["got"] == f"emergency {GW['htc']} 911" and read[4]["expect"] == [f"emergency {GW['htc']} 911"]
 
 
 def test_an_emergency_route_that_would_not_take_911_first_fails_the_read():
     p = copy.deepcopy(plan())
     em = next(r for r in p["outbound_routes"] if r["key"] == "emergency")
     em["pattern"] = "^(912)$"                                  # no longer matches 911
-    assert [r["ok"] for r in fusionpbx.emergency_read(p, TARGET)] == [False] * 4
+    assert [r["ok"] for r in fusionpbx.emergency_read(p, TARGET)] == [False] * 6
     p = copy.deepcopy(plan())
     blk = next(r for r in p["outbound_routes"] if r.get("reject"))
     blk["categories"].append({"category": "oops", "pattern": "^9?911$"})       # a blocked category that would also match 911
@@ -313,11 +313,12 @@ def test_a_kept_dial_plan_that_takes_an_emergency_number_before_the_emergency_ro
             **kept("e", 7, "<extension"), "v_dialplan_details:f": {"dialplan_uuid": "a"}}
     adoption = fusionpbx.Adoption({}, {}, {}, {}, kept=rows)
     read = fusionpbx.emergency_read(plan(), Target(PS, DOMAIN, GW, adoption=adoption))
-    assert [(r["number"], r["ok"]) for r in read][:4] == [("911", True), ("933", True), ("9911", True), ("9933", True)]
-    assert [(r["number"], r["got"], r["ok"]) for r in read[4:]] == [
+    assert [(r["number"], r["ok"]) for r in read][:6] == [(n, True) for n in ("911", "933", "8911", "8933", "9911", "9933")]
+    assert [(r["number"], r["got"], r["ok"]) for r in read[6:]] == [
         ("911", "kept dial plan kept a (order 5) before it, on a transfer", False), ("9911", "kept dial plan kept a (order 5) before it, on a transfer", False)] + [
-        (n, "kept dial plan kept e (order 7) before it, on a transfer", False) for n in ("911", "933", "9911", "9933")]
-    assert fusionpbx.emergency_numbers({"outside_prefixes": ["8", "9"]}) == ["911", "933", "9911", "9933", "8911", "8933"]
+        (n, "kept dial plan kept e (order 7) before it, on a transfer", False) for n in ("911", "933", "8911", "8933", "9911", "9933")]
+    for prefixes in ([], ["9"], ["8", "9"]):
+        assert fusionpbx.emergency_numbers({"outside_prefixes": prefixes}) == ["911", "933", "8911", "8933", "9911", "9933"]
     assert fusionpbx.answers(e911, "9911") and not fusionpbx.answers(e911.replace('continue=""', 'continue="true"'), "911")
     assert fusionpbx.answers(e911.replace("^9?911$", "^\\Q*97\\E$"), "911")              # PCRE Python cannot read: taken to match
 

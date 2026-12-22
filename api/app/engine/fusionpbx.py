@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from xml.sax.saxutils import quoteattr
 
 from app import speech
+from app.compiler.classes import HABIT_PREFIXES
 
 OUTBOUND_APP = "8c914ec3-9fc0-8ab5-4cda-6c9288bdc9a3"
 INBOUND_APP = "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4"
@@ -257,11 +258,9 @@ def _matches(expression: str, number: str) -> bool:
 
 
 def emergency_numbers(plan: Mapping[str, Any]) -> List[str]:
-    """911 and 933 with and without each outside-line prefix, and with 9 (the usual one, whether or not the site uses it)."""
-    out: List[str] = []
-    for p in ["", "9"] + list(plan["outside_prefixes"]):
-        out += [p + code for code in ("911", "933") if p + code not in out]
-    return out
+    """911 and 933 alone and behind each digit people dial for an outside line (8 and 9), whether or not the site uses one: the forms the
+    emergency route takes at every site."""
+    return [p + code for p in dict.fromkeys(["", *HABIT_PREFIXES, *plan["outside_prefixes"]]) for code in ("911", "933")]
 
 
 def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequence[str]) -> List[Tuple[str, Any, str]]:
@@ -283,9 +282,6 @@ def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequen
     return out
 
 
-HABIT_PREFIXES = ("8", "9")      # the outside-line digits people dial from habit, at any site (validate.RESERVED keeps 8911 and 9911 from being extensions)
-
-
 def taken_by(routes: Sequence[Mapping[str, Any]], digits: str) -> Optional[str]:
     """Which of the plan's outbound routes takes these digits, in the order FreeSWITCH tries them: its key, "block <category>" when the block
     route rejects them (an exception gate lets them past it), None when no route does."""
@@ -302,12 +298,11 @@ def taken_by(routes: Sequence[Mapping[str, Any]], digits: str) -> Optional[str]:
 
 
 def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, Any]]:
-    """The emergency route, verified by reading the plan as built, never by calling: 911 and 933, with and without each outside-line prefix,
-    are matched first by the emergency route (it is ordered before every other route), which sends the number dialed through the instance's
-    911 upstream; and no blocked category matches them. One result per number, in the checks' shape (kind "emergency, read"). A habit
-    prefix the site does not declare (8 or 9 alone, HABIT_PREFIXES) must reach no other route: a result only when one does (the emergency
-    route itself, or none, is no hazard). And a kept hand-built dial plan ordered before the emergency route that takes an emergency number
-    (with or without 9) is a failed result of its own: it carries that call on a transfer within the domain, with its own caller ID
+    """The emergency route, verified by reading the plan as built, never by calling: 911 and 933, alone and behind an 8 or a 9 at every site
+    (emergency_numbers), are matched first by the emergency route (it is ordered before every other route), which sends the number dialed
+    through the instance's 911 upstream and never hides the caller's number; and no blocked category matches them. One result per number, in
+    the checks' shape (kind "emergency, read"). And a kept hand-built dial plan ordered before the emergency route that takes an emergency
+    number is a failed result of its own: it carries that call on a transfer within the domain, with its own caller ID
     (kept_before_emergency)."""
     routes = plan["outbound_routes"]
     emergency = next(r for r in routes if r["key"] == "emergency")
@@ -315,18 +310,14 @@ def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, An
     first = min(routes, key=lambda r: ORDER.get(r["key"], ORDER["international"]))
     blocked = [c["pattern"] for r in routes if r.get("reject") for c in r["categories"]]
     out: List[Dict[str, Any]] = []
-    for p in [""] + list(plan["outside_prefixes"]):
-        for code in ("911", "933"):
-            m = re.search(emergency["pattern"], p + code)
-            ok = (first is emergency and m is not None and m.group(1) == code and all(gws) and gws == [target.gateways.get(plan_gw) for plan_gw in emergency["gateways"]]
-                  and not any(re.search(b, p + code) for b in blocked))
-            out.append({"kind": "emergency, read", "number": p + code, "expect": [f"emergency {','.join(map(str, gws))} {code}"],
-                        "got": f"emergency {','.join(map(str, gws))} {m.group(1)}" if m else None, "ok": ok})
-    for p in HABIT_PREFIXES:
-        for code in ("911", "933"):
-            took = taken_by(routes, p + code) if p not in plan["outside_prefixes"] else None
-            if took not in (None, "emergency"):
-                out.append({"kind": "emergency, read", "number": p + code, "expect": ["no route, or the emergency route"], "got": f"route {took}", "ok": False})
+    for n in emergency_numbers(plan):
+        code, took = n[-3:], taken_by(routes, n)
+        m = re.search(emergency["pattern"], n)
+        ok = (took == "emergency" and first is emergency and m is not None and m.group(1) == code and all(gws) and bool(emergency.get("clear_privacy"))
+              and not any(re.search(b, n) for b in blocked))
+        got = f"emergency {','.join(map(str, gws))} {m.group(1)}" if m else f"route {took}" if took else None
+        out.append({"kind": "emergency, read", "number": n, "expect": [f"emergency {','.join(map(str, gws))} {code}"],
+                    "got": got if emergency.get("clear_privacy") else f"{got}, and the caller's number can be hidden", "ok": ok})
     kept = target.adoption.kept if target.adoption else {}
     for name, order, n in kept_before_emergency(kept, emergency_numbers(plan)):
         out.append({"kind": "emergency, read", "number": n, "expect": ["only the emergency route"],
@@ -625,8 +616,8 @@ class _Builder:
                    # The number to send is captured here: $1 means the matching condition's capture, and the bridges below sit in another one.
                    ("set", f"photonvox_dial={r['send']}", False)]
         if r.get("clear_privacy"):
-            # The carrier's emergency route only: undo what FusionPBX's call_privacy (*67 before 911 or 933) set, so the caller ID is never hidden from
-            # the carrier on an emergency call. Its privacy(full) sets the caller profile's hide-name and hide-number flags and sip_h_Privacy=id;
+            # The emergency route only: undo what FusionPBX's call_privacy (*67 before 911 or 933) set, so the caller ID is never hidden from the
+            # carrier on an emergency call. Its privacy(full) sets the caller profile's hide-name and hide-number flags and sip_h_Privacy=id;
             # `privacy no` clears both flags (mod_dptools), the unsets and privacy=no remove the rest. All of it sits before the bridge.
             actions[5:5] = [("unset", "sip_h_Privacy", False), ("unset", "origination_privacy", False), ("set", "privacy=no", False), ("privacy", "no", False)]
         if r.get("sip_cid_type"):
