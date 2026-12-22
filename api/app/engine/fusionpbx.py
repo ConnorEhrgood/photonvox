@@ -35,8 +35,8 @@ RING_GROUP_APP = "1d61fb65-1eec-bc73-a6ee-a6203b4fe6f2"
 IVR_APP = "a5788e9b-58bc-bd1b-df59-fff5d51253ab"
 # Menu timing (Connor, 2026-12-21). FreeSWITCH's IVR plays the greeting and waits MENU_KEY_WAIT_MS for a key; on each silence it counts a timeout
 # and plays again, and on each key that matches nothing it counts a failure. A count that reaches max-timeouts (or max-failures) runs the menu's
-# exit action, so MENU_TRIES = 3 is meant to give three plays in all (two repeats), then the timeout action. (Believed from mod_ivr's
-# `++count >= max`; to be confirmed on a call: stay silent and count the plays.)
+# exit action, so MENU_TRIES = 3 gives three plays in all (two repeats), then the timeout action. (From mod_ivr's `++count >= max`; confirmed
+# on a real call by Connor, 2026-12-22.)
 # The short greeting (what FreeSWITCH plays on the repeats) is the long one's file, so each play is the whole greeting.
 MENU_KEY_WAIT_MS = 8000
 MENU_TRIES = 3
