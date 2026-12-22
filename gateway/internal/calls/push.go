@@ -140,8 +140,8 @@ func (e *Engine) pushRing(c *call) {
 		c.pushSent.Store(true)
 		return
 	}
-	// The sender has logged why. A token the push service no longer knows is dropped there; the device is registered no more (until vox-api
-	// sends a token that works: TODO in docs/A3-ANDROID.md, vox-api is not told yet).
+	// The sender has logged why. A token the push service no longer knows is dropped there; the device is registered no more until vox-api
+	// sends a token that works, and Unwakeable names it (GET /v1/devices/unwakeable).
 	if errors.Is(err, push.ErrTokenInvalid) {
 		e.reconcile(c.dev.id)
 	}
@@ -217,6 +217,20 @@ func (e *Engine) SyncPush(domain string) {
 		e.mu.Unlock()
 		e.reconcile(v.Device.ID)
 	}
+}
+
+// Unwakeable are the active devices the registry says are woken by push that this gateway cannot wake now: the push service no longer knows
+// their token, or the gateway has no push credential (December audit, VOX-B-14: such an app stopped ringing while it was closed, and
+// nobody learned of it). Such a device still rings while the app is open. A dead token is learned from the first push to it, and learned
+// again after a restart. Sorted by id, never nil.
+func (e *Engine) Unwakeable() []string {
+	out := []string{}
+	for _, v := range e.d.Store.PushDevices() {
+		if !e.pushable(v) {
+			out = append(out, v.Device.ID)
+		}
+	}
+	return out
 }
 
 // PushStatus is the status's push counters.

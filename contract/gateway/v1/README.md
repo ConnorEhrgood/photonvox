@@ -12,7 +12,7 @@ listens for it on a wildcard or public address.
 | File | What |
 |---|---|
 | `registry.schema.json` | The plaintext snapshot (`photonvox-registry.v1`). It exists only in vox-api's memory and the gateway's: sealed on the wire and on disk |
-| `envelope.schema.json` | The `PUT /v1/registry/{domain}` body at the top level; `$defs` hold the DELETE body and every answer (`put_answer`, `conflict_answer`, `error_answer`, `registry_answer`, `seen_answer`) |
+| `envelope.schema.json` | The `PUT /v1/registry/{domain}` body at the top level; `$defs` hold the DELETE body and every answer (`put_answer`, `conflict_answer`, `error_answer`, `registry_answer`, `seen_answer`, `unwakeable_answer`) |
 | `status.schema.json` | The `GET /v1/status` answer (§10.8), and `$defs/health` for `/healthz` and `/readyz` |
 | `samples/<schema>[.<def>].<n>.json` | Valid documents: `registry.1.json` and `envelope.1.json` are written by `make_vectors.py` (the envelope carries `registry.1.json` sealed) |
 | `invalid/*.json` | `{why, schema, def?, field, document}`: a document the schema (or its `def`) must refuse, with one thing wrong, and the field that names it |
@@ -42,6 +42,7 @@ exceptions.
 | `GET /v1/registry` | — | `{domains: {"<domain>": revision}}` |
 | `GET /v1/status` | — | `status.schema.json` |
 | `GET /v1/devices/seen` | — | `{"<device_id>": "<last connected>"}`: the time now for a device connected when asked, else when its last session ended, for the devices the registry still holds. A browser that stays connected is therefore never unseen, whatever its connect time |
+| `GET /v1/devices/unwakeable` | — | `{"devices": ["<device_id>", …]}` (`$defs/unwakeable_answer`; since 2026-12-22): the active devices the registry says are woken by push that the gateway cannot wake now, because the push service no longer knows their token or the gateway has no push credential. Their apps do not ring while they are closed. The gateway learns of a dead token from the first push to it, and again after its restart. An older gateway answers 404: nothing is known then |
 | `GET /healthz`, `GET /readyz` | — (unsigned) | `{status: up\|ready\|not_ready, version}`; `/readyz` answers 503 with `not_ready` |
 
 Every refusal is `{error: "<one plain sentence>"}` (`$defs/error_answer`), never echoing the body or a secret.

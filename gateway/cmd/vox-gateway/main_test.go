@@ -297,6 +297,9 @@ func TestServeEndToEnd(t *testing.T) {
 	if code, seen := call("GET", "/v1/devices/seen", nil); code != 200 || seen[device] == nil {
 		t.Fatalf("seen %v", seen)
 	}
+	if code, no := call("GET", "/v1/devices/unwakeable", nil); code != 200 || fmt.Sprint(no["devices"]) != "[]" {
+		t.Fatalf("unwakeable %v", no)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		b, _ := os.ReadFile(filepath.Join(g.run, "status.json"))

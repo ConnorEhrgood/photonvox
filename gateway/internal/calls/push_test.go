@@ -541,6 +541,9 @@ func TestATokenFCMNoLongerKnowsEndsTheDevicesRegistrationUntilANewTokenComes(t *
 	if st := b.engine.PushStatus(); st.InvalidTokens != 1 {
 		t.Fatalf("%+v", st)
 	}
+	if ids := b.engine.Unwakeable(); len(ids) != 1 || ids[0] != l.id { // vox-api can say so (VOX-B-14)
+		t.Fatalf("unwakeable %v", ids)
+	}
 	o.Cancel(false)
 	f.quiet(1)
 	// The same token in the next snapshot changes nothing; a new one (the app re-registered) brings the registration back.
@@ -552,6 +555,9 @@ func TestATokenFCMNoLongerKnowsEndsTheDevicesRegistrationUntilANewTokenComes(t *
 	l.push = tokenB
 	b.push(domainA)
 	b.registered(l, 1)
+	if ids := b.engine.Unwakeable(); ids == nil || len(ids) != 0 {
+		t.Fatalf("unwakeable %v", ids)
+	}
 	o2 := b.originate(l)
 	msgs := f.wait(2)
 	if msgs[1].token != tokenB {

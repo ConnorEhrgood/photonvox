@@ -24,7 +24,7 @@ var (
 	// ErrNoPush: this gateway cannot wake devices (NoPush; or a device whose kind no sender here serves).
 	ErrNoPush = errors.New("push: this gateway cannot wake devices")
 	// ErrTokenInvalid: the push service says the token is not registered any more (the app was uninstalled, or its token rotated). The sender
-	// has already stopped offering that token (Can answers false for it); vox-api is not told yet (TODO in docs/A3-ANDROID.md).
+	// has already stopped offering that token (Can answers false for it), and the admin API names the device (calls.Engine.Unwakeable).
 	ErrTokenInvalid = errors.New("push: the push service no longer knows this token")
 	// ErrRejected: the push service refused the message for good (a bad request, a forbidden sender): retrying cannot help.
 	ErrRejected = errors.New("push: the push service refused the message")

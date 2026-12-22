@@ -93,7 +93,7 @@ func serve(ctx context.Context, cfg *config.Config, cert *config.Certificate, lo
 	}
 	adminSrv := &http.Server{
 		Handler: &admin.Server{Secrets: cfg.Secrets(), Store: store, Changed: func(d string) { go hub.Changed(d) }, Status: statusNow,
-			Seen: hub.Seen, Version: config.Version, Now: time.Now, Log: log},
+			Seen: hub.Seen, NoWake: engine.Unwakeable, Version: config.Version, Now: time.Now, Log: log},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn), Protocols: http1Only(),
 	}

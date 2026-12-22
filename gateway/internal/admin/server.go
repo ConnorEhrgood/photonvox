@@ -33,6 +33,7 @@ type Server struct {
 	Changed func(domain string)
 	Status  func() status.Status
 	Seen    func() map[string]string
+	NoWake  func() []string // the devices calls.Engine.Unwakeable lists
 	Version string
 	Now     func() time.Time
 	Log     *slog.Logger
@@ -58,6 +59,9 @@ var routes = []route{
 	}},
 	{http.MethodGet, "/v1/status", 0, func(s *Server, w http.ResponseWriter, _ string, _ []byte) { answer(w, 200, s.Status()) }},
 	{http.MethodGet, "/v1/devices/seen", 0, func(s *Server, w http.ResponseWriter, _ string, _ []byte) { answer(w, 200, s.Seen()) }},
+	{http.MethodGet, "/v1/devices/unwakeable", 0, func(s *Server, w http.ResponseWriter, _ string, _ []byte) {
+		answer(w, 200, map[string]any{"devices": s.NoWake()})
+	}},
 }
 
 func find(method, target string) *route {
