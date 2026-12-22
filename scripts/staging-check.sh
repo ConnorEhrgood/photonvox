@@ -18,7 +18,7 @@
 #     address;
 #   - coturn is installed and: does not deny every IPv4 and IPv6 peer, allows a peer other than MEDIA_IP, or allows loopback peers; takes
 #     credentials other than the shared secret's (no use-auth-secret, or no-auth, lt-cred-mech, oauth, a static user= or a user database);
-#     relays TCP; has no live and saved relay drop line ahead of the lo accept (UDP from its relay ports to MEDIA_IP outside FreeSWITCH's RTP
+#     relays TCP; takes DTLS (CVE-2026-73214: no no-dtls line, or a listener on UDP 5349); has no live and saved relay drop line ahead of the lo accept (UDP from its relay ports to MEDIA_IP outside FreeSWITCH's RTP
 #     range); or listens anywhere but MEDIA_IP.
 # MEDIA_IP: FreeSWITCH's media address, coturn's only peer and where it listens (default: the staging host's address).
 set -euo pipefail
@@ -138,7 +138,7 @@ wild="$(awk '$5 ~ /^(0\.0\.0\.0|\*|\[::\]|::):8782$/' <<<"$socks")"
 # engine's address only. Lines that hold no secret are read one by one; lines that can (static users, user databases) are only counted on
 # the engine: the file holds the shared secret.
 if on 'test -f /etc/turnserver.conf'; then
-  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^(min|max)-port=[0-9]+\$|^(use-auth-secret|no-auth|lt-cred-mech|oauth|no-tcp-relay|allow-loopback-peers)\$' /etc/turnserver.conf" || true)"
+  peers="$(on "grep -E '^(denied|allowed)-peer-ip=|^(min|max)-port=[0-9]+\$|^(use-auth-secret|no-auth|lt-cred-mech|oauth|no-tcp-relay|no-dtls|allow-loopback-peers)\$' /etc/turnserver.conf" || true)"
   users="$(on "grep -cE '^(user|userdb|psql-userdb|mysql-userdb|mongo-userdb|redis-userdb)=' /etc/turnserver.conf" || true)"
   grep -qx 'denied-peer-ip=0.0.0.0-255.255.255.255' <<<"$peers" && grep -qx 'denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' <<<"$peers" \
     && ok "coturn denies every IPv4 and IPv6 peer by default" || bad "coturn does not deny every peer by default"
@@ -149,6 +149,8 @@ if on 'test -f /etc/turnserver.conf'; then
   grep -qx 'use-auth-secret' <<<"$peers" && [ -z "$other" ] && [ "${users:-0}" = 0 ] && ok "coturn takes only the shared secret's credentials" \
     || bad "coturn is not on use-auth-secret alone (${other:-no other mechanism}; ${users:-?} static user or user-database lines)"
   grep -qx 'no-tcp-relay' <<<"$peers" && ok "coturn relays UDP only (no-tcp-relay)" || bad "coturn may relay TCP (no no-tcp-relay)"
+  grep -qx 'no-dtls' <<<"$peers" && ! awk '/"turnserver"/ { print $1 " " $5 }' <<<"$socks" | grep -q '^udp .*:5349$' && ok "coturn takes no DTLS (CVE-2026-73214)" \
+    || bad "coturn takes DTLS (no no-dtls line, or it listens on UDP 5349): CVE-2026-73214; engine/coturn/install.sh writes the line"
   # The relay drop line (engine/staging/a1-firewall.sh): coturn checks a peer's address and never its port, so this line keeps relayed UDP
   # to FreeSWITCH's RTP range. Built from coturn's own min-port/max-port and switch.conf.xml's RTP range, and looked for live (ahead of
   # FusionPBX's lo accept, or it does nothing) and in rules.v4.

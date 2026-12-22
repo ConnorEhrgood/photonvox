@@ -166,14 +166,16 @@ def ss(args: list[str]) -> int:
             if local:
                 rows.append(("tcp", "LISTEN", local, "vox-gateway"))
     if s["services"].get("coturn") == "active":
-        ip = "0.0.0.0"
+        ip, dtls = "0.0.0.0", True
         conf = os.path.join(ROOT, "etc/turnserver.conf")
         if os.path.exists(conf):
             for line in open(conf):
                 if line.startswith("listening-ip="):
                     ip = line.strip().split("=", 1)[1]
+                if line.strip() == "no-dtls":            # 4.6.1 with this line binds no UDP 5349 (built and run on the runner, 2026-12-22)
+                    dtls = False
         rows += [("udp", "UNCONN", f"{ip}:3478", "turnserver"), ("tcp", "LISTEN", f"{ip}:3478", "turnserver"),
-                 ("tcp", "LISTEN", f"{ip}:5349", "turnserver"), ("udp", "UNCONN", f"{ip}:5349", "turnserver")]
+                 ("tcp", "LISTEN", f"{ip}:5349", "turnserver")] + ([("udp", "UNCONN", f"{ip}:5349", "turnserver")] if dtls else [])
     rows += [tuple(r) for r in s.get("extra_listeners", [])]
     for n, state, local, proc in rows:
         print(f"{n:<5} {state:<6} 0      4096      {local:>22}      0.0.0.0:*    users:((\"{proc}\",pid=4242,fd=7))")
