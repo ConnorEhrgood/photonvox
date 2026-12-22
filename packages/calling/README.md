@@ -46,7 +46,7 @@ await store.put(slot, { device_id, gateway_url, keys: pair, created_at: new Date
 
 // Calling.
 const client = new SignalingClient({ transport: wsTransport(), url: gateway_url, deviceId: device_id, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
-// COMMON_EMERGENCY is 911 only: 112 is a valid extension until vox-api reserves it (docs/A1-PLAN.md §11.6).
+// COMMON_EMERGENCY is 911 only: 112 stays out of it and is decided through RouteConfig.extensions (docs/A1-PLAN.md §11.6).
 const engine = new CallingEngine({ client, media: browserMedia(), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE,
                                    route: { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] } })
 engine.on({ calls: render, tone: play, notice: show, wipe: () => void store.remove(slot) })

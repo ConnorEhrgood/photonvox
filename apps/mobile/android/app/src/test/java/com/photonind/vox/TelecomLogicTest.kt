@@ -82,6 +82,23 @@ class TelecomLogicTest {
   }
 
   @Test
+  fun aCallToAnExtensionThatTheOsAlsoCallsAnEmergencyNumberIsGivenTelecomALabelWithNoDigit() {
+    // The app's route() decided (the extension is in the user's directory, docs/A1-PLAN.md section 11.6); Telecom is told the label, not 112.
+    val (scheme, part) = CallAddress.of(CallAddress.EXTENSION_LABEL)
+    assertEquals("sip", scheme)
+    assertEquals("extension@photonvox.invalid", part)
+    assertTrue("no digit for Telecom to read as an emergency number", part.none { it.isDigit() })
+    assertEquals(part, CallAddress.of(" extension ", osSaysEmergency = true).second)
+    // the label is never refused, whatever the OS says about it; the digits are, wherever the OS says they are an emergency number
+    assertFalse(CallAddress.refusesPlaceCall(CallAddress.EXTENSION_LABEL, osSaysEmergency = true))
+    assertFalse(CallAddress.refusesPlaceCall(" extension ", osSaysEmergency = false))
+    for (n in listOf("112", "110", "999", "000", "08")) assertTrue(n, CallAddress.refusesPlaceCall(n, osSaysEmergency = true))
+    // and 911 and 933 are never relabelled: no spelling of them gets the label's pass
+    for (n in listOf("911", "933", "+911", " 933 ")) assertTrue(n, CallAddress.refusesPlaceCall(n, osSaysEmergency = false))
+    assertEquals("sip" to "911@photonvox.invalid", CallAddress.of("911"))
+  }
+
+  @Test
   fun displayTextFallsBackFromNameToNumberToUnknown() {
     assertEquals("Ada Park", CallDisplay.title(CallInfo("c", "201", "Ada Park")))
     assertEquals("201", CallDisplay.title(CallInfo("c", "201", " ")))

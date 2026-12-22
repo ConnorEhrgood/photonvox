@@ -262,6 +262,36 @@ class TelecomFlowTest {
   }
 
   @Test
+  fun aCallToADirectoryExtensionThatLooksLikeAnEmergencyNumberIsRegisteredUnderTheExtensionLabelWithNoDigitInItsAddress() {
+    val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
+    // the JS hub tells Telecom 'extension' for a call route() placed to 112 as a colleague's extension, never the digits
+    assertTrue(controller.startOutgoing(CallInfo("x1", CallAddress.EXTENSION_LABEL, "Ada Park")))
+    val placed = tm.allOutgoingCalls.single()
+    assertEquals("sip", placed.address.scheme) // never tel:
+    assertEquals("extension@photonvox.invalid", placed.address.schemeSpecificPart)
+    // no digit in the address Telecom reads (the encoded form carries only the "%40" of the "@")
+    assertTrue("nothing Telecom could read as a number: ${placed.address}", placed.address.toString().replace("%40", "@").none { it.isDigit() })
+    assertEquals(controller.accountHandle(), placed.extras.getParcelable<android.telecom.PhoneAccountHandle>(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE))
+    // the connection Telecom asks for takes the same address and ends like any call
+    val c = service.onCreateOutgoingConnection(controller.accountHandle(), request(CallInfo("x1", CallAddress.EXTENSION_LABEL, ""))) as PhotonConnection
+    assertFalse(c.incoming)
+    assertTrue(c.address.schemeSpecificPart.startsWith("extension") && c.address.schemeSpecificPart.none { it.isDigit() })
+    controller.endCall("x1", "local")
+    // the digits themselves are never placed where the OS calls them an emergency number: that road is closed, not widened. Always run
+    // (the Robolectric phone does not call 112 an emergency number, so the OS's verdict is passed in as the controller reads it).
+    assertTrue(CallAddress.refusesPlaceCall("112", osSaysEmergency = true))
+    assertFalse(CallAddress.refusesPlaceCall(CallAddress.EXTENSION_LABEL, osSaysEmergency = true))
+    // a name that carries the digits ("Extension 112") is not an address: Telecom reads the sip: address, built from the number alone
+    assertTrue(controller.startOutgoing(CallInfo("x3", CallAddress.EXTENSION_LABEL, "Extension 112")))
+    val named = tm.allOutgoingCalls.last()
+    assertEquals("extension@photonvox.invalid", named.address.schemeSpecificPart)
+    assertTrue(named.address.toString().replace("%40", "@").none { it.isDigit() })
+    controller.endCall("x3", "local")
+    // 911 and 933 are refused even when sent next to a name: the label is the only pass, and it is a different string
+    for (n in listOf("911", "933")) assertThrows(TelecomController.EmergencyNumberRefused::class.java) { controller.startOutgoing(CallInfo("y$n", n, "extension")) }
+  }
+
+  @Test
   fun aRealEmergencyNumberIsRefusedAndNeverGivenToTelecom() {
     val tm = shadowOf(app.getSystemService(TelecomManager::class.java))
     for (n in listOf("911", "933", "+911", " 911 ")) {

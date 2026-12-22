@@ -1134,7 +1134,7 @@ cellular 911 call, located by the carrier, not by PhotonVox.
 
 **Which numbers.** The app treats a dialed number as an emergency number before anything else happens: **911** always, plus the numbers the
 phone itself knows as emergency numbers (Android's `TelephonyManager.isEmergencyNumber`, which reads the SIM's and the network's lists; on iOS,
-which has no such interface, a list kept in the app: 911, 112 and the other common ones). **933** (the address read-back test) follows
+which has no such interface, a list kept in the app: 911 and the other common ones; 112 is deliberately not in it, see the decision under `route()` below). **933** (the address read-back test) follows
 the same path as 911: on a handoff device it goes to the phone's dialer, so the carrier reads back what it would send (where it supports 933 on
 wireless); elsewhere it goes through PhotonVox to the 911 provider. 933 sends no Kari's Law notification.
 
@@ -1216,7 +1216,21 @@ location), `voip` (an ordinary call) or `refuse` (never for an emergency number)
 - `device`: platform (iOS, Android, desktop, browser), whether it has a phone radio, the cellular service state (in service, emergency calls
   only, out of service, radio off), airplane mode, the SIM state (absent, locked, ready, network-locked) and, on Android, the system's own
   verdict (`isEmergencyNumber`);
-- `config`: the emergency list (911 always, 112 and the other common ones), 933, and in test builds only the test emergency number (layer 2).
+- `config`: the emergency list (911 always; 112 is left out on purpose, because 112 can be an ordinary extension), 933, in test builds only the test emergency number (layer 2),
+  and the extensions in the user's own phone system's presence list (the People list).
+
+**Decision (2026-12-22): an organization may have an extension 112.** 911 and 933 (also after an outside-line prefix 8 or 9) are always emergency
+and test numbers and nothing overrides them. A number the phone's OS calls an emergency number (Android's `isEmergencyNumber`: 112, and by SIM
+country 110, 118, 119, 999, 000, 08) is still one, **unless** it is exactly an extension in the app's "directory": then `route()` returns an
+ordinary call (`reason: extension`) and the app calls it through PhotonVox like any extension, registered with Telecom under a label with no
+digits (`sip:extension@photonvox.invalid`), never as a `tel:` number. That "directory" is the gateway's **presence list**, the one the People
+screen shows: the extensions the gateway has seen registered or on a call (first digit 1 to 8, 2 to 5 digits), kept as offline afterwards within
+the session and replaced by each full snapshot. An extension that is offline and never seen in this session is not in it, so dialing it still
+follows the OS rule (the dialer, or 911 over PhotonVox): the safe direction. Since the list takes a first digit of 1 to 8 only, 999, 000 and 08
+can never be read as extensions; in practice this is about 112 (and 110, 118, 119 where the SIM's list has them). The phone watches presence for
+the whole app, so the list is empty only until the first presence snapshot after the session opens. 988 and the N11 codes are unaffected. The web
+softphone has no OS list, so it is unaffected. A complete directory (every published user, from vox-api `/tenants/{id}/me/directory`) would be a
+better source and is a follow-up. Details: `docs/A1-PLAN.md` §11.6.
 
 Rules it encodes: an emergency number on a device with cellular service (in service, or emergency-only, or an Android phone in airplane mode)
 is `handoff`; no SIM or a locked SIM does not stop a handoff where the network allows emergency calls; elsewhere it is `voip911`; **933 follows

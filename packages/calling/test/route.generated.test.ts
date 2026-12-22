@@ -24,6 +24,9 @@ const CONFIGS: RouteConfig[] = [
   { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] },
   { emergency: WITH_112, outsidePrefixes: ['9'] },
   { emergency: WITH_112, outsidePrefixes: ['8', '9'], testNumber: TEST_NUMBER },
+  // A directory (§11.6): it may hold anything at all, 911 and 933 and the service codes included; only the OS's own verdict reads it.
+  { emergency: COMMON_EMERGENCY, outsidePrefixes: ['8', '9'], extensions: new Set(['112', '9112', '911', '933', '8911', '988', '211', '201', '+112', '*911', '5551234567', '9999', TEST_NUMBER]) },
+  { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'], testNumber: TEST_NUMBER, extensions: new Set(['112', '911', '933', '988', '211', TEST_NUMBER]) },
 ]
 
 type Kind = Route['kind']
@@ -37,6 +40,11 @@ function expected(meaning: string | null, config: RouteConfig): { kind: Kind; nu
       : n === '933' ? { kind: 'test_933', number: n }
         : config.testNumber !== undefined && n === config.testNumber ? { kind: 'test_number', number: n } : null
   return whole(core) ?? config.outsidePrefixes.map((p) => (core.startsWith(p) ? whole(core.slice(p.length)) : null)).find((x) => x !== null) ?? null
+}
+
+/** §11.6, written out: the directory holds exactly this number (no plus, no feature code), and it is not 988 or an N11 service code. */
+function isDirectoryExtension(meaning: string, config: RouteConfig): boolean {
+  return config.extensions?.has(meaning) === true && /^[0-9]+$/u.test(meaning) && meaning !== '988' && !/^[2-9]11$/u.test(meaning)
 }
 
 /** The rule a device state decides, written out as the spec says it (§11.4 rule 5). */
@@ -54,11 +62,12 @@ function check(dialed: string, meaning: string | null, device: DeviceState, conf
     expect(r.action, where).toBe(handsOff(device) ? 'handoff' : 'voip911')
     expect(r.kind, where).toBe(want.kind)
     expect(r.number, where).toBe(r.action === 'handoff' || want.kind !== 'emergency' ? want.number : '911')
-  } else if (device.osSaysEmergency === true && meaning !== null && /^\+?[0-9*#]{1,32}$/u.test(meaning)) {
+  } else if (device.osSaysEmergency === true && meaning !== null && /^\+?[0-9*#]{1,32}$/u.test(meaning) && !isDirectoryExtension(meaning, config)) {
     expect([r.action, r.kind], where).toEqual([handsOff(device) ? 'handoff' : 'voip911', 'emergency'])
   } else {
     expect(['voip', 'refuse'], where).toContain(r.action)
     expect(r.kind, where).toBe('ordinary')
+    if (device.osSaysEmergency === true && meaning !== null && isDirectoryExtension(meaning, config)) expect([r.action, r.reason], where).toEqual(['voip', 'extension'])
     expect(r.action === 'refuse', where).toBe(meaning === null || !/^\+?[0-9*#]{1,32}$/u.test(meaning))
   }
 }

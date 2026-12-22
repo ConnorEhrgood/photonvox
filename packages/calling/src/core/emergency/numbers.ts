@@ -16,12 +16,13 @@ export const ADDRESS_TEST_933 = '933'
  * asks for "911 always, 112 and the other common ones", but 112 is left out on purpose (docs/A1-PLAN.md §11.6): 112, 8112 and 9112 are
  * valid extensions today (vox-api's validate.py reserves only the N11 codes, 933 and 988, and those after 8 or 9), a desk phone rings that
  * extension, and route() would make the same digits a 911 call. test/route.test.ts fails the day an extension vox-api accepts would route as
- * an emergency call under this list.
+ * an emergency call under this list. A phone that reads the OS's own list still hands 112 to the dialer, except where 112 is the extension of
+ * an extension the app knows from the phone system's presence list (`RouteConfig.extensions`, §11.6).
  */
 export const COMMON_EMERGENCY: readonly string[] = ['911']
 /**
- * The GSM emergency number (US carriers route it to 911). An app adds it to `RouteConfig.emergency` only once vox-api's validation reserves
- * 112, 8112 and 9112 as extensions; until then it would turn an extension into a 911 call (open for the lead, docs/A1-PLAN.md §11.6).
+ * The GSM emergency number (US carriers route it to 911). It is not in COMMON_EMERGENCY: an app that put it in `RouteConfig.emergency`
+ * would make every extension 112 a 911 call, and `RouteConfig.extensions` does not apply to the configured list (§11.6).
  */
 export const GSM_EMERGENCY_112 = '112'
 

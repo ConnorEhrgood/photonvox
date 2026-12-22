@@ -447,7 +447,17 @@ and **paste**: confirm early media on staging; there is no paste button (no clip
   (the screen locked) the app returns to the call screen. People, Recents and Settings are never shown over the keyguard.
 - **Emergency over PhotonVox (voip911).** `route()` hands a number on a phone with cellular service to the dialer (`openDialer`, ACTION_DIAL), and that path never reaches
   Telecom. Only a phone with no service places it itself: the hub tells Telecom `number: 'emergency'`; Kotlin gives Telecom `sip:emergency@photonvox.invalid` for the self-managed
-  account (never `tel:`), and `startOutgoingCall` rejects `emergency_number` for 911, 933 or what the OS says (`isEmergencyNumber`), placing nothing; an extension such as 110, 118 or 119 is an ordinary call (as `sip:`).
+  account (never `tel:`), and `startOutgoingCall` rejects `emergency_number` for 911, 933 or what the OS says (`isEmergencyNumber`), placing nothing; an extension such as 110, 118 or 119 that the OS does not call an emergency number is an ordinary call (as `sip:`).
+  **112 (or 110, 118, 119) as a colleague's extension (2026-12-22, A1-PLAN §11.6):** the hub passes the extensions of the gateway's presence list
+  (the one the People screen shows: extensions seen registered or on a call, first digit 1-8, 2 to 5 digits, offline afterwards within the session,
+  replaced by each full snapshot; watched for the whole shell by `AppShell` `usePresenceWatch`, so empty only until the first snapshot) to `route()`
+  (`RouteConfig.extensions`). An extension that is offline and never seen in this session is not in it, so it still follows the OS rule (the dialer,
+  or voip911): the safe direction. 999, 000 and 08 can never be in it. A number the OS calls an emergency number that is exactly such an extension is an
+  ordinary `voip` call (`reason: extension`), and the hub tells Telecom `number: 'extension'` (`CallAddress.EXTENSION_LABEL`, `sip:extension@photonvox.invalid`,
+  no digit) with the name of the colleague when known, else `Extension 112` (digits are fine in the name, not in the address). Kotlin never gets the digits
+  and its own `isEmergencyNumber` read is not a second opinion: the digits are still refused where the OS says they are an emergency number, and the label
+  is the only pass. 911 and 933 are never relabelled. A complete directory (vox-api `/tenants/{id}/me/directory`) would be a better source: a follow-up.
+  Not proven without a device: that Telecom places a self-managed call on that address without treating it as an emergency dial (GATE A3).
 - **Ringback.** The engine's tone `ringback` (outgoing call ringing, no early media) is played through `PVTelecom.setRingback(on)` (`ToneGenerator`, `TONE_SUP_RINGTONE`, voice-call stream,
   so it follows the route) and stopped on answer, early media, end, sign-out and by Kotlin at `setActive` and when no call is left. An emergency handoff plays nothing.
 - **Validation errors.** vox-api's 422 on `/devices/v1/*` never names an `input`, and nor does any 422 about a secret field (token, code, sig, password...) or a whole object.

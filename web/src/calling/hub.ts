@@ -97,7 +97,7 @@ export type DialOutcome =
   | { ok: false; why: 'invalid' | 'not_available' | 'emergency_unavailable' | 'too_many' | 'not_supported' | 'unknown_call' | 'not_allowed' | 'offline' }
 
 /**
- * What route() is told. 911 only (COMMON_EMERGENCY; 112 waits for vox-api to reserve it, A1-PLAN §11.6). The browser does not know its
+ * What route() is told. 911 only (COMMON_EMERGENCY; 112 is an ordinary extension here: a browser has no OS list of emergency numbers, A1-PLAN §11.6). The browser does not know its
  * site's outside-line prefix, so both are stripped before an emergency number: 8911 and 9911 are reserved and never extensions, so this can
  * only turn them into 911, never a colleague into an emergency call (packages/calling test/route.test.ts reads vox-api's rules).
  */

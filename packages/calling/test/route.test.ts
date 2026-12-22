@@ -139,6 +139,108 @@ describe("Android's own verdict", () => {
   })
 })
 
+describe("an OS-emergency number that is an extension in the user's directory (docs/A1-PLAN.md §11.6)", () => {
+  const android = (osSaysEmergency: boolean, over: Partial<DeviceState> = {}): DeviceState => phone({ platform: 'android', osSaysEmergency, ...over })
+  const dir = (...ext: string[]): RouteConfig => ({ emergency: COMMON_EMERGENCY, outsidePrefixes: ['8', '9'], extensions: new Set(ext) })
+  // The number as dialed, then what an Android phone in service does when the directory holds the number itself (the extension), holds
+  // nothing, and (when the OS says it is an emergency number) when the directory holds every one of these numbers.
+  const everything = ['911', '933', '8911', '9911', '9933', '988', '211', '311', '411', '511', '611', '711', '811', '112', '110', '118', '119', '999', '000', '08', '1121', '2112', '*112', '+112', '8112', '9112']
+
+  it('911, 933 and 911/933 after an outside-line prefix are always emergency or test numbers, whatever the directory holds', () => {
+    const all = dir(...everything)
+    for (const [n, kind, number] of [
+      ['911', 'emergency', '911'], ['8911', 'emergency', '911'], ['9911', 'emergency', '911'], ['9-911', 'emergency', '911'],
+      ['933', 'test_933', '933'], ['8933', 'test_933', '933'], ['9933', 'test_933', '933'],
+    ] as const) {
+      for (const os of [false, true]) {
+        const r = route(n, android(os), all)
+        expect([r.action, r.kind, r.number], `${n} os=${String(os)}`).toEqual(['handoff', kind, number])
+        const b = route(n, BROWSER_DEVICE, all)
+        expect([b.action, b.kind], `${n} browser`).toEqual(['voip911', kind])
+      }
+    }
+  })
+
+  it('112 and the other numbers an OS calls emergency numbers stay emergency numbers when the directory does not hold them', () => {
+    for (const n of ['112', '110', '118', '119', '999', '000', '08']) {
+      expect(brief(route(n, android(true), dir())), n).toBe(`handoff emergency ${n} cellular`)
+      expect(brief(route(n, android(true), dir('100', '2112', '1121'))), n).toBe(`handoff emergency ${n} cellular`)
+      expect(brief(route(n, android(true), { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] })), n).toBe(`handoff emergency ${n} cellular`)
+      expect(brief(route(n, android(true, { cellular: 'out_of_service' }), dir())), n).toBe('voip911 emergency 911 no_cellular')
+    }
+  })
+
+  it('they are ordinary calls to that extension when the directory holds them', () => {
+    for (const n of ['112', '110', '118', '119', '999', '000', '08']) {
+      expect(brief(route(n, android(true), dir(n))), n).toBe(`voip ordinary ${n} extension`)
+      // the same on a phone with no service, in airplane mode and on a tablet: the directory decides, not the radio
+      expect(brief(route(n, android(true, { cellular: 'out_of_service' }), dir(n))), n).toBe(`voip ordinary ${n} extension`)
+      expect(brief(route(n, android(true, { cellular: 'radio_off', airplaneMode: true }), dir(n))), n).toBe(`voip ordinary ${n} extension`)
+      expect(brief(route(n, android(true, { hasPhoneRadio: false }), dir(n))), n).toBe(`voip ordinary ${n} extension`)
+    }
+    expect(brief(route('1-1-2', android(true), dir('112')))).toBe('voip ordinary 112 extension') // formatting is read first
+    expect(brief(route('tel:112', android(true), dir('112')))).toBe('voip ordinary 112 extension')
+  })
+
+  it('where the OS does not call the number an emergency number nothing changes: an ordinary number, with or without the directory', () => {
+    for (const os of [false, undefined]) {
+      expect(brief(route('112', phone({ platform: 'android', osSaysEmergency: os }), dir('112')))).toBe('voip ordinary 112 number')
+      expect(brief(route('112', phone({ platform: 'android', osSaysEmergency: os }), dir()))).toBe('voip ordinary 112 number')
+    }
+    expect(brief(route('112', phone(), dir('112')))).toBe('voip ordinary 112 number') // an iPhone has no OS verdict
+    expect(brief(route('112', BROWSER_DEVICE, dir('112')))).toBe('voip ordinary 112 number') // a browser has no OS list
+  })
+
+  it('is an exact match: no outside-line prefix is stripped, no plus is dropped, a feature code is not an extension', () => {
+    // 9112 is dialed where 112 is the extension: the OS did not call 9112 an emergency number, so it is ordinary either way; if the OS did, it stays one.
+    expect(brief(route('9112', android(true), dir('112')))).toBe('handoff emergency 9112 cellular')
+    expect(brief(route('8112', android(true), dir('112')))).toBe('handoff emergency 8112 cellular')
+    expect(brief(route('9112', android(true), dir('9112')))).toBe('voip ordinary 9112 extension')
+    expect(brief(route('+112', android(true), dir('112')))).toBe('handoff emergency +112 cellular')
+    expect(brief(route('*112', android(true), dir('112', '*112')))).toBe('handoff emergency *112 cellular')
+    expect(brief(route('#112', android(true), dir('112', '#112')))).toBe('handoff emergency #112 cellular')
+  })
+
+  it('an extension that merely starts or ends with 112 is an ordinary number, whatever the directory holds', () => {
+    for (const n of ['1121', '2112', '11200', '3112', '1120']) {
+      expect(brief(route(n, android(false), dir())), n).toBe(`voip ordinary ${n} number`)
+      expect(brief(route(n, android(false), dir(n))), n).toBe(`voip ordinary ${n} number`)
+      expect(brief(route(n, BROWSER_DEVICE, dir())), n).toBe(`voip ordinary ${n} number`)
+    }
+    // and the directory entry 1121 does not make 112 an extension
+    expect(brief(route('112', android(true), dir('1121', '2112')))).toBe('handoff emergency 112 cellular')
+  })
+
+  it('988 and the N11 service codes are unaffected: the OS decides, a directory entry changes nothing', () => {
+    for (const n of ['988', '211', '311', '411', '511', '611', '711', '811']) {
+      expect(brief(route(n, android(true), dir(n))), n).toBe(`handoff emergency ${n} cellular`)
+      expect(brief(route(n, android(true), dir())), n).toBe(`handoff emergency ${n} cellular`)
+      expect(brief(route(n, android(false), dir(n))), n).toBe(`voip ordinary ${n} number`)
+      expect(brief(route(n, android(false), dir())), n).toBe(`voip ordinary ${n} number`)
+    }
+  })
+
+  it('never reads the directory for the configured list or the test number', () => {
+    const config: RouteConfig = { ...dir('112', '8123'), emergency: [...COMMON_EMERGENCY, GSM_EMERGENCY_112, '8123'], testNumber: '8124' }
+    const withTest: RouteConfig = { ...config, extensions: new Set(['112', '8123', '8124']) }
+    expect(brief(route('112', android(false), withTest))).toBe('handoff emergency 112 cellular')
+    expect(brief(route('8123', android(false), withTest))).toBe('handoff emergency 8123 cellular')
+    expect(brief(route('8124', android(false), withTest))).toBe('handoff test_number 8124 cellular')
+    expect(brief(route('8124', android(true), withTest))).toBe('handoff test_number 8124 cellular')
+  })
+
+  it('an empty or absent directory leaves the OS rule as it was, and the answer still has four fields', () => {
+    const none: RouteConfig = { emergency: COMMON_EMERGENCY, outsidePrefixes: ['9'] }
+    for (const config of [none, { ...none, extensions: new Set<string>() }]) expect(brief(route('112', android(true), config))).toBe('handoff emergency 112 cellular')
+    expect(Object.keys(route('112', android(true), dir('112'))).sort()).toEqual(['action', 'kind', 'number', 'reason'])
+  })
+
+  it('invalid input and an empty number are refused, a directory or not', () => {
+    expect(brief(route('11x2', android(true), dir('112')))).toBe('refuse ordinary 11x2 invalid')
+    expect(brief(route('', android(true), dir('112')))).toBe('refuse ordinary  empty')
+  })
+})
+
 describe('configuration', () => {
   it('always adds 911, whatever the list says', () => {
     expect(brief(route('911', BROWSER_DEVICE, { emergency: [], outsidePrefixes: [] }))).toBe('voip911 emergency 911 not_a_phone')

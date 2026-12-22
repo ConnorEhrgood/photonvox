@@ -109,7 +109,9 @@ class TelecomController private constructor(private val app: Context) {
   /**
    * Registers an outgoing call with Telecom. A call PhotonVox carries over the internet for an emergency (voip911) arrives with the
    * number [CallAddress.EMERGENCY_LABEL]: it is given to Telecom as `sip:emergency@photonvox.invalid` for this self-managed account, so
-   * `placeCall` is never made on an emergency number and no cellular call can result. A real emergency number is refused.
+   * `placeCall` is never made on an emergency number and no cellular call can result. A real emergency number is refused. A call to an
+   * ordinary extension whose digits the OS calls an emergency number (112 as a colleague's line) arrives with [CallAddress.EXTENSION_LABEL]
+   * and is given to Telecom as `sip:extension@photonvox.invalid`, the same way: the app's route() decided it, Telecom never sees the digits.
    */
   fun startOutgoing(info: CallInfo): Boolean {
     val osEmergency = DeviceReader(app).isEmergencyNumber(info.number)

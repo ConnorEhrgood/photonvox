@@ -918,7 +918,7 @@ tests the domain fix of commit b405461 lacked:
 
 *(Built 2026-12-11, branch `a1/p7`; review fixes 2026-12-12.)* §11.6 lists what the build changed from §11, including the e2e test's place
 (`test/web/`), the interface `vox-gateway-testbed` must offer it (P6), what an emergency call survives, what the gateway must accept for it
-(P5/P6), and one open item for the lead: reserving extension 112 before an app may treat 112 as an emergency number.
+(P5/P6), and the rule for extension 112 (resolved 2026-12-22: an OS-emergency number is an ordinary call only where it is a colleague's extension).
 
 ### P8: vox-agent changes (spec §12.4)
 
@@ -2147,12 +2147,32 @@ asks to be told, and `presence {stale: true}` keeps the states as the last known
   - `voip911` dials **911** for every emergency number, because the locked emergency route the compiler writes matches 911 and 933 only
     (`compiler/classes.EMERGENCY`). `handoff` keeps the number as dialed (112 included), for the phone's dialer and network.
   - `route.generated.test.ts` reads every string with its own oracle, built from tokens that know what they stand for.
-- **Open for the lead: extension 112.** `validate.py` reserves N11 codes, 933 and 988 (and them after 8 or 9), but not 112, so 112, 8112 and
-  9112 are valid extensions, and a desk phone rings them. With 112 in the list, the app would turn those digits into a 911 call (in a
-  browser) or a handoff to emergency services (on a phone with service). The review dropped 112 from `COMMON_EMERGENCY` (a deviation from
-  ARCHITECTURE §18a part 4). Adding it back needs validation to reserve 112, 8112 and 9112, with a check for existing extensions (the api
-  lane), and then the route test above's "112 is still one" case flips. (The gateway's §10.7 rule also counts 112 as emergency, but only to
-  exempt the call from limits; it never changes the route.)
+- **Resolved (2026-12-22): extension 112.** `validate.py` reserves N11 codes, 933 and 988 (and them after 8 or 9), but not 112, so 112, 8112 and
+  9112 are valid extensions, and a desk phone rings them. `COMMON_EMERGENCY` stays 911 only (112 is still not in the configured list), and
+  the rule is decided in `route()`, so the web page and the phone read the same code. The numbers an OS calls emergency numbers
+  (`osSaysEmergency`, Android only; the browser has no such list) stay emergency numbers, with one exception: a number that is not 911 or
+  933 and is **exactly** an extension the app knows from the signed-in user's own phone system (`RouteConfig.extensions`, the People
+  list's presence states, see below; plain digits, no outside-line prefix stripped, no `+`, no feature code) is an ordinary call, `reason: 'extension'`.
+  911 and 933 (and them after 8 or 9, and the configured list and the test number) are never read from the directory; 988 and the N11 codes
+  are unaffected.
+  - **What "the directory" is.** It is the gateway's **presence list**, the same one the People screen shows
+    (`gateway/internal/presence/derive.go`): the extensions the gateway has seen registered or on a call (first digit 1 to 8, 2 to 5 digits),
+    kept as offline afterwards within the session, and replaced whole by each full snapshot. An extension that is offline and has never been
+    seen in this session is **not** in it, so dialing it still follows the OS rule (the dialer, or voip911): the safe direction. Because the
+    list takes a first digit of 1 to 8 only, 999, 000 and 08 can never be in it (so they are never read as extensions); in practice the
+    numbers this affects are 112, and 110, 118 and 119 where a SIM country's list has them.
+  - **When it is known.** The hub watches presence for the whole app shell (`apps/mobile/src/AppShell.tsx`, `usePresenceWatch`), not just
+    one screen, so the list is empty only until the first presence snapshot after the session opens. It is kept
+    when the watch stops and emptied when the session closes. Until then (and for any extension offline and unseen) 112 goes to the phone's
+    dialer, or over PhotonVox as 911 where there is no service. An extension deleted mid-session stays in the set until the next full
+    snapshot (accepted: the call goes to the phone system as an ordinary extension and fails there; it never reaches the cellular network).
+  - **A better source (follow-up).** A complete directory, every published user from vox-api's `/tenants/{id}/me/directory`, would be a better
+    source than presence: it does not depend on who has registered lately. Not built; this is a follow-up.
+  - **Telecom.** On Android the hub tells Telecom `number: 'extension'` for such a call (never the digits: the address is
+    `sip:extension@photonvox.invalid`), with a display name: the colleague's name when the app has one (the presence list carries no name
+    today), else `Extension 112`. The digits are fine in the name, not in the address. So Telecom is never handed digits it could take for an
+    emergency dial. No screen text changes.
+  (The gateway's §10.7 rule also counts 112 as emergency, but only to exempt the call from limits; it never changes the route.)
 - **Also in the package:** SHA-256 in plain TypeScript for `key_sha256` (the core has no WebCrypto, and neither has React Native);
   `p1363FromDer` for A3's key stores that sign in DER, left-padding a short `r` or `s`; a `KeyMaker` interface beside `KeyStore` and
   `Signer`; a KeyStore contract test run on the memory store and on IndexedDB.

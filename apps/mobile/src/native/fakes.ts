@@ -245,6 +245,12 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       },
       async startOutgoingCall(call) {
         log('PVTelecom.startOutgoingCall', call.callId)
+        // Like the Kotlin side (CallAddress.refusesPlaceCall): digits the OS (the stubbed isEmergencyNumber, read now) or the app's own rule
+        // call an emergency number are never given to Telecom; only the labels ('emergency', 'extension') are. A path that forgot the label fails here.
+        const n = call.number.trim()
+        if (n !== 'emergency' && n !== 'extension' && (n === '911' || n === '933' || (await native.device.isEmergencyNumber(n)))) {
+          throw new NativeError('emergency_number', 'an emergency number is never placed through Telecom')
+        }
         telecomCalls.set(call.callId, { call, state: 'dialing' })
       },
       async setActive(callId) {

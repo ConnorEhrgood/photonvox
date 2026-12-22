@@ -76,12 +76,24 @@ object CallAddress {
   const val EMERGENCY_LABEL = "emergency"
 
   /**
+   * What the app tells Telecom for a call it places to an ordinary extension whose digits the OS also calls an emergency number (112 where
+   * it is a colleague's line; src/calling/hub.ts EXTENSION_LABEL, docs/A1-PLAN.md section 11.6). The app's own route() decided that (the
+   * extension is in the user's phone system directory); the digits never reach Telecom: the address is `sip:extension@photonvox.invalid`,
+   * which has no digit for Telecom to read as an emergency number. Not a number, so nothing here second-guesses the app.
+   */
+  const val EXTENSION_LABEL = "extension"
+
+  /**
    * True for a real emergency number (911 or 933, or what the OS says; never an extension that merely looks like one): PVTelecom.startOutgoingCall refuses it and never gives it to
    * Telecom, whose placeCall would send it to the cellular network. On a phone with service the app hands it to the dialer
-   * (PVDevice.openDialer); with none it arrives as [EMERGENCY_LABEL]. The label itself is allowed.
+   * (PVDevice.openDialer); with none it arrives as [EMERGENCY_LABEL]. The two labels are allowed. A call to 112 as a directory extension
+   * arrives as [EXTENSION_LABEL], never as digits: the digits "112" still read as an emergency number here wherever the OS says so, so the
+   * app's decision (route()) is the only road by which such a call is placed, and a build that sent the digits would be refused.
    */
-  fun refusesPlaceCall(number: String, osSaysEmergency: Boolean): Boolean =
-    number.trim() != EMERGENCY_LABEL && (osSaysEmergency || looksEmergency(number))
+  fun refusesPlaceCall(number: String, osSaysEmergency: Boolean): Boolean {
+    val n = number.trim()
+    return n != EMERGENCY_LABEL && n != EXTENSION_LABEL && (osSaysEmergency || looksEmergency(number))
+  }
 
   /**
    * `tel:` for a plain number; `sip:<user>@photonvox.invalid` for anything else, and for an emergency number: Telecom treats a `tel:`
@@ -89,6 +101,7 @@ object CallAddress {
    */
   fun of(number: String, osSaysEmergency: Boolean = false): Pair<String, String> {
     val n = number.trim().take(64)
+    if (n == EXTENSION_LABEL) return "sip" to "$EXTENSION_LABEL@photonvox.invalid"
     if (n.isNotEmpty() && DIALABLE.matches(n) && !osSaysEmergency && bare(n) !in NEVER_TEL) return "tel" to n
     val user = SIP_SAFE.replace(n, "_").ifEmpty { "anonymous" }
     return "sip" to "$user@photonvox.invalid"

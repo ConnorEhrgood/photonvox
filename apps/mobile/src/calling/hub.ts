@@ -168,6 +168,22 @@ const errorCode = (e: unknown): string => String((e as { code?: unknown } | null
 /** What Telecom is told for an emergency call: not a number (see syncTelecom). */
 export const EMERGENCY_LABEL = 'emergency'
 export const EMERGENCY_NAME = 'Emergency call over PhotonVox'
+/**
+ * What Telecom is told for a call to an extension whose digits the OS also calls an emergency number (112 where it is a colleague's line,
+ * docs/A1-PLAN.md §11.6). Not a number and with no digit in it: Telecom is never handed digits it could take for an emergency dial, as
+ * with EMERGENCY_LABEL. The call itself goes through PhotonVox's engine to the extension, like any other.
+ */
+export const EXTENSION_LABEL = 'extension'
+
+/**
+ * The name Telecom shows for a call to an extension it is given under EXTENSION_LABEL: the colleague's name when the app has one (the
+ * engine's remote name; the presence list carries none today), else 'Extension 112'. The digits may be in the name: Telecom reads the
+ * address (`sip:extension@photonvox.invalid`, built from the number alone: CallAddress.of), never the display name, as a number.
+ */
+export function extensionName(remote: { number: string; name?: string }): string {
+  const n = remote.name?.trim() ?? ''
+  return n !== '' ? n : `Extension ${remote.number}`
+}
 
 /** Why Telecom is told a call ended (the engine's reason, and which way the call went). */
 export function telecomReason(reason: EngineEndReason | undefined, direction: 'in' | 'out'): EndReason {
@@ -221,6 +237,22 @@ export class CallingHub {
   private readonly parkedHere = new Map<string, { party: ParkedParty; at: number }>()
   /** Calls whose party is not what the engine knows (a pickup is a call to a slot): call id -> the parked party. */
   private readonly labels = new Map<string, ParkedParty>()
+  /**
+   * The "directory" route() reads (RouteConfig.extensions, §11.6) is the gateway's PRESENCE list, the same one the People screen shows: the
+   * extensions the gateway has seen registered or on a call (gateway/internal/presence/derive.go: first digit 1-8, 2 to 5 digits), kept as
+   * offline afterwards within the session, and replaced whole by each full snapshot. An extension that is offline and has never been seen in
+   * this session is NOT in it, so dialing it still follows the OS rule (the dialer, or voip911): the safe direction. A complete directory
+   * (every published user, from vox-api /tenants/{id}/me/directory) would be a better source and is a follow-up.
+   * Presence is watched for the whole shell (src/AppShell.tsx usePresenceWatch), so the set is empty only until the first presence snapshot
+   * after the session opens. A snapshot replaces the set, so an extension deleted mid-session stays in it until the next full snapshot
+   * (accepted: the call would go to the phone system as an ordinary extension and fail there, never to the cellular network). The engine
+   * holds this same Set, so a change reaches it at once. Emptied when the session closes; kept (as last known) when the watch stops.
+   */
+  private readonly extensions = new Set<string>()
+  /** Calls placed to an extension whose digits the OS calls an emergency number: Telecom gets EXTENSION_LABEL for them, never the digits. */
+  private readonly extensionCalls = new Set<string>()
+  /** The numbers being dialed that way right now (set only around engine.dial, so a call the engine reports at once is already labelled). */
+  private readonly extensionDials = new Set<string>()
   /** A pickup being placed: the engine's call to this slot gets the party's label as soon as it exists. */
   private pickingUp: { slot: string; party: ParkedParty } | undefined
   private lastPark: LastPark | undefined
@@ -298,7 +330,11 @@ export class CallingHub {
   }
 
   private routeConfig(): RouteConfig {
-    return routeConfig({ debug: this.snap.config?.debug ?? false, ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }) })
+    return routeConfig({
+      debug: this.snap.config?.debug ?? false,
+      extensions: this.extensions,
+      ...(this.d.testNumber === undefined ? {} : { testNumber: this.d.testNumber }),
+    })
   }
 
   // ---- start ----
@@ -645,7 +681,7 @@ export class CallingHub {
         },
         wipe: () => void this.wipe({ kind: 'signed_out', text: 'This phone was signed out of PhotonVox by your admin. Pair it again to use it.' }),
       }),
-      presence.on({ presence: () => { this.prunePark(presence.view()); this.publish() } }),
+      presence.on({ presence: () => { const v = presence.view(); this.rememberExtensions(v); this.prunePark(v); this.publish() } }),
     )
     if (this.watching > 0) presence.watch()
     if (this.visible || this.snap.stayConnected) client.start()
@@ -656,6 +692,7 @@ export class CallingHub {
     const s = this.session
     if (s === undefined) return
     this.session = undefined
+    this.extensions.clear()
     this.setRingback(false)
     for (const o of s.offs) o()
     s.presence.dispose()
@@ -708,6 +745,7 @@ export class CallingHub {
     this.applyEarly(s, calls)
     const kept = new Set([...calls, ...history].map((c) => c.id))
     for (const m of [this.times, this.notices, this.labels] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
+    for (const id of [...this.extensionCalls]) if (!kept.has(id)) this.extensionCalls.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
     for (const [consult, original] of [...this.consults]) if (!live.has(consult) || !live.has(original)) this.consults.delete(consult)
     this.publish()
@@ -721,9 +759,11 @@ export class CallingHub {
       if (!this.told.has(c.id)) {
         // An emergency call is registered under a label, never the dialable '911': Telecom treats a tel: address that is an emergency number
         // as a call for the phone's own emergency path (TelecomManager.placeCall), not for this self-managed account.
+        // A call to an extension whose digits the OS also calls an emergency number is registered under EXTENSION_LABEL for the same reason.
+        const asExtension = c.direction === 'out' && !c.emergency && (this.extensionCalls.has(c.id) || this.extensionDials.has(c.remote.number))
         const call = c.emergency
           ? { callId: c.id, number: EMERGENCY_LABEL, name: EMERGENCY_NAME }
-          : { callId: c.id, number: c.remote.number, name: c.remote.name ?? '' }
+          : { callId: c.id, number: asExtension ? EXTENSION_LABEL : c.remote.number, name: asExtension ? extensionName(c.remote) : c.remote.name ?? '' }
         if (c.direction === 'in') {
           this.told.set(c.id, 'ringing')
           const before = this.earlyOf(c.id)
@@ -1048,6 +1088,18 @@ export class CallingHub {
   }
 
   /**
+   * Keeps `extensions` (see there) as the presence list last said. A live or stale list replaces it (a live list that is empty empties it);
+   * while the watch is off or the phone system cannot say, what is known stays. It is only ever read to treat an OS-emergency number as a
+   * colleague's extension, so a lost or empty list leaves the OS's own rule in force.
+   */
+  private rememberExtensions(v: PresenceView): void {
+    const listed = Object.values(v.states).map((p) => p.extension)
+    if (v.status === 'off' || (listed.length === 0 && v.status !== 'live' && v.status !== 'stale')) return
+    this.extensions.clear()
+    for (const e of listed) this.extensions.add(e)
+  }
+
+  /**
    * A slot the phone system no longer lists is empty (picked up, or hung up): what was remembered of it goes. Only a live list says so,
    * and not for the first PARK_GRACE_MS: the gateway's list lags the park by a poll, so an update in between does not mean the slot is empty.
    */
@@ -1122,7 +1174,17 @@ export class CallingHub {
     if (r.action === 'voip' && (await this.microphoneDenied())) return { kind: 'refused', reason: 'microphone' }
     delete this.device.osSaysEmergency
     Object.assign(this.device, device)
-    const res = s.engine.dial(typed)
+    // An OS-emergency number that is a colleague's extension (§11.6): the engine places it as the ordinary call route() said, and Telecom is
+    // told EXTENSION_LABEL for it, never the digits.
+    const asExtension = r.reason === 'extension'
+    if (asExtension) this.extensionDials.add(r.number)
+    let res: ReturnType<typeof s.engine.dial>
+    try {
+      res = s.engine.dial(typed)
+    } finally {
+      this.extensionDials.delete(r.number)
+    }
+    if (asExtension && res.ok && 'call' in res) this.extensionCalls.add(res.call)
     this.publish()
     if (!res.ok) return { kind: 'refused', reason: refusal(res.reason) }
     if ('handoff' in res) return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(res.handoff)

@@ -4,7 +4,7 @@
 import { FakeMedia } from '../../../packages/calling/test/fakePeer'
 import { SECURE_KEYS } from '../src/native/contract'
 import { stubNative } from '../src/native/fakes'
-import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, telecomReason } from '../src/calling/hub'
+import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, EXTENSION_LABEL, extensionName, telecomReason } from '../src/calling/hub'
 import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
 import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL, TENANT } from './helpers/harness'
@@ -425,13 +425,172 @@ describe('911 and route()', () => {
     expect(callFrames(air)).toEqual([])
   })
 
-  test("Android's own verdict adds a number (112 on a phone that says so) and it is handed off as dialed", async () => {
+  test("Android's own verdict adds a number (112 on a phone that says so): handed off as dialed when it is not an extension in the directory", async () => {
     const h = await harness({ native: { emergencyNumbers: ['112'] } })
     expect(await h.hub.dial('112')).toEqual({ kind: 'phone', number: '112' })
+    expect(h.b.fake.calls).toContainEqual(['PVDevice.openDialer', '112'])
     expect(callFrames(h)).toEqual([])
+    expect(h.b.fake.telecomCalls.size).toBe(0)
     // and it does not stick: 112 on a phone that does not say so is an ordinary extension
     h.b.native.device.isEmergencyNumber = async () => false
     expect((await h.hub.dial('112')).kind).toBe('call')
+  })
+
+  describe("112 as a colleague's extension (docs/A1-PLAN.md §11.6): the OS calls it an emergency number, the directory says it is a line", () => {
+    const since = '2026-12-20T15:00:00.000Z'
+    const directory = (...extensions: string[]) => ({ answer: (m: { type: string }) => (m.type === 'presence_watch' ? { states: extensions.map((extension) => ({ extension, state: 'available', since })), parked: [] } : undefined) })
+    const withDirectory = async (extensions: string[], native: { emergencyNumbers: string[] } = { emergencyNumbers: ['112', '999'] }) => {
+      const h = await harness({ native, script: directory(...extensions) })
+      const off = h.hub.watchPresence()
+      await h.settle()
+      return { h, off }
+    }
+
+    test('in the directory: an ordinary call through PhotonVox to that extension, never the dialer, and Telecom is told a label with no digit', async () => {
+      const { h } = await withDirectory(['112', '202'])
+      const o = await h.hub.dial('112')
+      expect(o.kind).toBe('call')
+      await h.settle()
+      expect(h.b.fake.calls.filter((c) => c[0] === 'PVDevice.openDialer')).toEqual([])
+      expect(h.gw.of('call')).toHaveLength(1)
+      expect(h.gw.last('call')).toMatchObject({ to: '112' })
+      const id = (o as { id: string }).id
+      expect(h.hub.snapshot().calls[0]).toMatchObject({ id, emergency: false, remote: { number: '112' } })
+      expect(telecom(h, id)?.call.number).toBe(EXTENSION_LABEL)
+      expect(telecom(h, id)?.call.name).toBe('Extension 112') // Telecom gets a name (digits are fine in a name, not in the address)
+      expect([...h.b.fake.telecomCalls.values()].map((c) => c.call.number).filter((n) => n.includes('112'))).toEqual([]) // 112 never reaches Telecom
+      expect(h.b.fake.telecomCalls.size).toBe(1)
+      // it answers, holds and ends like any call, and an ordinary extension beside it is unaffected
+      h.gw.send('answered', { call_id: id, sdp: 'v=0 far end' })
+      await h.settle()
+      expect(telecom(h, id)?.state).toBe('active')
+      const other = (await h.hub.dial('202')) as { id: string }
+      await h.settle()
+      expect(telecom(h, other.id)?.call.number).toBe('202')
+      h.hub.hangup(id)
+      await h.settle()
+      expect(telecom(h, id)?.state).toBe('ended')
+    })
+
+    test('the name Telecom shows for an extension call is the colleague name when known, else Extension N', () => {
+      expect(extensionName({ number: '112' })).toBe('Extension 112')
+      expect(extensionName({ number: '112', name: '  ' })).toBe('Extension 112')
+      expect(extensionName({ number: '112', name: 'Ada Park' })).toBe('Ada Park')
+    })
+
+    test('a path that sends the digits to Telecom is refused by the fake as Kotlin does (so a path that forgot the label fails)', async () => {
+      const h = await harness({ native: { emergencyNumbers: ['112'] } })
+      await expect(h.b.native.telecom.startOutgoingCall({ callId: 'x', number: '112', name: '' })).rejects.toMatchObject({ code: 'emergency_number' })
+      await expect(h.b.native.telecom.startOutgoingCall({ callId: 'x', number: '911', name: '' })).rejects.toMatchObject({ code: 'emergency_number' })
+      await expect(h.b.native.telecom.startOutgoingCall({ callId: 'y', number: EXTENSION_LABEL, name: '' })).resolves.toBeUndefined()
+      await expect(h.b.native.telecom.startOutgoingCall({ callId: 'z', number: '202', name: '' })).resolves.toBeUndefined()
+    })
+
+    test('the number the OS also calls an emergency number but the directory does not hold is still handed off', async () => {
+      const { h } = await withDirectory(['112', '202'])
+      for (const n of ['999', '1120', '1121', '2112']) {
+        // 999 is not a colleague; 1120, 1121 and 2112 are not 112 (and the OS does not call them emergency numbers: ordinary calls)
+        const o = await h.hub.dial(n)
+        expect(`${n} ${o.kind}`).toBe(`${n} ${n === '999' ? 'phone' : 'call'}`)
+      }
+      expect(h.b.fake.calls.filter((c) => c[0] === 'PVDevice.openDialer')).toEqual([['PVDevice.openDialer', '999']])
+      // 112 written with a plus or an outside-line prefix is not the extension either
+      h.b.native.device.isEmergencyNumber = async (n) => n === '+112' || n === '9112' || n === '8112'
+      for (const n of ['+112', '9112', '8112']) expect(await h.hub.dial(n)).toEqual({ kind: 'phone', number: n })
+    })
+
+    test('911 and 933 are never an extension: a directory that holds them changes nothing', async () => {
+      const { h } = await withDirectory(['911', '933', '988', '211', '202'], { emergencyNumbers: ['112', '988', '211'] })
+      expect(await h.hub.dial('911')).toEqual({ kind: 'phone', number: '911' })
+      expect(await h.hub.dial('9911')).toEqual({ kind: 'phone', number: '911' })
+      expect(await h.hub.dial('933')).toEqual({ kind: 'phone', number: '933' })
+      expect(await h.hub.dial('9933')).toEqual({ kind: 'phone', number: '933' })
+      // 988 and N11 codes: the OS decides, as before
+      expect(await h.hub.dial('988')).toEqual({ kind: 'phone', number: '988' })
+      expect(await h.hub.dial('211')).toEqual({ kind: 'phone', number: '211' })
+      expect(callFrames(h)).toEqual([])
+      expect(h.b.fake.telecomCalls.size).toBe(0)
+    })
+
+    test('with no service, 911 is still carried over PhotonVox and 112 as an extension is an ordinary call (the label, not 112)', async () => {
+      const h = await harness({ native: { emergencyNumbers: ['112'], cellular: { serviceState: 'out_of_service' } }, script: directory('112') })
+      h.hub.watchPresence()
+      await h.settle()
+      const o = (await h.hub.dial('112')) as { id: string }
+      await h.settle()
+      expect(h.hub.snapshot().calls[0]).toMatchObject({ emergency: false })
+      expect(h.gw.last('call')).toMatchObject({ to: '112' })
+      expect(telecom(h, o.id)?.call.number).toBe(EXTENSION_LABEL)
+      const e = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      expect(telecom(h, e.id)?.call.number).toBe(EMERGENCY_LABEL)
+    })
+
+    test('the directory is the last one heard: it stays when the People list stops watching, comes from the phone system, and goes with the session', async () => {
+      const { h, off } = await withDirectory(['112'])
+      off()
+      await h.settle()
+      expect(h.hub.snapshot().presence.status).toBe('off')
+      const o = await h.hub.dial('112')
+      expect(o.kind).toBe('call') // known from the last list, even with the watch off
+      h.hub.hangup((o as { id: string }).id)
+      await h.settle()
+      // a phone system whose list does not name 112 leaves it an emergency number
+      const gone = await harness({ native: { emergencyNumbers: ['112'] }, script: directory('202') })
+      gone.hub.watchPresence()
+      await gone.settle()
+      expect(await gone.hub.dial('112')).toEqual({ kind: 'phone', number: '112' })
+      // signing out empties it
+      const { h: h2 } = await withDirectory(['112'])
+      await h2.hub.signOut()
+      await h2.settle()
+      expect(await h2.hub.dial('112')).toEqual({ kind: 'phone', number: '112' })
+      expect(h2.b.fake.calls.filter((c) => c[0] === 'PVDevice.openDialer')).toContainEqual(['PVDevice.openDialer', '112'])
+    })
+
+    test('a phone system that cannot say who is there leaves 112 an emergency number', async () => {
+      const h = await harness({ native: { emergencyNumbers: ['112'] }, script: { answer: (m) => (m.type === 'presence_watch' ? { error: 'engine_unavailable' } : undefined) } })
+      h.hub.watchPresence()
+      await h.settle()
+      expect(await h.hub.dial('112')).toEqual({ kind: 'phone', number: '112' })
+    })
+
+    test('a blind transfer to the extension goes through; to 112 where it is not one, it does not', async () => {
+      const { h } = await withDirectory(['112', '202'])
+      const id = await active(h)
+      expect(await h.hub.transfer(id, '112')).toBe(true)
+      const { h: h2 } = await withDirectory(['202'])
+      const id2 = await active(h2)
+      expect(await h2.hub.transfer(id2, '112')).toBe(false)
+    })
+
+    test('an attended-transfer consult call to the extension is an ordinary call, registered with Telecom under the label', async () => {
+      const { h } = await withDirectory(['112', '202'])
+      const a = await active(h, '202')
+      const c = await h.hub.consult(a, '112')
+      expect(c.kind).toBe('call')
+      await h.settle()
+      const consult = (c as { id: string }).id
+      expect(h.gw.last('call')).toMatchObject({ to: '112' })
+      expect(h.hub.snapshot().consults).toEqual({ [consult]: a })
+      expect(telecom(h, consult)?.call.number).toBe(EXTENSION_LABEL)
+      expect(telecom(h, consult)?.call.name).toBe('Extension 112')
+      expect(telecom(h, a)?.call.number).toBe('202')
+    })
+
+    test('call back from Recents is an ordinary call to the extension too', async () => {
+      const { h } = await withDirectory(['112'])
+      const o = (await h.hub.dial('112')) as { id: string }
+      await h.settle()
+      h.hub.hangup(o.id)
+      await h.settle()
+      const recent = h.hub.snapshot().recents.find((r) => r.number === '112')
+      expect(recent).toBeDefined()
+      const back = await h.hub.callBack((recent as { id: string }).id)
+      expect(back.kind).toBe('call')
+      await h.settle()
+      expect(telecom(h, (back as { id: string }).id)?.call.number).toBe(EXTENSION_LABEL)
+    })
   })
 
   test('a cellular state that cannot be read, or hangs, never holds an emergency number up: it is handed off', async () => {

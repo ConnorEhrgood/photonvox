@@ -142,6 +142,9 @@ export interface PVTelecom {
    * in the hub), never the dialed digits: Kotlin gives Telecom `sip:emergency@photonvox.invalid` for the self-managed account and never
    * a `tel:` emergency number, so no cellular call can result. A real emergency number ('911', or what the OS says) rejects
    * 'emergency_number' and is never placed: on a phone with service the app hands it to the dialer (PVDevice.openDialer) instead.
+   * A call to an ordinary extension whose digits the OS also calls an emergency number (112 as a colleague's line, A1-PLAN §11.6; the hub's
+   * route() decided) arrives with `number: 'extension'` (EXTENSION_LABEL), never the digits: Kotlin gives Telecom
+   * `sip:extension@photonvox.invalid`, which has no digit Telecom could read as an emergency number.
    */
   startOutgoingCall(call: TelecomCall): Promise<void>
   /**
