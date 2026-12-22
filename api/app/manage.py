@@ -425,8 +425,12 @@ def _reset_phone_system(s, tenant: str, domain: str, connect: service.Connect, m
         raise SystemExit("only a phone system PhotonVox built (not taken over, not the demo, not on a simulated engine), with its domain typed again")
     _not_busy(s, ps)
     phones = s.execute(select(Phone.id, Phone.state).where(Phone.phone_system_id == ps.id)).all()
-    queued = s.execute(select(Enrollment.id).where(Enrollment.phone_id.in_([p for p, _ in phones]), Enrollment.state != "done")).first() if phones else None
-    if queued is not None or any(state != "removed" for _, state in phones):
+    # A failed enrollment of a phone that is already removed is history, not work in progress: a removal that failed once (GDMS's rate limit) and was
+    # pressed again leaves its first record behind. Anything still waiting or running blocks, and so does any enrollment of a phone not yet removed.
+    pending = {p: state for p, state in phones}
+    waiting = [e for e, ph, st in s.execute(select(Enrollment.id, Enrollment.phone_id, Enrollment.state).where(
+        Enrollment.phone_id.in_(list(pending)))).all() if st != "done" and not (st == "failed" and pending[ph] == "removed")] if pending else []
+    if waiting or any(state != "removed" for state in pending.values()):
         raise SystemExit("this phone system still has phones (or a phone being added or removed): remove its phones first")
     on_gateway = None
     if service.serves_apps(i):                  # the domain off the gateway first (its devices told to sign out). The phone system is forgotten

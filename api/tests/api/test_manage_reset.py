@@ -239,6 +239,26 @@ def test_it_refuses_while_an_enrollment_is_waiting_even_for_a_removed_phone_and_
     assert rows(Phone) == [] and rows(Enrollment) == []
 
 
+def test_a_failed_enrollment_of_a_phone_that_is_already_removed_does_not_block_the_reset(client, world, published, connect, eng):
+    ps = published
+    pid = _phone(ps, "removed")
+    with SystemSession() as s:
+        s.add(Enrollment(tenant_id=ps.tenant_id, phone_id=pid, kind="remove", state="failed", error_code="gdms_429"))
+        s.commit()
+    rc, out = reset(connect, world.a, ps.domain_name)
+    assert rc == 0 and out["removed"]["phone"] == 1 and out["removed"]["enrollment"] == 1
+
+
+def test_a_failed_enrollment_of_a_phone_that_is_not_removed_still_blocks_it(client, world, published, connect, eng):
+    ps = published
+    pid = _phone(ps, "ready")
+    with SystemSession() as s:
+        s.add(Enrollment(tenant_id=ps.tenant_id, phone_id=pid, kind="remove", state="failed", error_code="gdms_429"))
+        s.commit()
+    with pytest.raises(SystemExit, match="remove its phones first"):
+        reset(connect, world.a, ps.domain_name)
+
+
 def test_a_gateway_that_cannot_be_told_stops_the_reset_before_anything_changes_and_one_that_can_forgets_the_domain(client, world, ready, gateways, connect, eng):
     ps = ps_row(world)
     device_id = ada(client, world)
