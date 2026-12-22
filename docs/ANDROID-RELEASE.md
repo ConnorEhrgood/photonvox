@@ -47,7 +47,8 @@ apps/mobile/scripts/build-release-apk.sh \
 ```
 
 Add `--dry-run` to check everything without building. The script refuses: uncommitted changes, a missing key, a key or password file inside the repo,
-plain http, fewer than two different pins (or `--no-pins`, section 5), and a missing `google-services.json` (without it the app rings only while it is
+plain http, fewer than two different pins (or `--no-pins`, section 5), a 911 notice that is still a draft (`src/emergency/notice.ts`; `--draft-911-text` is for a
+build that stays on our own phones), and a missing `google-services.json` (without it the app rings only while it is
 open; `--without-push` says that is meant). When Gradle is done it checks the APK itself: a valid signature by exactly one key that is not the debug key,
 not debuggable, the right app id, and the version code of this commit. Only then is it copied to `dist/`. It prints the path, size, SHA-256, version,
 commit and the certificate's SHA-256; compare the last one with section 2.

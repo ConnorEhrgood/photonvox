@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { connectString, enrollProof, enrollString, fromBase64url, keySha256, pairProof, pairString, signConnect, utf8 } from '../../src/core/device/sign'
 import { sha256 } from '../../src/core/device/sha256'
 import { pushProof } from '../../src/core/device/push'
+import { reportProof, signOutProof } from '../../src/core/device/self'
 import { SignalingClient } from '../../src/core/signaling/client'
 import { webCryptoKeys, webSigner } from '../../src/web/webcrypto'
 import { FakeClock, settle } from '../fakeClock'
@@ -60,7 +61,11 @@ describe('webCryptoKeys', () => {
           ? (await enrollProof(signer, c.fields['tenant_id'] as string, c.fields['user_key'] as string, c.fields['t'] as number)).sig
           : c.label === 'push'
             ? (await pushProof(signer, c.fields['device_id'] as string, { kind: 'fcm', token: PUSH_VECTOR_TOKEN }, c.fields['t'] as number)).proof.sig
-            : (await pairProof(signer, c.fields['code'] as string, c.fields['t'] as number)).sig
+            : c.label === 'sign_out'
+              ? (await signOutProof(signer, c.fields['device_id'] as string, c.fields['t'] as number)).proof.sig
+              : c.label === 'report'
+                ? (await reportProof(signer, c.fields['device_id'] as string, v.report, c.fields['t'] as number)).proof.sig
+                : (await pairProof(signer, c.fields['code'] as string, c.fields['t'] as number)).sig
       expect(await verify(signer.publicKeySpki(), c.string, sig), c.name).toBe(true)
     }
   })

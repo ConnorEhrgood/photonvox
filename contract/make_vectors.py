@@ -151,12 +151,17 @@ def unpadded(sig: bytes) -> bytes:
     return r.to_bytes((r.bit_length() + 7) // 8, "big") + s.to_bytes((s.bit_length() + 7) // 8, "big")
 
 
-LABELS = {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1", "push": "photonvox-push.v1"}
+LABELS = {"connect": "photonvox-connect.v1", "enroll": "photonvox-enroll.v1", "pair": "photonvox-pair.v1", "push": "photonvox-push.v1",
+          "sign_out": "photonvox-sign-out.v1", "report": "photonvox-report.v1"}
 ORDER = {"connect": ("device_id", "nonce", "host"), "enroll": ("tenant_id", "user_key", "key_sha256", "t"), "pair": ("code", "key_sha256", "t"),
-         "push": ("device_id", "kind", "token_sha256", "t")}
+         "push": ("device_id", "kind", "token_sha256", "t"), "sign_out": ("device_id", "t"), "report": ("device_id", "report_sha256", "t")}
 # A3 (D14): the device's own proof that it holds its key when it registers a new FCM token (POST /devices/v1/self/push). token_sha256 is the
 # lowercase hex SHA-256 of the token's UTF-8, so the signature binds the token without the string carrying it.
 PUSH_TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0001"
+# December audit (APP-2, APP-4): what a device tells vox-api about itself, signed with its key alone: that it signs out (POST
+# /devices/v1/self/sign-out) and its reports (POST /devices/v1/self/report; report_sha256 is over the report's exact text).
+REPORT = ('{"v":1,"platform":"android","app_version":"0.1.0","events":[{"id":"e1","at":"2026-12-15T14:03:11.402Z","type":"emergency_dial",'
+          '"number":"emergency","route":"handoff","reason":"cellular","outcome":"dialer_opened"}]}')
 OTHER_PUSH_TOKEN = "TESTONLY-fcm-token:APA91bTESTONLYnotARealRegistrationToken0002"
 
 
@@ -185,6 +190,8 @@ def calling_vectors() -> Dict[str, Any]:
     enroll = {"tenant_id": TENANT, "user_key": "u-ada", "key_sha256": sha, "t": T}
     pair = {"code": "K7MPQ2XR", "key_sha256": sha, "t": T}
     push = {"device_id": DEVICE_ID, "kind": "fcm", "token_sha256": hashlib.sha256(PUSH_TOKEN.encode()).hexdigest(), "t": T}
+    leaving = {"device_id": DEVICE_ID, "t": T}
+    report = {"device_id": DEVICE_ID, "report_sha256": hashlib.sha256(REPORT.encode()).hexdigest(), "t": T}
 
     def good(name: str, label: str, fields: Dict[str, Any]) -> Dict[str, Any]:
         s = signing_string(label, fields)
@@ -206,6 +213,8 @@ def calling_vectors() -> Dict[str, Any]:
         good("enroll", "enroll", enroll),
         good("pair", "pair", pair),
         good("push", "push", push),
+        good("sign_out", "sign_out", leaving),
+        good("report", "report", report),
         bad("connect: one bit flipped in s", "connect", connect, flipped),
         bad("connect: the same signature DER-encoded", "connect", connect, der(sig)),
         bad("connect: signed by another key", "connect", connect, p1363(other, s_connect)),
@@ -222,6 +231,11 @@ def calling_vectors() -> Dict[str, Any]:
         bad("push: signed for another device", "push", push, p1363(device, signing_string("push", dict(push, device_id=CY_DEVICE_ID)))),
         bad("push: signed at another time", "push", push, p1363(device, signing_string("push", dict(push, t=T + 1)))),
         bad("push: signed under the enroll label", "push", push, p1363(device, signing_string("push", push, LABELS["enroll"]))),
+        bad("sign_out: signed for another device", "sign_out", leaving, p1363(device, signing_string("sign_out", dict(leaving, device_id=CY_DEVICE_ID)))),
+        bad("sign_out: signed at another time", "sign_out", leaving, p1363(device, signing_string("sign_out", dict(leaving, t=T + 1)))),
+        bad("report: signed for another report", "report", report,
+            p1363(device, signing_string("report", dict(report, report_sha256=hashlib.sha256((REPORT + " ").encode()).hexdigest())))),
+        bad("report: signed for another device", "report", report, p1363(device, signing_string("report", dict(report, device_id=CY_DEVICE_ID)))),
     ]
     b64 = ["", "AQID", "AQI", "AQ", "-_8", "A", "AQ==", "AQI=", "AQ+/", "AR", " AQID", "AQ\nID", "AQ.D"]
     hosts = ["wss://10.10.0.60:8443/v1/device", "wss://GW1.Vox.Example/v1/device", "wss://gw1.vox.example:443/v1/device",
@@ -235,6 +249,7 @@ def calling_vectors() -> Dict[str, Any]:
         "keys": {"device": dk, "other": describe(OTHER_LABEL, other)},
         "labels": LABELS,
         "fields": {k: list(v) for k, v in ORDER.items()},
+        "report": REPORT,
         "signatures": signatures,
         "base64url": [{"text": t, "hex": None if b64u_strict(t) is None else b64u_strict(t).hex()} for t in b64],
         "hosts": [{"url": u, "host": host_of(u)} for u in hosts],

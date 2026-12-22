@@ -32,7 +32,9 @@
     "connect": "photonvox-connect.v1",
     "enroll": "photonvox-enroll.v1",
     "pair": "photonvox-pair.v1",
-    "push": "photonvox-push.v1"
+    "push": "photonvox-push.v1",
+    "sign_out": "photonvox-sign-out.v1",
+    "report": "photonvox-report.v1"
   },
   "fields": {
     "connect": [
@@ -56,8 +58,18 @@
       "kind",
       "token_sha256",
       "t"
+    ],
+    "sign_out": [
+      "device_id",
+      "t"
+    ],
+    "report": [
+      "device_id",
+      "report_sha256",
+      "t"
     ]
   },
+  "report": "{\"v\":1,\"platform\":\"android\",\"app_version\":\"0.1.0\",\"events\":[{\"id\":\"e1\",\"at\":\"2026-12-15T14:03:11.402Z\",\"type\":\"emergency_dial\",\"number\":\"emergency\",\"route\":\"handoff\",\"reason\":\"cellular\",\"outcome\":\"dialer_opened\"}]}",
   "signatures": [
     {
       "name": "connect",
@@ -137,6 +149,31 @@
       "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
       "key": "device",
       "sig": "qeGk7X4ibHjx_BtIjD4EZod2E15XV--lgmCzBhjiovoukSVvAlpbskxo4vcGEnQToPFHMROMtur5ClO6QAQTGg",
+      "valid": true
+    },
+    {
+      "name": "sign_out",
+      "label": "sign_out",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "t": 1765900000
+      },
+      "string": "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000",
+      "key": "device",
+      "sig": "-FEq5iPJoITjP_W2x05JfCtvv7tGRctnhpyfnhHdxN05R2le_1hIfyCbyx54Io1Q6xYvCTv8L12E9ZCnLKqqeQ",
+      "valid": true
+    },
+    {
+      "name": "report",
+      "label": "report",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "report_sha256": "820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137",
+        "t": 1765900000
+      },
+      "string": "photonvox-report.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137\n1765900000",
+      "key": "device",
+      "sig": "fsf6WCAlrBp8nxPdn8oLeqVbKfUGJKSOQlZG9apudwTGgPLitoGI1cou-TZg5HldCgiOw-1eg18lLeSuRRL0cw",
       "valid": true
     },
     {
@@ -324,6 +361,56 @@
       "string": "photonvox-push.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\nfcm\n2da2764ed6b2d7cd310137f1c35961430cc76671e379f532a8aac99abf4bcfa3\n1765900000",
       "key": "device",
       "sig": "cRy4p4_JJgX5Vy4nXePPrkD34lZ2Kda8fo6-yHwvulE5-_lsSf73sTOjXlH2COc8hqV0lyREOmY41D8Ws7K6cQ",
+      "valid": false
+    },
+    {
+      "name": "sign_out: signed for another device",
+      "label": "sign_out",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "t": 1765900000
+      },
+      "string": "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000",
+      "key": "device",
+      "sig": "b9PrdZm3sZCXP96zrxPKpiyT6XXumwmC9Zvv54qcmgaWYS8bkq2XCdRSc6Sj6sX4Ww7uMrJ2vu9_ONncv2l7tg",
+      "valid": false
+    },
+    {
+      "name": "sign_out: signed at another time",
+      "label": "sign_out",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "t": 1765900000
+      },
+      "string": "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000",
+      "key": "device",
+      "sig": "qD0NUF4d3EqYYY5jq45L518nBoutQW18N39vogJ1cOiKVofJdimdMFficI2Y3D-Wy123vKLMaIuThsQ1M5jizA",
+      "valid": false
+    },
+    {
+      "name": "report: signed for another report",
+      "label": "report",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "report_sha256": "820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137",
+        "t": 1765900000
+      },
+      "string": "photonvox-report.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137\n1765900000",
+      "key": "device",
+      "sig": "HUdCYdX3zK1dMrRgY4-kFjRIx0YLW6rD7F3tQavKXNCFzRs-J6GfDyAGItb0MmiEOLYPc9UJEP5nnapPpvD3Xg",
+      "valid": false
+    },
+    {
+      "name": "report: signed for another device",
+      "label": "report",
+      "fields": {
+        "device_id": "6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36",
+        "report_sha256": "820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137",
+        "t": 1765900000
+      },
+      "string": "photonvox-report.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137\n1765900000",
+      "key": "device",
+      "sig": "AIqadnO2zE-aGgCUJADiVJ35yHNmqgeQWxGO8xxwuSOiAxGD6ra4oxARo1hqFJ1KE4VTH18w9eE2jn31tKA6vw",
       "valid": false
     }
   ],

@@ -19,6 +19,12 @@ export const APP_KEYS = {
   pushSent: 'push_sent',
   /** `{state, verifier, issuer, tokenEndpoint, startedAt}` while a PhotonID sign-in waits in the browser (src/auth/signin.ts); gone once used. */
   signInPending: 'signin_pending',
+  /** `{version, at}`: which 911 notice the person confirmed on this phone, and when (src/emergency/notice.ts). */
+  emergencyNotice: 'emergency_notice',
+  /** The address a 911 call from this line sends, as vox-api last said it. */
+  emergencyAddress: 'emergency_address',
+  /** What waits to be told to vox-api (src/calling/reports.ts). */
+  reports: 'reports',
 } as const
 
 export interface Line {

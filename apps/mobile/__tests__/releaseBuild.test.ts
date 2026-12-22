@@ -23,6 +23,7 @@ function put(path: string, text: string, mode?: number): void {
   writeFileSync(path, text)
   if (mode !== undefined) chmodSync(path, mode)
 }
+const notice = (version: string) => `// words\nexport const EMERGENCY_NOTICE_VERSION = '${version}'\n`
 const git = (...args: string[]) =>
   spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' })
 
@@ -36,6 +37,7 @@ beforeAll(() => {
   put(join(mobile, 'android/app/google-services.json'), '{}')
   // Gradle's stand-in: notes its arguments and leaves an APK where the real one does.
   put(join(mobile, 'android/gradlew'), `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "${root}/gradle-args"\nmkdir -p app/build/outputs/apk/release\necho apk > app/build/outputs/apk/release/app-release.apk\n`, 0o755)
+  put(join(mobile, 'src/emergency/notice.ts'), notice('2027-01-15'))
   put(join(root, 'bin/npm'), '#!/bin/sh\nexit 0\n', 0o755)
   put(join(root, 'jdk/bin/java'), '#!/bin/sh\necho \'openjdk version "21.0.1"\' >&2\n', 0o755)
   mkdirSync(join(root, 'sdk/platforms/android-37'), { recursive: true })
@@ -127,6 +129,27 @@ describe('build-release-apk.sh', () => {
     expect(push.stderr).toContain('would never ring while it is closed')
     expect(run([...GOOD, '--without-push', '--dry-run']).status).toBe(0)
     put(firebase, '{}')
+  })
+
+  test('a 911 notice that is still a draft is refused, unless the build says it stays on our own phones', () => {
+    const file = join(mobile, 'src/emergency/notice.ts')
+    const commit = (text: string) => {
+      put(file, text)
+      expect(git('commit', '-q', '-am', 'notice').status).toBe(0)
+    }
+    commit(notice('draft-2026-12-22'))
+    const r = run([...GOOD, '--dry-run'])
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('still a draft (draft-2026-12-22)')
+    expect(run([...GOOD, '--draft-911-text', '--dry-run']).status).toBe(0)
+    commit('// no version')
+    expect(run([...GOOD, '--draft-911-text', '--dry-run']).status).toBe(1)
+    commit(notice('2027-01-15'))
+    expect(run([...GOOD, '--dry-run']).status).toBe(0)
+  })
+
+  test("the script reads the app's own notice file", () => {
+    expect(readFileSync(join(__dirname, '../src/emergency/notice.ts'), 'utf8')).toMatch(/^export const EMERGENCY_NOTICE_VERSION = '[^']+'$/mu)
   })
 
   test('changes that are not committed are refused, also a new file', () => {

@@ -11,6 +11,7 @@ import { INPUT_MESSAGES, parsePairInput } from '../pairing/link'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
 import { DevSettings } from './DevSettings'
+import { EmergencyText } from './EmergencyNoticeScreen'
 
 export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: NativeBundle; pending?: string | undefined; onPendingDone?: () => void }): React.JSX.Element {
   const hub = useHub()
@@ -86,6 +87,11 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
             <Button label="Allow the microphone" onPress={() => void hub.requestMicrophone()} />
           </>
         )}
+      </Card>
+
+      <Card>
+        <Text style={[styles.h2, { color: t.text }]}>911 on this phone</Text>
+        <EmergencyText />
       </Card>
 
       <Card>

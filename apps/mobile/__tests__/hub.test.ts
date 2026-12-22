@@ -9,6 +9,7 @@ import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
 import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL, TENANT } from './helpers/harness'
 import type { Harness } from './helpers/harness'
+import type { GatewayScript } from './helpers/gateway'
 import { fakeWebrtc } from './helpers/fakeWebrtc'
 import { OIDC_BUILD, TENANT2, TOKEN, callbackFor, line, signInServer, tenant } from './helpers/signinServer'
 import type { Routes } from './helpers/signinServer'
@@ -16,6 +17,8 @@ import { APP_KEYS } from '../src/pairing/pair'
 import { SIGNIN_MESSAGES } from '../src/ui/text'
 
 const IN = uuidN(900)
+/** A gateway that never gets the phone to `ready`. */
+const SILENT: GatewayScript = { onConnect: () => 'silent' }
 const callFrames = (h: Harness): unknown[] => h.gw.frames.filter((f) => f.type === 'call' || f.type === 'pickup' || f.type === 'answer')
 const telecom = (h: Harness, id: string) => h.b.fake.telecomCalls.get(id)
 const calls = (h: Harness): string[] => h.b.fake.calls.map((c) => c[0] as string)
@@ -701,13 +704,107 @@ describe('911 and route()', () => {
     expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
   })
 
-  test('a failing system dialer is said at once', async () => {
-    const h = await harness()
-    h.b.native.device.openDialer = async () => {
-      throw new Error('no dialer')
-    }
-    expect(await h.hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
-    expect(h.hub.snapshot().recents.filter((r) => r.emergency)).toEqual([])
+  describe("the phone's dialer can't be opened (December audit, APP-7)", () => {
+    test.each([['911', 'no_dialer', '911'], ['9-911', 'dialer_blocked', '911'], ['112', 'no_dialer', '911'], ['933', 'no_dialer', '933']])(
+      'dialing %s on a paired phone with service (%s): PhotonVox places the call itself, at once, and says so',
+      async (typed, code, to) => {
+        const h = await harness({ native: { emergencyNumbers: ['112'] } })
+        h.b.fake.telecomPermissions.microphone = 'denied'
+        const asked = calls(h).filter((c) => c === 'PVTelecom.requestPermissions').length
+        h.b.fake.failNextDialer(code)
+        const o = (await h.hub.dial(typed)) as { kind: string; id: string }
+        expect(o.kind).toBe('call')
+        await h.settle()
+        expect(h.gw.of('call')).toHaveLength(1)
+        expect(h.gw.last('call')).toMatchObject({ call_id: o.id, to })
+        expect(telecom(h, o.id)?.call.number).toBe(EMERGENCY_LABEL) // and Telecom still never gets a number it could dial itself
+        expect(h.hub.snapshot().calls[0]).toMatchObject({ id: o.id, emergency: true })
+        expect(h.hub.snapshot().dialerFailedCalls).toEqual([o.id])
+        expect(calls(h).filter((c) => c === 'PVTelecom.requestPermissions')).toHaveLength(asked) // nothing asked first
+        expect(await h.hub.signOut()).toBe(false) // an emergency call like any other
+        expect(h.reports.flatMap((r) => r.events).filter((e) => e.type === 'emergency_dial')).toEqual([
+          expect.objectContaining({ number: to === '933' ? 'test_933' : 'emergency', route: 'handoff', reason: 'cellular', outcome: 'dialer_failed', fallback: true }),
+        ])
+        h.hub.hangup(o.id)
+        await h.settle()
+        // it was one refusal, not a setting: the next 911 tries the dialer first again, and an ordinary call is an ordinary call
+        expect(await h.hub.dial('911')).toEqual({ kind: 'phone', number: '911' })
+        h.media.permission = 'granted'
+        const next = (await h.hub.dial('202')) as { id: string }
+        await h.settle()
+        expect(h.gw.last('call')).toMatchObject({ to: '202' })
+        expect(telecom(h, next.id)?.call.number).toBe('202')
+      },
+    )
+
+    test('while the line is down the call is placed and waits for the line, as any emergency call does', async () => {
+      const h = await harness({ script: SILENT })
+      h.b.fake.failNextDialer()
+      const o = (await h.hub.dial('911')) as { id: string }
+      await h.settle()
+      expect(h.hub.snapshot().calls[0]).toMatchObject({ id: o.id, emergency: true })
+      expect(callFrames(h)).toEqual([])
+    })
+
+    test('a phone that is not paired can only say so', async () => {
+      const h = await harness({ paired: false })
+      h.b.fake.failNextDialer()
+      expect(await h.hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
+      expect(h.hub.snapshot().recents.filter((r) => r.emergency)).toEqual([])
+      expect(h.reports).toEqual([]) // no device, nobody to tell
+    })
+
+    test('a call back still never opens the dialer nor falls back', async () => {
+      const h = await harness()
+      h.b.fake.failNextDialer()
+      expect(await h.hub.dial('911', { handoff: false })).toEqual({ kind: 'refused', reason: 'emergency' })
+      expect(h.gw.of('call')).toEqual([])
+    })
+  })
+
+  test('a phone that is not paired and reports no service still gets its own dialer: nothing else is left to try', async () => {
+    const h = await harness({ paired: false, native: { cellular: { serviceState: 'out_of_service' } } })
+    expect(await h.hub.dial('911')).toEqual({ kind: 'phone', number: '911' })
+    expect(h.b.fake.calls).toContainEqual(['PVDevice.openDialer', '911'])
+  })
+
+  describe('what 911 does right now (December audit, APP-2): emergencyPath is what a dial would do', () => {
+    const OUT = { serviceState: 'out_of_service' as const }
+    test.each([
+      ['service, connected', {}, {}, 'dialer'],
+      ['service, not connected', {}, { script: SILENT }, 'dialer'],
+      ['service, not paired', {}, { paired: false }, 'dialer'],
+      ['airplane mode', { ...OUT, airplaneMode: true }, {}, 'dialer'],
+      ['emergency calls only', { serviceState: 'emergency_only' as const }, {}, 'dialer'],
+      ['no service, connected', OUT, {}, 'photonvox'],
+      ['no service, not connected', OUT, { script: SILENT }, 'none'],
+      ['no service, not paired (the dialer is the last resort)', OUT, { paired: false }, 'dialer'],
+      ['a Wi-Fi tablet, connected', { hasTelephony: false }, {}, 'photonvox'],
+      ['a Wi-Fi tablet, not paired', { hasTelephony: false }, { paired: false }, 'none'],
+    ] as const)('%s', async (_name, cellular, options, want) => {
+      const h = await harness({ ...options, native: { cellular } } as never)
+      expect(h.hub.snapshot().emergencyPath).toBe(want)
+      const o = await h.hub.dial('911')
+      if (want === 'dialer') expect(o.kind).toBe('phone')
+      if (want === 'photonvox') expect(o.kind).toBe('call')
+      if (want === 'none') expect(h.b.fake.calls).not.toContainEqual(['PVDevice.openDialer', '911'])
+    })
+
+    test('it follows the phone: coming back to the app, a new network and the open dialer read the cellular state again', async () => {
+      const h = await harness()
+      expect(h.hub.snapshot().emergencyPath).toBe('dialer')
+      h.b.fake.cellular = { hasTelephony: true, serviceState: 'out_of_service', airplaneMode: false, simState: 'ready' }
+      h.hub.setVisible(true)
+      await h.settle()
+      expect(h.hub.snapshot().emergencyPath).toBe('photonvox')
+      h.b.fake.cellular = { hasTelephony: true, serviceState: 'in_service', airplaneMode: false, simState: 'ready' }
+      h.network.emit({ connected: true, type: 'cellular' })
+      await h.settle()
+      expect(h.hub.snapshot().emergencyPath).toBe('dialer')
+      h.b.fake.failNextDialer()
+      await h.hub.dial('911')
+      expect(h.hub.snapshot().emergencyPath).toBe('photonvox') // its dialer did not open: that is what the next words must say
+    })
   })
 
   test('the device state is read fresh at each dial (no stale emergency verdict, no stale cellular state)', async () => {
@@ -1092,7 +1189,7 @@ describe('notices and snapshot', () => {
     }) as never })
     await hub.init()
     expect(hub.snapshot().phase).toBe('unpaired')
-    expect(await hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' })
+    expect(await hub.dial('911')).toEqual({ kind: 'refused', reason: 'dialer_failed' }) // not paired: nothing to place it with
     expect(await hub.pair('ABCD2345')).toMatchObject({ ok: false })
     hub.dispose()
   })

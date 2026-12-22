@@ -5,18 +5,19 @@
 #
 #   usage:  apps/mobile/scripts/build-release-apk.sh --api-origin https://HOST --gateway-url wss://HOST/v1/device (--pins PIN,PIN[,PIN] | --no-pins)
 #                    --keystore FILE --password-file FILE [--key-alias NAME] [--oidc-issuer URL --oidc-client-id ID --oidc-project ID]
-#                    [--without-push] [--target-sdk N] [--out FILE] [--dry-run]
+#                    [--without-push] [--draft-911-text] [--target-sdk N] [--out FILE] [--dry-run]
 #           apps/mobile/scripts/build-release-apk.sh --check-apk FILE       only checks a finished APK: the same checks the build ends with
 #   --pins       the gateway certificate's key AND a spare key's pin (two or more): with one pin, a certificate with a new key cuts off every phone
 #   --no-pins    the ordinary certificate check (a public certificate authority and the host name) instead of pins
 #   --keystore, --password-file     absolute paths outside this repo; --key-alias is "photonvox" unless you say otherwise
 #   --without-push                  builds without Firebase (android/app/google-services.json is missing): the app then rings only while it is open
+#   --draft-911-text                releases although the app's 911 notice is still a draft (src/emergency/notice.ts): only for our own phones
 #   --target-sdk 36 is the default, as in build-demo-apk.sh
 # --dry-run checks everything and says what it would build, without building.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mobile=$(dirname "$here")
-api="" gateway="" pins="" no_pins=0 keystore="" password_file="" alias_name=photonvox push=1 out="" target=36 dry=0 check=""
+api="" gateway="" pins="" no_pins=0 keystore="" password_file="" alias_name=photonvox push=1 draft=0 out="" target=36 dry=0 check=""
 oidc_issuer="" oidc_client="" oidc_project=""
 die() { echo "build-release-apk: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -32,11 +33,12 @@ while [ $# -gt 0 ]; do
     --oidc-client-id) oidc_client=${2:?}; shift 2;;
     --oidc-project) oidc_project=${2:?}; shift 2;;
     --without-push) push=0; shift;;
+    --draft-911-text) draft=1; shift;;
     --target-sdk) target=${2:?}; shift 2;;
     --out) out=${2:?}; shift 2;;
     --check-apk) check=${2:?}; shift 2;;
     --dry-run) dry=1; shift;;
-    -h|--help) sed -n 2,18p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    -h|--help) sed -n 2,19p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -100,6 +102,9 @@ else
   pin_text="$different pins"
 fi
 [ "$push" = 0 ] || [ -f "$mobile/android/app/google-services.json" ] || die "android/app/google-services.json is missing, so the app would never ring while it is closed; put it there or say --without-push"
+notice=$(sed -n "s/^export const EMERGENCY_NOTICE_VERSION = '\([^']*\)'$/\1/p" "$mobile/src/emergency/notice.ts")
+[ -n "$notice" ] || die "the 911 notice's version can't be read from src/emergency/notice.ts"
+[[ $draft = 1 || $notice != draft* ]] || die "the app's 911 notice is still a draft ($notice): the attorney's text goes in first, or say --draft-911-text for a build that stays on our own phones"
 [ -n "$keystore" ] && [ -n "$password_file" ] || die "say --keystore and --password-file: a release is signed with Photon's own key, and nothing else will do (docs/ANDROID-RELEASE.md)"
 repo=$(git -C "$mobile" rev-parse --show-toplevel 2>/dev/null) || die "not a git checkout: a release is made from committed code"
 for f in "$keystore" "$password_file"; do

@@ -62,6 +62,10 @@ export interface Options {
   /** The hub's media: the package's FakeMedia unless a test wires another (it gets the hub, for `hub.requestMicrophone`). */
   media?: (hub: () => CallingHub) => MediaAdapter
   fetchStatus?: number
+  /** The person has confirmed the 911 notice (the usual) or not. */
+  confirmed?: boolean
+  /** What POST /devices/v1/self/report answers (default 200 with no address); undefined status: no answer. */
+  report?: () => { status: number; json?: unknown } | undefined
   /** The status POST /devices/v1/self/push answers (default 200). */
   pushStatus?: number
   fetchJson?: unknown
@@ -76,6 +80,8 @@ export interface Harness {
   media: FakeMedia
   gw: Gateway
   fetched: Array<{ url: string; body: Record<string, unknown> }>
+  /** The reports this phone sent (POST /devices/v1/self/report), not in `fetched`: the signed body, and the report's events. */
+  reports: Array<{ url: string; body: { device_id: string; report: string; proof: { t: number; sig: string } }; events: Array<Record<string, unknown>> }>
   network: { emit(s: NetworkState): void }
   uuids: string[]
   /** Moves the fakes on until every promise chain has finished. */
@@ -125,7 +131,15 @@ export async function harness(options: Options = {}): Promise<Harness> {
     emit: (s) => netCb?.(s),
   }
 
+  const reports: Harness['reports'] = []
   const fetchFake = (async (url: string, init: { body: string }) => {
+    if (url.endsWith('/devices/v1/self/report')) {
+      const body = JSON.parse(init.body) as Harness['reports'][number]['body']
+      reports.push({ url, body, events: (JSON.parse(body.report) as { events: Array<Record<string, unknown>> }).events })
+      const answer = options.report === undefined ? { status: 200, json: { emergency_address: null } } : options.report()
+      if (answer === undefined) throw new Error('no network')
+      return { status: answer.status, json: async () => answer.json ?? {} }
+    }
     fetched.push({ url, body: JSON.parse(init.body) as Record<string, unknown> })
     // vox-api's POST /devices/v1/self/push answers 200 {} (options.pushStatus overrides); the pairing answers 201.
     if (url.endsWith('/devices/v1/self/push')) return { status: options.pushStatus ?? 200, json: async () => ({}) }
@@ -145,7 +159,7 @@ export async function harness(options: Options = {}): Promise<Harness> {
   const hub = new CallingHub(deps)
   made = hub
   const h: Harness = {
-    hub, b, clock, media, gw, fetched, network, uuids,
+    hub, b, clock, media, gw, fetched, reports, network, uuids,
     settle: () => settle(),
     sent: (type) => gw.frames.filter((f) => f.type === type),
     ring: async (id, from = { number: '+15551234567', name: 'Bea Ortiz' }) => {
@@ -163,6 +177,7 @@ export async function harness(options: Options = {}): Promise<Harness> {
   if (options.paired !== false) {
     const r = await h.pair()
     if (!r.ok) throw new Error(`harness pairing failed: ${r.message}`)
+    if (options.confirmed !== false) await hub.confirmEmergency()
     await clock.advance(10)
   }
   return h

@@ -121,6 +121,7 @@ export function PairScreen({ initial = '', linkKey = 0 }: Props): React.JSX.Elem
           label="Call 911 with the phone's dialer"
           onPress={() => void hub.dial('911').then((o) => setPhone(outcomeText(o)))}
         />
+        {snap.emergencyPath !== 'dialer' && <Banner tone="warn">This device has no phone of its own that can call 911 now. Use another phone.</Banner>}
         {phone !== '' && <Body sub>{phone}</Body>}
       </Card>
       <View />

@@ -6,6 +6,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { CallView } from '@photonvox/calling'
 import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
 import { noticeLine } from '../calling/noticeText'
+import { emergencyCallText } from '../emergency/notice'
 import type { AudioRoute } from '../native/contract'
 import { Banner, Body, Button, Card } from '../ui/kit'
 import { useTheme } from '../ui/theme'
@@ -41,6 +42,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
   }, [focus?.id])
 
   const urgent = calls.map((c) => snap.notices[c.id]).filter((n) => n !== undefined).map((n) => noticeLine(n)).filter((l) => l.urgent)
+  const emergency = calls.find((c) => c.emergency)
   const line = snap.line !== undefined ? `${snap.line.name !== '' ? snap.line.name : snap.line.user}${snap.line.extension !== '' ? `, ext. ${snap.line.extension}` : ''}` : ''
 
   return (
@@ -48,6 +50,7 @@ export function CallScreen({ onAddCall }: { onAddCall: () => void }): React.JSX.
       {urgent.map((u) => (
         <Banner key={u.text} tone="urgent">{u.text}</Banner>
       ))}
+      {emergency !== undefined && <Banner tone="urgent">{emergencyCallText(snap.emergencyAddress, snap.dialerFailedCalls.includes(emergency.id))}</Banner>}
       {ringing.map((c) => (
         <Card key={c.id}>
           <Text style={[styles.small, { color: t.sub }]}>{calls.length > 1 ? 'Call waiting' : 'Incoming call'}</Text>

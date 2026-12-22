@@ -1,5 +1,5 @@
 // The app's frame: which screen shows. Not paired: the Pair screen. Paired: four tabs (Dialer, Recents, People, Settings), and the call
-// screen takes over while a call is up or ringing. A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
+// screen takes over while a call is up or ringing. Before the tabs show for the first time, the 911 notice does (never in the way of a call). A pairing link the system opens goes to Pair, which shows it and waits for a tap (or, when
 // paired, to Settings, which asks). The frame also owns the system-bar insets: the app draws edge to edge, so the status bar and the
 // navigation bar would otherwise cover the screens' top and the tab bar (src/ui/insets.ts).
 
@@ -9,6 +9,7 @@ import { useHub, usePresenceWatch, useSnapshot } from './calling/HubProvider'
 import type { NativeBundle } from './native/registry'
 import { CallScreen } from './screens/CallScreen'
 import { DialerScreen } from './screens/DialerScreen'
+import { EmergencyNoticeScreen } from './screens/EmergencyNoticeScreen'
 import { PairScreen } from './screens/PairScreen'
 import { PeopleScreen } from './screens/PeopleScreen'
 import { RecentsScreen } from './screens/RecentsScreen'
@@ -96,6 +97,14 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
   if (snap.phase === 'loading') body = <View style={styles.center}><Text style={{ color: t.sub }}>Starting...</Text></View>
   else if (snap.phase === 'unpaired') body = <PairScreen initial={link ?? ''} linkKey={linked?.n ?? 0} />
   else if (count > 0 && !adding) body = <CallScreen onAddCall={addCall} />
+  else if (!snap.emergencyConfirmed) {
+    body = (
+      <View style={styles.flex}>
+        <View style={styles.flex}><EmergencyNoticeScreen /></View>
+        {adding && <Button kind="quiet" label="Back to the call" style={styles.back} onPress={() => setAdding(false)} />}
+      </View>
+    )
+  }
   else {
     tabbed = true
     const back = (): void => setAdding(false)

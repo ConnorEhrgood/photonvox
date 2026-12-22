@@ -48,6 +48,7 @@ export default defineConfig({
         'src/core/protocol/guard.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/device/sign.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/device/push.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
+        'src/core/device/self.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
         'src/core/presence/watch.ts': { lines: 100, functions: 100, branches: 100, statements: 100 },
       },
     },

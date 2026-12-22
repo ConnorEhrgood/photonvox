@@ -9,6 +9,8 @@ export interface TestKey { label: string; d_hex: string; pkcs8: string; spki: st
 export interface SignatureCase { name: string; label: string; fields: Record<string, string | number>; string: string; key: string; sig: string; valid: boolean }
 export interface CallingVectors {
   labels: Record<string, string>
+  /** The text the report vector signs the SHA-256 of. */
+  report: string
   keys: Record<string, TestKey>
   signatures: SignatureCase[]
   base64url: { text: string; hex: string | null }[]

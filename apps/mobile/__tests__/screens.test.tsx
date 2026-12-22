@@ -122,6 +122,7 @@ describe('Pair with PhotonID sign-in', () => {
     })
     await act(async () => h.clock.advance(10))
     expect(h.hub.snapshot().phase).toBe('paired')
+    await press(h, 'I have read this') // the 911 notice, once
     expect(screen.getByLabelText('Number to call')).toBeTruthy()
     expect(h.requests.some((r) => r.url.includes('/devices/v1/pair'))).toBe(false)
     expect(field).toThrow() // the Pair screen is gone
@@ -241,6 +242,7 @@ describe('Pair', () => {
     await press(h, 'Pair this phone')
     await act(async () => h.clock.advance(10))
     expect(h.fetched[0]?.body).toMatchObject({ code: 'ABCD2345' })
+    await press(h, 'I have read this') // the 911 notice, once
     expect(screen.getByLabelText('Number to call')).toBeTruthy()
     expect(has('Settings')).toBe(true)
   })

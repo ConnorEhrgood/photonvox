@@ -373,7 +373,7 @@ resume/mute; `audioRoute` -> the call screen. Telecom refusing to ring declines 
 
 **911.** Every dial reads `PVDevice.getCellularState` and `isEmergencyNumber` (each bounded to 1 s; on a failure, a phone with service) and runs
 `route()`. `handoff` calls `PVDevice.openDialer` and nothing else: not the engine, Telecom, the permission prompt or the gateway (tests assert no
-frame, no id, no peer). `voip911` (no radio or no service) goes to the engine at once. Nothing waits on a permission: the hub's own microphone check
+frame, no id, no peer); if the dialer can't be opened, PhotonVox places the call itself (with the notice before first use, the true banners and the reports: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md)). `voip911` (no radio or no service) goes to the engine at once. Nothing waits on a permission: the hub's own microphone check
 is skipped, and `requestMicrophone` (what the media adapter calls before `getUserMedia`) never opens the Telecom permission flow while an
 emergency call is up. A microphone that is not already allowed answers `false`, the engine places the call receive-only and tells the person
 (`no_microphone`). Tested with the real `rnMedia` wired to the hub (`__tests__/hub.test.ts`), not only with `FakeMedia`. **Telecom is told an

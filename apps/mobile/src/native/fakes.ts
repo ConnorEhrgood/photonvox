@@ -78,6 +78,8 @@ export interface FakeControl {
   readonly browserUrls: string[]
   /** The next openBrowser() rejects with this code (default 'no_browser'). */
   failNextBrowser(code?: string): void
+  /** The next openDialer() rejects with this code (default 'no_dialer': a tablet that has a radio and no phone app). */
+  failNextDialer(code?: string): void
   // Keys
   readonly aliases: ReadonlySet<string>
   // Secure store
@@ -139,6 +141,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   let pushToken = options.pushToken ?? null
   const browserUrls: string[] = []
   let failBrowser: string | undefined
+  let failDialer: string | undefined
   let randomState = (options.randomSeed ?? 7) >>> 0
 
   const native: Native = {
@@ -321,6 +324,11 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       },
       async openDialer(number) {
         log('PVDevice.openDialer', number)
+        if (failDialer !== undefined) {
+          const code = failDialer
+          failDialer = undefined
+          throw new NativeError(code, 'the dialer could not be opened')
+        }
       },
       async getModel() {
         return options.model ?? 'Fake Phone'
@@ -399,6 +407,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
     pushMessage: (data) => emit('PVPush', 'message', { data }),
     browserUrls,
     failNextBrowser: (code = 'no_browser') => void (failBrowser = code),
+    failNextDialer: (code = 'no_dialer') => void (failDialer = code),
     get cellular() {
       return control.cellular
     },

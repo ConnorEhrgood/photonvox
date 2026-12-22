@@ -1,12 +1,15 @@
 // The dialer: a keypad, a number field (long-press pastes), Call, and the calls parked on the phone system.
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
+import { emergencyBanner } from '../emergency/notice'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { useTheme } from '../ui/theme'
 import { ago, outcomeText, partyText } from '../ui/text'
 
+/** How often the cellular state is read again while the dialer shows. */
+const DEVICE_CHECK_MS = 20_000
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const
 
 /** Who is parked in a slot: what the gateway says (parked_party), else what this phone knows of a call it parked; '' when neither. */
@@ -42,10 +45,17 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
   }
 
   const connected = snap.link === 'ready'
+  const warning = emergencyBanner(snap.emergencyPath, connected)
+  // A phone can lose its cellular service while this screen is open, and the line above the keypad must stay true.
+  useEffect(() => {
+    void hub.refreshDevice()
+    const h = setInterval(() => void hub.refreshDevice(), DEVICE_CHECK_MS)
+    return () => clearInterval(h)
+  }, [hub])
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>Dialer</H1>
-      {!connected && <Banner tone="warn">{`${(snap.line?.name ?? '') !== '' ? `${snap.line?.name}: ` : ''}Not connected to the phone system. Emergency numbers still open the phone's dialer.`}</Banner>}
+      {warning !== undefined && <Banner tone={snap.emergencyPath === 'none' ? 'urgent' : 'warn'}>{`${!connected && (snap.line?.name ?? '') !== '' ? `${snap.line?.name}: ` : ''}${warning}`}</Banner>}
       <TextInput
         accessibilityLabel="Number to call"
         style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}

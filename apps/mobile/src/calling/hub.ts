@@ -15,10 +15,11 @@
 // React reads it through snapshot()/subscribe() (useSyncExternalStore in HubProvider). The hub never logs or shows a key, code or token.
 
 import {
-  BROWSER_DEVICE, CallingEngine, PresenceWatcher, SignalingClient, normalize, pushProof, route, slotOf, tokenSha256,
+  BROWSER_DEVICE, CallingEngine, EMERGENCY_911, PresenceWatcher, SignalingClient, normalize, pushProof, reportProof, route, slotOf, tokenSha256,
 } from '@photonvox/calling'
 import type {
-  CallView, Clock, DeviceState, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Tone, Transport,
+  CallView, Clock, DeviceState, Route, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Signer,
+  Tone, Transport,
 } from '@photonvox/calling'
 import { NO_PINS, loadConfig } from '../config'
 import type { AppConfig } from '../config'
@@ -31,7 +32,9 @@ import { SIGNIN_MESSAGES, SignInError } from '../auth/oidc'
 import { APP_KEYS, PairError, cleanModel, cleanVersion, pairDevice, pushable, readPaired } from '../pairing/pair'
 import type { Line, Paired } from '../pairing/pair'
 import { INPUT_MESSAGES, parsePairInput, splitPins } from '../pairing/link'
+import { EMERGENCY_NOTICE_VERSION } from '../emergency/notice'
 import { noticeLine } from './noticeText'
+import { Reports } from './reports'
 import type { NetworkMonitor, NetworkState } from './network'
 import { routeConfig } from './routeConfig'
 
@@ -82,6 +85,12 @@ export interface SignInView {
   message?: string
 }
 
+/**
+ * What 911 does on this phone right now, by the same route() a dial takes: `dialer` opens the phone's own dialer, `photonvox` places the call over
+ * PhotonVox (no cellular service, or no phone in the device, or its dialer could not be opened), `none` can do neither.
+ */
+export type EmergencyPath = 'dialer' | 'photonvox' | 'none'
+
 const SIGNED_OUT_IDLE: SignInView = { step: 'idle' }
 
 export interface HubSnapshot {
@@ -110,6 +119,13 @@ export interface HubSnapshot {
   busy: boolean
   /** The PhotonID sign-in (the Pair screen's "Sign in"); `idle` unless the person started one. */
   signIn: SignInView
+  emergencyPath: EmergencyPath
+  /** The address a 911 call over PhotonVox sends, as vox-api said it; undefined when it has not. */
+  emergencyAddress: string | undefined
+  /** The person confirmed the 911 notice this version of the app has (src/emergency/notice.ts). */
+  emergencyConfirmed: boolean
+  /** The emergency calls PhotonVox carries because the phone's dialer could not be opened. */
+  dialerFailedCalls: readonly string[]
 }
 
 export type Refusal = 'invalid' | 'too_many' | 'offline' | 'not_supported' | 'microphone' | 'emergency' | 'not_paired' | 'dialer_failed'
@@ -147,6 +163,7 @@ const ASSUMED_CELL: CellularState = { hasTelephony: true, serviceState: 'in_serv
 const NO_CALLS_MS = 1500
 const PUSH_TOKEN_MS = 3000
 const PUSH_POST_MS = 15_000
+const REPORT_POST_MS = 15_000
 /** A connect that gets no `ring` for a pushed call this long after `ready` means the gateway no longer holds the call (A3-ANDROID.md, PVPush). */
 export const CLAIM_GRACE_MS = 3000
 /** The most a pushed call waits to be claimed (the native side ends an unclaimed one as missed after 60 s). */
@@ -284,6 +301,10 @@ export class CallingHub {
   private readonly booted: Promise<void>
   private bootDone: () => void = () => undefined
   private lastPushT = 0
+  private readonly reports: Reports
+  /** The last try to open the phone's dialer failed: until one works, 911 is said to go over PhotonVox, because it does (handOff). */
+  private dialerBroken = false
+  private readonly dialerFailedCalls = new Set<string>()
 
   constructor(deps: HubDeps) {
     this.d = deps
@@ -291,10 +312,12 @@ export class CallingHub {
     this.native = deps.bundle.native
     this.keyMaker = keystoreKeyMaker(this.native.keystore)
     this.keyStore = deviceKeyStore(this.native.secureStore, this.native.keystore)
+    this.reports = new Reports({ store: this.native.secureStore, now: () => this.d.clock.now(), appVersion: () => this.appVersion, send: (text) => this.sendReport(text) })
     this.snap = {
       phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [], parkedHere: {}, lastPark: undefined,
       presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
       micDenied: false, banner: undefined, busy: false, signIn: SIGNED_OUT_IDLE,
+      emergencyPath: 'dialer', emergencyAddress: undefined, emergencyConfirmed: false, dialerFailedCalls: [],
     }
   }
 
@@ -325,6 +348,8 @@ export class CallingHub {
       recents: this.recents(),
       link: s === undefined ? 'off' : s.client.state,
       presence: s === undefined ? EMPTY_PRESENCE : s.presence.view(),
+      emergencyPath: this.emergencyPath(),
+      dialerFailedCalls: [...this.dialerFailedCalls],
     }
     for (const l of [...this.listeners]) l()
   }
@@ -366,8 +391,11 @@ export class CallingHub {
     await this.native.telecom.registerPhoneAccount().catch(() => undefined)
     const stay = (await this.native.secureStore.get(APP_KEYS.stayConnected).catch(() => null)) === '1'
     const found = await readPaired(this.native.secureStore, this.keyStore).catch(() => null)
-    this.snap = { ...this.snap, config, stayConnected: stay }
-    if (found === null) return this.publish({ phase: 'unpaired' })
+    this.snap = { ...this.snap, config, stayConnected: stay, ...(await this.readEmergency()) }
+    if (found === null) {
+      void this.refreshDevice()
+      return this.publish({ phase: 'unpaired' })
+    }
     // A key the Keystore no longer has (the phone was restored from a backup, the key was lost) can never sign in: start over.
     if (!(await this.native.keystore.hasKey(found.alias).catch(() => true))) {
       this.session = undefined
@@ -375,6 +403,7 @@ export class CallingHub {
     }
     await this.openSession(found.paired, found.alias)
     this.publish({ phase: 'paired', line: found.paired.line })
+    void this.refreshDevice()
     if (stay) void this.native.foreground.start(this.notification()).catch(() => undefined)
     void this.refreshAudio()
     void this.syncPushToken()
@@ -622,16 +651,19 @@ export class CallingHub {
     }
     if (alias !== undefined) await attempt('key', () => this.native.keystore.deleteKey(alias))
     await attempt('foreground', () => this.native.foreground.stop())
+    await this.reports.forget()
     await attempt('store', () => this.native.secureStore.clear())
     this.times.clear()
     this.notices.clear()
     this.consults.clear()
     this.handoffs.length = 0
     this.early.clear()
+    this.dialerFailedCalls.clear()
     const config = await loadConfig(this.d.bundle.buildConfig, this.native.secureStore).catch(() => this.snap.config)
     this.token = null
     this.publish({
       phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off', signIn: SIGNED_OUT_IDLE,
+      emergencyAddress: undefined, emergencyConfirmed: false,
       banner: failures.length > 0 ? { kind: 'wipe_failed', text: `Signed out, but this phone could not erase everything (${failures.join(', ')}). Try Sign out again.` } : banner,
     })
   }
@@ -713,6 +745,8 @@ export class CallingHub {
     else if (st === 'replaced') banner = { kind: 'replaced', text: 'PhotonVox is open on another device with this line. Use it here?' }
     else if (st === 'ready' || st === 'connecting') banner = banner?.kind === 'not_recognized' || banner?.kind === 'replaced' ? undefined : banner
     this.publish({ banner })
+    if (st === 'ready') void this.reports.flush()
+    else void this.refreshDevice() // what the screens say about 911 depends on it
   }
 
   /** Takes the line back after `replaced`, or tries again after `not_recognized`. */
@@ -750,6 +784,7 @@ export class CallingHub {
     const kept = new Set([...calls, ...history].map((c) => c.id))
     for (const m of [this.times, this.notices, this.labels] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
     for (const id of [...this.extensionCalls]) if (!kept.has(id)) this.extensionCalls.delete(id)
+    for (const id of [...this.dialerFailedCalls]) if (!kept.has(id)) this.dialerFailedCalls.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
     for (const [consult, original] of [...this.consults]) if (!live.has(consult) || !live.has(original)) this.consults.delete(consult)
     this.publish()
@@ -1172,9 +1207,14 @@ export class CallingHub {
     const r = route(typed, device, this.routeConfig())
     if (r.action === 'refuse') return { kind: 'refused', reason: 'invalid' }
     // A caller that must never open the phone's dialer (call back) refuses an emergency number before anything is handed off.
-    if (r.action === 'handoff') return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(r.number)
+    if (r.action === 'handoff') return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(r, typed, device)
     const s = this.session
-    if (s === undefined) return { kind: 'refused', reason: 'not_paired' }
+    if (s === undefined) {
+      // PhotonVox can't carry an emergency call from a phone that is not paired. One with a radio still gets its own dialer, whatever service it
+      // reported a moment ago: the network may be back, and nothing else is left to try.
+      if (r.action === 'voip911' && device.hasPhoneRadio && options.handoff !== false) return this.handOff(r, typed, device)
+      return { kind: 'refused', reason: 'not_paired' }
+    }
     if (r.action === 'voip' && (await this.microphoneDenied())) return { kind: 'refused', reason: 'microphone' }
     delete this.device.osSaysEmergency
     Object.assign(this.device, device)
@@ -1190,21 +1230,119 @@ export class CallingHub {
     }
     if (asExtension && res.ok && 'call' in res) this.extensionCalls.add(res.call)
     this.publish()
+    if (r.action === 'voip911') this.reportDial(r, 'voip911', res.ok ? 'call_placed' : 'refused')
     if (!res.ok) return { kind: 'refused', reason: refusal(res.reason) }
-    if ('handoff' in res) return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(res.handoff)
+    if ('handoff' in res) return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff({ ...r, number: res.handoff }, typed, device)
     return { kind: 'call', id: res.call }
   }
 
-  private async handOff(number: string): Promise<DialOutcome> {
+  /**
+   * Opens the phone's own dialer for an emergency number. When the system can't (a tablet that reports a radio but has no phone app, or a refusal),
+   * PhotonVox places the call itself, at once: nobody is left with a sentence instead of a call.
+   */
+  private async handOff(r: Route, typed: string, device: DeviceState): Promise<DialOutcome> {
     const now = this.d.clock.now()
+    const number = r.number
     try {
       await this.native.device.openDialer(number)
     } catch {
-      return { kind: 'refused', reason: 'dialer_failed' }
+      this.dialerBroken = true
+      const id = this.placeWithoutDialer(typed, device)
+      this.reportDial(r, 'handoff', 'dialer_failed', id !== undefined)
+      this.publish()
+      return id === undefined ? { kind: 'refused', reason: 'dialer_failed' } : { kind: 'call', id }
     }
+    this.dialerBroken = false
+    this.reportDial(r, 'handoff', 'dialer_opened')
     this.handoffs.unshift({ id: `phone-${now}-${this.handoffs.length}`, direction: 'out', number, startedAt: now, outcome: 'phone_dialer', emergency: true })
     this.publish()
     return { kind: 'phone', number }
+  }
+
+  /** The emergency number as a call over PhotonVox (route()'s voip911: a device without a phone in it). Undefined when this phone has no session or it refuses. */
+  private placeWithoutDialer(typed: string, device: DeviceState): string | undefined {
+    const engine = this.session?.engine
+    if (engine === undefined) return undefined
+    // The engine reads this object at the moment of the dial, and nowhere else.
+    delete this.device.osSaysEmergency
+    Object.assign(this.device, device, { hasPhoneRadio: false, cellular: 'out_of_service', airplaneMode: false } satisfies Partial<DeviceState>)
+    const res = engine.dial(typed)
+    Object.assign(this.device, device)
+    if (!res.ok || !('call' in res)) return undefined
+    this.dialerFailedCalls.add(res.call)
+    return res.call
+  }
+
+  /** Tells vox-api that 911 (or 933, or the test number) was dialed here and what the app did: never the digits, and nothing waits for it. */
+  private reportDial(r: Route, way: 'handoff' | 'voip911', outcome: 'dialer_opened' | 'dialer_failed' | 'call_placed' | 'refused', fallback = false): void {
+    if (this.session === undefined || r.kind === 'ordinary') return
+    this.reports.add({ type: 'emergency_dial', number: r.kind, route: way, reason: r.reason, outcome, ...(fallback ? { fallback } : {}) })
+  }
+
+  /** What 911 does right now, by route() over the cellular state last read (refreshDevice). */
+  private emergencyPath(): EmergencyPath {
+    const device = routeDeviceState(this.lastCell)
+    const s = this.session
+    const dialer = route(EMERGENCY_911, device, this.routeConfig()).action === 'handoff' || (s === undefined && device.hasPhoneRadio)
+    if (dialer && !this.dialerBroken) return 'dialer'
+    return s?.client.state === 'ready' ? 'photonvox' : 'none'
+  }
+
+  /** Reads the cellular state again, so that what the screens say about 911 is true now. */
+  async refreshDevice(): Promise<void> {
+    const cell = await this.within(this.native.device.getCellularState(), this.d.deviceTimeoutMs ?? 1000)
+    if (cell !== undefined) this.lastCell = cell
+    if (this.emergencyPath() !== this.snap.emergencyPath) this.publish()
+  }
+
+  private async readEmergency(): Promise<Pick<HubSnapshot, 'emergencyConfirmed' | 'emergencyAddress'>> {
+    const store = this.native.secureStore
+    const [confirmed, address] = await Promise.all([store.get(APP_KEYS.emergencyNotice).catch(() => null), store.get(APP_KEYS.emergencyAddress).catch(() => null)])
+    let version: unknown
+    try {
+      version = (JSON.parse(confirmed ?? 'null') as { version?: unknown } | null)?.version
+    } catch {
+      // unreadable: ask again
+    }
+    return { emergencyConfirmed: version === EMERGENCY_NOTICE_VERSION, emergencyAddress: address ?? undefined }
+  }
+
+  /** The person read the 911 notice and confirmed it: kept here, and told to vox-api with the version and the time. */
+  async confirmEmergency(): Promise<void> {
+    this.publish({ emergencyConfirmed: true })
+    this.reports.add({ type: 'emergency_notice', version: EMERGENCY_NOTICE_VERSION })
+    await this.native.secureStore
+      .set(APP_KEYS.emergencyNotice, JSON.stringify({ version: EMERGENCY_NOTICE_VERSION, at: new Date(this.d.clock.now()).toISOString() }))
+      .catch(() => undefined) // it is asked again at the next start
+  }
+
+  /** `POST /devices/v1/self/report`; the answer may carry the address a 911 call from this line sends. */
+  private async sendReport(report: string): Promise<number | undefined> {
+    const s = this.session
+    if (s === undefined) return undefined
+    const res = await this.postSelf(s, 'report', (signer, t) => reportProof(signer, s.paired.deviceId, report, t), REPORT_POST_MS)
+    const address = (res?.json as { emergency_address?: unknown } | null | undefined)?.emergency_address
+    if (res?.status === 200 && s === this.session && (address === null || typeof address === 'string')) {
+      const known = address === null || address.trim() === '' ? undefined : address.trim().slice(0, 200)
+      if (known !== this.snap.emergencyAddress) {
+        this.publish({ emergencyAddress: known })
+        await (known === undefined ? this.native.secureStore.remove(APP_KEYS.emergencyAddress) : this.native.secureStore.set(APP_KEYS.emergencyAddress, known)).catch(() => undefined)
+      }
+    }
+    return res?.status
+  }
+
+  /** What this phone says about itself, signed with its key (no person's token). The answer, or undefined when there was none in `ms`. Never rejects. */
+  private postSelf(s: Session, path: string, body: (signer: Signer, t: number) => Promise<unknown>, ms: number): Promise<{ status: number; json: unknown } | undefined> {
+    if (s.paired.apiOrigin === '') return Promise.resolve(undefined)
+    const run = async (): Promise<{ status: number; json: unknown }> => {
+      const signed = await body(await this.keyMaker.signer(s.alias), Math.floor(this.d.clock.now() / 1000))
+      const res = await this.d.fetch(`${s.paired.apiOrigin}/devices/v1/self/${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(signed),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) }
+    }
+    return this.within(run(), ms)
   }
 
   /** The device state route() reads, with each OS read bounded: on a read that fails or is slow, what was last known (a phone with service). */
@@ -1334,9 +1472,11 @@ export class CallingHub {
   /** The app came to the front (true) or went to the back. Not staying connected, the socket rests in the background unless a call is up. */
   setVisible(visible: boolean): void {
     this.visible = visible
+    if (visible) void this.refreshDevice()
     const s = this.session
     if (s === undefined) return
     if (visible) {
+      void this.reports.flush()
       const st = s.client.state
       if (st === 'idle' || st === 'stopped') s.client.start()
     } else if (!this.snap.stayConnected) this.rest()
@@ -1351,6 +1491,7 @@ export class CallingHub {
   networkChanged(n: NetworkState): void {
     const before = this.lastNetwork
     this.lastNetwork = n
+    void this.refreshDevice()
     const s = this.session
     if (s === undefined || !n.connected || before === undefined) return
     if (before.connected && before.type === n.type) return
