@@ -16,6 +16,7 @@ import com.photonind.vox.push.PhotonHeadlessService
 import com.photonind.vox.push.PushEvents
 import com.photonind.vox.push.PushHandler
 import com.photonind.vox.push.PushPayload
+import com.photonind.vox.secure.Pairing
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.TelecomController
 import org.junit.Assert.assertEquals
@@ -42,6 +43,8 @@ class DeviceAndPushTest {
     TelecomController.resetForTest()
     ForegroundController.resetForTest()
     EventHub.reset()
+    PushHandler.resetForTest()
+    TestSupport.pair(app) // a phone that is signed in; the pushes of one that is not are ignored (below)
   }
 
   // --- cellular mapping --------------------------------------------------------------------------------------------------------
@@ -308,6 +311,53 @@ class DeviceAndPushTest {
     EventHub.attach(this) { n, _ -> got.add(n) }
     EventHub.listenerAdded("PVPush.message")
     assertEquals(listOf("PVPush.message"), got)
+  }
+
+  /** December audit, APP-4: signed out, the phone neither rings nor shows who calls, whatever still arrives and whether or not JS runs. */
+  @Test
+  fun aPhoneThatIsNotPairedIgnoresEveryPush() {
+    val prefs = app.getSharedPreferences(Pairing.PREFS, android.content.Context.MODE_PRIVATE)
+    assertTrue(Pairing.stored(app))
+    prefs.edit().clear().commit() // what PVSecureStore.clear() does at sign-out
+    assertFalse(Pairing.stored(app))
+    val got = ArrayList<String>()
+    for (js in listOf(false, true)) {
+      if (js) {
+        EventHub.attach(this) { n, _ -> got.add(n) }
+        EventHub.listenerAdded("PVPush.message")
+      }
+      PushHandler.onMessage(app, mapOf("t" to "call", "c" to "p9", "name" to "Ada", "n" to "201"))
+      PushHandler.onMessage(app, mapOf("t" to "cancel", "c" to "p9"))
+    }
+    assertEquals(0, TelecomController.get(app).registry.size())
+    assertEquals(0, shadowOf(app.getSystemService(android.telecom.TelecomManager::class.java)).allIncomingCalls.size)
+    assertNull(shadowOf(app).nextStartedService)
+    assertEquals(emptyList<String>(), got)
+    // paired again: the same push rings
+    TestSupport.pair(app)
+    PushHandler.onMessage(app, mapOf("t" to "call", "c" to "p10", "name" to "Ada", "n" to "201"))
+    assertEquals(listOf("PVPush.message"), got)
+  }
+
+  /** The check reads the entry the app really writes: the slot of contract.ts's `device_id` in PVSecureStore's own file. */
+  @Test
+  fun thePairingCheckFollowsTheSecureStore() {
+    val store = com.photonind.vox.secure.SecureStore(app.getSharedPreferences(Pairing.PREFS, android.content.Context.MODE_PRIVATE), SoftKeys())
+    store.clear()
+    assertFalse(Pairing.stored(app))
+    store.set("line", "x")
+    assertFalse(Pairing.stored(app))
+    store.set("device_id", "d-1")
+    assertTrue(Pairing.stored(app))
+    store.clear()
+    assertFalse(Pairing.stored(app))
+  }
+
+  @Test
+  fun deleteTokenResolvesWithoutFirebase() {
+    org.junit.Assume.assumeFalse("built with google-services.json", BuildConfig.FIREBASE_CONFIGURED)
+    val m = PVPushModule(TestSupport.reactContext())
+    assertTrue(Recorder().also { m.deleteToken(it) }.await().resolved)
   }
 
   @Test

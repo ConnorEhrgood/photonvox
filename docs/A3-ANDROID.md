@@ -176,8 +176,9 @@ an unknown SIM reads `absent`, which never blocks a handoff).
 
 ```ts
 getToken(): Promise<string | null>   // null when Firebase is not configured in this build (and never an error for that)
+deleteToken(): Promise<void>         // signing out: the push address stops working; resolves whatever happened
 ```
-Events: `token {token}`, `message {data: Record<string, string>}`. Kotlin: `getToken(promise)`; `push/PushEvents.sink` is where
+Events: `token {token}`, `message {data: Record<string, string>}` (none while the phone is not paired). Kotlin: `getToken(promise)`, `deleteToken(promise)`; `push/PushEvents.sink` is where
 `PhotonMessagingService` hands tokens and messages (the `firebase` source set; the `nofirebase` one is an empty service).
 
 ### The push message (the gateway's contract with PVPush; lane G, as built; [A3-PUSH.md](A3-PUSH.md))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import com.photonind.vox.secure.Pairing
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.TelecomController
@@ -13,7 +14,8 @@ import com.photonind.vox.telecom.TelecomController
  * wake. Every message goes to JS. A call push also keeps the process alive (the foreground service) and, when JS is not running,
  * reports the call to Telecom itself (the incoming-call screen must show within seconds) and boots JS through a headless task so the
  * engine can connect and claim the call. When JS is running it decides, and reports the call itself. A cancel push (the caller hung up,
- * or another device answered) ends a call that is still ringing here without waiting for JS, which may not be connected.
+ * or another device answered) ends a call that is still ringing here without waiting for JS, which may not be connected. On a phone that
+ * is not paired every message is ignored.
  */
 object PushHandler {
   private const val TAG = "PVPush"
@@ -43,6 +45,12 @@ object PushHandler {
   fun resetForTest() = synchronized(cancelled) { cancelled.clear() }
 
   fun onMessage(context: Context, data: Map<String, String>, now: Long = System.currentTimeMillis()) {
+    // Signed out: a push still on its way, or from a server that was never told, is for a person who is no longer on this phone. Nothing rings and
+    // nobody's name or number is shown.
+    if (!Pairing.stored(context)) {
+      Log.i(TAG, "a push was ignored: this phone is not paired")
+      return
+    }
     val jsWasRunning = PushEvents.jsRunning()
     PushEvents.message(data)
     val cancelId = PushPayload.parseCancel(data)

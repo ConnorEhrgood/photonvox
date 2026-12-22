@@ -373,6 +373,10 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVPush.getToken')
         return pushToken
       },
+      async deleteToken() {
+        log('PVPush.deleteToken')
+        pushToken = null
+      },
     },
   }
 
@@ -467,7 +471,7 @@ export function stubNative(): NativeBundle {
       device: stub('PVDevice', [
         'getCellularState', 'isEmergencyNumber', 'openDialer', 'getModel', 'getOsVersion', 'getAppVersion', 'requestUnlock', 'randomBytes', 'openBrowser',
       ]),
-      push: stub('PVPush', ['getToken']),
+      push: stub('PVPush', ['getToken', 'deleteToken']),
     },
   }
 }

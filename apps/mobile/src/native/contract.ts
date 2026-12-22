@@ -265,6 +265,11 @@ export interface PVDeviceConstants {
 export interface PVPush {
   /** The FCM registration token, or null when Firebase is not configured in this build (or has no token yet). */
   getToken(): Promise<string | null>
+  /**
+   * Signing out: the push address stops working and the next getToken makes a new one. Resolves also without Firebase or a network (the native
+   * side ignores every push while no pairing is stored, so nothing rings either way).
+   */
+  deleteToken(): Promise<void>
 }
 
 export interface PVPushEvents {
@@ -316,7 +321,7 @@ export const CONTRACT = {
     ],
     events: [],
   },
-  PVPush: { methods: ['getToken'], events: ['token', 'message'] },
+  PVPush: { methods: ['getToken', 'deleteToken'], events: ['token', 'message'] },
 } as const satisfies Record<string, { methods: readonly string[]; events: readonly string[] }>
 
 export type ModuleName = keyof typeof CONTRACT

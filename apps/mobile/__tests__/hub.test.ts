@@ -1,10 +1,11 @@
 // The wiring (src/calling/hub.ts) over fakes: pairing, the session, Telecom <-> engine, route() on every dial, the 911 handoff, sign-out and
 // the wipe, stay connected, the network. The gateway is packages/calling's scripted one, on the fake PVSocket.
 
+import { fromBase64url, signOutString } from '@photonvox/calling'
 import { FakeMedia } from '../../../packages/calling/test/fakePeer'
 import { SECURE_KEYS } from '../src/native/contract'
 import { stubNative } from '../src/native/fakes'
-import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, EXTENSION_LABEL, extensionName, telecomReason } from '../src/calling/hub'
+import { CallingHub, EMERGENCY_LABEL, EMERGENCY_NAME, EXTENSION_LABEL, SIGNED_OUT_UNTOLD, extensionName, telecomReason } from '../src/calling/hub'
 import { rnMedia } from '../src/media/rnMedia'
 import { routeConfig } from '../src/calling/routeConfig'
 import { FakeClock, harness, uuidN, settle, API, DEVICE, GATEWAY_URL, TENANT } from './helpers/harness'
@@ -902,6 +903,84 @@ describe('sign-out and the wipe', () => {
     expect(h.hub.snapshot().phase).toBe('unpaired')
     await h.hub.signOut()
     expect(h.hub.snapshot().phase).toBe('unpaired')
+  })
+
+  describe('vox-api is told (December audit, APP-4)', () => {
+    const signOuts = (h: Harness) => h.fetched.filter((f) => f.url.endsWith('/devices/v1/self/sign-out'))
+
+    test('before the key goes: signed with it, once however often it is tapped, and the push address is dropped', async () => {
+      const h = await harness({ native: { pushToken: 'TESTONLY-token-0123456789' } })
+      const key = (await h.b.native.keystore.ensureKey([...h.b.fake.aliases][0] as string)).publicKeySpki
+      await Promise.all([h.hub.signOut(), h.hub.signOut()])
+      expect(signOuts(h)).toHaveLength(1)
+      const body = signOuts(h)[0]?.body as { device_id: string; proof: { t: number; sig: string } }
+      expect(signOuts(h)[0]?.url).toBe(`${API}/devices/v1/self/sign-out`)
+      expect(Object.keys(body).sort()).toEqual(['device_id', 'proof'])
+      const pub = await crypto.subtle.importKey('spki', Uint8Array.from(fromBase64url(key) as Uint8Array), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+      const said = new TextEncoder().encode(signOutString(DEVICE, body.proof.t))
+      expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, Uint8Array.from(fromBase64url(body.proof.sig) as Uint8Array), said)).toBe(true)
+      expect(calls(h)).toContain('PVPush.deleteToken')
+      expect(await h.b.native.push.getToken()).toBeNull()
+      expect(h.b.fake.aliases.size).toBe(0)
+      expect(h.b.fake.store.size).toBe(0)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined, busy: false })
+    })
+
+    test.each([[404, 'an older server'], [500, 'a failing server']])('%s (%s): signed out all the same, and the person hears what is left to do', async (status) => {
+      const h = await harness({ signOutStatus: status })
+      expect(await h.hub.signOut()).toBe(true)
+      expect(h.b.fake.store.size).toBe(0)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'signed_out', text: SIGNED_OUT_UNTOLD } })
+    })
+
+    test('no answer: it waits a few seconds, not longer', async () => {
+      const h = await harness({ signOutStatus: 0 })
+      h.b.native.push.deleteToken = () => new Promise(() => undefined) // Firebase does not answer either
+      const done = h.hub.signOut()
+      await h.settle()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'paired', busy: true })
+      await h.clock.advance(5000)
+      await h.clock.advance(3000)
+      expect(await done).toBe(true)
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', busy: false, banner: { text: SIGNED_OUT_UNTOLD } })
+      expect(h.b.fake.store.size).toBe(0)
+    })
+
+    test("the gateway's own signed_out that follows is not read as an admin's doing", async () => {
+      const h = await harness()
+      const real = h.hub['d'].fetch
+      h.hub['d'].fetch = async (url, init) => {
+        if (String(url).endsWith('/self/sign-out')) h.gw.shim?.drop(4410)
+        return real(url, init)
+      }
+      await h.hub.signOut()
+      await h.settle()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined })
+    })
+
+    test("a sign-out by an admin drops the push address too and asks nothing of vox-api", async () => {
+      const h = await harness()
+      h.gw.shim?.drop(4410)
+      await h.settle()
+      await h.clock.advance(10)
+      expect(h.hub.snapshot().phase).toBe('unpaired')
+      expect(calls(h)).toContain('PVPush.deleteToken')
+      expect(signOuts(h)).toEqual([])
+    })
+
+    test('911 dialed while signing out stops the sign-out', async () => {
+      const h = await harness({ native: { cellular: { hasTelephony: false } } })
+      await h.hub.dial('202')
+      await h.settle()
+      const done = h.hub.signOut()
+      await h.hub.dial('911')
+      await h.clock.advance(1500)
+      await h.clock.advance(2000)
+      expect(await done).toBe(false)
+      expect(h.hub.snapshot().calls.some((c) => c.emergency)).toBe(true)
+      expect(h.b.fake.store.size).toBeGreaterThan(5)
+      expect(signOuts(h)).toEqual([])
+    })
   })
 
   test('a wipe that cannot finish says so and still stops everything it can', async () => {

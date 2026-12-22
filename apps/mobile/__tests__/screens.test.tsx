@@ -929,12 +929,12 @@ describe('Settings', () => {
     await flush(h)
     expect(h.hub.snapshot().phase).toBe('unpaired')
     expect(field()).toBe('photonvox://pair?c=ABCD2345&a=https%3A%2F%2Fapi.link.example')
-    expect(h.fetched).toHaveLength(1) // only the first pairing: the link waits
+    expect(h.fetched.map((f) => f.url.replace(API, ''))).toEqual(['/devices/v1/pair', '/devices/v1/self/sign-out']) // the first pairing and its end: the link waits
     await press(h, 'Pair this phone')
     await act(async () => h.clock.advance(10))
     expect(h.hub.snapshot().phase).toBe('paired') // the link paired the phone again, with a fresh key
-    expect(h.fetched).toHaveLength(2)
-    expect(h.fetched[1]?.url).toBe('https://api.link.example/devices/v1/pair')
+    expect(h.fetched).toHaveLength(3)
+    expect(h.fetched[2]?.url).toBe('https://api.link.example/devices/v1/pair')
   })
 
   test('a link a release build cannot use erases nothing: no "Use the link" button, the reason is shown', async () => {

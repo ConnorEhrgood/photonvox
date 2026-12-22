@@ -58,6 +58,7 @@ class HardeningTest {
     ForegroundController.resetForTest()
     PushHandler.resetForTest()
     EventHub.reset()
+    TestSupport.pair(app) // an unpaired phone ignores every push
     controller = TelecomController.get(app)
     service = Robolectric.setupService(PhotonConnectionService::class.java)
   }

@@ -66,6 +66,8 @@ export interface Options {
   confirmed?: boolean
   /** What POST /devices/v1/self/report answers (default 200 with no address); undefined status: no answer. */
   report?: () => { status: number; json?: unknown } | undefined
+  /** The status POST /devices/v1/self/sign-out answers (default 200); 0: no answer ever comes. */
+  signOutStatus?: number
   /** The status POST /devices/v1/self/push answers (default 200). */
   pushStatus?: number
   fetchJson?: unknown
@@ -141,6 +143,7 @@ export async function harness(options: Options = {}): Promise<Harness> {
       return { status: answer.status, json: async () => answer.json ?? {} }
     }
     fetched.push({ url, body: JSON.parse(init.body) as Record<string, unknown> })
+    if (url.endsWith('/devices/v1/self/sign-out')) return options.signOutStatus === 0 ? new Promise(() => undefined) : { status: options.signOutStatus ?? 200, json: async () => ({}) }
     // vox-api's POST /devices/v1/self/push answers 200 {} (options.pushStatus overrides); the pairing answers 201.
     if (url.endsWith('/devices/v1/self/push')) return { status: options.pushStatus ?? 200, json: async () => ({}) }
     return {

@@ -25,3 +25,13 @@ change the sentences, give the version a new value such as a date, build. Everyo
 **What is recorded:** the phone keeps its confirmation (version, time) and reports it. Every 911 or 933 dialed in the app is reported too: handed to the dialer,
 dialer failed, placed over PhotonVox. Never the digits, never a location. "The dialer opened" is all the app knows; whether the call was then made it can't see.
 Reports wait on the phone while there is no network or no server that takes them, and nothing waits for a report.
+
+## 2. Signing out
+
+Sign out on the phone does this, in order, and takes a few seconds at most: it ends the calls, sends what is left to report, tells vox-api (`POST
+/devices/v1/self/sign-out`, signed with the device key), drops the push address at Firebase (`PVPush.deleteToken`), and erases the key and every stored value.
+It is refused while an emergency call is up, also one dialed while signing out.
+
+If vox-api could not be told (no network, or a server without that route), the phone is erased all the same and the Pair screen says that it may still be listed
+for the line and where to remove it. Either way it does not ring any more: the native side ignores every push while no pairing is stored (`secure/Pairing.kt`), so a
+call that still arrives shows nobody's name or number.

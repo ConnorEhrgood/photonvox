@@ -15,7 +15,7 @@
 // React reads it through snapshot()/subscribe() (useSyncExternalStore in HubProvider). The hub never logs or shows a key, code or token.
 
 import {
-  BROWSER_DEVICE, CallingEngine, EMERGENCY_911, PresenceWatcher, SignalingClient, normalize, pushProof, reportProof, route, slotOf, tokenSha256,
+  BROWSER_DEVICE, CallingEngine, EMERGENCY_911, PresenceWatcher, SignalingClient, normalize, pushProof, reportProof, route, signOutProof, slotOf, tokenSha256,
 } from '@photonvox/calling'
 import type {
   CallView, Clock, DeviceState, Route, RouteConfig, EndReason as EngineEndReason, Refusal as EngineRefusal, KeyMaker, KeyStore, MediaAdapter, Notice, PresenceView, Signer,
@@ -164,6 +164,10 @@ const NO_CALLS_MS = 1500
 const PUSH_TOKEN_MS = 3000
 const PUSH_POST_MS = 15_000
 const REPORT_POST_MS = 15_000
+/** Signing out waits this long for the last reports, for vox-api, and for Firebase: a phone with no network still signs out in seconds. */
+const LEAVE_REPORTS_MS = 2000
+const LEAVE_TELL_MS = 5000
+const LEAVE_PUSH_MS = 3000
 /** A connect that gets no `ring` for a pushed call this long after `ready` means the gateway no longer holds the call (A3-ANDROID.md, PVPush). */
 export const CLAIM_GRACE_MS = 3000
 /** The most a pushed call waits to be claimed (the native side ends an unclaimed one as missed after 60 s). */
@@ -182,6 +186,9 @@ const firstOf = (data: Record<string, string>, keys: string[]): string | undefin
   return undefined
 }
 const errorCode = (e: unknown): string => String((e as { code?: unknown } | null)?.code ?? '')
+/** On the Pair screen after a sign-out vox-api did not hear of. */
+export const SIGNED_OUT_UNTOLD =
+  "Signed out on this phone, but the phone system couldn't be told. This phone may still be listed for your line: remove it under My phone in the PhotonVox web app, or ask your admin."
 /** What Telecom is told for an emergency call: not a number (see syncTelecom). */
 export const EMERGENCY_LABEL = 'emergency'
 export const EMERGENCY_NAME = 'Emergency call over PhotonVox'
@@ -301,6 +308,8 @@ export class CallingHub {
   private readonly booted: Promise<void>
   private bootDone: () => void = () => undefined
   private lastPushT = 0
+  /** A sign-out under way: a second tap waits for the same one. */
+  private leaving: Promise<boolean> | undefined
   private readonly reports: Reports
   /** The last try to open the phone's dialer failed: until one works, 911 is said to go over PhotonVox, because it does (handOff). */
   private dialerBroken = false
@@ -608,18 +617,39 @@ export class CallingHub {
   }
 
   /**
-   * Signs out on purpose: ends the calls, then wipes the device (the key, the record, every stored value) and stops the engine. Refused (false)
-   * while an emergency call is up: hanging up on the PSAP and erasing the key is never one tap away (the gateway's own sign-out waits for it too).
+   * Signs out on purpose: ends the calls, tells vox-api (so the line stops being pushed here and the phone leaves the person's list), then wipes the
+   * device (the key, the record, every stored value) and stops the engine. Refused (false) while an emergency call is up: hanging up on the PSAP and
+   * erasing the key is never one tap away (the gateway's own sign-out waits for it too).
    */
   async signOut(): Promise<boolean> {
     if (this.emergencyUp()) return false
+    this.leaving ??= this.leave().finally(() => (this.leaving = undefined))
+    return this.leaving
+  }
+
+  private async leave(): Promise<boolean> {
     const s = this.session
-    if (s !== undefined) {
+    if (s === undefined) {
+      await this.wipe(undefined)
+      return true
+    }
+    this.publish({ busy: true })
+    try {
       for (const c of s.engine.list()) s.engine.hangup(c.id)
       await this.drained(NO_CALLS_MS)
+      await this.within(this.reports.flush(), LEAVE_REPORTS_MS)
+      if (this.emergencyUp()) return false // dialed in the meantime
+      this.closeSession() // before vox-api is told: the gateway's "signed out" would else read as an admin's doing
+      const res = await this.postSelf(s, 'sign-out', (signer, t) => signOutProof(signer, s.paired.deviceId, t), LEAVE_TELL_MS)
+      // No network, or a server that has no such route yet: the phone is wiped all the same, and the person is told what is left to do.
+      await this.wipeData(
+        { alias: s.alias, tenantId: s.paired.tenantId, userKey: s.paired.userKey },
+        res?.status === 200 ? undefined : { kind: 'signed_out', text: SIGNED_OUT_UNTOLD },
+      )
+      return true
+    } finally {
+      this.publish({ busy: false })
     }
-    await this.wipe(undefined)
-    return true
   }
 
   /** The wipe: the session stops, Telecom is told, the foreground service stops, the key and every stored value go. Each step is tried. */
@@ -651,6 +681,8 @@ export class CallingHub {
     }
     if (alias !== undefined) await attempt('key', () => this.native.keystore.deleteKey(alias))
     await attempt('foreground', () => this.native.foreground.stop())
+    // Not a failure when it can't be done now (no network): the native side ignores every push once the pairing is gone.
+    await this.within(this.native.push.deleteToken(), LEAVE_PUSH_MS)
     await this.reports.forget()
     await attempt('store', () => this.native.secureStore.clear())
     this.times.clear()

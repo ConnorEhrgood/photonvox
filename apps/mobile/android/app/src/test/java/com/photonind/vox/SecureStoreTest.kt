@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-private class SoftKeys : KeyProvider {
+internal class SoftKeys : KeyProvider {
   var key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
   var resets = 0
   override fun key(): SecretKey = key

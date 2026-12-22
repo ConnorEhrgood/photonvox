@@ -126,7 +126,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
             <Body>Signing out erases this phone's key and settings. To use PhotonVox again, pair it with a new code.</Body>
             <View style={styles.row}>
               <Button kind="quiet" label="Cancel" style={styles.flex} onPress={() => setConfirm(false)} />
-              <Button kind="danger" label="Sign out and erase" style={styles.flex} onPress={() => void signOut()} />
+              <Button kind="danger" label={snap.busy ? 'Signing out...' : 'Sign out and erase'} disabled={snap.busy} style={styles.flex} onPress={() => void signOut()} />
             </View>
           </>
         )}

@@ -39,6 +39,16 @@ class PVPushModule(context: ReactApplicationContext) : ReactContextBaseJavaModul
     }
   }
 
+  /** Signing out: this phone's push address stops working, so nobody can wake it for the person who left. Resolves whatever happened (no network, no Firebase). */
+  @ReactMethod
+  fun deleteToken(promise: Promise) {
+    try {
+      PushBackend.deleteToken(reactApplicationContext) { promise.resolve(null) }
+    } catch (e: Exception) {
+      promise.resolve(null)
+    }
+  }
+
   // NativeEventEmitter calls these on a module it wraps; events themselves go through PVEvents.
   @ReactMethod
   fun addListener(eventName: String) {
