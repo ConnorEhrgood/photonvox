@@ -23,7 +23,7 @@ import socket
 import threading
 import uuid
 from datetime import timedelta
-from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Collection, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.engine import Engine
@@ -45,6 +45,7 @@ from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumbe
                         SpeechAudio, Tenant, utcnow)
 
 Connect = Callable[[PbxInstance], Tuple[Engine, Agent]]
+PageConnect = Callable[[PbxInstance], ContextManager[Tuple[Engine, ReadAgent]]]      # connect_monitor: how a page reads an engine
 log = logging.getLogger("photonvox.publish")
 
 

@@ -2,18 +2,31 @@
 voicemail and live view come through, a part the engine cannot give is named and the rest still shows, and the answer is cached briefly."""
 from __future__ import annotations
 
+import threading
 import time
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select, text
 
+from app import dashboard
 from app.db import SystemSession
+from app.engine import service
 from app.models import Site
 from app.routes import dashboard as route
 from app.routes import platform
 from tests.api.conftest import auth
 from tests.api.test_phone_system import FakeAgent, built, eng, ps_row   # noqa: F401 - fixtures
+
+
+def reading(connect):
+    """These tests' engine as a page reads one (service.connect_monitor's shape)."""
+    @contextmanager
+    def read(instance):
+        yield connect(instance)
+    return read
 
 
 class LiveAgent(FakeAgent):
@@ -43,7 +56,7 @@ def board(client, world, built, eng):
                        "voicemail_uuid uuid, created_epoch numeric, message_status text)"))
     agent = LiveAgent(eng)
     conn = lambda i: (eng, agent)       # noqa: E731
-    client.app.dependency_overrides[platform.get_connect] = lambda: conn
+    client.app.dependency_overrides[platform.get_page_connect] = lambda: reading(conn)
     assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
     with SystemSession() as s:
         from app.engine import service
@@ -52,6 +65,8 @@ def board(client, world, built, eng):
     assert ps.published_version == 1, ps.status
     route._cache.clear()
     route._raw.clear()
+    route._flights.clear()
+    route._engines.clear()
     return {"agent": agent, "ps": ps, "base": built, "eng": eng}
 
 
@@ -130,7 +145,6 @@ def test_without_the_live_view_or_voicemail_the_rest_still_shows(client, world, 
 
 def test_the_engine_is_read_once_per_organization_for_ten_seconds_whatever_the_site(client, world, board):
     """Audit VOX-A-4: the engine's answer is cached per organization, not per site choice, and concurrent requests share one read."""
-    import threading
     client.get(f"{board['base']}/dashboard", headers=auth("a-admin"))
     client.get(f"{board['base']}/dashboard", headers=auth("a-owner"))
     assert board["agent"].asked == 1
@@ -145,6 +159,120 @@ def test_the_engine_is_read_once_per_organization_for_ten_seconds_whatever_the_s
     for t in threads:
         t.join()
     assert board["agent"].asked == 2
+
+
+class HungAgent(LiveAgent):
+    """An engine whose agent takes the request and does not answer until told to."""
+
+    def __init__(self, eng):
+        super().__init__(eng)
+        self.reading, self.answer = threading.Event(), threading.Event()
+
+    def live(self, domain_name):
+        self.asked += 1
+        self.reading.set()
+        assert self.answer.wait(30)
+        return self.view
+
+
+@pytest.fixture()
+def hung(client, board):
+    agent = HungAgent(board["eng"])
+    client.app.dependency_overrides[platform.get_page_connect] = lambda: reading(lambda i: (board["eng"], agent))
+    yield agent
+    agent.answer.set()
+
+
+def ask(client, board, out, who="a-admin"):
+    t = threading.Thread(target=lambda: out.append(client.get(f"{board['base']}/dashboard", headers=auth(who))))
+    t.start()
+    return t
+
+
+def test_an_engine_that_hangs_answers_from_the_last_read_and_never_holds_the_others(client, world, board, hung, monkeypatch):
+    """December audit VOX-A-2: everyone who asked while the engine hung waited for it in line, each with a database connection."""
+    monkeypatch.setattr(route, "WAIT_S", 0.2)
+    out = []
+    first = ask(client, board, out)
+    assert hung.reading.wait(10)
+    began = time.monotonic()
+    r = client.get(f"{board['base']}/dashboard", headers=auth("a-owner"))                    # nothing read yet: told to come back, soon
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "engine_busy" and r.headers["retry-after"] == "10" and time.monotonic() - began < 5
+    hung.answer.set()
+    first.join(10)
+    assert out[0].status_code == 200 and client.get(f"{board['base']}/dashboard", headers=auth("a-owner")).status_code == 200
+    # Read again ten seconds later, hanging again: the last answer, at once, with the time it was read.
+    route._cache.clear()
+    at, now, raw = route._raw[world.a]
+    route._raw[world.a] = (at - route.CACHE_S, now - timedelta(seconds=10), raw)
+    hung.answer.clear()
+    hung.reading.clear()
+    second = ask(client, board, out)
+    assert hung.reading.wait(10)
+    monkeypatch.setattr(route, "WAIT_S", 30.0)
+    began = time.monotonic()
+    r = client.get(f"{board['base']}/dashboard?site=cw-main", headers=auth("a-owner"))
+    was = r.json()["as_of"]
+    assert r.status_code == 200 and was < out[0].json()["as_of"] and time.monotonic() - began < 10
+    hung.answer.set()
+    second.join(10)
+    assert out[1].status_code == 200 and out[1].json()["as_of"] > was and hung.asked == 2
+
+
+def test_no_database_connection_is_held_while_the_engine_is_read_or_waited_for(client, world, board, hung, monkeypatch):
+    from app.db import engine
+    monkeypatch.setattr(route, "WAIT_S", 1.5)
+    out = []
+    threads = [ask(client, board, out) for _ in range(6)]
+    assert hung.reading.wait(10)
+    seen = []
+    until = time.monotonic() + 1.0
+    while time.monotonic() < until and (not seen or seen[-1]):
+        seen.append(engine.pool.checkedout())
+        time.sleep(0.02)
+    assert seen[-1] == 0, seen
+    hung.answer.set()
+    for t in threads:
+        t.join(20)
+    assert {r.status_code for r in out} <= {200, 503} and any(r.status_code == 200 for r in out) and hung.asked == 1
+
+
+def test_one_engine_is_read_for_a_few_organizations_at_a_time(monkeypatch):
+    monkeypatch.setattr(route, "WAIT_S", 0.05)
+    route._raw.clear()
+    go, started = threading.Event(), threading.Semaphore(0)
+
+    def slow(_at):
+        started.release()
+        assert go.wait(10)
+        return "read"
+    threads = [threading.Thread(target=route._gathered, args=(f"org{n}", "engine-1", slow)) for n in range(route.READS_PER_ENGINE)]
+    for t in threads:
+        t.start()
+    for _ in threads:
+        assert started.acquire(timeout=10)
+    with pytest.raises(HTTPException) as e:
+        route._gathered("one more", "engine-1", slow)
+    assert e.value.status_code == 503
+    assert route._gathered("one more", "engine-2", lambda _at: "other")[1] == "other"          # another engine's organizations are not held
+    go.set()
+    for t in threads:
+        t.join(10)
+    assert route._gathered("org0", "engine-1", slow)[1] == "read" and route._engines["engine-1"].acquire(timeout=0)
+    route._raw.clear()
+
+
+def test_the_page_reads_an_engine_with_the_monitors_short_limits():
+    assert platform.get_page_connect() is service.connect_monitor
+
+
+def test_the_call_history_is_read_up_to_a_limit_the_newest_first(client, world, board, monkeypatch):
+    now = int(time.time())
+    for n, ago in enumerate((3000, 2000, 1000)):
+        _record(board["eng"], board["ps"], id=f"0b5e8c1a-0000-4000-8000-0000000000e{n}", s=now - ago)
+    monkeypatch.setattr(dashboard, "HISTORY_ROWS_MAX", 2)
+    raw = dashboard.gather(board["eng"], board["agent"], board["ps"].domain_name, str(board["ps"].domain_uuid), datetime.now(timezone.utc))
+    assert [r["id"][-2:] for r in raw.calls] == ["e2", "e1"]
 
 
 def test_nothing_published_yet(client, world, built):

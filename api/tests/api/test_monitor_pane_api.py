@@ -7,7 +7,7 @@ from the snapshot never reads the engine."""
 from __future__ import annotations
 
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import jsonschema
 import pytest
@@ -42,7 +42,7 @@ class NoEngine:
 def pane_rig(office, client, monkeypatch):
     """Cedar Works on the monitored engine, the routes reading the monitor's clock, and "Right now" from the same fake agent."""
     monkeypatch.setattr(reads, "clock", office.clock)
-    client.app.dependency_overrides[platform.get_connect] = lambda: (lambda instance: (NoEngine(), office.i1.fake))
+    client.app.dependency_overrides[platform.get_page_connect] = lambda: (lambda instance: nullcontext((NoEngine(), office.i1.fake)))
     office.client = client
     return office
 
@@ -211,7 +211,7 @@ def test_the_site_homes_card_is_the_snapshot_alone(pane_rig):
     o.run(0, 90, script)
     def refuse(_instance):
         raise AssertionError("the engine was read")
-    o.client.app.dependency_overrides[platform.get_connect] = lambda: refuse
+    o.client.app.dependency_overrides[platform.get_page_connect] = lambda: refuse
     r = o.client.get(f"/tenants/{o.world.a}/dashboard/phones?site=cw-annex", headers=auth("a-admin"))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -404,7 +404,7 @@ def test_the_snapshot_routes_never_read_the_engine(pane_rig):
     o.run(0, 30)
     def refuse(_instance):
         raise AssertionError("the engine was read")
-    o.client.app.dependency_overrides[platform.get_connect] = lambda: refuse
+    o.client.app.dependency_overrides[platform.get_page_connect] = lambda: refuse
     fresh()
     assert badge(o)["open"] == 0
     assert line(o)["summary"] == "5 of 5 phones online" and line(o, org=False)["state"] == "ok"

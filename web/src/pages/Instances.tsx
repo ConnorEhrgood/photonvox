@@ -38,7 +38,7 @@ export function InstancesPage() {
   const instances = useLoad(() => api.get<PlatformInstance[]>('/platform/instances'), [api])
   const monitor = useLoad(() => api.get<PlatformMonitor>('/platform/monitor'), [api])
   const [error, setError] = useState<string | null>(null)
-  usePolling(() => { void instances.reload(); void monitor.reload() }, REFRESH_MS)
+  usePolling(() => Promise.all([instances.reload(), monitor.reload()]), REFRESH_MS)
   const maintain = async (id: string, until: string | null) => {
     setError(null)
     try { await api.put(`/platform/instances/${id}/maintenance`, { until }); await instances.reload() } catch (e) {

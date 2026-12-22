@@ -25,6 +25,7 @@ from app.document.model import PhoneSystem as Document, ToGroup, ToMenu, ToUser,
 log = logging.getLogger("photonvox.dashboard")
 
 HISTORY_DAYS = 35
+HISTORY_ROWS_MAX = 50_000        # the newest call records a page reads: a runaway caller's million rows never fill the API's memory
 EMERGENCY = re.compile(r"^[89]?(911|933)$")
 MISSED = {"missed", "cancelled", "no_answer", "busy"}
 # Hang-up causes that say the carrier's side did not take the call (not a block of ours, not the called party's answer)
@@ -50,8 +51,10 @@ def gather(eng: Any, agent: Any, domain_name: str, domain_uuid: str, now: dateti
     try:
         with eng.connect() as c:
             raw.calls = [dict(r) for r in c.execute(text(
-                f"select {CDR_COLUMNS} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a'"),
-                {"d": domain_uuid, "s": since}).mappings()]
+                f"select {CDR_COLUMNS} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a' "
+                "order by start_epoch desc limit :n"), {"d": domain_uuid, "s": since, "n": HISTORY_ROWS_MAX}).mappings()]
+            if len(raw.calls) == HISTORY_ROWS_MAX:
+                log.warning("dashboard: %s has more than %d call records in %d days: the oldest are left out", domain_name, HISTORY_ROWS_MAX, HISTORY_DAYS)
             raw.extensions = {r["u"]: r["e"] for r in c.execute(text(
                 "select extension_uuid::text as u, extension as e from v_extensions where domain_uuid = :d"), {"d": domain_uuid}).mappings()}
     except Exception as e:  # noqa: BLE001 - the page shows what it has

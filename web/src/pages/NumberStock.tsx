@@ -33,7 +33,7 @@ export function NumberStockPage() {
   const [ordering, setOrdering] = useState<NumberSearchResult | null>(null)
   const [registering, setRegistering] = useState<string | null>(null)
   const [asking, setAsking] = useState<Ask | null>(null)
-  usePolling(() => { void numbers.reload() }, POLL_MS, !!numbers.data?.some(working))
+  usePolling(numbers.reload, POLL_MS, !!numbers.data?.some(working))
   const act = async (fn: () => Promise<unknown>) => {
     setError(null)
     try { await fn(); await numbers.reload() } catch (e) { setError(carrierError(e)) }
