@@ -40,7 +40,10 @@ services:
     logging: *logging
 
   migrate:
-    build: ./api
+    build:
+      context: ./api
+      labels:
+        org.opencontainers.image.revision: ${BUILD_SHA:-unknown}      # scripts/deploy.sh checks that every container runs the commit it sent
     image: photonvox-api:${IMAGE_TAG:-dev}
     restart: "no"
     command: ["alembic", "upgrade", "head"]

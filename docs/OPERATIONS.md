@@ -80,8 +80,9 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
 
 ## 4. Backups and restore
 
-- **The cloud's database** is in the host's nightly encrypted backup (`backup-host.sh`, `vox-db.dump.enc`), and `deploy.sh` takes one before
-  every deploy. Restoring it brings back every app device, link, pairing code and `gateway_push` row. After a restore the next push carries
+- **The cloud's database** is in the host's nightly encrypted backup (`backup-host.sh`, `vox-db.dump.enc`), and `deploy.sh` makes a sealed
+  dump of its own before every deploy (`/opt/photon/backups/vox-deploy/` on the host, the newest five; since 2026-12-22, before that it only
+  said so here). Restoring it brings back every app device, link, pairing code and `gateway_push` row. After a restore the next push carries
   `revision = max(previous + 1, unix ms)`, so the gateway takes it even though the restored rows hold an older revision (A1-PLAN D3).
 - **The engines:** `engine/live/backup_engine.sh` (sealed to the suite's certificate) and the proposed nightly cron (DEPLOY.md step 18). The
   `apps` profile's rows are in FusionPBX's database, so an engine backup carries them; `apps-profile.sh` keeps its own JSON backup of what it

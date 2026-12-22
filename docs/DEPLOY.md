@@ -1479,9 +1479,18 @@ ssh prod '/opt/photon/photonboard/scripts/backup-host.sh && ls -l "$(ls -1d /opt
 once DNS points at the host (step 1 of the go-ahead list before any of this).
 
 **Later deploys:** `scripts/deploy.sh` alone (a clean tree; the host gets exactly the commit; `.env` never overwritten or deleted;
-migrations run in the one-shot `migrate` service before the API and worker start; the proxy is not touched).
+migrations run in the one-shot `migrate` service before the API and worker start; the proxy is not touched). Since 2026-12-22 (December audit,
+OPS-5) it first makes a sealed dump of the database (`/opt/photon/backups/vox-deploy/`, the newest five) and keeps the images that run as
+`photonvox-api:previous` and `photonvox-web:previous`; it stops at the first failure and says `deployed <sha>` only when every container runs
+that commit and the site answers. Its last line is the thing to look at: anything but `deployed <sha>` is not deployed. **The first deploy with
+this script** finds images without a commit label: the dump is then named `…-unknown`, and that is fine.
 
-**Rollback:** the previous commit with `scripts/deploy.sh`. To take PhotonVox off the host entirely: remove `vox.caddy`, validate and reload
+**Rollback:** the images that ran before, which `deploy.sh` prints when a check fails:
+`ssh prod "cd /opt/photon/vox && IMAGE_TAG=previous docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps api worker monitor web"`.
+It leaves out `migrate`, which would fail on migrations the old commit does not know; the old code runs on them as long as they only added
+things. *(Tested against fakes, not on a real host.)* The previous commit with `scripts/deploy.sh` works only when no migration came in between.
+When a migration changed data, the database has to go back too: the dump in `/opt/photon/backups/vox-deploy/`, restored as below (it needs the
+backup key, which is Connor's). To take PhotonVox off the host entirely: remove `vox.caddy`, validate and reload
 Caddy, `docker network disconnect vox-edge photonboard-proxy-1`, `docker compose -f docker-compose.yml -f docker-compose.prod.yml down` (the
 volume stays until it is removed on purpose).
 

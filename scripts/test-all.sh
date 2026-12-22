@@ -17,6 +17,7 @@ PY=${PHOTONVOX_VENV:-$HOME/.venvs/photonvox}/bin/python
 
 step "inventory: parsers"; scripts/inventory/tests/test_parsers.sh
 step "scripts: the LXC 800 guards (no host reached)"; scripts/tests/test_lxc800_guards.sh
+step "scripts: deploy.sh against fakes (no host reached)"; scripts/tests/test_deploy.sh
 step "api: pure-logic tests (no database)"; (cd api && "$PY" -m pytest tests/unit -p no:warnings -p no:cacheprovider -q 2>&1 | tail -3)
 step "agent and simulator"; (cd agent && "$PY" -m pytest tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1); "$PY" -m pytest sim/tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1
 step "engine: A1's scripts against a fake engine (bash -n, the renders, the SQL on a throwaway PostgreSQL, the gateway's installer, the harness)"; "$PY" -m pytest engine/tests -p no:warnings -p no:cacheprovider -q 2>&1 | tail -1
