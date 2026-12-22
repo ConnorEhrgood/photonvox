@@ -70,6 +70,12 @@ Dropped from revision 1 (no longer decisions now): Telnyx as the second carrier 
 R3 items (texting, chat, B2 bucket for recordings), which keep their design in §18 and come back as decisions before their release. Revision 1's
 "white-label mobile softphone first" is replaced by the PhotonVox app (decisions 20–28).
 
+### Proposed, not decided (waiting for Connor)
+
+| # | Proposal | Why | § |
+|---|---|---|---|
+| 36 | **A SIP edge in front of the instances** (proposed 2026-12-12): a pair of SIP proxies (Kamailio or OpenSIPS; a media relay with them if the engines are to leave the public internet). Desk phones, customers' own PBXs on PhotonVox Trunking and the upstreams connect to the edge, and it routes each SIP domain and number to the instance that holds it. **Built when phone systems first live on two instances or move between them, or when the first customer PBX connects to PhotonVox Trunking, whichever comes first; not before.** Until then nothing new runs, and Steps 2 and 5 are built so a phone's address can later come from the edge. Would replace "Kamailio only at Stage 3" (§16); decision 21 (no separate SBC for the app) stands | Today each instance is its own edge, so every move, rebuild or upgrade done by moving means repointing phones and moving numbers at HTC one by one; a customer's own PBX should not connect straight to FusionPBX; FreeSWITCH is the fragile part and faces the internet directly | 16a |
+
 ---
 
 ## Terms (what the integrator sees, and what the code calls it)
@@ -744,7 +750,7 @@ procedure for lawful requests; RLS, tenant-isolation tests on every route, criti
 
 - **Stages** (the suite's): Stage 1 now (backups of each instance's database, configuration and voicemail; a rebuild drilled on staging;
   phones on names); Stage 2 in R2 (warm standby at DC10); Stage 3 (active/active with Kamailio in front of live instances) only when a
-  contract needs it.
+  contract needs it. *(§16a proposes a SIP edge in front of the instances earlier than Stage 3; not decided.)*
 - **Before the standby exists, a colo outage stops calls** for phone systems on instance A. The only mitigation before then is at the
   upstream: per-number failover destinations, if HTC offers them (§22). The colo's own single points (one cable, one router, one HTC switch;
   suite OPERATIONS §5.5) make the standby PhotonVox's most important R2 item.
@@ -758,6 +764,77 @@ procedure for lawful requests; RLS, tenant-isolation tests on every route, criti
 - **ASN plan** (suite OPERATIONS §5.6, pending ARIN): SIP and RTP stay unicast per instance with SIP's own failover; Photon's own addresses
   would make upstream allowlists and customers' firewall rules permanent and allow peering with HTC and Prizm; the /24 cannot be split between
   sites, so per-site IPv4 waits for the network design. PhotonVox depends on none of it.
+
+---
+
+## 16a. A SIP edge in front of the instances (proposed 2026-12-12, not decided)
+
+**Proposal 36.** Nothing here is built or scheduled, and §16 stands until Connor decides.
+
+### Today
+
+Each instance is its own edge. Desk phones register straight to its FreeSWITCH over the internet (HUEPC's seven, mostly UDP: §17a), HTC
+delivers each number to the instance that holds it (§9), and the engine's own iptables, fail2ban and FusionPBX's event guard are the only
+protection (§17a). With one instance and one customer that is proportionate: an edge would fix nothing that Step 2 does not.
+
+### What the edge would be
+
+- **A pair of small SIP proxies** (Kamailio or OpenSIPS: open source, no per-session fee), not a commercial SBC. One in the colo; the second
+  at DC10 once there is an instance there. A media relay (rtpengine) joins them only if the engines are to leave the public internet;
+  otherwise the edge carries signaling and FreeSWITCH keeps the media, as now. (CT 601 "kamailio" on `py` is a stopped, unused container,
+  §17a; whether anything in it is worth keeping is not known.)
+- **Phones** reach it by name: each phone system's GDMS SIP server lists the edge's names as outbound proxies in place of the instance's
+  (§12). HUEPC's phones already point at a name (`huepc.pbx-pa.photoninfra.xyz`), so putting them behind the edge is a DNS change or one
+  GDMS push, not a visit.
+- **Routing** by SIP domain (phones, trunk customers) and by number (upstreams) to the instance that holds the phone system. PhotonVox
+  writes that table from placement (§5), through an agent with fixed operations as on the engines.
+- **Upstreams connect to the edge**, not to each instance: one HTC trunk however many instances there are.
+- **Customers' own PBXs on PhotonVox Trunking** (PRICING.md) end on the edge, which holds their channel and call-rate limits and cleans up
+  their headers. They never register to FusionPBX directly.
+- **The edge takes the internet's noise** (scanners, floods, malformed requests), and an engine can be restarted, rebuilt or replaced behind
+  it.
+- **The engines stay as they are**: FusionPBX remains the registrar and does every call feature (the edge passes registrations through with
+  a Path header), so nothing in §5 or §8 changes. Starting point for the spike, not a finding.
+
+### What it would not do
+
+- **It is not redundancy by itself.** One edge is a new single point; it has to be a pair, and phones still need two names to reach the
+  surviving one. What it gains is that a proxy pair is far simpler to keep running than a pair of FusionPBX instances.
+- It does not replace the standby (decision 19) or the backups (Stage 1), and active/active (Stage 3) needs more than an edge.
+- It does not change the app: decision 21 stands, and the gateway with FreeSWITCH's WebRTC profile stays the apps' edge.
+
+### When
+
+Whichever comes first:
+
+1. **Phone systems live on two instances, or move between them**: a second active instance (decision 3), the rebuilt instance A that
+   replaces LXC 600 (§16), or a FusionPBX upgrade done by building a new instance and moving phone systems to it instead of upgrading in
+   place.
+2. **The first customer PBX connects to PhotonVox Trunking.**
+
+The DC10 standby alone (one active instance and its standby) does not need it: phones on names cover that case. Why earlier than Stage 3:
+without the edge, each case under 1 is §17.9's procedure (repoint phones by a GDMS push, move numbers at HTC one by one or keep an
+inter-instance trunk); with it, each is a change to the edge's routing table that neither the phones nor HTC notice.
+
+### What changes now, if accepted
+
+Nothing new runs. Three things in Steps 2 and 5 assume the engine sees each phone's real address; behind an edge it would see the edge's.
+
+| Feature | Behind an edge | Rule from now |
+|---|---|---|
+| Registration limits by a site's address (§15) | FreeSWITCH would compare the edge's address, not the phone's | Generated so the address can come from a header the engine trusts only from the edge (FreeSWITCH's proxy ACL and `X-AUTH-IP`; to prove on staging before anything relies on it) |
+| fail2ban and FusionPBX's event guard (§17a) | A ban would block the edge, and every phone behind it | The edge's addresses are exempt on the engine by construction; banning moves to the edge |
+| Moved-phone detection (§11) and the pane's public address (§14) | Every phone would show the edge's address | PhotonVox takes a phone's address from one place (vox-agent's registration report), never from FusionPBX's columns directly, so its source can change |
+
+Phones and trunks stay on names, never addresses (decision 19). If Photon's own addresses arrive (§16's ASN plan), the edge is where they
+would go: the addresses upstreams and customers' firewalls allow.
+
+### Open (for the design, if accepted)
+
+- Kamailio or OpenSIPS, and signaling only or with the media relay: a spike on staging.
+- Where SIP over TLS ends (the edge would hold the certificates for the SIP names).
+- Whether the on-net HTC trunk (§9) passes through the colo's edge or stays direct to instance A while there is one instance.
+- HTC delivering to the edge's pair of addresses: question 7a (§22).
 
 ---
 
@@ -1344,6 +1421,8 @@ and application ids under Photon's reverse domain (`com.photonind.vox`). Repo `p
    address (email or portal) Hickory wants requests sent to, its usual turnaround, whether it can check an address against the 911 database
    before use (MSAG), 933 support, and how 911 will be routed after HTC's softswitch moves to Ashburn.
 7. CNAM (caller-ID name) updates; per-number failover destinations; delivering to two addresses (an instance and its standby).
+7a. For proposal 36 (§16a): can HTC deliver all of Photon's numbers to one pair of addresses (the edge in the colo and at DC10) instead of
+    per instance, and accept Photon's calls from that pair?
 8. Texting (R3): does HTC offer SMS/MMS and 10DLC registration?
 
 **The live system**: question 9 is **answered by the inventory of 2026-11-13 (§17a)**. Still open from it: how the phones are provisioned (by
