@@ -360,10 +360,15 @@ func (e *Engine) remoteReoffer(c *call, r *sipua.Request) {
 		r.Respond(488, "Not Acceptable Here")
 		return
 	}
+	answer, perrr := e.deviceSDP(s, c.id, res.SDP)
+	if perrr != nil {
+		r.Respond(488, "Not Acceptable Here")
+		return
+	}
 	e.mu.Lock()
-	c.local = []byte(res.SDP)
+	c.local = answer
 	e.mu.Unlock()
-	r.RespondSDP([]byte(res.SDP))
+	r.RespondSDP(answer)
 }
 
 // transferNotify reports a REFER's NOTIFY sipfrag as transfer_progress, and hands a final one (or the end of the subscription without one)

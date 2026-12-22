@@ -23,7 +23,11 @@ func (e *Engine) Handle(ctx context.Context, s *session.Session, m protocol.Mess
 	case protocol.Pickup:
 		return e.pickup(ctx, s, b)
 	case protocol.Answer:
-		return e.settle(s, b.CallID, decision{answer: true, sdp: []byte(b.SDP)})
+		answer, perrr := e.deviceSDP(s, b.CallID, b.SDP)
+		if perrr != nil {
+			return nil, perrr
+		}
+		return e.settle(s, b.CallID, decision{answer: true, sdp: answer})
 	case protocol.Decline:
 		code, reason := 603, "Decline"
 		if b.Reason == "busy" {
@@ -72,15 +76,16 @@ func (e *Engine) Urgent(s *session.Session, m protocol.Message) bool {
 
 // dial places a device's outgoing call (docs/A1-PLAN.md §10.6 "Outgoing call"): the ack is {} once the INVITE is on its way; progress,
 // answered or bye follow. A call_id the device already holds is acked again without a second INVITE (a resent call).
-func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protocol.AckResult, *protocol.Error) {
+func (e *Engine) dial(s *session.Session, callID, to string, text string) (protocol.AckResult, *protocol.Error) {
 	if s.Revoked() {
 		return nil, perr(protocol.ErrNotAllowed, "This device was signed out; only its emergency call goes on.")
 	}
 	if !reTo.MatchString(to) {
 		return nil, perr(protocol.ErrBadRequest, "The number is not one the gateway dials.")
 	}
-	if _, ok := validSDP([]byte(sdp)); !ok {
-		return nil, perr(protocol.ErrBadRequest, "The offer is not an SDP.")
+	offer, perrr := e.deviceSDP(s, callID, text)
+	if perrr != nil {
+		return nil, perrr
 	}
 	now := e.now()
 	e.mu.Lock()
@@ -121,7 +126,7 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 		return nil, perr(code, detail)
 	}
 	c := newCall(callID, dev, s.Org(), false)
-	c.state, c.emergency, c.local = stateSetup, e.d.Limits.Emergency().Kept(to), []byte(sdp)
+	c.state, c.emergency, c.local = stateSetup, e.d.Limits.Emergency().Kept(to), offer
 	e.mu.Lock()
 	if dev.calls[callID] != nil {
 		e.mu.Unlock()
@@ -138,7 +143,7 @@ func (e *Engine) dial(s *session.Session, callID, to string, sdp string) (protoc
 	e.mu.Unlock()
 	e.logCall("calling", "call_started", c, "to", to, "emergency", c.emergency)
 	go e.place(c, sipua.InviteParams{Domain: v.Domain, Extension: v.Line.Extension, Password: v.Line.Credential.Reveal(), To: to,
-		Contact: sipua.ContactUser(s.Device()), SDP: []byte(sdp)})
+		Contact: sipua.ContactUser(s.Device()), SDP: offer})
 	return nil, nil
 }
 

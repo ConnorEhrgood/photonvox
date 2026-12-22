@@ -15,6 +15,8 @@ export class FakePeer implements Peer {
   closed = false
   /** It offered without the microphone (OfferOptions), so it never asks for it again. */
   receiveOnly = false
+  /** What it calls its SDP: a canned word for the engine's tests; e2e.gateway.test.ts sets one the real gateway takes. */
+  sdp: (kind: 'offer' | 'answer', n: number) => string = (kind, n) => `v=0 ${kind} ${n}`
   private state: ((s: PeerState) => void) | undefined
   private local = ''
   private n = 0
@@ -32,7 +34,7 @@ export class FakePeer implements Peer {
     if (o?.microphone === false) this.receiveOnly = true
     else if (!this.receiveOnly) this.check('microphone')
     this.check('offer')
-    this.local = `v=0 offer ${++this.n}`
+    this.local = this.sdp('offer', ++this.n)
     return this.local
   }
 
@@ -40,7 +42,7 @@ export class FakePeer implements Peer {
     this.log.push('answer')
     if (!this.receiveOnly) this.check('microphone')
     this.check('answer')
-    this.local = `v=0 answer ${++this.n}`
+    this.local = this.sdp('answer', ++this.n)
     return this.local
   }
 

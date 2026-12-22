@@ -150,7 +150,7 @@ characters.
 | `sig` | ECDSA P-256 over SHA-256 as IEEE P1363 `r‖s` (64 bytes) in canonical base64url (86 characters, the last one of `AQgw`). **DER is refused** by the form alone |
 | `to` (and a blind transfer's target) | `^\+?[0-9*#]{1,32}$`: never a SIP URI, so a device cannot name a domain or a header |
 | `digits` | `^[0-9*#A-D]{1,32}$` |
-| `sdp` | at most 16,384 characters, starting with `v=0`; full offers and answers (non-trickle ICE) |
+| `sdp` | at most 16,384 characters, starting with `v=0`; full offers and answers (non-trickle ICE). A device's must be one `m=audio` line over `UDP/TLS/RTP/SAVPF` with a fingerprint, ICE credentials and a known codec, without `a=crypto` or any other media line; else `bad_request`. The gateway hands FreeSWITCH its own rebuilt copy and leaves out lines it does not know (December audit, VOX-B-7; what every WebRTC app sends passes) |
 | `slot` | `^[0-9]{1,4}$`: the slot's digits. FusionPBX 5.5.12's valet slots are `*5901`–`*5999` (SPIKES §2e), so slot `5901` is dialed as `*5901` |
 | `extension` | `^[1-8][0-9]{1,4}$`; `user` is the document's user key, `^[a-z0-9][a-z0-9_-]{0,39}$`; `name` the document's label |
 | `app_version` | `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$` |

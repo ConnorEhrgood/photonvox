@@ -13,7 +13,8 @@ cd "$(dirname "$0")/.."
 # internal/calls, which a per-package profile does not count, so it is not a target).
 # A3 (push): the push interface and the FCM sender (account, JWT, access token, retries) are pure logic over a fake server, so each is held to 100.0%.
 TARGETS=(internal/devauth internal/registry internal/limits internal/session/revoke.go internal/presence/derive.go internal/presence/presence.go
-         internal/push internal/push/fcm)
+         internal/push internal/push/fcm internal/sdp)
+# The December audit (VOX-B-7) added the check of a device's SDP, which stands between the internet and FreeSWITCH's parser.
 # P0 shipped this gate before the code, allowing a target to be missing while internal/ held only P0's and P1's packages. P5 built every
 # target, so none may be missing now (ALLOW_MISSING=0): code moved or built under another name (internal/limit, or
 # internal/session/revocation.go) fails the gate instead of being skipped.

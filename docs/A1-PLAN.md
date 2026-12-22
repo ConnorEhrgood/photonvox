@@ -1787,7 +1787,7 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 - **Refusals:** a 403 on REGISTER marks the line `unavailable` (`credential_refused`). It is counted and retried after 5 minutes.
 - **Fallback:** if L1 shows FreeSWITCH does not fork correctly to several contacts over one connection, `sipua` switches to one WS connection per device. Callers do not see the difference.
 - **Pinning:** every in-dialog request goes over the gateway's own connection, rewriting FreeSWITCH's UDP Contact as the spike's `pin()` does (SPIKES §2b).
-- **Outgoing INVITEs are built from fixed fields only:** Request-URI `sip:<to>@<device's domain>`, From the line, Contact the device, the device's SDP. No device-supplied header is ever copied. Caller ID, `toll_allow`, call classes, the block route and 911 routing all come from FreeSWITCH's own rules for the authenticated extension.
+- **Outgoing INVITEs are built from fixed fields only:** Request-URI `sip:<to>@<device's domain>`, From the line, Contact the device, the device's SDP as the gateway rebuilt it. No device-supplied header is ever copied. *(2026-12-22, December audit VOX-B-7: `internal/sdp` checks and rebuilds every offer and answer of a device: `call`, `pickup`, `answer`, `reoffer` and the ack of a remote re-offer. Before, the text passed through, so a signed-in app could hand FreeSWITCH what crashes its parser. A refusal is `bad_request` and the log event `sdp_refused` with a reason word.)* Caller ID, `toll_allow`, call classes, the block route and 911 routing all come from FreeSWITCH's own rules for the authenticated extension.
 
 ### 10.6 Calls
 

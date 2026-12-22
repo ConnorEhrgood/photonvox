@@ -17,6 +17,12 @@ import { wsTransport } from '../../src/web/wsTransport'
 import { FakeMedia } from '../fakePeer'
 import { bytes, vectors } from '../vectors'
 
+/** An SDP of the form a browser makes: the gateway checks it and hands FreeSWITCH its own copy (contract §5 `sdp`; VOX-B-7). */
+const browserSdp = (): string =>
+  ['v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:abcd',
+    'a=ice-pwd:0123456789abcdefghijkl', `a=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}`, 'a=setup:actpass', 'a=sendrecv',
+    'a=rtpmap:111 opus/48000/2', ''].join('\r\n')
+
 async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void> {
   const end = Date.now() + ms
   while (!ok()) {
@@ -37,7 +43,9 @@ describe('against vox-gateway-testbed', () => {
       publicKey: await crypto.subtle.importKey('spki', Uint8Array.from(bytes(k.spki)), KEY, true, ['verify']),
     })
     const client = new SignalingClient({ transport: wsTransport(), url, deviceId, signer, platform: 'browser', appVersion: VERSION, clock: systemClock })
-    const engine = new CallingEngine({ client, media: new FakeMedia(), clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE, route: { emergency: COMMON_EMERGENCY, outsidePrefixes: [] } })
+    const media = new FakeMedia()
+    media.prepare = (p) => { p.sdp = browserSdp }
+    const engine = new CallingEngine({ client, media, clock: systemClock, uuid: randomUuid, device: BROWSER_DEVICE, route: { emergency: COMMON_EMERGENCY, outsidePrefixes: [] } })
     return { client, engine }
   }
 

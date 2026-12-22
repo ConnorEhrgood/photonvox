@@ -28,20 +28,21 @@ import (
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
 )
 
-// SDP is the fake device's SDP (an offer in call and reoffer, an answer in answer), with its own canaries for the log sweep.
+// SDP is the fake device's SDP (an offer in call and reoffer, an answer in answer), with its own canaries for the log sweep. It has the
+// form a real app's has, so it passes the gateway's check (package sdp), which hands the canaries on to fakefs.
 func SDP(direction string) string {
 	if direction == "" {
 		direction = "sendrecv"
 	}
 	return "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n" +
 		"a=rtpmap:111 opus/48000/2\r\na=fingerprint:sha-256 " + FingerprintCanary + "\r\na=setup:actpass\r\na=ice-ufrag:devufrag\r\n" +
-		"a=ice-pwd:" + IcePwdCanary + "\r\na=candidate:2 1 udp 2122260223 192.168.1.20 50000 typ host " + CandidateCanary + "\r\na=" +
+		"a=ice-pwd:" + IcePwdCanary + "\r\na=candidate:" + CandidateCanary + " 1 udp 2122260223 192.168.1.20 50000 typ host\r\na=" +
 		direction + "\r\n"
 }
 
 // The fake device's SDP canaries.
 const (
-	FingerprintCanary = "DE:VI:CE:CA:NA:RY:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+	FingerprintCanary = "DE:F1:CE:CA:FA:12:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
 	CandidateCanary   = "devicecandidatecanary"
 	IcePwdCanary      = "deviceicepwdcanary000000"
 )
