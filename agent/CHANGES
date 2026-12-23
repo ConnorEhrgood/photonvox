@@ -15,6 +15,9 @@ checked", never "up", for a gateway whose state is NOREG).
   and say nothing else, so PhotonVox can see that a phone has moved without being told anybody's address. Made with a key of this engine's own,
   in VOX_AGENT_STATE/place.key, which the agent makes the first time; null when it cannot. Another engine, or this one after it lost its state,
   gives other digits for the same place: when every phone of a site has "moved" at once, nobody has.
+- A request signed before the agent started is refused (November audit VOX-B-11: the list of used requests is in memory, so a restart allowed
+  one captured request again for up to five minutes). A caller whose clock runs behind this host's by some seconds gets a 401 for as many
+  seconds after a restart, never later.
 
 0.6.0 (2026-12-20; on the live engine since that day)
 Who is parked (the gateway's parked_party, contract/calling/v1). Every field 0.5.0 sent is still sent, with the same meaning; nothing is

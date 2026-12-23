@@ -356,6 +356,27 @@ def test_the_replay_window_forgets_old_signatures():
     assert r.first("b", 1000 + 2 * va.SKEW_S + 1) and r.first("a", 1000 + 2 * va.SKEW_S + 1)
 
 
+def test_a_request_from_before_a_restart_is_refused_by_the_new_process():
+    """The list of used requests is in memory: without this a captured request worked again after a restart (November audit VOX-B-11)."""
+    now = 1_800_000_000.9
+    sig = va.sign(SECRET, "POST", "/v1/live", b"{}", int(now))
+    check = lambda replay, s: va.verify(SECRET, s, "POST", "/v1/live", b"{}", replay, now + 3)  # noqa: E731
+    before = va.Replay(now - 100)
+    assert check(before, sig) and not check(before, sig)
+    after = va.Replay(now + 2)
+    assert not check(after, sig)
+    assert check(after, va.sign(SECRET, "POST", "/v1/live", b"{}", int(now + 2)))        # the second it started in: a fresh request passes
+
+
+def test_the_server_starts_with_the_time_it_started(monkeypatch):
+    made = []
+    monkeypatch.setattr(va, "Replay", lambda *a: made.append(a) or "replay")
+    monkeypatch.setattr(va, "Server", lambda bind, handler: "server")
+    t = time.time()
+    assert va.serve(va.Config({"VOX_AGENT_SECRET": SECRET, "VOX_AGENT_ESL_PASSWORD": "pw"})) == "server"
+    assert len(made) == 1 and t <= made[0][0] <= time.time()
+
+
 def test_configuration(tmp_path):
     with pytest.raises(SystemExit):
         va.Config({"VOX_AGENT_SECRET": "short"})

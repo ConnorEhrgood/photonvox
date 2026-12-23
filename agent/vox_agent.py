@@ -768,9 +768,11 @@ def sign(secret: str, method: str, path: str, body: bytes, t: Optional[int] = No
 
 
 class Replay:
-    """Signatures seen in the last window: a captured request cannot be sent again."""
+    """Signatures seen in the last window: a captured request cannot be sent again. The list is in memory, so what was signed before this process
+    started (`since`) is refused as well: the process before may have taken it already."""
 
-    def __init__(self) -> None:
+    def __init__(self, since: float = 0) -> None:
+        self.since = int(since)
         self.seen: Dict[str, float] = {}
         self.lock = threading.Lock()
 
@@ -808,7 +810,7 @@ def verify(secret: str, header: str, method: str, path: str, body: bytes, replay
         return False
     t, nonce, given = found
     want = sign(secret, method, path, body, t, nonce).split("v1=", 1)[1]
-    return hmac.compare_digest(want, given) and replay.first(nonce, now)
+    return hmac.compare_digest(want, given) and t >= replay.since and replay.first(nonce, now)
 
 
 def client(cfg: Config, header: str, method: str, path: str, body: bytes, replay: Replay, now: Optional[float] = None) -> Optional[str]:
@@ -907,7 +909,7 @@ class Server(ThreadingHTTPServer):
 
 
 def serve(cfg: Config) -> ThreadingHTTPServer:
-    return Server(cfg.bind, make_handler(cfg, Replay()))
+    return Server(cfg.bind, make_handler(cfg, Replay(time.time())))
 
 
 if __name__ == "__main__":  # pragma: no cover
