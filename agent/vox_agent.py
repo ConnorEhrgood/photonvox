@@ -520,13 +520,18 @@ def _reaches(root: "ET.Element") -> Dict[str, Dict[str, Any]]:
     UP for a trunk that signs in by address, whether the carrier answers or not: FreeSWITCH has asked nobody. So, by gateway id:
       registers   it signs in to the carrier (its state is not NOREG); pings  FreeSWITCH asks the carrier regularly (SIP OPTIONS)
       checked_by  "registration", "ping", "probe" (its probe gateway pings the same place), or None: nothing asks the carrier anything
-      reach       "up", "down", or "not_checked": never "up" when nothing was asked. A gateway FreeSWITCH holds DOWN is down whatever checks
-                  it: FreeSWITCH then refuses every call through it by itself (mod_sofia.c, GATEWAY_DOWN)
+      reach       "up", "down", or "not_checked": never "up" when nothing was asked, or nothing has answered yet: for the first minute after
+                  FreeSWITCH started or read the gateway, a pinged one is UP with no answer behind it (`pingcount` 0; sofia.c). A gateway
+                  FreeSWITCH holds DOWN is down whatever checks it: FreeSWITCH then refuses every call through it by itself (mod_sofia.c,
+                  GATEWAY_DOWN)
     Probes themselves are left out."""
     seen: Dict[str, Tuple[bool, bool, bool]] = {}
+    unanswered = set()
     for g in root.iter("gateway"):
-        state, up = (g.findtext("state") or "").upper(), (g.findtext("status") or "").upper() != "DOWN"
-        seen[g.findtext("name") or ""] = (state != "NOREG", (_num(int, g.findtext("pingfreq")) or 0) > 0, up and state not in GATEWAY_DOWN)
+        name, state, up = g.findtext("name") or "", (g.findtext("state") or "").upper(), (g.findtext("status") or "").upper() != "DOWN"
+        seen[name] = (state != "NOREG", (_num(int, g.findtext("pingfreq")) or 0) > 0, up and state not in GATEWAY_DOWN)
+        if _num(int, g.findtext("pingcount")) == 0:
+            unanswered.add(name)
     probes = {probe_id(name) for name in seen if name} & set(seen) - {""}
     out: Dict[str, Dict[str, Any]] = {}
     for name, (registers, pings, up) in seen.items():
@@ -535,7 +540,8 @@ def _reaches(root: "ET.Element") -> Dict[str, Dict[str, Any]]:
         by = "registration" if registers else "ping" if pings else "probe" if probe_id(name) in probes else None
         if by == "probe":
             up = up and seen[probe_id(name)][2]
-        out[name] = {"registers": registers, "pings": pings, "checked_by": by, "reach": "down" if not up else "not_checked" if by is None else "up"}
+        open_question = by is None or by != "registration" and (probe_id(name) if by == "probe" else name) in unanswered
+        out[name] = {"registers": registers, "pings": pings, "checked_by": by, "reach": "down" if not up else "not_checked" if open_question else "up"}
     return out
 
 

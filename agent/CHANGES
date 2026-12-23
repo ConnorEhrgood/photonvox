@@ -7,7 +7,8 @@ setting or environment line is added. An older PhotonVox ignores the new fields;
 checked", never "up", for a gateway whose state is NOREG).
 - `status` and `live`: each gateway gains `reach` ("up", "down" or "not_checked"), `checked_by` ("registration", "ping", "probe" or null),
   `registers` and `pings`. A trunk that signs in by address has state NOREG and status UP whether the carrier answers or not, because
-  FreeSWITCH asks nobody; until now that read as up. `status` runs one more command (`sofia xmlstatus gateway`, as `live` does; its login
+  FreeSWITCH asks nobody; until now that read as up. A pinged one nobody has answered yet (about the first minute after a start) is
+  "not_checked" too. `status` runs one more command (`sofia xmlstatus gateway`, as `live` does; its login
   fields are never read).
 - A gateway's probe (engine/live/gateway-probe.sh: a second gateway to the same place, with FreeSWITCH's ping on, that no dial plan uses) is not
   listed. Its answer is the probed gateway's `reach`, with `checked_by: "probe"`. Its id is uuid5(<the gateway's id>, "photonvox-probe").

@@ -62,6 +62,10 @@ def test_the_probe_asks_beside_the_trunk_and_never_touches_it(box):
     assert vox_agent._reaches(ET.fromstring(xml)) == {TRUNK: {"registers": False, "pings": False, "checked_by": "probe", "reach": "up"}}
     r = box.box("gateway-probe.sh", "apply", "htc", "--target", "vox-staging")
     assert r.returncode == 0 and "there already" in r.stdout and rows(box) == after
+    # A run cut off between the row and the rescan: the next one finishes it.
+    box.change(loaded=[g for g in box.state()["loaded"] if g["uuid"] != PROBE])
+    r = box.box("gateway-probe.sh", "apply", "htc", "--target", "vox-staging")
+    assert r.returncode == 0 and "the carrier ANSWERS" in r.stdout and len(box.state()["rescans"]) == 2 and rows(box) == after, r.stdout + r.stderr
     r = box.box("gateway-probe.sh", "undo", "htc", "--target", "vox-staging")
     assert r.returncode == 0 and "removed: 1 row" in r.stdout and "probe: none" in r.stdout and rows(box) == before
 

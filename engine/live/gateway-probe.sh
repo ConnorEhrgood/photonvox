@@ -62,10 +62,12 @@ case "$CMD" in
   check) show ;;
   apply)
     [ "$REGISTERS" != true ] || { echo "STOP: $NAME registers with its carrier: its own state already says whether the carrier answers" >&2; exit 1; }
-    [ "$(q -c "select count(*) from v_gateways where gateway_uuid = '$PID'")" = 0 ] || { echo "the probe is there already"; show; exit 0; }
+    there=$(q -c "select count(*) from v_gateways where gateway_uuid = '$PID'")
+    [ "$there" = 0 ] || [ "$(facts "$PID")" = absent ] || { echo "the probe is there already"; show; exit 0; }
     quiet; BEFORE=$(facts "$GID")
-    # The trunk's own row, copied in the database (its login never leaves it), with another id and name, and the ping.
-    q > /dev/null <<SQL
+    # The trunk's own row, copied in the database (its login never leaves it), with another id and name, and the ping. A run that ended before
+    # its rescan left the row and no probe: then only the rescan is missing.
+    [ "$there" != 0 ] || q > /dev/null <<SQL
 begin;
 create temp table probe on commit drop as select * from v_gateways where gateway_uuid = '$GID';
 update probe set gateway_uuid = '$PID', gateway = '$NAME-probe', register = false, ping = '30', ping_min = '1', ping_max = '3', description = '$MARK', insert_date = now();

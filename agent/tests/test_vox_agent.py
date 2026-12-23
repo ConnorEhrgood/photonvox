@@ -447,9 +447,10 @@ def test_live_reads_one_domains_phones_and_calls_and_every_gateways_health_witho
         assert call(agent, "POST", "/v1/live", bad)[0] == 400
 
 
-def _gw(name, state="NOREG", status="UP", freq=0):
+def _gw(name, state="NOREG", status="UP", freq=0, count=None):
+    count = count if count is not None else 1 if freq and status == "UP" else 0
     return (f"<gateway><name>{name}</name><profile>htc</profile><password>canary</password><proxy>sip:203.0.113.5</proxy>"
-            f"<pingfreq>{freq}</pingfreq><state>{state}</state><status>{status}</status></gateway>")
+            f"<pingfreq>{freq}</pingfreq><pingcount>{count}</pingcount><state>{state}</state><status>{status}</status></gateway>")
 
 
 def test_a_phones_place_is_the_same_until_it_moves_and_never_its_address(agent, monkeypatch):
@@ -493,6 +494,10 @@ def test_a_trunk_nobody_asks_is_not_checked_never_up(agent, monkeypatch):
         ([_gw(UUID1), _gw(probe, freq=30)], ("probe", "up")),
         ([_gw(UUID1), _gw(probe, status="DOWN", freq=30)], ("probe", "down")),
         ([_gw(probe, status="DOWN", freq=30), _gw(UUID1)], ("probe", "down")),
+        # FreeSWITCH has just started: a pinged gateway is UP until its first question has gone unanswered, about a minute later
+        ([_gw(UUID1), _gw(probe, freq=30, count=0)], ("probe", "not_checked")),
+        ([_gw(UUID1, freq=30, count=0)], ("ping", "not_checked")),
+        ([_gw(UUID1, "REGED", freq=30, count=0)], ("registration", "up")),
     ]:
         monkeypatch.setitem(REPLIES, "sofia xmlstatus gateway", "<gateways>" + "".join(rows) + "</gateways>")
         listing = "Profile::Gateway-Name\tData\tState\n" + "".join(f"htc::{g}\tsip:x\tNOREG\n" for g in ([UUID1, probe] if len(rows) == 2 else [UUID1]))
