@@ -123,7 +123,7 @@ export function UsersPage() {
       {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
       {ps.data && users.length === 0 && (
         <div className="ph-empty">
-          <p>No users yet. {canBuild ? 'Add the first one, or import several at once: type them in a table, or paste rows from a spreadsheet.' : 'Someone who can build the phone system adds them.'}</p>
+          <p>No users yet. {canBuild ? 'Add the first one, or import them by pasting rows from a spreadsheet.' : 'Someone who can build the phone system adds them.'}</p>
           {canBuild && <button className="ph-btn" disabled={uc.working} onClick={() => open(() => setAdding(true))}>Add user</button>}
         </div>
       )}
@@ -240,7 +240,7 @@ function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[
       <div className="pv-row">
         {sites.length > 1 && (
           <div className="ph-field">
-            <label htmlFor="pv-import-site">Site, unless a row says another</label>
+            <label htmlFor="pv-import-site">Default site</label>
             <select id="pv-import-site" className="ph-input" value={site} onChange={(e) => setPicked(e.target.value)}>
               {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
@@ -257,8 +257,7 @@ function ImportModal({ draft, all, onClose, onDone }: { draft: Draft; all: Site[
           </div>
         )}
       </div>
-      <PeopleTable people={people} />
-      <ErrorText>{error}</ErrorText>
+      <PeopleTable people={people} error={error} />
       <div className="ph-modal-footer">
         <PeopleButton people={people} busy={busy} onSend={() => void send()} words={(n) => (busy ? 'Adding…' : n ? `Add ${plural(n, 'user')}` : 'Add users')} />
       </div>

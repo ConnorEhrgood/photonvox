@@ -34,7 +34,7 @@ const sent = (req) => { try { return req.postDataJSON() ?? undefined } catch { r
 const API = 'http://api.test'
 // The three sizes every page is reviewed at, and the two where a wide table first runs out of room (a small laptop and a half-screen window).
 const ALL_SIZES = { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 }, small: { width: 1024, height: 768 }, tablet: { width: 820, height: 1180 }, phone: { width: 390, height: 844 } }
-const EXTRA = Object.fromEntries((process.env.SHOT_WIDTHS ?? '').split(',').filter(Boolean).map((w) => [`w${w}`, { width: Number(w), height: 800 }]))     // SHOT_WIDTHS=1100,1201: any other widths
+const EXTRA = Object.fromEntries((process.env.SHOT_WIDTHS ?? '').split(',').filter(Boolean).map((w) => w.split('x').map(Number)).map(([w, h]) => [`w${w}`, { width: w, height: h || 800 }]))     // SHOT_WIDTHS=1100,1440x2400: any other widths (and heights)
 const SIZES = { ...EXTRA, ...Object.fromEntries(Object.entries(ALL_SIZES).filter(([k]) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(k))) }     // SHOT_SIZES=laptop,small: only those
 const only = process.argv[2]
 const OUT = process.env.SHOT_OUT || 'screenshots'

@@ -263,7 +263,7 @@ describe('pasting', () => {
     expect(field('Site', 1)).toHaveDisplayValue('Warehouse')
     expect(field('Site', 1)).toHaveAccessibleDescription('There’s no site called “Warehouse”. Choose one.')
     expect(field('Direct number', 1)).toHaveDisplayValue('555-0100')
-    await userEvent.selectOptions(field('Direct number', 1), 'The site’s number')
+    await userEvent.selectOptions(field('Direct number', 1), 'Site’s number')
     await userEvent.selectOptions(field('Site', 1), 'Main office')
     expect(screen.queryByLabelText('Site, row 1')).toBeNull()
     expect(within(screen.getByRole('table')).queryAllByText(/no site|isn’t a number/)).toEqual([])

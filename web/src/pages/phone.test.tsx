@@ -264,7 +264,7 @@ describe('users', () => {
     await userEvent.clear(within(dialog).getByLabelText('Extension, row 1'))
     await userEvent.tab()
     expect(within(dialog).getByLabelText('Extension, row 1')).toHaveValue('101')
-    await userEvent.selectOptions(within(dialog).getByLabelText('Site, unless a row says another'), 's2')
+    await userEvent.selectOptions(within(dialog).getByLabelText('Default site'), 's2')
     expect(within(dialog).getByLabelText('Also add them to')).toHaveValue('everyone')
     await userEvent.selectOptions(within(dialog).getByLabelText('Direct number, row 1'), '+17245550100')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Add 1 user' }))

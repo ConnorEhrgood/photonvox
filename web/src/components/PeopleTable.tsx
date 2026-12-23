@@ -3,6 +3,7 @@ import type { ImportRow, Site } from '../api/types'
 import { phone, plural } from '../lib/format'
 import { forgetKept, keep, readKept } from '../lib/kept'
 import { applyPaste, check, FIELDS, fill, isBlank, LABEL, newRow, readPaste, serverFindings, toText, type Around, type Field, type Findings, type Row } from '../lib/people'
+import { ErrorText } from './ui'
 
 // Entering many people at once: a table with a row each, checked while it is typed. The wizard (pages/Setup.tsx) and Import users (pages/Users.tsx) use it:
 // `usePeople` holds the rows, <PeopleTable> shows them, and <PeopleButton> is the dialog's main button, which goes on only when every row is right.
@@ -207,7 +208,8 @@ export function PeopleButton({ people, busy, words, onSend }: { people: People; 
   )
 }
 
-export function PeopleTable({ people, label = 'People' }: { people: People; label?: string }) {
+/** `error`: why sending them failed, when no row is to blame; it stands with the buttons, which stay in sight in a long table. */
+export function PeopleTable({ people, error, label = 'People' }: { people: People; error?: string | null; label?: string }) {
   const uid = useId()
   const { rows, around, open, findings, act, undo, news, count, empty, place, max } = people
   const { sites, numbers } = around
@@ -255,8 +257,8 @@ export function PeopleTable({ people, label = 'People' }: { people: People; labe
         {count > 1 && <button type="button" className="ph-btn ph-btn-ghost ph-btn-sm" onClick={act.clear}>Clear the table</button>}
         <span className="pv-people-news"><span role="status">{news}</span>
           {undo.length > 0 && <> <button type="button" className="ph-link-button" onClick={act.undo}>Undo</button></>}</span>
+        <ErrorText>{empty ? 'Add at least one person.' : error}</ErrorText>
       </div>
-      {empty && <p className="ph-error" role="alert">Add at least one person.</p>}
       <Spoken rows={rows} shown={shown} />
     </div>
   )
@@ -309,7 +311,7 @@ const PersonRow = memo(function PersonRow({ uid, row, n, shown, fields, sites, n
       case 'email': return <input {...on(f)} value={row.email} autoComplete="off" inputMode="email" autoCapitalize="none" spellCheck={false} enterKeyHint="next" />
       case 'direct': return (
         <select {...on(f)} value={row.direct}>
-          <option value="">The site’s number</option>
+          <option value="">Site’s number</option>
           {row.direct && !numbers.includes(row.direct) && <option value={row.direct}>{phone(row.direct)}</option>}
           {numbers.map((x) => <option key={x} value={x}>{phone(x)}</option>)}
         </select>)

@@ -126,8 +126,7 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
       )}
       {step === 2 && (sites.data ? (
         <>
-          <PeopleTable people={people} />
-          <ErrorText>{error}</ErrorText>
+          <PeopleTable people={people} error={error} />
           <div className="ph-modal-footer">
             <button className="ph-btn ph-btn-secondary" onClick={() => put({ step: 1 })}>Back</button>
             <PeopleButton people={people} busy={busy} onSend={() => void finish()}
