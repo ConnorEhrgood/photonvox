@@ -402,8 +402,12 @@ def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
                  + (f"Photon was told at {told.strftime('%Y-%m-%dT%H:%M:%SZ')}." if told else "Photon is checking."))
     elif live is None:
         state, words = "unknown", "Calls in and out worked at the last call; the live view of the lines isn't available yet."
-    else:
+    elif (max(last_in, last_out) >= int((now - timedelta(days=1)).timestamp())
+          or any(c.get("gateway") and c.get("callstate") == "ACTIVE" for c in live.get("channels") or [])
+          or any(g.get("reach") == "up" or (g.get("state") or "").upper() == "REGED" for g in gws)):
         state, words = "ok", "Calls in and out are working."
+    else:       # FreeSWITCH calls a trunk that signs in by address up whether its carrier is there or not: without a call nobody knows
+        state, words = "ok", "No trouble seen, but no outside call has gone through in the last day."
     return {"state": state, "words": words, "gateways": len(gws), "last_in": iso(last_in), "last_out": iso(last_out),
             "told": told.strftime("%Y-%m-%dT%H:%M:%SZ") if told and state == "trouble" else None}
 
