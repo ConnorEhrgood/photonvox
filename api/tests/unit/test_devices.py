@@ -51,6 +51,11 @@ def test_the_enroll_and_pair_strings_are_the_vectors_byte_for_byte(v):
     assert made.split("\n")[0] == VECTORS["labels"][v["label"]] == {"enroll": devices.ENROLL_LABEL, "pair": devices.PAIR_LABEL}[v["label"]]
 
 
+def test_the_sign_out_string_is_the_contracts():
+    """contract/calling/v1 `sign_out` (December audit APP-4): what the Android app signs when its person signs out."""
+    assert devices.sign_out_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", 1765900000) == "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000"
+
+
 @pytest.mark.parametrize("v", [v for v in VECTORS["signatures"] if v["label"] == "push"], ids=lambda v: v["name"])
 def test_the_push_string_is_the_vector_byte_for_byte_and_the_token_hash_is_its_sha256(v):
     f = v["fields"]

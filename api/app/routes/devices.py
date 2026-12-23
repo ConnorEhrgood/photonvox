@@ -10,8 +10,8 @@
   organization is suspended (deps.WHILE_SUSPENDED).
 - **Pairing** (`POST /devices/v1/pair`): no token; throttled per address and host-wide; every failure is the same 404.
 - **Waking by push** (A3, D14): an Android device may enroll or pair with a `push` registration (an FCM token) and later set a new one itself,
-  with `POST /devices/v1/self/push` and a proof signed by its own key. The token is kept sealed, goes only to the gateway (inside the sealed
-  snapshot), and is never in an answer, a log line or an audit row.
+  with `POST /devices/v1/self/push` and a proof signed by its own key; it signs itself out the same way (`/self/sign-out`). The token is kept
+  sealed, goes only to the gateway (inside the sealed snapshot), and is never in an answer, a log line or an audit row.
 - **The gateway hears at once** (docs/A1-PLAN.md §8.4): every enrollment, pairing, sign-out, revocation and ended link marks the phone system
   due for its gateway and pushes it in a background task after the answer, so a signed-out device is refused within seconds. A push that
   fails stays due for the worker.
@@ -70,8 +70,8 @@ THROTTLES: Dict[str, Throttle] = {
     "pair_all": Throttle(600, 60),          # POST /devices/v1/pair, host-wide
     "pairing_make": Throttle(30, 3600),     # new codes, per organization
     "enroll": Throttle(20, 3600),           # enrollments, per person (their PhotonID subject)
-    "push_ip": Throttle(30, 60),            # POST /devices/v1/self/push, per address (an IPv6 /64)
-    "push_all": Throttle(600, 60),          # POST /devices/v1/self/push, host-wide
+    "push_ip": Throttle(30, 60),            # POST /devices/v1/self/push and /self/sign-out, per address (an IPv6 /64)
+    "push_all": Throttle(600, 60),          # the same two, host-wide
     "push_device": Throttle(20, 3600),      # a device's own token changes (FCM rotates a token rarely)
 }
 
@@ -791,6 +791,36 @@ def set_own_push(body: SelfPushIn, background: BackgroundTasks, _throttled: None
         s.commit()
         if changed:
             _push_soon(background, make, d.phone_system_id, marked=True)
+        return {}
+
+
+class SelfSignOutIn(BaseModel):
+    device_id: uuid.UUID
+    proof: Proof
+
+
+@pair.post("/self/sign-out")
+def sign_out_self(body: SelfSignOutIn, background: BackgroundTasks, _throttled: None = Depends(_push_throttles),
+                  make: gateway.Make = Depends(get_gateways)) -> Dict[str, Any]:
+    """The person signed out on the device itself (December audit APP-4: the phone erased its key and told nobody, so calls kept waking it).
+    Authenticated by the device key alone, like `self/push`: the proof is the sign-out string (`photonvox-sign-out.v1`, the device id, a time),
+    signed with the key the device enrolled with, fresh within five minutes. It ends this one device's registration and its push token, as
+    `DELETE /me/devices/{id}` does, and nothing else. Sending it again changes nothing: a device already signed out is a 404, like one that
+    never was and like a signature that does not hold (nothing tells a stranger whether a device id exists)."""
+    with SystemSession() as s:
+        d = s.execute(select(AppDevice).where(AppDevice.id == body.device_id, AppDevice.revoked_at.is_(None)).with_for_update()).scalar_one_or_none()
+        message = devices.sign_out_string(str(body.device_id), body.proof.t).encode()
+        if d is None or not devices.verify(devices.parse_public_key(d.public_key)[0], message, body.proof.sig):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+        if not devices.fresh(body.proof.t, time.time()):
+            raise _refuse(*PUSH_REFUSALS["stale_proof"])
+        _revoke(d, "signed_out", "the device")
+        d.wake, d.push_token_sealed = "none", ""
+        audit.record(s, actor_id=None, actor_label="device", actor_source="device", action="device.signed_out", tenant_id=d.tenant_id,
+                     target_type="app_device", target_id=d.id, user_key=d.user_key)
+        gateway.bump(s, d.phone_system_id)
+        s.commit()
+        _push_soon(background, make, d.phone_system_id, marked=True)
         return {}
 
 

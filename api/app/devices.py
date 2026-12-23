@@ -35,6 +35,7 @@ PROOF_WINDOW_S = 300
 ENROLL_LABEL = "photonvox-enroll.v1"
 PAIR_LABEL = "photonvox-pair.v1"
 PUSH_LABEL = "photonvox-push.v1"
+SIGN_OUT_LABEL = "photonvox-sign-out.v1"
 PAIRING_MAC_LABEL = b"photonvox-pairing.v1"
 KEY_ALG = "ES256"
 PLATFORMS = ("browser", "desktop", "ios", "android")
@@ -108,6 +109,10 @@ def pair_string(code: str, sha: str, t: int) -> str:
 
 def push_string(device_id: str, kind: str, token_sha: str, t: int) -> str:
     return "\n".join((PUSH_LABEL, device_id, kind, token_sha, str(t)))
+
+
+def sign_out_string(device_id: str, t: int) -> str:
+    return "\n".join((SIGN_OUT_LABEL, device_id, str(t)))
 
 
 def token_sha256(token: str) -> str:

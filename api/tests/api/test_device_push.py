@@ -334,3 +334,61 @@ def test_at_the_database_the_app_role_never_changes_how_a_device_is_woken(client
         with pytest.raises(Exception):                                                  # the constraint: none or fcm
             s.execute(text("update app_device set wake = 'apns' where id = :i"), {"i": device_id})
         s.rollback()
+
+
+# ---- signing itself out (December audit APP-4) ----
+
+def self_sign_out(client, dev, device_id, t=None, key=None, signed_for=None):
+    t = int(time.time()) if t is None else t
+    return client.post("/devices/v1/self/sign-out", json={"device_id": device_id, "proof": {"t": t, "sig": dev.sign(devices.sign_out_string(signed_for or device_id, t), key)}})
+
+
+def test_a_device_signs_itself_out_with_its_key_and_nothing_else_changes(client, world, ready, caplog):
+    dev, device_id = enrolled(client, world)
+    other_dev, other = Dev(), None
+    other = enroll(client, world, "a-user", other_dev, **android(other_dev)).json()["device_id"]        # the same person's second phone
+    assert set(pushed(ready.gw, ready.domain)) == {device_id, other}
+    r = self_sign_out(client, dev, device_id)
+    assert (r.status_code, r.json()) == (200, {})
+    d = row(device_id)
+    assert (d.revoked_reason, d.revoked_by_label, d.wake, d.push_token_sealed) == ("signed_out", "the device", "none", "") and d.revoked_at is not None
+    assert set(pushed(ready.gw, ready.domain)) == {other}                                                 # the gateway refuses it at once
+    o = row(other)
+    assert o.revoked_at is None and o.wake == "fcm" and crypto.unseal(o.push_token_sealed) == TOKEN
+    [entry] = [a for a in audit_rows("device.signed_out")]
+    assert (entry.actor_source, entry.actor_label, entry.target_id, entry.detail) == ("device", "device", device_id, {"user_key": "u-ada-front"})
+    # safe to repeat: nothing more happens, and it reads like a device that never was
+    assert self_sign_out(client, dev, device_id).status_code == 404 and len(audit_rows("device.signed_out")) == 1 and row(device_id).revoked_at == d.revoked_at
+    assert [x["id"] for x in client.get("/me/devices", headers=auth("a-user")).json()["devices"] if x["state"] == "active"] == [other]
+    # the push address of a signed-out phone can not be set again
+    assert self_push(client, dev, device_id).status_code == 404
+
+
+def test_only_the_devices_own_fresh_signature_signs_it_out(client, world, ready):
+    dev, device_id = enrolled(client, world)
+    thief = Dev()
+    unknown = str(uuid.uuid4())
+    for r in (self_sign_out(client, thief, device_id),                                                   # another key
+              self_sign_out(client, dev, device_id, signed_for=unknown),                                    # its key, over another device's string
+              self_sign_out(client, dev, unknown),
+              client.post("/devices/v1/self/sign-out", json={"device_id": device_id, "proof": {"t": int(time.time()), "sig": "A" * 86}})):
+        assert r.status_code == 404 and r.json() == {"detail": "Not found"}
+    stale = self_sign_out(client, dev, device_id, t=int(time.time()) - 301)
+    assert stale.status_code == 422 and stale.json()["detail"]["code"] == "stale_proof"
+    # a push proof is not a sign-out proof: the label is part of what is signed
+    t = int(time.time())
+    crossed = client.post("/devices/v1/self/sign-out", json={"device_id": device_id, "proof": {
+        "t": t, "sig": dev.sign(devices.push_string(device_id, "fcm", devices.token_sha256(TOKEN), t))}})
+    assert crossed.status_code == 404
+    assert client.post("/devices/v1/self/sign-out", json={"device_id": "x"}).status_code == 422
+    assert row(device_id).revoked_at is None and device_id in pushed(ready.gw, ready.domain)
+
+
+def test_a_device_signs_itself_out_while_its_organization_is_suspended_and_is_throttled_like_the_push_route(client, fake, world, ready, monkeypatch):
+    dev, device_id = enrolled(client, world)
+    with SystemSession() as s:
+        s.execute(text("update tenant set status = 'suspended' where id = :t"), {"t": world.a})
+        s.commit()
+    monkeypatch.setitem(routes.THROTTLES, "push_ip", Throttle(1, 60))
+    assert self_sign_out(client, dev, device_id).status_code == 200
+    assert self_sign_out(client, dev, device_id).status_code == 429
