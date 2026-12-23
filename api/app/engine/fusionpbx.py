@@ -14,6 +14,7 @@ Rows and XML copy what FusionPBX 5.5.12's own pages write (docs/SPIKES.md §1), 
 - an extension's dial string is FusionPBX's default (none) unless its user's calls ring in the PhotonVox app only (docs/A1-PLAN.md D10), and is
   never written on a domain taken over in place (D11).
 Secrets (SIP passwords, voicemail PINs) are not built here: the writer keeps the engine's value or generates one on first write.
+Every free text a row gets goes through `plain` (app/document/names.py): FreeSWITCH would run `${...}` in it.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from xml.sax.saxutils import quoteattr
 
 from app import speech
 from app.compiler.classes import HABIT_PREFIXES
+from app.document.names import plain
 
 OUTBOUND_APP = "8c914ec3-9fc0-8ab5-4cda-6c9288bdc9a3"
 INBOUND_APP = "c03b422e-13a8-bd1b-e42b-b6b9b4d27ce4"
@@ -538,9 +540,9 @@ class _Builder:
         ring = {} if self.a else {"dial_string": dial}
         cols: Dict[str, Any] = dict(
             extension_uuid=self.uid("extension:" + ext), extension=ext, password=Secret("sip"), accountcode=self.domain,
-            effective_caller_id_name=x["name"], effective_caller_id_number=ext, outbound_caller_id_name=None,
+            effective_caller_id_name=plain(x["name"]), effective_caller_id_number=ext, outbound_caller_id_name=None,
             outbound_caller_id_number=x["caller_id_number"], emergency_caller_id_name=None,
-            emergency_caller_id_number=x["emergency_caller_id_number"], directory_first_name=x["name"], directory_visible=False,
+            emergency_caller_id_number=x["emergency_caller_id_number"], directory_first_name=plain(x["name"]), directory_visible=False,
             directory_exten_visible=False, limit_max="5", limit_destination="!USER_BUSY", user_context=self.domain,
             toll_allow=f"door:{ext}" if x.get("door") else ":".join(x["toll_allow"]), call_timeout=30, call_screen_enabled=False, extension_dialect="us",
             extension_voice="callie", extension_type="default", enabled=True, description="PhotonVox", force_ping=False,
@@ -578,7 +580,7 @@ class _Builder:
     def voicemail(self, box: str, name: str, email: Optional[str], key: str, enabled: bool = True) -> None:
         self.row("v_voicemails", voicemail_uuid=self.uid("voicemail:" + key), voicemail_id=box, voicemail_password=Secret("pin"),
                  voicemail_mail_to=email, voicemail_file="attach" if email else None, voicemail_local_after_email=True, voicemail_enabled=enabled,
-                 voicemail_recording_instructions=True, voicemail_recording_options=True, voicemail_description=name)
+                 voicemail_recording_instructions=True, voicemail_recording_options=True, voicemail_description=plain(name))
 
     def direction(self) -> None:
         body = ('\t<condition field="${user_exists}" expression="false"/>\n\t<condition field="${call_direction}" expression="^$"/>\n'
@@ -694,7 +696,7 @@ class _Builder:
                  ivr_menu_dialect="us", ivr_menu_voice="callie", ivr_menu_confirm_attempts=1, ivr_menu_timeout=MENU_KEY_WAIT_MS,
                  ivr_menu_exit_app=app, ivr_menu_exit_data=data, ivr_menu_inter_digit_timeout=2000, ivr_menu_max_failures=MENU_TRIES,
                  ivr_menu_max_timeouts=MENU_TRIES, ivr_menu_digit_len=1, ivr_menu_direct_dial=False, ivr_menu_ringback="local_stream://default", ivr_menu_context=self.domain,
-                 ivr_menu_enabled=True, ivr_menu_description=m["greeting"][:255])
+                 ivr_menu_enabled=True, ivr_menu_description=plain(m["greeting"])[:255])
         for i, (digits, dest) in enumerate(sorted(m["options"].items())):
             oa, od = self.transfer(dest)
             self.row("v_ivr_menu_options", ivr_menu_option_uuid=self.uid(f"ivr:{key}:{digits}"), ivr_menu_uuid=menu, ivr_menu_option_digits=digits,

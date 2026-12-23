@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.document.model import E164
+from app.document.names import expands
 from app.document.validate import RESERVED
 
 COLUMNS = ("name", "extension", "email", "direct_number", "site")
@@ -59,6 +60,8 @@ def preview(text: str, document: Mapping[str, Any], default_site: str, sites: Ma
             problems.append("no name")
         elif not NAME_OK.fullmatch(r["name"]):
             problems.append("the name has characters that cannot be used (<, >, %) or is over 100 characters")
+        elif expands(r["name"]):
+            problems.append("the name has “${” or “&#” in it, which the phone system would read as a command")
         site = default_site
         if r.get("site"):
             site = r["site"] if r["site"] in sites else by_name.get(r["site"].lower(), "")

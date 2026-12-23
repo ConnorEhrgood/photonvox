@@ -174,6 +174,58 @@ def test_bulk_import_reviews_then_adds_the_good_rows(client, world, built):
     assert client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": "x", "site_id": str(uuid.uuid4())}).status_code == 404
 
 
+ARMED = "Ben &#36;{hostname}"          # FreeSWITCH reads the reference as a `$` and runs what follows (app/document/names.py)
+
+
+def test_a_new_name_the_engine_would_run_is_not_saved(client, world, built):
+    """Save, import and clone: refused in words, nothing saved. The template's pasted users go through the same review as an import."""
+    draft = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    for name in (ARMED, "Ben ${hostname}"):
+        d = {**draft, "users": {**draft["users"], "u-ben-office": {**draft["users"]["u-ben-office"], "name": name}}}
+        r = client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_name" and f"“{name}”" in r.json()["detail"]["detail"], r.text
+    body = {"text": f"{ARMED}\t210\nCy Annex\t200\n", "site_id": world.a1, "apply": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body).json()
+    assert [bool(row["problems"]) for row in r["rows"]] == [True, False] and "command" in r["rows"][0]["problems"][0]
+    assert {u["name"] for u in r["phone_system"]["draft"]["users"].values()} == {"Ada Front", "Ben Office", "Cy Annex"}
+    b = f"/tenants/{world.b}"
+    assert client.post(f"{b}/phone-system", headers=auth("tech")).status_code == 201
+    with SystemSession() as s:                                            # a box of A's stored before this check
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        ps.draft = {**ps.draft, "boxes": {"general": {"name": ARMED, "number": 9901}}}
+        s.commit()
+    r = client.post(f"{b}/phone-system/draft/clone", headers=auth("tech"), json={"from_tenant_id": world.a})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_name"
+
+
+def test_a_name_stored_before_the_check_locks_nobody_out(client, world, built, connect, eng):
+    """It is read, published, changed around and undone as before; the engine only ever gets the harmless form."""
+    with SystemSession() as s:
+        ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(world.a))).scalar_one()
+        users = ps.draft["users"]
+        ps.draft = {**ps.draft, "users": {**users, "u-ben-office": {**users["u-ben-office"], "name": ARMED}}}
+        s.commit()
+    got = client.get(f"{built}/phone-system", headers=auth("tech"))
+    assert got.status_code == 200 and got.json()["draft"]["users"]["u-ben-office"]["name"] == ARMED
+
+    def on_engine():
+        with eng.connect() as c:
+            return {tuple(r) for r in c.execute(text("select extension, effective_caller_id_name, directory_first_name from v_extensions")).all()}
+
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert ps_row(world).published_version == 1 and ("101", "Ben #36;hostname", "Ben #36;hostname") in on_engine()
+    d = got.json()["draft"]                                               # another change, the old name left where it is
+    d["users"]["u-ada-front"]["name"] = "Ada Park"
+    assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    d["users"]["u-ben-office"]["name"] = "Ben Office"                     # and put right
+    assert client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d}).status_code == 200
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and run(connect) == 1
+    assert ("101", "Ben Office", "Ben Office") in on_engine()
+    r = client.post(f"{built}/phone-system/versions/1/restore", headers=auth("tech"))      # the undo brings it back, harmless
+    assert r.status_code == 202, r.text
+    assert run(connect) == 1 and ("101", "Ben #36;hostname", "Ben #36;hostname") in on_engine()
+
+
 def test_a_template_needs_a_known_template_site_and_users(client, world, built):
     body = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": ""}
     assert client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**body, "template": "x"}).status_code == 404

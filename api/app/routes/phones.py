@@ -22,7 +22,7 @@ from app import audit
 from app.compiler.compile import CompileError, compile_plan
 from app.db import SystemSession, get_db
 from app.deps import Ctx, Who, platform_admin, require
-from app.document import importer
+from app.document import importer, names
 from app.document.model import Label, PhoneSystem as Document
 from app.document.validate import RESERVED
 from app.engine import service
@@ -443,6 +443,8 @@ def _new_user(db: Session, ctx: Ctx, f: _Site, body: EnrollIn) -> Tuple[str, str
     a = body.assign
     if not a.name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_name", "detail": "Give the new user a name."})
+    if names.expands(a.name):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "bad_name", "detail": names.SENTENCE.format(name=a.name)})
     not_held(db, ctx, f.ps, HELD_NEW_USER)
     draft = _draft(f.ps)
     if a.extension:
