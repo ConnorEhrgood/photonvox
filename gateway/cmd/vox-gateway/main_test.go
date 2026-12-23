@@ -513,11 +513,15 @@ func TestThePublicPortCapsConnectionsBeforeTheUpgrade(t *testing.T) {
 		t.Fatalf("an upgrade with %d connections held: %v", session.PendingPerIP-1, err)
 	}
 	defer ws.CloseNow()
+	// (The client has its answer a moment before the server has noted the upgrade, on a busy machine a noticeable one: so not at the first try only.)
 	last := silent()
-	held = append(held, last)
-	if !stillHeld(last) {
-		t.Fatal("the upgraded socket still holds a place before the upgrade")
+	for until := time.Now().Add(5 * time.Second); !stillHeld(last); last = silent() {
+		last.Close()
+		if time.Now().After(until) {
+			t.Fatal("the upgraded socket still holds a place before the upgrade")
+		}
 	}
+	held = append(held, last)
 	over := silent()
 	defer over.Close()
 	if !closedAtOnce(over) {
