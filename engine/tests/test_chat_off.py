@@ -131,6 +131,40 @@ def test_staging_check_and_the_live_check_look_at_every_profile_and_at_the_engin
     assert not all(good for good, _ in ap.verify_engine(out))
 
 
+def test_a_fax_server_is_seen_and_the_database_refuses_a_new_one(engine, tmp_path):
+    """DEP-6: with FusionPBX 5.5.12 a fax number lets a caller run commands (CVE-2026-151154). No engine has one, and nobody may add one."""
+    import os
+    php = tmp_path / "fpbx/core/software/resources/classes/software.php"
+    php.parent.mkdir(parents=True)
+    php.write_text("return '5.5.12';\n")
+    (engine.rbin / "runuser").write_text('#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
+    (engine.rbin / "runuser").chmod(0o755)
+
+    def run(*args):
+        r = subprocess.run(["bash", str(REPO / "engine/live/no-fax.sh"), *args], capture_output=True, text=True, timeout=30,
+                           env={**engine.env, "PATH": f"{engine.rbin}:{os.environ['PATH']}", "FUSIONPBX": str(tmp_path / "fpbx")})
+        return r.returncode, r.stdout + r.stderr
+    add = "insert into v_fax values (gen_random_uuid(), null, '900')"
+    assert "ok    no fax server" in engine.run("scripts/staging-check.sh").stdout
+    code, out = run("check")
+    assert code == 1 and "a new one is NOT refused (FusionPBX 5.5.12)" in out
+    for _ in range(2):                                                                  # again: nothing changes
+        code, out = run("apply")
+        assert code == 0 and "ok    a new one is refused" in out, out
+    import psycopg
+    with pytest.raises(psycopg.errors.RaiseException, match="CVE-2026-151154"):
+        engine.db(add)
+    assert run("check")[0] == 0 and run("undo")[0] == 1                                 # not while the flaw is there
+    php.write_text("return '5.7.2';\n")
+    assert run("undo")[0] == 0 and run("check")[0] == 0
+    engine.db(add)
+    php.write_text("return '5.5.12';\n")
+    code, out = run("apply")
+    assert code == 1 and "1 fax server(s) on this engine" in out and "nothing was changed" in out
+    r = engine.run("scripts/staging-check.sh")
+    assert r.returncode == 1 and "FAIL  1 fax server(s)" in r.stdout
+
+
 def test_every_profile_of_the_live_like_engine_is_in_the_read_only_check(engine):
     import os
     import shutil

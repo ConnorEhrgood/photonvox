@@ -9,6 +9,7 @@
 #   A1 (each check passes while its piece is not installed):
 #   - a SIP profile other than FusionPBX's four and `apps` runs, or FreeSWITCH listens off loopback on a SIP port other than 5060, 5080 and
 #     spike 2a's 7443;
+#   - FusionPBX has a fax server (CVE-2026-151154);
 #   - an enabled SIP profile takes text messages (enable-chat is not false), or XML DTDs are on (docs/ENGINE-CHAT-OFF.md);
 #   - the `apps` profile runs and fails engine/apps_profile.py verify-fs (SIP and WS on 127.0.0.1 only, no WSS or TLS, Opus first);
 #   - 127.0.0.1 is in an event-guard chain; any profile or global setting applies photonvox-local; the apps rows exist and photonvox-local
@@ -91,12 +92,16 @@ chat="$(q "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_pro
 dtd="$(on "fs_cli -x 'global_getvar xml_disable_dtd'" | tr -d '[:space:]')" row="$(q "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
 [ "$dtd" = true ] && [ "$row" = 1 ] && ok "XML DTDs are off, now and after a restart (xml_disable_dtd)" || bad "XML DTDs are not off for good: xml_disable_dtd is '${dtd:-not set}' in the engine, $row row(s) keep it; engine/live/chat-off"
 
+# No fax server: in FusionPBX 5.5.12 an incoming fax call can run commands on the engine (CVE-2026-151154; docs/ENGINE-UPGRADE.md, 3).
+fax="$(q "select count(*) from v_fax")"
+[ "$fax" = 0 ] && ok "no fax server (CVE-2026-151154)" || bad "$fax fax server(s): an incoming fax call can run commands on the engine until FusionPBX is 5.7.2 (CVE-2026-151154)"
+
 # The event guard (SPIKES §2e): 127.0.0.1 is never blocked, it is allowed by photonvox-local whenever the apps rows exist, and no profile
 # applies that list (an applied list would let localhost skip digest).
 blocked="$(on 'iptables -S sip-auth-fail 2>/dev/null; iptables -S sip-auth-ip 2>/dev/null; true' | grep -E -- '-s 127\.0\.0\.1(/32)? ' || true)"
 [ -z "$blocked" ] && ok "event guard: 127.0.0.1 is in neither sip-auth-fail nor sip-auth-ip" \
   || bad "the event guard blocked 127.0.0.1 ($(paste -sd';' - <<<"$blocked")): vox-gateway reaches nothing until it is removed (iptables -D <chain> -s 127.0.0.1/32 -j DROP) and the wrong password found"
-IFS=: read -r allow refs grefs apps <<<"$(q "select (select count(*) from v_access_control_nodes n join v_access_controls c using (access_control_uuid) where c.access_control_name = 'photonvox-local' and n.node_type = 'allow' and n.node_cidr = '127.0.0.1/32') || ':' || (select count(*) from v_sip_profile_settings where sip_profile_setting_value ~* 'photonvox-local') || ':' || (select count(*) from v_sofia_global_settings where global_setting_value ~* 'photonvox-local') || ':' || (select count(*) from v_sip_profiles where sip_profile_name = 'apps')")"
+IFS=: read -r allow refs grefs apps <<<"$(q "select (select count(*) from v_access_control_nodes n join v_access_controls c using (access_control_uuid) where c.access_control_name = 'photonvox-local' and n.node_type = 'allow' and n.node_cidr = '127.0.0.1/32') || ':' || (select count(*) from v_sip_profile_settings where sip_profile_setting_value ~* 'photonvox-(local|sites)') || ':' || (select count(*) from v_sofia_global_settings where global_setting_value ~* 'photonvox-(local|sites)') || ':' || (select count(*) from v_sip_profiles where sip_profile_name = 'apps')")"
 [ "$refs:$grefs" = 0:0 ] && ok "no SIP profile or global setting applies photonvox-local" || bad "photonvox-local is applied ($refs profile settings, $grefs global): remove that at once"
 if [ "${apps:-0}" != 0 ]; then
   [ "$allow" = 1 ] && ok "event guard: 127.0.0.1 allowed (photonvox-local) while the apps rows exist" \

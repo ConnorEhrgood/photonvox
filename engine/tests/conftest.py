@@ -137,6 +137,7 @@ create table v_gateways (gateway_uuid uuid primary key, domain_uuid uuid, gatewa
   register boolean, expire_seconds numeric, retry_seconds numeric, ping numeric, ping_min numeric, ping_max numeric, contact_in_ping boolean,
   caller_id_in_from boolean, supress_cng boolean, sip_cid_type text, channels numeric, context text, profile text, enabled boolean, description text,
   insert_date timestamptz, insert_user uuid, update_date timestamptz, update_user uuid);
+create table v_fax (fax_uuid uuid primary key, domain_uuid uuid, fax_extension text);
 create table v_dialplans (dialplan_uuid uuid primary key, domain_uuid uuid, dialplan_context text, dialplan_name text, dialplan_xml text);
 create table v_dialplan_details (dialplan_detail_uuid uuid primary key, domain_uuid uuid, dialplan_uuid uuid, dialplan_detail_type text,
   dialplan_detail_data text);
