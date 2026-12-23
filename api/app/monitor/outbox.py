@@ -454,13 +454,18 @@ class Outbox:
 
     def _dials(self, now: datetime) -> None:
         """Staff's problem for each 911 dial a phone reported whose own dialer could not be opened (December audit APP-7), told at once like all of 911 and
-        put away an hour later: nobody can put it right after the fact, but the phone needs looking at. Not for the demo organization."""
+        put away an hour later: nobody can put it right after the fact, but the phone needs looking at. One that came while this monitor was stopped is
+        told when it runs again, for a day. Not for the demo organization."""
         with self.sessions() as db:
             wants = []
+            told = set(db.execute(select(MonitorProblem.subject).where(MonitorProblem.kind == "app_dialer_failed",
+                                                                       MonitorProblem.opened_at > now - 2 * alerts.RECOVERY_LOOKBACK)).scalars())
             for e, d, org in db.execute(select(AppDeviceEvent, AppDevice, Tenant.name).join(Tenant, Tenant.id == AppDeviceEvent.tenant_id)
                                         .outerjoin(AppDevice, AppDevice.id == AppDeviceEvent.device_id)
                                         .where(AppDeviceEvent.type == "emergency_dial", AppDeviceEvent.data["outcome"].astext == "dialer_failed",
-                                               AppDeviceEvent.received_at > now - alerts.EMERGENCY_LOOKBACK, Tenant.demo.is_(False))).all():
+                                               AppDeviceEvent.received_at > now - alerts.RECOVERY_LOOKBACK, Tenant.demo.is_(False))).all():
+                if e.received_at <= now - alerts.EMERGENCY_LOOKBACK and f"dial:{e.device_id}:{e.event_id}" in told:
+                    continue
                 doc = self._doc(db, str(e.tenant_id))
                 user = doc.users.get(e.user_key) if doc is not None else None
                 who = f"{user.name} ({user.extension})" if user is not None else e.user_key

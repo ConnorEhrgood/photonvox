@@ -182,6 +182,20 @@ def test_a_dialer_that_did_not_open_for_911_is_told_to_staff_at_once_and_only_on
     assert problems(kind="app_dialer_failed") == [] and flush(o) == []         # an hour later it is put away, and there is no "back to normal"
 
 
+def test_a_failed_911_dial_reported_while_the_monitor_was_stopped_is_told_when_it_runs_again(alerting):
+    o = alerting
+    o.run(0, 15)
+    dial(o, "e1", at(20))
+    dial(o, "e0", at(-90000))                                                  # more than a day old by then
+    o.run(10800, 10890)                                                        # three hours later
+    [(to, _subject, body)] = flush(o)
+    assert to == "ops@photon.test" and "Check on the caller" in body
+    o.run(10905, 11400)
+    assert problems(kind="app_dialer_failed") == [] and flush(o) == []         # told once, then put away
+    [p] = problems(kind="app_dialer_failed", open_only=False)
+    assert p.subject.endswith(":e1")
+
+
 def o_users(o):
     doc = doc_a(o.world)
     return [(k, f"{u['name']} ({u['extension']})") for k, u in doc["users"].items()]
