@@ -19,11 +19,10 @@ type Place = { id: number; field: Field | 'remove' }
 const spot = (id: number, field: Field) => `${id}.${field}`
 const whose = (r: Row, i: number) => r.name.trim() || `Row ${i + 1}`
 const blanks = () => Array.from({ length: window.matchMedia?.('(max-width: 720px)').matches ? 1 : 3 }, () => newRow())      // on a phone each is a whole card
-const TEXTS = ['name', 'extension', 'email', 'direct', 'site'] as const
 /** The rows as they were kept (lib/kept.ts), whatever shape an older page left. */
 const restored = (key: string): Row[] => {
   const kept = readKept<Partial<Row>[]>(key)
-  return Array.isArray(kept) ? kept.map((r) => newRow({ ...Object.fromEntries(TEXTS.map((f) => [f, String(r?.[f] ?? '')])), auto: r?.auto !== false })) : []
+  return Array.isArray(kept) ? kept.map((r) => newRow({ ...Object.fromEntries(FIELDS.map((f) => [f, String(r?.[f] ?? '')])), auto: r?.auto !== false })) : []
 }
 
 export type People = ReturnType<typeof usePeople>
