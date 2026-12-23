@@ -48,7 +48,7 @@ S 'bash /root/switch-files.sh install /root/switch-1.11.5.tar.gz --target vox-st
 ```
 Expected: `kept: the present files in /root/photon-changes/switch-…` with the way back, then `FreeSWITCH Version 1.11.5…`, every SIP profile
 running, gateways as before, `XML DTDs are off`. When a profile does not come up within 90 seconds it puts the old files back by itself and
-says FAILED.
+says FAILED. A connection lost meanwhile stops nothing: the run ends as it would have, and what it said is in `log` in the kept folder.
 
 Then all of it, before anyone thinks about the live engine:
 1. `scripts/staging-check.sh`, `engine/staging/apps-profile.sh verify`, `python3 engine/live/chat-off/textprobe.py` on CT 610: chat is OFF on
@@ -61,7 +61,7 @@ Then all of it, before anyone thinks about the live engine:
 5. A day of the demo organization's own calls, then `freeswitch.log` for `ERR` and `CRIT` lines that were not there before, and memory
    (`systemctl status freeswitch`).
 
-### 1c. The four settings the upgrade does not switch on
+### 1c. The settings the upgrade does not switch on
 
 1.11.2 fixed three advisories by adding settings that are off. They are global variables: a FusionPBX row and a line in `vars.xml` each, as
 `xml_disable_dtd` (ENGINE-CHAT-OFF.md, step 9), then `global_setvar`. New calls read them. One at a time, on staging, with step 1b's calls after each:
@@ -70,7 +70,7 @@ Then all of it, before anyone thinks about the live engine:
 |---|---|---|---|---|
 | 1 | `ice_verify_message_integrity` | `true` | GHSA-rc25-33hp-6mv2 | app calls only. A browser that signs its checks wrongly gets no sound: none is known |
 | 2 | `rtp_dtls_client_cert_verify_mode` | `fingerprint` (never `full`) | GHSA-8ghv-ccjr-4cx9 | app calls only |
-| 3 | `rtp_auto_adjustment_wait_for_advertised_ms` with `rtp_packet_not_advertised_reject_threshold` | `3000` and `5` (the advisory's test values, no recommendation) | GHSA-cw2f-3w8g-4x9q | **desk phones behind a router.** Such a phone names its private address, and its sound never comes from there: the engine may wait the full 3 seconds before it listens. Hickory's phones are behind a router. If step 4 of 1b loses the first seconds of a call with these two on, leave them off and write that down |
+| – | `rtp_auto_adjustment_wait_for_advertised_ms` with `rtp_packet_not_advertised_reject_threshold` | **leave both off** (the advisory's test values are `3000` and `5`) | GHSA-cw2f-3w8g-4x9q | **desk phones behind a router,** as Hickory's are. Such a phone names its private address, and its sound never comes from there. Tried on staging on 2026-12-23: with the first one on, the phone was not heard for the first 3 seconds, in 5 of 5 calls; the second one alone does no harm and does not close the flaw. What helps instead: the firewall passing the audio ports only from the trunks and the customers' buildings |
 
 ### 1d. The live engine (CT 600), an evening of its own
 
@@ -80,7 +80,7 @@ Everything through `py`; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q 
 scp engine/live/switch-files.sh out/switch-1.11.5.tar.gz py:/tmp/
 ssh py 'for f in switch-files.sh switch-1.11.5.tar.gz; do pct push 600 /tmp/$f /root/photon-changes/$f; rm /tmp/$f; done'
 CT600 'cd /root/photon-changes && sha256sum switch-1.11.5.tar.gz && hostname && df -h /'
-CT600 'apt-get install -y --no-install-recommends -s libsrtp2-1 libminiupnpc17 libnatpmp1'    # -s: look what it would do: these three only
+CT600 'apt-get install -y --no-install-recommends -s libsrtp2-1 libminiupnpc17 libnatpmp1'    # -s: look what it would do: these three, libnss3 and libnspr4; no upgrade, no removal
 CT600 'apt-get install -y --no-install-recommends libsrtp2-1 libminiupnpc17 libnatpmp1'
 CT600 'bash /root/photon-changes/switch-files.sh check /root/photon-changes/switch-1.11.5.tar.gz'
 # that evening: the backup (DEPLOY.md P9), then what is true before
@@ -95,7 +95,7 @@ between two phones, sound both ways on each; `*97`; the elevator phone (701) reg
 `textprobe.py` says chat is OFF; PhotonVox: `manage drift` for Hickory is empty and the dashboard shows the engine up. The settings of 1c go on
 another evening, in the order staging proved.
 
-**Way back** (any time; the same half minute): the command `install` printed,
+**Way back** (any time, also when FreeSWITCH does not run at all; the same half minute): the command `install` printed,
 `CT600 'bash /root/photon-changes/switch-files.sh back /root/photon-changes/switch-<time> --target <hostname>'`. The configuration, the database and the
 three libraries stay as they are: 1.11.1 does not use them. Settings from 1c do nothing on 1.11.1. If neither build comes up, that is a dead
 engine: the restore (ENGINE.md, "Backup and restore"), and the church uses cell phones for 911 until it is back.
