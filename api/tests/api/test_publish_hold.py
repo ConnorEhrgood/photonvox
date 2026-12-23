@@ -14,7 +14,7 @@ from app import manage
 from app.config import settings
 from app.db import SystemSession, system_engine
 from app.engine import service
-from app.models import AuditLog, EngineSecret, Enrollment, Phone, PhoneSystem, PhoneSystemVersion
+from app.models import AuditLog, EngineSecret, Enrollment, Phone, PhoneSystem, PhoneSystemVersion, utcnow
 from app.phones import enroll
 from tests.api.conftest import auth
 from tests.api.test_phones import (MAC, MAC2, SN2, add, agent, built, connect, connected, eng, extension_password_reader, factory, gdms, phone_row,  # noqa: F401
@@ -53,6 +53,21 @@ def test_a_put_back_that_is_due_is_still_made(client, world, published, connect,
         ps.put_back = {**ps.put_back, "next_at": ps.put_back["since"]}
         s.commit()
         assert service.retry_put_backs(s, connect) == 1
+    assert ps_row(world).put_back is None
+
+
+def test_a_put_back_is_settled_by_a_later_version_whoever_published_it(client, world, published, connect, agent, hold):
+    """The way back on the approved evening is one command of the release before, which does not know `put_back` and leaves it set. The worker must not
+    write the phone system again after it."""
+    hold(False)
+    number = client.post(f"{published}/phone-system/publish", headers=auth("tech")).json()["number"]
+    assert run(connect) == 1
+    due = {"version": number - 1, "since": utcnow().isoformat(), "tries": 0, "next_at": utcnow().isoformat()}
+    with SystemSession() as s:
+        s.execute(update(PhoneSystem).values(put_back=due))
+        s.commit()
+        clears = agent.calls.count("cache")
+        assert service.retry_put_backs(s, connect) == 0 and agent.calls.count("cache") == clears
     assert ps_row(world).put_back is None
 
 

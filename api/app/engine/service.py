@@ -772,6 +772,13 @@ def retry_put_backs(db: Session, connect: Connect = connect, now: Optional[datet
         at = now or utcnow()
         ps = lock(db, db.get(PhoneSystem, pid))
         due = ps.put_back
+        if due and db.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.phone_system_id == pid, PhoneSystemVersion.state == "ready",
+                                                                  PhoneSystemVersion.number > due["version"])).first():
+            # A version after it is on the phones, published by a release that does not know this field (the way back, docs/DEPLOY.md): settled. Written again
+            # here, that version would get this release's routes, minutes after somebody took them out.
+            ps.put_back = None
+            db.commit()
+            continue
         if (not due or datetime.fromisoformat(due["next_at"]) > at or at - datetime.fromisoformat(due["since"]) > PUT_BACK_FOR
                 or busy(db, ps) is not None):
             db.rollback()
