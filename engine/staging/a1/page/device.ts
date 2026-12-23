@@ -12,7 +12,7 @@ import {
 } from '@photonvox/calling'
 import type { CallView, ClientState, MediaAdapter, RouteConfig, Signer } from '@photonvox/calling'
 import { IdbKeyStore, browserMedia, randomUuid, systemClock, webCryptoKeys, webSigner, wsTransport } from '@photonvox/calling/web'
-import { FakeMedia } from '../../../../packages/calling/test/fakePeer'
+import { browserSdp, FakeMedia } from '../../../../packages/calling/test/fakePeer'
 
 export interface StartOptions {
   slot: string
@@ -57,7 +57,11 @@ interface Leg { pc: RTCPeerConnection; stream?: MediaStream }
 const legs: Leg[] = []
 
 function media(o: StartOptions): MediaAdapter {
-  if (o.media === 'fake') return new FakeMedia()
+  if (o.media === 'fake') {
+    const media = new FakeMedia()
+    media.prepare = (p) => { p.sdp = browserSdp }
+    return media
+  }
   const Native = globalThis.RTCPeerConnection
   class Tracked extends Native {
     constructor(config?: RTCConfiguration) {

@@ -14,14 +14,8 @@ import { SignalingClient } from '../../src/core/signaling/client'
 import { VERSION, randomUuid, systemClock } from '../../src/web/index'
 import { webSigner } from '../../src/web/webcrypto'
 import { wsTransport } from '../../src/web/wsTransport'
-import { FakeMedia } from '../fakePeer'
+import { browserSdp, FakeMedia } from '../fakePeer'
 import { bytes, vectors } from '../vectors'
-
-/** An SDP of the form a browser makes: the gateway checks it and hands FreeSWITCH its own copy (contract §5 `sdp`; VOX-B-7). */
-const browserSdp = (): string =>
-  ['v=0', 'o=- 4611731400430051336 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=ice-ufrag:abcd',
-    'a=ice-pwd:0123456789abcdefghijkl', `a=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}`, 'a=setup:actpass', 'a=sendrecv',
-    'a=rtpmap:111 opus/48000/2', ''].join('\r\n')
 
 async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void> {
   const end = Date.now() + ms
