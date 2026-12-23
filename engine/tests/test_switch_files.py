@@ -200,3 +200,42 @@ def test_the_restart_is_quick_and_only_this_one(machine, new):
         lines = (machine.root / f"dropin.{step}").read_text().splitlines()
         assert lines == ["[Service]", "TimeoutStopSec=1s", "ExecStartPre=", "ExecStartPre=/bin/mkdir -p /run/x"], step
     assert not (machine.root / "run/systemd/system/freeswitch.service.d").exists()               # nothing of it is left for the next restart
+
+
+def test_the_same_command_again_changes_nothing(machine):
+    """Somebody whose connection broke runs it again. Without this, phones were out a second time (3.4 s on staging, 2026-12-23), and the second kept
+    folder held the NEW files under the name "way back"."""
+    good = machine.packed("1.11.5-release")
+    assert machine.run("install", good, "--target", "fusionpbx-a").returncode == 0
+    [keep], log = (machine.root / "root/photon-changes").glob("switch-*"), machine.log()
+    r = machine.run("install", good, "--target", "fusionpbx-a")
+    assert r.returncode == 0 and "nothing was done" in r.stdout and str(keep) in r.stdout, r.stdout + r.stderr
+    assert machine.log() == log and list((machine.root / "root/photon-changes").glob("switch-*")) == [keep]
+    (machine.root / "usr/lib/freeswitch/mod/mod_added.so").write_text("by hand")                 # not the same any more: the swap is done
+    assert machine.run("install", good, "--target", "fusionpbx-a").returncode == 0 and len(machine.log()) == 4
+    assert machine.run("back", str(keep), "--target", "fusionpbx-a").returncode == 0
+    log = machine.log()
+    assert "nothing was done" in machine.run("back", str(keep), "--target", "fusionpbx-a").stdout and machine.log() == log
+
+
+def test_a_dead_engine_names_the_way_back(machine):
+    assert machine.run("install", machine.packed("1.11.5-release"), "--target", "fusionpbx-a").returncode == 0
+    [keep] = (machine.root / "root/photon-changes").glob("switch-*")
+    (machine.root / "up").unlink()
+    r = machine.run("install", machine.packed("1.11.6-release"), "--target", "fusionpbx-a")
+    assert r.returncode == 1 and f"back {keep} --target fusionpbx-a" in r.stderr
+
+
+def test_nothing_slow_stands_between_the_last_look_for_calls_and_the_stop(machine):
+    """systemd's reload took half a second of staging's 0.5 s gap: a call that began in it was cut (2026-12-23). It now comes before the last look."""
+    f = machine.tmp / "bin/systemctl"
+    f.write_text(f.read_text().replace("daemon-reload) exit 0", 'daemon-reload) echo reload >> "$SWITCH_ROOT/order"; exit 0').replace('echo "$1 $(cat', '[ "$1" != stop ] || echo stop >> "$SWITCH_ROOT/order"; echo "$1 $(cat', 1))
+    g = machine.tmp / "bin/fs_cli"
+    g.write_text(g.read_text().replace('"show channels count") ', '"show channels count") echo look >> "$SWITCH_ROOT/order"; ', 1))
+    assert machine.run("install", machine.packed("1.11.5-release"), "--target", "fusionpbx-a").returncode == 0
+    order = (machine.root / "order").read_text().split()
+    assert order[:order.index("stop") + 1][-2:] == ["look", "stop"], order
+    # A call found by that last look: refused, and nothing of the quick restart is left behind.
+    (machine.tmp / "bin/ldd").write_text('#!/bin/bash\necho 1 > "$SWITCH_ROOT/channels"\n')
+    r = machine.run("install", machine.packed("1.11.6-release"), "--target", "fusionpbx-a")
+    assert r.returncode == 1 and not (machine.root / "run/systemd/system/freeswitch.service.d").exists()

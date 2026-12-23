@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# FreeSWITCH's program files on an engine: keep them, put another build in their place, go back (docs/ENGINE-UPGRADE.md; NEVER run on a real
-# engine yet). Runs ON the engine, as root. The build is made on staging and packed there, so nothing is compiled beside customers' calls.
+# FreeSWITCH's program files on an engine: keep them, put another build in their place, go back (docs/ENGINE-UPGRADE.md; run on staging only so
+# far). Runs ON the engine, as root. The build is made on staging and packed there, so nothing is compiled beside customers' calls.
 #   switch-files.sh pack <folder>                               this engine's program files into <folder>/switch-<version>.tar.gz (read only)
 #   switch-files.sh check <files.tar.gz>                        read only: what is in it, what this engine would miss, calls up now
 #   switch-files.sh install <files.tar.gz> --target <hostname>  check, then: the present files kept in /root/photon-changes/switch-<time>,
@@ -10,7 +10,8 @@
 #   switch-files.sh back <kept folder> --target <hostname>      the same with the files a run of install kept
 # While FreeSWITCH is down (3 to 5 seconds; about 40 when it goes back by itself) nobody can call, 911 included, and every call up ends: `install` and `back` refuse while a
 # call is up (--calls-ok goes ahead) and want this machine's own name, so a command meant for staging never stops the live engine.
-# A connection that is lost meanwhile stops nothing: the run ends as it would have, and its words are in the kept folder's `log`.
+# A connection that is lost meanwhile stops nothing: the run ends as it would have, and its words are in the kept folder's `log`. The same command
+# again, when its files are in place and FreeSWITCH runs, does nothing: no second outage, and no kept folder that holds the new files as "the old ones".
 # What it moves: the binaries, the modules, libfreeswitch, libks2, and the sofia-sip and spandsp libraries. Never the configuration, the
 # database, the sounds, voicemail or recordings: those are the same for both builds.
 set -euo pipefail
@@ -37,6 +38,7 @@ quick() {   # for this restart only, by a file in /run: 1 s to stop, not 45 (aft
   systemctl daemon-reload || true
 }
 slow() { [ -e "$DROP/photon-switch.conf" ] || return 0; rm -f "$DROP/photon-switch.conf"; rmdir "$DROP" 2> /dev/null || true; systemctl daemon-reload || true; }
+last() { ls -dt "$KEEPS"/switch-*/profiles 2> /dev/null | head -n 1 | sed 's#/profiles$##' || true; }      # the folder the newest run kept
 W=''; trap 'slow; [ -z "$W" ] || rm -rf "$W"' EXIT
 
 look() {   # look <folder holding usr/>: everything this engine needs is in it (or on this machine); prints what is wrong and returns 1
@@ -63,9 +65,13 @@ quiet() {   # no call up, or --calls-ok
   local c; c=$(count channels)
   [ "${c:-0}" = 0 ] || [ $CALLS_OK = 1 ] || { echo "STOP: $c channel(s) up; wait, or --calls-ok ends them. Nothing was done" >&2; exit 1; }
 }
+same() {   # same <folder holding usr/>: its files, and no others, are in place here already
+  local p; [ "$(files "$1")" = "$(files)" ] || return 1
+  while read -r p; do diff -rq --no-dereference "$1/$p" "$R/$p" > /dev/null || return 1; done < <(files "$1")
+}
 put() {   # put <folder holding usr/>: FreeSWITCH stopped, its files replaced, started; 0 when every profile that ran before runs again
   local i now
-  quick
+  [ -e "$DROP/photon-switch.conf" ] || quick
   systemctl stop freeswitch || true
   files | ( cd "$R/" && xargs rm -rf )
   copy "$1" "$R/"
@@ -90,10 +96,14 @@ report() {
 swap() {   # swap <folder holding usr/>: keep, put, and go back when it does not come up
   BEFORE=$(profiles); GW=$(gateways); REGS=$(count registrations)
   # `back` is for the day the new build does not run: then the profiles to wait for are the ones that ran when its files were kept.
+  if [ -n "$BEFORE" ] && same "$1"; then
+    echo "ok    these files are in place here and FreeSWITCH runs: nothing was done. The files kept last: $(last)"; return 0
+  fi
   [ -n "$BEFORE" ] || [ "$CMD" != back ] || { BEFORE=$(cat "$ARG/profiles" 2> /dev/null || true); [ -z "$BEFORE" ] || echo "FreeSWITCH does not run here now: going back all the same"; }
-  [ -n "$BEFORE" ] || { echo "STOP: FreeSWITCH does not run here now, so there is nothing to compare with; look at that first" >&2; exit 1; }
+  [ -n "$BEFORE" ] || { echo "STOP: FreeSWITCH does not run here now, so there is nothing to compare with; look at that first. When a swap broke off here, the way back is: $0 back $(last) --target $TARGET" >&2; exit 1; }
   ( umask 077; mkdir -p "$KEEPS" ); KEEP=$(mktemp -d "$KEEPS/switch-$(date -u +%Y%m%dT%H%M%SZ)-XXX")      # mode 700
   copy "$R/" "$KEEP"; echo "$BEFORE" > "$KEEP/profiles"
+  quick                                          # before the last look for calls: systemd's reload takes a third of a second, long enough for a call to begin
   ( quiet ) || { rm -rf "$KEEP"; exit 1; }       # again: unpacking and keeping took a while, and a call (a 911 call) may have begun
   # From here on nothing stops it half way: with the files gone and FreeSWITCH down, a script that ends with its connection would leave the
   # engine without phones. It goes on, goes back by itself when it must, and what it says is in $KEEP/log too.
