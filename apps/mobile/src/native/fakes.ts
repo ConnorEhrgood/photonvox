@@ -5,7 +5,7 @@
 import { base64url, fromBase64url } from '@photonvox/calling'
 import { NOT_IMPLEMENTED } from './contract'
 import type {
-  AudioRoute, AudioRoutes, BuildConfigValues, CellularState, Native, PVSocketEvents, SocketId, TelecomCall, TelecomPermissions,
+  AudioRoute, AudioRoutes, BuildConfigValues, CellularState, Native, PVSocketEvents, RingSetting, RingState, SocketId, TelecomCall, TelecomPermissions,
 } from './contract'
 import { MemoryEmitter, typedEvents } from './events'
 import type { NativeBundle } from './registry'
@@ -61,6 +61,10 @@ export interface FakeControl {
   telecom<K extends keyof import('./contract').PVTelecomEvents>(event: K, payload: import('./contract').PVTelecomEvents[K]): void
   readonly telecomCalls: Map<string, { call: TelecomCall; state: 'ringing' | 'dialing' | 'active' | 'held' | 'ended'; endReason?: string }>
   readonly telecomPermissions: TelecomPermissions
+  /** What getRingState answers; `stayConnected` follows the fake foreground service. */
+  readonly ringState: Omit<RingState, 'stayConnected'>
+  /** The settings pages the app opened, in order. */
+  readonly ringSettings: RingSetting[]
   /** The local ringback tone: whether it plays now, and how many times it was started. */
   readonly ringback: { readonly on: boolean; readonly starts: number }
   /** Ends a call on Telecom's side the way the system does (a later setActive or setHeld then rejects 'no_call'). */
@@ -131,6 +135,8 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   // --- telecom
   const telecomCalls: FakeControl['telecomCalls'] = new Map()
   const telecomPermissions: TelecomPermissions = { microphone: 'granted', notifications: 'granted', fullScreenIntent: 'granted', phoneState: 'granted' }
+  const ringState: FakeControl['ringState'] = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok' }
+  const ringSettings: RingSetting[] = []
   let routes: AudioRoutes = options.routes ?? { current: 'earpiece', available: ['earpiece', 'speaker'] }
   const foreground = { running: false, title: '', text: '' }
   const store = new Map<string, string>()
@@ -300,6 +306,17 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
         log('PVTelecom.requestPermissions')
         return { ...telecomPermissions }
       },
+      async getRingState() {
+        log('PVTelecom.getRingState')
+        return { ...ringState, stayConnected: foreground.running }
+      },
+      async openRingSettings(what) {
+        log('PVTelecom.openRingSettings', what)
+        ringSettings.push(what)
+      },
+      async clearMissedCalls() {
+        log('PVTelecom.clearMissedCalls')
+      },
     },
     foreground: {
       async start(o) {
@@ -403,6 +420,8 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       control.unlockAnswer = unlocks
     },
     telecomPermissions,
+    ringState,
+    ringSettings,
     foreground,
     pushToken: (token) => {
       pushToken = token
@@ -466,7 +485,7 @@ export function stubNative(): NativeBundle {
       socket: stub('PVSocket', ['open', 'send', 'close']),
       telecom: stub('PVTelecom', [
         'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-        'getAudioRoutes', 'setRingback', 'requestPermissions',
+        'getAudioRoutes', 'setRingback', 'requestPermissions', 'getRingState', 'openRingSettings', 'clearMissedCalls',
       ]),
       foreground: stub('PVForeground', ['start', 'stop']),
       device: stub('PVDevice', [

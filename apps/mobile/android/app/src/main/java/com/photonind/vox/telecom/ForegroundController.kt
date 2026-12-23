@@ -21,9 +21,20 @@ object ForegroundController {
   fun stayConnected(ctx: Context, title: String, text: String) {
     stayTitle = title.ifBlank { "PhotonVox" }
     stayText = text.ifBlank { "Connected for calls" }
+    stay(ctx, bootJs = false)
+    StayConnected.remember(ctx, stayTitle, stayText)
+  }
+
+  /** "Stay connected" again after the process ended, with nobody in front: the service comes back and boots JS. Throws like [stayConnected]. */
+  fun restore(ctx: Context) {
+    StayConnected.words(ctx).let { (title, text) -> stayTitle = title; stayText = text }
+    stay(ctx, bootJs = true)
+  }
+
+  private fun stay(ctx: Context, bootJs: Boolean) {
     policy.stayConnected(true)
     try {
-      start(ctx)
+      start(ctx, bootJs)
     } catch (e: Exception) {
       // Not started, so not staying: a later call or stop sees the truth.
       if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) runCatching { stop(ctx) }
@@ -31,12 +42,22 @@ object ForegroundController {
     }
   }
 
+  /** Android started the service again by itself (it had ended the process): it stands for "stay connected", which this new process does not know yet. */
+  fun restarted(ctx: Context): Pair<String, String> {
+    policy.stayConnected(true)
+    return StayConnected.words(ctx).also { (title, text) -> stayTitle = title; stayText = text }
+  }
+
   /** The service ran and the system accepted no foreground type: "stay connected" is not in force (calls still count, they may retry). */
   fun serviceRefused() {
     policy.stayConnected(false)
   }
 
+  /** Whether "stay connected" is in force: false when it is off, and when the system would not run the service. */
+  fun isStaying(): Boolean = policy.staying()
+
   fun stopStaying(ctx: Context) {
+    StayConnected.forget(ctx)
     if (policy.stayConnected(false) == ForegroundPolicy.Step.STOP) stop(ctx)
   }
 
@@ -61,9 +82,10 @@ object ForegroundController {
     if (policy.wanted()) runCatching { start(ctx) }
   }
 
-  private fun start(ctx: Context) {
+  private fun start(ctx: Context, bootJs: Boolean = false) {
     val i = Intent(ctx, PhotonForegroundService::class.java).setAction(PhotonForegroundService.ACTION_START)
       .putExtra(PhotonForegroundService.EXTRA_TITLE, stayTitle).putExtra(PhotonForegroundService.EXTRA_TEXT, stayText)
+      .putExtra(PhotonForegroundService.EXTRA_BOOT_JS, bootJs)
     ctx.startForegroundService(i)
   }
 

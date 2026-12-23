@@ -43,6 +43,7 @@ class TelecomController private constructor(private val app: Context) {
 
   val registry = CallRegistry<PhotonConnection>()
   private val notifier = IncomingCallNotifier(app).also { it.cancelStale() } // a new process knows no call: nothing may still ring
+  val missedCalls = MissedCalls(app)
   private val main = Handler(Looper.getMainLooper())
   private val unclaimed = ConcurrentHashMap.newKeySet<String>()
   private val answeredUnclaimed = ConcurrentHashMap.newKeySet<String>()
@@ -157,20 +158,32 @@ class TelecomController private constructor(private val app: Context) {
   /** Ends the call with Telecom's cause for `reason`. Idempotent: an unknown call is already over. */
   fun endCall(callId: String, reason: String) {
     unclaimed.remove(callId)
-    answeredUnclaimed.remove(callId)
-    registry.withCall(callId) { c -> finish(c, EndReasons.cause(reason)) }
+    val taken = answeredUnclaimed.remove(callId)
+    val known = registry.withCall(callId) { c ->
+      if (reason == "missed" && !taken && rings(c)) missedCalls.show(c.info, certain = true)
+      finish(c, EndReasons.cause(reason))
+    }
+    // The cancel push ended it here first and could not say why it stopped ringing; now it is known.
+    if (!known && reason == "answered_elsewhere") missedCalls.clear(callId)
   }
+
+  private fun rings(c: PhotonConnection): Boolean = c.incoming && c.state == Connection.STATE_RINGING
 
   /**
    * A cancel push: the caller hung up, or another device answered. Ends the call only while it is still ringing here (a call already
-   * answered and running is the engine's to end, and a late push must not cut it off). Nothing happens for an unknown call.
+   * answered and running is the engine's to end, and a late push must not cut it off). Nothing happens for an unknown call, except that a
+   * trace an answered call left (`why` came later than the call's end) goes.
    */
-  fun cancelRinging(callId: String, reason: String = "remote") {
+  fun cancelRinging(callId: String, why: CancelReason = CancelReason.UNKNOWN) {
     unclaimed.remove(callId)
-    registry.withCall(callId) { c ->
+    val known = registry.withCall(callId) { c ->
       // An answered call stays RINGING in Telecom's eyes until JS sets it active: answeredUnclaimed says the user already took it.
-      if (c.incoming && c.state == Connection.STATE_RINGING && callId !in answeredUnclaimed) finish(c, EndReasons.cause(reason))
+      if (rings(c) && callId !in answeredUnclaimed) {
+        if (why != CancelReason.ANSWERED) missedCalls.show(c.info, certain = why == CancelReason.GONE)
+        finish(c, EndReasons.cause(if (why == CancelReason.ANSWERED) "answered_elsewhere" else "remote"))
+      }
     }
+    if (!known && why == CancelReason.ANSWERED) missedCalls.clear(callId)
   }
 
   /** What the app says about the microphone. The engine mutes the track; Telecom only needs to know for the system UI's sake. */

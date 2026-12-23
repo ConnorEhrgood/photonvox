@@ -1,13 +1,15 @@
 package com.photonind.vox.push
 
 import com.photonind.vox.telecom.CallInfo
+import com.photonind.vox.telecom.CancelReason
 
 /**
  * The gateway's FCM data messages (docs/ARCHITECTURE.md decision 22; gateway/internal/push, `Call.Data` and `CancelData`): strings only,
  * as FCM delivers them.
  *
  *   call:    `{t: "call",   c: <short call id>, n: <caller number>, name: <caller name, only when set>}`
- *   cancel:  `{t: "cancel", c: <the same call id>}`   (the caller hung up, or another device answered)
+ *   cancel:  `{t: "cancel", c: <the same call id>, r: "gone" | "answered"}`   (the caller hung up, or another device answered; a gateway
+ *            that does not send `r` leaves it open)
  *
  * The longer spellings (`call`, `call_id`, `callId`, `id`; `number`, `caller_number`, `callerNumber`, `from`; `type`, `kind`) are
  * still read, so a gateway that spells them out keeps working. Anything without a usable call id is not a call push and is only handed
@@ -43,4 +45,10 @@ object PushPayload {
   /** The call id of a cancel push (the caller gave up, or another device answered), else null. */
   fun parseCancel(data: Map<String, String>): String? =
     if (type(data) == "cancel") id(data) else null
+
+  fun cancelReason(data: Map<String, String>): CancelReason = when (data["r"]) {
+    "gone" -> CancelReason.GONE
+    "answered" -> CancelReason.ANSWERED
+    else -> CancelReason.UNKNOWN
+  }
 }

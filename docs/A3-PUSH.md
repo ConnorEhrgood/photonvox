@@ -92,6 +92,8 @@ test for any). Counters are in `/v1/status` (section 3).
 
 ## 5. Not done, for the lead
 
+- **For the app (December audit, APP-12):** the cancel push should say why, `r: "gone"` (the caller hung up, or the ring ran out) or `r: "answered"` (another
+  registration took it). The app reads it already; without it a missed call can only be shown as "Call from ...".
 - vox-api is not told of a token FCM dropped (section 4); the demo does not need it.
 - An app idle for 30 days is not unregistered by the gateway (ARCHITECTURE §18a), and vox-api's 30-day sweep revokes only browsers; a dead
   token ends its own registration (FCM says UNREGISTERED at the first call).

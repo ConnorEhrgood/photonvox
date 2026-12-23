@@ -35,3 +35,48 @@ It is refused while an emergency call is up, also one dialed while signing out.
 If vox-api could not be told (no network, or a server without that route), the phone is erased all the same and the Pair screen says that it may still be listed
 for the line and where to remove it. Either way it does not ring any more: the native side ignores every push while no pairing is stored (`secure/Pairing.kt`), so a
 call that still arrives shows nobody's name or number.
+
+## 3. Can this phone ring?
+
+An incoming call's ringtone is the sound of an Android notification, so the phone's own settings can silence it without the app doing anything wrong. The app reads
+them (`PVTelecom.getRingState`) when it starts, each time it comes to the front, and after anything that may have changed them. For each thing in the way it shows a
+line and a button, above the keypad and in Settings (`src/calling/ring.ts`, `src/ui/RingCheck.tsx`):
+
+| Problem | What it means | The button |
+|---|---|---|
+| `notifications` | Off for the app: calls are silent and invisible | The phone's notification settings for PhotonVox |
+| `channel` | "Incoming calls" is off or silent: calls are silent | That channel's settings |
+| `background` | The battery setting forbids the app to run in the background: no call while it is closed | The app's settings page |
+| `full_screen` | No full-screen notifications: on a locked phone a call is a small notification | That permission's page (Android 14 and later) |
+| `stay_connected` | The switch is on, but Android isn't running the service | Starts it again |
+| `push` | vox-api has no push address for this phone, so only an open connection can ring it | With Firebase: makes and registers a new address. Without: turns on Stay connected |
+
+The first three (red) mean silence. The result is reported to vox-api when it changes and once a day, so that an admin can see that a phone can't ring. If vox-api
+answers that it holds no push address (Firebase dropped it), the app makes a new one by itself.
+
+What it can't see: Do Not Disturb, the ring volume at zero, and whether the gateway has the credential it needs to send a push.
+
+## 4. After an update, a killed process or a restart
+
+"Stay connected" is remembered by the native side too (`telecom/StayConnected.kt`), so that it can come back without the app's screen:
+
+| What happened | What the app does |
+|---|---|
+| The app was updated | The service starts again and boots JS (the headless task `PhotonVoxStayConnected`), which connects |
+| Android ended the process for memory | The same: Android restarts the service (`START_STICKY`) |
+| The phone restarted, Android 14 or older | The same |
+| The phone restarted, Android 15 or newer | Android forbids this kind of service to start then. A notification says "PhotonVox isn't connected. Open it so that calls ring on this phone" |
+| Android refuses the service in any of these | The same notification |
+| The person stops the app in the phone's settings ("Force stop") | Nothing, and no push arrives either, until the app is opened: Android's rule |
+
+A phone updated from a build before this one learns it once the app has been opened. **Not proven on a phone:** all of it is tested with Android's part played by the
+tests. To check on a real one: turn on Stay connected, update the app, lock the phone, call it; then restart it, look for the notification, and call again.
+
+## 5. Missed calls
+
+A call that rang here and ended without an answer leaves a quiet notification, "Missed call from ...", one per call; opening Recents takes them away. It is posted by the
+native side, so it also comes when the app was not running. A call that stops ringing by a cancel push may have been answered on another phone. The push says which
+with `r` (`gone` or `answered`); from a gateway that doesn't send it, the notification says only "Call from ... It is no longer ringing."
+
+Recents keeps the last 100 calls on the phone, encrypted with everything else in PVSecureStore, and signing out erases them. A pushed call the app never got to take over is listed
+too. A call to a phone that was off or without a network leaves no trace here: the push has expired by then.

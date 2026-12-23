@@ -23,6 +23,10 @@ export const APP_KEYS = {
   emergencyNotice: 'emergency_notice',
   /** The address a 911 call from this line sends, as vox-api last said it. */
   emergencyAddress: 'emergency_address',
+  /** `{problems, at}`: the "can this phone ring" result vox-api was last told (src/calling/ring.ts). */
+  ringReported: 'ring_reported',
+  /** The calls Recents lists (the newest 100), so that a missed call is still there after a restart. */
+  recents: 'recents',
   /** What waits to be told to vox-api (src/calling/reports.ts). */
   reports: 'reports',
 } as const

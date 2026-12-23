@@ -757,7 +757,8 @@ describe('Recents', () => {
   test('an empty list says so; a missed call shows as missed', async () => {
     const h = await mounted()
     await press(h, 'Recents')
-    expect(screen.getByText('No calls yet in this session.')).toBeTruthy()
+    expect(screen.getByText('No calls yet.')).toBeTruthy()
+    expect(h.b.fake.calls).toContainEqual(['PVTelecom.clearMissedCalls']) // looking at the list takes the notifications away
     await act(async () => {
       await h.ring(IN)
       h.gw.send('cancel', { call_id: IN, reason: 'caller_gone' })

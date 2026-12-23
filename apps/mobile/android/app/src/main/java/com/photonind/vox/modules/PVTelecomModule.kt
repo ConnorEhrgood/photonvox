@@ -16,6 +16,7 @@ import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.PermissionPlan
+import com.photonind.vox.telecom.RingState
 import com.photonind.vox.telecom.TelecomController
 
 /**
@@ -190,6 +191,30 @@ class PVTelecomModule(context: ReactApplicationContext) : ReactContextBaseJavaMo
           true
         },
       )
+    }
+  }
+
+  /** Whether a call can ring here now ([RingState]). Asks nothing and changes nothing. */
+  @ReactMethod
+  fun getRingState(promise: Promise) {
+    guarded(promise, "getRingState") { promise.resolve(Payloads.fromMap(RingState.read(reactApplicationContext, controller.canUseFullScreenIntent()))) }
+  }
+
+  /** Opens the phone's settings page for one of the things [getRingState] names. */
+  @ReactMethod
+  fun openRingSettings(what: String, promise: Promise) {
+    guarded(promise, "openRingSettings") {
+      val pages = RingState.settings(reactApplicationContext, what) ?: return@guarded promise.reject("bad_setting", "no such setting")
+      if (RingState.open(reactApplicationContext.currentActivity ?: reactApplicationContext, pages)) promise.resolve(null) else promise.reject("no_settings", "this phone has no such settings page")
+    }
+  }
+
+  /** Takes away the missed-call notifications: the person has seen them (Recents), or signs out. */
+  @ReactMethod
+  fun clearMissedCalls(promise: Promise) {
+    guarded(promise, "clearMissedCalls") {
+      controller.missedCalls.clearAll()
+      promise.resolve(null)
     }
   }
 

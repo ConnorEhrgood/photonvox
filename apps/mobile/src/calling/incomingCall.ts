@@ -27,7 +27,7 @@ export function incomingCallTask(getHub: () => CallingHub = () => sharedApp().hu
     try {
       const hub = getHub()
       await hub.init()
-      return await hub.claimPushed(id)
+      return await hub.claimPushed(id, { number: typeof data.number === 'string' ? data.number : '', name: typeof data.name === 'string' ? data.name : '' })
     } catch {
       return 'ignored'
     }

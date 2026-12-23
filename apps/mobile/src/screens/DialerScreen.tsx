@@ -5,6 +5,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useHub, useNow, useSnapshot } from '../calling/HubProvider'
 import { emergencyBanner } from '../emergency/notice'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
+import { RingCheck } from '../ui/RingCheck'
 import { useTheme } from '../ui/theme'
 import { ago, outcomeText, partyText } from '../ui/text'
 
@@ -56,6 +57,7 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
       <H1>Dialer</H1>
       {warning !== undefined && <Banner tone={snap.emergencyPath === 'none' ? 'urgent' : 'warn'}>{`${!connected && (snap.line?.name ?? '') !== '' ? `${snap.line?.name}: ` : ''}${warning}`}</Banner>}
+      <RingCheck />
       <TextInput
         accessibilityLabel="Number to call"
         style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}

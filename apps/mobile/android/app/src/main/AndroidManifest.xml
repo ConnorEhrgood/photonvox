@@ -101,6 +101,16 @@
         android:exported="false"
         android:foregroundServiceType="microphone|phoneCall" />
 
+      <!-- "Stay connected" after a restart of the phone or an update of the app: both broadcasts come from the system only. -->
+      <receiver
+        android:name=".telecom.RestartReceiver"
+        android:exported="false">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
+
       <!-- The Decline action of the incoming-call notification (its own PendingIntent only). -->
       <receiver
         android:name=".telecom.CallActionReceiver"

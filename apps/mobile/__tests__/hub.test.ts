@@ -927,10 +927,16 @@ describe('sign-out and the wipe', () => {
     })
 
     test.each([[404, 'an older server'], [500, 'a failing server']])('%s (%s): signed out all the same, and the person hears what is left to do', async (status) => {
-      const h = await harness({ signOutStatus: status })
+      const h = await harness({ signOutStatus: status, signOutJson: { detail: 'Not Found' } }) // what FastAPI says for a route it does not have
       expect(await h.hub.signOut()).toBe(true)
       expect(h.b.fake.store.size).toBe(0)
       expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: { kind: 'signed_out', text: SIGNED_OUT_UNTOLD } })
+    })
+
+    test('a phone the server no longer lists (404 from the route itself) has nothing left to do', async () => {
+      const h = await harness({ signOutStatus: 404, signOutJson: { detail: 'Not found' } })
+      await h.hub.signOut()
+      expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', banner: undefined })
     })
 
     test('no answer: it waits a few seconds, not longer', async () => {

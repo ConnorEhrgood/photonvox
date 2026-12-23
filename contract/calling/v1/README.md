@@ -217,8 +217,8 @@ either order.
 
 | What | Body and answer |
 |---|---|
-| `POST /devices/v1/self/sign-out` | `{"device_id", "proof": {"t", "sig"}}`. 200 `{}`: the device is revoked as if its person had signed it out in the web app, and its push address is erased. An unknown device, one already signed out and a bad signature are the same 404; a stale `t` is 422 `stale_proof`. The app waits a few seconds at most |
-| `POST /devices/v1/self/report` | `{"device_id", "report": "<JSON text, 1 to 8000 characters>", "proof": {"t", "sig"}}`. 200 `{"emergency_address": "<the address a 911 call from this line sends, one line>" or null}`. Refusals as above. Sent again when an answer was lost, so an event `id` already stored for the device counts as done |
+| `POST /devices/v1/self/sign-out` | `{"device_id", "proof": {"t", "sig"}}`. 200 `{}`: the device is revoked as if its person had signed it out in the web app, and its push address is erased. An unknown device, one already signed out and a bad signature are the same 404 (`detail` "Not found": to the app the device is gone, as after a 200); a stale `t` is 422 `stale_proof`. The app waits a few seconds at most |
+| `POST /devices/v1/self/report` | `{"device_id", "report": "<JSON text, 1 to 8000 characters>", "proof": {"t", "sig"}}`. 200 `{"emergency_address": "<the address a 911 call from this line sends, one line>" or null, "wake": "fcm" or "none"}` (`wake`: whether the gateway can wake this device now: `none` when there is no push address, or the gateway lists the device as one it can't wake; on `none` an app with Firebase makes and registers a new address, once per start, so a token FCM dropped heals within a day. Both keys may be left out). Refusals as above. Sent again when an answer was lost, so an event `id` already stored for the device counts as done |
 
 The report is text, not an object, so that what was signed is exactly what is read. It is `{"v": 1, "platform", "app_version", "events": [...]}`, 1 to 20
 events, oldest first, each `{"id", "at", "type", ...}`: `id` is `^[A-Za-z0-9-]{1,40}$`, unique per device; `at` is the phone's clock (UTC, milliseconds). An
@@ -228,7 +228,7 @@ unknown `type` or key is stored or skipped, never refused: phones update late.
 |---|---|---|
 | `emergency_notice` | `version` | The person read the app's 911 notice of that version and confirmed it |
 | `emergency_dial` | `number` (`emergency`, `test_933`, `test_number`; never the digits), `route` (`handoff`, `voip911`), `reason` (`route()`'s), `outcome` (`dialer_opened`, `dialer_failed`, `call_placed`, `refused`), `fallback` (`true`: the dialer failed, so PhotonVox placed the call) | 911 was dialed in the app. No location, no digits, no content. "Opened" is not "connected": the app can't know |
-| `ring_check` | `problems`: `[]` when calls can ring, else some of `notifications`, `channel`, `full_screen`, `background`, `push`, `stay_connected` | Whether this phone can ring, sent when it changes and once a day |
+| `ring_check` | `problems`: `[]` when calls can ring, else some of `notifications`, `channel`, `background` (these three: no sound at all), `full_screen` (locked: only a small notification), `stay_connected`, `push` (rings only while the app is open) | Whether this phone can ring, sent when it changes and once a day |
 
 ## Vectors
 

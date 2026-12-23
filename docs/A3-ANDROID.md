@@ -134,6 +134,7 @@ setAudioRoute(route: 'earpiece'|'speaker'|'bluetooth'): Promise<void>           
 getAudioRoutes(): Promise<{current: AudioRoute, available: AudioRoute[]}>
 setRingback(on: boolean): Promise<void>      // the local ringback tone of an outgoing call (section 12)
 requestPermissions(): Promise<{microphone, notifications, fullScreenIntent, phoneState: 'granted'|'denied'}>
+getRingState(): Promise<{notifications, channel, fullScreenIntent, background, stayConnected}>; openRingSettings(what): Promise<void>; clearMissedCalls(): Promise<void>  // A3-RINGING-AND-911.md
 ```
 Events: `answer {callId}`, `reject {callId}`, `disconnect {callId}`, `hold {callId}`, `unhold {callId}`, `mute {muted}`,
 `audioRoute {current, available}`. For a self-managed account Telecom draws no UI: it hands the app the incoming-call notification, and the
@@ -142,7 +143,7 @@ POST_NOTIFICATIONS and READ_PHONE_STATE; the full-screen-intent access (Android 
 `'denied'` until the next call. Kotlin: `registerPhoneAccount(promise)`, `reportIncomingCall(call: ReadableMap, promise)`,
 `startOutgoingCall(call: ReadableMap, promise)`, `setActive(callId: String, promise)`, `setHeld(callId: String, promise)`,
 `endCall(callId: String, reason: String, promise)`, `setMuted(muted: Boolean, promise)`, `setAudioRoute(route: String, promise)`,
-`getAudioRoutes(promise)`, `setRingback(on: Boolean, promise)`, `requestPermissions(promise)`.
+`getAudioRoutes(promise)`, `setRingback(on: Boolean, promise)`, `requestPermissions(promise)`, `getRingState(promise)`, `openRingSettings(what: String, promise)`, `clearMissedCalls(promise)`.
 
 ### PVForeground: the foreground service
 
@@ -188,7 +189,7 @@ An FCM **data** message, `android.priority` HIGH, `ttl` 30 s, `collapse_key` = t
 | `t` | other keys | The app does |
 |---|---|---|
 | `call` | `c` the call id (a lower-case UUID: exactly the `call_id` of the `ring` that follows), `n` the caller's number (`from.number`), `name` the caller's name (left out when none) | `PVTelecom.reportIncomingCall({callId: c, number: n, name})` at once, then connect (`PVSocket`) and claim it |
-| `cancel` | `c` | `PVTelecom.endCall(c, 'remote')`; no socket needed |
+| `cancel` | `c`, `r` (`gone` the caller hung up, `answered` another phone took it; an older gateway leaves it out) | `PVTelecom.endCall(c, 'remote')`; no socket needed; `r` decides what the missed call leaves behind |
 
 **Claiming:** the gateway holds the INVITE (180 to the caller at once) up to FreeSWITCH's own CANCEL (the extension's ring time). When the device
 connects (`connect`, then `ready`; `ready.calls` does **not** list the held call), the gateway sends `ring {call_id: c, from, sdp, ice}` straight
@@ -414,9 +415,9 @@ phone is for the phone.
 
 **Screens** (system light/dark, 56 dp targets): Pair (+ an emergency button that only opens the dialer); Dialer (keypad, number field, parked-call
 picker); the call screen (answer/decline, mute, Phone/Speaker/Bluetooth, hold, DTMF pad, blind and attended transfer, park, add call, hang up,
-timer, line label, the engine's notices, urgent ones for emergency calls); Recents (this session's calls, call back); People (presence by
+timer, line label, the engine's notices, urgent ones for emergency calls); Recents (the last 100 calls, call back); People (presence by
 extension: names need a PhotonID token the device does not have); Settings (account, Stay connected, microphone, server fields, version, diagnostics,
-sign out). Paste is the text field's long-press (no clipboard module). **Stay connected:** `PVForeground.start/stop`; the client stays up in the
+sign out). Paste is the text field's long-press (no clipboard module). **Stay connected** (after an update or restart: [A3-RINGING-AND-911.md](A3-RINGING-AND-911.md) section 4): `PVForeground.start/stop`; the client stays up in the
 background (otherwise it rests when the app is hidden and no call is up) and a network change drops the socket so it reconnects at once (NetInfo).
 
 **Dependencies added** (versions at least two weeks old): `@testing-library/react-native` 13.3.3 (dev; 14 needs a new renderer package) and

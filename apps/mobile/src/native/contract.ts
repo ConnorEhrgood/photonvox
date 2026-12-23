@@ -131,6 +131,22 @@ export interface TelecomPermissions {
   phoneState: PermissionState
 }
 
+/** Whether an incoming call can be heard and seen on this phone now. */
+export interface RingState {
+  /** The app's notifications: a call's ringtone is a notification sound, so without them a call is silent. */
+  notifications: PermissionState
+  /** The "Incoming calls" channel: `off` or `silent` when the person turned it down in the phone's settings. */
+  channel: 'ok' | 'silent' | 'off'
+  fullScreenIntent: PermissionState
+  /** `restricted`: the person (or a battery manager) forbids this app to run in the background. */
+  background: 'ok' | 'restricted'
+  /** "Stay connected" is in force: its foreground service was not refused. */
+  stayConnected: boolean
+}
+
+/** What `openRingSettings` has a settings page for. */
+export type RingSetting = 'notifications' | 'channel' | 'full_screen' | 'background'
+
 export interface PVTelecom {
   /** Registers the self-managed PhoneAccount. Idempotent; call at start. */
   registerPhoneAccount(): Promise<void>
@@ -170,6 +186,15 @@ export interface PVTelecom {
    * access opens the system settings page (it has no dialog), so it resolves as 'denied' and is read again on the next call.
    */
   requestPermissions(): Promise<TelecomPermissions>
+  /** Reads whether a call can ring here (December audit, APP-5). Asks the person nothing. */
+  getRingState(): Promise<RingState>
+  /** Opens the phone's settings page for it (or the app's own page). Rejects 'bad_setting' and 'no_settings'. */
+  openRingSettings(what: RingSetting): Promise<void>
+  /**
+   * Takes away the missed-call notifications (Kotlin posts one when an incoming call ends here as `missed`, or stops ringing by a cancel push):
+   * the person looked at Recents, or signs out.
+   */
+  clearMissedCalls(): Promise<void>
 }
 
 export interface PVTelecomEvents {
@@ -312,7 +337,7 @@ export const CONTRACT = {
   PVTelecom: {
     methods: [
       'registerPhoneAccount', 'reportIncomingCall', 'startOutgoingCall', 'setActive', 'setHeld', 'endCall', 'setMuted', 'setAudioRoute',
-      'getAudioRoutes', 'setRingback', 'requestPermissions',
+      'getAudioRoutes', 'setRingback', 'requestPermissions', 'getRingState', 'openRingSettings', 'clearMissedCalls',
     ],
     events: ['answer', 'reject', 'disconnect', 'hold', 'unhold', 'mute', 'audioRoute'],
   },

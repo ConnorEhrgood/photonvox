@@ -17,6 +17,7 @@ import com.photonind.vox.telecom.CallExtras
 import com.photonind.vox.telecom.CallInfo
 import com.photonind.vox.telecom.ForegroundController
 import com.photonind.vox.telecom.IncomingCallNotifier
+import com.photonind.vox.telecom.MissedCalls
 import com.photonind.vox.telecom.PhotonConnection
 import com.photonind.vox.telecom.PhotonConnectionService
 import com.photonind.vox.telecom.PhotonForegroundService
@@ -219,7 +220,7 @@ class TelecomFlowTest {
     assertEquals(Connection.STATE_DISCONNECTED, c.state)
     assertEquals(DisconnectCause.MISSED, c.disconnectCause.code)
     assertEquals(listOf("PVTelecom.disconnect"), names())
-    assertEquals(0, shadowOf(nm).allNotifications.size)
+    assertEquals(listOf(MissedCalls.CHANNEL), shadowOf(nm).allNotifications.map { it.channelId }) // nothing rings; the missed call is said
   }
 
   @Test

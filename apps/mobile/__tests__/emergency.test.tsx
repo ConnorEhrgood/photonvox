@@ -201,7 +201,8 @@ describe('what the phone tells vox-api', () => {
     const h = await harness({ report: () => answer, confirmed: false })
     await h.hub.dial('911')
     await h.settle()
-    expect(JSON.parse(h.b.fake.store.get(APP_KEYS.reports) as string)).toHaveLength(1)
+    const waiting = JSON.parse(h.b.fake.store.get(APP_KEYS.reports) as string) as Array<{ type: string }>
+    expect(waiting.map((e) => e.type).sort()).toEqual(['emergency_dial', 'ring_check'])
     const tries = h.reports.length
     answer = { status: 404 }
     h.hub.setVisible(true)
@@ -216,7 +217,7 @@ describe('what the phone tells vox-api', () => {
     h.hub.setVisible(true)
     await h.settle()
     expect(h.b.fake.store.has(APP_KEYS.reports)).toBe(false)
-    expect(new Set(events(h).map((e) => e.id)).size).toBe(1)
+    expect(new Set(events(h).map((e) => e.id)).size).toBe(2)
     h.hub.setVisible(true)
     await h.settle()
     expect(h.reports).toHaveLength(tries + 2)
