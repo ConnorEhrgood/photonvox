@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Callable, Collection, ContextManager, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
@@ -507,8 +507,12 @@ def publish_version(db: Session, version_id: uuid.UUID, connect: Connect = conne
     v = db.get(PhoneSystemVersion, version_id)
     ps = db.get(PhoneSystem, v.phone_system_id)
     if held(ps):
-        # Nothing is built, read or written. The phone system's own state stays as it was: what runs is untouched, and the draft holds the change.
-        v.state, v.error = "failed", f"not published: {HELD}"
+        # Nothing is built, read or written. The phone system's own state stays as it was: what runs is untouched, and the draft holds the change. Only a
+        # version still queued: the command staff let through (its own setting, `-e PUBLISH_HOLD=`) queues one too, and publishes it by itself.
+        if not db.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.id == v.id, PhoneSystemVersion.state == "queued")
+                          .values(state="failed", error=f"not published: {HELD}")).rowcount:
+            db.rollback()
+            return v.state
         audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.publish_held",
                      tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number)
         db.commit()
@@ -630,7 +634,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
                      "ring can't be changed on this phone system now", (eng, agent))
     for old in db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")).scalars():
         old.state = "superseded"
-    v.state, v.published_at = "ready", utcnow()
+    v.state, v.error, v.published_at = "ready", "", utcnow()
     ps.published_version, ps.status, ps.drift, ps.put_back = v.number, "ready", {}, None
     _app_devices(db, ps, v, users)
     from app.emergency import sync_numbers, sync_provider_numbers     # 911 registrations follow what is published (decision 31)

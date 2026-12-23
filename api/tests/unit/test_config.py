@@ -55,6 +55,7 @@ def test_the_publish_hold_names_organizations_and_a_bad_entry_stops_the_start():
     assert Settings(**GOOD).held_organizations == frozenset() and Settings(**GOOD).publish_hold_problem() is None
     bad = Settings(**GOOD, publish_hold=f"{a}, hickory")          # it would hold nobody of that name and say nothing
     assert "'hickory' is not one" in bad.production_safe() and bad.held_organizations == {uuid.UUID(a)}
+    assert "holds nobody" in Settings(**GOOD, publish_hold=" , ").production_safe() and Settings(**GOOD, publish_hold=" ").production_safe() is None
 
 
 def test_the_product_key_is_vox():

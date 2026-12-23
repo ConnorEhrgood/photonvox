@@ -56,6 +56,27 @@ def test_a_put_back_that_is_due_is_still_made(client, world, published, connect,
     assert ps_row(world).put_back is None
 
 
+def test_the_worker_leaves_a_version_alone_that_a_command_let_through_is_publishing(client, world, published, connect, hold):
+    """The command of the approved evening queues its version like everybody, for a moment: a held worker that saw it then must not close it."""
+    hold(False)
+    number = client.post(f"{published}/phone-system/publish", headers=auth("tech")).json()["number"]
+    with SystemSession() as s:
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == number)).scalar_one()
+        with SystemSession() as command:                                                   # it goes on between the worker's look and its word
+            command.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.id == v.id).values(state="publishing"))
+            command.commit()
+        assert v.state == "queued"
+        hold(True)
+        assert service.publish_version(s, v.id, connect) == "publishing" and held_rows() == []
+    with SystemSession() as s:                                                             # the other way round: closed a moment before the command took it
+        s.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.number == number).values(state="queued"))
+        s.commit()
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == number)).scalar_one()
+        assert service.publish_version(s, v.id, connect) == "failed" and v.error.startswith("not published: Photon is preparing") and len(held_rows()) == 1
+        hold(False)
+        assert service.publish_version(s, v.id, connect) == "ready" and v.error == ""
+
+
 def test_phones_can_be_added_and_removed_but_nobody_joins_or_leaves_the_phone_system(client, world, connected, gdms, factory, connect, eng, hold):
     base, before = f"/tenants/{world.a}", ps_row(world).draft
     hold(False)

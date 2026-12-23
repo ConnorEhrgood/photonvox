@@ -209,12 +209,13 @@ class Settings(BaseSettings):
 
     def publish_hold_problem(self) -> Optional[str]:
         """A reason PUBLISH_HOLD cannot be used, or None. One bad entry stops the start: left out, it would hold nobody and say nothing."""
-        for entry in self.publish_hold.replace(",", " ").split():
+        entries = self.publish_hold.replace(",", " ").split()
+        for entry in entries:
             try:
                 uuid.UUID(entry)
             except ValueError:
                 return f"PUBLISH_HOLD lists organization ids, separated by commas or spaces: {entry[:60]!r} is not one"
-        return None
+        return "PUBLISH_HOLD holds nobody: write whom, or take it out" if self.publish_hold.strip() and not entries else None
 
     @property
     def retention_deletes(self) -> FrozenSet[str]:
