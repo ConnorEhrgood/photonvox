@@ -148,7 +148,7 @@ def exempt(it: Item) -> bool:
 def direct(r: "Recipient", it: Item) -> bool:
     """Whether the shadow week sends this to the organization itself: its 911 email, to an address it has set (never to a person whose only
     link is their access)."""
-    return r.person_id is None and exempt(it)
+    return r.extra and exempt(it)
 
 
 def address_check(it: Item) -> bool:
@@ -364,6 +364,7 @@ class Recipient:
     address: str
     person_id: Optional[str] = None
     name: str = ""
+    extra: bool = False                # the organization has set this address (a person's own address too, when it is one of the extra ones)
 
 
 def recipients(members: Iterable[Member], site_id: Optional[str], extra_emails: Sequence[str], optouts: Sequence[str], now: datetime,
@@ -378,13 +379,14 @@ def recipients(members: Iterable[Member], site_id: Optional[str], extra_emails: 
     able = [m for m in members if m.active and m.email and m.person_id not in out and access.allowed(m.grant, VIEW, now, site)]
     partner = [m for m in able if m.grant.source == "partner"]
     chosen = partner or [m for m in able if m.grant.source != "partner"]
-    people = [Recipient(m.person_id, m.email, m.person_id, m.name) for m in sorted(chosen, key=lambda m: (m.name.lower(), m.person_id))]
+    asked = {a.lower() for a in extra_emails[:EXTRA_EMAILS_MAX]}
+    people = [Recipient(m.person_id, m.email, m.person_id, m.name, m.email.lower() in asked) for m in sorted(chosen, key=lambda m: (m.name.lower(), m.person_id))]
     seen = {r.address.lower() for r in people}
     extra = []
     for a in extra_emails[:EXTRA_EMAILS_MAX]:
         if a.lower() not in seen:
             seen.add(a.lower())
-            extra.append(Recipient(f"address:{a.lower()}", a))
+            extra.append(Recipient(f"address:{a.lower()}", a, extra=True))
     source = ("partner" if partner else "organization") if people else "extra" if extra else "none"
     return source, people + extra
 

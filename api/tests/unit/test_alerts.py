@@ -262,6 +262,17 @@ def test_the_partners_contacts_are_told_and_otherwise_the_organizations_owners_a
     assert told(people, removed=True) == ("none", [])
 
 
+def test_an_extra_address_that_is_also_a_persons_still_gets_911_in_the_shadow_week():
+    """The church office's own admin sets their own address: it is listed once, as the person, and 911 must not wait for the trial to end."""
+    _source, people = recipients([member("office"), member("tech")], S1, ["Office@Example.com", "desk@x.io"], [], T0)
+    assert [(r.address, r.person_id, r.extra) for r in people] == [("office@example.com", "office", True), ("tech@example.com", "tech", False), ("desk@x.io", None, True)]
+    call, site = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"}), it("site_offline")
+    out = mails(dues((call, "partner", "start"), (site, "partner", "start")), world("staff", people={(ORG, S1): people}), Counts())
+    assert sorted((m.to_address, m.to_person_id, m.problem_ids) for m in out if m.audience == "partner" and m.status == "queued") == [
+        ("desk@x.io", None, (call.id,)), ("office@example.com", None, (call.id,))]
+    assert ("office@example.com", (site.id,), "skipped") in [(m.to_address, m.problem_ids, m.status) for m in out]          # the rest is still shadowed
+
+
 def test_a_technician_limited_to_some_sites_is_told_only_of_theirs_and_of_what_has_no_site():
     tech1 = member("tech1", source="partner", sites=[S1])
     tech2 = member("tech2", source="partner", sites=[S2])
@@ -407,7 +418,7 @@ def test_the_shadow_week_sends_911_email_to_the_addresses_the_organization_set_a
     call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
     site = it("site_offline")
     person = Recipient("tech", "tech@example.com", "tech", "Tom Tech")
-    desk = Recipient("address:office@church.test", "office@church.test")
+    desk = Recipient("address:office@church.test", "office@church.test", extra=True)
     w = world("staff", people={(ORG, S1): [person, desk]})
     out = mails(dues((call, "partner", "start"), (site, "partner", "start"), (call, "staff", "start")), w, Counts())
     [direct] = [m for m in out if m.to_address == "office@church.test" and m.status == "queued"]
