@@ -375,7 +375,8 @@ def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
     """Outside calling in plain words: the carrier's gateways as FreeSWITCH sees them, and how the last outside calls went. In trouble, it
     says "Photon was told at …" only once Photon staff's email about it went out (`told`, STEP5-PLAN §3.7), and "Photon is checking." before."""
     gws = [g for g in (live or {}).get("gateways") or [] if not carrier or g.get("gateway") in carrier]
-    down = [g for g in gws if (g.get("status") or "").upper() == "DOWN" or (g.get("state") or "").upper() in ("FAIL_WAIT", "FAILED", "UNREGED")]
+    down = [g for g in gws if (g.get("status") or "").upper() == "DOWN" or (g.get("state") or "").upper() in ("FAIL_WAIT", "FAILED", "UNREGED")
+            or g.get("reach") == "down"]                            # vox-agent 0.7.0: nobody answers there (monitor/rules.py gateway_word)
     hour_ago = int((now - timedelta(hours=1)).timestamp())
     out_recent = sorted([r for r in rows if kind_of(r) == "outbound" and not is_emergency(r) and _int(r.get("start_epoch")) >= hour_ago],
                         key=lambda r: _int(r.get("start_epoch")))

@@ -22,20 +22,25 @@ It can go DOWN without stopping a call.
 |---|---|---|
 | `engine/live/gateway-probe.sh check\|apply\|undo <gateway name>` | writes the probe beside a trunk (one row, a rescan of that profile), says whether the carrier answers, takes it away | built, tested against fakes |
 | vox-agent 0.7.0 | each gateway in `status` and `live` gains `reach` (`up`, `down`, `not_checked`) and `checked_by` (`registration`, `ping`, `probe`, null). The probe itself is not listed | built, tested |
-| The monitor (`api/app/monitor/rules.py`, `collector.py`) | reads `reach` where the agent sends it; for an older agent, a gateway whose state is NOREG is **not checked**, never up. "Not checked" is shown to staff as that word, and is no alarm; `down` on the 911 gateway is the "911 would not go through" alarm it has already | **not built here**: the API's part |
+| The monitor and the dashboard (`api/app/monitor/rules.py`, `api/app/dashboard.py`) | `down` counts as down, in two reads in a row: staff see "The carrier gateway … is down (NO ANSWER)", and every organization on it gets the "911 calls will not go through" notice it already had. An older agent changes nothing | built, tested |
+| The words "not checked" | a gateway nobody asks (`not_checked`, or an older agent and the state NOREG) still shows as well: the Platform page says no trouble, the customer's "Calls in and out are working." It should say "not checked" to staff, and nothing of the kind to customers without a recent call | **not built** |
 
 **Order:** the agent and the monitor may be deployed in either order (the fields are new, and both sides do without them). The probe goes last, because an
 older agent would list it as one more trunk, called UP. Staging first: a probe on `sipp-upstream` with the SIPp stand-in running (`the carrier ANSWERS`), stopped
 (DOWN within about 3 minutes, while a call through the real gateway still goes out when SIPp takes INVITE and not OPTIONS), and an inbound call from
-the stand-in still answered: two gateways to one address is the one thing here FreeSWITCH could treat differently for calls coming in, and that is **not
-proven**. Then, with Connor's go, on CT 600:
+the stand-in still answered: read in 1.11.1's and 1.11.5's `sofia.c`, FreeSWITCH matches a call coming in to a gateway only by a `gw` mark that
+a registering gateway's address carries, never by the carrier's address, so two gateways to one address are no trouble; the call proves it.
+
+**Before the live one:** HTC has said yes to question 1 below. A switch that takes a question every 30 seconds from our address for an attack could block
+the address, and with it the one trunk that carries 911. And run `chat-off-kit/backup.sh` (ENGINE-CHAT-OFF.md, step 2): `other differences: 0`, because
+the rescan also loads whatever else somebody changed for that profile in FusionPBX's pages. Then, with Connor's go, on CT 600:
 ```bash
 CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }          # each command needs Connor's go
 CT600 'bash /root/photon-changes/gateway-probe.sh check htc'                                     # read only
 CT600 'bash /root/photon-changes/gateway-probe.sh apply htc --target <hostname>'                 # then an inbound and an outbound call, both HTC
 ```
-If HTC never answers (`does NOT answer the question` while calls work), take the probe away and ask HTC (question 1). Until then the trunk honestly reads "not
-checked".
+If HTC never answers (`does NOT answer the question` while calls work), **take the probe away the same minute**: with it, the church is told that 911 will
+not go through. Then ask HTC again (question 1). Until then the trunk honestly reads "not checked".
 
 ## 2. The second way out (design, not decided)
 
