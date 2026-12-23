@@ -414,6 +414,8 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     assert e911["not_checked"] == [{"number": n, "site_id": world.a1, "location_id": loc["id"]} for n in held]
     with SystemSession() as s:
         assert s.execute(select(EmergencyNumber)).first() is None                 # reading it stores nothing
+    with pytest.raises(SystemExit, match="taken over in place: its 911 records are kept by hand"):
+        run_("confirm-911", world.a, held[0], world.a1, "main", "on file")
     with eng.connect() as c:
         names = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and dialplan_enabled"), {"d": F.D}).scalars())
         off = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and not dialplan_enabled"), {"d": F.D}).scalars())

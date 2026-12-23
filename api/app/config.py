@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     mail_from: str = "PhotonVox <vox@photonind.com>"
     # Hickory Telephone's contact for 911 address changes (decision 31: an email per change, tracked until Hickory confirms).
     htc_e911_email: str = ""
+    # A number held through a carrier without an API (HTC) is not published as a 911 number for the first time before Photon staff recorded that the
+    # carrier confirmed its 911 address (`manage confirm-911`; December audit VOX-A-7). Unset: in production only, so a development stack needs no
+    # carrier. false: staff's override for the whole installation, as before the audit.
+    e911_confirm_first: Optional[bool] = None
     # Photon staff's address for monitoring (docs/STEP5-PLAN.md §3.7): the worker's "monitoring stopped" email (app/monitor/watchdog.py)
     # and every staff alert (app/alerts.py). Empty: nothing is sent to staff; the worker logs it, and the alerts are recorded as not sent.
     ops_alert_email: str = ""
@@ -199,6 +203,10 @@ class Settings(BaseSettings):
         if self.api_url and not self.api_url.startswith("https://"):
             return "API_URL must be an https:// origin in production"
         return self.alerts_problem()
+
+    @property
+    def confirms_911_first(self) -> bool:
+        return self.e911_confirm_first if self.e911_confirm_first is not None else self.environment == "production"
 
     @property
     def photon_told(self) -> str:

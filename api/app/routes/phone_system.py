@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import audit
 from app.carrier import service as carrier_service
-from app.compiler.compile import CompileError, compile_plan
+from app.compiler.compile import CompileError, compile_plan, unconfirmed_911_problems
 from app.db import SystemSession, get_db
 from app.deps import Ctx, load_ctx, require
 from app.document import calls, clone as cloning, importer, policy, templates
@@ -54,7 +54,7 @@ def _who(ctx: Ctx) -> Dict[str, Any]:
 
 def _problems(db: Session, ps: PhoneSystem, doc: Document) -> List[Dict[str, str]]:
     ctx = service.context(db, ps, _instance(ps))
-    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
+    found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps) + unconfirmed_911_problems(doc, ctx)
     return [{"path": p.path, "code": p.code, "message": p.message} for p in found]
 
 

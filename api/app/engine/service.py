@@ -23,7 +23,7 @@ import socket
 import threading
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Collection, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Collection, ContextManager, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -36,6 +36,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document, keep_box_numbers, with_box_numbers
+from app.document.validate import emergency_caller_id
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
 from app.engine.compare import norm, stored_norm
 from app.phones import rules
@@ -44,7 +45,7 @@ from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
 from app.carrier import PROVIDER_CARRIERS
 from app.carrier.gate import carrier_gate
-from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
+from app.models import (EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
                         SpeechAudio, Tenant, utcnow)
 
 Connect = Callable[[PbxInstance], Tuple[Engine, Agent]]
@@ -339,10 +340,27 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: b
         # This phone system goes out through a carrier's own routes (docs/TELNYX.md): its gateways and 911's, and the proofs that carrier needs.
         routing, emergency = {k: list(v) for k, v in applied["routing"].items()}, applied["emergency_gateway"]
         gate = carrier_gate(db, ps, instance, applied)
+    enforced = enforce_gate and running is None
+    # Not a taken-over phone system (its 911 is Photon's by hand), a simulated engine's, nor one on a carrier with an API (its own gate asks more).
+    first = enforced and settings.confirms_911_first and ps.adoption is None and not instance.simulated and applied is None
     return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=routing,
                    emergency_gateway=emergency, validated_locations=validated, assigned_numbers=assigned,
                    adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance), carrier_gate=gate,
-                   applied_carrier=applied, enforce_carrier=enforce_gate and running is None, provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
+                   applied_carrier=applied, enforce_carrier=enforced, unconfirmed_911=_unconfirmed_911(db, ps, held) if first else frozenset(), provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
+
+
+def _unconfirmed_911(db: Session, ps: PhoneSystem, held: Collection[Any]) -> FrozenSet[str]:
+    """The organization's numbers of a carrier without an API that this carrier never confirmed a 911 address for, at any address (after a first
+    confirmation a move is published at once, decision 31), and that no published version used for 911 before."""
+    confirmed = set(db.execute(select(EmergencyNumber.number).where(EmergencyNumber.tenant_id == ps.tenant_id,
+                                                                    EmergencyNumber.confirmed_location_id.is_not(None))).scalars())
+    left = {n for n, carrier in held if carrier not in PROVIDER_CARRIERS} - confirmed
+    if left:
+        for raw in db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                                        PhoneSystemVersion.state.in_(("ready", "superseded")))).scalars():
+            doc = Document.model_validate(raw)
+            left -= {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k in doc.users}
+    return frozenset(left)
 
 
 def get_speech() -> Optional[Speech]:

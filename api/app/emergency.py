@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import mail
@@ -24,6 +24,8 @@ from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, Held
 
 log = logging.getLogger("photonvox.emergency")
 RETRY_FIRST_S, RETRY_MAX_S = 60.0, 3600.0
+SAY_EVERY_S = 3600.0           # with no address to send to, the log says so once an hour while requests wait
+_said: Dict[str, float] = {}
 # A request whose email failed waits before the next try, doubling up to an hour (per worker process; a restart tries again at once).
 _retry: Dict[uuid.UUID, Tuple[float, float]] = {}       # request id -> (next try, current wait)
 
@@ -187,12 +189,22 @@ def compose(req: CarrierRequest, organization: str) -> Dict[str, str]:
     return {"subject": f"911 address update {ref}: {organization} ({len(req.items)} number{'s' if len(req.items) != 1 else ''})", "body": body}
 
 
+def unsent(db: Session) -> int:
+    """How many requests wait for an address to go to (December audit VOX-A-7: with none set nothing was sent and nothing said so)."""
+    return 0 if settings.htc_e911_email else db.execute(select(func.count()).select_from(CarrierRequest).join(Tenant, Tenant.id == CarrierRequest.tenant_id)
+                                                          .where(CarrierRequest.status == "open", CarrierRequest.method == "email", Tenant.demo.is_(False))).scalar() or 0
+
+
 def send_open(db: Session, sender: mail.Sender = mail.send, clock: Callable[[], float] = time.monotonic) -> int:
     """Email every open request to the carrier's contact. Without an address or a mail token, requests stay open for staff to send by hand.
 
     Each request is committed as soon as it is sent, so a later one failing never sends it again (audit VOX-A-6); a failed one is logged and
     tried again after a growing wait. A demo organization's request is never sent to a carrier (audit DEMO-1): it is closed unsent."""
     if not settings.htc_e911_email:
+        waiting = unsent(db)
+        if waiting and _said.get("at", float("-inf")) + SAY_EVERY_S <= clock():
+            _said["at"] = clock()
+            log.warning("%d 911 address request(s) to the carrier are not sent: HTC_E911_EMAIL is not set. Send them by hand (Platform)", waiting)
         return 0
     sent = 0
     for req in db.execute(select(CarrierRequest).where(CarrierRequest.status == "open", CarrierRequest.method == "email")).scalars().all():

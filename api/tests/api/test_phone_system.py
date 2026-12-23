@@ -414,6 +414,85 @@ def test_a_number_moved_to_another_address_or_given_up_makes_a_new_request(clien
     assert [(n["number"], n["status"]) for n in e["numbers"]] == [(MAIN, "confirmed")]       # the removed number is forgotten
 
 
+def manage_(*a):
+    import io
+    import json
+    from app import manage
+    out = io.StringIO()
+    rc = manage.main(list(a), io.StringIO(), out, lambda i: (_ for _ in ()).throw(AssertionError("no engine")))
+    return rc, json.loads(out.getvalue())
+
+
+def test_a_number_the_carrier_never_confirmed_is_not_first_used_for_911_in_production(client, world, built, connect, monkeypatch):
+    """December audit VOX-A-7: an HTC number was published with nobody having told HTC where it is."""
+    base = f"/tenants/{world.a}/phone-system"
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []                       # off outside production
+    monkeypatch.setattr(settings, "environment", "production")
+    [p] = client.get(base, headers=auth("tech")).json()["problems"]
+    assert (p["path"], p["code"]) == (f"sites.{world.a1}.emergency_number", "e911_unconfirmed") and f"{MAIN} can't be used for 911 yet" in p["message"]
+    r = client.post(f"{base}/publish", headers=auth("tech"))
+    assert r.status_code == 422 and [x["code"] for x in r.json()["detail"]["problems"]] == ["e911_unconfirmed"]
+    monkeypatch.setattr(settings, "e911_confirm_first", False)                                    # staff's override for the installation
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []
+    monkeypatch.setattr(settings, "e911_confirm_first", None)
+    # Staff record that the carrier confirmed it: published, asking the carrier nothing.
+    note = "HTC, Dana, by email 2026-12-23"
+    for bad, why in (((world.b, MAIN, world.b1, "main", note), "not the organization's"), ((world.a, "+17245559999", world.a1, "main", note), "not the organization's"),
+                     ((world.a, MAIN, world.a1, "other", note), "no validated 911 address"), ((world.a, MAIN, world.a1, "main", " "), "the note is empty")):
+        with pytest.raises(SystemExit, match=why):
+            manage_("confirm-911", *bad)
+    rc, out = manage_("confirm-911", world.a, MAIN, world.a1, "main", note)
+    assert rc == 0 and out["status"] == "confirmed" and out["address"]["street"] == "100 Main St"
+    with SystemSession() as s:
+        assert [a.detail["note"] for a in s.execute(select(AuditLog).where(AuditLog.action == "emergency_number.confirmed")).scalars()] == [note]
+    assert client.post(f"{base}/publish", headers=auth("tech")).status_code == 202
+    run(connect)
+    with SystemSession() as s:
+        assert s.execute(select(CarrierRequest)).first() is None and s.get(EmergencyNumber, MAIN).status == "confirmed"
+    # A second number, first as a user's own (911 shows it), is held back; as anything else it is not.
+    d = client.get(base, headers=auth("tech")).json()["draft"]
+    d["numbers"]["+17245550111"] = {"site": world.a1, "open": {"user": "u-ada-front"}}
+    assert client.put(f"{base}/draft", headers=auth("tech"), json={"document": d}).json()["problems"] == []
+    d["users"]["u-ada-front"]["caller_id"] = "+17245550111"
+    got = client.put(f"{base}/draft", headers=auth("tech"), json={"document": d}).json()["problems"]
+    assert [(x["path"], x["code"]) for x in got] == [("users.u-ada-front.caller_id", "e911_unconfirmed")]
+
+
+def test_a_number_already_used_for_911_is_published_again_and_undone_without_asking(client, world, built, connect, monkeypatch):
+    """What runs today is never held back by the new rule: a phone system published before it, and the way back to an earlier version."""
+    base = f"/tenants/{world.a}/phone-system"
+    client.post(f"{base}/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(base, headers=auth("tech")).json()["draft"]
+    d["numbers"]["+17245550111"] = {"site": world.a1, "open": {"user": "u-ada-front"}}
+    d["sites"][world.a1]["emergency_number"] = "+17245550111"
+    client.put(f"{base}/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{base}/publish", headers=auth("tech"))
+    run(connect)
+    with SystemSession() as s:
+        assert {n.status for n in s.execute(select(EmergencyNumber)).scalars()} == {"unconfirmed"}
+    with pytest.raises(SystemExit, match="a request to the carrier about this number is open"):
+        manage_("confirm-911", world.a, MAIN, world.a1, "main", "by phone")
+    monkeypatch.setattr(settings, "environment", "production")
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []
+    assert client.post(f"{base}/versions/1/restore", headers=auth("tech")).status_code == 202          # its 911 number was used by version 1
+
+
+def test_requests_that_cannot_be_sent_are_said_in_the_log_once_an_hour(client, world, built, connect, monkeypatch, caplog):
+    client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    monkeypatch.setattr(emergency, "_said", {})
+    t = [0.0]
+    with SystemSession() as s:
+        for at in (0.0, 15.0, 3599.0, 3600.0):
+            t[0] = at
+            assert emergency.send_open(s, clock=lambda: t[0]) == 0
+        assert caplog.text.count("1 911 address request(s) to the carrier are not sent: HTC_E911_EMAIL is not set") == 2
+        assert emergency.unsent(s) == 1
+        monkeypatch.setattr(settings, "htc_e911_email", "911@htc.test")
+        assert emergency.unsent(s) == 0
+
+
 def test_a_rejected_request_leaves_its_numbers_unconfirmed_and_staff_can_send_by_hand(client, world, built, connect):
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))
     run(connect)

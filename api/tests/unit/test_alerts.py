@@ -498,6 +498,8 @@ def test_the_daily_summary_lists_unconfirmed_911_numbers_unrecognized_phones_and
     # Numbers taken over in place are named each day the summary goes, and are no reason to send it by themselves (December audit VOX-A-1).
     _subject, body, anything = alerts.summary([], [], [], T0, [("Hickory Church", 4)])
     assert not anything and "911 numbers PhotonVox does not check with the carrier" in body and "• Hickory Church: 4\n" in body
+    _subject, body, anything = alerts.summary([], [], [], T0, unsent=2)
+    assert anything and "911 address requests NOT sent, because HTC_E911_EMAIL is not set on this server: 2." in body
 
 
 # ---- the mail module: the alert stream, and the development sink ----

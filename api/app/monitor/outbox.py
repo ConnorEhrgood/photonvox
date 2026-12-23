@@ -41,7 +41,7 @@ from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.document.validate import emergency_caller_id
-from app.emergency import not_checked
+from app.emergency import not_checked, unsent
 from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, Enrollment,
                         GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
@@ -478,7 +478,7 @@ class Outbox:
             unchecked = [(name, len(not_checked(db, t))) for t, name in db.execute(
                 select(Tenant.id, Tenant.name).join(PhoneSystem, PhoneSystem.tenant_id == Tenant.id)
                 .where(PhoneSystem.published_version.is_not(None), Tenant.demo.is_(False)).order_by(Tenant.name)).all()]
-            subject, body, anything = alerts.summary(numbers, top, failed, now, [(name, n) for name, n in unchecked if n])
+            subject, body, anything = alerts.summary(numbers, top, failed, now, [(name, n) for name, n in unchecked if n], unsent(db))
             reason = (None if anything and settings.monitor_alerts != "off" and settings.ops_alert_email else
                       alerts.NOTHING if not anything else alerts.OFF if settings.monitor_alerts == "off" else alerts.NO_STAFF)
             self._record(db, [alerts.Mail("staff", "digest", (), "skipped" if reason else "queued", subject, body, settings.ops_alert_email,

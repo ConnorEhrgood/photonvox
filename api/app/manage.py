@@ -75,6 +75,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     recover <organization id>                                                       a version left "publishing" by a stopped process: marked failed now
     set-911 <organization id> <site id> <key> <street> <city> <state> <zip> <note>    a site's 911 address, validated (the carrier has it on file:
                                                                                     the note says who confirmed it, and when)
+    confirm-911 <organization id> <number> <site id> <key> <note>                   the carrier (one without an API: HTC) confirmed this number's 911
+                                                                                    address, the site's address <key>: needed once before a number is
+                                                                                    first used for 911; the note says who confirmed it and when
     unpublish <organization id> <its domain, typed again>                          a phone system PhotonVox built, taken off its engine: every row
                                                                                     it wrote removed (the domain's own row and FusionPBX's standard
                                                                                     dial plans stay, empty); PhotonVox keeps its document and versions.
@@ -1092,6 +1095,29 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_type="emergency_location", target_id=loc.id, site=str(sid), key=key, note=note.strip())
             s.commit()
             json.dump({"id": str(loc.id), "site_id": site, "key": key, "address": loc.address, "status": loc.status}, out)
+        elif cmd == "confirm-911":
+            tenant, number, site, key, note = args
+            tid, sid = uuid.UUID(tenant), uuid.UUID(site)
+            held = s.get(HeldNumber, number)
+            if held is None or held.tenant_id != tid or held.carrier in PROVIDER_CARRIERS:
+                raise SystemExit("that number is not the organization's, or its carrier's API confirms it (docs/TELNYX.md)")
+            loc = s.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == sid, EmergencyLocation.tenant_id == tid, EmergencyLocation.key == key,
+                                                            EmergencyLocation.status == "validated")).scalar_one_or_none()
+            if loc is None or not note.strip():
+                raise SystemExit("the site has no validated 911 address of that name (set-911 makes one), or the note is empty: it says who confirmed it and when")
+            row = s.get(EmergencyNumber, number) or EmergencyNumber(number=number)
+            ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tid)).scalar_one_or_none()
+            if ps is not None and ps.adoption is not None:
+                raise SystemExit("this phone system was taken over in place: its 911 records are kept by hand, and PhotonVox does not follow them")
+            if row.request_id is not None:
+                raise SystemExit("a request to the carrier about this number is open: record its answer on Platform")
+            row.tenant_id, row.carrier, row.location_id, row.confirmed_location_id = tid, held.carrier, loc.id, loc.id
+            row.status, row.confirmed_at = "confirmed", utcnow()
+            s.add(row)
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="emergency_number.confirmed", tenant_id=tid,
+                         target_type="emergency_number", target_id=number, site=str(sid), key=key, note=note.strip()[:500])
+            s.commit()
+            json.dump({"number": number, "status": row.status, "address": loc.address}, out)
         elif cmd == "demo" and args[:1] == ["seed"] and len(args) == 2:
             ps = _demo_seed(s, args[1])
             note = "the demo, as written (docs/DEMO.md)"

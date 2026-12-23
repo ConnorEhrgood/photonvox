@@ -60,6 +60,9 @@ class Context:
     # The numbers of the organization held through a carrier with an API (Telnyx), whatever their state. Without a carrier gate (a phone system on the
     # instance's own routes) none of them may be a caller ID or a 911 number: the instance's routes would send it out through another carrier.
     provider_held: FrozenSet[str] = frozenset()
+    # The numbers whose carrier has never confirmed a 911 address for them and that the running version does not already use for 911: none of them may
+    # start being what a 911 call shows (December audit VOX-A-7; app/engine/service.py says when this applies).
+    unconfirmed_911: FrozenSet[str] = frozenset()
     # The carrier override these routes are built from, as a version keeps it (`phone_system_version.carrier`), or None: read once with the rest of the
     # context, so a publish stores exactly what it compiled (app/engine/service.py).
     applied_carrier: Optional[Mapping[str, Any]] = None
@@ -163,6 +166,18 @@ def other_carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
     return out
 
 
+def unconfirmed_911_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """A number the carrier has never confirmed would send a 911 call's help to an address nobody has checked, or to none."""
+    out = [Problem(f"sites.{sid}.emergency_number", "e911_unconfirmed", UNCONFIRMED_911.format(number=s.emergency_number))
+           for sid, s in sorted(doc.sites.items()) if s.emergency_number in ctx.unconfirmed_911]
+    return out + [Problem(f"users.{uid}.caller_id", "e911_unconfirmed", UNCONFIRMED_911.format(number=u.caller_id))
+                  for uid, u in sorted(doc.users.items()) if u.caller_id in ctx.unconfirmed_911 and emergency_caller_id(doc, uid) == u.caller_id]
+
+
+UNCONFIRMED_911 = ("{number} can't be used for 911 yet: the carrier has not confirmed its 911 address. Photon staff arrange this before the phone "
+                   "system is published. Contact Photon.")
+
+
 def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
     found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
     protected = ctx.adopted and doc.protections is True      # the adopted domain's protections version: routes generated, 911 address validated
@@ -178,6 +193,9 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         carrier = carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)
         if carrier:
             raise CompileError(carrier)
+    unconfirmed = unconfirmed_911_problems(doc, ctx)
+    if unconfirmed:
+        raise CompileError(unconfirmed)
 
     allowed: List[str] = ["service"]
     if doc.calling.national:
