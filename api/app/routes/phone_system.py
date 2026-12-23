@@ -560,19 +560,27 @@ def list_templates(ctx: Ctx = Depends(require(VIEW, sites=True))) -> List[Dict[s
     return templates.catalog()
 
 
+def _whole(rows: List[Dict[str, Any]], strict: bool) -> None:
+    """`strict`: all the rows or none. The web app's people table shows each row's errors beside its fields and saves nothing until they are right; without it
+    (an older page) the rows with problems are left out."""
+    if strict and any(r["problems"] for r in rows):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "rows_need_attention", "detail": "Some rows need attention. Nothing was saved.", "rows": rows})
+
+
 class TemplateIn(BaseModel):
     template: str
     site_id: str
     location: str = Field(min_length=1, max_length=40)
     main_number: str
-    users: str = ""             # pasted rows (bulk import), optional
+    users: str = ""             # the people as rows (importer.py), optional
+    strict: bool = False        # a row with a problem refuses the whole template (`_whole`)
 
 
 @router.post("/phone-system/draft/template")
 def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Replace the draft with a template built from the answers (and the pasted users). Only rows without problems are taken; the rest come back. Never on a phone system
-    taken over in place: its draft is the hand-built system PhotonVox manages (Hickory's), and a template would replace it with a fresh one (a publish would then
-    be stopped only where a phone or voicemail holds a user)."""
+    """Replace the draft with a template built from the answers (and the users' rows). Only rows without problems are taken; the rest come back (`strict`: none is
+    taken while one has a problem). Never on a phone system taken over in place: its draft is the hand-built system PhotonVox manages (Hickory's), and a template
+    would replace it with a fresh one (a publish would then be stopped only where a phone or voicemail holds a user)."""
     ps = _ps(db, ctx)
     if ps.adoption is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "adopted", "detail": "This phone system was built by hand before PhotonVox managed it, and "
@@ -584,9 +592,10 @@ def apply_template(body: TemplateIn, ctx: Ctx = Depends(require(BUILD, sites=Tru
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_site", "detail": "There is no such site."})
     number = importer._number(body.main_number)
     rows = importer.preview(body.users, {"users": {}, "numbers": {number: {}}}, body.site_id, sites)
+    _whole(rows, body.strict)
     users = {r["id"]: r["user"] for r in rows if not r["problems"]}
     if not users:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_users", "detail": "Add at least one user (one per line).", "rows": rows})
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_users", "detail": "Add at least one person.", "rows": rows})
     doc = _kept(_document(service.numbered(db, ps, templates.build(body.template, body.site_id, body.location, number, users))), _stored(ps.draft))
     _allowed(ctx, ps.draft, doc)
     ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()
@@ -621,12 +630,13 @@ class ImportIn(BaseModel):
     site_id: str
     group: Optional[str] = None
     apply: bool = False
+    strict: bool = False        # with `apply`: a row with a problem refuses them all (`_whole`)
 
 
 @router.post("/phone-system/import")
 def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Bulk import into the draft: with `apply` false, the review (each row with its problems); with `apply` true, the rows without problems
-    are added (and to `group`, if named)."""
+    are added (and to `group`, if named), or none while one has a problem (`strict`)."""
     ps = _ps(db, ctx)
     sites = {str(s.id): s.name for s in visible_sites(db, ctx, BUILD)}
     if body.site_id not in sites:
@@ -634,6 +644,7 @@ def import_users(body: ImportIn, ctx: Ctx = Depends(require(BUILD, sites=True)),
     rows = importer.preview(body.text, ps.draft, body.site_id, sites)
     out: Dict[str, Any] = {"rows": rows, "ready": sum(1 for r in rows if not r["problems"])}
     if body.apply:
+        _whole(rows, body.strict)
         doc = _kept(_document(importer.apply(service.numbered(db, ps, ps.draft), rows, body.group)), _stored(ps.draft))
         _allowed(ctx, ps.draft, doc)
         ps.draft, ps.draft_updated_at = doc.model_dump(mode="json"), utcnow()

@@ -174,6 +174,24 @@ def test_bulk_import_reviews_then_adds_the_good_rows(client, world, built):
     assert client.post(f"{built}/phone-system/import", headers=auth("tech"), json={"text": "x", "site_id": str(uuid.uuid4())}).status_code == 404
 
 
+def test_with_strict_the_rows_are_added_all_or_none(client, world, built):
+    """The people table (web/src/components/PeopleTable.tsx) sends `strict`: one wrong row refuses them all, with each row's errors by column."""
+    before = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    head = "name,extension,email,direct_number,site\n"
+    body = {"text": head + "Cy Annex,200,cy@example.com,,\nDee,100,,,\n", "site_id": world.a1, "group": "everyone", "apply": True, "strict": True}
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json=body)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "rows_need_attention"
+    assert [row["errors"] for row in r.json()["detail"]["rows"]] == [[], [{"field": "extension", "message": "extension 100 is taken"}]]
+    template = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": head + "Cy,200,,,\nDee,200,,,\n", "strict": True}
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json=template)
+    assert r.status_code == 422 and [len(row["errors"]) for row in r.json()["detail"]["rows"]] == [0, 1]
+    assert client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"] == before                  # nothing was saved
+    r = client.post(f"{built}/phone-system/import", headers=auth("tech"), json={**body, "text": head + "Cy Annex,200,cy@example.com,,\nDee,201,,,\n"})
+    assert r.status_code == 200 and {"u-cy-annex", "u-dee"} <= set(r.json()["phone_system"]["draft"]["groups"]["everyone"]["members"])
+    r = client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**template, "users": head + "Cy,200,,,\nDee,,,,\n"})
+    assert r.status_code == 200 and {u["extension"] for u in r.json()["draft"]["users"].values()} == {"200", "100"}
+
+
 def test_a_template_needs_a_known_template_site_and_users(client, world, built):
     body = {"template": "ring-everyone", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": ""}
     assert client.post(f"{built}/phone-system/draft/template", headers=auth("tech"), json={**body, "template": "x"}).status_code == 404
