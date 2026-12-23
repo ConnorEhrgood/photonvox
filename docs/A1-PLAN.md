@@ -1834,6 +1834,9 @@ renewal there; a renewal is `gateway/install.sh … --when-idle`.*
 | Per organization | 200 attempts a minute |
 | Sessions | per §10.4 |
 
+A blind transfer spends an attempt from each rate, as a dial does (VOX-ATK-1, 2026-12-23); the cap of 3 and a drain do not count it. An attended one
+joins two calls that were each counted, or came in, and spends none.
+
 **Emergency numbers bypass every call limit, the drain refusal and the device call cap.** A number counts as emergency when its digits, after normalization, match `^[1-9]?(911|933)$`, equal `112`, or are listed in `VOX_GATEWAY_EMERGENCY`. These calls still need an authenticated session. A broad match is harmless: it exempts a call from limits but never changes its route.
 (P6 review, 2026-12-12: D15 does **not** use this match. 112, 1911 to 7911 and 1933 to 7933 may be extensions, so the calls the gateway
 never ends are only 911 and 933 after an optional 8 or 9 and an optional `*NN`, plus `VOX_GATEWAY_EMERGENCY`: `limits.Emergency.Kept`.)

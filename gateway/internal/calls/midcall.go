@@ -96,19 +96,15 @@ func (e *Engine) transfer(ctx context.Context, s *session.Session, b protocol.Tr
 		if !reTo.MatchString(b.To) {
 			return nil, perr(protocol.ErrBadRequest, "The transfer target is not one the gateway dials.")
 		}
-		// A blind transfer dials an arbitrary number on the line's behalf, so it counts against the same per-device, per-extension and
-		// per-organization attempt rates as a direct dial; an emergency target is exempt, as in dial. Without this, a stolen or hostile
-		// device could place calls without limit by transferring instead of dialling (toll fraud, flooding). The call being transferred is
-		// handed off, not added, so the cap of 3 at once does not apply here (held is 0).
+		// A blind transfer dials a number for the line, so it spends an attempt of the device, the extension and the organization as a dial
+		// does (§10.7): else a stolen device could place calls without limit by transferring them. An emergency target is exempt, as in dial.
+		// The call is handed over, not added, so the cap of 3 does not count it (held is 0); and it leaves the gateway, which is what a drain
+		// waits for, so a drain refuses no transfer.
 		now := e.now()
 		v, _ := e.d.Store.Lookup(s.Device(), now)
 		key := limits.CallKey{Device: s.Device(), Extension: v.Domain + "/" + v.Line.Extension, Org: v.TenantID}
-		if code := e.d.Limits.Admit(key, b.To, 0, e.draining(), now); code != "" {
-			detail := "Too many calls; try again shortly."
-			if code == protocol.ErrDraining {
-				detail = "The gateway is restarting; try again in a few seconds."
-			}
-			return nil, perr(code, detail)
+		if code := e.d.Limits.Admit(key, b.To, 0, false, now); code != "" {
+			return nil, perr(code, "Too many calls; try again shortly.")
 		}
 		referTo = "<sip:" + sipua.EscapeUser(b.To) + "@" + domain + ">"
 	case b.Replaces == b.CallID:
