@@ -41,7 +41,7 @@ Both settings on, these stay open until the upgrade (advisories as read on 2026-
 | GHSA-mjp3-3cq2-hxj4 | 1.11.2 | a crash or worse through a T.38 fax call | no fax destination on the engine (keep it so: docs/ENGINE-UPGRADE.md) |
 | GHSA-w9xc-63w2-7q4x | 1.11.2 | flooding a call's audio port makes it one-way | the audio ports are open to the router's address list only |
 | GHSA-rc25-33hp-6mv2, GHSA-8ghv-ccjr-4cx9 | 1.11.2 **plus a setting each** | softphone audio redirected or impersonated | nothing |
-| GHSA-cw2f-3w8g-4x9q | 1.11.2 **plus two settings** | a desk phone's audio redirected while the call is set up | nothing |
+| GHSA-cw2f-3w8g-4x9q | not by the upgrade | a desk phone's audio redirected while the call is set up | nothing. Its settings cut the first 3 seconds of a phone behind a router, so they stay off (docs/ENGINE-UPGRADE.md, 1c) |
 
 The live router lets only HTC, voip.ms and Telnyx reach the SIP ports (our records). **If those ports are ever opened wider, do the upgrade first.**
 

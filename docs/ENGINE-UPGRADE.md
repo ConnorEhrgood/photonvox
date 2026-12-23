@@ -1,7 +1,7 @@
 # Upgrading what runs on an engine: FreeSWITCH, coturn, FusionPBX
 
 Written 2026-12-22 for the December audit (VOX-B-1, DEP-2, DEP-4, DEP-6). **Part 1 was run on staging on 2026-12-23
-(results in 1b and 1c); parts 2 and 3 were not, and nothing was run on the live engine.** Each command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
+(results in 1b and 1c; the whole report: the trial's `engine-upgrade.md`); parts 2 and 3 were not, and nothing was run on the live engine.** Each command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
 source here, so system updates never touch it.
 
 | | Now | Goes to | Why | When |
@@ -33,78 +33,110 @@ ssh <builder> 'cd /root && bash build-switch.sh /root/out'
 It compiles as the FusionPBX install script did, from tags that must still name the commits written in it: FreeSWITCH v1.11.5, sofia-sip v1.13.20
 (1.11.5 needs that version), spandsp v3.1.2, libks v2.1.0. It writes `switch-1.11.5.tar.gz`, its SHA-256 (write it down), and the packages whose
 libraries it is linked to. **New since 1.11.1, and to be installed on each engine first:** `libsrtp2-1`, `libminiupnpc17`, `libnatpmp1`
-(FreeSWITCH took these three out of its own tree). Run through on 2026-12-23 on the runner, in a throwaway Debian 12: about 8 minutes. The
-result starts there with a small configuration of its own, a SIP profile and 30 modules; it has not been on an engine.
+(FreeSWITCH took these three out of its own tree). Run through on 2026-12-23 on the runner, in a throwaway Debian 12: about 8 minutes.
+**That result was not on an engine, and lacked `mod_say_es_ar`,** which the engines load; the script builds it since. The package on staging, and the one for the live engine
+(1d), was built by the staging trial from the same four commits with the same options, all 54 modules.
 
-### 1b. Staging (CT 610)
+### 1b. Staging (CT 610): what it showed on 2026-12-22 and 23
 
-The production demo runs on CT 610: tell whoever shows it, and get Connor's go for the minute.
+Staging runs 1.11.5 since 2026-12-23. **Nothing that worked on 1.11.1 stopped working.** The commands were those of 1d, with
+`S() { ssh -i ~/.ssh/vox_staging root@10.10.0.60 "$@"; }`, `scripts/staging-check.sh` before and after, and `--target vox-staging`.
+
+| Measured, 28 phones on UDP | No phone can register for | No call with sound for |
+|---|---|---|
+| `switch-files.sh`, 1.11.1 to 1.11.5 | **3.4 s** | **4.7 s** |
+| `switch-files.sh back` | 3.3 s | 4.4 s |
+| a build that does not come up, back by itself | 36 s (it was 127 s before this trial) | 38 s |
+| `systemctl restart`, 10 minutes after a start | 18.5 s | 19.8 s |
+| stopping alone, after 11 days up | 48.5 s | 49.8 s |
+
+| Tested | 1.11.1 | 1.11.5 |
+|---|---|---|
+| Calls, hold, transfer, park, menus, ring groups, queue, conference, voicemail, lamps, four kinds of desk phone encryption | 68 of 68 | 68 of 68 |
+| `scripts/staging-check.sh` | 31 of 31 | 31 of 31 |
+| The app in Chromium (`prove-apps.sh` m1 and m2) | 8 of 9, 36 of 36 | 9 of 9, 35 of 36 (a race both versions have) |
+| Publishing (`prove-publish.sh`) | 57 of 60 | 57 of 60, the same three, which are old |
+| Calls in a row, four at a time | 1,355, all good | 5,574, all answered; 12 had a half second of sound below the limit |
+| Trunks: one that registers, two found by name, settings reloaded during a call | work | work |
+
+**What to know from it:**
+- **Phones on UDP need not sign in again:** the engine keeps their registrations and lamps on disk. **A phone on TCP or TLS loses its connection and must connect
+  again by itself.** Until then it does not ring, though it is still in the list. How long a Grandstream takes was not measured. Which transport Hickory's phones use, `switch-precheck.sh`
+  says.
+- **An engine started without `-nonat` was not rehearsed,** nor one that asks a STUN server for its address. `switch-precheck.sh` stops there.
+- **A pinged trunk refuses calls, on both versions.** 35 seconds after a ping went unanswered, FreeSWITCH refused every call on that trunk without trying one; the same trunk
+  without a ping carried calls all the time. `staging-check.sh`, `a1-check.sh`, `apps-profile.sh verify`, `gateway-probe.sh check` and `switch-precheck.sh` fail on one.
+- On 1.11.1 a trunk whose name cannot be looked up at the start stays in `TRYING`; 1.11.5 tries again every 30 seconds. After going back, look at the trunks.
+- `libsrtp2` now comes from Debian: its security updates matter for FreeSWITCH's encryption from now on.
+
+**Not tested:** real desk phones, the real trunks, SIP over TLS, Firefox, Safari and the Android app, more than a day of running. No attack was tried: that the flaws are closed was
+read in the source. So, still on staging, before the live engine: a few days without a crash; a real phone behind a home router, sound both ways; one app call each
+way from Firefox, Safari and the Android app.
+
+### 1c. Two settings for app calls: a step of its own, on another evening
+
+The upgrade alone leaves three published flaws open, because 1.11.2 fixed them with settings that are off.
+
+| Variable | Value | Closes | Tried on staging |
+|---|---|---|---|
+| `ice_verify_message_integrity` | `true` | GHSA-rc25-33hp-6mv2 (Critical): a stranger redirects an app call's sound | both on: app calls out, in, app to app and through the relay had sound both ways, **in Chromium only** |
+| `rtp_dtls_client_cert_verify_mode` | `fingerprint`, never `full` | GHSA-8ghv-ccjr-4cx9 (High): a stranger takes over an app call's encryption | the same |
+
+**TEST FIREFOX, SAFARI AND THE ANDROID APP FIRST.** A browser that signs its checks in another way would get no sound, on a 911 call too. On staging, with both on: one call
+each way from each of the three, with sound. Only then the live engine, never on the evening of the upgrade:
 ```bash
-S() { ssh -i ~/.ssh/vox_staging root@10.10.0.60 "$@"; }
-scp -i ~/.ssh/vox_staging engine/live/switch-files.sh out/switch-1.11.5.tar.gz root@10.10.0.60:/root/
-S 'sha256sum /root/switch-1.11.5.tar.gz'                                                   # as the build printed it
-S 'apt-get install -y --no-install-recommends libsrtp2-1 libminiupnpc17 libnatpmp1'
-S 'bash /root/switch-files.sh check /root/switch-1.11.5.tar.gz'                            # read only: "nothing is missing here"
-scripts/staging-check.sh                                                                   # before
-S 'bash /root/switch-files.sh install /root/switch-1.11.5.tar.gz --target vox-staging'
+CT600 'bash /root/photon-changes/app-sound.sh check'                                     # both "off". On 1.11.1 `apply` refuses: it does not know them
+CT600 'bash /root/photon-changes/app-sound.sh apply --target <hostname>'                 # no restart; new calls use them, calls that are up go on
 ```
-Expected: `kept: the present files in /root/photon-changes/switch-…` with the way back, then `FreeSWITCH Version 1.11.5…`, every SIP profile
-running, gateways as before, `XML DTDs are off`. When a profile does not come up within 30 seconds it puts the old files back by itself and
-says FAILED (tried on staging with a broken build: phones out for 36 s in all). A connection lost meanwhile stops nothing: the run ends as it would have, and what it said is in `log` in the kept folder.
+Then one app call each way with sound, and one desk phone call. **Way back:** `app-sound.sh undo --target <hostname>`, at once and without a restart.
+A new engine (`engine/staging/build.sh`) has both on from the start, so the three tests come before a customer's app uses it.
 
-Then all of it, before anyone thinks about the live engine:
-1. `scripts/staging-check.sh`, `engine/staging/apps-profile.sh verify`, `python3 engine/live/chat-off/textprobe.py` on CT 610: chat is OFF on
-   every profile (1.11.3 also adds `enable-chat-api-proto`, off by default; leave it alone).
-2. Desk phones: `engine/staging/build-test.sh`, `engine/staging/protect-calls.sh`, `engine/staging/takeover-calls.sh`: calls in, out and inside, menus,
-   ring groups, voicemail, park, doors.
-3. The app: `engine/staging/prove-apps.sh` and the harness's proofs (A1-PLAN §14), from Chrome, Firefox, an iPhone's browser and the Android
-   app; one call relayed only (TURN); hold, transfer, park, digits.
-4. A real phone behind a home router (not on the colo's network): sound both ways, and a call that starts with the engine speaking first.
-5. A day of the demo organization's own calls, then `freeswitch.log` for `ERR` and `CRIT` lines that were not there before, and memory
-   (`systemctl status freeswitch`).
+**These stay off, on every engine.** The checks named in 1b fail when a row sets one:
 
-### 1c. The settings the upgrade does not switch on
+| Variable | Why |
+|---|---|
+| `rtp_auto_adjustment_wait_for_advertised_ms` | It is the advisory's answer to GHSA-cw2f-3w8g-4x9q (a desk phone's sound redirected at the start of a call). With its `3000`, **about 3 seconds of what a phone behind a router says are lost at the start of every call** (5 of 5 tries): such a phone names its private address, and its sound never comes from there. Hickory's phones are behind a router |
+| `rtp_packet_not_advertised_reject_threshold` | harmless, and closes nothing without the other |
+| `rtp_secure_media_inbound` | `false` was the stopgap for a crash that 1.11.5 has fixed. App calls work with it, but **a desk phone that offers encrypted sound only is refused (488)**, and one that offers both falls back to plain sound |
 
-1.11.2 fixed three advisories by adding settings that are off. They are global variables: a FusionPBX row and a line in `vars.xml` each, as
-`xml_disable_dtd` (ENGINE-CHAT-OFF.md, step 9), then `global_setvar`. New calls read them. One at a time, on staging, with step 1b's calls after each:
-
-| Order | Variable | Value | Closes | What could break |
-|---|---|---|---|---|
-| – | `rtp_secure_media_inbound` | **leave it off** (`false` was the stopgap for 1.11.1) | nothing more on 1.11.5 | tried on staging on 2026-12-23: app calls work with it. A desk phone that offers only encrypted sound is refused with 488; one that offers both falls back to plain sound |
-| 1 | `ice_verify_message_integrity` | `true` | GHSA-rc25-33hp-6mv2 | app calls only. A browser that signs its checks wrongly gets no sound: none is known |
-| 2 | `rtp_dtls_client_cert_verify_mode` | `fingerprint` (never `full`) | GHSA-8ghv-ccjr-4cx9 | app calls only |
-| – | `rtp_auto_adjustment_wait_for_advertised_ms` with `rtp_packet_not_advertised_reject_threshold` | **leave both off** (the advisory's test values are `3000` and `5`) | GHSA-cw2f-3w8g-4x9q | **desk phones behind a router,** as Hickory's are. Such a phone names its private address, and its sound never comes from there. Tried on staging on 2026-12-23: with the first one on, the phone was not heard for the first 3 seconds, in 5 of 5 calls; the second one alone does no harm and does not close the flaw. What helps instead: the firewall passing the audio ports only from the trunks and the customers' buildings |
+So GHSA-cw2f stays open. What helps instead: the firewall passing the audio ports only from the trunks and the customers' buildings.
 
 ### 1d. The live engine (CT 600), an evening of its own
 
-Everything through `py`; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`.
+Everything through `py`; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`. Each command that changes something needs Connor's go. The package is staging's own, so
+the live engine gets the files that passed the tests; never compile on it.
 ```bash
-# the day before: the file and the three libraries (nothing running changes)
-scp engine/live/switch-files.sh out/switch-1.11.5.tar.gz py:/tmp/
-ssh py 'for f in switch-files.sh switch-1.11.5.tar.gz; do pct push 600 /tmp/$f /root/photon-changes/$f; rm /tmp/$f; done'
-CT600 'cd /root/photon-changes && sha256sum switch-1.11.5.tar.gz && hostname && df -h /'
-CT600 'apt-get install -y --no-install-recommends -s libsrtp2-1 libminiupnpc17 libnatpmp1'    # -s: look what it would do: these three, libnss3 and libnspr4; no upgrade, no removal
+# days before: the files, a look, the packages (nothing running changes)
+ssh py 'mkdir -m 700 /tmp/sw && pct pull 610 /root/photon-changes/fs-upgrade-20261222/switch-1.11.5.tar.gz /tmp/sw/switch-1.11.5.tar.gz'
+scp engine/live/{switch-files,switch-precheck,switch-aftercheck,app-sound}.sh py:/tmp/sw/
+ssh py 'for f in /tmp/sw/*; do pct push 600 $f /root/photon-changes/$(basename $f); done; rm -r /tmp/sw'
+CT600 'cd /root/photon-changes && sha256sum switch-1.11.5.tar.gz && hostname'          # 2e5b1fc6536b9c3f30f9cb6671c42704e832052cea18d494dde78debf473c8fd
+CT600 'bash /root/photon-changes/switch-precheck.sh /root/photon-changes/switch-1.11.5.tar.gz'      # read only; the packages are missing, nothing else may say STOP
+CT600 'apt-get install -s --no-install-recommends libsrtp2-1 libminiupnpc17 libnatpmp1'  # -s: only says what it would do. These three, libnss3 and libnspr4; no upgrade, no removal
 CT600 'apt-get install -y --no-install-recommends libsrtp2-1 libminiupnpc17 libnatpmp1'
+CT600 'bash /root/photon-changes/switch-precheck.sh /root/photon-changes/switch-1.11.5.tar.gz'      # now: no STOP at all. Read every LOOK
 CT600 'bash /root/photon-changes/switch-files.sh check /root/photon-changes/switch-1.11.5.tar.gz'
-# that evening: the backup (DEPLOY.md P9), then what is true before
-CT600 'fs_cli -x "sofia status"; fs_cli -x "show registrations count"; fs_cli -x "show channels count"; systemctl show freeswitch -p Restart'
+# that evening: the backup (DEPLOY.md P9), then the state before, then the swap
+CT600 'bash /root/photon-changes/switch-aftercheck.sh 1.11.1 /root/photon-changes/switch-state'
 CT600 'bash /root/photon-changes/switch-files.sh install /root/photon-changes/switch-1.11.5.tar.gz --target <the hostname printed above>'
+CT600 'bash /root/photon-changes/switch-aftercheck.sh 1.11.5 /root/photon-changes/switch-state'     # again after 10 minutes and the next morning
 ```
-`install` refuses on another machine, while a call is up, and when a library or a module this engine loads is missing. Expected as on staging,
-with `htc` among the profiles and the registrations back within a few minutes.
+`install` refuses on another machine, while a call is up, and when a library or a module this engine loads is missing. Expected: `kept: the present files in
+/root/photon-changes/switch-…` with the way back (write it down), `FreeSWITCH Version 1.11.5…`, every SIP profile running (`htc` among them), gateways as before, `XML DTDs
+are off`. When a profile does not come up within 30 seconds it puts the old files back by itself and says FAILED. A connection lost meanwhile stops nothing: the run ends as it would
+have, and what it said is in `log` in the kept folder.
 
-**Then, before anyone goes home:** every desk phone registered (the count from before); one ordinary call in to the main number, one out, one
-between two phones, sound both ways on each; `*97`; the elevator phone (701) registered: look, never call from it; one app call each way;
-`textprobe.py` says chat is OFF; PhotonVox: `manage drift` for Hickory is empty and the dashboard shows the engine up. The settings of 1c go on
-another evening, in the order staging proved.
+**Then, before anyone goes home:** every desk phone registered (the count from before), and **any phone on TCP or TLS called, not only looked up**; one ordinary call in to the main
+number, one out, one between two phones, sound both ways on each; `*97`; the elevator phone (701) registered: look, never call from it; one app call each way;
+`textprobe.py` says chat is OFF; PhotonVox: `manage drift` for Hickory is empty and the dashboard shows the engine up. Go back when any of these is not explained within 5 minutes.
 
 **Way back** (any time, also when FreeSWITCH does not run at all; the same few seconds): the command `install` printed,
 `CT600 'bash /root/photon-changes/switch-files.sh back /root/photon-changes/switch-<time> --target <hostname>'`. The configuration, the database and the
-three libraries stay as they are: 1.11.1 does not use them. Settings from 1c do nothing on 1.11.1. If neither build comes up, that is a dead
+packages stay as they are: 1.11.1 does not use them. Settings from 1c do nothing on 1.11.1. If neither build comes up, that is a dead
 engine: the restore (ENGINE.md, "Backup and restore"), and the church uses cell phones for 911 until it is back.
 
-Afterward: `engine/staging/build.sh` still builds 1.11.1 (`FREESWITCH_TAG`). Change it, the scratch image's copy (`scratch.sh fetch-switch`) and
-`docs/ENGINE.md` in the same week, or the next engine starts with the old flaws. Keep the chat and DTD settings: they cost nothing.
+Afterward: `docs/LIVE-A.md` and `docs/ENGINE.md` get the date, and the scratch image is built again (`scratch.sh fetch-switch`, `build`). Keep the chat and DTD settings: they cost nothing,
+and the way back needs them.
 
 ## 2. coturn
 

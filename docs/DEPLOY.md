@@ -1093,7 +1093,8 @@ undone**; it then has to be set up as a new phone. The card "if the desk phone i
 **The first evening, before the phone** (every command on CT 600 with Connor's go; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`, `HN` the engine's own hostname):
 1. **A fresh sealed backup**, copied off the engine (P9 above). No backup, no evening.
 2. **The protective settings.** Two of the audit's three have been on since 2026-12-22 (text messages, DTDs): look with `python3 /root/photon-changes/chat-off-kit/textprobe.py`, chat OFF on every
-   profile. The third (`rtp_secure_media_inbound=false`) only if it has passed on staging by then, with sound on desk phones and in the app; otherwise leave it.
+   profile. The third (`rtp_secure_media_inbound=false`) **stays off**: on staging it refused desk
+   phones that offer encrypted sound only (`docs/ENGINE-UPGRADE.md`, 1c).
 3. **The church's public address on the guard's list.** FusionPBX's event guard blocks an address after one failed sign-in, unless a phone there is signed in at that moment or the address is on
    an access list. The church's phones share one address: one phone left with an old password could cut off all of them, 911 included. The list is one that no SIP profile uses, **never
    `providers`** (that one skips the password).

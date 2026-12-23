@@ -12,7 +12,9 @@ ever. Hickory makes one or two outside calls a day, so the other sign (three fai
 **Not the way the audit proposed.** FreeSWITCH can ask a trunk every so often whether it is there (`ping`, a SIP OPTIONS). Read in FreeSWITCH 1.11.1's
 own code on 2026-12-22: when that question goes unanswered it marks the gateway DOWN, and then **refuses every call through it by itself**, 911
 included, without trying (`mod_sofia.c`: "Gateway is down!"). A carrier that takes calls but does not answer OPTIONS, or answers them a little too late,
-would lose us 911 that works today. **Never set `ping` on a trunk that carries 911.** That goes for Telnyx too, and for the gateways PhotonVox makes itself
+would lose us 911 that works today. **Confirmed on staging on 2026-12-23:** 35 seconds after a ping went unanswered every call on that trunk was refused, not one was tried, while the
+same trunk without a ping went on carrying calls. **Never set `ping` on a trunk that carries 911.** `scripts/staging-check.sh`, `engine/live/a1-check.sh`,
+`apps-profile.sh verify`, `gateway-probe.sh check` and `switch-precheck.sh` fail on one. That goes for Telnyx too, and for the gateways PhotonVox makes itself
 (`api/app/engine/upstreams.py`).
 
 Instead, a **probe**: a second gateway to the same place, on the same SIP profile, from the same address and port, with ping on, that no dial plan names.
