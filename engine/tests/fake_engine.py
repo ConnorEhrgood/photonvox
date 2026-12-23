@@ -421,7 +421,8 @@ def apt_mark(args: list[str]) -> int:
 def dpkg_query(args: list[str]) -> int:
     log("dpkg-query", args)
     if load().get("coturn_installed") and args[-1] == "coturn":
-        sys.stdout.write("install ok installed")
+        # As dpkg says it: a held package's status begins with `hold` (staging, 2026-12-23: the second run took it for not installed).
+        sys.stdout.write(("hold" if "coturn" in load().get("held", []) else "install") + " ok installed")
         return 0
     return 1
 

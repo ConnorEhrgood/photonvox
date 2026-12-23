@@ -123,7 +123,7 @@ if [ "$EXT" != none ]; then
 fi
 others=$(ss -H -lntup | awk '$5 ~ /:(3478|5349)$/ && $0 !~ /"turnserver"/' || true)
 [ -z "$others" ] || { echo "STOP: something else listens on 3478 or 5349; nothing changed:" >&2; echo "$others" >&2; exit 1; }
-if ! dpkg-query -W -f='${Status}' coturn 2>/dev/null | grep 'install ok installed' > /dev/null; then
+if ! dpkg-query -W -f='${Status}' coturn 2>/dev/null | grep -E '^(install|hold) ok installed$' > /dev/null; then      # `hold`: this script holds it below
   [ ! -e /usr/sbin/policy-rc.d ] || { echo "STOP: /usr/sbin/policy-rc.d is there already: install coturn by hand; nothing changed" >&2; exit 1; }
   trap 'rm -f /usr/sbin/policy-rc.d' EXIT
   printf '#!/bin/sh\n# PhotonVox engine/coturn/install.sh: no service starts while coturn is installed\nexit 101\n' > /usr/sbin/policy-rc.d
