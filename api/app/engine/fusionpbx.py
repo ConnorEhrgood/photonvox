@@ -199,11 +199,14 @@ class Build:
         out = []
         for table in TABLES:
             for r in self.rows[table]:
-                body = {k: v for k, v in r.items() if not isinstance(v, Secret)}
-                digest = hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
-                out.append({"table": table, "uuid": r[KEYS[table]], "hash": digest,
+                out.append({"table": table, "uuid": r[KEYS[table]], "hash": row_hash(r),
                             **({"managed": dict(self.managed[(table, r[KEYS[table]])])} if self.managed.get((table, r[KEYS[table]])) else {})})
         return sorted(out, key=lambda m: (TABLES.index(m["table"]), m["uuid"]))
+
+
+def row_hash(r: Mapping[str, Any]) -> str:
+    """A built row's fingerprint, as the manifest keeps it."""
+    return hashlib.sha256(json.dumps({k: v for k, v in r.items() if not isinstance(v, Secret)}, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def build(plan: Mapping[str, Any], target: Target) -> Build:

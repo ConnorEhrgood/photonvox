@@ -260,15 +260,19 @@ gateway and the phone app may come before or after, in any order: each works wit
    has no `ending the worker`; its container is healthy.
 5. A dashboard still shows the call history and voicemail: it now reads an engine through the monitor's login and short limits. If the voicemail card
    says it cannot be read, that login lacks the right on `v_voicemail_messages`.
-6. **Every phone system reads "changed" within five minutes, for one dial plan, `photonvox.emergency`.** That is this release, not a hand edit: the
-   route now also takes 911 and 933 behind an 8 or a 9 and never hides the number (docs/ENGINE.md, "911 at every site"). 911 keeps working as it did
-   until the next publish. Check that nothing else is listed (`manage drift`), then publish each phone system again.
+6. **`manage drift` lists `waiting` rows for every phone system: one dial plan, `photonvox.emergency`, and its details.** That is this release, not a hand
+   edit, so the pages keep saying that all is well: the route now also takes 911 and 933 behind an 8 or a 9 and never hides the number (docs/ENGINE.md,
+   "911 at every site"). 911 keeps working as it did until the next publish; leaving a system like that for weeks does no harm. Check that `changed` and
+   `missing` are empty and nothing but that dial plan waits, then publish each phone system again.
+   **Any publish brings it, also a customer's own:** an admin who edits one user sends the whole phone system, this route with it, and so does a failed
+   publish when the version before is put back. It is checked there as always (911 is read before and after, and a failure puts the version before back).
+   So if Hickory's is to go first in a quiet hour, do it soon after the deploy, and ask its admins to wait with changes until then.
 
 **Hickory, in a quiet hour, with Connor's go:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
 names only `photonvox.emergency` and its details (1 dial plan and 10 of its details changed, 4 details new, on the Hickory-shaped fixture), `forms` changes only
 8 + 911 and 8 + 933 (and 9 + 911, 9 + 933 if its site had no prefix), and all 12 results of `emergency` are ok. Anything else: stop and read it. Then, if the
 Overview shows nothing else waiting, `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
-twelve times. Then `manage drift $HUEPC`: empty again. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
+twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
 
 **The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
 thing first: the monitor before has no words for the two new kinds of problem. So stop this release's monitor and worker, delete those problems, then

@@ -646,6 +646,50 @@ def _stamp():
         return s.execute(select(PhoneSystem)).scalar_one().draft_updated_at
 
 
+def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside_it_still_shows(client, world, instance, eng, monkeypatch):
+    """Reviewed 2026-12-23. The church's 911 route as the release before the December audit wrote it, read by this one: nobody changed it by hand, the
+    page does not say so, and a hand edit of that very route is not hidden by it."""
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
+    now, read, live = service.compile_plan, service.fusionpbx.emergency_read, service.emergency_live
+
+    def before_the_audit(doc, ctx):
+        plan = now(doc, ctx)
+        [e] = [r for r in plan["outbound_routes"] if r["key"] == "emergency"]
+        assert e.pop("clear_privacy") is True and e["pattern"] == "^(?:8|9)?(911|933)$"
+        e["pattern"] = "^(?:9)?(911|933)$"
+        return plan
+    monkeypatch.setattr(service, "compile_plan", before_the_audit)
+    monkeypatch.setattr(service.fusionpbx, "emergency_read", lambda *a: [])
+    monkeypatch.setattr(service, "emergency_live", lambda *a: [])
+    assert run_("publish", world.a, "911 with a 9")["state"] == "ready"
+    monkeypatch.setattr(service, "compile_plan", now)
+    monkeypatch.setattr(service.fusionpbx, "emergency_read", read)
+    monkeypatch.setattr(service, "emergency_live", live)
+
+    page = lambda: client.get(f"/tenants/{world.a}/phone-system", headers=auth("a-admin")).json()       # noqa: E731
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and found["missing"] == [] and page()["status"] == "ready" and page()["drift"]["changed"] == 0
+    with eng.connect() as c:
+        [route] = c.execute(text("select dialplan_uuid::text from v_dialplans where dialplan_name = 'photonvox.emergency'")).scalars()
+        details = set(c.execute(text("select dialplan_detail_uuid::text from v_dialplan_details where dialplan_uuid = :u"), {"u": route}).scalars())
+    waits = {(x["table"], x["uuid"], bool(x.get("columns"))) for x in found["waiting"]}
+    assert ("v_dialplans", route, True) in waits and len(waits) == 15                       # the dial plan, ten of its details, four new ones: the release's whole change
+    assert {u for t, u, there in waits if t == "v_dialplan_details" and there} <= details and not {u for _t, u, there in waits if not there} & details
+    with eng.begin() as c:
+        c.execute(text("update v_dialplans set dialplan_xml = replace(dialplan_xml, '911', '912') where dialplan_uuid = :u"), {"u": route})
+    found = run_("drift", world.a)
+    assert [(x["uuid"], x["columns"]) for x in found["changed"]] == [(route, ["dialplan_xml"])] and len(found["waiting"]) == 14 and page()["status"] == "changed"
+    published = run_("publish", world.a, "the release's 911 route")
+    assert published["state"] == "ready" and all(c["ok"] for c in published["checks"])
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and "waiting" not in found and page()["status"] == "ready"
+    with eng.begin() as c:                                                                  # and a detail PhotonVox did write, deleted by hand, is missing
+        c.execute(text("delete from v_dialplan_details where dialplan_uuid = :u and dialplan_detail_data = 'privacy=no'"), {"u": route})
+    found = run_("drift", world.a)
+    assert len(found["missing"]) == 1 and "waiting" not in found and page()["status"] == "changed"
+
+
 def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(client, world, instance, eng, monkeypatch):
     """Review finding: readopt replaced the draft with the importer's fresh document, which has no protections flag and no prefix, so a publish
     after it was an unprotected adopted publish: Emergency-911 and the earlier retirements back on, 9911 gone, no emergency read at all."""

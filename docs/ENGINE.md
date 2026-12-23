@@ -550,8 +550,9 @@ takes 8911 ahead of the emergency route is refused like one that takes 9911.
 
 **What the next publish writes:** the `photonvox.emergency` dial plan and its details, nothing else. For a protected Hickory-shaped domain: one
 changed pattern, four added actions, and the details after them renumbered. For an adopted domain without the protections: no row (PhotonVox
-writes no outbound route there). Until a system is published again, its drift check reads "changed" for that one dial plan
-(docs/DEPLOY.md, "The December audit's release").
+writes no outbound route there). Until a system is published again, its drift check lists those rows under `waiting`: the engine still holds exactly
+what the last publish wrote (the manifest's fingerprints), and this PhotonVox writes it differently. That is no hand edit, so the phone system stays
+"ready" (docs/DEPLOY.md, "The December audit's release").
 
 ### The change set: one dry run, one apply, one publish, one undo
 
