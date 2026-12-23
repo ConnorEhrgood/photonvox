@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -425,6 +426,34 @@ def test_a_push_address_is_the_last_devices_that_registered_it_in_every_organiza
     assert TOKEN not in everything(client, caplog) and NEXT not in everything(client, caplog)
 
 
+def test_two_devices_that_register_one_address_at_once_neither_wait_for_each_other_nor_clear_each_other(client, world, ready):
+    """Reviewed 2026-12-23: each held its own row while it waited for the other's (a deadlock Postgres ends with an error)."""
+    _d1, first = enrolled(client, world)
+    dev = Dev()
+    second = enroll(client, world, "a-user", dev, **android(dev)).json()["device_id"]
+    with SystemSession() as s:                       # both registrations are committed: both hold the address
+        for i in (first, second):
+            d = s.get(AppDevice, uuid.UUID(i))
+            d.wake, d.push_token_sealed, d.push_token_sha256 = "fcm", crypto.seal(TOKEN), devices.token_sha256(TOKEN)
+        s.commit()
+    got = []
+
+    def other():
+        with SystemSession() as s2:
+            s2.execute(text("set local lock_timeout = '20s'"))
+            got.append(routes._sole_push(s2, uuid.UUID(first), TOKEN))
+            s2.commit()
+    with SystemSession() as s1:
+        assert routes._sole_push(s1, uuid.UUID(second), TOKEN) == [ready.ps_id]
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and got == []            # it waits its turn
+        s1.commit()
+    t.join(20)
+    assert got == [[]] and (row(first).wake, row(second).wake) == ("none", "fcm")
+
+
 def test_a_paired_phone_takes_the_address_from_the_device_that_had_it(client, world, ready):
     _dev, first = enrolled(client, world)
     code = make_code(client, world)["code"]
@@ -521,6 +550,20 @@ def test_a_report_is_only_the_devices_own_fresh_and_no_larger_or_more_often_than
     assert self_report(client, Dev(), device_id, e).status_code == 404                                       # a stranger uses up nothing
     assert self_report(client, dev, device_id, e).status_code == 200 and self_report(client, dev, device_id, e).status_code == 429
     assert self_sign_out(client, dev, device_id).status_code == 200 and self_report(client, dev, device_id, e).status_code == 404
+
+
+def test_a_phone_gone_wrong_does_not_fill_the_table(client, world, ready, monkeypatch, caplog):
+    monkeypatch.setattr(routes, "EVENTS_A_DAY", 5)
+    dev, device_id = enrolled(client, world)
+    for n in range(3):
+        assert self_report(client, dev, device_id, *({"id": f"e{n}-{i}", "at": "2026-12-20T10:00:00Z", "type": "emergency_dial", "number": "emergency"}
+                                                for i in range(3))).status_code == 200          # taken, so the phone does not send it again
+    assert len(events(device_id)) == 5 and "more than 5 events in a day" in caplog.text
+    with SystemSession() as s:
+        s.execute(text("update app_device_event set received_at = received_at - interval '25 hours'"))
+        s.commit()
+    assert self_report(client, dev, device_id, {"id": "next-day", "type": "emergency_notice", "version": "1"}).status_code == 200
+    assert "next-day" in {e.event_id for e in events(device_id)}
 
 
 def test_the_notice_confirmed_with_an_enrollment_is_kept_and_an_older_page_sends_none(client, world, ready):

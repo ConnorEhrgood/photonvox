@@ -34,7 +34,7 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -78,6 +78,7 @@ THROTTLES: Dict[str, Throttle] = {
     "push_device": Throttle(20, 3600),      # a device's own token changes (FCM rotates a token rarely)
     "report_device": Throttle(30, 3600),    # a device's own reports (one a day, and one or two for each 911 call); each of REPORT_MAX characters at most
 }
+EVENTS_A_DAY = 100              # of a device's reported events, how many are kept (`_keep`)
 
 
 def get_gateways() -> gateway.Make:
@@ -226,14 +227,22 @@ def _drop_push(device_id: uuid.UUID) -> None:
         s.commit()
 
 
-def _sole_push(s: Session, d: AppDevice, token: str) -> List[uuid.UUID]:
+def _sole_push(s: Session, device_id: uuid.UUID, token: str) -> List[uuid.UUID]:
     """A push address belongs to one phone, and to the device that registered it last: every other device that still holds it wakes nothing any more
-    (December audit APP-4: someone else signed in on the phone, and it went on ringing for the person before). In every organization, as the system.
-    Returns the phone systems to push to their gateways. A token set before migration 0028 has no hash yet: it is worked out here, once."""
+    (December audit APP-4: someone else signed in on the phone, and it went on ringing for the person before). In every organization, as the system,
+    once the registration itself is committed: the rows are locked together in id order (as after_publish and the pull lock devices), the device's own
+    among them, so two registrations never wait on each other, nor clear each other's address. Returns the phone systems to push to their gateways.
+    A token set before migration 0028 has no hash yet: it is worked out here, once."""
     sha = devices.token_sha256(token)
     touched = []
-    for o in s.execute(select(AppDevice).where(AppDevice.id != d.id, AppDevice.revoked_at.is_(None), AppDevice.wake != "none",
-                                               AppDevice.push_token_sha256.in_((sha, ""))).order_by(AppDevice.id).with_for_update()).scalars():
+    rows = s.execute(select(AppDevice).where(or_(AppDevice.id == device_id, and_(AppDevice.revoked_at.is_(None), AppDevice.wake != "none",
+                                                                                 AppDevice.push_token_sha256.in_((sha, "")))))
+                     .order_by(AppDevice.id).with_for_update().execution_options(populate_existing=True)).scalars().all()
+    if not any(o.id == device_id and o.push_token_sha256 == sha for o in rows):
+        return []                                  # it has a newer address, or is signed out, or another device took this one meanwhile
+    for o in rows:
+        if o.id == device_id:
+            continue
         if not o.push_token_sha256:
             o.push_token_sha256 = devices.token_sha256(_sealed_token(o) or "")
         if o.push_token_sha256 == sha:
@@ -250,11 +259,11 @@ def _no_push(d: AppDevice) -> None:
 
 
 def _take_push(background: BackgroundTasks, make: gateway.Make, device_id: uuid.UUID, push: Optional["PushIn"]) -> None:
-    """After an enrollment that brought a push address (written by the person's own session, which reaches no other device)."""
+    """After a registration that brought a push address, committed by then (an enrollment's own session reaches no other device)."""
     if push is None:
         return
     with SystemSession() as s:
-        touched = _sole_push(s, s.get(AppDevice, device_id), push.token)
+        touched = _sole_push(s, device_id, push.token)
         s.commit()
     for ps_id in touched:
         _push_soon(background, make, ps_id, marked=True)
@@ -841,10 +850,10 @@ def set_own_push(body: SelfPushIn, background: BackgroundTasks, _throttled: None
                          target_type="app_device", target_id=d.id, user_key=d.user_key, kind=body.push.kind)
             gateway.bump(s, d.phone_system_id)
         d.push_token_sha256 = devices.token_sha256(body.push.token)          # (also for the same token, set before there was a hash)
-        touched = _sole_push(s, d, body.push.token)
         s.commit()
-        for ps_id in {*touched, *([d.phone_system_id] if changed else [])}:
-            _push_soon(background, make, ps_id, marked=True)
+        _take_push(background, make, d.id, body.push)
+        if changed:
+            _push_soon(background, make, d.phone_system_id, marked=True)
         return {}
 
 
@@ -918,8 +927,14 @@ def report_self(body: SelfReportIn, _throttled: None = Depends(_push_throttles))
 
 
 def _keep(s: Session, d: AppDevice, events: Iterable[devices.Event], now: datetime) -> None:
-    """Each event once per (device, id), with whose device it was. (Inside a report the same id twice is the first one.)"""
-    for e in events:
+    """Each event once per (device, id), with whose device it was. (Inside a report the same id twice is the first one.) At most EVENTS_A_DAY for one
+    device: a phone reports a handful in a year, and nothing deletes them, so one gone wrong must not fill the table or Photon's inbox."""
+    events = list(events)
+    room = 0 if not events else EVENTS_A_DAY - s.execute(select(func.count()).select_from(AppDeviceEvent).where(
+        AppDeviceEvent.device_id == d.id, AppDeviceEvent.received_at > now - timedelta(days=1))).scalar_one()
+    if room < len(events):
+        log.warning("device %s reported more than %d events in a day: the rest is not kept", d.id, EVENTS_A_DAY)
+    for e in events[:max(room, 0)]:
         s.execute(pg_insert(AppDeviceEvent).values(
             device_id=d.id, event_id=e.id, tenant_id=d.tenant_id, person_id=d.person_id, user_key=d.user_key, platform=d.platform,
             app_version=d.app_version, type=e.type, data=e.data, at=e.at, received_at=now).on_conflict_do_nothing(index_elements=["device_id", "event_id"]))
