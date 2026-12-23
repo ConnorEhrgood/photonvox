@@ -218,6 +218,8 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
   const going = view?.kind === 'working'
   return {
     flow, view,
+    /** Photon staff hold this organization's changes: the sentence the forms show in place of "goes to the phones when you press this". Null: not held. */
+    held: ps.data?.held ?? null,
     /** Something is going on that the page's other buttons wait for. A change whose version the page cannot see yet does not lock the page: it would have no way out. */
     working: going && !unknown,
     start, choose, retry, reset,
@@ -307,7 +309,7 @@ export function ChangeStatus({ uc, variant, overview, onDone }: { uc: UserChange
   } else if (view.kind === 'kept') {
     head = <><StatusBadge tone="info">Not on the phones yet</StatusBadge> {spec.verb === 'add' ? `${name} is saved` : spec.verb === 'edit' ? `The change to ${name} is saved` : `${name} is taken off your list`}, but it is not on the phones yet.</>
     body = <>
-      <p>{view.text}{spec.verb === 'add' && spec.phone ? ` To add ${name}’s phone, publish first: a phone can only be added for someone who is already on the phones.` : ''}</p>
+      <p>{view.text}{spec.verb === 'add' && spec.phone && !uc.held ? ` To add ${name}’s phone, publish first: a phone can only be added for someone who is already on the phones.` : ''}</p>
       {view.overview && <p><Link className="pv-change-link" to={overview}>Open the Overview</Link></p>}
     </>
     actions = <><button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button>{view.retry && <button className="ph-btn" onClick={() => void uc.retry()}>Publish now</button>}</>

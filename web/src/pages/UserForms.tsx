@@ -118,7 +118,7 @@ export function AddUserModal({ ps, sites, save, saving, uc, canEnroll, reaches, 
     <Modal title={done ? 'User added' : 'Add user'} onClose={onClose}>
       {going ? <ChangeStatus uc={uc} variant="dialog" overview={path('/phone-system')} onDone={onClose} />
         : <form onSubmit={(e) => void submit(e)} noValidate>
-        <p className="ph-hint">Adds one person to the phone system and puts them on the phones.</p>
+        <p className="ph-hint">{uc.held ? `Adds one person to the phone system. ${uc.held}` : 'Adds one person to the phone system and puts them on the phones.'}</p>
         <Field id={`${id}-name`} label="Name" problem={show(problem.name)}>
           <input id={`${id}-name`} ref={nameRef} className="ph-input" autoFocus required maxLength={100} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)}
             aria-invalid={!!show(problem.name)} aria-describedby={describedBy(`${id}-name`, false, show(problem.name))} />
@@ -249,7 +249,7 @@ export function EditUserModal({ id, user, draft, save, saving, uc, onClose }: {
             failed={preview.failed} tried={tried} />
           <small className="ph-hint">This applies when someone calls this person directly. Ring groups use their own time.</small>
         </fieldset>
-        <p className="ph-hint">Saving puts the change on the phones.</p>
+        <p className="ph-hint">{uc.held ?? 'Saving puts the change on the phones.'}</p>
         <ErrorText>{view?.kind === 'refused' ? view.error : tried && first ? 'Fix the marked fields, then save.' : noCheck ? 'Can’t check the call settings just now, so nothing was saved. Try again.' : tried && callsBlocked ? 'Fix the call settings, then save.' : null}</ErrorText>
         <div className="ph-modal-footer">
           <button type="button" className="ph-btn ph-btn-ghost" onClick={onClose}>Cancel</button>
@@ -290,7 +290,7 @@ export function RemoveUserModal({ base, id, user, published, uc, remove, onClose
             <p>This takes <strong>{user.name}</strong> (extension {user.extension}) out of the phone system.</p>
             {verdict.note && <p className="ph-hint">{verdict.note}</p>}
             {published
-              ? <p>Extension {user.extension} and {user.name}’s voicemail box are deleted from the phones as soon as you press the button, and the number can be used again.</p>
+              ? <p>Extension {user.extension} and {user.name}’s voicemail box are deleted from the phones {uc.held ? 'after the maintenance' : 'as soon as you press the button'}, and the number can be used again.{uc.held && ` ${uc.held}`}</p>
               : <p>They have not been put on the phones, so nothing on the phones changes. They just come off this list.</p>}
             <ErrorText>{view?.kind === 'refused' ? view.error : null}</ErrorText>
           </>

@@ -328,6 +328,22 @@ describe('what is not on the phones yet', () => {
     expect(calls.some((c) => c.path === `${B}/phone-system/publish`)).toBe(false)
   })
 
+  it('during the maintenance no form says that its button puts anything on the phones', async () => {
+    const HELD = 'Photon is preparing maintenance on this phone system.'
+    const { routes } = backend({ held: HELD, removal: { 'u-ben': OK } })
+    renderApp(<UsersPage />, { routes })
+    expect(await screen.findByText(HELD)).toBeInTheDocument()                                      // said before anybody changes anything
+    expect(screen.queryByText(/goes to the phones as soon as you confirm it/)).toBeNull()
+    for (const [button, title] of [['Add user', 'Add user'], ['Edit Ada Front', 'Edit Ada Front'], ['Remove Ben Office', 'Remove Ben Office']]) {
+      await userEvent.click(screen.getByRole('button', { name: button }))
+      const dialog = await screen.findByRole('dialog', { name: title })
+      expect(await within(dialog).findByText(new RegExp(HELD))).toBeInTheDocument()
+      expect(dialog).not.toHaveTextContent(/puts them on the phones|puts the change on the phones|as soon as you press/)
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+  })
+
   it('does nothing about an API that does not say what waits', async () => {
     const { routes } = backend()
     renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system`]: () => { const { unpublished: _u, ...rest } = (routes[`GET ${B}/phone-system`] as () => PhoneSystemSummary)(); return rest } } })

@@ -97,8 +97,9 @@ export function LayerRules({ id, scope, site, label, draft, view, base, canEdit,
       <People layer={answer?.layer ?? layer} view={view} scope={scope} siteNames={siteNames} />
       {canEdit && (
         <div className="pv-layer-actions">
-          <button type="button" className="ph-btn" aria-disabled={!dirty || blocked || uc.working} onClick={() => void go()}>Save and put on the phones</button>
+          <button type="button" className="ph-btn" aria-disabled={!dirty || blocked || uc.working} onClick={() => void go()}>{uc.held ? 'Save' : 'Save and put on the phones'}</button>
           {!dirty && <small className="ph-hint">Nothing is changed.</small>}
+          {uc.held && <small className="ph-hint">{uc.held}</small>}
           {tried && blocked && <small className="ph-error" role="alert">Fix the call settings first.</small>}
           {tried && !blocked && replaces.length > 0 && agreed !== listed && <small className="ph-error" role="alert">Tick the box to replace what is set by hand, or change the setting.</small>}
           {unsaid && <small className="ph-error" role="alert">{unsaid}</small>}

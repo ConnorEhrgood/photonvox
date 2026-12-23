@@ -425,6 +425,17 @@ describe('"When nobody answers" on Call flows', () => {
     expect(puts).toHaveLength(1)
   })
 
+  it('during Photon’s maintenance the button only saves, and says what becomes of it', async () => {
+    const HELD = 'Photon is preparing maintenance on this phone system.'
+    const { routes } = backend({ rules: view({ organization: null, organization_view: layer() }) })
+    const page = routes[`GET ${B}/phone-system`]
+    renderApp(<CallFlowsPage />, { routes: { ...routes, [`GET ${B}/phone-system`]: () => ({ ...(typeof page === 'function' ? (page as () => object)() : page), held: HELD }) } })
+    const card = await screen.findByRole('region', { name: 'When nobody answers' })
+    expect(await within(card).findByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(within(card).getByText(HELD)).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Save and put on the phones' })).toBeNull()
+  })
+
   it('does nothing when nothing changed, and refuses what is incomplete or what the phones would refuse', async () => {
     const puts: Draft[] = []
     const { routes } = backend({ puts, preview: () => ({ problems: [{ path: 'call_rules.no_answer', code: 'unknown_voicemail', message: 'Nobody is there.' }], notes: [], layer: layer() }) })
