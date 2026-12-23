@@ -10,8 +10,9 @@ import (
 )
 
 // The descriptions in testdata: chrome-*.sdp are what Chromium (headless shell 1248) made on 2026-12-22 with @photonvox/calling's settings
-// (bundlePolicy balanced, rtcpMuxPolicy require), its addresses replaced by documentation ones. firefox, safari and android are written
-// after those browsers' and react-native-webrtc's form, not captured.
+// (bundlePolicy balanced, rtcpMuxPolicy require), its addresses replaced by documentation ones; firefox-*.sdp are what Firefox 142 made on
+// 2026-12-23 with the same (its addresses are its own random .local names). Two peers of each talked to each other through Clean: connected,
+// with sound, held. safari and android are written after that browser's and react-native-webrtc's form, not captured.
 func read(t testing.TB, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name+".sdp"))
@@ -25,14 +26,14 @@ func lines(s string) []string { return strings.Split(strings.TrimSuffix(s, "\r\n
 
 // left are the lines of a real description that are left out on purpose: what FreeSWITCH has no use for.
 func left(l string) bool {
-	return l == "a=extmap-allow-mixed" || strings.HasPrefix(l, "a=rtcp-xr:") || strings.Contains(l, " tcp ") || strings.Contains(l, " TCP ") ||
+	return l == "a=extmap-allow-mixed" || strings.HasPrefix(l, "a=rtcp-xr:") || strings.HasPrefix(l, "a=rtcp:") && strings.HasSuffix(l, ".local") || strings.Contains(l, " tcp ") || strings.Contains(l, " TCP ") ||
 		strings.Contains(l, " ISAC/")
 }
 
 // A real app's description keeps everything FreeSWITCH reads, for each browser and platform.
 func TestRealDescriptionsPass(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.sdp")
-	if err != nil || len(files) != 7 {
+	if err != nil || len(files) != 10 {
 		t.Fatalf("%d descriptions, %v", len(files), err)
 	}
 	for _, f := range files {
@@ -49,6 +50,8 @@ func TestRealDescriptionsPass(t *testing.T) {
 				switch {
 				case left(l):
 					continue
+				case l == "a=sendrecv" && (strings.Contains(in, "\r\na=sendonly\r\n") || strings.Contains(in, "\r\na=recvonly\r\n")):
+					continue // Firefox says it for the session, and the audio line's own direction counts
 				case strings.HasPrefix(l, "a=candidate:"):
 					want, _, _ = strings.Cut(strings.Replace(l, " UDP ", " udp ", 1), " generation ")
 					if !slices.ContainsFunc(got, func(g string) bool { return g == want || strings.HasPrefix(g, want+" generation ") }) {
