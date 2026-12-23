@@ -60,7 +60,7 @@ settings() {
 sums() { ( cd "$R/" 2>/dev/null && for f in "$@"; do [ -f "$f" ] && printf '%s\t%s\n' "/$f" "$(sha256sum "$f" | cut -c1-16)"; done; true ); }
 sql() { ( cd / && PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=20000' runuser -u postgres -- psql -d fusionpbx -XqtA -F $'\t' -v ON_ERROR_STOP=1 -c "$1" ); }
 fs() { local o; o=$(fs_cli -x "$1") || return 1; [ -n "$o" ] && ! grep -q '^\[ERROR\]' <<<"$o" && printf '%s\n' "$o"; }
-SECRET_SQL="(pass|secret|key|token|pin)"
+SECRET_SQL="(pass(?!thru)|secret|key|token|pin(?!g))"      # not zrtp-passthru, and above all not ping: a profile's pings are what this report is for
 [ "${SETUP_FUNCTIONS_ONLY:-}" = 1 ] && return 0 2>/dev/null
 
 [ "$(id -u)" = 0 ] || [ -n "$R" ] || { echo "run as root inside the FusionPBX container" >&2; exit 2; }
@@ -110,7 +110,7 @@ rows profile sql "select p.sip_profile_name || '.' || s.sip_profile_setting_name
 rows variable sql "select var_name, case when var_name ~* '$SECRET_SQL' then '(set)' else coalesce(var_value, '') end from v_vars where var_enabled is true"
 rows gateway sql "select g.gateway, 'profile=' || coalesce(g.profile, '') || ' enabled=' || g.enabled || ' register=' || g.register || ' ping=' || coalesce(g.ping::text, 'none') || ' domain=' || coalesce(left(md5(d.domain_name), 8), '(global)') || ' ' || coalesce(g.description, '') from v_gateways g left join v_domains d on d.domain_uuid = g.domain_uuid"
 # photonvox-sites holds customers' buildings (site-allow.sh): whose, as the md5 only.
-rows access_list sql "select a.access_control_name || '.' || coalesce(n.node_cidr, n.node_domain, '(empty)'), coalesce(n.node_type, a.access_control_default) || ' ' || case when a.access_control_name = 'photonvox-sites' then left(md5(coalesce(n.node_description, '')), 8) else coalesce(n.node_description, '') end from v_access_controls a left join v_access_control_nodes n using (access_control_uuid)"
+rows access_list sql "select a.access_control_name || '.' || coalesce(n.node_cidr, '(empty)'), coalesce(n.node_type, a.access_control_default) || ' ' || case when a.access_control_name = 'photonvox-sites' then left(md5(coalesce(n.node_description, '')), 8) else coalesce(n.node_description, '') end from v_access_controls a left join v_access_control_nodes n using (access_control_uuid)"
 rows global_dialplan sql "select coalesce(dialplan_name, '?') || '.' || dialplan_uuid, 'order=' || coalesce(dialplan_order::text, '') || ' context=' || coalesce(dialplan_context, '') from v_dialplans where domain_uuid is null and dialplan_enabled is true"
 # By the first 8 digits of the name's md5: reports that name customers' domains stay out of git (docs/ENGINE.md), and this one goes in.
 rows domain sql "select left(md5(domain_name), 8), 'enabled=' || domain_enabled from v_domains"

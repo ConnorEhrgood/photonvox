@@ -75,7 +75,8 @@ def machine(tmp_path, db):
     db("alter table v_destinations add column destination_type text") if db("select to_regclass('v_destinations') is not null")[0][0] else \
         db("create table v_destinations (destination_uuid uuid, destination_type text)")
     db("alter table v_dialplans add column dialplan_order numeric, add column dialplan_enabled boolean")
-    db("alter table v_access_control_nodes add column node_domain text")
+    db("insert into v_sip_profile_settings values (gen_random_uuid(), (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'internal'), 'ping-mean-interval', '60', true, '', now()), "
+       "(gen_random_uuid(), (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'internal'), 'all-reg-options-ping', 'true', true, '', now())")
     db("insert into v_access_controls (access_control_uuid, access_control_name, access_control_default) values ('5b1d0000-0000-4000-8000-0000000000c1', 'photonvox-sites', 'deny')")
     db("insert into v_access_control_nodes (access_control_node_uuid, access_control_uuid, node_type, node_cidr, node_description) values "
        "(gen_random_uuid(), '5b1d0000-0000-4000-8000-0000000000c1', 'allow', '203.0.113.7/32', 'Customer Church')")
@@ -92,6 +93,7 @@ def test_the_same_machine_gives_the_same_report_and_every_change_is_named(machin
                  "freeswitch.stock_default_user: none", "fax.servers: 0", "gateway.sipp-upstream: ", "firewall.input.004: -A INPUT -d <public>/32 -j DROP",
                  "listen.tcp_10.10.0.21:8781: python3", "fail2ban.sshd: jail", "access_list.photonvox-sites.<public>/32: allow ", "file./opt/vox-agent/vox_agent.py: "):
         assert want in text, (want, text)
+    assert "profile.internal.ping-mean-interval: 60" in text and "profile.internal.all-reg-options-ping: true" in text                # no secret, though `pin` is in it
     assert "!not read" not in text and "freeswitch.module.mod_verto" not in text and text.splitlines()[-1].startswith("end: ")
     code, out = compare(machine.report("b"), first)                      # calls come and go (ss above answers another audio port each time)
     assert code == 0 and "the same: " in out, out
