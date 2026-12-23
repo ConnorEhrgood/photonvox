@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # carrier confirmed its 911 address (`manage confirm-911`; December audit VOX-A-7). Unset: in production only, so a development stack needs no
     # carrier. false: staff's override for the whole installation, as before the audit.
     e911_confirm_first: Optional[bool] = None
+    # Around each publish PhotonVox reads 911 and 933 as the engine's own dial plans would take them (app/engine/live911.py; December audit VOX-B-15). A
+    # phone system taken over and protected is refused, or put back, when a way to dial 911 would not go through PhotonVox's emergency route. For the ones
+    # PhotonVox built, `report` (the default) publishes all the same and tells Photon staff; `block` refuses those too.
+    live_911_check: Literal["report", "block"] = "report"
     # Organizations (ids, separated by commas or spaces) whose phone systems are not published to until staff take them off this list: for a release
     # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
     # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.

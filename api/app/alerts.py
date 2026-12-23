@@ -53,7 +53,7 @@ MAIL_EVENTS = ("start", "recovery", "digest")
 MAIL_STATUSES = ("queued", "sent", "skipped", "failed")
 VIEW = "vox.phone_system.view"                   # who may see the pane: who is told (today the owners and admins)
 # 911: no hold, ceiling, snooze, acknowledgement, maintenance window or re-announcement rule
-EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid", "e911_lost", "app_dialer_failed"})
+EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid", "e911_lost", "app_dialer_failed", "emergency_read_differs"})
 NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid", "app_dialer_failed"})      # a call that ended, an address entered again: no "back to normal"
 # Customer problems Photon staff are copied on, at once: what affects every call (the engine, outside calls), 911, a rejected address.
 STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", "emergency_call", "emergency_address_invalid"})
@@ -90,7 +90,8 @@ HEADLINE = {
     "engine_restarted": "an engine restarted", "monitoring_blind": "PhotonVox can't see an engine", "registrations_drop": "registrations fell",
     "fraud_breaker": "the fraud breaker tripped", "carrier_key_refused": "Telnyx refused PhotonVox's key",
     "e911_lost": "a number's 911 registration is lost", "change_stuck": "a change did not go through",
-    "app_dialer_failed": "a phone's dialer did not open for 911",
+    "app_dialer_failed": "a phone's dialer did not open for 911", "emergency_read_differs": "a way to dial 911 needs a look",
+    "carrier_balance_low": "the Telnyx balance is low",
 }
 WHOSE = {"phone": "the phone (its cable or power)", "site": "the site (its internet or power)", "photon": "Photon's",
          "carrier": "the carrier's (Photon is on it)", "config": "a setting in PhotonVox"}

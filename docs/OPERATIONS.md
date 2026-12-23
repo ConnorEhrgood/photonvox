@@ -315,3 +315,22 @@ staff) and `manage retention` show how many records are past their period and th
   after that daily. Each deletion is one line in the audit log (`retention.deleted`: the kind, how many, up to when). It can't be undone, except from a backup.
 - Email that still waits to be sent is never deleted. The audit log is append-only and keeps its lines. Other closed problems (a site or phone offline) have no
   period yet. The engine's own call records are not touched. Deleted rows stay in the backups until those are replaced.
+
+## 13. 911 on the engine, read around every publish
+
+PhotonVox reads the engine's own dial plans (rows, never a call) and works out where 911 and 933 would go, in every form people dial (alone, behind an 8 or
+a 9), from every extension, on a first try and on a transfer. This finds what the plan can't show: a rule added by hand in FusionPBX that takes 911 first.
+
+| Phone system | Before the write | After the write |
+|---|---|---|
+| Taken over and protected (Hickory) | A difference refuses the version, engine untouched | A difference puts the version before back |
+| Built by PhotonVox, `LIVE_911_CHECK=report` (default) | Kept for staff, the version is published | The same |
+| Built by PhotonVox, `LIVE_911_CHECK=block` | As a protected one (not at a first publish: its domain is not there yet) | As a protected one |
+| Taken over, not protected yet; or with no extension | Not read | Not read |
+
+- **A difference is staff's problem** `emergency_read_differs` ("a way to dial 911 needs a look"), mailed at once like all of 911. The customer sees nothing.
+- **What to do:** look at the engine's dial plans; the words name the rule, its order and what it does. Then `manage check-911 <organization id>`: it reads again,
+  and the problem closes when nothing is found. `manage check-911` alone reads every phone system (exit 1 when one differs or can't be read).
+- **Before `LIVE_911_CHECK=block`:** `manage check-911` shows nothing, and a few weeks of publishes brought no such email. "911 is right, so
+  LIVE_911_CHECK=block would have refused a good version" means that the read before the write was wrong: find out why first. On the golden phone systems,
+  with all 32 standard dial plans on, it finds nothing (`tests/unit/test_live911_golden.py`).

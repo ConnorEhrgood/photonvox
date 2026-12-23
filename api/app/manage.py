@@ -39,6 +39,10 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     retention                                                                       how long records of 911 and alert email are kept, how many are
                                                                                     past it, the oldest of those, and whether they are deleted
                                                                                     (RETENTION_DELETE; docs/OPERATIONS.md §12). Reads only
+    check-911 [<organization id>]                                                   911 and 933 in every form people dial, as the engine's own dial
+                                                                                    plans take them now, for one phone system or all (reads only,
+                                                                                    never a call). Exit 1 when one would not go through PhotonVox's
+                                                                                    emergency route, or could not be read (docs/OPERATIONS.md §13)
     drift <organization id>                                                         compare the engine with what is published
     set-format <instance name> <upstream key>=<e164|nanp10>                         how an upstream wants North American numbers
     readopt <organization id>                                                       prove the takeover again with this build's importer (no engine write)
@@ -1109,6 +1113,22 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
             json.dump(retention.overview(s, utcnow()), out, indent=1)
         elif cmd == "publish-hold" and not args:
             res, rc = _publish_hold(s)
+            json.dump(res, out, indent=1)
+        elif cmd == "check-911" and len(args) <= 1:
+            systems = [_ps(s, args[0])] if args else s.execute(select(PhoneSystem).order_by(PhoneSystem.domain_name)).scalars().all()
+            res = {}
+            for ps in systems:
+                name = ps.domain_name
+                if ps.published_version is None:
+                    res[name] = {"read": False, "why": "nothing is published", "differs": []}
+                    continue
+                try:
+                    res[name] = service.check_911(s, ps, connect)
+                except Exception as e:  # noqa: BLE001 - one engine that does not answer must not hide the others
+                    s.rollback()
+                    res[name] = {"read": False, "why": f"failed: {type(e).__name__}", "differs": []}
+                    rc = 1
+                rc = 1 if res[name]["differs"] else rc
             json.dump(res, out, indent=1)
         elif cmd == "drift":
             ps = _ps(s, args[0])

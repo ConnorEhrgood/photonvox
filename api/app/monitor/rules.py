@@ -123,6 +123,10 @@ KINDS: Dict[str, Kind] = {
     "change_stuck": Kind("staff", "photon", "error"),
     # 911 dialed in the app on a phone whose own dialer could not be opened (the phone's report): Outbox._dials, staff's own.
     "app_dialer_failed": Kind("staff", "phone", "error"),
+    # 911 as the engine's own dial plans take it, read around a publish where the read only reports (LIVE_911_CHECK): Outbox._changes, staff's own.
+    "emergency_read_differs": Kind("staff", "photon", "error"),
+    # Telnyx's prepaid balance is under CARRIER_LOW_BALANCE: Outbox._carrier, staff's own.
+    "carrier_balance_low": Kind("staff", "carrier", "warning"),
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")

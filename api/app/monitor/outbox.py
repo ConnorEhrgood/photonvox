@@ -379,6 +379,8 @@ class Outbox:
         said so, while the customer read that Photon had been told. One per subject while it lasts:
         - `publish:<phone system>`: its last publish failed (and whether the version before is back on the engine), or the version that runs could
           not bring 911's records or the app's devices up to date (its note says which);
+        - `live911:<phone system>` (its own kind, `emergency_read_differs`, told at once like all of 911): the read of the engine's dial plans around the
+          publish of the version that runs found a way to dial 911 that does not go through PhotonVox's route, where that read only reports;
         - `held:<phone system>`: a change waits because staff hold the organization's changes (PUBLISH_HOLD): staff look whether it can wait;
         - `enrollment:<phone>`: a removal that failed, an add that failed after every try or with a sentence that names Photon (one about the
           label is the customer's to put right), or either still not done after STUCK_AFTER;
@@ -388,7 +390,8 @@ class Outbox:
             served = {t.id: t.name for t in db.execute(select(Tenant).where(Tenant.status == "active", Tenant.demo.is_(False))).scalars()}
             systems = {p.id: p for p in db.execute(select(PhoneSystem)).scalars() if p.tenant_id in served}
             wants = self._publishes(db, served, systems, now) + self._enrollments(db, served, systems, now) + self._pushes(db, systems, now)
-            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind == "change_stuck", MonitorProblem.closed_at.is_(None))).scalars().all()
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("change_stuck", "emergency_read_differs")),
+                                                                MonitorProblem.closed_at.is_(None))).scalars().all()
             t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)
             changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
             if changed:
@@ -419,12 +422,33 @@ class Outbox:
             if v is not None and said is not None:
                 out.append(rules.Want("change_stuck", f"publish:{ps.id}", said, min(v.created_at, now), tenant_id=str(ps.tenant_id),
                                       instance_id=str(ps.instance_id), data={"version": v.number, "put_back": bool(ps.put_back)}))
+            want = Outbox._live_911(db, ps, org, now)
+            out += [want] if want is not None else []
             since = Outbox._waiting(db, ps) if service.held(ps) else None
             if since is not None:
                 out.append(rules.Want("change_stuck", f"held:{ps.id}", f"{org}: a change is saved and waits, because staff hold this phone system's changes "
                                       "(PUBLISH_HOLD). Look whether it can wait: a wrong 911 address, for example, can't.", min(since, now),
                                       tenant_id=str(ps.tenant_id), instance_id=str(ps.instance_id)))
         return out
+
+    @staticmethod
+    def _live_911(db: Session, ps: PhoneSystem, org: str, now: datetime) -> Optional[rules.Want]:
+        """What the read of the engine's own dial plans found for the version that runs, where it only reports (service._publish, `manage check-911`). A
+        read that failed is in the log and in the version's check: it says nothing of 911."""
+        v = db.execute(select(PhoneSystemVersion.number, PhoneSystemVersion.published_at, PhoneSystemVersion.check["live_911"].label("live")).where(
+            PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).first()
+        found = [r for r in (v.live or []) if r["number"]] if v is not None else []
+        now_wrong = [r for r in found if r["when"] != "before"]
+        shown = now_wrong or found
+        if not shown:
+            return None
+        numbers, first = ", ".join(dict.fromkeys(r["number"] for r in shown)), f"{shown[0]['number']}: {alerts.clean(shown[0]['got'], 300)}"
+        words = (f"{org}: on the engine, {numbers} would not go through PhotonVox's emergency route since version {v.number} ({first}). The version was published all "
+                 "the same. Look at the engine's dial plans now" if now_wrong else
+                 f"{org}: before version {v.number} was written, PhotonVox read that {numbers} would not go through its emergency route ({first}). Read again after it, "
+                 "911 is right, so LIVE_911_CHECK=block would have refused a good version. Look why before it is set")
+        return rules.Want("emergency_read_differs", f"live911:{ps.id}", f"{words}. Then read again: manage check-911 {ps.tenant_id}.", min(v.published_at or now, now),
+                          tenant_id=str(ps.tenant_id), instance_id=str(ps.instance_id), data={"version": v.number, "numbers": numbers})
 
     @staticmethod
     def _waiting(db: Session, ps: PhoneSystem) -> Optional[datetime]:

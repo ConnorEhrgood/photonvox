@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0031": (set(), set(), set()),
     "0030": (set(), {("integration_token", "expires_at"), ("integration_token", "staff_told")}, set()),
     "0029": (set(), {("app_device_event", "line_ended_at")}, set()),
     "0028": ({"app_device_event"}, {("app_device", c) for c in ("push_token_sha256", "unwakeable_at", "ring_problems", "ring_checked_at")}, set()),
@@ -56,7 +57,9 @@ ADDED = {
 }
 # A constraint a migration widened rather than added: (table, name) -> what the downgrade puts back, which differs from the schema at head by
 # this alone. 0023 allows `wake = 'fcm'` (0011 allowed only 'none').
-CHANGED = {"0023": {("app_device", "ck_app_device_wake")},
+CHANGED = {# 0031 allows emergency_read_differs and carrier_balance_low.
+           "0031": {("problem", "ck_problem_kind")},
+           "0023": {("app_device", "ck_app_device_wake")},
            # 0026 allows two more problem kinds (carrier_key_refused, e911_lost).
            "0026": {("problem", "ck_problem_kind")},
            # 0027 allows one more (change_stuck), and lets vox_system read the revision (/readyz).
@@ -168,7 +171,7 @@ def test_a_downgrade_never_deletes_the_kept_911_confirmations():
             c.execute(text("delete from app_device_event"))
 
 
-@pytest.mark.parametrize("undo", ["0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0031", "0030", "0029", "0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -197,9 +200,9 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
             assert {r for r in rows if (r[0], r[1]) not in changed} == kept, kind
         old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
         assert all("none" in d and "fcm" not in d for n, d in old.items() if n == "ck_app_device_wake"), old               # the old rule is back: `wake in ('none')`
-        assert all("app_dialer_failed" not in d and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030")) for n, d in old.items() if n == "ck_problem_kind"), old
-        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030")) for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all("carrier_balance_low" not in d and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("change_stuck" in d) is (undo in ("0028", "0029", "0030", "0031")) for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo in ("0027", "0028", "0029", "0030", "0031")) for n, d in old.items() if n == "ck_problem_kind"), old
         assert not {c for c in changed if c[0] == "held_number"} & {(r[0], r[1]) for r in down["constraints"]}      # 0024's checks are gone
     finally:
         command.upgrade(_cfg(), "head")

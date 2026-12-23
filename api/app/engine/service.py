@@ -574,7 +574,12 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         return _fail(db, ps, v, f"not publishable: {NOT_SPOKEN}", None)
     eng, agent = connect(instance)
     guarded = bool(plan.get("adopted") and plan.get("protected"))
-    if guarded:
+    # 911 is read for every phone system whose emergency route is PhotonVox's (one taken over and not protected yet keeps its hand-built 911), unless it
+    # has nobody who could dial. One PhotonVox built is only reported on until LIVE_911_CHECK=block (December audit VOX-B-15).
+    reads = guarded or bool(not plan.get("adopted") and plan["extensions"])
+    blocks = guarded or settings.live_911_check == "block"
+    report: List[Dict[str, Any]] = []
+    if reads and (guarded or ps.published_version is not None):       # (a domain PhotonVox builds is not on the engine before its first publish)
         # The read of the engine's own dial plans, before anything is written: on the rows the write would leave there. A version that would
         # leave 911 with a dial plan other than PhotonVox's emergency route (Emergency-911 still on, a hand-built dial plan ahead of it) is
         # refused with the engine untouched: no write, no cache clear, nothing to put back.
@@ -582,10 +587,15 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
             t = target(ps, instance, get_speech() is not None)
             early = emergency_live(eng, plan, t, live911.written(plan, t, manifest(db, ps)))
         except Exception as e:  # noqa: BLE001 - the engine could not be read: nothing has been written
-            db.rollback()
-            log.warning("the 911 read before publishing %s version %s failed: %s: %s", ps.id, v.number, type(e).__name__, e)
-            return _fail(db, ps, v, _plain(e), None)
-        if not all(r["ok"] for r in early):
+            if not blocks:
+                early = _unread(ps, v, "before", e)
+            else:
+                db.rollback()
+                log.warning("the 911 read before publishing %s version %s failed: %s: %s", ps.id, v.number, type(e).__name__, e)
+                return _fail(db, ps, v, _plain(e), None)
+        if not blocks:
+            report += _differs(early, "before")
+        elif not all(r["ok"] for r in early):
             bad = [r for r in early if not r["ok"]]
             v.check = {"results": early, "at": utcnow().isoformat()}
             return _fail(db, ps, v, f"{len(bad)} of {len(early)} checks failed; the first: {bad[0]['kind']} {bad[0]['number']}; "
@@ -596,14 +606,21 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         # An adopted domain has none of PhotonVox's check gates (decision 32): its first publish is proven by the compare and by test calls.
         t = target(ps, instance, get_speech() is not None)
         results = [] if plan.get("adopted") and not plan.get("protected") else run_checks(agent, plan, t) + fusionpbx.emergency_read(plan, t)
-        if guarded:
+        if reads and blocks:
             results += emergency_live(eng, plan, t)         # read again from the engine as written: the proof is what the engine holds
+        elif reads:
+            try:
+                report += _differs(emergency_live(eng, plan, t), "after")
+            except Exception as e:  # noqa: BLE001 - a read that only reports never fails a publish
+                report += _differs(_unread(ps, v, "after", e), "after")
     except Exception as e:  # noqa: BLE001 - the engine refused or failed: record it, put the previous version back
         db.rollback()
         # The details (SQL, addresses) go to the log for Photon staff; integrators read a sentence (security review L4).
         log.warning("publish of %s version %s failed: %s: %s", ps.id, v.number, type(e).__name__, e)
         return _fail(db, ps, v, _plain(e), (eng, agent))
-    v.check = {"results": results, "at": utcnow().isoformat()}
+    v.check = {"results": results, "at": utcnow().isoformat(), **({"live_911": report} if report else {})}
+    if report:
+        log.warning("911 on %s after version %s: %s", ps.id, v.number, report)
     if not all(r["ok"] for r in results):
         bad = [r for r in results if not r["ok"]]
         return _fail(db, ps, v, f"{len(bad)} of {len(results)} checks failed; the first: {bad[0]['kind']} {bad[0]['number']}", (eng, agent))
@@ -634,6 +651,40 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
                  tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number, checks=len(results))
     db.commit()
     return "ready"
+
+
+UNREAD = "the engine's dial plans could not be read"
+
+
+def _unread(ps: PhoneSystem, v: PhoneSystemVersion, when: str, e: Exception) -> List[Dict[str, Any]]:
+    log.warning("the 911 read %s publishing %s version %s failed (it only reports): %s: %s", when, ps.id, v.number, type(e).__name__, e)
+    return [{"number": "", "got": UNREAD, "ok": False}]
+
+
+def _differs(read: List[Dict[str, Any]], when: str) -> List[Dict[str, Any]]:
+    """The forms of 911 and 933 a read that only reports found going elsewhere, as the version keeps them for staff."""
+    return [{"when": when, "number": r["number"], "got": r["got"]} for r in read if not r["ok"]]
+
+
+def check_911(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dict[str, Any]:
+    """911 and 933 as the engine's own dial plans take them now, for the version that runs (`manage check-911`; reads only). Where the read only reports,
+    what the version keeps for staff follows it, so a problem put right on the engine closes without a publish."""
+    v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
+    instance = db.get(PbxInstance, ps.instance_id)
+    plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance, enforce_gate=False, running=v))
+    if plan.get("adopted") and not plan.get("protected"):
+        return {"version": v.number, "read": False, "why": "taken over and not protected yet: its 911 is hand-built", "differs": []}
+    if not plan["extensions"]:
+        return {"version": v.number, "read": False, "why": "it has no extension: nobody could dial", "differs": []}
+    eng, _agent = connect(instance)
+    try:
+        found = _differs(emergency_live(eng, plan, target(ps, instance, get_speech() is not None)), "now")
+    finally:
+        eng.dispose()
+    if not plan.get("adopted"):
+        v.check = {**{k: x for k, x in (v.check or {}).items() if k != "live_911"}, **({"live_911": found} if found else {})}
+        db.commit()
+    return {"version": v.number, "read": True, "differs": found}
 
 
 class _Kept(Exception):
