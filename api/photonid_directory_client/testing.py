@@ -19,13 +19,14 @@ import json
 import re
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import httpx
 
 from .client import DirectoryClient
 from .notice import sign_notice
-from .projection import KINDS, Doc, Projection
+from .projection import _SIGN_IN_EPOCH, KINDS, Doc, Projection
 
 
 def _slugify(name: str) -> str:
@@ -33,6 +34,15 @@ def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:63].strip("-") or "org"
 
 BASE = "http://directory.test"
+
+
+def sign_in_claims(signed_in: float, renewed: Optional[float] = None) -> Dict[str, Any]:
+    """The claims of an access token that say when it was made, as PhotonID writes them: `signed_in`, the moment the person signed in; `renewed`, the moment
+    the browser or phone last renewed the token (seconds since 1970). Add them to your test tokens."""
+    def number(at: float) -> int:
+        return round((at - _SIGN_IN_EPOCH) * 100) << 24
+    at = signed_in if renewed is None else renewed
+    return {"iat": int(at), "jti": f"V2_{number(signed_in)}-at_{number(at) + (1 << 16)}"}
 
 
 class MemoryProjection(Projection):
@@ -86,6 +96,15 @@ class FakeDirectory:
         self.requests: List[Tuple[str, str, Dict[str, str]]] = []
         self.fail_next: List[int] = []           # statuses to answer instead of the real answer, one per request
         self.published: Optional[List[Doc]] = None
+        # Notifications handed over with `notify`, by idempotency key: {"request": body, "answer": answer}. Everyone with access in the organization is
+        # accepted (one device each, in the fake); `muted` and `no_device` list people to skip for those reasons.
+        self.notifications: Dict[str, Dict[str, Any]] = {}
+        self.muted: set = set()
+        self.no_device: set = set()
+        # What `client.standing(...)` answers, by person id: {"status": "active", "organizations": [ids]}. Not listed: worked out from the access given here.
+        self.belongs: Dict[str, Dict[str, Any]] = {}
+        self.signed_out: List[Dict[str, Any]] = []       # the calls of `client.sign_out(...)`: {"sub", "by"}
+        self.undelivered: List[Dict[str, Any]] = []      # what `client.undelivered(...)` answers (contract/undelivered.schema.json): put in what your test needs
 
     # -- the directory's state ------------------------------------------------------------------------------------------------------------------
 
@@ -129,12 +148,19 @@ class FakeDirectory:
         return doc
 
     def person(self, sub: Optional[str] = None, email: str = "", name: str = "", id: Optional[str] = None, status: str = "active", platform_admin: bool = False,
-               partners: Optional[List[Doc]] = None) -> Doc:
+               partners: Optional[List[Doc]] = None, signed_out_before: Optional[str] = None) -> Doc:
         """`platform_admin`: Photon platform staff. `partners`: [{"partner_id", "slug", "role"}] memberships (sorted by partner id, as the directory sends
         them; role "owner", "admin" or "staff"; Photon's own staff are members of the partner with slug "photon").
-        The directory tells a product about platform staff even when they hold no access in it: call this without `access` to model that."""
+        The directory tells a product about platform staff even when they hold no access in it: call this without `access` to model that.
+        `signed_out_before`: the ISO time of a "Sign out everywhere" (`sign_out` below does it to somebody who is there already)."""
         doc = {"id": id or str(uuid.uuid4()), "sub": sub, "email": email, "name": name, "status": status, "platform_admin": platform_admin,
-               "partners": sorted((dict(p) for p in partners or []), key=lambda p: p["partner_id"])}
+               "partners": sorted((dict(p) for p in partners or []), key=lambda p: p["partner_id"]), **({"signed_out_before": signed_out_before} if signed_out_before else {})}
+        self.put("person", doc["id"], doc)
+        return doc
+
+    def sign_out(self, person: Doc, at: Optional[datetime] = None) -> Doc:
+        """As if somebody had signed the person out everywhere (now, or `at`): the next pull brings the moment."""
+        doc = {**self.rows[("person", person["id"])]["data"], "signed_out_before": (at or datetime.now(timezone.utc)).isoformat()}
         self.put("person", doc["id"], doc)
         return doc
 
@@ -173,8 +199,16 @@ class FakeDirectory:
             return httpx.Response(401, json={"detail": "Invalid credential"})
         if request.method == "GET" and request.url.path == "/v1/sync":
             return self._sync(int(params.get("cursor", "0")), int(params.get("limit", "500")), params.get("snapshot") == "true")
+        if request.method == "GET" and request.url.path == "/v1/standing":
+            return httpx.Response(200, json={"people": [self._standing(p) for p in request.url.params.get_list("person_id")]})
         if request.method == "GET" and request.url.path == "/v1/resolve":
             return self._resolve(params.get("sub", ""))
+        if request.method == "POST" and request.url.path == f"/v1/products/{self.product}/notifications":
+            return self._notify(json.loads(request.content))
+        if request.method == "POST" and request.url.path == f"/v1/products/{self.product}/sign-out":
+            return self._sign_out(json.loads(request.content))
+        if request.method == "GET" and request.url.path == f"/v1/products/{self.product}/notifications/undelivered":
+            return httpx.Response(200, json={"notifications": self.undelivered})
         if request.method == "PUT" and request.url.path == f"/v1/products/{self.product}/roles":
             self.published = json.loads(request.content)["roles"]
             return httpx.Response(200, json={"roles": len(self.published), "retired": [], "retired_still_granted": {}})
@@ -190,6 +224,40 @@ class FakeDirectory:
         changes = [{"seq": seq, "kind": k[0], "key": k[1], "op": "upsert", "data": v["data"]} if v["present"] else {"seq": seq, "kind": k[0], "key": k[1], "op": "remove"}
                    for seq, k, v in rows if not (cursor == 0 and not v["present"])]
         return httpx.Response(200, json={"snapshot": cursor == 0 or snapshot, "cursor": rows[-1][0] if rows else cursor, "has_more": has_more, "changes": changes})
+
+    def _notify(self, body: Dict[str, Any]) -> httpx.Response:
+        """As the directory: 200 with the first answer for a known key, 404 for an organization it does not hold, else 202 (no rate limit, no validation)."""
+        earlier = self.notifications.get(body["idempotency_key"])
+        if earlier is not None:
+            return httpx.Response(200, json=earlier["answer"])
+        org = body["organization_id"]
+        if not self.rows.get(("organization", org), {}).get("present"):
+            return httpx.Response(404, json={"detail": "Not found"})
+        with_access = {v["data"]["person_id"] for (kind, _k), v in self.rows.items() if kind == "access" and v["present"] and v["data"]["organization_id"] == org}
+        accepted, skipped = [], []
+        for pid in dict.fromkeys(body["person_ids"]):
+            reason = "no_access" if pid not in with_access else "muted" if pid in self.muted else "no_device" if pid in self.no_device else None
+            if reason:
+                skipped.append({"person_id": pid, "reason": reason})
+            else:
+                accepted.append(pid)
+        answer = {"devices": len(accepted), "accepted": accepted, "skipped": skipped}
+        self.notifications[body["idempotency_key"]] = {"request": body, "answer": answer}
+        return httpx.Response(202, json=answer)
+
+    def _sign_out(self, body: Dict[str, Any]) -> httpx.Response:
+        """As the directory does it for PhotonBoard (the real one refuses every other product)."""
+        self.signed_out.append(body)
+        people = [v["data"] for (kind, _k), v in self.rows.items() if kind == "person" and v["present"] and v["data"]["sub"] == body["sub"]]
+        if not people:
+            return httpx.Response(200, json={"known": False, "signed_out_before": None, "sessions_ended": None, "phones": 0})
+        return httpx.Response(200, json={"known": True, "signed_out_before": self.sign_out(people[0])["signed_out_before"], "sessions_ended": 1, "phones": 0})
+
+    def _standing(self, person_id: str) -> Doc:
+        row = self.rows.get(("person", person_id))
+        orgs = sorted(v["data"]["organization_id"] for (kind, _k), v in self.rows.items() if kind == "access" and v["present"] and v["data"]["person_id"] == person_id)
+        status = row["data"]["status"] if row and row["present"] else "active" if row else "unknown"
+        return {"person_id": person_id, "status": status, "organizations": orgs, **self.belongs.get(person_id, {})}
 
     def _resolve(self, sub: str) -> httpx.Response:
         people = [v["data"] for (kind, _k), v in self.rows.items() if kind == "person" and v["present"] and v["data"]["sub"] == sub]
