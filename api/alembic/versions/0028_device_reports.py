@@ -10,7 +10,8 @@ Expand only:
   ck_problem_kind                  one more kind, `app_dialer_failed`, staff's own (app/monitor/outbox.py).
 Code before 0028 runs beside it: it reads none of these, writes its rows with the defaults and never writes the kind.
 
-The downgrade drops all of it: THE KEPT 911 CONFIRMATIONS GO WITH THE TABLE. Never in production (docs/DEPLOY.md, the way back).
+The downgrade drops all of it: THE KEPT 911 CONFIRMATIONS WOULD GO WITH THE TABLE. Never in production (docs/DEPLOY.md, the way back): it refuses
+while the table holds anything.
 
 Revision ID: 0028
 Revises: 0027
@@ -66,6 +67,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_bind().execute(sa.text('SELECT 1 FROM "app_device_event" LIMIT 1')).first():
+        raise RuntimeError("not downgraded: app_device_event holds the 911 notices people confirmed and the 911 calls their phones reported, and this would "
+                           "delete them. The version before 0028 runs with this schema as it is: only start its images (docs/DEPLOY.md, the way back)")
     op.execute("delete from problem where kind = 'app_dialer_failed'")
     op.drop_constraint("ck_problem_kind", "problem", type_="check")
     op.create_check_constraint("ck_problem_kind", "problem", _in(OLD))

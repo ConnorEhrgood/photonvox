@@ -151,6 +151,20 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
+def test_a_downgrade_never_deletes_the_kept_911_confirmations():
+    with owner_engine.begin() as c:
+        c.execute(text("insert into app_device_event (device_id, event_id, tenant_id, user_key, platform, type, at) values "
+                       "(gen_random_uuid(), 'e1', gen_random_uuid(), 'u', 'android', 'emergency_notice', now())"))
+    try:
+        with pytest.raises(RuntimeError, match="holds the 911 notices people confirmed"):
+            command.downgrade(_cfg(), "0027")
+        with owner_engine.connect() as c:
+            assert c.execute(text("select count(*) from app_device_event")).scalar() == 1 and c.execute(text("select version_num from alembic_version")).scalar() == "0028"
+    finally:
+        with owner_engine.begin() as c:
+            c.execute(text("delete from app_device_event"))
+
+
 @pytest.mark.parametrize("undo", ["0028", "0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""

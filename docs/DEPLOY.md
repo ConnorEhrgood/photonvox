@@ -277,8 +277,8 @@ twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothin
 **The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
 thing first: the monitor before has no words for the two new kinds of problem. So stop this release's monitor and worker, delete those problems, then
 start the images before: `ssh prod "$VOX stop monitor worker"`, `ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -c \"delete from problem where
-kind in ('change_stuck', 'app_dialer_failed')\""`. **Never `alembic downgrade`:** below 0028 it drops `app_device_event`, which holds each person's kept
-confirmation of the 911 notice. A phone system
+kind in ('change_stuck', 'app_dialer_failed')\""`. **Never `alembic downgrade`:** below 0028 it would drop `app_device_event`, which holds each person's kept
+confirmation of the 911 notice (it refuses while the table holds anything). A phone system
 published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
 
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
