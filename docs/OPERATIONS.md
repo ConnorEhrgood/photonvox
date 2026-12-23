@@ -113,7 +113,8 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
 - **911 dialed in the app where the phone's own dialer did not open:** staff's problem `app_dialer_failed`, from the phone's own report, emailed at
   once unless `MONITOR_ALERTS=off`, and put away after an hour. The email says whether PhotonVox placed the call instead; when it did not, check on the
   person first. Then look at that phone (another dialer app, a work profile, no SIM). What phones reported about 911 is in `app_device_event` (the
-  confirmed notice, 911 dialed): the digits, the location and the call itself are never in it.
+  confirmed notice, 911 dialed): the digits, the location and the call itself are never in it. At most 100 events a day are kept for one phone.
+- **A 911 call made while the monitor was stopped, or could not read the engine,** is told when it can read again, up to a day later, with the time of the call.
 - **vox-gateway** (A1-PLAN §10.8): `GET /v1/status` (signed; `manage gateway-status <instance>` prints it with no secret and stores it in
   `pbx_instance.gateway_status`): version, registry (domains, devices, lines, `stale`, last admin contact), FreeSWITCH link (connected, since,
   registrations ok/failed/pending), sessions, calls (active, setup, totals), `security_5m` (auth failures, rate limited, blocked addresses),

@@ -774,7 +774,13 @@ Why that cannot touch 911:
 
 **The switch.** `v_dialplans.dialplan_enabled` of that one row, written by the worker with the writer's own guards (that uuid, that domain, one row or
 rolled back), then the domain's dial plan cache cleared. The drift check leaves that one column of that one row alone, as it does phone users' own
-columns (`USER_STATE`).
+columns (`USER_STATE`). **So must the writer:** a publish, an undo and a put-back write every column of every row, so without that an admin (or whoever
+has their sign-in) lifts the limit by publishing anything. Lifting it is an owner's or staff's act alone.
+
+**Where it does not reach by itself:** on a phone system taken over in place, a hand-built route to the outside that is kept and ordered before 112 (the
+adoption's `kept`) carries calls past it. The version that adds the limit is refused while there is one, as a kept dial plan that takes 911 is. A phone's
+own forwarding (`*72`) and a transfer to an outside number come back through the domain's dial plans, so they meet it like a dialed call: to be
+proved on staging with each.
 
 **Who decides.** The monitor already reads the calls in progress (15 s) and the ended ones. Each call is priced from a rate table (call class ->
 cents a minute, rounded up to whole minutes; an unknown class at the highest rate). At 80 % of the limit: an email to the organization's contacts and
