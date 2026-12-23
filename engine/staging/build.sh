@@ -3,8 +3,8 @@
 #   scp engine/staging/build.sh staging:/root/ && ssh staging 'setsid sh /root/build.sh > /root/vox-build.log 2>&1 < /dev/null &'
 #
 # It is the FusionPBX install script as it stood when production was installed, with every version pinned to production's
-# (ARCHITECTURE §17a) and the changes docs/ENGINE.md lists. It ends with SIP text messages and XML DTDs off (docs/ENGINE-CHAT-OFF.md) and says
-# FAIL when either is on. It configures no gateway: staging never reaches a carrier (Connor, 2026-11-13).
+# (ARCHITECTURE §17a) and the changes docs/ENGINE.md lists. It ends with SIP text messages and XML DTDs off (docs/ENGINE-CHAT-OFF.md) and the two
+# checks of app calls on (docs/ENGINE-UPGRADE.md, 1c), and says FAIL when one is not so. It configures no gateway: staging never reaches a carrier (Connor, 2026-11-13).
 # The install prints the web admin's password; it goes to /root/vox-staging-admin.txt (mode 600), never into the log.
 set -eu
 
@@ -105,6 +105,19 @@ systemctl restart fail2ban
 log "SIP text messages and XML DTDs off, and FreeSWITCH started again with both"
 pg() { ( cd / && runuser -u postgres -- psql -d fusionpbx -qtAX -v ON_ERROR_STOP=1 "$@" ); }
 engine_settings pg
+# >>> app sound: what engine/live/app-sound.sh does on an engine that runs (docs/ENGINE-UPGRADE.md, 1c). FreeSWITCH knows both since 1.11.2 and has
+# them off; without them a stranger can redirect or take over an app call's sound. TEST FIREFOX, SAFARI AND THE ANDROID APP FIRST: one call each
+# way with sound, before a customer's app uses this engine. Only Chromium was tried (2026-12-23). No sound: app-sound.sh undo.
+for v in ice_verify_message_integrity=true rtp_dtls_client_cert_verify_mode=fingerprint; do
+  pg -c "insert into v_vars (var_uuid, var_category, var_name, var_value, var_command, var_hostname, var_enabled, var_description, insert_date)
+         select gen_random_uuid(), 'Security', '${v%%=*}', '${v#*=}', 'set', null, true, 'Photon: app sound (docs/ENGINE-UPGRADE.md 1c)', now()
+         where not exists (select 1 from v_vars where var_name = '${v%%=*}')"
+  if ! grep -q "data=\"${v%%=*}=" "${VARS_XML:=/etc/freeswitch/vars.xml}"; then
+    if grep -q '^[[:space:]]*</include>' "$VARS_XML"; then sed -i "s|^[[:space:]]*</include>|<X-PRE-PROCESS cmd=\"set\" data=\"$v\" />\n&|" "$VARS_XML"
+    else echo "<X-PRE-PROCESS cmd=\"set\" data=\"$v\" />" >> "$VARS_XML"; fi
+  fi
+done
+# <<< app sound
 rm -f /var/cache/fusionpbx/*.configuration.sofia.conf
 systemctl restart freeswitch      # nothing uses this engine yet; a live one is never restarted for this (docs/ENGINE-CHAT-OFF.md)
 for i in $(seq 1 60); do [ "$(fs_cli -x 'global_getvar xml_disable_dtd' 2>/dev/null)" = true ] && break; sleep 1; done
@@ -114,6 +127,11 @@ chat_off=$(fs_cli -x 'xml_locate configuration configuration name sofia.conf' | 
 dtd=$(fs_cli -x 'global_getvar xml_disable_dtd' | tr -d '[:space:]')
 [ "$profiles" -gt 0 ] && [ "$chat_off" = "$profiles" ] && [ "$dtd" = true ] && log "text messages off on all $profiles SIP profiles, DTDs off" \
   || { log "FAIL: text messages off on $chat_off of $profiles SIP profiles, xml_disable_dtd is '$dtd': do not use this engine (docs/ENGINE-CHAT-OFF.md)"; exit 1; }
+
+for v in ice_verify_message_integrity=true rtp_dtls_client_cert_verify_mode=fingerprint; do
+  [ "$(fs_cli -x "global_getvar ${v%%=*}" | tr -d '[:space:]')" = "${v#*=}" ] || { log "FAIL: $v is not on: an app call's sound can be taken over (docs/ENGINE-UPGRADE.md, 1c)"; exit 1; }
+done
+log "app sound protected; before a customer's app uses this engine, test Firefox, Safari and Android (docs/ENGINE-UPGRADE.md, 1c)"
 
 [ "$(nft -s list table inet vox_guard)" = "$guard_before" ] && log "vox_guard unchanged" || log "WARNING: vox_guard changed"
 freeswitch -version
