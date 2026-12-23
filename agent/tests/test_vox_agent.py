@@ -587,7 +587,7 @@ def test_status_says_which_operations_are_allowed_and_whether_domains_are_limite
 
 
 def test_every_field_an_older_client_reads_is_still_sent(agent):
-    """Backward compatible (STEP5-PLAN §3.10): 0.3.0, 0.4.0 and 0.5.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's
+    """Backward compatible (STEP5-PLAN §3.10): 0.3.0, 0.4.0, 0.5.0 and 0.7.0 only add. These are the fields 0.1.0 and 0.2.0 sent, and the API's
     dashboard, the operator's `set-agent` and vox-gateway read."""
     s = call(agent, "GET", "/v1/status")[1]
     assert {"agent", "freeswitch", "uptime_s", "profiles", "gateways", "registrations"} <= set(s)
@@ -595,7 +595,7 @@ def test_every_field_an_older_client_reads_is_still_sent(agent):
                                                                                                     "fusionpbx"}
     r = call(agent, "POST", "/v1/live", {"domain_name": "x.test"})[1]
     assert set(r) == {"registrations", "channels", "gateways", "parked"}
-    assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping"}
+    assert set(r["registrations"][0]) == {"extension", "agent", "expires_s", "reachable", "profile", "ping", "place"}
     assert {frozenset(c) for c in r["channels"]} == {frozenset({"uuid", "call", "direction", "gateway", "cid_num", "dest", "callee_num",
                                                                 "callstate", "presence", "created", "profile", "presence_in_domain"})}
 
