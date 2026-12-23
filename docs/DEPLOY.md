@@ -1625,8 +1625,8 @@ text-to-speech, the mgmtnet change (none: see "Reaching the engines").
 scp ~/projects/photonboard/docker-compose.vox-edge.yml prod:/opt/photon/photonboard/
 scp ~/projects/photonboard/scripts/{backup-host,deploy-photon-host,restore-host,photon-watch}.sh prod:/opt/photon/photonboard/scripts/
 
-# 2. The network and the folder.
-ssh prod 'docker network create --label photon.product=vox vox-edge && mkdir -m 750 /opt/photon/vox'
+# 2. The networks and the folder. (colo-vox since 2026-12-23: the way to the phone systems, "Reaching the engines".)
+ssh prod 'docker network create --label photon.product=vox vox-edge && docker network create --subnet 172.31.20.0/24 colo-vox && mkdir -m 750 /opt/photon/vox'
 
 # 3. The .env, generated on the host (the passwords and key are never shown or copied anywhere else).
 ssh prod 'cd /opt/photon/vox && umask 077 && { for k in POSTGRES_PASSWORD APP_DB_PASSWORD SYSTEM_DB_PASSWORD; do echo "$k=$(openssl rand -hex 24)"; done
@@ -1685,6 +1685,13 @@ migration. Empty (the default): the app signs in with a pairing code only. Roll 
 Migration 0024, `manage carrier-set telnyx`, `set-own-gateway`, `carrier-number-adopt` and `set-routing` put a phone system on Telnyx; nothing there is run by a deploy.
 
 ## Reaching the engines
+
+**Since 2026-12-23 in the repository (audit NET-1), not live yet:** the host lets only two Docker networks use its management tunnel, each only for its
+own addresses and ports. PhotonVox's is `colo-vox` (172.31.20.0/24), and only `api`, `worker` and `monitor` are on it (`docker-compose.prod.yml`
+says why its name and subnet matter; `scripts/deploy.sh` refuses to start without it). Later PhotonVox gets an address of its own, 10.2.1.6 on `wg-vox`;
+each engine lets it in with `engine/live/own-peer.sh`. The order, the checks and the way back: mgmtnet, `docs/GO-LIVE-PRODUCT-IDENTITIES.md`.
+**Going back to a commit from before this** (images alone, `IMAGE_TAG=previous`, are fine) needs `sudo overlay-egress.sh undo` on the host first, or
+PhotonVox reaches no engine: publishing, monitoring and the app's calls to the gateway's admin stop. Calls go on. How it was until then:
 
 - **mgmtnet: no change.** The existing grant `console → gateway:fusionpbx` on tcp/5432 and tcp/8780 is from the host's overlay address
   10.2.1.5, and PhotonVox's containers leave the host as that address. The live engine's iptables already accept 10.2.1.5 on 5432

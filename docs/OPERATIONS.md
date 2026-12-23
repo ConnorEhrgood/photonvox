@@ -18,7 +18,7 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
 | Piece | Where | Notes |
 |---|---|---|
 | vox-api, worker, monitor, web, database | The Vultr host `photon-infra-a` (`ssh prod`), `/opt/photon/vox`, Compose project `photonvox` (`docker-compose.yml` + `docker-compose.prod.yml`) | Behind the shared Caddy (`vox.photonind.com`, `api.vox.photonind.com`); DEPLOY.md "Where it runs" |
-| FusionPBX + FreeSWITCH (the engines) | The colo: **live-a** = CT 600 (10.10.0.21, production, HUEPC's phones and 911); **staging** = CT 610 (10.10.0.60) | Reached from the host over mgmtnet (overlay 10.2.1.5); ENGINE.md |
+| FusionPBX + FreeSWITCH (the engines) | The colo: **live-a** = CT 600 (10.10.0.21, production, HUEPC's phones and 911); **staging** = CT 610 (10.10.0.60) | Reached from the host over mgmtnet (overlay 10.2.1.5; through the Docker network `colo-vox` only, once mgmtnet's `docs/GO-LIVE-PRODUCT-IDENTITIES.md` is done: DEPLOY.md "Reaching the engines"); ENGINE.md |
 | vox-agent | On each engine: CT 600 10.10.0.21:8781, CT 610 10.10.0.60:8780 | Signed operations only; each engine allows its own list (CT 600's: [LIVE-A.md](LIVE-A.md)) |
 | **vox-gateway** (A1) | CT 600: devices on `live-a.gw.photonind.com:8443` (10.10.0.21:8443), admin API on 10.10.0.21:8782 (10.2.1.5 only). CT 610: 10.10.0.60:8443 and 10.10.0.60:8782 (LXC 800's dev vox-api only) | §9 |
 | **coturn** (A1) | Both engines, on their own address: 3478 (UDP, TCP), 5349 (TLS); relay ports 49152-49407 | §10 |

@@ -26,6 +26,7 @@ cat > "$TMP/bin/docker" <<'F'
 echo "docker $*" >> "$H/calls"
 label() { cat "$H/images/$1" 2>/dev/null; }                     # image -> commit
 case "$*" in
+  "network inspect"*colo-vox) [ -s "$H/colo" ] && cat "$H/colo" ;;
   "network inspect"*) ;;
   "container inspect"*) [ -e "$H/run/${3}" ] ;;
   "inspect -f {{.Image}}"*) cat "$H/run/$4" ;;
@@ -56,6 +57,7 @@ chmod +x "$TMP"/bin/*
 fail=0 n=0
 host() {   # host [first]: a host with PhotonVox running at commit "old", or one before the first deploy
   rm -rf "$H"; mkdir -p "$H"/{run,images,tags} "$H/opt/photon/vox" "$H/opt/photon/secrets"; : > "$H/calls"
+  echo 172.31.20.0/24 > "$H/colo"
   echo "OPS_ALERT_EMAIL=x" > "$H/opt/photon/vox/.env"; cp "$TMP/cert.pem" "$H/opt/photon/secrets/backup-cert.pem"
   [ "${1:-}" = first ] && return 0
   echo old > "$H/images/img-old"; for s in api worker monitor web; do echo img-old > "$H/run/photonvox-$s-1"; done; touch "$H/run/photonvox-db-1"
@@ -107,10 +109,21 @@ stops oldimage  "api runs an image without a commit, not $SHA" 'NEVER' back
 stops answer    "but PhotonVox does not answer" 'NEVER' back
 host; rm "$H/opt/photon/secrets/backup-cert.pem"; deploy
 is "no certificate: no deploy" says "no backup certificate"; is "  and nothing sent" not grep -q '^rsync' "$H/calls"
+for have in "" 172.19.0.0/16; do
+  host; echo "$have" > "$H/colo"; [ -n "$have" ] || : > "$H/colo"; deploy
+  is "colo-vox '$have': no deploy" says "docker network create --subnet 172.31.20.0/24 colo-vox"; is "  and nothing sent, nothing backed up" not grep -qE '^rsync|pg_dump| up -d' "$H/calls"
+done
 echo y > "$TMP/repo/api/x"; host; deploy
 is "a changed file is refused" says "commit first"; is "  before the host is reached" [ ! -s "$H/calls" ]
 # What the images are compared by: the stack's own files put the commit on both.
 is "docker-compose.yml labels the API's image" grep -qF 'org.opencontainers.image.revision: ${BUILD_SHA:-unknown}' "$SRC/docker-compose.yml"
 is "web/Dockerfile labels the web image" grep -qF 'LABEL org.opencontainers.image.revision=$BUILD_SHA' "$SRC/web/Dockerfile"
+# The way to the phone systems (audit NET-1): who is on it, that Compose never makes or removes it, and that its name comes first, because Docker sends a
+# container's traffic out by the first of its networks in the alphabet and the host's firewall knows PhotonVox by this one's subnet.
+PROD=$SRC/docker-compose.prod.yml
+is "only api, worker and monitor are on colo-vox" [ "$(awk '/^  [a-z]+:$/ { s = $1 } /^      colo: / { print s }' "$PROD" | xargs)" = "api: worker: monitor:" ]
+is "  and stay on the stack's own network" [ "$(awk '/^  [a-z]+:$/ { s = $1 } /^      default: / { print s }' "$PROD" | xargs)" = "api: worker: monitor: web:" ]
+is "  which is made by hand" [ "$(grep -A2 '^  colo:$' "$PROD" | grep -c 'external: true\|name: colo-vox ')" = 2 ]
+is "  and comes first in the alphabet" [ "$(printf '%s\n' photonvox_default vox-edge colo-vox | LC_ALL=C sort | head -1)" = colo-vox ]
 [ $fail = 0 ] && echo "deploy.sh: $n checks ok"
 exit $fail

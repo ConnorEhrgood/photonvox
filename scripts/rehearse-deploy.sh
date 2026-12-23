@@ -26,7 +26,7 @@ C="docker compose -p photonvox-rehearsal -f docker-compose.yml -f docker-compose
 P=vox-rehearsal-proxy
 leftovers() {
   docker compose -p photonvox-rehearsal down -v --remove-orphans > /dev/null 2>&1     # by project label: works before .env exists
-  docker rm -f $P > /dev/null 2>&1; docker network rm vox-edge vox-rehearsal-other > /dev/null 2>&1
+  docker rm -f $P > /dev/null 2>&1; docker network rm vox-edge colo-vox vox-rehearsal-other > /dev/null 2>&1
 }
 cleanup() {
   leftovers
@@ -84,6 +84,7 @@ STARTED=$(docker inspect -f '{{.State.StartedAt}}' $P)
 
 echo "== PhotonVox's stack (docker-compose.prod.yml)"
 docker network create --label photon.product=vox vox-edge > /dev/null
+docker network create --subnet "$(sed -n 's/^    name: colo-vox  *# subnet //p' docker-compose.prod.yml)" colo-vox > /dev/null
 if ! $C up -d --build --quiet-pull > up.out 2>&1; then tail -30 up.out; cleanup; exit 1; fi
 for i in $(seq 1 30); do [ "$($C ps --format '{{.Health}}' api)" = healthy ] && [ "$($C ps --format '{{.Health}}' web)" = healthy ] \
   && [ "$($C ps --format '{{.Health}}' monitor)" = healthy ] && break; sleep 3; done

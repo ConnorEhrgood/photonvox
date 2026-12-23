@@ -3,7 +3,16 @@
 # there are paying customers or the host gets tight.
 #
 #   docker network create --label photon.product=vox vox-edge     # once; the proxy joins it with `docker network connect` (never recreated: DEPLOY.md)
+#   docker network create --subnet 172.31.20.0/24 colo-vox        # once; the way to the phone systems (below)
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# THE WAY TO THE PHONE SYSTEMS (audit NET-1). The host's firewall lets only two Docker networks use its management tunnels, each only to the
+# addresses and ports it needs (mgmtnet: docs/PRODUCT-IDENTITIES.md). PhotonVox's is `colo-vox`, and only `api`, `worker` and `monitor`, which
+# talk to the engines, are on it: not the database, nor the web server. Later its traffic gets a tunnel of its own (`wg-vox`, 10.2.1.6), by this subnet.
+#   - Its subnet is in the firewall's list, so it is made by hand with that subnet, and no Compose command ever removes it (`external`).
+#   - A container leaves by ONE of its networks. Of several equal ones Docker takes the first name in the alphabet, so the name must sort
+#     before `photonvox_default` and `vox-edge` (checked with Docker 26, 28 and 29). `overlay-egress.sh check` on the host shows it.
+#   - A commit from before this (2026-12) leaves by photonvox_default and is refused. Going back to one: `overlay-egress.sh undo` on the host first.
 #
 # Nothing but the proxy reaches the API and the web server: they publish no host ports, and are known on vox-edge as vox-api and vox-web. The proxy
 # must address them by these aliases, never the bare service names: Compose also adds `api` and `web` as aliases on every network a service joins,
@@ -25,12 +34,19 @@ services:
     memswap_limit: 256m
     networks:
       default: {}
+      colo: {}
       edge:
         aliases: [vox-api]
   worker:
     mem_limit: 160m
+    networks:
+      default: {}
+      colo: {}
   monitor:
     mem_limit: 128m
+    networks:
+      default: {}
+      colo: {}
   web:
     ports: !reset []
     mem_limit: 32m
@@ -43,3 +59,6 @@ networks:
   edge:
     external: true
     name: vox-edge
+  colo:
+    external: true
+    name: colo-vox   # subnet 172.31.20.0/24

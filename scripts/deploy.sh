@@ -27,6 +27,12 @@ node ../photon-ui/scripts/sync-vendored.mjs web/src --css --base --auth --check
 SHA=$(git rev-parse --short HEAD)
 ssh "$HOST" "[ -f $DEST/.env ] && docker network inspect vox-edge > /dev/null" \
   || { echo "the host is not set up yet ($DEST/.env, the vox-edge network): docs/DEPLOY.md, the first deploy" >&2; exit 1; }
+# The way to the phone systems (docker-compose.prod.yml, audit NET-1): the host's firewall knows it by its subnet. Without it the new version would not
+# start; with another subnet it would start, and reach no phone system.
+COLO=$(sed -n 's/^    name: colo-vox  *# subnet \([0-9./]*\)$/\1/p' docker-compose.prod.yml)
+[ -n "$COLO" ] && [ "$(ssh "$HOST" "docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' colo-vox 2> /dev/null" || true)" = "$COLO" ] || {
+  echo "NOT deployed: the network colo-vox is missing on the host, or its subnet is not $COLO. It is made once (mgmtnet, docs/GO-LIVE-PRODUCT-IDENTITIES.md):" >&2
+  echo "  docker network create --subnet $COLO colo-vox" >&2; exit 1; }
 echo "== the database as it is, before anything changes"
 on <<REMOTE || { echo "NOT deployed: the database could not be backed up first. Nothing was changed" >&2; exit 1; }
 if ! docker container inspect photonvox-db-1 > /dev/null 2>&1; then echo "no database container yet (a first deploy): nothing to back up"; exit 0; fi

@@ -20,7 +20,7 @@ verify() {
   local bad=0
   ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1 (got $2, wanted $3)"; bad=1; fi; }
   ok "the role exists, a member of photonvox_ro" "$(exists)$(pg -c "select pg_has_role('photonvox_rw', 'photonvox_ro', 'member')")" 1t
-  ok "its pg_hba line loaded, without error" "$(pg -c "select count(*) from pg_hba_file_rules where 'photonvox_rw' = any(user_name) and error is null")" 1
+  ok "its pg_hba line loaded, without error" "$(pg -c "select count(*) from pg_hba_file_rules where 'photonvox_rw' = any(user_name) and error is null and address = '${SRC%/*}'")" 1
   ok "may write the nine tables" "$(for t in $WRITES; do pg -c "select has_table_privilege('photonvox_rw', '$t', 'insert') and has_table_privilege('photonvox_rw', '$t', 'update') and has_table_privilege('photonvox_rw', '$t', 'delete')"; done | sort -u)" t
   ok "may not write anything else" "$(pg -c "select count(*) from information_schema.role_table_grants where grantee = 'photonvox_rw' and privilege_type in ('INSERT','UPDATE','DELETE','TRUNCATE') and table_name not in ($(echo $WRITES | sed "s/[a-z_]*/'&'/g; s/ /,/g"))")" 0
   ok "may not write the domains, gateways, users or settings" "$(pg -c "select bool_or(has_table_privilege('photonvox_rw', t, 'insert,update,delete')) from unnest(array['v_domains','v_gateways','v_users','v_default_settings','v_domain_settings','v_xml_cdr']) t")" f
