@@ -74,6 +74,9 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   makes a new record from the location (validated, then created, as the first time) and asks once more (audited `number.e911_requested` again). Never a third
   time, and never for a record made in the same request: a second refusal is stored as the number's failure sentence. A refused key or a busy Telnyx never
   drops a record. Other numbers that shared the dead record keep the reference until they are registered again, which then does the same.
+- **A Telnyx number can be a site's second way out for 911** (docs/911-SECOND-WAY-OUT.md, part 2): registered like any other, assigned to the organization, used for nothing
+  else, chosen on Platform, 911. Hickory's phone system can have one too, though its own numbers stay with HTC. While a second way names a number it is in use: not given back, not unassigned,
+  its 911 not turned off; and an engine's own Telnyx gateway can't be taken out while a phone system there needs it (`manage set-own-gateway ... remove` is refused).
 - 911 is never test-dialed. Telnyx's 933 is the test number. A demo organization or a simulated engine never registers a real address.
 - The key is in no log, error, audit row or response. Tests inject `tests/fake_telnyx.py`; a conftest guard fails any test that would reach the network.
 

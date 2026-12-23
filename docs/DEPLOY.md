@@ -363,6 +363,23 @@ kind in ('change_stuck', 'app_dialer_failed', 'emergency_read_differs', 'carrier
 confirmation of the 911 notice (it refuses while the table holds anything). A phone system
 published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
 
+## The second way out for 911 (written 2026-12-23, branch `feature/911-backup`; NOTHING in it has been run)
+
+What it is: docs/911-SECOND-WAY-OUT.md, part 2. It does nothing until staff set it for a site, so the deploy changes no phone system.
+
+**With it:** API, worker, monitor and web app together; **migration 0032** (one more word in the rule for kinds of problems; it only widens). One setting with a default:
+`EMERGENCY_BACKUP_AFTER_S=6` (3 to 20). Nothing on the engine, nothing in the gateway or the phone app. It comes after the December audit's release (0027 to 0031), or with it.
+
+**After the deploy:** `readyz` says schema 0032. `manage drift` for every phone system shows what it showed before (this release writes the same rows for a system without a second way). Platform, 911 lists every
+site with "One way out" and what stops a second one.
+
+**Order for the first site:** the staging plan, then the evening at Hickory, both in 911-SECOND-WAY-OUT.md. Each step there needs Connor's go; ordering the numbers costs money.
+
+**The way back.** As long as no phone system has a second way, as always: the images before, without `migrate`. **Once one has: take every second way out first** (Platform, 911, "Take the second way out away", then publish).
+The version before does not know the setting: it can't read such a document, so that organization's pages, publishes and checks fail there (its phones and its 911, both ways, go on working: the engine does not need PhotonVox for a call).
+That is true of **any version kept before 0032, Hickory's `before-911` images too**: put them away once the second way is set. Kept old versions of the document may still name it; a restore of one gives nobody a second way back. Then stop the
+monitor and the worker, delete the new kind of problem (`delete from problem where kind = 'emergency_second_way'`), and start the images before. Never `alembic downgrade`.
+
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
 
 For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and

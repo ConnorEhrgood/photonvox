@@ -1,7 +1,8 @@
 # 911 when the carrier's trunk is dead: what we know, and a second way out
 
 Written 2026-12-22 for the December audit, VOX-B-2 (High). **Status: part 1 is built; vox-agent 0.7.0 is on staging and the probe was tried there on 2026-12-23
-(beside a stand-in trunk, taken away again); part 2 is a design with open questions; part 3 is a draft for Connor.** Nothing here has been run on the live engine. Never dial 911 to test any of it.
+(beside a stand-in trunk, taken away again); part 2 is built since 2026-12-23 and off everywhere until staff set it for a site; part 3 is a draft for Connor.** Nothing here has been run
+on the live engine, and part 2 not on staging either. Never dial 911 to test any of it.
 
 **The problem.** Hickory's 911 leaves through one trunk, HTC's, and there is no second. When HTC's switch or the path to it stops answering, every
 outside call fails, 911 too, and nobody is told: the trunk signs in by address, so FreeSWITCH never asks HTC anything and calls the trunk UP for
@@ -48,29 +49,147 @@ CT600 'bash /root/photon-changes/gateway-probe.sh apply htc --target <hostname>'
 If HTC never answers (`does NOT answer the question` while calls work), **take the probe away the same minute**: with it, the church is told that 911 will
 not go through. Then ask HTC again (question 1). Until then the trunk honestly reads "not checked".
 
-## 2. The second way out (design, not decided)
+## 2. The second way out (built 2026-12-23; off until staff set it for a site)
 
-**What it would do:** the emergency route tries HTC, and when HTC does not take the call within a few seconds, tries Telnyx, which is on the same engine.
-The caller hears nothing of it but a short wait.
+A 911 call tries the first carrier; when that carrier does not take it, the same call goes out through a second one. **Each carrier is shown a number of its own**,
+registered with it for 911 at the site's address. So no carrier has to accept another's number, the 911 center sees the right address either way, and its call
+back comes in over the carrier that worked. Any two carriers, in either order. Without a second way out nothing changes: the same rows, byte for byte.
 
-- **The dial plan can do it already.** A route's plan carries a list of gateways, tried in order (`fusionpbx.py` `route`). The emergency route's list has one
-  entry (`compile.py`, `emergency_gateway`). It would get a second, `emergency_backup_gateway`, only for a site whose emergency number passes the check below.
-- **The wait is the hard part.** An INVITE nobody answers fails after 32 seconds, far too long. HTC's leg needs a limit of its own:
-  `leg_progress_timeout`, the seconds until the carrier says *anything* (ringing or progress). Proposed: 6. Too short, and a call HTC was about to connect is
-  dropped and made again elsewhere. Measure it first, on ordinary calls, over a week.
-- **When it may move on:** no answer at all, the gateway down, a 5xx, "no route". Never after ringing or progress: then the call is on its way to somebody.
-- **The number and address must be right at Telnyx too.** A 911 call from a number Telnyx has no address for goes to a national call center that asks where
-  you are, and costs about $100. So the backup is allowed only when the site's emergency number is **registered at Telnyx for 911, at the same address as at
-  HTC**, checked at every publish and every day, as Telnyx's own numbers are (`_e911_reason`). Hickory has two such callback numbers, both HTC's.
-- **It must not hide the failure.** A 911 call that went out the second way is told to Photon staff at once, besides the notice every 911 call makes.
-- **What it does not help with:** the engine, its host, the building's internet or its power being down. Nothing on the engine can. For that: part 3, or
-  a cellular line at the church (an adapter with a SIM that a desk phone or the elevator phone falls back to), which survives all four. Worth pricing for
-  every customer, not only Hickory.
-- **Proof before it carries anyone:** on staging with SIPp in both roles and the number 933's *stand-in* only; then 933 through each carrier separately with
-  Connor there, once both carriers have confirmed 933. Never 911.
+**Setting it up** (Photon staff; nobody else can):
+1. Order a number from the second carrier and assign it to the organization (Platform, Number stock). It is used for nothing else.
+2. Register it for 911 at the site's 911 address, and wait for "911 ready" (same page).
+3. Platform, 911, "Second way out for 911": choose it for the site. A line with a 911 number of its own (an elevator) gets one of its own.
+4. Publish. The page then says "Two ways out", and the organization's Sites page shows both.
 
-**Recommendation:** ask the questions below now. If Telnyx can register Hickory's two numbers for 911 only, build it. If it can't, don't: a 911 call with the
-wrong address is worse than a fast failure that says "use a cell phone". Then ask HTC for a second address of theirs (question 4) and price the cellular line.
+The number rings what the site's own 911 number rings, at the same hours, by itself: when the office changes one, the other follows. A customer's own changes, a
+template or an undo never touch any of it (`app/document/policy.py` `keep_backups`).
+
+**What a publish proves, every time** (`backup_problems` in `app/compiler/compile.py`, `_backup_problems` in `app/document/validate.py`): another carrier than the first; one with an
+adapter, and with no reason against it (`no_backup` in `app/carrier/__init__.py`); the number is the organization's, in service, registered, **at the address the site has now**;
+it rings the same place as the first; the engine has the gateway. A publish that can't prove it is refused in words. What already runs stays. Between publishes
+the worker asks the carrier about each registered number every hour, and staff are told at once when one is lost (`e911_lost`).
+
+### What the call does
+
+The phones that show the number get a route of their own, `photonvox.emergency-<number>` (order 99), right before `photonvox.emergency` (100), which stays as it is and still
+takes their calls should the new one not match.
+
+| The first carrier | The call |
+|---|---|
+| says nothing for 6 seconds (6 to 7 in practice; `EMERGENCY_BACKUP_AFTER_S`). "100 Trying" is nothing: it says only that the request arrived | goes on |
+| 5xx, a time-out (408, 480, 504), no route (404, 410, 484, 485, 604, a loop), "not like this" (400, 405, 415, 488), no line free | goes on at once |
+| its gateway is down, missing, or its profile stopped | goes on at once |
+| rings, sends sound or says "progress" (180, 182, 183), whatever comes later, however long it rings | stays there |
+| busy (486, 600), refused (401, 403, 407, 603, 607) | ends |
+
+The second carrier has all the time it needs. The number is never hidden from either. The list is `MOVE_ON` in `app/engine/fusionpbx.py`. How it works inside FreeSWITCH: `leg_progress_timeout`
+on the first leg only, `continue_on_fail` with the causes by name (1.11 gave some of them new numbers), and a hook that takes that permission away the moment the first leg rings or has sound.
+
+**What is said.** Staff get an email at once: which carrier did not take the call, through which it went, and how it ended; and one more should neither take it
+(OPERATIONS.md §14). The customer's 911 alert, the Dashboard and the pane say it without the carriers' names. When the first carrier's gateway is down, only the
+phones that have no way left are told that 911 will not go through.
+
+**What it does not help with:** the engine, its host, the building's internet or its power. For that: part 3, or a cellular line at the building (an adapter with a
+SIM that a desk phone or the elevator phone falls back to), which survives all four. Worth pricing for every customer.
+
+**Known limits**
+- **"Refused" ends the call,** and FreeSWITCH can't tell a 403 ("I don't take this from you") from a 603 ("declined"). A carrier that answers 403 to a number it no longer
+  has (after a port), or to an account it has stopped, therefore ends a 911 call that the second could have carried. Connor's question 1 in the report.
+- A first carrier that is slow but alive ("100 Trying", then nothing for 7 seconds) is given up on, and the call is made again elsewhere. Should it have reached a 911
+  center in that moment, the center sees a call that hung up and calls the first number back, which rings the site.
+- A first carrier that said nothing at all can't be told to stop (SIP allows CANCEL only after an answer): the engine may send it the same request again for up to 32 seconds.
+  If it wakes up in that time it gets the call and, with its first answer, the CANCEL.
+
+### What a carrier's adapter must offer
+
+One entry in `CARRIERS` (`app/carrier/__init__.py`) says what the rest of PhotonVox may know of a carrier; everything else stays in its adapter. To carry 911, first or second:
+
+| | What | Telnyx, as the example |
+|---|---|---|
+| **911 reach** | takes `911` as dialed, from anywhere in the country, to the center of the *registered address*. In writing: which areas, and that no balance, spend limit or block stops a 911 call | nationwide; the balance question is open |
+| **Address registration** | through an API: check an address (and suggest the right spelling), store it, put it on a number, take it off | `validate_address`, `create_address`, `enable_emergency` |
+| **Status** | read back per number: is 911 on, *at which address*, still working on it, or failed, with a reason. Reading is free and can be done every hour. Only "active, at exactly this address" counts as registered | `emergency_state`, `is_registered` |
+| **A test** | 933, or another number that reads back the number and the address it has, without reaching a person | 933 |
+| **Caller ID** | which header it reads (`cid_type`: P-Asserted-Identity, or none for From), that a number of its own is enough, what it does with a number it does not know (refuse, or a call center and a fee), and with `Privacy: id` | `pid`; about $100 for an unregistered one |
+| **Numbers** | order, find, hold, give back; each number's state; port in and out with a date | `order`, `find_number`, `release` |
+| **The trunk** | signs in by address, from **two** engines; a ringing or an error within a few seconds; calls to a number go to the engine that is up | an IP connection |
+| **Its account** | key refused, balance low: readable, so staff hear of it before a call does | `balance` |
+
+What is still Telnyx's alone and has to be opened for a second one: the rules `provider in ('telnyx')` in the database (0024), `app/carrier/service.py` and `sweep.py` (they name one provider), and the
+Number stock and Upstreams pages. The compiler, the route, the monitor and the 911 pages already take any carrier in the list.
+
+**Hickory Telephone is in the list as nobody's second way** (`no_backup`): a local telephone company hands 911 to the center of its own area. For a site elsewhere that is the wrong
+center. It stays so until HTC has said in writing which areas its 911 reaches. As the *first* way for Hickory's own building it is what it always was.
+
+### Two engines (main and standby)
+
+- **One document, one route.** The route names carriers, never an engine: each engine has gateways of its own under the same keys, and the rows differ only in those ids
+  (`test_the_same_plan_on_a_second_engine_...`). A standby that lacks one of the two gateways is refused at the publish, not found out on the day.
+- **Registration belongs to the number, not to the engine.** Nothing is registered again when the standby takes over.
+- **Both carriers must know both engines' addresses** beforehand, and send a call to either number to the engine that has the phones. A 911 center's call back is such a call.
+- **The two failures are different.** A second carrier does not help while the phones still look for the main engine: that is the phones' own failover (how fast they register with
+  the standby). Test each alone, then both: main engine off *and* first carrier off.
+- Put the two carriers' trunks on different SIP profiles (as on the live engine). Then the monitor sees at once which way a call went; on one profile it learns it from the call
+  record, up to a minute after the call.
+- PhotonVox publishes to one engine per phone system today. A standby needs its own copy of what was published and its own checks. Not built.
+
+### When a number moves from one carrier to the other
+
+A port has one bad moment: the old carrier may drop the number's 911 record hours before or after the new one has it. **So no 911 call may depend on that number
+while it moves.** The site already has a second number at the new carrier; for those days it goes first:
+
+1. **Weeks before:** second way out set and published, as above (old carrier first, new carrier second).
+2. **The day before the port:** Platform, 911, "Change", **the new carrier first**, publish, test (933). From now on 911 shows the second way's number, registered at the same address.
+   The port may happen at any minute.
+3. **The number has moved:** calls to it arrive over the new carrier (check with a call). Record the number as the new carrier's, register it for 911 there, wait for "ready".
+4. **Then the phone system itself moves** (`set-routing`). The publish is refused while 911's second way is the same carrier as the first, and says so: choose a number of another
+   carrier, or take the second way out. Publish, test (933).
+5. Keep the old second number for a month: a 911 center may still call it back. It rings the site as long as it is on the Numbers page.
+
+**Missing for step 3:** Number stock says that a number's carrier never changes. "This number was ported" has to be built before Hickory's numbers move.
+**Without step 2,** from the moment of the port until step 4, 911 goes out through the old carrier with a number it no longer has. It may refuse the call (and "refused" ends it), or
+send it to a center with no address.
+
+### The staging plan (stand-ins only; not run yet)
+
+SIPp plays the phone and both carriers. 911, 933 and the N11 numbers are never dialed, not even there: `engine/staging/second_way.py` calls a copy of the published route in which 75501 stands
+where 911 stood, and refuses to start when any 911 number is left in it.
+
+1. LXC 800 with at least 5 GB free; `scripts/sipp.sh build` is not needed. Staging as `docs/ENGINE.md` says, vox-agent 0.7.0. Run `engine/staging/dashboard-grants.sql` (two more columns of the
+   call records).
+2. The dev stack from this branch. In its database, by hand: a Telnyx number for the test organization, `active` and `registered` with the hash of the test site's address
+   (no Telnyx connection there, so nobody asks Telnyx anything), and `manage set-own-gateway <staging> telnyx <the id of sipp-upstream>`.
+3. Platform, 911: set it, publish. Expect: every check ok, `manage drift` empty, `manage check-911` empty.
+4. `engine/staging/second_way.py staging a1.vox.test 101`: 16 cases (answers, rings long, silent, "100 Trying" only, 503, 500, 404, 480, 488, busy, declined, forbidden, rang then 503, progress then
+   503, sound then 503, both fail). It checks which carrier got the call, after how many seconds, with which number, and takes its route away again.
+5. By hand: the first gateway stopped (`sofia profile external killgw <id>`), then case `answers` with the roles seen the other way around; the PhotonVox app as the caller; a transfer
+   to 75501; `*67` before it.
+6. A call record with the second gateway written as a row (never a call) for extension 101: staff's email within a minute, the Dashboard, the pane.
+7. The order turned around, published, cases `answers` and `503` again. Then the second way taken out, published: `manage drift` empty, the route gone.
+
+The same 16 cases passed on 2026-12-23 against FreeSWITCH LABVERSION on the runner, everything on 127.0.0.1. LABNOTES
+
+### The evening at Hickory (with Connor; each step needs his go)
+
+**Before:** staging done; the 911 evening of the December release done (DEPLOY.md), so the first route is the new one; HTC and Telnyx have each confirmed 933; a Telnyx number ordered (Connor: it costs
+money), assigned to Hickory, registered at the church's address, "911 ready"; a second one for the elevator. Somebody at the church with a cell phone. How long HTC takes to say anything
+is measured from a week of ordinary calls.
+
+1. Read only: `manage drift $HUEPC` empty, `manage check-911 $HUEPC` empty, `gateway-probe.sh check` for both trunks.
+2. **Each carrier alone, before anything is set, each from the engine with a capture:** a call to **933** through HTC showing the church's number, and one through Telnyx showing the Telnyx number. Connor
+   listens: the right number, the church's address. If one is wrong, stop here; nothing has changed.
+3. A call from Connor's cell phone to the Telnyx number: before the publish nobody answers it.
+4. Platform, 911: set both lines. `manage protect $HUEPC 101` (dry run): it adds two routes, their details, two inbound numbers, and changes nothing else.
+5. Publish (`-e PUBLISH_HOLD=` while the hold stands). `ready`, every check ok, drift empty.
+6. The cell phone calls both Telnyx numbers: the main one rings what the church's main number rings, the other rings the elevator phone.
+7. **933 from a desk phone:** HTC reads back the church's number and address. The emergency pane shows it.
+8. **The order turned around, published, 933 again:** Telnyx reads back the Telnyx number and the same address. This is the second way itself, without breaking anything. Turned back, published.
+   Then 933 once from the elevator phone.
+9. Only if Connor wants to see the change-over itself: the HTC gateway stopped for one 933 call (the church has no outside calls for that minute, 911 goes through Telnyx), then started again
+   and an ordinary call each way. The email to staff must arrive.
+10. `manage drift` empty. Never 911.
+
+**Way back at any step:** take the second way out on Platform, 911, and publish. That removes the two routes; the first was never touched.
 
 ### Questions for HTC (they fit item 47's conversation)
 1. Does your switch answer SIP OPTIONS from our trunk's address? May we send one every 30 seconds?
@@ -78,15 +197,15 @@ wrong address is worse than a fast failure that says "use a cell phone". Then as
 3. When a 911 call carries a privacy mark (`Privacy: id`, somebody dialed \*67 first), do you still send the number and address to the 911 center?
 4. Is there a second address or switch we can send calls to when the first does not answer? For 911 alone too?
 5. If your trunk to us is down, what happens to calls *to* Hickory's numbers? Can you forward the main number to a cell phone then, and who do we call?
-6. The two callback numbers' 911 records: may the same numbers also be registered for 911 with another carrier, as a backup, at the same address?
+6. How long does your switch take, at worst, until it says "ringing" or "progress" on a 911 call? What does it answer when it can't place one?
+7. When a number leaves you by a port: until when do you still take calls that show it, 911 above all, and when is its 911 record removed?
 
 ### Questions for Telnyx
-1. Can you register 911 (E911) for a number that is **not** on Telnyx (Hickory's two are HTC's), for 911 calls only? What does it cost, and what do you need
-   from the owner of the numbers?
-2. What happens to a 911 call from such a number *before* it is registered: is it refused, or sent to a call center, and what is the fee today?
-3. Our balance is prepaid. Is a 911 call let through when the balance is zero or negative? And when the outbound profile's daily spend limit is reached?
-4. Do your signaling addresses answer SIP OPTIONS? May we send one every 30 seconds?
-5. For a call that arrives with `Privacy: id`, is the caller's number still used for 911?
+1. Our balance is prepaid. Is a 911 call let through when the balance is zero or negative? And when the outbound profile's daily spend limit is reached?
+2. Do your signaling addresses answer SIP OPTIONS? May we send one every 30 seconds?
+3. For a call that arrives with `Privacy: id`, is the caller's number still used for 911?
+4. How long, at worst, until you answer a 911 call with "ringing" or "progress"? Do you ever answer one with 403, and why?
+5. For a number being ported to you: can its 911 address be registered before the port completes?
 
 ## 3. Until then: the card at the church
 
