@@ -9,17 +9,26 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 E164 = r"^\+1[2-9][0-9]{2}[2-9][0-9]{6}$"          # North American numbers only in R1
 NAME = r"^[a-z0-9][a-z0-9_-]{0,39}$"
 UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
+
+def _no_engine_expansion(v: str) -> str:
+    """A display name reaches FusionPBX columns (effective_caller_id_name, directory_first_name, voicemail_description) that FreeSWITCH expands:
+    `${...}` and `$${...}` substitute variables and can run API functions such as `${system(...)}` on the shared engine. The compiler already keeps
+    names out of the dial plan for this reason (app/engine/fusionpbx.py, `page`); keep the triggers out of the stored name too."""
+    if "${" in v or "$$" in v:
+        raise ValueError("a name may not contain “${” or “$$” (reserved by the phone engine)")
+    return v
+
 # Every name the document uses as a key, and every free text, is constrained here: keys reach the engine's dial plans (security review C1,
 # 2026-11-13), and names and addresses reach emails and FusionPBX's own screens (L6).
 Key = Annotated[str, Field(pattern=NAME)]
 SiteId = Annotated[str, Field(pattern=UUID_RE)]                # a site is the directory's site id
-Label = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$")]
+Label = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$"), AfterValidator(_no_engine_expansion)]
 Email = Annotated[str, Field(max_length=320, pattern=r"^[^@\s<>\"'%,;]+@[^@\s<>\"'%,;]+\.[^@\s<>\"'%,;]+$")]
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 SPAN = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])-([01][0-9]|2[0-4]):([0-5][0-9])$")
