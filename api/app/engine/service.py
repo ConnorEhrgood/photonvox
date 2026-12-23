@@ -693,9 +693,12 @@ def retry_put_backs(db: Session, connect: Connect = connect, now: Optional[datet
                 or busy(db, ps) is not None):
             db.rollback()
             continue
-        eng, agent = connect(db.get(PbxInstance, ps.instance_id))
         try:
-            restored = _restore(db, ps, (eng, agent))
+            eng, agent = connect(db.get(PbxInstance, ps.instance_id))
+            try:
+                restored = _restore(db, ps, (eng, agent))
+            finally:
+                eng.dispose()
         except Exception as e:  # noqa: BLE001 - tried again after a longer wait
             db.rollback()
             tries = due["tries"] + 1
@@ -704,8 +707,6 @@ def retry_put_backs(db: Session, connect: Connect = connect, now: Optional[datet
             db.commit()
             log.warning("putting %s back failed again (try %d, the next in %d s): %s: %s", pid, tries, wait, type(e).__name__, e)
             continue
-        finally:
-            eng.dispose()
         ps.put_back = None
         v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == due["version"])).scalar_one()
         v.error = v.error.split(f"; {NOT_PUT_BACK}")[0] + f"; {restored}"

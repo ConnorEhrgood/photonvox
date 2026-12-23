@@ -127,6 +127,10 @@ def test_taken_by_follows_the_order_of_the_routes():
     assert [fusionpbx.taken_by(routes, d) for d in ("9911", "9988", "99005550100", "93125550123", "98005550100", "9011441314960000", "5550123")] == [
         "emergency", "service", "block premium", "national", "toll_free", "international-44", None]
     assert fusionpbx.taken_by([r for r in routes if r["key"] != "block"], "99005550100") is None      # no route of ours takes premium: a second line
+    block = next(r for r in routes if r["key"] == "block")
+    assert fusionpbx.taken_by(routes, "92125550100") == "block listed"
+    block["except"] = "^92125550100$"                                                                 # an exception gate lets it past the block route
+    assert fusionpbx.taken_by(routes, "92125550100") == "national"
 
 
 # ---- the engine's own dial plans, read for 911 after a publish ----
