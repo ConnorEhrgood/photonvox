@@ -105,6 +105,10 @@ const answers = (who) => ({
       : me([tenant()])],
   '/tenants/t1/sites': [200, SITES], '/tenants/t1/members': [200, MEMBERS],
   '/platform/organizations': [200, ORGS],
+  '/platform/retention': [200, { kinds: [['911-calls', '911 calls', '5 years', 'the call', 14, 0], ['911-confirmations', 'Confirmations of the 911 notice', '5 years', 'the person no longer having the line', 6, 0],
+    ['911-mail', 'Alert email about 911', '5 years', 'the email', 31, 0], ['alert-mail', 'Other alert email', '90 days', 'the email', 212, 2]].map(([key, title, period, counts_from, stored, due]) => ({ key, title,
+    period, counts_from, stored, due, deletes: false, before: '2026-09-24T12:00:00Z', oldest: due ? [{ since: '2026-09-02T14:00:00Z', organization: 'Cedar Works', what: 'Main office is offline' },
+      { since: '2026-09-02T15:10:00Z', organization: null, what: 'PhotonVox: the daily summary' }] : [] })) }],
   '/tenants/t1/phone-system': [200, PHONE_SYSTEM], '/tenants/t1/phone-system/versions': [200, VERSIONS],
   '/tenants/t1/emergency': [200, E911], '/tenants/t1/phone-system/templates': [200, TEMPLATES],
   '/platform/emergency-locations': [200, [{ id: 'l1', organization: 'Elm Street Dental', site_id: 's9', key: 'main', address: ADDR }]],
@@ -158,7 +162,7 @@ const ADDU = ['Add user', ['fill', 'Name', 'Dee Newhire'], ['select', 'Site', 's
 const PAGES = [
   ['login', '/login', 'signedout'], ['pending', '/', 'pending'], ['noaccess', '/', 'noaccess'],
   ['customers-tech', '/', 'tech'], ['overview-owner', '/overview', 'owner'], ['phones-owner', '/phones', 'owner'], ['sites', '/sites', 'owner'],
-  ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff', [], {}, CUST.staff], ['platform-gdms', '/platform/gdms', 'staff'],
+  ['team', '/settings/team', 'owner'], ['myphone-user', '/', 'user'], ['platform-orgs', '/platform', 'staff', [], {}, CUST.staff], ['platform-gdms', '/platform/gdms', 'staff'], ['platform-records', '/platform/records', 'staff'],
   ['org-home', '/org/cedar-works/', 'owner'], ['site-home', '/org/cedar-works/site/cw-annex/', 'owner'],
   // The monitoring pane's customer level (STEP5-PLAN WP6): the Dashboard in each of its states, as an integrator sees it.
   ...Object.keys(DASHBOARDS).map((name) => [name, '/org/cedar-works/', 'owner', [], {}, shown(name)]),

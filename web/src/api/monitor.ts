@@ -510,6 +510,13 @@ export interface FailedMail {
 }
 
 /** GET /platform/monitor: the monitor's own health, the alerts' mode, the emails that failed, the number stock, the fraud breaker. */
+/** One kind of record (GET /platform/retention, api/app/retention.py): how long it is kept, how many there are and how many are past that. */
+export interface RecordKind {
+  key: string; title: string; period: string; counts_from: string; deletes: boolean; stored: number; due: number; before: string
+  oldest: { since: string; organization: string | null; what: string }[]
+}
+export interface RecordKinds { kinds: RecordKind[] }
+
 export interface PlatformMonitor {
   monitor: { state: 'running' | 'stopped' | 'never'; last_cycle_at: string | null; last_usage_at: string | null; host: string; lag_s: number | null; stale_after_s: number }
   alerts: { mode: AlertMode; ops_email: boolean }

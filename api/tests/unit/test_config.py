@@ -128,3 +128,20 @@ def test_api_url_is_an_origin_and_production_wants_https():
     assert "API_URL" in Settings(**GOOD, api_url="https://x/api").production_safe()
     assert "API_URL" in Settings(**GOOD, api_url="https://[::1").production_safe()       # a message, not a traceback
     assert "GATEWAY_PINS" in Settings(**GOOD, gateway_pins="wss://gw.example=bad").production_safe()
+
+
+@pytest.mark.parametrize("name,value,problem", [
+    ("retention_delete", "911-calls, everything", "RETENTION_DELETE lists kinds of records (911-calls, 911-confirmations, 911-mail, alert-mail): 'everything' is not one"),
+    ("retention_911_months", 11, "RETENTION_911_MONTHS and RETENTION_911_CONFIRMATION_MONTHS must be 12 or more"),
+    ("retention_911_confirmation_months", 0, "RETENTION_911_MONTHS and RETENTION_911_CONFIRMATION_MONTHS must be 12 or more"),
+    ("retention_alert_mail_days", 9, "RETENTION_ALERT_MAIL_DAYS must be 30 or more"),
+])
+def test_a_slip_in_how_long_records_are_kept_stops_the_start(name, value, problem):
+    """It would delete records for good (December audit VOX-A-11)."""
+    assert Settings(**GOOD).production_safe() is None and Settings(**GOOD).retention_deletes == frozenset()
+    s = Settings(**GOOD, **{name: value})
+    assert s.retention_problem() == problem == s.production_safe()
+
+
+def test_retention_deletes_names_the_kinds():
+    assert Settings(**GOOD, retention_delete=" 911-mail,alert-mail  911-calls").retention_deletes == {"911-calls", "911-mail", "alert-mail"}

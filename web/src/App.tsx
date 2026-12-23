@@ -22,6 +22,7 @@ import { AddPhonesPage, PhonesPage } from './pages/Phones'
 import { PhonePage } from './pages/Phone'
 import { OverviewPage } from './pages/Overview'
 import { PlatformOrganizationsPage } from './pages/Platform'
+import { RecordsPage } from './pages/Records'
 import { SitesPage } from './pages/Sites'
 import {
   AuditPage, GdmsPage,
@@ -189,6 +190,7 @@ export function App({ calling }: { calling?: CallingDeps } = {}) {
               <Route path="upstreams" element={<UpstreamsPage />} />
               <Route path="gdms" element={<GdmsPage />} />
               <Route path="numbers" element={<NumberStockPage />} />
+              <Route path="records" element={<RecordsPage />} />
             </Route>
           </Route>
         </Route>

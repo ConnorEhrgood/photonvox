@@ -36,6 +36,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     Held: nobody publishes, and the commands here that write to
                                                                                     that phone system's engine are refused. For one command
                                                                                     on the approved evening: `exec -T -e PUBLISH_HOLD= api …`
+    retention                                                                       how long records of 911 and alert email are kept, how many are
+                                                                                    past it, the oldest of those, and whether they are deleted
+                                                                                    (RETENTION_DELETE; docs/OPERATIONS.md §12). Reads only
     drift <organization id>                                                         compare the engine with what is published
     set-format <instance name> <upstream key>=<e164|nanp10>                         how an upstream wants North American numbers
     readopt <organization id>                                                       prove the takeover again with this build's importer (no engine write)
@@ -219,7 +222,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 
-from app import audit, crypto, demo, devices
+from app import audit, crypto, demo, devices, retention
 from app.carrier import PROVIDER_CARRIERS, operate as carrier_operate, service as carrier_service
 from app.carrier.telnyx import TelnyxClient
 from app.config import settings
@@ -1102,6 +1105,8 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, rows=len(baseline))
             s.commit()
             json.dump({"rows": len(baseline), **{t: sum(k.startswith(t + ":") for k in baseline) for t in service.OUTSIDE}}, out)
+        elif cmd == "retention" and not args:
+            json.dump(retention.overview(s, utcnow()), out, indent=1)
         elif cmd == "publish-hold" and not args:
             res, rc = _publish_hold(s)
             json.dump(res, out, indent=1)

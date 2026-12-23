@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import audit, crypto, emergency
+from app import audit, crypto, emergency, retention
 from app.carrier import service as carrier_service
 from app.config import settings
 from app.engine import service, upstreams
@@ -197,6 +197,13 @@ def monitor_health(who: Who = Depends(platform_admin), db: Session = Depends(get
         "stock": {"total": sum(stock.values()), "by_carrier": dict(sorted(stock.items()))},
         "fraud_breaker": {"state": "not_built", "words": FRAUD_BREAKER},
     }
+
+
+@router.get("/retention")
+def records(who: Who = Depends(platform_admin)) -> Dict[str, Any]:
+    """How long records of 911 and alert email are kept, and what is past it (app/retention.py; read only). As the system: they are of every organization."""
+    with SystemSession() as s:
+        return {"kinds": retention.overview(s, utcnow())}
 
 
 @router.post("/instances", status_code=201)

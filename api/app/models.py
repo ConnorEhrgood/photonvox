@@ -486,6 +486,8 @@ class AppDeviceEvent(Base):
     type: Mapped[str] = mapped_column(String(40))
     data: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))                       # the device's clock, never later than ours
+    # On `emergency_notice`: when the person was first found without the line (app/retention.py mark_lines), None while they have it.
+    line_ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 

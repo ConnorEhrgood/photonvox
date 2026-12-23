@@ -1459,7 +1459,8 @@ FCC registration and Universal Service reporting (Form 499); the Robocall Mitiga
 for interconnected VoIP, Kari's Law and RAY BAUM'S Act (§11); CPNI protection and annual certification; CALEA; telecom taxes and 911 fees per
 line; state registrations; call-recording consent (R2); 10DLC and TCPA for texting (R3); for the app (§18a): the RAY BAUM'S Act options for
 non-fixed devices (automated location, coordinates, ECRC), whether Kari's Law notification applies to a 911 call handed to the cellular
-network, and how long a 911 call's location is kept.
+network, and how long a 911 call's location is kept. **How long 911 records are kept** is a default, not an answer: 5 years, with deletion off
+until the attorney has confirmed it (OPERATIONS.md §12 has the sources).
 
 ---
 

@@ -31,6 +31,10 @@ def spki_pin_ok(pin: str) -> bool:
         return False
 
 
+# The kinds of records RETENTION_DELETE may name (app/retention.py).
+RETENTION_KINDS = frozenset({"911-calls", "911-confirmations", "911-mail", "alert-mail"})
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -106,6 +110,12 @@ class Settings(BaseSettings):
     # The Postmark message stream for alert email (the house pattern, photonguard ALERT_EMAIL_STREAM): give alerts their own ("alerts")
     # once the account has one, so a burst of alerts never costs invitations' or voicemail's reputation.
     alert_mail_stream: str = "outbound"
+    # How long records of 911 and alert email are kept (app/retention.py, docs/OPERATIONS.md §12; December audit VOX-A-11), and which kinds the daily clean-up
+    # deletes once they are older: words of RETENTION_KINDS, separated by commas or spaces. Empty: nothing is deleted, and staff see what would be.
+    retention_911_months: int = 60                     # 911 calls and the alert email about them, from the call
+    retention_911_confirmation_months: int = 60        # the 911 notice a person confirmed, from when they no longer have the line
+    retention_alert_mail_days: int = 90                # every other alert email
+    retention_delete: str = ""
     # Development only: `file:<folder>` writes every email (alerts, carrier requests, the watchdog's) there instead of sending it.
     # Refused in production.
     mail_sink: str = ""
@@ -199,6 +209,22 @@ class Settings(BaseSettings):
                 return f"PUBLISH_HOLD lists organization ids, separated by commas or spaces: {entry[:60]!r} is not one"
         return None
 
+    @property
+    def retention_deletes(self) -> FrozenSet[str]:
+        """RETENTION_DELETE's kinds; a word that is none is left out (`retention_problem` names it)."""
+        return frozenset(self.retention_delete.replace(",", " ").split()) & RETENTION_KINDS
+
+    def retention_problem(self) -> Optional[str]:
+        """A reason the RETENTION_ settings cannot be used, or None. A slip here deletes records for good, so one stops the start."""
+        wrong = sorted(set(self.retention_delete.replace(",", " ").split()) - RETENTION_KINDS)
+        if wrong:
+            return f"RETENTION_DELETE lists kinds of records ({', '.join(sorted(RETENTION_KINDS))}): {wrong[0][:40]!r} is not one"
+        if self.retention_911_months < 12 or self.retention_911_confirmation_months < 12:
+            return "RETENTION_911_MONTHS and RETENTION_911_CONFIRMATION_MONTHS must be 12 or more"
+        if self.retention_alert_mail_days < 30:
+            return "RETENTION_ALERT_MAIL_DAYS must be 30 or more"
+        return None
+
     def production_safe(self) -> Optional[str]:
         """A reason this configuration is unsafe in production, or None."""
         if self.environment != "production":
@@ -223,8 +249,9 @@ class Settings(BaseSettings):
             return "CORS_ORIGINS must contain only https:// origins in production"
         if self.mail_sink:
             return "MAIL_SINK must be empty in production (it writes email to files instead of sending it)"
-        if self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem():
-            return self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem()
+        problem = self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem() or self.retention_problem()
+        if problem:
+            return problem
         if self.api_url and not self.api_url.startswith("https://"):
             return "API_URL must be an https:// origin in production"
         return self.alerts_problem()

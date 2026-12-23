@@ -285,3 +285,27 @@ it runs.
 | Calls from the carrier counted as internal; per-trunk channels empty | vox-agent older than 0.3.0, or no `trunk_profiles` | DEPLOY.md P6, then `manage set-monitor live-a trunk=htc:htc` |
 | Recent alerts read "recorded, not sent" | `MONITOR_ALERTS=off` (the default), or no `OPS_ALERT_EMAIL` for staff's | Checkpoint B (DEPLOY.md) |
 | An alert email `failed` | Postmark refused it or could not be reached five times | Postmark's activity for the stream; the token |
+
+## 12. How long records of 911 and alert email are kept
+
+`app/retention.py`, daily, in the monitor (December audit VOX-A-11). **Nothing is deleted unless `RETENTION_DELETE` names the kind.** Platform, Records (Photon
+staff) and `manage retention` show how many records are past their period and the oldest 50 of them: that is what would go.
+
+| `RETENTION_DELETE` | What | Kept | Setting |
+|---|---|---|---|
+| `911-calls` | 911 and 933 dialed (the closed problem: who, where, when), and 911 dialed in the app | 5 years after the call | `RETENTION_911_MONTHS=60` |
+| `911-confirmations` | the 911 notice a person confirmed | 5 years after the person no longer has the line | `RETENTION_911_CONFIRMATION_MONTHS=60` |
+| `911-mail` | alert email that tells of 911 | 5 years | `RETENTION_911_MONTHS=60` |
+| `alert-mail` | every other alert email, the daily summary too | 90 days | `RETENTION_ALERT_MAIL_DAYS=90` |
+
+- **Why 5 years** (read at the source, 2026-12-23; not legal advice): no FCC rule gives a period for 911 records themselves. 47 CFR 42.6 wants carriers to keep
+  toll records 18 months, and it is unclear whether that covers VoIP. 47 CFR 54.706(e) wants five years for whatever supports the universal service
+  contribution. 47 CFR 9.11(b)(5)(ii) wants the confirmations kept and gives no period. **Connor's attorney has to confirm the periods before the 911 kinds
+  are switched on.**
+- **When the line ended:** the daily look notes the first day on which nothing says that the person has the line (no link and no signed-in device; for a
+  phone paired with a code also: the user is in no running version and not in the draft). The five years count from that day, and stop counting when the
+  person has the line again. This is noted whether or not deletion is on.
+- **Switch one on:** look at Platform, Records first. Then `RETENTION_DELETE=alert-mail` in `.env`, and start the monitor again. The first pass deletes at once;
+  after that daily. Each deletion is one line in the audit log (`retention.deleted`: the kind, how many, up to when). It can't be undone, except from a backup.
+- Email that still waits to be sent is never deleted. The audit log is append-only and keeps its lines. Other closed problems (a site or phone offline) have no
+  period yet. The engine's own call records are not touched. Deleted rows stay in the backups until those are replaced.

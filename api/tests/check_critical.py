@@ -47,6 +47,7 @@ CRITICAL = [
     "app/routes/extensions.py", # the phone level: each extension at the person's sites only, Check now's throttle, who sets the expectation
     "app/monitor/customers.py", # the all-customers level: each organization's line, the demo out of the totals, staff-only fields for staff (WP9)
     "app/routes/monitor.py",    # which organizations and sites each person's lines cover; staff's view of every organization, audited (WP9)
+    "app/retention.py",         # which records of 911 and alert email are deleted, when, and that none is unless a setting names its kind
     "app/tokens.py",            # which organization an integration token reads, and that a token of one scope never opens another's routes (WP10)
     "app/monitor/feed.py",      # what PhotonConsole records of an organization's phones: nulls never false or zero, its point keys kept (WP10)
     "app/routes/console.py",    # the PhotonConsole feed: one organization's stored readings only, its timezone, the throttle (WP10)

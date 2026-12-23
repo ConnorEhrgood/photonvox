@@ -57,7 +57,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app import dashboard
+from app import dashboard, retention
 from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
@@ -709,7 +709,7 @@ class Collector:
             db.commit()
 
     def _retention(self, now: datetime) -> None:
-        """status_event is kept EVENT_RETENTION_DAYS (§3.2)."""
+        """status_event is kept EVENT_RETENTION_DAYS (§3.2); records of 911 and alert email as app/retention.py says (nothing deleted by default)."""
         try:
             with self.sessions() as db:
                 gone = db.execute(delete(StatusEvent).where(StatusEvent.at < now - timedelta(days=EVENT_RETENTION_DAYS))).rowcount
@@ -718,6 +718,12 @@ class Collector:
                 log.info("monitor: %d state change(s) older than %d days removed", gone, EVENT_RETENTION_DAYS)
         except Exception:  # noqa: BLE001 - tried again tomorrow
             log.exception("monitor: the clean-up of old state changes failed")
+        try:
+            with self.sessions() as db:
+                for kind, n in retention.run(db, now).items():
+                    log.info("monitor: %d record(s) of %s past their period deleted", n, kind)
+        except Exception:  # noqa: BLE001 - tried again tomorrow
+            log.exception("monitor: the clean-up of 911 records and alert email failed")
 
 
 class Lock:

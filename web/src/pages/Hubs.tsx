@@ -47,6 +47,7 @@ export const PlatformHub = () => (
     { to: '/platform/upstreams', label: 'Upstreams' },
     { to: '/platform/gdms', label: 'GDMS' },
     { to: '/platform/numbers', label: 'Number stock' },
+    { to: '/platform/records', label: 'Records' },
   ]} />
 )
 
