@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A probe beside a trunk that signs in by address (December audit, VOX-B-2; docs/911-SECOND-WAY-OUT.md). NEVER run on a real engine yet: staging
-# first, and on CT 600 only with Connor's go, for each command. Runs ON the engine, as root:
+# A probe beside a trunk that signs in by address (December audit, VOX-B-2; docs/911-SECOND-WAY-OUT.md). Tried on staging on 2026-12-23
+# beside a stand-in trunk; on CT 600 only with Connor's go, for each command. Runs ON the engine, as root:
 #   gateway-probe.sh check <gateway name>                       read only: the trunk, its probe, and whether the carrier answers the probe
 #   gateway-probe.sh apply <gateway name> --target <hostname>   one row more in FusionPBX's gateways, and a rescan of that SIP profile
 #   gateway-probe.sh undo  <gateway name> --target <hostname>   that row away again
@@ -88,5 +88,6 @@ SQL
     n=$(q -c "with x as (delete from v_gateways where gateway_uuid = '$PID' and description = '$MARK' returning 1) select count(*) from x")
     rm -f "$CACHE"
     fs_cli -x "sofia profile $PROFILE killgw $PID" | tr -d '\r' | head -n 1 || true
+    for i in 1 2 3 4 5 6 7 8 9 10; do [ "$(facts "$PID")" != absent ] || break; sleep 1; done      # it is only marked: until its next round the engine still answers for it
     echo "removed: $n row"; show ;;
 esac

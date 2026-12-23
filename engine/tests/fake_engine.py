@@ -99,6 +99,11 @@ def fs_cli(args: list[str]) -> int:
             out += f"external::{g}\tsip:photonvox@10.10.0.80:5070\tNOREG\t0/0\t0/0\n"
         out += "=" * 60 + "\n"
     elif cmd == "sofia xmlstatus gateway":      # the gateways the last rescan loaded (s["loaded"]); s["answers"]: the carrier answers pings
+        s["loaded"] = [g for g in s.get("loaded", []) if g.get("dying") != 0]
+        for g in s["loaded"]:
+            if "dying" in g:
+                g["dying"] -= 1
+        save(s)
         out = "<gateways>\n"
         for g in s.get("loaded", []):
             ok = s.get("answers", True) or not g["ping"]
@@ -139,7 +144,10 @@ def fs_cli(args: list[str]) -> int:
             s.setdefault("rescans", []).append({"profile": name, "stale_cache": os.path.exists(cache_file(s)), "candidate_acl": acl})
             out = "+OK scan complete\n"
         elif action == "killgw":
-            s["loaded"] = [g for g in s.get("loaded", []) if g["uuid"] != cmd.split()[4]]
+            # FreeSWITCH only marks it and takes it away on its next round, 0.7 s later on staging (2026-12-23): two more reads still list it.
+            for g in s.get("loaded", []):
+                if g["uuid"] == cmd.split()[4]:
+                    g["dying"] = 2
             out = "+OK gateway marked for deletion.\n"
         else:
             out = f"-ERR fake fs_cli does not do {action}\n"
