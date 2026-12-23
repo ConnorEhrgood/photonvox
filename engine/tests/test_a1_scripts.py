@@ -51,7 +51,7 @@ def internal_state(target_like: str = "staging") -> dict:
     rows.sort(key=lambda r: (r[0].encode(), r[1].encode()))
     return {"hostname": "vox-staging" if target_like == "staging" else "fusionpbx-a", "internal_profiles": 1, "internal": rows,
             "fingerprint": "0" * 32, "apps_profiles": [], "apps": [], "apps_domains": [], "port_users": [], "guard": [], "guard_refs": [],
-            "guard_global_refs": 0, "chat": [["external", ["false"]], ["internal", ["false"]]], "dtd": [["set", "true"]]}
+            "guard_global_refs": 0, "chat": [["external", ["false"]], ["internal", ["false"]]], "dtd": [["set", "true"]], "pinged": [], "stay_off": []}
 
 
 def inserted_settings(sql: str) -> list[tuple[str, str]]:

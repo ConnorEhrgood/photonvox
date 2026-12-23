@@ -23,8 +23,8 @@ allow node 127.0.0.1/32. FusionPBX's event guard blocks an address after one reg
 covers it, so this stops a gateway's first wrong password from blocking localhost. No profile may ever apply the list: verify-db fails if
 any profile setting or global setting names it.
 
-Two checks are about the whole engine, not only this profile (docs/ENGINE-CHAT-OFF.md): verify-db wants enable-chat=false on every enabled
-SIP profile and the xml_disable_dtd row, verify-fs wants xml_disable_dtd=true in the running engine. FreeSWITCH has both the other way by
+Some checks are about the whole engine, not only this profile (docs/ENGINE-CHAT-OFF.md): verify-db wants enable-chat=false on every enabled
+SIP profile and the xml_disable_dtd row, no ping on a trunk (PINGED) and none of STAY_OFF, verify-fs wants xml_disable_dtd=true in the running engine. FreeSWITCH has both the other way by
 default, so an engine that lost them (a new build, a restore, a profile added by hand) has to show up here.
 """
 from __future__ import annotations
@@ -101,6 +101,16 @@ FINGERPRINT = ("(select md5(coalesce(string_agg(s.sip_profile_setting_name || '=
                "order by s.sip_profile_setting_name collate \"C\", s.sip_profile_setting_value collate \"C\"), '')) from " + INTERNAL_FROM + ")")
 
 
+# A trunk that FreeSWITCH pings: when the ping goes unanswered it refuses every call on it, 911 included (mod_sofia.c "is down!"; measured on
+# staging 2026-12-23, 35 seconds). A probe (engine/live/gateway-probe.sh) may be pinged, as long as no dial plan names it. The same condition is in
+# scripts/staging-check.sh and engine/live/a1-check.sh; the engine tests compare the three.
+PINGED = ("g.enabled is true and coalesce(g.ping::text, '') ~ '^[1-9]' and (coalesce(g.description, '') not like 'PhotonVox probe: %' "
+          "or exists (select 1 from v_dialplans d where d.dialplan_xml like '%' || g.gateway_uuid || '%'))")
+# FreeSWITCH variables no engine may set (docs/ENGINE-UPGRADE.md, 1c; measured on staging): the first loses about 3 seconds of what a phone behind
+# a router says, the second closes nothing without it, the third refuses desk phones that offer encrypted sound only.
+STAY_OFF = ("rtp_auto_adjustment_wait_for_advertised_ms", "rtp_packet_not_advertised_reject_threshold", "rtp_secure_media_inbound")
+
+
 def read_sql(hostname: str) -> str:
     h = check_hostname(hostname)
     apps = "v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where p.sip_profile_name = 'apps'"
@@ -131,6 +141,9 @@ def read_sql(hostname: str) -> str:
               where s.sip_profile_uuid = p.sip_profile_uuid and s.sip_profile_setting_name = 'enable-chat' and s.sip_profile_setting_enabled is true))
              order by p.sip_profile_name), '[]') from v_sip_profiles p where p.sip_profile_enabled is true),
   'dtd', (select coalesce(json_agg(json_build_array(var_command, var_value)), '[]') from v_vars where var_name = 'xml_disable_dtd' and var_enabled is true),
+  'pinged', (select coalesce(json_agg(g.gateway order by g.gateway), '[]') from v_gateways g where {PINGED}),
+  'stay_off', (select coalesce(json_agg(var_name || '=' || coalesce(var_value, '') order by var_name), '[]') from v_vars
+                where var_enabled is true and var_name in ({", ".join(f"'{n}'" for n in STAY_OFF)})),
   'guard', (select coalesce(json_agg(json_build_array(c.access_control_name, c.access_control_default, n.node_type, n.node_cidr)
                                      order by n.node_cidr), '[]')
               from v_access_controls c left join v_access_control_nodes n using (access_control_uuid) where c.access_control_name = '{GUARD_LIST}'),
@@ -328,13 +341,18 @@ def verify_db(state: dict, target: str) -> list[tuple[bool, str]]:
 
 
 def verify_engine(state: dict) -> list[tuple[bool, str]]:
-    """What every SIP profile and the core must have until FreeSWITCH is 1.11.5 (docs/ENGINE-CHAT-OFF.md), whatever `apps` holds."""
+    """What every engine must have, whatever `apps` holds: text messages and DTDs off (docs/ENGINE-CHAT-OFF.md), no trunk pinged
+    (docs/911-SECOND-WAY-OUT.md) and none of STAY_OFF set."""
     chat = state.get("chat") or []
     on = [name for name, values in chat if values != ["false"]]
     dtd = state.get("dtd") or []
     return [(chat and not on, "SIP text messages are off (enable-chat=false) on every enabled SIP profile"
              + (f" (not on {', '.join(on)})" if on else "" if chat else " (no profile was read)")),
-            (dtd == [["set", "true"]], f"XML DTDs are off: one Variables row sets xml_disable_dtd=true (found {dtd})")]
+            (dtd == [["set", "true"]], f"XML DTDs are off: one Variables row sets xml_disable_dtd=true (found {dtd})"),
+            (state.get("pinged") == [], "FreeSWITCH pings no trunk that carries calls" + (
+                f" (it pings {', '.join(state['pinged'])}: one unanswered ping, and every call on it is refused, 911 too; take the ping off)" if state.get("pinged")
+                else "" if "pinged" in state else " (the trunks were not read)")),
+            (state.get("stay_off") == [], f"none of the settings that harm desk phones is on (found {state.get('stay_off')})")]
 
 
 def _ss_local(line: str) -> tuple[str, str, str, int] | None:

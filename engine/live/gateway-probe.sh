@@ -45,7 +45,7 @@ print(*[(f[0].findtext(k) or '?').strip() for k in ('state', 'status', 'pingfreq
 show() {
   local t p; t=$(facts "$GID"); p=$(facts "$PID")
   echo "trunk $NAME on $PROFILE: $t$([ "$REGISTERS" = true ] && echo ' (it registers: FreeSWITCH knows by itself)' || true)"
-  [ "$PINGS" = 0 ] || echo "LOOK  the trunk itself has a ping ($PINGS): a carrier that does not answer it stops every call through it, 911 included"
+  [ "$PINGS" = 0 ] || echo "FAIL  the trunk itself has a ping ($PINGS): a carrier that does not answer it stops every call through it, 911 included. Take it off"
   case $p in
     absent) echo "probe: none" ;;
     *" UP "*" 0.00") echo "probe: asked, no answer yet (look again in 5 minutes)" ;;
@@ -59,9 +59,10 @@ quiet() {   # a rescan leaves calls and the other gateways alone (docs/ENGINE-CH
 }
 
 case "$CMD" in
-  check) show ;;
+  check) show; [ "$PINGS" = 0 ] || exit 1 ;;
   apply)
     [ "$REGISTERS" != true ] || { echo "STOP: $NAME registers with its carrier: its own state already says whether the carrier answers" >&2; exit 1; }
+    [ "$PINGS" = 0 ] || { echo "STOP: $NAME itself has a ping ($PINGS). Take that off first: an unanswered one stops every call through it, 911 included" >&2; exit 1; }
     there=$(q -c "select count(*) from v_gateways where gateway_uuid = '$PID'")
     [ "$there" = 0 ] || [ "$(facts "$PID")" = absent ] || { echo "the probe is there already"; show; exit 0; }
     quiet; BEFORE=$(facts "$GID")

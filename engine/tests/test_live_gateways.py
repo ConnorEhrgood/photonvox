@@ -13,6 +13,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO / "agent"))
+sys.path.insert(0, str(REPO / "engine"))
 import vox_agent  # noqa: E402
 
 TRUNK = "0b7c1a52-0000-4000-8000-00000000c0de"
@@ -93,6 +94,52 @@ def test_the_probe_refuses_what_it_should(box):
     box.db("insert into v_dialplans values (gen_random_uuid(), null, 'x', 'out', %s)", (f"<action application='bridge' data='sofia/gateway/{PROBE}/1'/>",))
     r = box.box("gateway-probe.sh", "undo", "htc", "--target", "vox-staging")
     assert r.returncode == 1 and "1 dial plan rows name the probe" in r.stderr and PROBE in rows(box)
+
+
+def test_every_check_fails_on_a_trunk_that_is_pinged(box):
+    """Measured on staging 2026-12-23: 35 seconds after an unanswered ping FreeSWITCH refuses every call on that trunk. The audit had proposed it."""
+    import os
+    import shutil
+    import apps_profile as ap
+    from test_a1_live import changes_folder, live_like
+    from test_a1_scripts import _read
+    assert box.box("gateway-probe.sh", "apply", "htc", "--target", "vox-staging").returncode == 0
+    d = changes_folder(box)
+    shutil.copy(REPO / "engine/live/a1-check.sh", d / "a1-check.sh")
+    env = {**os.environ, **live_like(box)}
+
+    def failing() -> tuple:
+        live = subprocess.run(["bash", str(d / "a1-check.sh")], env=env, capture_output=True, text=True, timeout=120)
+        staging = box.run("scripts/staging-check.sh").stdout
+        return ([w for ok, w in ap.verify_engine(_read(box.db)) if not ok], [ln for ln in staging.splitlines() if "FAIL" in ln and ("ping" in ln or "desk phones" in ln)],
+                [ln.strip() for ln in live.stdout.splitlines() if "none expected): " in ln and "chat" not in ln], live.returncode)
+    db_, st, live, code = failing()                                      # a probe is pinged and no dial plan names it: fine
+    assert (db_, st, code) == ([], [], 0) and all(ln.endswith(": none") for ln in live) and len(live) == 2, (db_, st, live)
+    for change, back, want in [
+        ("update v_gateways set ping = 30 where gateway = 'htc'", "update v_gateways set ping = null where gateway = 'htc'", "htc"),
+        (f"insert into v_dialplans values ('{TRUNK}', null, 'x', 'out', 'sofia/gateway/{PROBE}/1')", "delete from v_dialplans", "htc-probe"),
+        ("insert into v_vars (var_uuid, var_name, var_value, var_enabled) values (gen_random_uuid(), 'rtp_auto_adjustment_wait_for_advertised_ms', '3000', true)",
+         "delete from v_vars where var_name like 'rtp_auto%'", "rtp_auto_adjustment_wait_for_advertised_ms=3000"),
+    ]:
+        box.db(change)
+        db_, st, live, code = failing()
+        assert len(db_) == 1 and want in db_[0] and len(st) == 1 and want in st[0] and code == 1 and sum(want in ln for ln in live) == 1, (change, db_, st, live)
+        box.db(back)
+    # The same condition in the three of them, and nothing of PhotonVox's or ours writes a ping but the probe.
+    for f in ("scripts/staging-check.sh", "engine/live/a1-check.sh"):
+        assert ap.PINGED in (REPO / f).read_text() and ", ".join(f"'{n}'" for n in ap.STAY_OFF) in (REPO / f).read_text(), f
+    import re
+    for f in ("api/app/engine/upstreams.py", "engine/live/telnyx-gateway.sh", "engine/staging/load_copy.py"):
+        for columns in re.findall(r"insert into v_gateways \((.*?)\)", (REPO / f).read_text(), re.S):
+            assert not re.search(r"\bping", columns), f
+
+
+def test_the_probe_script_refuses_a_pinged_trunk(box):
+    box.db("update v_gateways set ping = 30 where gateway = 'htc'")
+    r = box.box("gateway-probe.sh", "check", "htc")
+    assert r.returncode == 1 and "FAIL  the trunk itself has a ping (30)" in r.stdout
+    r = box.box("gateway-probe.sh", "apply", "htc", "--target", "vox-staging")
+    assert r.returncode == 1 and "Take that off first" in r.stderr and PROBE not in rows(box)
 
 
 def test_telnyx_undo_keeps_a_copy_and_refuses_while_calls_go_through_it(box):

@@ -10,6 +10,7 @@
 #   - a SIP profile other than FusionPBX's four and `apps` runs, or FreeSWITCH listens off loopback on a SIP port other than 5060, 5080 and
 #     spike 2a's 7443;
 #   - FusionPBX has a fax server (CVE-2026-151154);
+#   - FreeSWITCH pings a trunk that carries calls, or a setting is on that harms desk phones (docs/ENGINE-UPGRADE.md, 1c);
 #   - an enabled SIP profile takes text messages (enable-chat is not false), or XML DTDs are on (docs/ENGINE-CHAT-OFF.md);
 #   - the `apps` profile runs and fails engine/apps_profile.py verify-fs (SIP and WS on 127.0.0.1 only, no WSS or TLS, Opus first);
 #   - 127.0.0.1 is in an event-guard chain; any profile or global setting applies photonvox-local; the apps rows exist and photonvox-local
@@ -91,6 +92,13 @@ chat="$(q "select coalesce(string_agg(p.sip_profile_name, ',' order by p.sip_pro
 [ -z "$chat" ] && ok "SIP text messages are off on every enabled SIP profile (enable-chat=false)" || bad "SIP text messages are ON (no enable-chat=false) on: $chat; engine/live/chat-off"
 dtd="$(on "fs_cli -x 'global_getvar xml_disable_dtd'" | tr -d '[:space:]')" row="$(q "select count(*) from v_vars where var_name = 'xml_disable_dtd' and var_command = 'set' and var_value = 'true' and var_enabled is true")"
 [ "$dtd" = true ] && [ "$row" = 1 ] && ok "XML DTDs are off, now and after a restart (xml_disable_dtd)" || bad "XML DTDs are not off for good: xml_disable_dtd is '${dtd:-not set}' in the engine, $row row(s) keep it; engine/live/chat-off"
+
+# No trunk is pinged: when the ping goes unanswered FreeSWITCH refuses every call on it (measured here 2026-12-23). A probe that no dial plan
+# names may be (engine/live/gateway-probe.sh). And none of the settings that harm desk phones (docs/ENGINE-UPGRADE.md, 1c).
+pinged="$(q "select coalesce(string_agg(g.gateway, ', ' order by g.gateway), '') from v_gateways g where g.enabled is true and coalesce(g.ping::text, '') ~ '^[1-9]' and (coalesce(g.description, '') not like 'PhotonVox probe: %' or exists (select 1 from v_dialplans d where d.dialplan_xml like '%' || g.gateway_uuid || '%'))")"
+[ -z "$pinged" ] && ok "FreeSWITCH pings no trunk that carries calls" || bad "FreeSWITCH pings $pinged: one unanswered ping, and every call on it is refused, 911 too; take the ping off"
+harm="$(q "select coalesce(string_agg(var_name || '=' || coalesce(var_value, ''), ', ' order by var_name), '') from v_vars where var_enabled is true and var_name in ('rtp_auto_adjustment_wait_for_advertised_ms', 'rtp_packet_not_advertised_reject_threshold', 'rtp_secure_media_inbound')")"
+[ -z "$harm" ] && ok "none of the settings that harm desk phones is on" || bad "$harm: harms desk phones (docs/ENGINE-UPGRADE.md, 1c); take it off"
 
 # No fax server: in FusionPBX 5.5.12 an incoming fax call can run commands on the engine (CVE-2026-151154; docs/ENGINE-UPGRADE.md, 3).
 fax="$(q "select count(*) from v_fax")"
