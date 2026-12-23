@@ -16,7 +16,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from app.engine.fusionpbx import AUDIT, KEYS, TABLES, Build, Secret
+from app.engine.fusionpbx import AUDIT, KEYS, TABLES, Build, Secret, emergency_numbers
 
 Rows = Mapping[str, Mapping[str, Any]]          # "table:id" -> row
 
@@ -336,37 +336,30 @@ def forms_diff(before: Mapping[str, str], after: Mapping[str, str]) -> Dict[str,
 
 def emergency_live(rows: Rows, domain_uuid: str, domain_name: str, plan: Mapping[str, Any], gateways: Mapping[str, str]) -> List[Dict[str, Any]]:
     """911 and 933 as the engine's own dial plans would take them, from every extension of the domain, on a call's first hunt and on any
-    transfer within the domain: every form the site dials (no prefix, and each outside-line prefix of the plan) must be taken by
-    photonvox.emergency, and by nothing before it, sending exactly the emergency number; and a habit form the site does not declare (8 or 9
-    alone) must reach no other route. Read only, never called. One result per number, in the checks' shape (kind "emergency, live read").
+    transfer within the domain: every form people dial (the number alone, or behind an 8 or a 9, at every site) must be taken by
+    photonvox.emergency, and by nothing before it, sending exactly the emergency number. Read only, never called. One result per number, in
+    the checks' shape (kind "emergency, live read").
     What `fusionpbx.emergency_read` cannot see: a hand-built dial plan ordered before the emergency route (docs/ENGINE.md, "What actually
     carries 911 on HUEPC"). It errs toward finding a dial plan that takes the call (`takes` with `assumed`): a condition on a field this model
-    cannot value counts as holding, and the failure says so; and a domain with no enabled extension fails every declared form, since no
-    caller was read."""
+    cannot value counts as holding, and the failure says so; and a domain with no enabled extension fails every form, since no caller was
+    read."""
     emergency = next(r for r in plan["outbound_routes"] if r["key"] == "emergency")
     gw = gateways.get(emergency["gateways"][0])
-    declared = [""] + list(plan["outside_prefixes"])
     plans = _plans(rows, domain_uuid, domain_name)
     callers = sorted(((r["extension"], r.get("toll_allow") or "") for k, r in rows.items() if k.startswith("v_extensions:")
                       and r.get("domain_uuid") == domain_uuid and r.get("enabled") in (True, "true", "t") and r.get("extension")))
     out: List[Dict[str, Any]] = []
-    for prefix in dict.fromkeys(declared + ["8", "9"]):
-        for code in ("911", "933"):
-            n = prefix + code
-            problem = "" if callers or prefix not in declared else "no enabled extension in the domain: no caller was read"
-            for caller, toll in callers:
-                for transfer in (False, True):
-                    notes: List[str] = []
-                    got = takes(plans, n, caller, toll, transfer, raw=True, assumed=notes)
-                    if prefix in declared:
-                        right = got is not None and got[0] == "photonvox.emergency" and got[2] == f"bridge sofia/gateway/{gw}/{code}"
-                    else:
-                        right = got is None or got[0] == "photonvox.emergency"
-                    if not right and not problem:
-                        problem = (f"extension {caller}{', on a transfer' if transfer else ''}: "
-                                   + (f"{got[0]} (order {got[1]}): {re.sub(r'sofia/gateway/[0-9a-f-]{36}/', 'gateway/…/', got[2])}" if got else "no dial plan")
-                                   + (f" (read as taking the call, on conditions this read cannot value: {'; '.join(notes)})" if notes else ""))
-            if prefix in declared or problem:
-                out.append({"kind": "emergency, live read", "number": n, "expect": ["only the emergency route (photonvox.emergency)"],
-                            "got": problem or "only the emergency route (photonvox.emergency)", "ok": not problem})
+    for n in emergency_numbers(plan):
+        problem = "" if callers else "no enabled extension in the domain: no caller was read"
+        for caller, toll in callers:
+            for transfer in (False, True):
+                notes: List[str] = []
+                got = takes(plans, n, caller, toll, transfer, raw=True, assumed=notes)
+                right = got is not None and got[0] == "photonvox.emergency" and got[2] == f"bridge sofia/gateway/{gw}/{n[-3:]}"
+                if not right and not problem:
+                    problem = (f"extension {caller}{', on a transfer' if transfer else ''}: "
+                               + (f"{got[0]} (order {got[1]}): {re.sub(r'sofia/gateway/[0-9a-f-]{36}/', 'gateway/…/', got[2])}" if got else "no dial plan")
+                               + (f" (read as taking the call, on conditions this read cannot value: {'; '.join(notes)})" if notes else ""))
+        out.append({"kind": "emergency, live read", "number": n, "expect": ["only the emergency route (photonvox.emergency)"],
+                    "got": problem or "only the emergency route (photonvox.emergency)", "ok": not problem})
     return out

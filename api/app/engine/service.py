@@ -21,18 +21,24 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
-from datetime import timedelta
-from typing import Any, Callable, Collection, Dict, Iterator, List, Mapping, Optional, Tuple
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any, Callable, Collection, ContextManager, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.config import settings
+from app.db import SystemSession
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document, keep_box_numbers, with_box_numbers
+from app.document.validate import emergency_caller_id
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
 from app.engine.compare import norm, stored_norm
 from app.phones import rules
@@ -41,10 +47,11 @@ from app.speech import DEFAULT_VOICE, Speech, audio_key, file_name
 from app.speech.google import GoogleSpeech
 from app.carrier import PROVIDER_CARRIERS
 from app.carrier.gate import carrier_gate
-from app.models import (EmergencyLocation, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
+from app.models import (EmergencyLocation, EmergencyNumber, EngineObject, EngineSecret, HeldNumber, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, Site,
                         SpeechAudio, Tenant, utcnow)
 
 Connect = Callable[[PbxInstance], Tuple[Engine, Agent]]
+PageConnect = Callable[[PbxInstance], ContextManager[Tuple[Engine, ReadAgent]]]      # connect_monitor: how a page reads an engine
 log = logging.getLogger("photonvox.publish")
 
 
@@ -71,6 +78,11 @@ class NoAgent:
         return refuse
 
 
+DB_ARGS: Dict[str, Any] = {"client_encoding": "utf8", "connect_timeout": 10, "options": "-c lock_timeout=5s",
+                           "keepalives": 1, "keepalives_idle": 10, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 30000}
+DB_HOLD_S = 900                         # longer than adding a domain takes (a backup and a domain, 310 s each at most)
+
+
 def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     """The instance's engine database (as PhotonVox's adapter role) and its agent (NoAgent when the instance has none)."""
     from sqlalchemy import create_engine
@@ -78,9 +90,10 @@ def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     # No pool: every connection to the engine closes when it is released. The engine's roles allow 4 connections each, and a long-running worker
     # whose engines were never disposed kept idle ones open until garbage collection, filling them (found 2026-11-14: "too many connections").
     # Bounded waits (audit VOX-B-12, VOX-A-4): an unreachable engine fails in seconds and a lock is not waited on for long (the roles carry their own statement_timeout).
-    eng = create_engine(crypto.unseal(instance.database_url_sealed), poolclass=NullPool,
-                        connect_args={"client_encoding": "utf8", "connect_timeout": 10,
-                                      "options": "-c lock_timeout=5s"})
+    # And a link that drops while a query runs ends the wait in about half a minute (keepalives, the TCP user timeout), not TCP's 15 minutes; a
+    # connection still open after DB_HOLD_S is cut, whatever it waits for: one worker writes to every engine (December audit VOX-A-5).
+    eng = _guard(create_engine(crypto.unseal(instance.database_url_sealed), poolclass=NullPool, connect_args=dict(DB_ARGS)),
+                 str(instance.id), None, 0, DB_HOLD_S)
     a = instance.agent or {}
     if a.get("kind") != "http" or not instance.agent_secret_sealed:
         return eng, NoAgent()       # type: ignore[return-value]
@@ -329,10 +342,34 @@ def context(db: Session, ps: PhoneSystem, instance: PbxInstance, enforce_gate: b
         # This phone system goes out through a carrier's own routes (docs/TELNYX.md): its gateways and 911's, and the proofs that carrier needs.
         routing, emergency = {k: list(v) for k, v in applied["routing"].items()}, applied["emergency_gateway"]
         gate = carrier_gate(db, ps, instance, applied)
+    enforced = enforce_gate and running is None
+    # Not a taken-over phone system (its 911 is Photon's by hand), a simulated engine's, nor one on a carrier with an API (its own gate asks more).
+    first = enforced and settings.confirms_911_first and ps.adoption is None and not instance.simulated and applied is None
     return Context(domain=ps.domain_name, timezones={str(s.id): s.timezone for s in sites}, upstreams=routing,
                    emergency_gateway=emergency, validated_locations=validated, assigned_numbers=assigned,
                    adopted=ps.adoption is not None, dial_formats=dict(instance.dial_formats or {}), apps=serves_apps(instance), carrier_gate=gate,
-                   applied_carrier=applied, enforce_carrier=enforce_gate and running is None, provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
+                   applied_carrier=applied, enforce_carrier=enforced, unconfirmed_911=_unconfirmed_911(db, ps, held) if first else frozenset(), provider_held=frozenset(n for n, c in held if c in PROVIDER_CARRIERS))
+
+
+def _unconfirmed_911(db: Session, ps: PhoneSystem, held: Collection[Any]) -> FrozenSet[str]:
+    """The organization's numbers of a carrier without an API that this carrier never confirmed a 911 address for, at any address (after a first
+    confirmation a move is published at once, decision 31), and that no published version used for 911 before."""
+    confirmed = set(db.execute(select(EmergencyNumber.number).where(EmergencyNumber.tenant_id == ps.tenant_id,
+                                                                    EmergencyNumber.confirmed_location_id.is_not(None))).scalars())
+    left = {n for n, carrier in held if carrier not in PROVIDER_CARRIERS} - confirmed
+    if left:
+        # Newest first, and only as far as needed. A version from before a rule of the document was tightened is read as it is stored: it must not stop
+        # this phone system's pages and publishes.
+        for raw in db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state.in_(
+                ("ready", "superseded"))).order_by(PhoneSystemVersion.number.desc())).scalars():
+            try:
+                doc = Document.model_validate(raw)
+                left -= {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k in doc.users}
+            except (ValueError, KeyError):
+                left -= {x.get("emergency_number") for x in (raw.get("sites") or {}).values()} | {x.get("caller_id") for x in (raw.get("users") or {}).values()}
+            if not left:
+                break
+    return frozenset(left)
 
 
 def get_speech() -> Optional[Speech]:
@@ -355,21 +392,41 @@ def target(ps: PhoneSystem, instance: PbxInstance, speech_on: bool = False) -> f
     return fusionpbx.Target(str(ps.id), str(ps.domain_uuid), gateways, speech_on, adoption(ps))
 
 
-def speak(db: Session, provider: Speech, agent: Agent, plan: Mapping[str, Any]) -> int:
-    """Every greeting of the plan spoken (from the cache when the same words were spoken in the same voice before) and written to the engine.
-    Returns how many were new (paid for)."""
-    voice, new = plan.get("voice", DEFAULT_VOICE), 0
-    for m in plan["ivr_menus"]:
-        if m["greeting"].startswith("recording:"):
-            continue                    # a recording already on the engine: nothing to speak
-        key = audio_key(m["greeting"], voice)
-        cached = db.get(SpeechAudio, key)
-        if cached is None:
-            cached = SpeechAudio(key=key, voice=voice, characters=len(m["greeting"]), audio=provider.synthesize(m["greeting"], voice))
-            db.add(cached)
-            new += 1
-        agent.put_sound(plan["domain"], file_name(m["greeting"], voice), cached.audio)
-    return new
+NOT_SPOKEN = "a new greeting could not be spoken right now. Nothing on the phones was touched. Try again in a few minutes"
+
+
+def _greetings(plan: Mapping[str, Any]) -> Tuple[str, List[str]]:
+    """(the voice, the texts to speak): a recording already on the engine is not spoken."""
+    return plan.get("voice", DEFAULT_VOICE), [m["greeting"] for m in plan["ivr_menus"] if not m["greeting"].startswith("recording:")]
+
+
+def speak(plan: Mapping[str, Any]) -> bool:
+    """Every greeting of the plan spoken and kept, so the publish that follows only copies files: asked before a version is queued and again before
+    the engine is touched (December audit VOX-A-14: a speech service that was down failed a publish halfway, with every other change in it). In a
+    session of its own: the same words in the same voice are paid for once, whatever becomes of the publish. False when one could not be spoken."""
+    provider = get_speech()
+    voice, texts = _greetings(plan)
+    if provider is None:
+        return True
+    with SystemSession() as s:
+        try:
+            for text_ in texts:
+                key = audio_key(text_, voice)
+                if s.get(SpeechAudio, key) is None:
+                    s.execute(pg_insert(SpeechAudio).values(key=key, voice=voice, characters=len(text_), audio=provider.synthesize(text_, voice))
+                              .on_conflict_do_nothing(index_elements=["key"]))
+                    s.commit()
+        except Exception as e:  # noqa: BLE001 - the provider, its key or the way to it
+            log.warning("a greeting could not be spoken: %s: %s", type(e).__name__, e)
+            return False
+    return True
+
+
+def _put_greetings(db: Session, agent: Agent, plan: Mapping[str, Any]) -> None:
+    """The greetings' files on the engine, from what `speak` kept."""
+    voice, texts = _greetings(plan)
+    for text_ in texts:
+        agent.put_sound(plan["domain"], file_name(text_, voice), db.get(SpeechAudio, audio_key(text_, voice)).audio)
 
 
 def manifest(db: Session, ps: PhoneSystem) -> List[Dict[str, str]]:
@@ -404,8 +461,10 @@ def _write(db: Session, ps: PhoneSystem, instance: PbxInstance, plan: Optional[M
     provider = get_speech()
     t = target(ps, instance, provider is not None)
     if plan is not None and provider is not None and plan["ivr_menus"]:
+        if not speak(plan):                            # (kept already, but for a put-back or an operator's command on an empty cache)
+            raise RuntimeError("a greeting could not be spoken")
         publish.ensure_domain(eng, agent, plan, t)
-        speak(db, provider, agent, plan)
+        _put_greetings(db, agent, plan)
 
     def written(res: writer.Result) -> None:
         # Recorded and committed the moment the engine has it, before the cache clear can fail (audit VOX-B-5).
@@ -443,7 +502,7 @@ def publish_version(db: Session, version_id: uuid.UUID, connect: Connect = conne
         # (audit VOX-A-3): a version never stays "publishing" while this process lives.
         db.rollback()
         log.warning("publish of %s version %s failed before reaching the engine: %s: %s", ps.id, v.number, type(e).__name__, e)
-        return _fail(db, ps, v, "publish failed: PhotonVox could not prepare it (Photon has been told)", None)
+        return _fail(db, ps, v, f"publish failed: PhotonVox could not prepare it ({settings.photon_told})", None)
 
 
 def lock(db: Session, ps: PhoneSystem) -> PhoneSystem:
@@ -492,6 +551,8 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     refused = dropped_refusal(db, ps, Document.model_validate(v.document), connect, instance)
     if refused:
         return _fail(db, ps, v, f"not publishable: {refused[2]}", None)
+    if not speak(plan):
+        return _fail(db, ps, v, f"not publishable: {NOT_SPOKEN}", None)
     eng, agent = connect(instance)
     guarded = bool(plan.get("adopted") and plan.get("protected"))
     if guarded:
@@ -534,7 +595,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     for old in db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")).scalars():
         old.state = "superseded"
     v.state, v.published_at = "ready", utcnow()
-    ps.published_version, ps.status, ps.drift = v.number, "ready", {}
+    ps.published_version, ps.status, ps.drift, ps.put_back = v.number, "ready", {}, None
     _app_devices(db, ps, v, users)
     from app.emergency import sync_numbers, sync_provider_numbers     # 911 registrations follow what is published (decision 31)
     try:
@@ -549,7 +610,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         pass
     except Exception:  # noqa: BLE001 - the engine is published; a 911 bookkeeping error must not leave it "publishing"
         log.exception("911 registrations for %s not updated", ps.id)
-        v.note = (v.note + "; " if v.note else "") + "911 registrations not updated (Photon has been told)"
+        v.note = (v.note + "; " if v.note else "") + f"911 registrations not updated ({settings.photon_told})"
     audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.published",
                  tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number, checks=len(results))
     db.commit()
@@ -583,26 +644,36 @@ def _app_devices(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, users: Opt
                 hooks.after_publish(db, ps, users)
     except Exception:  # noqa: BLE001
         log.exception("the app's devices of %s were not brought up to date after version %s", ps.id, v.number)
-        v.note = ((v.note + "; " if v.note else "") + "app devices not updated (Photon has been told)")[-200:]
+        v.note = ((v.note + "; " if v.note else "") + f"app devices not updated ({settings.photon_told})")[-200:]
+
+
+def _restore(db: Session, ps: PhoneSystem, engine: Tuple[Engine, Agent]) -> str:
+    """The version that runs written to the engine again (or, with none, everything PhotonVox wrote there removed); returns what was done, in
+    the words a failed version's error keeps. Raises whatever the engine does."""
+    previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
+                          .order_by(PhoneSystemVersion.number.desc())).scalars().first()
+    instance = db.get(PbxInstance, ps.instance_id)
+    plan = (compile_plan(Document.model_validate(previous.document), context(db, ps, instance, enforce_gate=False, running=previous))
+            if previous else None)
+    _write(db, ps, instance, plan, *engine)
+    return f"version {previous.number} restored" if previous else "removed what it had written"
 
 
 def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engine: Optional[Tuple[Engine, Agent]]) -> str:
-    previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
-                          .order_by(PhoneSystemVersion.number.desc())).scalars().first()
     restored = ""
     if engine is not None:
-        instance = db.get(PbxInstance, ps.instance_id)
         try:
-            plan = (compile_plan(Document.model_validate(previous.document), context(db, ps, instance, enforce_gate=False, running=previous))
-                    if previous else None)
-            _write(db, ps, instance, plan, *engine)
-            restored = f"version {previous.number} restored" if previous else "removed what it had written"
+            restored = _restore(db, ps, engine)
+            ps.put_back = None
         except Exception as e:  # noqa: BLE001
             db.rollback()       # (this also discards anything set on the rows above; the outcome is set below, after it)
             log.warning("restoring %s after a failed publish failed too: %s: %s", ps.id, type(e).__name__, e)
-            restored = "putting the previous version back failed too (Photon has been told)"
+            restored = f"{NOT_PUT_BACK} ({settings.photon_told})"
+            ps.put_back = {"version": v.number, "since": utcnow().isoformat(), "tries": 0,
+                           "next_at": (utcnow() + timedelta(seconds=PUT_BACK_FIRST_S)).isoformat()}
     v.state, v.error, ps.status = "failed", f"{error}; {restored}" if restored else error, "failed"
     if engine is not None:
+        ps.drift = {}                # what the last check found is not what the engine holds now
         # The engine was written and put back: extensions written again have new SIP passwords (app/engine/writer.py), so the gateway's
         # credentials follow (docs/A1-PLAN.md §8.5). The published version, and so its users, did not change.
         _app_devices(db, ps, v, None)
@@ -612,14 +683,59 @@ def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engin
     return "failed"
 
 
+# A put-back that failed (the link dropped halfway, the engine refused) leaves the engine holding what nobody knows (December audit VOX-A-3): the
+# worker tries it again after a minute, two, four... up to an hour, for a day. After that only a person does: an engine someone has since put
+# right by hand is not written days later by itself.
+NOT_PUT_BACK = "putting the previous version back failed too"
+PUT_BACK_FIRST_S, PUT_BACK_MAX_S, PUT_BACK_FOR = 60, 3600, timedelta(days=1)
+
+
+def retry_put_backs(db: Session, connect: Connect = connect, now: Optional[datetime] = None) -> int:
+    """Put back what a failed publish could not (`phone_system.put_back`), for each phone system whose next try has come and that has no newer
+    version waiting (its publish settles it). Returns how many were put back. Commits per phone system."""
+    done = 0
+    for pid in db.execute(select(PhoneSystem.id).where(PhoneSystem.put_back.is_not(None))).scalars().all():
+        at = now or utcnow()
+        ps = lock(db, db.get(PhoneSystem, pid))
+        due = ps.put_back
+        if (not due or datetime.fromisoformat(due["next_at"]) > at or at - datetime.fromisoformat(due["since"]) > PUT_BACK_FOR
+                or busy(db, ps) is not None):
+            db.rollback()
+            continue
+        try:
+            eng, agent = connect(db.get(PbxInstance, ps.instance_id))
+            try:
+                restored = _restore(db, ps, (eng, agent))
+            finally:
+                eng.dispose()
+        except Exception as e:  # noqa: BLE001 - tried again after a longer wait
+            db.rollback()
+            tries = due["tries"] + 1
+            wait = min(PUT_BACK_MAX_S, PUT_BACK_FIRST_S * 2 ** tries)
+            ps.put_back = {**due, "tries": tries, "next_at": (at + timedelta(seconds=wait)).isoformat()}
+            db.commit()
+            log.warning("putting %s back failed again (try %d, the next in %d s): %s: %s", pid, tries, wait, type(e).__name__, e)
+            continue
+        ps.put_back = None
+        v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == due["version"])).scalar_one()
+        v.error = v.error.split(f"; {NOT_PUT_BACK}")[0] + f"; {restored}"
+        _app_devices(db, ps, v, None)              # as after any put-back: extensions written again have new SIP passwords
+        audit.record(db, actor_id=None, actor_label="PhotonVox", actor_source="direct", action="phone_system.put_back", tenant_id=ps.tenant_id,
+                     target_type="phone_system", target_id=ps.id, version=v.number, restored=restored)
+        db.commit()
+        log.info("%s was put back after version %s failed: %s", pid, v.number, restored)
+        done += 1
+    return done
+
+
 def _plain(e: Exception) -> str:
     """A failed publish in a sentence an integrator can act on, with nothing of the engine's internals."""
     text_ = str(e)
     if isinstance(e, ValueError) and "already answered by another phone system" in text_:
-        return "publish failed: a number is already in use on the engine by another organization (Photon has been told)"
+        return f"publish failed: a number is already in use on the engine by another organization ({settings.photon_told})"
     if isinstance(e, domains.AddError):
-        return "publish failed: the phone system's domain could not be added to the engine (Photon has been told)"
-    return "publish failed: the engine did not take the change (Photon has been told)"
+        return f"publish failed: the phone system's domain could not be added to the engine ({settings.photon_told})"
+    return f"publish failed: the engine did not take the change ({settings.photon_told})"
 
 
 def numbered(db: Session, ps: PhoneSystem, document: Mapping[str, Any]) -> Dict[str, Any]:
@@ -669,10 +785,16 @@ def recover_interrupted(db: Session, older_than_s: float = INTERRUPTED_AFTER_S, 
     return len(found)
 
 
+PUBLISH_PASS_S = 20 * 60           # no new version is begun after this long: the rest waits for the worker's next pass, seconds later
+
+
 def publish_queued(db: Session, connect: Connect = connect) -> int:
-    """The worker's job: publish queued versions, oldest first (a phone system's versions in order)."""
-    done = 0
+    """The worker's job: publish queued versions, oldest first (a phone system's versions in order). A long queue (every phone system published again
+    after a release) goes in passes, so the job never nears the limit past which the worker ends itself (app/worker.py LIMIT_S), in the middle of one."""
+    done, started = 0, time.monotonic()
     for vid in db.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state == "queued").order_by(PhoneSystemVersion.created_at)).scalars().all():
+        if done and time.monotonic() - started > PUBLISH_PASS_S:
+            break
         v = db.get(PhoneSystemVersion, vid)
         tenant = db.get(Tenant, v.tenant_id)
         if tenant is None or tenant.status != "active":
@@ -702,10 +824,28 @@ def _standard_apps() -> List[str]:
     return sorted({d["row"]["app_uuid"] for v in defaults.CONTRACTS for d in defaults.contract_for(v)["dialplans"]})
 
 
-def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[str] = (), domain_name: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+def _as_written(h: Mapping[str, Any], w: Mapping[str, Any], digest: str) -> bool:
+    """Whether the engine's row `h` is still what the last publish wrote (`digest`, its fingerprint in the manifest). The build `w` made now lends the
+    types a database read loses, column by column; a column that differs is tried as the builder would have written it."""
+    def typed(v: Any) -> Any:
+        if isinstance(v, Decimal) and v == int(v):
+            return int(v)
+        return v if v is None or isinstance(v, (bool, int, str)) else str(v)
+    same = {c: v for c, v in w.items() if c in fusionpbx.AUDIT or isinstance(v, fusionpbx.Secret) or norm(h.get(c)) == norm(v)}
+    other = {c: typed(h.get(c)) for c in w if c not in same}
+    switches = {c: norm(v) for c, v in other.items()}               # (FusionPBX's text switches: "true" was written as a boolean)
+    return digest in (fusionpbx.row_hash({**same, **other}), fusionpbx.row_hash({**same, **switches}))
+
+
+def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[str] = (), domain_name: Optional[str] = None,
+            written: Optional[Mapping[str, str]] = None) -> Dict[str, List[Dict[str, Any]]]:
     """What differs on the engine from a build: PhotonVox's columns of each row it wrote (changed, or the row missing), the switched-off features,
     the domain itself (its row missing, renamed or switched off, given its name), and rows added by hand (listed, never touched). `known`:
-    "table:id" of rows that are not PhotonVox's but are not news either (a taken-over domain's hand-built rows, watched by their hashes)."""
+    "table:id" of rows that are not PhotonVox's but are not news either (a taken-over domain's hand-built rows, watched by their hashes).
+    `written`: what the last publish wrote ("table:id" -> fingerprint, the manifest). A row that is still exactly that, or that it never wrote, was
+    not changed by anybody: this PhotonVox builds it differently than the one that published it. Those are `waiting` for the next publish, never
+    a hand edit (reviewed 2026-12-23: after a release every customer read that someone had changed their phone system by hand)."""
+    waiting: List[Dict[str, Any]] = []
     changed: List[Dict[str, Any]] = []
     missing: List[Dict[str, Any]] = []
     extra: List[Dict[str, Any]] = []
@@ -726,12 +866,13 @@ def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[s
         have = {str(r[fusionpbx.KEYS[table]]): r for r in rows}
         for key, w in want.items():
             h = have.get(key)
+            before = (written or {}).get(f"{table}:{key}")
             if h is None:
-                missing.append({"table": table, "uuid": key})
+                (waiting if written is not None and before is None else missing).append({"table": table, "uuid": key})
                 continue
             diff = [c for c in cols if c in w and not isinstance(w.get(c), fusionpbx.Secret) and norm(h[c]) != norm(w.get(c))]
             if diff:
-                changed.append({"table": table, "uuid": key, "columns": diff})
+                (waiting if before is not None and _as_written(h, w, before) else changed).append({"table": table, "uuid": key, "columns": diff})
     # FusionPBX's EXCLUDED dial plans (app/engine/defaults.py: listen-in, and the six left out until Connor decides) are not standard here
     # unless the document switches them (a domain added before they were left out): one in the domain otherwise was added by hand, or by
     # `upgrade.php --defaults`, and is listed.
@@ -747,7 +888,7 @@ def compare(conn: Any, b: fusionpbx.Build, domain_uuid: str, known: Collection[s
                               {"d": domain_uuid, "a": app_uuid}):
             if bool(r.dialplan_enabled) != enabled:
                 changed.append({"table": "v_dialplans", "uuid": str(r.dialplan_uuid), "columns": ["dialplan_enabled"], "name": r.dialplan_name})
-    return {"changed": changed, "missing": missing, "extra": extra}
+    return {"changed": changed, "missing": missing, "extra": extra, **({"waiting": waiting} if waiting else {})}
 
 
 def watch_extras(conn: Any, extras: Mapping[str, str], domain_uuid: str) -> List[Dict[str, Any]]:
@@ -878,7 +1019,9 @@ def watch_outside(conn: Any, baseline: Mapping[str, str], domain_uuid: str) -> L
 def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dict[str, Any]:
     """Compare the engine with the running version and record it on the phone system; a change or a missing row marks it "changed" (and, for
     a taken-over domain, a hand-built row changed or removed, or a global dial plan or a recording changed since its baseline; and a standard
-    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change."""
+    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change; nor is what
+    this PhotonVox would write differently than the one that published (`waiting`: the next publish brings it). A phone system whose last publish
+    failed is compared too and stays "failed": what was found is in `drift`."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
     instance = db.get(PbxInstance, ps.instance_id)
     plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance, enforce_gate=False, running=v))
@@ -886,7 +1029,10 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
     eng, _agent = connect(instance)
     try:
         with eng.connect() as conn:
-            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name)
+            # (what is recorded as written is the running version's only when the last publish went through: one that was cut off after its write left its
+            # own rows there, and those are not waiting, they are what is wrong)
+            written = {f"{m['table']}:{m['uuid']}": m["hash"] for m in manifest(db, ps)} if ps.status in ("ready", "changed") else None
+            found = compare(conn, b, str(ps.domain_uuid), known_rows(ps.adoption), ps.domain_name, written)
             if ps.adoption and ps.adoption.get("extras"):
                 found["hand_built_changed"] = watch_extras(conn, ps.adoption["extras"], str(ps.domain_uuid))
             if ps.adoption and ps.adoption.get("outside"):
@@ -905,15 +1051,23 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
 
 
 def check_all_drift(db: Session, connect: Connect = connect) -> int:
-    """Check every running phone system; returns how many were checked. One that fails (its engine down, a version that no longer compiles) is
-    logged and skipped, never allowed to stop the checks of the phone systems after it."""
+    """Check every running phone system, one whose last publish failed included (December audit VOX-A-3: hand edits there, 911's route among
+    them, went unseen until the next good publish); returns how many were checked. One that fails (its engine down, a version that no longer compiles) is
+    logged and skipped, never allowed to stop the checks of the phone systems after it. An engine whose database cannot be reached is tried
+    once a round."""
     n = 0
-    for ps in db.execute(select(PhoneSystem).where(PhoneSystem.status.in_(("ready", "changed")))).scalars().all():
-        pid = ps.id
+    silent = set()
+    for ps in db.execute(select(PhoneSystem).where(PhoneSystem.status.in_(("ready", "changed", "failed")),
+                                                   PhoneSystem.published_version.is_not(None))).scalars().all():
+        pid, engine_id = ps.id, ps.instance_id
+        if engine_id in silent:
+            continue
         try:
             check_drift(db, ps, connect)
             n += 1
         except Exception as e:  # noqa: BLE001 - one phone system's failure must not skip the others
             db.rollback()
             log.warning("drift check of %s failed: %s: %s", pid, type(e).__name__, e)
+            if isinstance(e, OperationalError):
+                silent.add(engine_id)
     return n

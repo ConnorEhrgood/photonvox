@@ -185,6 +185,7 @@ def test_a_users_caller_id_that_is_a_telnyx_number_counts_as_a_911_number_too(al
         ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == uuid.UUID(o.world.a))).scalar_one()
         document = dict(doc_a(o.world))
         document["users"] = {**document["users"], "pastor": {**document["users"]["pastor"], "caller_id": "+17245550177"}}
+        document["numbers"] = {**document.get("numbers", {}), "+17245550177": {"site": document["users"]["pastor"]["site"], "open": {"user": "pastor"}}}
         s.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id).values(document=document))
         s.commit()
     o.run(0, 30)

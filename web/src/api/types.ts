@@ -168,6 +168,8 @@ export interface EmergencyAddress { street: string; unit: string; city: string; 
 export interface EmergencyState {
   locations: { id: string; site_id: string; key: string; address: EmergencyAddress; status: 'pending' | 'validated' | 'rejected'; note: string }[]
   numbers: { number: string; status: 'unconfirmed' | 'requested' | 'confirmed'; location_id: string | null; confirmed_at: string | null }[]
+  /** Published numbers PhotonVox doesn't compare with the carrier (a phone system taken over in place). Absent from an older server. */
+  not_checked?: { number: string; site_id: string; location_id: string | null }[]
   requests: { id: string; status: string; items: { number: string; action: string }[]; reference: string; sent_at: string | null }[]
 }
 
@@ -257,6 +259,8 @@ export interface EnrollBody {
   app_version: string
   label: string
   proof: { t: number; sig: string }
+  /** The version of the 911 notice the person confirmed (src/calling/notice911.ts); an older server ignores it. */
+  emergency_notice?: string
 }
 
 /** PUT …/phone-system/users/{user}/link: the body (LinkIn). */
@@ -294,6 +298,10 @@ export interface AppDevice {
   key_hint: string
   /** How the device is woken for a call: 'fcm' (an Android phone with a push token, never shown) or 'none' (A3, docs/A3-PUSH.md). */
   wake: 'none' | 'fcm'
+  /** Since when the gateway cannot wake it by push, or null; and what the phone last said keeps it from ringing (null: it never said). Both absent
+   *  from an older server. `components/RingHealth.tsx` has the words. */
+  unwakeable_at?: string | null
+  ring?: RingCheck | null
   push_updated_at: string | null
   created_at: string
   last_seen_at: string | null
@@ -301,6 +309,9 @@ export interface AppDevice {
   revoked_at: string | null
   revoked_reason: '' | 'signed_out' | 'revoked' | 'user_removed' | 'person_removed' | 'access_removed' | 'link_removed' | 'org_removed' | 'idle'
 }
+
+/** What a phone last said keeps it from ringing (its codes: contract/calling/v1 README `ring_check`; [] when nothing does), and when. */
+export interface RingCheck { problems: string[]; checked_at: string }
 
 /** One of your devices, in every organization, newest first (GET /me/devices → {devices}, signed-out ones too). Only devices enrolled with
  *  PhotonID are anyone's: a paired device has no person. `organization` is null once you no longer see the organization. */

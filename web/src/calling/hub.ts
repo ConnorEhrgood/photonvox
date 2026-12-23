@@ -252,8 +252,9 @@ export class Hub {
    * while a call is still up on the line here (an emergency call outlives a sign-out, D15): setting up again would drop its session.
    * One setup per line in this browser at a time (Web Lock `photonvox-enroll:<slot>`): a tab whose line another tab is setting up now is
    * told so, and a device another tab has set up meanwhile is taken up here instead of enrolling a second one.
+   * `notice`: the version of the 911 notice the person just confirmed (notice911.ts), kept by vox-api with the new device.
    */
-  async enroll(slot: string): Promise<void> {
+  async enroll(slot: string, notice?: string): Promise<void> {
     const s = this.sessions.get(slot)
     const api = this.api
     if (s === undefined || api === undefined || s.fixed === 'enrolling' || s.calls.length > 0) return
@@ -271,13 +272,13 @@ export class Hub {
       return this.changed()
     }
     try {
-      await this.setUp(s, api, old)
+      await this.setUp(s, api, old, notice)
     } finally {
       setup.release()
     }
   }
 
-  private async setUp(s: Session, api: Api, old: string | undefined): Promise<void> {
+  private async setUp(s: Session, api: Api, old: string | undefined, notice: string | undefined): Promise<void> {
     let stored: DeviceRecord<unknown> | undefined
     try {
       stored = await this.deps.store.get(s.slot)
@@ -304,7 +305,7 @@ export class Hub {
       const label = this.deps.browser.label
       const body: EnrollBody = {
         user_key: s.line.user, public_key: base64url(signer.publicKeySpki()), key_alg: 'ES256', platform: 'browser', model: label,
-        app_version: VERSION, label, proof,
+        app_version: VERSION, label, proof, ...(notice === undefined ? {} : { emergency_notice: notice }),
       }
       enrolled = await api.post<Enrolled>(`/tenants/${s.tenantId}/me/devices`, body)
       const record: DeviceRecord<unknown> = { device_id: enrolled.device_id, gateway_url: enrolled.gateway_url, keys, created_at: new Date(this.deps.clock.now()).toISOString() }

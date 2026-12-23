@@ -97,13 +97,24 @@ def test_an_unreachable_agent_or_engine_fails_in_seconds(monkeypatch):
     from app.models import PbxInstance
     # The sealed URL below needs a key; a unit run has no SECRETS_KEY in its environment (the API suite's container does).
     monkeypatch.setattr(settings, "secrets_key", "dGVzdC1zZWNyZXRzLWtleS1mb3ItcGhvdG9udm94LTA=")
-    t = HttpAgent("http://10.2.1.21:8780", "s" * 40).client.timeout
-    assert t.connect == 10 and t.read == 310
+    a = HttpAgent("http://10.2.1.21:8780", "s" * 40)
+    limits = {}
+    monkeypatch.setattr(a.client, "request", lambda method, url, **kw: limits.update({url.rsplit("8780", 1)[1]: kw.get("timeout", a.client.timeout)})
+                        or httpx.Response(200, json={"found": None}))
+    a.backup("x"), a.domain_add("d"), a.domain_remove("d"), a.status(), a.live("d"), a.clear_cache(["k"]), a.check("route", "1", "d", "u", "t")
+    # what takes minutes is given minutes; everything else ends in a minute and a half (December audit VOX-A-5: 310 s each)
+    assert {p for p, t in limits.items() if t.read == 310} == {"/v1/backup", "/v1/domain/add", "/v1/domain/remove"}
+    assert {p for p, t in limits.items() if t.read == 90} == {"/v1/status", "/v1/live", "/v1/cache/delete", "/v1/check"}
+    assert all(t.connect == 10 for t in limits.values())
     seen = {}
     monkeypatch.setattr(sqlalchemy, "create_engine", lambda url, **kw: seen.update(kw) or "engine")
+    monkeypatch.setattr(service, "_guard", lambda eng, key, slot, wait_s, hold_s: seen.update(slot=slot, hold_s=hold_s) or eng)
     i = PbxInstance(database_url_sealed=crypto.seal("postgresql+psycopg://u:p@engine/fusionpbx"), agent={"kind": "none"}, agent_secret_sealed="")
     assert service.connect(i)[0] == "engine"
-    assert seen["connect_args"]["connect_timeout"] == 10 and "lock_timeout=5s" in seen["connect_args"]["options"]
+    args = seen["connect_args"]
+    assert args["connect_timeout"] == 10 and "lock_timeout=5s" in args["options"]
+    # a link that drops ends a wait in half a minute, and no connection is held for longer than adding a domain takes
+    assert (args["keepalives"], args["keepalives_idle"], args["tcp_user_timeout"], seen["slot"]) == (1, 10, 30000, None) and 620 < seen["hold_s"] <= 900
 
 
 # ---- the monitor's client and connections (docs/STEP5-PLAN.md §3.2, WP3) ----
@@ -119,6 +130,15 @@ def test_status_is_part_of_what_every_agent_answers():
             read()
         assert isinstance(e.value, RuntimeError) and type(e.value).__name__ == "NoAgentError"     # what instance_health.error stores
     NoAgent().clear_cache([])                                                                        # nothing to clear is fine
+
+
+def test_a_client_that_is_given_keeps_its_own_limits():
+    """The monitor's: ten seconds, whatever is asked."""
+    seen = []
+    a = HttpAgent("http://engine:8780", "s" * 40, httpx.Client(timeout=7, transport=httpx.MockTransport(
+        lambda r: seen.append(r.extensions["timeout"]["read"]) or httpx.Response(200, json={}))))
+    a.backup("x"), a.status()
+    assert seen == [7, 7]
 
 
 def test_an_agents_refusal_carries_its_code_and_reason():

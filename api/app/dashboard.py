@@ -25,7 +25,8 @@ from app.document.model import PhoneSystem as Document, ToGroup, ToMenu, ToUser,
 log = logging.getLogger("photonvox.dashboard")
 
 HISTORY_DAYS = 35
-EMERGENCY = re.compile(r"^[89]?(911|933)$")
+HISTORY_ROWS_MAX = 50_000        # the newest call records a page reads: a runaway caller's million rows never fill the API's memory
+EMERGENCY = re.compile(r"^(?:\*67)?[89]?(911|933)$")          # as dialed: behind an outside line's 8 or 9, and behind *67 (hide my number) too
 MISSED = {"missed", "cancelled", "no_answer", "busy"}
 # Hang-up causes that say the carrier's side did not take the call (not a block of ours, not the called party's answer)
 TRUNK_TROUBLE = {"NORMAL_TEMPORARY_FAILURE", "NETWORK_OUT_OF_ORDER", "DESTINATION_OUT_OF_ORDER", "RECOVERY_ON_TIMER_EXPIRE", "GATEWAY_DOWN",
@@ -50,8 +51,10 @@ def gather(eng: Any, agent: Any, domain_name: str, domain_uuid: str, now: dateti
     try:
         with eng.connect() as c:
             raw.calls = [dict(r) for r in c.execute(text(
-                f"select {CDR_COLUMNS} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a'"),
-                {"d": domain_uuid, "s": since}).mappings()]
+                f"select {CDR_COLUMNS} from v_xml_cdr where domain_uuid = :d and start_epoch >= :s and coalesce(leg, 'a') = 'a' "
+                "order by start_epoch desc limit :n"), {"d": domain_uuid, "s": since, "n": HISTORY_ROWS_MAX}).mappings()]
+            if len(raw.calls) == HISTORY_ROWS_MAX:
+                log.warning("dashboard: %s has more than %d call records in %d days: the oldest are left out", domain_name, HISTORY_ROWS_MAX, HISTORY_DAYS)
             raw.extensions = {r["u"]: r["e"] for r in c.execute(text(
                 "select extension_uuid::text as u, extension as e from v_extensions where domain_uuid = :d"), {"d": domain_uuid}).mappings()}
     except Exception as e:  # noqa: BLE001 - the page shows what it has
@@ -165,7 +168,13 @@ def is_voicemail(r: Mapping[str, Any]) -> bool:
 
 
 def is_emergency(r: Mapping[str, Any]) -> bool:
-    return kind_of(r) == "outbound" and bool(EMERGENCY.match(re.sub(r"[^0-9]", "", r.get("destination_number") or r.get("caller_destination") or "")))
+    return kind_of(r) == "outbound" and emergency_code(r.get("destination_number") or r.get("caller_destination")) is not None
+
+
+def emergency_code(dialed: Optional[str]) -> Optional[str]:
+    """911 or 933 when these digits are an emergency call, however they were dialed; else None."""
+    m = EMERGENCY.match(re.sub(r"[^0-9*]", "", dialed or ""))
+    return m.group(1) if m else None
 
 
 def _int(v: Any) -> int:
@@ -394,8 +403,12 @@ def _trunk(live: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
                  + (f"Photon was told at {told.strftime('%Y-%m-%dT%H:%M:%SZ')}." if told else "Photon is checking."))
     elif live is None:
         state, words = "unknown", "Calls in and out worked at the last call; the live view of the lines isn't available yet."
-    else:
+    elif (max(last_in, last_out) >= int((now - timedelta(days=1)).timestamp())
+          or any(c.get("gateway") and c.get("callstate") == "ACTIVE" for c in live.get("channels") or [])
+          or any(g.get("reach") == "up" or (g.get("state") or "").upper() == "REGED" for g in gws)):
         state, words = "ok", "Calls in and out are working."
+    else:       # FreeSWITCH calls a trunk that signs in by address up whether its carrier is there or not: without a call nobody knows
+        state, words = "ok", "No trouble seen, but no outside call has gone through in the last day."
     return {"state": state, "words": words, "gateways": len(gws), "last_in": iso(last_in), "last_out": iso(last_out),
             "told": told.strftime("%Y-%m-%dT%H:%M:%SZ") if told and state == "trouble" else None}
 

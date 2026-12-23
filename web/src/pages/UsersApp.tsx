@@ -11,6 +11,7 @@ import type { LinkBody, Linked, LinkRow, Links, NewPairingCode, PairingCode, Sco
 import { useCalling } from '../calling/CallingProvider'
 import { CODES_TOO_MANY, NO_PAIRING } from '../calling/copy'
 import { QrCode } from '../components/QrCode'
+import { RingHealth } from '../components/RingHealth'
 import { ErrorText, Modal, StatusBadge } from '../components/ui'
 import { ago } from '../lib/format'
 import { useLoad, type Loaded } from '../lib/useLoad'
@@ -156,7 +157,7 @@ export function AppModal({ admin, base, row, pairable, onClose }: { admin: AppAd
           <ul className="pv-plain">
             {devices.map((d) => (
               <li key={d.id} className="pv-app-device">
-                <span><strong>{d.label || d.model || d.platform}</strong> <span className="ph-hint">{d.person_name ? `${d.person_name} · ` : ''}{d.enrolled_via === 'pairing' ? 'paired' : 'signed in'} · {d.last_seen_at ? `used ${ago(d.last_seen_at)}` : 'not used yet'}</span></span>
+                <span><strong>{d.label || d.model || d.platform}</strong> <span className="ph-hint">{d.person_name ? `${d.person_name} · ` : ''}{d.enrolled_via === 'pairing' ? 'paired' : 'signed in'} · {d.last_seen_at ? `used ${ago(d.last_seen_at)}` : 'not used yet'}</span><RingHealth d={d} /></span>
                 <button className="ph-btn ph-btn-secondary ph-btn-sm" disabled={busy} onClick={() => void run(() => api.del(`${base}/devices/${d.id}`))}>Sign out</button>
               </li>
             ))}

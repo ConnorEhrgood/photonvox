@@ -49,7 +49,7 @@ def test_staff_see_the_state_the_detail_the_location_and_the_address():
 def test_customers_read_each_state_in_plain_words_and_never_an_id():
     assert e911.customer_view(row(), A) == {"state": "registered", "text": "911 is set up for this number at 57 East Chestnut Street, Washington, PA 15301."}
     assert e911.customer_view(row("provisioning"), A)["state"] == "in_progress"
-    assert e911.customer_view(row("failed"), A) == {"state": "needs_attention", "text": "911 for this number needs attention. Photon has been told."}
+    assert e911.customer_view(row("failed"), A) == {"state": "needs_attention", "text": "911 for this number needs attention. Contact Photon."}
     assert e911.customer_view(row(), {**A, "zip": "15302"})["state"] == "needs_attention"      # stale
     none = e911.customer_view(row("none"), None)
     assert none["state"] == "not_set_up" and "Photon staff do this" in none["text"]

@@ -4,17 +4,19 @@ previous version back, hand edits found, and each number's 911 address sent to t
 proven with calls on the staging engine (engine/staging/prove-publish.sh)."""
 from __future__ import annotations
 
+import io
 import re
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
 
-from app import crypto, emergency
+from app import crypto, emergency, manage
 from app.config import settings
 from app.db import SystemSession
 from app.engine import fusionpbx, service
-from app.models import CarrierRequest, EmergencyNumber, EngineObject, EngineSecret, PhoneSystem, PhoneSystemVersion
+from app.models import AuditLog, CarrierRequest, EmergencyNumber, EngineObject, EngineSecret, PhoneSystem, PhoneSystemVersion
 from tests.api import fpbx
 from tests.api.conftest import auth
 
@@ -197,7 +199,7 @@ def test_publish_writes_checks_and_records_it(client, world, built, connect, age
     ps = ps_row(world)
     assert ps.status == "ready" and ps.published_version == 1
     v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
-    assert v["state"] == "ready" and v["checks"]["passed"] == v["checks"]["total"] == 4 and v["checks"]["failed"] == []   # 1 number, premium; 911 and 933 read
+    assert v["state"] == "ready" and v["checks"]["passed"] == v["checks"]["total"] == 8 and v["checks"]["failed"] == []   # 1 number, premium; 911 and 933 read, alone and behind 8 and 9
     assert agent.calls[:2] == ["backup", "add"]                    # the domain added, guarded, before anything else
     with SystemSession() as s:
         objs = s.execute(select(EngineObject).where(EngineObject.phone_system_id == ps.id)).scalars().all()
@@ -218,7 +220,7 @@ def test_a_failed_check_puts_the_previous_version_back(client, world, built, con
     agent.answers["19005550100"] = "national htc"    # a premium number would leave instead of being blocked
     run(connect)
     v2, v1 = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()
-    assert v2["state"] == "failed" and "1 of 4 checks failed" in v2["error"] and "version 1 restored" in v2["error"]
+    assert v2["state"] == "failed" and "1 of 8 checks failed" in v2["error"] and "version 1 restored" in v2["error"]
     assert v2["checks"]["failed"] == [{"kind": "route", "number": "19005550100", "expected": ["blocked premium"], "got": "national htc"}]
     assert v1["state"] == "ready"
     ps = ps_row(world)
@@ -413,6 +415,98 @@ def test_a_number_moved_to_another_address_or_given_up_makes_a_new_request(clien
     assert [(n["number"], n["status"]) for n in e["numbers"]] == [(MAIN, "confirmed")]       # the removed number is forgotten
 
 
+def manage_(*a):
+    import io
+    import json
+    from app import manage
+    out = io.StringIO()
+    rc = manage.main(list(a), io.StringIO(), out, lambda i: (_ for _ in ()).throw(AssertionError("no engine")))
+    return rc, json.loads(out.getvalue())
+
+
+def test_a_number_the_carrier_never_confirmed_is_not_first_used_for_911_in_production(client, world, built, connect, monkeypatch):
+    """December audit VOX-A-7: an HTC number was published with nobody having told HTC where it is."""
+    base = f"/tenants/{world.a}/phone-system"
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []                       # off outside production
+    monkeypatch.setattr(settings, "environment", "production")
+    [p] = client.get(base, headers=auth("tech")).json()["problems"]
+    assert (p["path"], p["code"]) == (f"sites.{world.a1}.emergency_number", "e911_unconfirmed") and f"{MAIN} can't be used for 911 yet" in p["message"]
+    r = client.post(f"{base}/publish", headers=auth("tech"))
+    assert r.status_code == 422 and [x["code"] for x in r.json()["detail"]["problems"]] == ["e911_unconfirmed"]
+    monkeypatch.setattr(settings, "e911_confirm_first", False)                                    # staff's override for the installation
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []
+    monkeypatch.setattr(settings, "e911_confirm_first", None)
+    # Staff record that the carrier confirmed it: published, asking the carrier nothing.
+    note = "HTC, Dana, by email 2026-12-23"
+    for bad, why in (((world.b, MAIN, world.b1, "main", note), "not the organization's"), ((world.a, "+17245559999", world.a1, "main", note), "not the organization's"),
+                     ((world.a, MAIN, world.a1, "other", note), "no validated 911 address"), ((world.a, MAIN, world.a1, "main", " "), "the note is empty")):
+        with pytest.raises(SystemExit, match=why):
+            manage_("confirm-911", *bad)
+    rc, out = manage_("confirm-911", world.a, MAIN, world.a1, "main", note)
+    assert rc == 0 and out["status"] == "confirmed" and out["address"]["street"] == "100 Main St"
+    with SystemSession() as s:
+        assert [a.detail["note"] for a in s.execute(select(AuditLog).where(AuditLog.action == "emergency_number.confirmed")).scalars()] == [note]
+    assert client.post(f"{base}/publish", headers=auth("tech")).status_code == 202
+    run(connect)
+    with SystemSession() as s:
+        assert s.execute(select(CarrierRequest)).first() is None and s.get(EmergencyNumber, MAIN).status == "confirmed"
+    # A second number, first as a user's own (911 shows it), is held back; as anything else it is not.
+    d = client.get(base, headers=auth("tech")).json()["draft"]
+    d["numbers"]["+17245550111"] = {"site": world.a1, "open": {"user": "u-ada-front"}}
+    assert client.put(f"{base}/draft", headers=auth("tech"), json={"document": d}).json()["problems"] == []
+    d["users"]["u-ada-front"]["caller_id"] = "+17245550111"
+    got = client.put(f"{base}/draft", headers=auth("tech"), json={"document": d}).json()["problems"]
+    assert [(x["path"], x["code"]) for x in got] == [("users.u-ada-front.caller_id", "e911_unconfirmed")]
+
+
+def test_a_number_already_used_for_911_is_published_again_and_undone_without_asking(client, world, built, connect, monkeypatch):
+    """What runs today is never held back by the new rule: a phone system published before it, and the way back to an earlier version."""
+    base = f"/tenants/{world.a}/phone-system"
+    client.post(f"{base}/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(base, headers=auth("tech")).json()["draft"]
+    d["numbers"]["+17245550111"] = {"site": world.a1, "open": {"user": "u-ada-front"}}
+    d["sites"][world.a1]["emergency_number"] = "+17245550111"
+    client.put(f"{base}/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{base}/publish", headers=auth("tech"))
+    run(connect)
+    with SystemSession() as s:
+        assert {n.status for n in s.execute(select(EmergencyNumber)).scalars()} == {"unconfirmed"}
+    with pytest.raises(SystemExit, match="a request to the carrier about this number is open"):
+        manage_("confirm-911", world.a, MAIN, world.a1, "main", "by phone")
+    monkeypatch.setattr(settings, "environment", "production")
+    assert client.get(base, headers=auth("tech")).json()["problems"] == []
+    assert client.post(f"{base}/versions/1/restore", headers=auth("tech")).status_code == 202          # its 911 number was used by version 1
+
+
+def test_a_version_from_before_a_rule_was_tightened_does_not_stop_the_page_or_a_publish(client, world, built, connect, monkeypatch):
+    """Reviewed 2026-12-23: every published version was read as today's document, so one that is not valid any more was a 500 on every page of it."""
+    ps = ps_row(world)
+    with SystemSession() as s:
+        s.add(PhoneSystemVersion(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=1, state="superseded",
+                                 document={"sites": {world.a1: {"emergency_number": MAIN, "a_key_long_gone": 1}}, "users": {"u": {}}}))
+        s.commit()
+    monkeypatch.setattr(settings, "environment", "production")
+    r = client.get(f"{built}/phone-system", headers=auth("tech"))
+    assert r.status_code == 200 and r.json()["problems"] == []                     # and it did use the number for 911
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
+
+
+def test_requests_that_cannot_be_sent_are_said_in_the_log_once_an_hour(client, world, built, connect, monkeypatch, caplog):
+    client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    monkeypatch.setattr(emergency, "_said", {})
+    t = [0.0]
+    with SystemSession() as s:
+        for at in (0.0, 15.0, 3599.0, 3600.0):
+            t[0] = at
+            assert emergency.send_open(s, clock=lambda: t[0]) == 0
+        assert caplog.text.count("1 911 address request(s) to the carrier are not sent: HTC_E911_EMAIL is not set") == 2
+        assert emergency.unsent(s) == 1
+        monkeypatch.setattr(settings, "htc_e911_email", "911@htc.test")
+        assert emergency.unsent(s) == 0
+
+
 def test_a_rejected_request_leaves_its_numbers_unconfirmed_and_staff_can_send_by_hand(client, world, built, connect):
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))
     run(connect)
@@ -470,6 +564,81 @@ def test_if_putting_the_previous_version_back_fails_too_it_says_so(client, world
     assert v["state"] == "failed" and "putting the previous version back failed too" in v["error"]
 
 
+def test_a_put_back_that_failed_is_tried_again_with_a_growing_wait_until_it_works(client, world, built, connect, agent, eng):
+    """December audit VOX-A-3: nothing tried again, so the engine kept half a version until someone published."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-ben-office"]["name"] = "Ben Renamed"
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = agent.calls.count("cache") + 1            # the publish's clear goes, every one after it fails
+    run(connect)
+    due = ps_row(world).put_back
+    t0 = datetime.fromisoformat(due["since"])
+    assert due["version"] == 2 and due["tries"] == 0 and datetime.fromisoformat(due["next_at"]) - t0 < timedelta(seconds=61)
+
+    def retry(seconds):
+        with SystemSession() as s:
+            return service.retry_put_backs(s, connect, t0 + timedelta(seconds=seconds))
+    before = len(agent.calls)
+    assert retry(30) == 0 and len(agent.calls) == before                 # not yet
+    assert retry(70) == 0 and ps_row(world).put_back["tries"] == 1        # tried: the engine still fails; the next in two minutes
+    assert retry(180) == 0 and ps_row(world).put_back["tries"] == 1
+    assert retry(200) == 0 and ps_row(world).put_back["tries"] == 2
+    agent.fail_cache_after = None
+    assert retry(200 + 230) == 0 and retry(200 + 250) == 1
+    ps = ps_row(world)
+    assert ps.put_back is None and ps.status == "failed" and ps.published_version == 1
+    v2 = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v2["error"].endswith("; version 1 restored") and "failed too" not in v2["error"]
+    with eng.connect() as c:
+        assert c.execute(text("select effective_caller_id_name from v_extensions where extension = '101'")).scalar() == "Ben Office"
+    with SystemSession() as s:
+        assert [a.detail["restored"] for a in s.execute(select(AuditLog).where(AuditLog.action == "phone_system.put_back")).scalars()] == ["version 1 restored"]
+        assert service.check_drift(s, s.get(PhoneSystem, ps.id), connect)["changed"] == []
+    assert retry(10_000) == 0
+
+
+def test_a_put_back_stops_after_a_day_and_gives_way_to_a_newer_version(client, world, built, connect, agent):
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = 1
+    run(connect)                                                          # a first publish: nothing before it, so what it wrote is to be removed
+    t0 = datetime.fromisoformat(ps_row(world).put_back["since"])
+    agent.answers.clear()
+    agent.fail_cache_after = None
+    calls = len(agent.calls)
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(days=1, seconds=1)) == 0 and len(agent.calls) == calls
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))    # queued: its publish settles it, and says so
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(hours=1)) == 0 and len(agent.calls) == calls
+    run(connect)
+    ps = ps_row(world)
+    assert ps.status == "ready" and ps.put_back is None
+
+
+def test_a_phone_system_taken_off_its_engine_is_not_put_back_there(client, world, built, connect, agent, eng):
+    """Reviewed 2026-12-23: the worker's next try wrote the version before back onto the engine, minutes after `manage unpublish` had removed it."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = agent.calls.count("cache") + 1
+    run(connect)
+    ps = ps_row(world)
+    t0 = datetime.fromisoformat(ps.put_back["since"])
+    agent.fail_cache_after = None
+    assert manage.main(["unpublish", world.a, ps.domain_name], out=io.StringIO(), connect=connect) == 0
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(hours=1)) == 0
+    with eng.connect() as c:
+        assert c.execute(text("select count(*) from v_extensions where domain_uuid = :d"), {"d": str(ps.domain_uuid)}).scalar() == 0
+    assert ps_row(world).put_back is None
+
+
 def test_an_organization_without_a_phone_system_is_told_so(client, world):
     r = client.get(f"/tenants/{world.b}/phone-system", headers=auth("b-owner"))
     assert r.status_code == 404 and r.json()["detail"]["code"] == "no_phone_system"
@@ -481,6 +650,46 @@ def test_the_worker_publishes_queued_versions(client, world, built, connect):
     state = {}
     worker.engine_jobs(state, 0.0, connect)
     assert ps_row(world).status == "ready" and "drift" in state
+
+
+def test_a_long_queue_is_published_in_passes(client, world, built, connect, monkeypatch):
+    """Reviewed 2026-12-23: every queued version was one job, and the worker ends itself when one job has run for an hour."""
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        for note in ("one", "two"):
+            service.queue(s, ps, ps.draft, None, "test", note)
+            s.flush()
+        s.commit()
+    monkeypatch.setattr(service, "PUBLISH_PASS_S", -1)
+    assert [run(connect), run(connect), run(connect)] == [1, 1, 0]
+    assert ps_row(world).published_version == 2
+
+
+def test_the_worker_tries_a_put_back_again(client, world, built, connect, agent):
+    from app import worker
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = 1
+    worker.engine_jobs({}, 0.0, connect)
+    assert ps_row(world).put_back["tries"] == 0
+    agent.fail_cache_after = None
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        ps.put_back = {**ps.put_back, "next_at": ps.put_back["since"]}
+        s.commit()
+    worker.engine_jobs({}, 0.0, connect)
+    assert ps_row(world).put_back is None
+
+
+def test_a_failures_sentence_says_photon_was_told_only_when_it_is(monkeypatch):
+    """December audit VOX-A-3: customers read "Photon has been told" while alerts were off and nobody was."""
+    from app.gdms import errors
+    for mode, address, words in (("off", "ops@photon.test", "contact Photon"), ("staff", "", "contact Photon"), ("staff", "ops@photon.test", "Photon has been told"),
+                                 ("on", "ops@photon.test", "Photon has been told")):
+        monkeypatch.setattr(settings, "monitor_alerts", mode)
+        monkeypatch.setattr(settings, "ops_alert_email", address)
+        assert service._plain(RuntimeError("x")) == f"publish failed: the engine did not take the change ({words})"
+        assert errors.plain(1) == f"GDMS refused the change ({words})." and errors.plain(40003) == f"GDMS refused PhotonVox's signature ({words})."
 
 
 def test_an_instance_is_reached_through_its_sealed_login_and_its_agent(client, world, built):
@@ -514,6 +723,47 @@ def test_drift_on_a_failed_phone_system_is_recorded_without_changing_its_state(c
         s.commit()
         got = service.check_drift(s, s.get(PhoneSystem, ps.id), connect)
     assert got["changed"] == [] and ps_row(world).status == "failed"
+
+
+def test_a_phone_system_whose_last_publish_failed_is_still_checked_for_hand_edits(client, world, built, connect, agent, eng):
+    """December audit VOX-A-3: the check looked at "ready" and "changed" only, so an edit by hand after a failed publish went unseen."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    with SystemSession() as s:
+        assert service.check_all_drift(s, connect) == 0                   # nothing published yet: nothing to compare with
+    run(connect)
+    agent.answers["19005550100"] = None
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    assert ps_row(world).status == "failed" and ps_row(world).drift == {}
+    with eng.begin() as c:
+        c.execute(text("update v_extensions set emergency_caller_id_number = '+17245559999' where extension = '100'"))
+    with SystemSession() as s:
+        assert service.check_all_drift(s, connect) == 1
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["status"] == "failed" and got["drift"]["changed"] == 1
+
+
+def test_a_publish_cut_off_after_its_write_is_seen_as_the_wrong_version_on_the_engine(client, world, built, connect, agent, eng, monkeypatch):
+    """The worker was killed between the engine's write and the checks: the engine holds the new version whole, the running one is still the version before."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-ben-office"]["name"] = "Ben Renamed"
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+
+    def killed(*_a):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(service, "run_checks", killed)
+    with pytest.raises(KeyboardInterrupt):
+        run(connect)
+    with SystemSession() as s:
+        assert service.recover_interrupted(s, 0) == 1
+        found = service.check_drift(s, s.get(PhoneSystem, ps_row(world).id), connect)
+    assert found["version"] == 1 and "waiting" not in found
+    assert [c for c in found["changed"] if c["table"] == "v_extensions" and "effective_caller_id_name" in c["columns"]]
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["status"] == "failed" and got["drift"]["changed"] > 0
 
 
 def test_a_customers_call_flows_can_be_cloned_by_someone_who_sees_both(client, world, built):
@@ -687,6 +937,65 @@ def test_the_old_order_is_what_vox_agent_refused_in_production(client, world, bu
     assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "failed"
     assert "HTTP 400 domain_name: not a domain PhotonVox manages on this engine" in caplog.text
     assert "add" not in agent.calls and not any(isinstance(c, tuple) for c in agent.calls)
+
+
+def test_a_speech_service_that_is_down_refuses_the_publish_in_words_before_anything_is_queued_or_touched(client, world, built, connect, agent, eng, monkeypatch):
+    """December audit VOX-A-14: the whole version failed on the engine and was put back, with every other change in it."""
+    from app.models import SpeechAudio
+    from app.speech.google import SpeechError
+
+    class Down(FakeSpeech):
+        def synthesize(self, text, voice):
+            super().synthesize(text, voice)
+            raise SpeechError("text-to-speech: HTTP 503")
+    down, up = Down(), FakeSpeech()
+    client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
+                json={"template": "front-desk-menu", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": USERS})
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 503 and r.json()["detail"] == {"code": "speech_unavailable", "detail": "Not published: a new greeting could not be spoken right "
+                                                             "now. Nothing on the phones was touched. Try again in a few minutes."}
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json() == [] and ps_row(world).status == "new"
+    # Queued while it worked, and the kept audio is gone when the worker comes to it (an operator's command queues without asking too).
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and len(up.spoken) == 1
+    with SystemSession() as s:
+        s.execute(text("delete from speech_audio"))
+        s.commit()
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    run(connect)
+    v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v["state"] == "failed" and v["error"].startswith("not publishable: a new greeting could not be spoken right now") and agent.calls == []
+    # Back: spoken when it is queued, and not again by the worker.
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready" and len(up.spoken) == 2
+    with SystemSession() as s:
+        assert len(s.execute(select(SpeechAudio)).scalars().all()) == 1
+    # While a greeting is spoken no database connection is held, and a publish queued meanwhile still comes first.
+    from app.db import engine
+    held = []
+
+    class Slow(FakeSpeech):
+        def synthesize(self, text, voice):
+            held.append(engine.pool.checkedout())
+            with SystemSession() as s:
+                service.queue(s, s.get(PhoneSystem, ps_row(world).id), ps_row(world).draft, None, "someone else")
+                s.commit()
+            return super().synthesize(text, voice)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["menus"]["main"]["greeting"] = "Thank you for calling. Press 1 for the office."
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    monkeypatch.setattr(service, "get_speech", lambda: Slow())
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "busy" and held == [0]
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    run(connect)
+    # Down again: nothing new to say, so nothing is asked of it.
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    n = len(down.spoken)
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and len(down.spoken) == n
 
 
 def test_without_a_provider_menus_publish_without_a_greeting(client, world, built, connect, eng):
@@ -920,7 +1229,7 @@ def test_numbers_and_carrier_requests_are_shown_only_for_the_sites_a_person_view
     main = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-admin-s1")).json()
     assert [n["number"] for n in main["numbers"]] == [MAIN] and [i["number"] for i in main["requests"][0]["items"]] == [MAIN]
     annex = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-admin-s2")).json()
-    assert annex == {"locations": [], "numbers": [], "requests": []}
+    assert annex == {"locations": [], "numbers": [], "requests": [], "not_checked": []}
 
 
 def test_a_version_left_publishing_by_a_stopped_process_is_recovered(client, world, built, connect):

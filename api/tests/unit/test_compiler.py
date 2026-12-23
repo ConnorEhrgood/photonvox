@@ -70,6 +70,17 @@ def test_a_911_call_shows_the_sites_emergency_number_even_for_a_user_who_shows_a
     assert route(plan(), "emergency")["caller_id"] == "emergency_caller_id_number"
 
 
+def test_911_shows_a_users_own_number_only_when_it_belongs_to_their_own_site():
+    """December audit VOX-B-13: a number is registered at the 911 address of its own site, so another site's would send help to that site."""
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-ada"]["caller_id"] = "+17245550123"               # a number of her own site
+    d["users"]["u-ben"]["caller_id"] = "+17245550110"               # the annex's, and he sits in the main office
+    d["users"]["u-cy"]["caller_id"] = "+17245550100"                # the main office's, and he sits in the annex
+    exts = {x.get("user"): x for x in plan(d)["extensions"]}
+    assert [(exts[u]["caller_id_number"], exts[u]["emergency_caller_id_number"]) for u in ("u-ada", "u-ben", "u-cy")] == [
+        ("+17245550123", "+17245550123"), ("+17245550110", "+17245550100"), ("+17245550100", "+17245550110")]      # what other calls show is unchanged
+
+
 def test_911_stays_when_every_outside_call_is_switched_off():
     d = copy.deepcopy(SAMPLE)
     d["calling"] = {"national": False, "toll_free": False, "international": [], "spend_limit_usd": 0}
@@ -83,7 +94,20 @@ def test_without_an_outside_prefix_anywhere_the_patterns_take_plain_digits_only(
     d = copy.deepcopy(SAMPLE)
     d["sites"][S1].pop("outside_prefix")
     p = plan(d)
-    assert routed(p, "911")[0] == "emergency" and routed(p, "9911") == (None, None)
+    assert routed(p, "917245550100") == (None, None) and routed(p, "9988") == (None, None) and routed(p, "17245550100")[0] == "national"
+    assert next(r["pattern"] for r in p["outbound_routes"] if r["key"] == "service") == "^(988|711|311)$"
+
+
+@pytest.mark.parametrize("prefix", [None, "8", "9"])
+def test_911_and_933_go_out_behind_an_8_or_a_9_at_every_site_and_never_hide_the_number(prefix):
+    """December audit VOX-B-5 and VOX-B-6: 9911 reached no route at a site without an outside-line prefix, and only the carrier's route canceled *67."""
+    d = copy.deepcopy(SAMPLE)
+    d["sites"][S1]["outside_prefix"] = prefix
+    p = plan(d)
+    for first in ("", "8", "9"):
+        assert routed(p, first + "911") == ("emergency", "911") and routed(p, first + "933") == ("emergency", "933")
+    assert [routed(p, n) for n in ("99911", "89911", "1911", "7911", "91911", "9112", "9912")] == [(None, None)] * 7
+    assert [r["key"] for r in p["outbound_routes"] if r.get("clear_privacy")] == ["emergency"]
 
 
 # ---- call classes ----

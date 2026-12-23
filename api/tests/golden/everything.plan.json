@@ -203,6 +203,7 @@
  "outbound_routes": [
   {
    "caller_id": "emergency_caller_id_number",
+   "clear_privacy": true,
    "gateways": [
     "htc"
    ],

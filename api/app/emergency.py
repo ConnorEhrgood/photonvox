@@ -2,7 +2,7 @@
 told about where each number is.
 
 After each publish, `sync_numbers` compares the numbers the organization holds (each at its site's validated emergency location) with what is
-registered, and turns any difference into one carrier request. `send_open` emails open requests to the carrier; `close` records the carrier's
+registered, and turns any difference into one carrier request (not for a phone system taken over in place: `not_checked` names its numbers). `send_open` emails open requests to the carrier; `close` records the carrier's
 answer, and the numbers follow it. A number is unconfirmed from the moment its address differs from what the carrier last confirmed.
 """
 from __future__ import annotations
@@ -13,16 +13,19 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import mail
 from app.carrier import PROVIDER_CARRIERS
 from app.config import settings
-from app.models import CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PhoneSystem, PhoneSystemCarrier, Tenant, utcnow
+from app.models import (CarrierRequest, EmergencyLocation, EmergencyNumber, HeldNumber, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion,
+                        Tenant, utcnow)
 
 log = logging.getLogger("photonvox.emergency")
 RETRY_FIRST_S, RETRY_MAX_S = 60.0, 3600.0
+SAY_EVERY_S = 3600.0           # with no address to send to, the log says so once an hour while requests wait
+_said: Dict[str, float] = {}
 # A request whose email failed waits before the next try, doubling up to an hour (per worker process; a restart tries again at once).
 _retry: Dict[uuid.UUID, Tuple[float, float]] = {}       # request id -> (next try, current wait)
 
@@ -103,6 +106,25 @@ def sync_numbers(db: Session, ps: PhoneSystem, document: Mapping[str, Any], carr
     return req
 
 
+def not_checked(db: Session, tenant_id: uuid.UUID) -> List[Dict[str, Any]]:
+    """The published numbers nothing here compares with the carrier: those with no 911 row. That is every number of a phone system taken over in
+    place (app/engine/service.py leaves its 911 records to Photon, by hand), so a move there reaches no carrier by itself. Read only: it asks
+    nothing and stores nothing; it says which numbers these are and the address PhotonVox has for each."""
+    ps = db.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tenant_id)).scalar_one_or_none()
+    document = db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id,
+                                                                    PhoneSystemVersion.number == ps.published_version)).scalar_one_or_none() if ps else None
+    if not document:
+        return []
+    checked = set(db.execute(select(EmergencyNumber.number).where(EmergencyNumber.tenant_id == tenant_id)).scalars())
+    locs = {(str(loc.site_id), loc.key): loc.id for loc in db.execute(select(EmergencyLocation).where(EmergencyLocation.tenant_id == tenant_id)).scalars()}
+    out = []
+    for number, n in sorted(document.get("numbers", {}).items()):
+        if number not in checked:
+            loc = locs.get((n["site"], document["sites"][n["site"]]["emergency_location"]))
+            out.append({"number": number, "site_id": n["site"], "location_id": str(loc) if loc else None})
+    return out
+
+
 def _mirror(row: EmergencyNumber, h: HeldNumber, loc: Optional[EmergencyLocation], on_carrier: bool) -> None:
     """The mirror row of a carrier-with-an-API number: `confirmed` only when the phone system has the carrier's override AND the number is registered at
     the address the site has now (a hash of it) and in service, else `unconfirmed`."""
@@ -167,12 +189,22 @@ def compose(req: CarrierRequest, organization: str) -> Dict[str, str]:
     return {"subject": f"911 address update {ref}: {organization} ({len(req.items)} number{'s' if len(req.items) != 1 else ''})", "body": body}
 
 
+def unsent(db: Session) -> int:
+    """How many requests wait for an address to go to (December audit VOX-A-7: with none set nothing was sent and nothing said so)."""
+    return 0 if settings.htc_e911_email else db.execute(select(func.count()).select_from(CarrierRequest).join(Tenant, Tenant.id == CarrierRequest.tenant_id)
+                                                          .where(CarrierRequest.status == "open", CarrierRequest.method == "email", Tenant.demo.is_(False))).scalar() or 0
+
+
 def send_open(db: Session, sender: mail.Sender = mail.send, clock: Callable[[], float] = time.monotonic) -> int:
     """Email every open request to the carrier's contact. Without an address or a mail token, requests stay open for staff to send by hand.
 
     Each request is committed as soon as it is sent, so a later one failing never sends it again (audit VOX-A-6); a failed one is logged and
     tried again after a growing wait. A demo organization's request is never sent to a carrier (audit DEMO-1): it is closed unsent."""
     if not settings.htc_e911_email:
+        waiting = unsent(db)
+        if waiting and _said.get("at", float("-inf")) + SAY_EVERY_S <= clock():
+            _said["at"] = clock()
+            log.warning("%d 911 address request(s) to the carrier are not sent: HTC_E911_EMAIL is not set. Send them by hand (Platform)", waiting)
         return 0
     sent = 0
     for req in db.execute(select(CarrierRequest).where(CarrierRequest.status == "open", CarrierRequest.method == "email")).scalars().all():

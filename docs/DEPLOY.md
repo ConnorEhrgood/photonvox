@@ -245,6 +245,47 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
   Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
   (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
 
+## The December audit's release (written 2026-12-23 on branch `audit/vox-web`; NOTHING in it has been run)
+
+API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
+`alembic_version`) and **migration 0028** (what a phone tells about itself: the table `app_device_event`, four columns on `app_device`, the problem
+kind `app_dialer_failed`). Both only add: the version before runs beside them and after them. `scripts/deploy.sh` as always: it migrates first. The
+gateway and the phone app may come before or after, in any order: each works without the others' new parts.
+
+**Before** (reads only):
+1. The settings the new behavior depends on, set or not (never their value): `for k in MONITOR_ALERTS OPS_ALERT_EMAIL HTC_E911_EMAIL; do ssh prod
+   "grep -c '^$k=.' /opt/photon/vox/.env"; done`. `OPS_ALERT_EMAIL` should be set: staff are now emailed when the directory copy stops, whatever
+   `MONITOR_ALERTS` is, and customers read "contact Photon" instead of "Photon has been told" while alerts are off or no address is set.
+2. If `MONITOR_ALERTS` is `staff`: from this release on, 911 email also goes to the extra addresses an organization has set (Settings, Alerts). Look
+   which have one. With `off` nothing new is sent to any customer.
+3. Hickory's state: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` (empty lists), and its Overview shows nothing waiting to be published.
+
+**After the deploy:**
+4. `curl -s https://api.vox.photonind.com/readyz` → `"ok": true`, `"schema"` = `"expected"`, `try_age_s` under 300 five minutes later. The worker's log
+   has no `ending the worker`; its container is healthy.
+5. A dashboard still shows the call history and voicemail: it now reads an engine through the monitor's login and short limits. If the voicemail card
+   says it cannot be read, that login lacks the right on `v_voicemail_messages`.
+6. **`manage drift` lists `waiting` rows for every phone system: one dial plan, `photonvox.emergency`, and its details.** That is this release, not a hand
+   edit, so the pages keep saying that all is well: the route now also takes 911 and 933 behind an 8 or a 9 and never hides the number (docs/ENGINE.md,
+   "911 at every site"). 911 keeps working as it did until the next publish; leaving a system like that for weeks does no harm. Check that `changed` and
+   `missing` are empty and nothing but that dial plan waits, then publish each phone system again.
+   **Any publish brings it, also a customer's own:** an admin who edits one user sends the whole phone system, this route with it, and so does a failed
+   publish when the version before is put back. It is checked there as always (911 is read before and after, and a failure puts the version before back).
+   So if Hickory's is to go first in a quiet hour, do it soon after the deploy, and ask its admins to wait with changes until then.
+
+**Hickory, in a quiet hour, with Connor's go:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
+names only `photonvox.emergency` and its details (1 dial plan and 10 of its details changed, 4 details new, on the Hickory-shaped fixture), `forms` changes only
+8 + 911 and 8 + 933 (and 9 + 911, 9 + 933 if its site had no prefix), and all 12 results of `emergency` are ok. Anything else: stop and read it. Then, if the
+Overview shows nothing else waiting, `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
+twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
+
+**The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
+thing first: the monitor before has no words for the two new kinds of problem. So stop this release's monitor and worker, delete those problems, then
+start the images before: `ssh prod "$VOX stop monitor worker"`, `ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -c \"delete from problem where
+kind in ('change_stuck', 'app_dialer_failed')\""`. **Never `alembic downgrade`:** below 0028 it would drop `app_device_event`, which holds each person's kept
+confirmation of the 911 notice (it refuses while the table holds anything). A phone system
+published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
+
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
 
 For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and
@@ -328,6 +369,9 @@ The API reads `.env` once, when its container starts, and it is what tells peopl
 "trial week: every email goes to Photon staff only"), so it is recreated with the monitor and the worker: without it Platform still says
 `off`, and after B2 customers would see the trial-week banner while their contacts are already emailed. Recreating it costs a few seconds of
 API restarts (as a deploy's). Expected: Platform → Instances shows the mode `staff`; the next problems are mailed to `OPS_ALERT_EMAIL` only.
+**911 is the exception (December audit VOX-B-3):** in `staff` mode an organization's 911 email (a 911 call, the 911 route down, a rejected
+911 address) also goes to the extra addresses set for it (Settings, Alerts). With none set, nobody at the customer is emailed. So before B1
+look at which organizations have an extra address, and tell the people there; to have Hickory told of its 911 calls, set its contact there.
 B2, **on** (after the week, Connor's go): B1's `grep -c "^POSTMARK_TOKEN=."` again (1), then `ssh prod "cd /opt/photon/vox && sed -i
 's/^MONITOR_ALERTS=staff$/MONITOR_ALERTS=on/' .env"`, the same `up -d monitor worker api` and both checks (`on`, then Settings → Alerts
 without the trial-week banner). Without `POSTMARK_TOKEN` all three refuse to start on `on`, **the API included** (in production it refuses

@@ -20,8 +20,9 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   The gate is for what is about to be published only (never the drift check, never the put-back). The other way round: a phone system WITHOUT the override
   may not use a Telnyx number as a caller ID, 911 number or direct number (`caller_id_other_carrier`).
 - **The worker** (`app/carrier/sweep.py`, every minute) finishes orders and registrations left waiting, reads each registered number once an hour (a lost
-  registration is audited `number.e911_lost`, and only when two reads in a row say so), reads a number marked failed once an hour so it heals (audited), and fails
-  what waited 30 minutes. It never orders, releases or registers; it may set the connection of a number whose order completed. Its client asks each call once
+  registration is audited `number.e911_lost`, and only when two reads in a row say so), reads a number marked failed once an hour so it heals (audited; for a day also an order it
+  gave up on, since Telnyx may finish and bill it later), and fails what waited 30 minutes. Giving a failed order back asks the account first, and gives the
+  number back at Telnyx too when it is there. It never orders, releases or registers; it may set the connection of a number whose order completed. Its client asks each call once
   (no retry inside a pass, 8 s a call) and starts no call after the pass's 45 seconds. A pass stops at the first answer that says Telnyx is down or the key
   refused; after "not answering" the next passes do nothing for 5 minutes. While the connection holds the refused-key sentence the pass makes one call at most
   every 5 minutes, a `GET /balance` with the key itself: when Telnyx accepts it the sentence is cleared and the pass goes on (`carrier-set` or Check clears it too).
@@ -113,8 +114,8 @@ Hickory's phone systems never use the override, so nothing below changes them; t
   with the prefix) goes through FusionPBX's `call_privacy` (`^\*67(\d+)$`: `privacy(full)`, `set(sip_h_Privacy=id)`, `set(privacy=yes)`, then a transfer to the
   digits) and re-enters the emergency route. A SIP capture on the live engine on 2026-12-21 showed the Telnyx INVITE with `Privacy: id` and
   `Remote-Party-ID: "101" <sip:+17243504845@...>;party=calling;screen=yes;privacy=full`: the caller ID hidden from the carrier on a 911/933 call.
-  The fix is on the carrier override's emergency route only (the plan says `clear_privacy` there; every other route, the default emergency route and the
-  Hickory-shaped output are byte-identical). Before the bridge, right after `sip_cid_type=pid`, it runs `unset sip_h_Privacy`, `unset origination_privacy`,
+  The fix was first on the carrier override's emergency route only; since the December audit (VOX-B-6) every phone system's emergency route has it, HTC's
+  included (docs/ENGINE.md, "911 at every site"); no other route does. Before the bridge, right after `sip_cid_type=pid`, it runs `unset sip_h_Privacy`, `unset origination_privacy`,
   `set privacy=no` and the application `privacy no` (mod_dptools: `no` is `switch_false`, which clears the hide-name and hide-number flags that
   `privacy(full)` set on the caller profile; read in the FreeSWITCH 1.10 source). **To repeat after deploy:** from a phone of the Photon office dial `*67933`
   (and `9933`; never `*67911`, a real 911 call) with a capture on CT 600: `tcpdump -i eth0 -s0 -w /tmp/p.pcap

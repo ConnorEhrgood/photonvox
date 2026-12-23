@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ago, length, phone, plural, timeIn, whenIn } from './format'
 import { useLoad } from './useLoad'
-import { usePolling } from './usePolling'
+import { GIVE_UP_MS, usePolling } from './usePolling'
 
 describe('ago', () => {
   const now = Date.parse('2026-11-13T12:00:00Z')
@@ -74,6 +74,28 @@ describe('usePolling', () => {
     vi.advanceTimersByTime(5000)
     document.dispatchEvent(new Event('visibilitychange'))
     expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips its turns while the last answer is outstanding, failed or not, and asks again after a minute without one', async () => {
+    const waiting: { yes: () => void; no: () => void }[] = []
+    const fn = vi.fn(() => new Promise<void>((yes, no) => { waiting.push({ yes, no }) }))
+    renderHook(() => usePolling(fn, 1000))
+    vi.advanceTimersByTime(5000)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(fn).toHaveBeenCalledTimes(1)                 // five turns and a wake-up, one request
+    waiting[0].yes()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fn).toHaveBeenCalledTimes(2)
+    waiting[1].no()                                     // it failed: the next turn asks again
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fn).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS - 1000)
+    expect(fn).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fn).toHaveBeenCalledTimes(4)                 // never answered: given up on
+    waiting[2].yes()                                    // and its late answer says nothing about the one now outstanding
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(fn).toHaveBeenCalledTimes(4)
   })
 
   it('always calls the newest function, and nothing while it is off', () => {

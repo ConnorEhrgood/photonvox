@@ -187,8 +187,9 @@ DEPLOY.md "The live engine" and its 2026-12-10 entry; DEMO.md; SPIKES.md §2b.
 - **Usage** (every 300 s, offset 150 s from the worker's drift check):
   - It works out the legacy Console figures (§3.11) over one connection per instance.
   - It computes them for each distinct timezone of the organization's sites, at most 5.
-- **911 backstop** (every 60 s): outbound call records from the last 10 minutes that match `dashboard.is_emergency`. A 911 hang-up shorter than
-  one `live` read is still found.
+- **911 backstop** (every 60 s): outbound call records that match `dashboard.is_emergency`, of calls that ended in the last day (10 minutes until the
+  December audit's review). A 911 hang-up shorter than one `live` read is still found, and so is a call made while the monitor was stopped or could
+  not read the engine.
 - **Problems:**
   - The pure `track()` returns what to open, keep, clear and close.
   - Its result is written in the same transaction as that phone system's snapshot.
@@ -1127,11 +1128,11 @@ Also, `scripts/smoke-stack.sh` with the project override shows `monitor` healthy
   whose leg dialed 911 or 933 (an outside line's 8 or 9 before it too) opens its problem from `live` at once, subject `call:<the call's
   id>`, since its first leg's start, at the caller's site when the extension is known; it closes with the reason "call ended" on the first
   answered read of its phone system that no longer shows it (held while that phone system's `live` fails). Every 60 s, the outbound a-legs
-  whose record arrived in the last 10 minutes (`end_epoch`, so a long call is not missed) that `dashboard.is_emergency` takes, and that no
-  `emergency_call` problem open, or closed in the last 30 minutes (`EMERGENCY_REMEMBER`), already tells (the same subject, or until §5's
+  that ended in the last day (`end_epoch`, so a long call is not missed; 10 minutes until 2026-12-23) that `dashboard.is_emergency` takes, and that no
+  `emergency_call` problem open, or closed in the last day and a half hour (`EMERGENCY_REMEMBER`), already tells (the same subject, or until §5's
   check of a channel's id against its record's: the same phone system and extension with starts within 60 s), open and close in the same
   round. Review of WP5: problems were matched by `opened_at` within 30 minutes, so the record of a call longer than about 20 minutes opened
-  a second problem (WP7 would have mailed a second 911 alert); a record is read at most 10 minutes after its call ended, and the call's live
+  a second problem (WP7 would have mailed a second 911 alert); a record is read at most a day after its call ended, and the call's live
   problem closes when it ends, so matching by `closed_at` covers every call whatever its length. Words: "911 was called from Pat Pastor
   (101) at Main office." and for 933 "… (933 is the 911 address check.)"; data `{dialed, extension, phone_system, source: live | record}`;
   never a caller's number. 933 opens its problem too: WP7 mails only 911.

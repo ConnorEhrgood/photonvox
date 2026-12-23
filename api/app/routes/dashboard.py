@@ -1,7 +1,7 @@
 """The customer dashboard's data (app/dashboard.py): GET /tenants/{id}/dashboard?site=<slug>. For anyone who may view the phone system; a
 person limited to some sites sees only those (and the whole organization means their sites). Cached ten seconds per organization and site
 choice, so a wall of open dashboards asks the engine once; what each person may do about a problem is added to the shared answer on each
-request.
+request. An engine that does not answer slows this page alone (`_gathered`): it is read with the monitor's short limits.
 
 The monitoring pane's customer level (docs/STEP5-PLAN.md §3.12, WP6): the Phones card, the open problems and where the phone status comes
 from are read from what the monitor stored (app/monitor/reads.py, app/monitor/pane.py), so the pane, the alerts and the PhotonConsole feed
@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -30,32 +30,60 @@ from app.monitor import pane, reads
 from app.routes import alerts as alert_routes
 from app.routes.phone_system import VIEW, _instance
 from app.routes.phones import _connected as _gdms_connected
-from app.routes.platform import get_connect
+from app.routes.platform import get_page_connect
 from app.routes.tenants import visible_sites
 
 router = APIRouter(prefix="/tenants/{tenant_id}")
 CACHE_S = 10.0
 _cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
 _lock = threading.Lock()
-# The engine's answer per organization, whatever site is chosen, and one engine read per organization at a time (audit VOX-A-4): requests that
-# arrive while it is read wait for it and share it, so open dashboards and varied site choices cannot hold the engine role's few connections.
+# The engine's answer per organization, whatever site is chosen, and one engine read per organization at a time (audit VOX-A-4), at most
+# READS_PER_ENGINE per engine. An engine that hangs holds those few requests and nobody else (December audit VOX-A-2): a request that arrives
+# meanwhile is answered from the last read (LAST_S old at most; the page says when it was read), or waits WAIT_S for this one, then gets a 503.
+# No request holds a database connection while it reads an engine or waits.
+READS_PER_ENGINE = 3
+WAIT_S = 3.0
+LAST_S = 120.0
 _raw: Dict[str, Tuple[float, datetime, Any]] = {}
 _flights: Dict[str, threading.Lock] = {}
+_engines: Dict[str, threading.BoundedSemaphore] = {}
 
 
-def _gathered(key: str, fetch) -> Tuple[datetime, Any]:
+def _last(key: str, within_s: float) -> Optional[Tuple[datetime, Any]]:
+    with _lock:
+        hit = _raw.get(key)
+        return (hit[1], hit[2]) if hit and time.monotonic() - hit[0] < within_s else None
+
+
+def _gathered(key: str, engine: str, fetch: Callable[[datetime], Any]) -> Tuple[datetime, Any]:
     with _lock:
         flight = _flights.setdefault(key, threading.Lock())
-    with flight:
-        with _lock:
-            hit = _raw.get(key)
-            if hit and time.monotonic() - hit[0] < CACHE_S:
-                return hit[1], hit[2]
-        now = datetime.now(timezone.utc)
-        raw = fetch(now)
+        slot = _engines.setdefault(engine, threading.BoundedSemaphore(READS_PER_ENGINE))
+    last = _last(key, LAST_S)
+    wait = 0.0 if last is not None else WAIT_S            # with something to show, nobody waits
+    if not flight.acquire(timeout=wait):
+        return _last(key, LAST_S) or _busy()
+    try:
+        fresh = _last(key, CACHE_S)                       # read by the request waited for
+        if fresh is not None:
+            return fresh
+        if not slot.acquire(timeout=wait):
+            return last or _busy()
+        try:
+            now = datetime.now(timezone.utc)
+            raw = fetch(now)
+        finally:
+            slot.release()
         with _lock:
             _raw[key] = (time.monotonic(), now, raw)
         return now, raw
+    finally:
+        flight.release()
+
+
+def _busy() -> Tuple[datetime, Any]:
+    raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "engine_busy", "detail": "The phone engine is slow to answer right now. "
+                        "This page tries again by itself. Calls don't depend on it."}, headers={"Retry-After": "10"})
 
 
 def _address(a: Dict[str, Any]) -> str:
@@ -86,7 +114,7 @@ def _published(db: Session, ps: PhoneSystem) -> Document:
 
 @router.get("/dashboard")
 def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = Depends(require(VIEW, sites=True)), db: Session = Depends(get_db),
-                  connect: service.Connect = Depends(get_connect)) -> Dict[str, Any]:
+                  connect: service.PageConnect = Depends(get_page_connect)) -> Dict[str, Any]:
     sites, chosen, ps = _where(db, ctx, site)
     if ps.published_version is None:
         return {"published": False, "sites": [{"id": s["id"], "slug": s["slug"], "name": s["name"]} for s in sites], "site": chosen}
@@ -103,13 +131,12 @@ def get_dashboard(site: Optional[str] = Query(None, max_length=80), ctx: Ctx = D
         for sid, s in doc.sites.items():
             if str(loc.site_id) == sid and loc.key == s.emergency_location:
                 address[sid] = _address(loc.address or {})
+
     def fetch(at: datetime) -> Any:
-        eng, agent = connect(instance)
-        try:
+        with connect(instance) as (eng, agent):
             return dashboard.gather(eng, agent, ps.domain_name, str(ps.domain_uuid), at)
-        finally:
-            eng.dispose()
-    now, raw = _gathered(str(ctx.tenant_id), fetch)
+    db.commit()                 # the request's database connection goes back to the pool: the engine's answer is not waited for with it
+    now, raw = _gathered(str(ctx.tenant_id), str(ps.instance_id), fetch)
     out = dashboard.compute(doc, sites, chosen, raw, now, address, carrier, alert_routes.trunk_told(ctx.tenant_id))
     out.update({"published": True, "phone_system": {"status": ps.status, "version": ps.published_version}})
     out.update(_monitored(db, ctx, ps, doc, [(s["id"], s["name"]) for s in sites if chosen in (None, s["id"])], actions=False))

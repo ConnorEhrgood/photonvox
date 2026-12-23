@@ -107,8 +107,8 @@ reached from a one-line status on the dashboard ("Phone system up to date, versi
   counted apart ("3 extensions without a phone"), phones re-registering after an engine restart read "being checked" with "The phone
   engine restarted; phones are reconnecting." (never offline), and the open problems sit above "Now".
 - **Lines in use:** calls on the carrier's lines now, and today's peak.
-- **Outside calling in plain words:** "Calls in and out are working" / "Outside calls are failing since 10:42: we are on it", from the
-  carrier gateways' state and the last outside calls' results.
+- **Outside calling in plain words:** "Calls in and out are working" (once a call went through in the last day, or the carrier answers) / "Outside calls
+  are failing since 10:42: we are on it", from the carrier gateways' state and the last outside calls' results.
 
 **Today (refreshed every minute)**
 - Tiles: **calls**, **minutes on the phone**, **missed calls** (callers who hung up or went unanswered), **voicemails waiting** (new

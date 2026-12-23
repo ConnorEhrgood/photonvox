@@ -477,6 +477,8 @@ def refresh(s: Session, who: Actor, number: str, client: Optional[TelnyxClient] 
     try:
         if row.state == "ordering":
             resolve_order(s, client, conn, row, who)
+        elif not row.provider_ref and row.state == "failed" and client.find_number(number) is not None:
+            resolve_order(s, client, conn, row, who)     # given up on, and Telnyx finished it after all (it is billed): ours, unassigned
         elif row.provider_ref and row.state == "active" and _on_account(client, number) is None:
             row.state, row.state_detail = "failed", "Telnyx no longer has this number."
             _audit(s, who, "number.order_failed", row.tenant_id, number, provider=PROVIDER, detail="no longer on the account")
@@ -487,7 +489,7 @@ def refresh(s: Session, who: Actor, number: str, client: Optional[TelnyxClient] 
             got = _e911_read(row, client)
             if got is not None:
                 _apply(s, row, who, got[0], got[1])
-        if row.provider_ref:
+        if row.provider_ref or row.state == "failed":
             row.checked_at = utcnow()
     except TelnyxError as e:
         raise failure(s, conn, e)
@@ -532,12 +534,20 @@ def release_number(s: Session, who: Actor, number: str, confirm: Optional[str] =
         raise CarrierError(409, "assigned", "Unassign it from its organization first.")
     if row.state == "ordering":
         raise CarrierError(409, "ordering", "Telnyx is still processing the order.")
-    if row.provider_ref:
-        conn = connection(s)
-        try:
-            make_client(conn).release(row.provider_ref)
-        except TelnyxError as e:
-            raise failure(s, conn, e)
+    conn = connection(s)
+    client, ref = make_client(conn), row.provider_ref
+    try:
+        if not ref:
+            # An order given up on has no id here, and Telnyx may have finished it since: the account is asked, or the charge would go on unseen
+            # (December audit VOX-A-8). One that sits on another connection is somebody else's by now: never given back from here.
+            account = client.find_number(number)
+            if account is not None and account.connection_id not in ("", conn.connection_id):
+                raise CarrierError(409, "on_other_connection", "Telnyx has that number on another connection. Look at it in Telnyx first.")
+            ref = account.id if account is not None else ""
+        if ref:
+            client.release(ref)
+    except TelnyxError as e:
+        raise failure(s, conn, e)
     s.delete(row)
     _audit(s, who, "number.released", None, number, provider=PROVIDER)
     s.commit()

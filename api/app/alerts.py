@@ -26,7 +26,8 @@ The model is photonboard's alerts.py (BUILD-GUIDE §3):
   ceiling held it back); ceilings of PER_HOUR and PER_DAY per person and ALL_PER_HOUR for the installation (the last email before a person's ceiling says
   so), 911 exempt; nothing external for the demo organization or a simulated engine; and the mode: `off` records every email as not sent,
   `staff` sends partners' email to Photon staff only (one copy of each distinct email, saying who would have received it: the shadow week),
-  `on` sends.
+  `on` sends. One exception in the shadow week: an organization's 911 email goes to the extra addresses it has set (Settings, Alerts), so
+  a 911 call never waits for the trial to end (December audit VOX-B-3); with no address set nobody new is mailed.
 - **Words** (`compose`): plain sentences: which organization and site, since when, whose problem it is, what callers get meanwhile, what to
   do, and a link to the pane. Outside numbers show their last four digits only.
 - The staff daily summary (`summary`, ARCHITECTURE §11a): unconfirmed 911 numbers, unrecognized User-Agents, emails that failed.
@@ -52,15 +53,16 @@ MAIL_EVENTS = ("start", "recovery", "digest")
 MAIL_STATUSES = ("queued", "sent", "skipped", "failed")
 VIEW = "vox.phone_system.view"                   # who may see the pane: who is told (today the owners and admins)
 # 911: no hold, ceiling, snooze, acknowledgement, maintenance window or re-announcement rule
-EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid", "e911_lost"})
-NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid"})      # a call that ended, an address entered again: no "back to normal"
+EXEMPT_KINDS = frozenset({"emergency_call", "emergency_route_down", "emergency_address_invalid", "e911_lost", "app_dialer_failed"})
+NO_RECOVERY = frozenset({"emergency_call", "emergency_address_invalid", "app_dialer_failed"})      # a call that ended, an address entered again: no "back to normal"
 # Customer problems Photon staff are copied on, at once: what affects every call (the engine, outside calls), 911, a rejected address.
 STAFF_COPY = frozenset({"engine_down", "trunk_trouble", "emergency_route_down", "emergency_call", "emergency_address_invalid"})
 # Staff's own problems that name a carrier number in full (an email to Photon staff; a customer's email shows the last four digits only).
 NUMBERS_SHOWN = frozenset({"e911_lost"})
 RECOVERED = "recovered"                          # rules.track's close reason after RECOVER_AFTER of good state
 SNOOZE_MAX = timedelta(days=7)                   # a site's alerts are snoozed for a week at most: never forever by mistake
-RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries, then failed
+RETRY_FIRST_S, RETRY_MAX_S, TRIES_MAX = 60, 3600, 5      # emergency._retry's growing wait, at most 5 tries (a quarter of an hour), then failed
+TRIES_911 = 28                                   # 911 email is tried for about a day: a mail service that is down for an hour must not lose it
 RECOVERY_LOOKBACK = timedelta(days=1)            # a recovery not recorded within a day (the monitor stopped) is not sent late
 EMERGENCY_LOOKBACK = timedelta(hours=1)          # a 911 call's problem closed this recently and never announced is still mailed
 DIGEST_TZ = ZoneInfo("America/New_York")         # the staff daily summary, after DIGEST_HOUR there
@@ -87,7 +89,8 @@ HEADLINE = {
     "emergency_call": "911 was called", "emergency_address_invalid": "a 911 address needs fixing", "upstream_down": "a carrier gateway is down",
     "engine_restarted": "an engine restarted", "monitoring_blind": "PhotonVox can't see an engine", "registrations_drop": "registrations fell",
     "fraud_breaker": "the fraud breaker tripped", "carrier_key_refused": "Telnyx refused PhotonVox's key",
-    "e911_lost": "a number's 911 registration is lost",
+    "e911_lost": "a number's 911 registration is lost", "change_stuck": "a change did not go through",
+    "app_dialer_failed": "a phone's dialer did not open for 911",
 }
 WHOSE = {"phone": "the phone (its cable or power)", "site": "the site (its internet or power)", "photon": "Photon's",
          "carrier": "the carrier's (Photon is on it)", "config": "a setting in PhotonVox"}
@@ -97,7 +100,7 @@ TODO = {
     "engine_down": "Nothing to do: Photon is on it.",
     "trunk_trouble": "Nothing to do: Photon is working on it with the carrier. Calls inside the organization still work.",
     "emergency_route_down": "Use a mobile phone for 911 until this clears. Photon is on it.",
-    "emergency_call": "Emergency services answered the call; this email is a record that it was made.",
+    "emergency_call": "911 was dialed. Check on the caller.",         # never whether help is coming: nothing here can know that
     "emergency_address_invalid": "Enter the site's 911 address again in PhotonVox (Sites).",
 }
 TODO_PHONE = {"site": "Check the site's internet and power, then the phone's cable and power.",
@@ -141,6 +144,12 @@ class Item:
 def exempt(it: Item) -> bool:
     """911: exempt from every hold and ceiling."""
     return it.kind in EXEMPT_KINDS
+
+
+def direct(r: "Recipient", it: Item) -> bool:
+    """Whether the shadow week sends this to the organization itself: its 911 email, to an address it has set (never to a person whose only
+    link is their access)."""
+    return r.extra and exempt(it)
 
 
 def address_check(it: Item) -> bool:
@@ -356,6 +365,7 @@ class Recipient:
     address: str
     person_id: Optional[str] = None
     name: str = ""
+    extra: bool = False                # the organization has set this address (a person's own address too, when it is one of the extra ones)
 
 
 def recipients(members: Iterable[Member], site_id: Optional[str], extra_emails: Sequence[str], optouts: Sequence[str], now: datetime,
@@ -370,13 +380,14 @@ def recipients(members: Iterable[Member], site_id: Optional[str], extra_emails: 
     able = [m for m in members if m.active and m.email and m.person_id not in out and access.allowed(m.grant, VIEW, now, site)]
     partner = [m for m in able if m.grant.source == "partner"]
     chosen = partner or [m for m in able if m.grant.source != "partner"]
-    people = [Recipient(m.person_id, m.email, m.person_id, m.name) for m in sorted(chosen, key=lambda m: (m.name.lower(), m.person_id))]
+    asked = {a.lower() for a in extra_emails[:EXTRA_EMAILS_MAX]}
+    people = [Recipient(m.person_id, m.email, m.person_id, m.name, m.email.lower() in asked) for m in sorted(chosen, key=lambda m: (m.name.lower(), m.person_id))]
     seen = {r.address.lower() for r in people}
     extra = []
     for a in extra_emails[:EXTRA_EMAILS_MAX]:
         if a.lower() not in seen:
             seen.add(a.lower())
-            extra.append(Recipient(f"address:{a.lower()}", a))
+            extra.append(Recipient(f"address:{a.lower()}", a, extra=True))
     source = ("partner" if partner else "organization") if people else "extra" if extra else "none"
     return source, people + extra
 
@@ -646,6 +657,14 @@ def mails(dues: Sequence[Due], w: World, counts: Counts) -> List[Mail]:
 
     shadows: Dict[Tuple[str, str], Tuple[List[str], List[Due]]] = {}
     for key, (r, group) in sorted(partner.items(), key=lambda kv: (kv[1][0].name.lower(), kv[1][0].address.lower())):
+        if w.mode == "staff" and any(direct(r, d.item) for d in group):
+            now911 = [d for d in group if direct(r, d.item)]
+            parts = [_part(d, w) for d in now911]
+            subject, body = compose("partner", parts, _link(w, parts, False))
+            out.append(Mail("partner", _event(now911), _ids(now911), "queued", subject, body, r.address, None, _one_tenant(now911), True))
+            group = [d for d in group if not direct(r, d.item)]
+            if not group:
+                continue
         parts = [_part(d, w) for d in group]
         hot = any(exempt(d.item) for d in group)
         last = not hot and w.mode == "on" and ceiling(counts.hour.get(key, 0), counts.day.get(key, 0), counts.all_hour, True) == (None, True)
@@ -680,18 +699,25 @@ def digest_due(now: datetime, last: Optional[datetime]) -> bool:
 
 
 def summary(numbers: Sequence[Tuple[str, str, str]], agents: Sequence[Tuple[str, int]], failed: Sequence[Tuple[datetime, str, str, str]],
-            now: datetime) -> Tuple[str, str, bool]:
+            now: datetime, unchecked: Sequence[Tuple[str, int]] = (), unsent: int = 0) -> Tuple[str, str, bool]:
     """(subject, body, anything to report) of the staff daily summary: numbers whose 911 address the carrier has not confirmed
     (organization, number, unconfirmed | requested), User-Agents no table recognizes (with how many phones send them: the vendor list grows
-    from evidence, decision 6), and alert emails that failed in the last day (when, to, subject, why)."""
+    from evidence, decision 6), and alert emails that failed in the last day (when, to, subject, why). And how many numbers of which
+    organizations PhotonVox never compares with the carrier (`unchecked`): said each day, no reason to send by itself. `unsent`: requests to the
+    carrier that wait because no address to send them to is set."""
     lines = [f"PhotonVox daily summary, {when(now, 'America/New_York')}.", ""]
     lines.append(f"911 numbers not confirmed by the carrier: {len(numbers)}")
     lines += [f"• {clean(org, 120)}: {num} ({state})" for org, num, state in numbers]
+    if unsent:
+        lines.append(f"911 address requests NOT sent, because HTC_E911_EMAIL is not set on this server: {unsent}. Send them by hand (Platform).")
+    if unchecked:
+        lines += ["", "911 numbers PhotonVox does not check with the carrier (taken over in place; Photon keeps them with the carrier by hand):"]
+        lines += [f"• {clean(org, 120)}: {n}" for org, n in unchecked]
     lines += ["", f"Phones whose User-Agent is not recognized: {len(agents)}"]
     lines += [f"• {clean(ua, 120) or '(empty)'}: {n} phone{'s' if n != 1 else ''}" for ua, n in agents]
     lines += ["", f"Alert emails that failed in the last day: {len(failed)}"]
     lines += [f"• {when(at, 'America/New_York')} to {clean(to, 120) or '(nobody)'}: {clean(subj, 200)} ({clean(why, 200)})"
               for at, to, subj, why in failed]
-    anything = bool(numbers or agents or failed)
+    anything = bool(numbers or agents or failed or unsent)
     head = f"{len(numbers)} unconfirmed 911 number{'s' if len(numbers) != 1 else ''}" if numbers else "the daily summary"
     return clean(f"PhotonVox (staff): {head}", SUBJECT_MAX), "\n".join(lines) + "\n", anything

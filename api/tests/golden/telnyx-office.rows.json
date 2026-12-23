@@ -134,7 +134,7 @@
    "uuid": "35b1086d-1f52-5add-b8cf-2da751e36897"
   },
   {
-   "hash": "bbc6d0d57eaa1e02f3a2963d38f4a45be433330b414659b6ad3f7482189344c6",
+   "hash": "9b2fa4823ba160f6032c5b73c0152fd94d961c7d56c88b2258772dc7f4851c8f",
    "table": "v_dialplans",
    "uuid": "716f34fe-6906-5882-ae11-0f3459a764a0"
   },
@@ -419,7 +419,7 @@
    "uuid": "81247d98-d501-5b9e-a981-a46ed11906d3"
   },
   {
-   "hash": "9a9c94a49aee54329b17be1872054cbeb4fb855faf2c79a8f38373e9a6683248",
+   "hash": "f74a3c8315d40c8e997187a9ab73399695a0394df895bb60697ca7f74a673df7",
    "table": "v_dialplan_details",
    "uuid": "839213b4-f62a-52b4-933d-2238432f5457"
   },
@@ -910,7 +910,7 @@
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {
-    "dialplan_detail_data": "^(?:9)?(911|933)$",
+    "dialplan_detail_data": "^(?:8|9)?(911|933)$",
     "dialplan_detail_enabled": true,
     "dialplan_detail_group": 0,
     "dialplan_detail_inline": null,
@@ -2052,7 +2052,7 @@
     "dialplan_number": null,
     "dialplan_order": 100,
     "dialplan_uuid": "716f34fe-6906-5882-ae11-0f3459a764a0",
-    "dialplan_xml": "<extension name=\"photonvox.emergency\" continue=\"false\" uuid=\"716f34fe-6906-5882-ae11-0f3459a764a0\">\n\t<condition field=\"${user_exists}\" expression=\"false\"/>\n\t<condition field=\"destination_number\" expression=\"^(?:9)?(911|933)$\">\n\t\t<action application=\"export\" data=\"call_direction=outbound\" inline=\"true\"/>\n\t\t<action application=\"unset\" data=\"call_timeout\"/>\n\t\t<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${emergency_caller_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${emergency_caller_id_number}\"/>\n\t\t<action application=\"set\" data=\"sip_cid_type=pid\"/>\n\t\t<action application=\"unset\" data=\"sip_h_Privacy\"/>\n\t\t<action application=\"unset\" data=\"origination_privacy\"/>\n\t\t<action application=\"set\" data=\"privacy=no\"/>\n\t\t<action application=\"privacy\" data=\"no\"/>\n\t\t<action application=\"set\" data=\"inherit_codec=true\"/>\n\t\t<action application=\"set\" data=\"ignore_display_updates=true\"/>\n\t\t<action application=\"set\" data=\"callee_id_number=$1\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809\"/>\n\t\t<action application=\"set\" data=\"photonvox_dial=$1\"/>\n\t</condition>\n\t<condition field=\"${photonvox_synthetic}\" expression=\"^$\">\n\t\t<action application=\"bridge\" data=\"sofia/gateway/30b9acea-fc2f-5621-bef1-a22cd9b70c0a/${photonvox_dial}\"/>\n\t\t<anti-action application=\"log\" data=\"NOTICE PhotonVox-synthetic token=${photonvox_token} route=emergency gateways=30b9acea-fc2f-5621-bef1-a22cd9b70c0a dial=${photonvox_dial}\"/>\n\t\t<anti-action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n\t</condition>\n</extension>",
+    "dialplan_xml": "<extension name=\"photonvox.emergency\" continue=\"false\" uuid=\"716f34fe-6906-5882-ae11-0f3459a764a0\">\n\t<condition field=\"${user_exists}\" expression=\"false\"/>\n\t<condition field=\"destination_number\" expression=\"^(?:8|9)?(911|933)$\">\n\t\t<action application=\"export\" data=\"call_direction=outbound\" inline=\"true\"/>\n\t\t<action application=\"unset\" data=\"call_timeout\"/>\n\t\t<action application=\"set\" data=\"hangup_after_bridge=true\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_name=${emergency_caller_id_name}\"/>\n\t\t<action application=\"set\" data=\"effective_caller_id_number=${emergency_caller_id_number}\"/>\n\t\t<action application=\"set\" data=\"sip_cid_type=pid\"/>\n\t\t<action application=\"unset\" data=\"sip_h_Privacy\"/>\n\t\t<action application=\"unset\" data=\"origination_privacy\"/>\n\t\t<action application=\"set\" data=\"privacy=no\"/>\n\t\t<action application=\"privacy\" data=\"no\"/>\n\t\t<action application=\"set\" data=\"inherit_codec=true\"/>\n\t\t<action application=\"set\" data=\"ignore_display_updates=true\"/>\n\t\t<action application=\"set\" data=\"callee_id_number=$1\"/>\n\t\t<action application=\"set\" data=\"continue_on_fail=1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809\"/>\n\t\t<action application=\"set\" data=\"photonvox_dial=$1\"/>\n\t</condition>\n\t<condition field=\"${photonvox_synthetic}\" expression=\"^$\">\n\t\t<action application=\"bridge\" data=\"sofia/gateway/30b9acea-fc2f-5621-bef1-a22cd9b70c0a/${photonvox_dial}\"/>\n\t\t<anti-action application=\"log\" data=\"NOTICE PhotonVox-synthetic token=${photonvox_token} route=emergency gateways=30b9acea-fc2f-5621-bef1-a22cd9b70c0a dial=${photonvox_dial}\"/>\n\t\t<anti-action application=\"hangup\" data=\"NORMAL_CLEARING\"/>\n\t</condition>\n</extension>",
     "domain_uuid": "0b5e8c1a-0000-4000-8000-0000000000d0"
    },
    {

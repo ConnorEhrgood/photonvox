@@ -310,6 +310,11 @@ def get_connect() -> service.Connect:  # overridden in tests
     return service.connect
 
 
+def get_page_connect() -> service.PageConnect:  # overridden in tests
+    """An engine as a page may read it: the monitor's way (read only, short limits, one connection), never a publish's 310 seconds."""
+    return service.connect_monitor
+
+
 @router.put("/instances/{instance_id}/email")
 def set_email(instance_id: uuid.UUID, body: EmailIn, who: Who = Depends(platform_admin), db: Session = Depends(get_db)) -> Dict[str, Any]:
     """The instance's outgoing mail (voicemail to email). The password (a Postmark server token) is sealed; leaving it empty keeps the one set."""

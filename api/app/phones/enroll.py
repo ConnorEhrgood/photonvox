@@ -51,7 +51,7 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -59,9 +59,11 @@ from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.compiler.compile import CompileError, compile_plan
+from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import passwords, service
+from app.engine.agent import AgentError
 from app.gdms import credentials, errors
 from app.gdms.client import Credentials, GdmsClient
 from app.gdms.errors import GdmsError
@@ -172,7 +174,7 @@ def _node(db: Session, client: GdmsClient, conn: GdmsConnection, tenant_id: uuid
             raise
         gid = _find_site(client.site_list(), name[:64], parent)
         if gid is None:
-            raise StepFailed("gdms_site", "GDMS has a site of that name that PhotonVox cannot find (Photon has been told).")
+            raise StepFailed("gdms_site", f"GDMS has a site of that name that PhotonVox cannot find ({settings.photon_told}).")
     db.add(GdmsSite(tenant_id=tenant_id, connection_id=conn.id, site_id=site_id, gdms_site_id=gid, name=name[:80]))
     db.commit()      # recorded at once: a later failure must not forget what GDMS now holds
     return gid
@@ -279,7 +281,7 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
                     raise
                 again = _find_account(client, ps, extension)
                 if again is None:
-                    raise StepFailed("gdms_account", "GDMS has this extension's account but PhotonVox cannot find it (Photon has been told).")
+                    raise StepFailed("gdms_account", f"GDMS has this extension's account but PhotonVox cannot find it ({settings.photon_told}).")
                 aid = int(again["id"])
                 client.sip_account_edit(aid, server_id, extension, password, name)
         row = GdmsSipAccount(phone_system_id=ps.id, extension=extension, connection_id=conn.id, tenant_id=ps.tenant_id, gdms_account_id=aid,
@@ -305,7 +307,7 @@ def _earlier_adds(db: Session, e: Enrollment, phone: Phone) -> List[Enrollment]:
     return list(db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add", Enrollment.id != e.id)).scalars())
 
 
-def _preexisting(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> bool:
+def _preexisting(db: Session, e: Enrollment, phone: Phone, device: Optional[Dict[str, Any]]) -> bool:
     """Whether GDMS already had this phone when PhotonVox first came to add it (not adopted, and in no site `gdms adopt` was pointed at): then PhotonVox did not
     put it there, and a Remove must never reset it (the phone may be a live office phone). Carried to every later try for the phone. Asked once per phone: an
     earlier try that got as far as adding the device makes any device found since its own."""
@@ -314,7 +316,23 @@ def _preexisting(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -
         return True
     if any((x.result or {}).get("device_asked") or "device" in (x.steps or []) for x in earlier):
         return False
-    return any(_bare(d.get("mac", "")) == phone.mac for d in client.device_list(phone.mac))
+    return device is not None
+
+
+def _claimable(db: Session, phone: Phone, device: Dict[str, Any]) -> None:
+    """A phone GDMS already had (stock, or one set up by hand for another customer) is taken only by who holds it (December audit VOX-A-6): the serial number
+    typed from the label is the one GDMS has, and it is in no other organization's GDMS site. A MAC address alone proves nothing. Staff hear of a refusal
+    (the sentence names Photon: monitor/outbox.py `_enrollments`)."""
+    elsewhere = db.execute(select(GdmsSite.id).where(GdmsSite.gdms_site_id == device.get("siteId"), GdmsSite.tenant_id != phone.tenant_id)).first() is not None
+    if elsewhere or rules.normalize_serial(str(device.get("sn") or "")) != phone.serial:
+        raise StepFailed("in_gdms", "This phone is already in Photon's device management, for someone else or under another serial number. Check the "
+                         "serial number against the label. If it is right, contact Photon.", retry=False)
+
+
+def refused(db: Session, phone: Phone) -> bool:
+    """Whether GDMS had this phone before PhotonVox and no add ever got to take it: it is somebody else's, and removing the card here leaves it alone."""
+    adds = db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add")).scalars().all()
+    return any((x.result or {}).get("preexisting") for x in adds) and not any("device" in (x.steps or []) for x in adds)
 
 
 def _line(client: GdmsClient, phone: Phone, account_id: int) -> None:
@@ -368,7 +386,14 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
         phone.extension = user.extension
         mark("account")
     if not (e.result or {}).get("device_asked"):
-        e.result = {**(e.result or {}), "device_asked": True, **({"preexisting": True} if _preexisting(db, e, phone, client) else {})}
+        device = next((d for d in client.device_list(phone.mac) if _bare(d.get("mac", "")) == phone.mac), None)
+        preexisting = _preexisting(db, e, phone, device)
+        if preexisting:
+            e.result = {**(e.result or {}), "preexisting": True}
+            db.commit()             # recorded first, whatever is decided now: a Remove never resets it, nor deletes it when it was refused (`refused`)
+        if preexisting and device is not None:
+            _claimable(db, phone, device)
+        e.result = {**(e.result or {}), "device_asked": True}
         db.commit()                 # recorded before the device is added: from here on, a device found in GDMS is the one this enrollment made
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
     mark("device")
@@ -565,7 +590,7 @@ def _remove(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, clie
     kill_credential()
     if "reset_checked" not in done:                 # the wait: from the recorded time the reset was asked, so a restart goes on where it was; the lease is renewed at every look
         retire.wait(db, e, phone, client, mark, renew, slice_s)
-    if "device_deleted" not in done:
+    if "device_deleted" not in done and not refused(db, phone):
         code = client.device_delete(phone.mac)
         if code not in (None, 30000, 30014, 50025):     # deleted; or GDMS has no such device (already gone)
             raise StepFailed(f"gdms_{code}", errors.plain(code))
@@ -747,8 +772,11 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
     for p in phones:
         if p.extension:
             by_system.setdefault(p.phone_system_id, []).append(p)
+    silent: Set[uuid.UUID] = set()             # engines that did not answer: not asked again this round, so one costs the round one wait
     for ps_id, group in by_system.items():
         ps = db.get(PhoneSystem, ps_id)
+        if ps.instance_id in silent:
+            continue
         try:
             eng, agent = connect(db.get(PbxInstance, ps.instance_id))
             try:
@@ -757,6 +785,8 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
                 eng.dispose()
         except Exception as err:  # noqa: BLE001 - the engine unreadable: the phone's registration stays as last seen
             log.warning("phone status: the engine of %s did not answer: %s", ps_id, type(err).__name__)
+            if not isinstance(err, AgentError):          # (an AgentError is an answer: a refusal about this phone system)
+                silent.add(ps.instance_id)
             continue
         for p in group:
             seen = any(r.get("extension") == p.extension and "grandstream" in str(r.get("agent", "")).lower() for r in regs)

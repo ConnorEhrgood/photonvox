@@ -18,7 +18,7 @@ const MONITOR: Record<PlatformMonitor['monitor']['state'], ['ok' | 'error' | 'wa
 }
 const MODE: Record<AlertMode, string> = {
   off: 'Off: each alert is recorded with its words, and nothing is sent.',
-  staff: 'Photon staff only (the shadow week): partners’ alerts are recorded, and staff get a copy of each.',
+  staff: 'Photon staff only (the shadow week): partners’ alerts are recorded, and staff get a copy of each. 911 alerts also go to the extra addresses an organization has set.',
   on: 'On: partners and Photon staff are emailed.',
 }
 const ROLE: Record<PlatformInstance['role'], string> = { active: 'Active', standby: 'Standby', draining: 'Draining' }
@@ -38,7 +38,7 @@ export function InstancesPage() {
   const instances = useLoad(() => api.get<PlatformInstance[]>('/platform/instances'), [api])
   const monitor = useLoad(() => api.get<PlatformMonitor>('/platform/monitor'), [api])
   const [error, setError] = useState<string | null>(null)
-  usePolling(() => { void instances.reload(); void monitor.reload() }, REFRESH_MS)
+  usePolling(() => Promise.all([instances.reload(), monitor.reload()]), REFRESH_MS)
   const maintain = async (id: string, until: string | null) => {
     setError(null)
     try { await api.put(`/platform/instances/${id}/maintenance`, { until }); await instances.reload() } catch (e) {

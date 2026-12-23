@@ -6,7 +6,7 @@
 import { errorOf, type ApiError } from './client'
 import type {
   AppDevice, CodeRefusal, DevicePlatform, DirectoryEntry, EnrollBody, Enrolled, EnrollRefusal, Line, LineState, LinkBody, LinkPerson, LinkRefusal, LinkRow,
-  Linked, Links, MyDevice, NewPairingCode, PairingCode, Ring, SignedOut, TeamDevice, Unlinked,
+  Linked, Links, MyDevice, NewPairingCode, PairingCode, Ring, RingCheck, SignedOut, TeamDevice, Unlinked,
 } from './types'
 
 // ---- each type's keys, listed exactly (tsc refuses a list that leaves one out or names one the type does not have) ----
@@ -18,7 +18,7 @@ export const keysOf = <T>() => <const K extends readonly (keyof T & string)[]>(
 ): readonly string[] => keys
 
 const DEVICE = keysOf<AppDevice>()('id', 'user', 'site_id', 'person_id', 'enrolled_via', 'platform', 'model', 'app_version', 'label', 'key_hint',
-  'wake', 'push_updated_at', 'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
+  'wake', 'unwakeable_at', 'ring', 'push_updated_at', 'created_at', 'last_seen_at', 'state', 'revoked_at', 'revoked_reason')
 
 /** The keys of each answer's objects, as the handlers write them. */
 export const KEYS = {
@@ -26,6 +26,7 @@ export const KEYS = {
   enrolled: keysOf<Enrolled>()('device_id', 'gateway_url', 'line'),
   enrolledLine: keysOf<Enrolled['line']>()('user', 'extension', 'name'),
   device: DEVICE,
+  ringCheck: keysOf<RingCheck>()('problems', 'checked_at'),
   myDevice: [...DEVICE, ...keysOf<Omit<MyDevice, keyof AppDevice>>()('tenant_id', 'organization')],
   teamDevice: [...DEVICE, ...keysOf<Omit<TeamDevice, keyof AppDevice>>()('person_name')],
   signedOut: keysOf<SignedOut>()('revoked_at'),
@@ -39,7 +40,7 @@ export const KEYS = {
   pairingCode: keysOf<PairingCode>()('id', 'user', 'hint', 'created_by', 'created_at', 'expires_at', 'used_at', 'canceled_at'),
   newPairingCode: keysOf<NewPairingCode>()('id', 'code', 'payload', 'app_link', 'expires_at', 'expires_in'),
   // the request bodies
-  enrollBody: keysOf<EnrollBody>()('user_key', 'public_key', 'key_alg', 'platform', 'model', 'app_version', 'label', 'proof'),
+  enrollBody: keysOf<EnrollBody>()('user_key', 'public_key', 'key_alg', 'platform', 'model', 'app_version', 'label', 'proof', 'emergency_notice'),
   proof: keysOf<EnrollBody['proof']>()('t', 'sig'),
   linkBody: keysOf<LinkBody>()('person_id'),
 } as const
@@ -89,7 +90,7 @@ export const ENROLLED: Enrolled = { device_id: DEVICE_ID, gateway_url: GATEWAY_U
 
 const device = (o: Partial<AppDevice> = {}): AppDevice => ({
   id: DEVICE_ID, user: 'u-ada-front', site_id: MAIN, person_id: A_USER, enrolled_via: 'photonid', platform: 'browser', model: 'Chrome on macOS',
-  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', wake: 'none', push_updated_at: null, created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
+  app_version: '1.4.0', label: 'Work laptop', key_hint: '3f9a0c1b', wake: 'none', unwakeable_at: null, ring: null, push_updated_at: null, created_at: '2026-12-11T15:20:00.123456+00:00', last_seen_at: null,
   state: 'active', revoked_at: null, revoked_reason: '', ...o,
 })
 /** A device signed out by its person (test_a_person_signs_out_only_their_own_devices_from_anywhere). */

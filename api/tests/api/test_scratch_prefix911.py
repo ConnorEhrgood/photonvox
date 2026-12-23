@@ -101,8 +101,8 @@ def test_911_with_a_nine_and_emergency_911_retired(client, world, monkeypatch):
     kinds = {}
     for c in first["checks"]:
         kinds.setdefault(c["kind"], []).append(c["number"])
-    assert len(first["checks"]) == 13 and sorted(kinds) == ["emergency, live read", "emergency, read", "inbound", "route"], kinds       # DEPLOY.md E3
-    assert sorted(kinds["emergency, live read"]) == sorted(kinds["emergency, read"]) == ["911", "933", "9911", "9933"]
+    assert len(first["checks"]) == 17 and sorted(kinds) == ["emergency, live read", "emergency, read", "inbound", "route"], kinds       # DEPLOY.md E3
+    assert sorted(kinds["emergency, live read"]) == sorted(kinds["emergency, read"]) == ["8911", "8933", "911", "933", "9911", "9933"]
     drift = op("drift", world.a)
     dump("change-drift", drift)
     assert all(drift[k] == [] for k in ("changed", "missing", "extra", "hand_built_changed", "standard_changed")), drift
@@ -133,8 +133,8 @@ def test_911_with_a_nine_and_emergency_911_retired(client, world, monkeypatch):
     failed = op("publish", world.a, "911 with a 9, Emergency-911 left on")
     dump("refused-publish", failed)
     assert failed["state"] == "failed", failed
-    assert failed["error"] == "2 of 4 checks failed; the first: emergency, live read 911; refused before anything was written to the engine", failed
-    assert [c["number"] for c in failed["checks"] if not c["ok"]] == ["911", "9911"] and len(failed["checks"]) == 4
+    assert failed["error"] == "2 of 6 checks failed; the first: emergency, live read 911; refused before anything was written to the engine", failed
+    assert [c["number"] for c in failed["checks"] if not c["ok"]] == ["911", "9911"] and len(failed["checks"]) == 6
     assert op("show", world.a)["versions"][-1]["state"] == "failed"
     sync("f1")                                                      # snapshot: still s4's (nothing was written); calls as before
 

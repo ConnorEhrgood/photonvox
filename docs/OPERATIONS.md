@@ -98,6 +98,25 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
 - **The cloud:** the containers' health checks (`api` `/healthz`, `worker` and `monitor` heartbeats, `web`) and the host watcher. The
   engines and the customers' phones are watched by Step 5's `monitor` (§11); the worker watches the monitor and emails `OPS_ALERT_EMAIL`
   when it stops, or when an engine goes unread. Platform → Instances shows both.
+- **`GET /readyz`** (api): 503 when the database is not at the migration this build expects (a newer one is fine: migrations only add), with
+  both revisions; and the ages in seconds of the directory copy's last good pull (`directory.ok_age_s`) and last try (`try_age_s`, normally
+  under 300: much older means the worker has stopped).
+- **The directory copy:** when no pull has succeeded for 15 minutes the worker emails `OPS_ALERT_EMAIL` "PhotonVox: the directory copy has
+  stopped" (then hourly, and once when it is back), whatever `MONITOR_ALERTS` says. Until it is back, a person removed in PhotonID keeps
+  their access here. Platform shows the error. If one change cannot be stored, every change after it waits behind it.
+- **The worker** runs two loops: `access` (the directory copy, sign-outs to the gateways, the watchdog) and `engines` (publishes, phones, hand
+  edits, carriers), so an engine that hangs never holds up a sign-out. Its container reads unhealthy after two minutes in which either loop did
+  not finish a pass (a long publish does that too). A job past its limit (15 minutes in `access`, an hour in `engines`) or a loop that died
+  ends the process, and Docker starts it again; the log's last line says which ("... ending the worker").
+- **Changes that did not go through:** staff's problem `change_stuck` ("a change did not go through"), one per phone system, phone or gateway:
+  a failed publish, a failed put-back, a phone's enrollment or removal that failed on Photon's side or is not done after an hour, pushes to a
+  gateway failing for ten minutes. Emailed at once unless `MONITOR_ALERTS=off`. Customers read "Photon has been told" only when that email
+  really goes (alerts not off and `OPS_ALERT_EMAIL` set), else "contact Photon".
+- **911 dialed in the app where the phone's own dialer did not open:** staff's problem `app_dialer_failed`, from the phone's own report, emailed at
+  once unless `MONITOR_ALERTS=off`, and put away after an hour. The email says whether PhotonVox placed the call instead; when it did not, check on the
+  person first. Then look at that phone (another dialer app, a work profile, no SIM). What phones reported about 911 is in `app_device_event` (the
+  confirmed notice, 911 dialed): the digits, the location and the call itself are never in it. At most 100 events a day are kept for one phone.
+- **A 911 call made while the monitor was stopped, or could not read the engine,** is told when it can read again, up to a day later, with the time of the call.
 - **vox-gateway** (A1-PLAN §10.8): `GET /v1/status` (signed; `manage gateway-status <instance>` prints it with no secret and stores it in
   `pbx_instance.gateway_status`): version, registry (domains, devices, lines, `stale`, last admin contact), FreeSWITCH link (connected, since,
   registrations ok/failed/pending), sessions, calls (active, setup, totals), `security_5m` (auth failures, rate limited, blocked addresses),
@@ -258,6 +277,8 @@ it runs.
 |---|---|---|
 | Staff email "PhotonVox: monitoring stopped"; Platform: monitor `stopped` | The `monitor` container is down, unhealthy, or every round raises | `docker compose … ps monitor`, its logs; `up -d monitor` |
 | Staff email "engines not monitored"; an engine "Not read for N minutes" | That engine's round raises before the rules (a login that cannot be unsealed, a published document that no longer validates, a write refused) | The monitor's log for the engine's name; `instance_health.error` |
+| Staff email "a change did not go through", or Overview "Last publish failed" | The engine, its agent or the change itself | The words name the phone system and the reason; the worker's log has the engine's own error. If the previous version could not be put back either, the worker tries again after 1, 2, 4... up to 60 minutes, for a day, then stops: publish or undo by hand |
+| Staff email "the directory copy has stopped" | PhotonID's directory is unreachable, its key was refused, or a change cannot be stored | Platform → Directory shows the error; `curl -s https://api.vox.photonind.com/readyz` its age |
 | A customer's phones "unknown", "We can't see this phone system right now"; staff problem `monitoring_blind` | The engine's vox-agent does not answer (the agent down, mgmtnet, its firewall line) | `systemctl status vox-agent` on the engine; the agent's port from the host. Customers are not emailed |
 | Every phone of an engine says "This engine doesn't ping phones…" | The instance has no `pinging_profiles` | Check that the engine pings (STEP5-PLAN §9 #2), then `manage set-monitor <instance> pinging=internal` |
 | Calls from the carrier counted as internal; per-trunk channels empty | vox-agent older than 0.3.0, or no `trunk_profiles` | DEPLOY.md P6, then `manage set-monitor live-a trunk=htc:htc` |

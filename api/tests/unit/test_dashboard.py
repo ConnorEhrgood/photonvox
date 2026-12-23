@@ -117,6 +117,12 @@ def test_the_outside_lines_in_plain_words():
     blocked = [dict(c, hangup_cause="CALL_REJECTED") for c in failing]          # our own blocks are not the carrier's trouble
     assert page(raw(blocked, live=up))["trunk"]["state"] == "ok"
     assert page(raw([cdr("inbound", at(0, 9), 60, called="7245550100")]))["trunk"]["state"] == "unknown"
+    # FreeSWITCH says UP of a trunk nobody asks (the carrier may be gone): "working" needs a call that went through, or an answer
+    say = lambda live, *calls: page(raw(list(calls), live=live))["trunk"]["words"]            # noqa: E731
+    assert say(up) == say(up, cdr("inbound", at(3, 9), 60, called="7245550100")) == "No trouble seen, but no outside call has gone through in the last day."
+    assert say(up, cdr("inbound", at(0, 9), 60, called="7245550100")) == "Calls in and out are working."
+    for answers in ({"reach": "up"}, {"state": "REGED"}):
+        assert say({**up, "gateways": [{"gateway": GW, "status": "UP", **answers}]}) == "Calls in and out are working."
 
 
 def test_an_emergency_call_today_shows_who_where_and_the_sites_address():

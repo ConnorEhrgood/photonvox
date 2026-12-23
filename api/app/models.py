@@ -198,6 +198,9 @@ class PhoneSystem(Base):
     # A hand-built domain taken over in place (decision 32; app/engine/importer.py): {objects, rows, ids, meanings, extras: {"table:id": hash}}.
     # None for a phone system PhotonVox built itself.
     adoption: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # A failed publish whose put-back failed too: {version, since, tries, next_at}, tried again by the worker (service.retry_put_backs). None:
+    # nothing to put back.
+    put_back: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (CheckConstraint("status in ('new', 'publishing', 'ready', 'failed', 'changed')", name="ck_phone_system_status"),)
 
@@ -444,6 +447,12 @@ class AppDevice(Base):
     push_token_sealed: Mapped[str] = mapped_column(Text, default="")            # the FCM registration token, sealed (crypto.seal); '' for none
     push_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))   # when the token was last set
     push_proof_t: Mapped[int] = mapped_column(BigInteger, default=0)            # the newest push proof's t (unix s): only a later t is accepted
+    # The token's SHA-256, to find the other devices that hold it; '' for none, or for one set before migration 0028 (worked out when it is needed).
+    push_token_sha256: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    unwakeable_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))     # since when the gateway cannot wake it (its sweep)
+    # What the phone last said keeps it from ringing (its own report; [] when nothing does), and when; None: it has never said.
+    ring_problems: Mapped[List[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    ring_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -459,6 +468,25 @@ class AppDevice(Base):
         CheckConstraint("(revoked_at IS NULL) = (revoked_reason = '')", name="ck_app_device_revoked"),
         Index("ix_app_device_line", "phone_system_id", "user_key"),
     )
+
+
+class AppDeviceEvent(Base):
+    """What a device told about 911 (POST /devices/v1/self/report, or the notice confirmed with an enrollment): `emergency_notice`, the 911 notice its
+    person confirmed ({version}: the record that is kept), and `emergency_dial`, 911 dialed in the app ({number, route, reason, outcome, fallback};
+    never digits, never a location). Once per (device, event id). It says whose device it was, so it means something once the device is gone. The
+    system's own: no policy lets the API's role see it."""
+    __tablename__ = "app_device_event"
+    device_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    person_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))        # None: paired with an admin's code
+    user_key: Mapped[str] = mapped_column(String(40))
+    platform: Mapped[str] = mapped_column(String(10))
+    app_version: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    type: Mapped[str] = mapped_column(String(40))
+    data: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))                       # the device's clock, never later than ours
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class PairingCode(Base):

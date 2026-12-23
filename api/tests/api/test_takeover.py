@@ -404,6 +404,18 @@ def test_the_protections_version_dry_run_then_published(client, world, instance,
     rc, published = run_("publish", world.a, "the protections version")
     assert published["state"] == "ready", published
     assert all(c["ok"] for c in published["checks"]) and {c["kind"] for c in published["checks"]} == {"inbound", "route", "emergency, read", "emergency, live read"}
+    # Its 911 records with the carrier stay Photon's by hand, protections or not: nothing is asked, and each number is named as not checked
+    # with the address PhotonVox has for it (December audit VOX-A-1).
+    with SystemSession() as s:
+        assert s.execute(select(EmergencyNumber)).first() is None and s.execute(select(CarrierRequest)).first() is None
+        held = sorted(s.execute(select(PhoneSystemVersion.document).order_by(PhoneSystemVersion.number.desc())).scalars().first()["numbers"])
+    e911 = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-owner")).json()
+    assert e911["numbers"] == [] and len(held) > 1
+    assert e911["not_checked"] == [{"number": n, "site_id": world.a1, "location_id": loc["id"]} for n in held]
+    with SystemSession() as s:
+        assert s.execute(select(EmergencyNumber)).first() is None                 # reading it stores nothing
+    with pytest.raises(SystemExit, match="taken over in place: its 911 records are kept by hand"):
+        run_("confirm-911", world.a, held[0], world.a1, "main", "on file")
     with eng.connect() as c:
         names = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and dialplan_enabled"), {"d": F.D}).scalars())
         off = set(c.execute(text("select dialplan_name from v_dialplans where domain_uuid = :d and not dialplan_enabled"), {"d": F.D}).scalars())
@@ -533,17 +545,19 @@ def test_911_with_a_nine_dry_run_applied_refused_without_the_retirement_and_undo
     assert dry["outside_prefix"] == {"site": world.a1, "now": None, "after": "9"} and dry["retired"] == ["Emergency-911"]
     forms = dry["forms"]
     assert forms["forms"] == len(forms["changed"]) + len(forms["unchanged"])
-    assert set(forms["changed"]) >= {"9911", "9933", "92125550123", "9988", "911"} and "2125550123" in forms["unchanged"]
-    assert forms["changed"]["9911"]["now"].startswith("no route") and forms["changed"]["9911"]["after"] == "photonvox.emergency (order 100): bridge gateway/…/911"
+    assert set(forms["changed"]) >= {"9911", "92125550123", "9988", "911"} and {"9933", "2125550123"} <= set(forms["unchanged"])
+    assert forms["changed"]["9911"]["now"].startswith("photonvox.emergency (order 100): bridge gateway/…/911; on a transfer within the domain: Emergency-911 (order 5)")
+    assert forms["changed"]["9911"]["after"] == "photonvox.emergency (order 100): bridge gateway/…/911"      # taken at every site, prefix or not (VOX-B-5)
     assert forms["changed"]["911"]["now"].endswith("on a transfer within the domain: Emergency-911 (order 5): bridge gateway/…/911")      # retired
     assert {"933", "2125550123", "12125550123", "+12125550123", "8005550100", "988", "711", "311", "411", "5550123", "100"} <= set(forms["unchanged"])
     assert all(forms["changed"][n]["what"].startswith("9 ") or n == "911" for n in forms["changed"]), sorted(forms["changed"])
     wrote = {(x["table"], x["what"], x["kind"]) for x in dry["would_write"]}
-    assert ("v_dialplans", "Emergency-911", "changed") in wrote and ("v_dialplans", "photonvox.emergency", "changed") in wrote
+    assert ("v_dialplans", "Emergency-911", "changed") in wrote and ("v_dialplans", "photonvox.national", "changed") in wrote
+    assert not any("photonvox.emergency" in w for _t, w, _k in wrote)                 # 911's own route takes the 9 already
     assert {x["kind"] for x in dry["would_write"]} == {"changed"} and dry["changed_rows"] == len(dry["would_write"]) and dry["new_rows"] == 0
-    assert all(e["ok"] for e in dry["emergency"]) and {e["number"] for e in dry["emergency"] if e["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
-    emergency_detail = next(x for x in dry["would_write"] if x["what"] == "photonvox.emergency: condition destination_number")
-    assert emergency_detail["data"] == {"live": "^(911|933)$", "build": "^(?:9)?(911|933)$"}
+    assert all(e["ok"] for e in dry["emergency"]) and {e["number"] for e in dry["emergency"] if e["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
+    service_detail = next(x for x in dry["would_write"] if x["what"] == "photonvox.service: condition destination_number")
+    assert service_detail["data"]["build"] == service_detail["data"]["live"].replace("^(", "^(?:9)?(")
     # Applied twice (the second changes nothing), published twice (the second writes nothing).
     applied = run_("protect-apply", world.a, *change)
     assert applied == {"protections": True, "retire": ["Emergency-911"], "outside_prefix": {"site": world.a1, "was": None, "now": "9"}}
@@ -551,8 +565,8 @@ def test_911_with_a_nine_dry_run_applied_refused_without_the_retirement_and_undo
     version = protected["version"]
     first = run_("publish", world.a, "911 with a 9")
     assert first["state"] == "ready" and all(c["ok"] for c in first["checks"])
-    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
-    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, read"} == {"911", "933", "9911", "9933"}
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
+    assert {c["number"] for c in first["checks"] if c["kind"] == "emergency, read"} == {"911", "933", "8911", "8933", "9911", "9933"}
     after = snapshot(eng)
     assert run_("publish", world.a, "the same again")["state"] == "ready" and snapshot(eng) == after
     assert run_("drift", world.a)["changed"] == [] and enabled("Emergency-911") is False
@@ -632,6 +646,50 @@ def _stamp():
         return s.execute(select(PhoneSystem)).scalar_one().draft_updated_at
 
 
+def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside_it_still_shows(client, world, instance, eng, monkeypatch):
+    """Reviewed 2026-12-23. The church's 911 route as the release before the December audit wrote it, read by this one: nobody changed it by hand, the
+    page does not say so, and a hand edit of that very route is not hidden by it."""
+    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+    run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
+    now, read, live = service.compile_plan, service.fusionpbx.emergency_read, service.emergency_live
+
+    def before_the_audit(doc, ctx):
+        plan = now(doc, ctx)
+        [e] = [r for r in plan["outbound_routes"] if r["key"] == "emergency"]
+        assert e.pop("clear_privacy") is True and e["pattern"] == "^(?:8|9)?(911|933)$"
+        e["pattern"] = "^(?:9)?(911|933)$"
+        return plan
+    monkeypatch.setattr(service, "compile_plan", before_the_audit)
+    monkeypatch.setattr(service.fusionpbx, "emergency_read", lambda *a: [])
+    monkeypatch.setattr(service, "emergency_live", lambda *a: [])
+    assert run_("publish", world.a, "911 with a 9")["state"] == "ready"
+    monkeypatch.setattr(service, "compile_plan", now)
+    monkeypatch.setattr(service.fusionpbx, "emergency_read", read)
+    monkeypatch.setattr(service, "emergency_live", live)
+
+    page = lambda: client.get(f"/tenants/{world.a}/phone-system", headers=auth("a-admin")).json()       # noqa: E731
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and found["missing"] == [] and page()["status"] == "ready" and page()["drift"]["changed"] == 0
+    with eng.connect() as c:
+        [route] = c.execute(text("select dialplan_uuid::text from v_dialplans where dialplan_name = 'photonvox.emergency'")).scalars()
+        details = set(c.execute(text("select dialplan_detail_uuid::text from v_dialplan_details where dialplan_uuid = :u"), {"u": route}).scalars())
+    waits = {(x["table"], x["uuid"], bool(x.get("columns"))) for x in found["waiting"]}
+    assert ("v_dialplans", route, True) in waits and len(waits) == 15                       # the dial plan, ten of its details, four new ones: the release's whole change
+    assert {u for t, u, there in waits if t == "v_dialplan_details" and there} <= details and not {u for _t, u, there in waits if not there} & details
+    with eng.begin() as c:
+        c.execute(text("update v_dialplans set dialplan_xml = replace(dialplan_xml, '911', '912') where dialplan_uuid = :u"), {"u": route})
+    found = run_("drift", world.a)
+    assert [(x["uuid"], x["columns"]) for x in found["changed"]] == [(route, ["dialplan_xml"])] and len(found["waiting"]) == 14 and page()["status"] == "changed"
+    published = run_("publish", world.a, "the release's 911 route")
+    assert published["state"] == "ready" and all(c["ok"] for c in published["checks"])
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and "waiting" not in found and page()["status"] == "ready"
+    with eng.begin() as c:                                                                  # and a detail PhotonVox did write, deleted by hand, is missing
+        c.execute(text("delete from v_dialplan_details where dialplan_uuid = :u and dialplan_detail_data = 'privacy=no'"), {"u": route})
+    found = run_("drift", world.a)
+    assert len(found["missing"]) == 1 and "waiting" not in found and page()["status"] == "changed"
+
+
 def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(client, world, instance, eng, monkeypatch):
     """Review finding: readopt replaced the draft with the importer's fresh document, which has no protections flag and no prefix, so a publish
     after it was an unprotected adopted publish: Emergency-911 and the earlier retirements back on, 9911 gone, no emergency read at all."""
@@ -654,7 +712,7 @@ def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(clie
     assert not any(k.split(":", 1)[1] in adoption["retire"] for k in adoption["extras"])      # retired is managed, not a watched hand-built extra
     again = run_("publish", world.a, "after the readoption")
     assert again["state"] == "ready" and {c["kind"] for c in again["checks"]} >= {"emergency, read", "emergency, live read"}
-    assert {c["number"] for c in again["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "9911", "9933"}
+    assert {c["number"] for c in again["checks"] if c["kind"] == "emergency, live read"} == {"911", "933", "8911", "8933", "9911", "9933"}
     assert enabled("Emergency-911") is False and enabled("Outbound NANP") is False
     drift = run_("drift", world.a)
     assert drift["changed"] == [] and drift["hand_built_changed"] == [] and drift["missing"] == []
@@ -784,7 +842,7 @@ def test_a_publish_whose_engine_cannot_be_read_first_fails_with_nothing_written(
         raise RuntimeError("the engine's database did not answer (10.10.0.21, secret-detail)")
     monkeypatch.setattr(service, "emergency_live", broken)
     out = run_("publish", world.a, "the engine is down")
-    assert out["state"] == "failed" and out["error"] == "publish failed: the engine did not take the change (Photon has been told)"
+    assert out["state"] == "failed" and out["error"] == "publish failed: the engine did not take the change (contact Photon)"
     assert "secret-detail" not in out["error"] and snapshot(eng) == before and agent.cleared == cleared
 
 

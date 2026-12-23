@@ -21,7 +21,7 @@ import httpx
 import pytest
 from sqlalchemy import select, text
 
-from app import crypto, manage, worker
+from app import crypto, manage, sync as directory_sync, worker
 from app.config import settings
 from app.db import SystemSession
 from app.engine import service
@@ -168,7 +168,7 @@ def test_a_failed_push_stays_due_with_a_plain_sentence_and_the_worker_sends_it(c
     ready.gw.fail_next = [500]
     assert push_due(gateways) == 1
     assert row(ready.ps_id).error == "the gateway refused it (HTTP 500): the fake gateway was told to fail"
-    worker.engine_jobs({}, 0.0, make=gateways)
+    worker.access_jobs({}, 0.0, make=gateways)
     r = row(ready.ps_id)
     assert r.revision == r.pushed_revision and r.error == "" and ready.gw.active(ready.domain) == {device_id: "u-ada-front"}
     assert push_due(gateways) == 0                                                     # nothing due: nothing sent
@@ -296,10 +296,10 @@ def test_a_wrong_secret_or_unusable_settings_are_recorded_not_raised(client, wor
     assert row(ready.ps_id).error == "the gateway refused it (HTTP 401): the request is not signed, or not signed now"
     set_instance(ready, gateway_secret_sealed="not sealed at all")
     push_due(gateways)
-    assert row(ready.ps_id).error == "the gateway's settings could not be used (Photon has been told)"
+    assert row(ready.ps_id).error == "the gateway's settings could not be used (contact Photon)"
     set_instance(ready, gateway={**GATEWAY, "admin_url": "http://203.0.113.9:8782"}, gateway_secret_sealed=crypto.seal(GATEWAY_SECRET))
     push_due(gateways)
-    assert row(ready.ps_id).error == "the gateway's settings could not be used (Photon has been told)"
+    assert row(ready.ps_id).error == "the gateway's settings could not be used (contact Photon)"
 
 
 def test_only_a_phone_system_on_an_engine_with_a_gateway_and_not_taken_over_is_ever_due(client, world, ready, gateways):
@@ -391,6 +391,65 @@ def test_the_sweep_signs_out_browsers_unseen_for_30_days_and_pushes_their_tombst
     assert (row_.actor_person_id, row_.actor_label, row_.actor_source, row_.detail["reason"]) == (None, "system", "system", "idle")
 
 
+def phone(client, world, token, sub="a-user", user_key="u-ada-front"):
+    link(client, world, user_key, sub)
+    r = enroll(client, world, sub, Dev(), user_key=user_key, platform="android", push={"kind": "fcm", "token": "TESTONLY-fcm-token-0000000000" + token})
+    assert r.status_code == 201, r.text
+    return r.json()["device_id"]
+
+
+def test_the_sweep_marks_phones_the_gateway_cannot_wake_and_signs_out_those_that_are_gone(client, world, ready, gateways):
+    """December audit VOX-B-14 (nobody learned that a phone's push address had died) and APP-4's 30-day rule."""
+    dead, live = phone(client, world, "a"), phone(client, world, "b", "a-admin", "u-ben-office")
+    assert "unwakeable" not in sweep(gateways)[0] and device(dead).unwakeable_at is None                    # an older gateway cannot say
+    ready.gw.unwakeable = [dead, str(uuid.uuid4())]
+    assert sweep(gateways)[0]["unwakeable"] == 0 and device(dead).unwakeable_at is None                     # registered a moment ago: the next sweep's
+    now = utcnow() + timedelta(minutes=10)
+    assert sweep(gateways, now)[0]["unwakeable"] == 1
+    assert device(dead).unwakeable_at == now and device(live).unwakeable_at is None and device(dead).revoked_at is None
+    sweep(gateways, now + timedelta(minutes=5))
+    assert device(dead).unwakeable_at == now                                                                # since when it is
+    ready.gw.unwakeable = []
+    sweep(gateways, now + timedelta(minutes=10))
+    assert device(dead).unwakeable_at is None                                                               # a new address, or the gateway knows better
+    # A month without a connection, a report or a new address, a week of it said on the page: gone. One that was seen, or that the push service
+    # still knows, stays; and so does one whose dead address a call has only just shown (opening its app mends it).
+    later = utcnow() + timedelta(days=31)
+    ready.gw.unwakeable, ready.gw.seen = [dead], {dead: registry.iso_ms(later - timedelta(days=29))}
+    assert sweep(gateways, later)[0]["gone_signed_out"] == 0
+    assert sweep(gateways, later + timedelta(days=2))[0]["gone_signed_out"] == 0 and device(dead).unwakeable_at == later      # a month unseen, told two days ago
+    out = sweep(gateways, later + timedelta(days=7))[0]
+    assert (out["gone_signed_out"], out["unwakeable"], out["pushed"]) == (1, 0, 1)
+    assert device(dead).revoked_reason == "idle" and device(dead).push_token_sha256 == "" and device(live).revoked_at is None
+    assert dead in ready.gw.tombstones(ready.domain)
+
+
+def test_a_gateway_without_its_push_credential_says_nothing_about_which_phones_are_gone(client, world, ready, gateways):
+    """Without its push credential every phone reads as one it cannot wake: none of them is signed out for it. Reviewed 2026-12-23: a phone that had
+    registered in the last five minutes was enough to have the others taken for gone."""
+    a, b = phone(client, world, "a"), phone(client, world, "b", "a-admin", "u-ben-office")
+    ready.gw.push_enabled, ready.gw.unwakeable = False, [a, b]
+    now = utcnow() + timedelta(days=40)
+    assert sweep(gateways, now)[0]["unwakeable"] == 2
+    with SystemSession() as s:
+        s.get(AppDevice, uuid.UUID(b)).push_updated_at = now + timedelta(days=8)
+        s.get(AppDevice, uuid.UUID(b)).unwakeable_at = None                                                  # paired again a moment ago
+        s.commit()
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 0 and device(a).revoked_at is None
+    ready.gw.push_enabled = None                                                                            # a gateway that does not say
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 0
+    ready.gw.push_enabled = True
+    assert sweep(gateways, now + timedelta(days=8))[0]["gone_signed_out"] == 1 and device(b).revoked_at is None
+
+
+def test_an_answer_about_phones_that_is_not_understood_marks_nothing(client, world, ready, gateways, monkeypatch):
+    d = phone(client, world, "a")
+    ready.gw.unwakeable = [d]
+    ready.gw.unwakeable = {"not": "a list"}
+    out = sweep(gateways, utcnow() + timedelta(minutes=10))[0]
+    assert out["unwakeable_error"] == "the gateway's answer was not understood" and device(d).unwakeable_at is None and "pushed" in out
+
+
 def test_the_sweep_pushes_what_a_missed_bump_or_a_lost_disk_left_behind(client, world, ready, gateways):
     device_id = ada(client, world)
     assert sweep(gateways)[0]["due"] == 0                                                    # all current: nothing sent
@@ -440,20 +499,32 @@ def test_the_sweep_says_when_a_gateway_holds_domains_vox_api_does_not_place_ther
     assert "holds 1 domain(s) vox-api does not place there" in caplog.text
 
 
-def test_the_worker_pushes_first_every_tick_and_sweeps_every_five_minutes(client, world, ready, gateways, monkeypatch):
+def test_the_worker_pushes_every_tick_sweeps_every_five_minutes_and_pushes_again_after_a_publish(client, world, ready, gateways, monkeypatch):
     calls = []
     monkeypatch.setattr(sync, "push_due", lambda db, make, *a, **k: calls.append("push") or 0)
     monkeypatch.setattr(sync, "sweep", lambda db, make, *a, **k: calls.append("sweep") or [])
     monkeypatch.setattr(worker.service, "publish_queued", lambda db, connect: calls.append("publish") or 1)
+    monkeypatch.setattr(worker, "get_directory", lambda: None)
+    worker.engine_jobs({}, 1000.0, make=gateways)
+    assert calls == ["publish", "push"]
     state = {}
-    worker.engine_jobs(state, 1000.0, make=gateways)
-    assert calls[:3] == ["push", "sweep", "publish"] and calls.count("push") == 2         # and again after it published
-    calls.clear()
-    worker.engine_jobs(state, 1100.0, make=gateways)
-    assert "sweep" not in calls and calls[0] == "push"
-    calls.clear()
-    worker.engine_jobs(state, 1300.0, make=gateways)
-    assert calls[:2] == ["push", "sweep"]
+    for now, did in ((1000.0, ["push", "sweep"]), (1100.0, ["push"]), (1300.0, ["push", "sweep"])):
+        calls.clear()
+        worker.access_jobs(state, now, make=gateways)
+        assert calls == did
+
+
+def test_what_the_directory_took_away_reaches_the_gateways_in_the_same_pass(gateways, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sync, "push_due", lambda db, make, *a, **k: calls.append("push") or 0)
+    monkeypatch.setattr(sync, "sweep", lambda db, make, *a, **k: [])
+    monkeypatch.setattr(worker, "get_directory", lambda: "directory")
+    monkeypatch.setattr(worker.sync, "publish_roles", lambda db, directory: False)
+    for applied in (0, 2):
+        monkeypatch.setattr(worker.sync, "pull", lambda db, directory, now: calls.append("pull") or directory_sync.PullResult(ok=True, applied=applied))
+        calls.clear()
+        worker.access_jobs({}, 1000.0, make=gateways)
+        assert calls == ["push", "pull"] + ["push"] * bool(applied)
 
 
 # ---- operator commands ----
@@ -860,7 +931,7 @@ def test_one_phone_system_that_cannot_be_built_never_holds_the_others_up(client,
     assert push_due(gateways) == 2
     assert ready.gw.snapshot(other.domain_name) is not None and ready.domain not in ready.gw.held
     assert row(ready.ps_id).revision > row(ready.ps_id).pushed_revision and "failed before it reached the gateway" in caplog.text
-    assert sweep(gateways) == [{"instance": "colo-a", "error": "the sweep failed (Photon has been told)"}]
+    assert sweep(gateways) == [{"instance": "colo-a", "error": "the sweep failed (the worker's log says why)"}]
 
 
 def test_no_sip_password_reaches_a_log_line_through_pushes_and_sweeps(client, world, ready, gateways, caplog):

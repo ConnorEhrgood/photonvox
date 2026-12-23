@@ -552,6 +552,27 @@ or changed. Production steps: docs/DEPLOY.md, step 13 and blocks E1-E3.
   (below). An emergency-only list (a new field) was considered and not built: it would fix 9911 and 9933 and leave 9 + number at 480, which
   Connor's words ("people used to dialing 9 should still get through") say they want fixed too.
 
+### 911 at every site: behind an 8 or a 9, and never hidden (December audit VOX-B-5 and VOX-B-6, 2026-12-22; not deployed, not proved on an engine)
+
+Two things above are no longer true of what the compiler writes:
+- **9911, 9933, 8911 and 8933 reach the emergency route at every site**, whether or not it has an outside-line prefix: the pattern is always
+  `^(?:8|9)?(911|933)$`. Before, a site without the prefix gave 9911 no route at all, and so did 8911 at a site that dials 9. Nothing else is
+  lost: 8911 and 9911 can never be extensions (`validate.RESERVED`). The site's prefix still decides about every other number.
+- **An emergency call never hides its number, on any carrier.** `*67911` goes through FusionPBX's `call_privacy` and re-enters the emergency
+  route with the caller ID marked private. The route now cancels that right before the bridge (`unset sip_h_Privacy`, `unset
+  origination_privacy`, `set privacy=no`, `privacy no`), as the Telnyx route has since 2026-12-21 (docs/TELNYX.md). `*67` works as before for
+  every other number.
+
+Both reads of 911 follow: `emergency, read` and `emergency, live read` now want all six forms (911, 933, 8911, 8933, 9911, 9933) on the
+emergency route of every phone system, and the first also fails a route that would let the number be hidden. A kept hand-built dial plan that
+takes 8911 ahead of the emergency route is refused like one that takes 9911.
+
+**What the next publish writes:** the `photonvox.emergency` dial plan and its details, nothing else. For a protected Hickory-shaped domain: one
+changed pattern, four added actions, and the details after them renumbered. For an adopted domain without the protections: no row (PhotonVox
+writes no outbound route there). Until a system is published again, its drift check lists those rows under `waiting`: the engine still holds exactly
+what the last publish wrote (the manifest's fingerprints), and this PhotonVox writes it differently. That is no hand edit, so the phone system stays
+"ready" (docs/DEPLOY.md, "The December audit's release").
+
 ### The change set: one dry run, one apply, one publish, one undo
 
 1. **The document** (`takeover.with_outside_prefix`): the site's `outside_prefix` set to 9. `manage protect` (dry run) and `manage protect-apply`

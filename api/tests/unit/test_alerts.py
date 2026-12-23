@@ -262,6 +262,17 @@ def test_the_partners_contacts_are_told_and_otherwise_the_organizations_owners_a
     assert told(people, removed=True) == ("none", [])
 
 
+def test_an_extra_address_that_is_also_a_persons_still_gets_911_in_the_shadow_week():
+    """The church office's own admin sets their own address: it is listed once, as the person, and 911 must not wait for the trial to end."""
+    _source, people = recipients([member("office"), member("tech")], S1, ["Office@Example.com", "desk@x.io"], [], T0)
+    assert [(r.address, r.person_id, r.extra) for r in people] == [("office@example.com", "office", True), ("tech@example.com", "tech", False), ("desk@x.io", None, True)]
+    call, site = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"}), it("site_offline")
+    out = mails(dues((call, "partner", "start"), (site, "partner", "start")), world("staff", people={(ORG, S1): people}), Counts())
+    assert sorted((m.to_address, m.to_person_id, m.problem_ids) for m in out if m.audience == "partner" and m.status == "queued") == [
+        ("desk@x.io", None, (call.id,)), ("office@example.com", None, (call.id,))]
+    assert ("office@example.com", (site.id,), "skipped") in [(m.to_address, m.problem_ids, m.status) for m in out]          # the rest is still shadowed
+
+
 def test_a_technician_limited_to_some_sites_is_told_only_of_theirs_and_of_what_has_no_site():
     tech1 = member("tech1", source="partner", sites=[S1])
     tech2 = member("tech2", source="partner", sites=[S2])
@@ -395,6 +406,37 @@ def test_the_ceilings_hold_back_email_say_so_in_the_last_one_and_never_hold_911(
     assert m.status == "queued"                                             # staff's address has no per-person ceiling
 
 
+def test_the_911_email_says_to_check_on_the_caller_and_never_that_help_is_coming():
+    """December audit VOX-B-3: it said "Emergency services answered the call", also after a call that failed."""
+    call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
+    [m] = mails(dues((call, "partner", "start")), world(), Counts())
+    assert m.subject == "PhotonVox: Cedar Works: 911 was called" and "What to do: 911 was dialed. Check on the caller.\n" in m.body
+    assert "answered" not in m.body and "Emergency services" not in m.body
+
+
+def test_the_shadow_week_sends_911_email_to_the_addresses_the_organization_set_and_nothing_else():
+    call = it("emergency_call", whose="site", words="911 was called from Pat Pastor (101) at Main office.", data={"dialed": "911"})
+    site = it("site_offline")
+    person = Recipient("tech", "tech@example.com", "tech", "Tom Tech")
+    desk = Recipient("address:office@church.test", "office@church.test", extra=True)
+    w = world("staff", people={(ORG, S1): [person, desk]})
+    out = mails(dues((call, "partner", "start"), (site, "partner", "start"), (call, "staff", "start")), w, Counts())
+    [direct] = [m for m in out if m.to_address == "office@church.test" and m.status == "queued"]
+    assert (direct.audience, direct.exempt, direct.to_person_id, direct.tenant_id, direct.problem_ids) == ("partner", True, None, ORG, (call.id,))
+    assert "911 was dialed. Check on the caller." in direct.body and "lost its connection" not in direct.body and "Shadow copy" not in direct.body
+    held = [m for m in out if m.audience == "partner" and m.status == "skipped"]
+    assert sorted((m.to_address, m.reason, len(m.problem_ids)) for m in held) == [
+        ("office@church.test", alerts.STAFF_MODE, 1), ("tech@example.com", alerts.STAFF_MODE, 2)]          # the site outage waits; a person's 911 copy too
+    assert all(m.to_address == "ops@photon.test" for m in out if m.status == "queued" and m is not direct)
+    only = mails(dues((call, "partner", "start")), world("staff", people={(ORG, S1): [desk]}), Counts())
+    assert [(m.to_address, m.status) for m in only] == [("office@church.test", "queued")]                    # nothing left to shadow
+    # with no address set nobody new is mailed, and alerts off stay off, an address set or not
+    none = mails(dues((call, "partner", "start")), world("staff", people={(ORG, S1): [person]}), Counts())
+    assert [(m.to_address, m.status) for m in none] == [("tech@example.com", "skipped"), ("ops@photon.test", "queued")]
+    off = mails(dues((call, "partner", "start"), (site, "partner", "start")), replace(w, mode="off"), Counts())
+    assert {(m.status, m.reason) for m in off} == {("skipped", alerts.OFF)}
+
+
 def test_a_recovery_email_and_the_words_of_each_part():
     back = replace(it("site_offline"), notified_at=at(5), cleared_at=at(20), closed_at=at(25), close_reason="recovered")
     [m] = mails(dues((back, "partner", "recovery")), world(), Counts())
@@ -464,6 +506,11 @@ def test_the_daily_summary_lists_unconfirmed_911_numbers_unrecognized_phones_and
     assert subject == "PhotonVox (staff): 1 unconfirmed 911 number" and "to (nobody)" in body
     subject, _body, anything = alerts.summary([], [], [], T0)
     assert not anything and subject == "PhotonVox (staff): the daily summary"
+    # Numbers taken over in place are named each day the summary goes, and are no reason to send it by themselves (December audit VOX-A-1).
+    _subject, body, anything = alerts.summary([], [], [], T0, [("Hickory Church", 4)])
+    assert not anything and "911 numbers PhotonVox does not check with the carrier" in body and "• Hickory Church: 4\n" in body
+    _subject, body, anything = alerts.summary([], [], [], T0, unsent=2)
+    assert anything and "911 address requests NOT sent, because HTC_E911_EMAIL is not set on this server: 2." in body
 
 
 # ---- the mail module: the alert stream, and the development sink ----

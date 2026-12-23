@@ -19,7 +19,7 @@ from app.config import settings
 from app.document.model import PhoneSystem as Document
 from app.engine.agent import AgentError, AgentTimeout, NoAgentError
 from app.engine.upstreams import gateway_uuid
-from app.models import MonitorState, PbxInstance
+from app.models import MonitorState, SyncState, PbxInstance
 from app.monitor import collector, providers, rules, usage, watchdog
 from app.monitor.classify import MonitorSettings
 from app.monitor.rules import Endpoint, EndpointSpec, GatewayState, InstanceState, Snapshot, System
@@ -258,16 +258,20 @@ def test_a_call_in_progress_to_911_or_933_is_found_in_live_once_per_call():
     assert collector.live_emergency_calls({}, SHAPE) == []
 
 
-def test_a_911_record_counts_once_its_call_ended_in_the_last_ten_minutes():
+def test_a_911_record_counts_once_its_call_ended_in_the_last_day():
     def rec(i, dest="911", ended=30, **kw):
         return {"id": f"r{i}", "direction": "outbound", "destination_number": dest, "start_epoch": epoch(ended + 5), "end_epoch": epoch(ended),
                 "extension": "102", **kw}
-    found = collector.recorded_emergency_calls([rec(1), rec(2, "933"), rec(3, "4125550100"), rec(4, ended=700),
+    found = collector.recorded_emergency_calls([rec(1), rec(2, "933"), rec(3, "4125550100"), rec(4, ended=86500), rec(7, ended=80000),
                                                 rec(5, end_epoch=None, start_epoch=epoch(40)), rec(6, start_epoch=None, extension=None)], NOW)
     assert [(c.subject, c.dialed, c.extension, c.source) for c in found] == [
-        ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r5", "911", "102", "record"),
-        ("call:r6", "911", None, "record")]
-    assert found[0].started == NOW - timedelta(seconds=35) and found[3].started is None
+        ("call:r1", "911", "102", "record"), ("call:r2", "933", "102", "record"), ("call:r7", "911", "102", "record"),
+        ("call:r5", "911", "102", "record"), ("call:r6", "911", None, "record")]
+    assert found[0].started == NOW - timedelta(seconds=35) and found[4].started is None
+    assert [c.result for c in found] == [None] * 5                            # nothing is said that the record does not say
+    ends = collector.recorded_emergency_calls([rec(1, billsec=30, hangup_cause="NORMAL_CLEARING"), rec(2, billsec=0, hangup_cause="NORMAL_TEMPORARY_FAILURE"),
+                                               rec(3, billsec=None, hangup_cause=None)], NOW)
+    assert [c.result for c in ends] == ["answered", "not_connected", None]
 
 
 def test_a_911_problem_says_who_and_where_in_plain_words():
@@ -280,6 +284,9 @@ def test_a_911_problem_says_who_and_where_in_plain_words():
     assert other.words == "933 was called from extension 199. (933 is the 911 address check.)" and other.site_id is None
     assert collector.emergency_want(collector.EmergencyCall("call:y", "911", None, None, "record"), SYSTEM, SHAPE, "i1").words \
         == "911 was called from a phone."
+    for result, words in (("answered", " The call was answered."), ("not_connected", " The call did not connect.")):
+        w = collector.emergency_want(collector.EmergencyCall("call:z", "911", "101", NOW, "record", result), SYSTEM, SHAPE, "i1")
+        assert w.words == "911 was called from Pat Pastor (101) at Main office." + words and w.data["result"] == result
 
 
 @dataclass
@@ -396,10 +403,11 @@ def test_door_stations_and_extensions_are_phones_and_desk_and_app_wait_for_their
 # ---- the worker's watchdog ----
 
 class DB:
-    def __init__(self, last=None, engines=()):
+    def __init__(self, last=None, engines=(), copy=SyncState(id=1, last_ok_at=NOW + timedelta(days=30))):
         self.row = MonitorState(id=1, last_cycle_at=last) if last is not None else None
         self.engines = list(engines)                     # (id, name, collected_at) of the active and standby instances
-    def get(self, _model, _id): return self.row
+        self.copy = copy                                 # the directory copy's state: up to date unless a test says otherwise
+    def get(self, model, _id): return self.copy if model is SyncState else self.row
     def execute(self, _stmt): return self
     def all(self): return self.engines
 
@@ -466,6 +474,31 @@ def test_the_watchdog_tells_staff_of_engines_the_monitor_no_longer_completes(mon
     assert [x[1] for x in sent[-2:]] == [watchdog.RESUMED, watchdog.ENGINES_BACK]
     assert sent[-1][2] == "PhotonVox's monitor is completing its rounds of every engine again (engine-a, engine-b, engine-c)."
     assert look(122, [(a, "engine-a", ago(122, 0)), (b, "engine-b", ago(122, 0))]) is None
+
+
+def test_the_watchdog_tells_staff_when_the_directory_copy_stops(monkeypatch):
+    """December audit VOX-A-4: a pull that failed every time left removed people their access, and only a staff page said so."""
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    sent: List[tuple] = []
+    state: Dict[str, Any] = {}
+
+    def look(minutes, ok=None, error=None, row=True):
+        t = NOW + timedelta(minutes=minutes)
+        copy = SyncState(id=1, last_ok_at=NOW + timedelta(minutes=ok) if ok is not None else None, last_error=error) if row else None
+        return watchdog.check(DB(t, [], copy), state, t, lambda *a: sent.append(a))
+    assert look(0, ok=-3000) is None                                     # the worker was down for two days: it pulls within its first pass
+    assert look(14, ok=-3000, error="DirectoryError: 401 for https://directory.test") is None
+    assert look(15, ok=-3000, error="DirectoryError: 401 for https://directory.test") == "copy"
+    assert sent[-1][:2] == ("ops@photon.test", watchdog.COPY)
+    assert "a person removed there keeps their access here" in sent[-1][2] and "failed with: DirectoryError." in sent[-1][2]
+    assert "https://directory.test" not in sent[-1][2]                      # the kind of failure only: the whole of it is on Platform
+    assert look(30, ok=-3000) is None and look(75, ok=-3000) == "copy"      # hourly while it lasts
+    assert look(80, ok=79) == "copy back" and sent[-1][1] == watchdog.COPY_BACK and "16:19 UTC" in sent[-1][2]
+    assert look(93, ok=79) is None and look(94, ok=79) == "copy"
+    state.clear()
+    assert look(200, row=False) is None and look(215, row=False) == "copy" and "nothing was recorded" in sent[-1][2]        # never pulled at all
+    monkeypatch.setattr(settings, "directory_url", "")
+    assert look(400, row=False) is None                                     # no directory configured: no copy to watch
 
 
 def test_an_engine_back_in_the_monitors_roles_is_given_its_time_again():

@@ -199,7 +199,7 @@ the same quality every time.
 | Piece | What it does | Stack |
 |---|---|---|
 | **vox-api** | Directory copy and authorization; customers, phone systems, users, phones, numbers, flows, emergency addresses; the compiler and the engine adapter; GDMS calls; the GDMS push receiver; the Console feed | FastAPI + Postgres 16 |
-| **vox-worker** | Status collection (engines, GDMS), drift checks, the fraud breaker, retries of half-finished enrollments, upstream jobs | same image |
+| **vox-worker** | Two loops: `access` (the directory copy, sign-outs to the gateways, watching the monitor) and `engines` (publishes, GDMS, drift checks, retries of half-finished enrollments, upstream jobs; later the fraud breaker), so an engine that hangs never holds up a sign-out | same image |
 | **vox-web** | The integrator's app (desktop and phone equally first-class, suite §6) with the barcode scanner; the customer admin's small portal | React 19 + Vite + `@photon/ui` |
 | **vox-agent** | On each instance: status, cache flush and reload after a publish, the synthetic test call, the fraud breaker's hang-up | systemd service; successor to `photon-fpbx-shim` |
 | **engine instance** | FusionPBX + FreeSWITCH: calls, voicemail, menus, ring groups | Debian, in an LXC (colo) or a VPS |
@@ -241,10 +241,11 @@ active/active is needed (§16).
   dial plan, or calls drop silently). Every kind of write has a test on a staging instance of the same version, ending in a real SIP call.
 - **Publish is checked**: after writing, vox-agent places a synthetic call through each new inbound route and the 911 route's selection
   (stopping before the call leaves the engine), and PhotonVox shows "Ready" only when they pass. A failed publish restores the previous
-  version of the phone system (PhotonVox keeps every published version).
+  version of the phone system (PhotonVox keeps every published version). If that fails too, the worker tries it again with a growing wait for
+  a day (`phone_system.put_back`, `service.retry_put_backs`), and Photon staff are told (December audit VOX-A-3).
 - **Drift:** the worker compares what FusionPBX holds with `engine_object` hashes every few minutes. A difference (someone edited FusionPBX by
   hand) is shown on the phone system ("changed outside PhotonVox") and replaced by the next publish (decision 5). Objects PhotonVox did not
-  write are left alone and listed.
+  write are left alone and listed. A phone system whose last publish failed is compared too, and keeps saying that it failed.
 - **vox-agent** (one per instance) offers fixed operations only, signed (`X-PhotonVox-Signature: t=…,v1=…`, five minutes' skew, no replays)
   and over mgmtnet: status (version, profiles, gateway states, registrations), cache deletes, gateway rescans, ACL reloads, seeding a new
   domain, the post-publish check's synthetic calls; channels and hanging up a call arrive with monitoring (Step 5). The event socket never
@@ -358,7 +359,9 @@ Integrators set these through screens, never as JSON; the document is what Photo
 A menu's greeting is text in the document, with one voice per phone system. At publish the worker has each greeting spoken (`app/speech`:
 a provider interface, Google's implementation, 16 kHz WAV with the telephony audio profile), keeps the audio in PhotonVox keyed by a hash of
 voice and text (the same words in the same voice are paid for once, and survive a move to another engine), and vox-agent writes the file into
-the domain's recordings on the engine before the menu that names it is written; the engine plays a file and never calls Google. Without a
+the domain's recordings on the engine before the menu that names it is written; the engine plays a file and never calls Google. A new greeting
+is spoken when the version is queued: if Google does not answer, the publish is refused in words, with nothing queued and the engine untouched
+(December audit VOX-A-14). Without a
 key configured, menus publish without a spoken greeting. A recorded greeting (when recordings arrive) is played instead. Built and proven on
 staging with a stand-in provider (2026-11-13); Google itself waits for the key below.
 
@@ -456,7 +459,10 @@ The design for a second way out, its questions, and the card for the building ar
   any phone at the site shows that number and leaves through Photon trunking (HTC for numbers in its area: native 911 routing to the local
   PSAP). Which phone is at which site comes from the phone's enrollment (its site), never from free text.
 - **Notification (Kari's Law):** every 911 call notifies the organization's designated contacts at once (email, and on screen in PhotonVox),
-  with the phone, user and location; it never delays the call. Photon staff are told too (a record that one happened).
+  with the phone, user and location; it never delays the call. Photon staff are told too (a record that one happened). The email says "911 was
+  dialed. Check on the caller.", and "The call was answered." or "The call did not connect." only when the call's own record says so
+  (December audit VOX-B-3). **It leaves only when `MONITOR_ALERTS` is `on`, or `staff` and the organization has set an extra address
+  (Settings, Alerts); with `off`, the default, nobody is emailed.**
 - **Moved phones** (**not built**, 2026-12-22, audit VOX-B-8: the engine's half is in vox-agent 0.7.0, the monitor's is not; `docs/PHONE-PLACE.md`): a phone that registers from a public address that is not its site's known address is flagged on the pane ("this phone may
   have moved: its 911 address may be wrong"). The PhotonVox app hands 911 to the cellular network on phones, and locates devices without cellular automatically (§18a).
 - **Customer notice of VoIP 911 limits**, accepted and recorded when a phone system is created (§19).
@@ -476,6 +482,16 @@ Hickory keeps, by hand, which address each number is at. PhotonVox therefore hol
   subject, one line per number with the address as Hickory needs it), or staff note a ticket number if Hickory prefers its portal. Photon staff
   see open requests on the Platform page, record Hickory's answer (**confirmed** or **rejected** with a note) and the numbers follow. A request
   open longer than Hickory's usual turnaround is flagged.
+- **Before a first use** (December audit VOX-A-7): in production a number of a carrier without an API (HTC) is not published as what a 911 call
+  shows until staff recorded that the carrier confirmed its address: `python -m app.manage confirm-911 <organization> <number> <site>
+  <address key> "<who confirmed it, when>"`, which is audited. A number some published version already used for 911 is not asked about again,
+  and once confirmed a later move is published at once (decision 31). `E911_CONFIRM_FIRST=false` switches the rule off for the installation.
+- **With `HTC_E911_EMAIL` empty** the requests are made and nothing is sent: the worker's log says so every hour while one waits, and so does the
+  staff daily summary. Staff then send them by hand and record it on Platform.
+- **Not a phone system taken over in place** (HUEPC, Hickory Church): its 911 records with the carrier stay Photon's, by hand, protections
+  version or not. A publish there makes no `emergency_number` row and no carrier request, so nothing notices when a number or an address
+  changes. Its numbers are named as **Not checked** on the Overview, each with the address PhotonVox has, and counted in the staff daily summary
+  (`emergency.not_checked`, read only; December audit VOX-A-1). Before a number, a site or an address changes there, tell the carrier by hand.
 - **Shown:** the number is marked unconfirmed wherever it appears (numbers list, the site, the phone system's overview) until confirmed, and
   Photon staff get a daily summary. 911 keeps routing meanwhile (decision 31's recommendation), with the address the carrier last confirmed.
 - **Carriers with an API later:** the same request record is submitted and polled by the carrier's adapter (`app/carriers/`), so only the
@@ -652,11 +668,13 @@ at `OPS_ALERT_EMAIL`.
 | 911 called; the 911 route down; a 911 address rejected | yes, at once | copied at once |
 | PhotonVox unable to see an engine; a restart that recovers | **never** (phones read "unknown"; customers are never told their phones are down) | yes |
 | Registrations collapsing, or sites of two organizations dropping together (PhotonVox's inferences) | held for the grace, then each site by its own rule in words that blame neither the site nor the engine (STEP5-PLAN WP1, departure (2): for the lead or Connor) | at once |
+| A change that did not go through: a publish or its put-back, a phone's enrollment, pushes to the app's gateway | the page says so | at once |
+| 911 dialed in the app, and the phone's own dialer did not open (the phone's report) | no | at once |
 | Anything of the demo organization or a simulated engine | shown, never mailed | never mailed |
 
 Acknowledging a problem (with a note), snoozing a site (at most a week) and an engine's maintenance window (staff) hold partners' email,
 never staff's, and never 911's. `MONITOR_ALERTS` is `off` (recorded, not sent: the default), `staff` (every email to staff only: the shadow
-week) or `on`. The fraud breaker's alert is reserved for Step 2.
+week; an organization's 911 email also goes to the extra addresses it has set) or `on`. The fraud breaker's alert is reserved for Step 2.
 
 ### PhotonEntry (door stations; photonaccess docs/VOX.md, contract/vox/, agreed with a1 2026-11-14)
 
@@ -707,7 +725,7 @@ Defaults for every organization, applied to the live engine first (decision 17):
 | Defense | How |
 |---|---|
 | **Call classes** | `local`, `national` (NANP excluding the high-cost Caribbean and other NANP area codes billed as international, the one-ring-scam targets), `toll_free`, `information` (211, 511, 611, 811: off unless the document switches it on, an owner's change) and `directory_assistance` (411, a switch of its own, off unless the document switches it on, an owner's change; decision 34), `international` (off; on per country by an owner, audited), `premium` (900/976 and premium international ranges: always off). Enforced in the generated outbound routes, not only in the app |
-| **Spend breaker** | **Not built yet (2026-11-21, audit VOX-B-8):** the daily limit (`calling.spend_limit_usd`) is stored, validated and raising it needs an owner, but nothing prices calls or stops them; until the breaker exists the call classes and the upstreams' own limits are the only spend controls in force. Planned: vox-worker prices calls in progress (from vox-agent every 10 s) and finished ones; at an organization's daily limit, outbound calls stop (911 never), costly calls in progress are hung up, Photon staff and the partner are alerted. Upstreams' own limits as a second line |
+| **Spend breaker** | **Not built yet (2026-11-21, audit VOX-B-8):** the daily limit (`calling.spend_limit_usd`) is stored, validated and raising it needs an owner, but nothing prices calls or stops them; until the breaker exists the call classes and the upstreams' own limits are the only spend controls in force. The design is §15b (outbound calls that cost money stop, 911 never). Upstreams' own limits as a second line |
 | **SIP passwords** | Random, 24+ characters, one per extension, never shown to anyone, rotated by PhotonVox on demand and when a phone is removed |
 | **Registration limits** | **The address limit is not built (2026-12-22, audit VOX-B-8):** today an extension's password works from any address the colo's router lets in. Not as first written here either: an extension tied to an address (FusionPBX's per-extension limit) could not call 911 the day the building's address changes, so the design is now "outside calls only from the building", off by default (`docs/PHONE-PLACE.md`). In force: the engine's event guard blocks repeated failures; SIP scanners are dropped at the firewall |
 | **Voicemail** | PINs of 4 digits (Connor, 2026-11-13), random at creation, emailed to the user; no outdial or callback; lockout after repeated wrong PINs (**nothing PhotonVox writes sets one**, 2026-12-22: it is whatever FusionPBX does by default, not checked) |
@@ -737,6 +755,52 @@ A **Call blocking** page in each organization's settings, for the partner (all i
 
 Also: SIP over TLS and SRTP where the model supports it; secrets at rest with Fernet (`SECRETS_KEY`); CPNI rules for call records; a written
 procedure for lawful requests; RLS, tenant-isolation tests on every route, critical modules at 100% branch coverage (BUILD-GUIDE §7).
+
+### 15b. The daily spend limit: design (December audit, November's VOX-B-8; nothing of it is built)
+
+**What it must do:** when an organization's outside calls of the day have cost its limit (`calling.spend_limit_usd`), stop new calls that cost money,
+and never a 911 call, whatever fails.
+
+**How it stops calls: one more dial plan, after 911.** Every publish writes `photonvox.limit`, order 112, switched off. Switched on, it takes any
+number the directory assistance (116), national (120) and international (140 and up) routes would take, says "Your phone system has reached its
+calling limit for today" and hangs up. Nothing else about the phone system changes.
+
+Why that cannot touch 911:
+- **Order.** FreeSWITCH reads the domain's dial plans in order. The emergency route is 100 and does not continue, so 911, 933 and both behind an 8 or
+  a 9 have left through it before 112 is read, on a first call and on a transfer (`*67911`, `*870`). 988, 711 and 311 (110) come before it too.
+- **Its own pattern** names only what costs money and is written by the compiler from those routes, so it could not match 911 even if it were first.
+- **It is always there.** The rows are the same whether the limit is reached or not, but for the one switch. So every publish proves both states:
+  `emergency, read` and `emergency, live read` are made with the dial plan switched on as well, and a version in which either fails is refused.
+- **What it never uses:** the gateways (911 leaves through the same one), the extensions' rows or their call classes (a mistake there takes a phone
+  out of service, 911 included), or the event socket's memory for anything 911 reads.
+
+**The switch.** `v_dialplans.dialplan_enabled` of that one row, written by the worker with the writer's own guards (that uuid, that domain, one row or
+rolled back), then the domain's dial plan cache cleared. The drift check leaves that one column of that one row alone, as it does phone users' own
+columns (`USER_STATE`). **So must the writer:** a publish, an undo and a put-back write every column of every row, so without that an admin (or whoever
+has their sign-in) lifts the limit by publishing anything. Lifting it is an owner's or staff's act alone.
+
+**Where it does not reach by itself:** on a phone system taken over in place, a hand-built route to the outside that is kept and ordered before 112 (the
+adoption's `kept`) carries calls past it. The version that adds the limit is refused while there is one, as a kept dial plan that takes 911 is. A phone's
+own forwarding (`*72`) and a transfer to an outside number come back through the domain's dial plans, so they meet it like a dialed call: to be
+proved on staging with each.
+
+**Who decides.** The monitor already reads the calls in progress (15 s) and the ended ones. Each call is priced from a rate table (call class ->
+cents a minute, rounded up to whole minutes; an unknown class at the highest rate). At 80 % of the limit: an email to the organization's contacts and
+staff. At 100 %: the worker sets the switch, and both are told at once. It is off again at midnight in the main site's timezone, or at once when an
+owner raises the limit (already an owner's change, audited) or staff lift it for the day.
+
+**Calls in progress** are left alone in the first version. Later, a vox-agent operation may end one call by its id; it would refuse any call with a
+leg that dialed an emergency form, and any call of an extension that dialed 911 in the last hour.
+
+**When something fails, calls go through:** a monitor that is down, an engine that cannot be read, a price that is missing or a switch that cannot be
+written stops nothing and tells staff. Incoming calls, calls inside the organization and toll-free calls are never stopped.
+
+**What it does not cover:** a burst between two reads (about 15 seconds and every line in use), and what the carrier bills later. The carriers' own
+limits stay the second line.
+
+**Before building:** Connor's rates per class and carrier, whether 50 dollars a day stays the default, and whether Hickory gets it (its limit would
+be the first thing PhotonVox can do that stops a church's calls). Proof on staging before any customer: with the switch on, a national call is refused
+with the sentence, and 911's route is read from the engine, never dialed.
 
 ---
 
@@ -1117,8 +1181,8 @@ and the gateway already stands where Kamailio would. When FreeSWITCH sends an IN
 
 **Registration model and battery:** the device holds **no standing connection** when the app is in the background: no SIP keep-alives, no
 open socket. The gateway keeps the device's registration to FreeSWITCH alive for it. The phone wakes only for a push, so the battery cost of
-the app at rest is close to nothing. A device that has not been seen for 30 days is unregistered at FreeSWITCH (so it is not rung) until it
-opens the app again. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
+the app at rest is close to nothing. A phone the push service no longer knows is unregistered at FreeSWITCH (so it is not rung) and its page
+says "Can't be woken"; once it has said so for a week, with nothing seen of the phone for 30 days, it is signed out. A browser not seen for 30 days is signed out too. Push credentials (the APNs key, the FCM service account) live only on the gateway hosts.
 
 ### 911 from the app (decision 23, as Connor decided it on 2026-11-13)
 

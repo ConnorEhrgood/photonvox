@@ -119,6 +119,10 @@ KINDS: Dict[str, Kind] = {
     # Telnyx (docs/TELNYX.md), opened and closed by the alerts' sweep (outbox.Outbox._carrier), no cycle owns them: staff's own.
     "carrier_key_refused": Kind("staff", "carrier", "error"),               # Telnyx refused PhotonVox's key
     "e911_lost": Kind("staff", "carrier", "error"),                         # a number a published phone system uses for 911 is no longer registered
+    # A change that did not go through (a publish, its put-back, a phone's enrollment, a push to the app's gateway): Outbox._changes, staff's own.
+    "change_stuck": Kind("staff", "photon", "error"),
+    # 911 dialed in the app on a phone whose own dialer could not be opened (the phone's report): Outbox._dials, staff's own.
+    "app_dialer_failed": Kind("staff", "phone", "error"),
 }
 AUDIENCES = ("customer", "staff")
 WHOSE = ("phone", "site", "photon", "carrier", "config")

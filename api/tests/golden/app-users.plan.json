@@ -65,12 +65,13 @@
   "outbound_routes": [
     {
       "caller_id": "emergency_caller_id_number",
+      "clear_privacy": true,
       "gateways": [
         "htc"
       ],
       "key": "emergency",
       "locked": true,
-      "pattern": "^(911|933)$",
+      "pattern": "^(?:8|9)?(911|933)$",
       "requires": null,
       "send": "$1"
     },

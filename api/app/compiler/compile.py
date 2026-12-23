@@ -16,7 +16,7 @@ from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional
 from app.compiler import blocking, classes
 from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
-from app.document.validate import Problem, problems
+from app.document.validate import Problem, emergency_caller_id, problems
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,9 @@ class Context:
     # The numbers of the organization held through a carrier with an API (Telnyx), whatever their state. Without a carrier gate (a phone system on the
     # instance's own routes) none of them may be a caller ID or a 911 number: the instance's routes would send it out through another carrier.
     provider_held: FrozenSet[str] = frozenset()
+    # The numbers whose carrier has never confirmed a 911 address for them and that the running version does not already use for 911: none of them may
+    # start being what a 911 call shows (December audit VOX-A-7; app/engine/service.py says when this applies).
+    unconfirmed_911: FrozenSet[str] = frozenset()
     # The carrier override these routes are built from, as a version keeps it (`phone_system_version.carrier`), or None: read once with the rest of the
     # context, so a publish stores exactly what it compiled (app/engine/service.py).
     applied_carrier: Optional[Mapping[str, Any]] = None
@@ -136,7 +139,7 @@ def carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
             if u.caller_id not in g.held:
                 out.append(Problem(f"users.{uid}.caller_id", "caller_id_not_carrier", not_ours))
                 continue
-            reason = _e911_reason(g, u.caller_id, site_hash)
+            reason = _e911_reason(g, u.caller_id, site_hash) if emergency_caller_id(doc, uid) == u.caller_id else None      # (else 911 shows the site's)
             if reason:
                 out.append(Problem(f"users.{uid}.caller_id", "e911_not_registered", reason))
     return out
@@ -163,6 +166,18 @@ def other_carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
     return out
 
 
+def unconfirmed_911_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
+    """A number the carrier has never confirmed would send a 911 call's help to an address nobody has checked, or to none."""
+    out = [Problem(f"sites.{sid}.emergency_number", "e911_unconfirmed", UNCONFIRMED_911.format(number=s.emergency_number))
+           for sid, s in sorted(doc.sites.items()) if s.emergency_number in ctx.unconfirmed_911]
+    return out + [Problem(f"users.{uid}.caller_id", "e911_unconfirmed", UNCONFIRMED_911.format(number=u.caller_id))
+                  for uid, u in sorted(doc.users.items()) if u.caller_id in ctx.unconfirmed_911 and emergency_caller_id(doc, uid) == u.caller_id]
+
+
+UNCONFIRMED_911 = ("{number} can't be used for 911 yet: the carrier has not confirmed its 911 address. Photon staff arrange this before the phone "
+                   "system is published. Contact Photon.")
+
+
 def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
     found = problems(doc, ctx.validated_locations, ctx.assigned_numbers, adopted=ctx.adopted, apps=ctx.apps)
     protected = ctx.adopted and doc.protections is True      # the adopted domain's protections version: routes generated, 911 address validated
@@ -178,6 +193,9 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         carrier = carrier_problems(doc, ctx) if ctx.carrier_gate is not None else other_carrier_problems(doc, ctx)
         if carrier:
             raise CompileError(carrier)
+    unconfirmed = unconfirmed_911_problems(doc, ctx)
+    if unconfirmed:
+        raise CompileError(unconfirmed)
 
     allowed: List[str] = ["service"]
     if doc.calling.national:
@@ -196,8 +214,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         extensions.append({
             "extension": u.extension, "user": uid, "name": u.name, "site": u.site, "email": u.email,
             "caller_id_number": u.direct_number if u.show == "direct" else (u.caller_id or site.caller_id),
-            # What a 911 call from this extension shows: the user's own number when set (its 911 address on file), else the site's emergency number.
-            "emergency_caller_id_number": u.caller_id or site.emergency_number,
+            "emergency_caller_id_number": emergency_caller_id(doc, uid),
             "toll_allow": toll_allow,
             "unreachable": f"voicemail:{u.extension}" if site.unreachable == "voicemail" else "hangup",
             **({} if u.voicemail else {"voicemail": False}),       # only when off, so the plans of documents that never say stay as they were
@@ -249,10 +266,13 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
 
     prefixes = sorted({s.outside_prefix for s in doc.sites.values() if s.outside_prefix})
     routes = [
-        # First and locked: 911 and 933, with or without an outside-line prefix, always to the emergency upstream, showing the site's emergency
-        # number. No call class, spend limit or restriction applies to it (§11).
-        {"key": "emergency", "locked": True, "pattern": _prefixed(r"^(" + "|".join(classes.EMERGENCY) + r")$", prefixes),
-         "requires": None, "gateways": [ctx.emergency_gateway], "caller_id": "emergency_caller_id_number", "send": "$1"},
+        # First and locked: 911 and 933, always to the emergency upstream, showing the site's emergency number. No call class, spend limit or
+        # restriction applies to it (§11). An 8 or a 9 in front is taken at EVERY site, whether or not it has an outside-line prefix (December
+        # audit VOX-B-5): people dial 9 first from habit, and 8911 and 9911 are never extensions (validate.RESERVED), so nothing else is lost.
+        # And a 911 or 933 call never hides its number, on any carrier (VOX-B-6): FusionPBX's *67 (call_privacy) sets privacy before it
+        # re-enters this route, so the route cancels it before the bridge (proved on the live engine 2026-12-21).
+        {"key": "emergency", "locked": True, "pattern": _prefixed(r"^(" + "|".join(classes.EMERGENCY) + r")$", list(classes.HABIT_PREFIXES)),
+         "requires": None, "gateways": [ctx.emergency_gateway], "caller_id": "emergency_caller_id_number", "send": "$1", "clear_privacy": True},
         # Second and locked: the blocked destinations, rejected and recorded (decision 29). The emergency routes come first, so 911 never reaches it.
         blocking.block_route(list(doc.calling.blocking.allow), list(doc.calling.blocking.block), list(doc.calling.blocking.allow_numbers),
                              countries, prefixes, ctx.premium_allowed),
@@ -282,10 +302,6 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         for r in routes:
             if r.get("gateways") and all(gw in ctx.carrier_gate.gateway_keys for gw in r["gateways"]):
                 r["sip_cid_type"] = "pid"
-                if r["key"] == "emergency":
-                    # A 911 or 933 call must never hide the number: FusionPBX's *67 (call_privacy) sets privacy before it re-enters this route, so the
-                    # route cancels it before the bridge (proved on the live engine 2026-12-21: Privacy: id and privacy=full on the carrier leg).
-                    r["clear_privacy"] = True
 
     return {
         "domain": ctx.domain,

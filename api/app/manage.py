@@ -75,6 +75,9 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
     recover <organization id>                                                       a version left "publishing" by a stopped process: marked failed now
     set-911 <organization id> <site id> <key> <street> <city> <state> <zip> <note>    a site's 911 address, validated (the carrier has it on file:
                                                                                     the note says who confirmed it, and when)
+    confirm-911 <organization id> <number> <site id> <key> <note>                   the carrier (one without an API: HTC) confirmed this number's 911
+                                                                                    address, the site's address <key>: needed once before a number is
+                                                                                    first used for 911; the note says who confirmed it and when
     unpublish <organization id> <its domain, typed again>                          a phone system PhotonVox built, taken off its engine: every row
                                                                                     it wrote removed (the domain's own row and FusionPBX's standard
                                                                                     dial plans stay, empty); PhotonVox keeps its document and versions.
@@ -221,7 +224,7 @@ from app.gateway import hooks, registry, sync as gateway
 from app.gateway.client import GatewayError, HttpGateway, admin_url_problem
 from app.gdms import credentials as gdms_credentials
 from app.gdms.client import GdmsClient
-from app.models import (AppDevice, Base, CarrierRequest, EmergencyLocation, EmergencyNumber, Enrollment, EngineObject, EngineSecret, GatewayPush,
+from app.models import (AppDevice, AppDeviceEvent, Base, CarrierRequest, EmergencyLocation, EmergencyNumber, Enrollment, EngineObject, EngineSecret, GatewayPush,
                         HeldNumber, PairingCode, PbxInstance, Phone, PhoneSystem, PhoneSystemCarrier, PhoneSystemVersion, PhoneUserLink, Site, Tenant,
                         utcnow)
 from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
@@ -403,7 +406,7 @@ def _demo_remove(s, connect: service.Connect, make: gateway.Make = HttpGateway) 
     # and they must not come back with it.
     for model in (PhoneSystemVersion, EngineObject, EngineSecret, PhoneUserLink, AppDevice, PairingCode, GatewayPush):
         s.execute(delete(model).where(model.phone_system_id == ps.id))
-    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation):
+    for model in (EmergencyNumber, CarrierRequest, EmergencyLocation, AppDeviceEvent):
         s.execute(delete(model).where(model.tenant_id == ps.tenant_id))
     # The organization's numbers go, except those held through a carrier with an API (Telnyx): they cost money and are registered there. The carrier
     # override (`phone_system_carrier`, keyed by the organization) is not touched either: the phone system built again for the organization uses it.
@@ -441,7 +444,7 @@ def _reset_phone_system(s, tenant: str, domain: str, connect: service.Connect, m
         if on_gateway != "deleted":
             raise SystemExit(f"the gateway could not be told ({on_gateway}); nothing was changed: try again when it answers")
     removed = service.remove(s, ps, i, connect) if ps.published_version or service.manifest(s, ps) else 0
-    ps.published_version, ps.status, ps.drift = None, "new", {}
+    ps.published_version, ps.status, ps.drift, ps.put_back = None, "new", {}, None
     hooks.unpublished(s, ps)                    # links end, devices are signed out, waiting codes are canceled
     gone: Dict[str, int] = {}
     # Every table that has a phone system id (versions, engine rows and secrets, app links, devices, codes, gateway pushes, monitor readings,
@@ -1092,6 +1095,29 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          target_type="emergency_location", target_id=loc.id, site=str(sid), key=key, note=note.strip())
             s.commit()
             json.dump({"id": str(loc.id), "site_id": site, "key": key, "address": loc.address, "status": loc.status}, out)
+        elif cmd == "confirm-911":
+            tenant, number, site, key, note = args
+            tid, sid = uuid.UUID(tenant), uuid.UUID(site)
+            held = s.get(HeldNumber, number)
+            if held is None or held.tenant_id != tid or held.carrier in PROVIDER_CARRIERS:
+                raise SystemExit("that number is not the organization's, or its carrier's API confirms it (docs/TELNYX.md)")
+            loc = s.execute(select(EmergencyLocation).where(EmergencyLocation.site_id == sid, EmergencyLocation.tenant_id == tid, EmergencyLocation.key == key,
+                                                            EmergencyLocation.status == "validated")).scalar_one_or_none()
+            if loc is None or not note.strip():
+                raise SystemExit("the site has no validated 911 address of that name (set-911 makes one), or the note is empty: it says who confirmed it and when")
+            row = s.get(EmergencyNumber, number) or EmergencyNumber(number=number)
+            ps = s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == tid)).scalar_one_or_none()
+            if ps is not None and ps.adoption is not None:
+                raise SystemExit("this phone system was taken over in place: its 911 records are kept by hand, and PhotonVox does not follow them")
+            if row.request_id is not None:
+                raise SystemExit("a request to the carrier about this number is open: record its answer on Platform")
+            row.tenant_id, row.carrier, row.location_id, row.confirmed_location_id = tid, held.carrier, loc.id, loc.id
+            row.status, row.confirmed_at = "confirmed", utcnow()
+            s.add(row)
+            audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="emergency_number.confirmed", tenant_id=tid,
+                         target_type="emergency_number", target_id=number, site=str(sid), key=key, note=note.strip()[:500])
+            s.commit()
+            json.dump({"number": number, "status": row.status, "address": loc.address}, out)
         elif cmd == "demo" and args[:1] == ["seed"] and len(args) == 2:
             ps = _demo_seed(s, args[1])
             note = "the demo, as written (docs/DEMO.md)"
@@ -1174,7 +1200,7 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                 except GatewayError as e:
                     on_gateway = str(e)
             removed = service.remove(s, ps, i, connect)
-            ps.published_version, ps.status, ps.drift = None, "new", {}
+            ps.published_version, ps.status, ps.drift, ps.put_back = None, "new", {}, None
             # Its lines are gone: links end, devices are signed out, waiting codes are canceled (a republish brings none back).
             hooks.unpublished(s, ps)
             audit.record(s, actor_id=None, actor_label=OPERATOR, actor_source="platform", action="phone_system.unpublished", tenant_id=ps.tenant_id,

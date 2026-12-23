@@ -218,7 +218,7 @@ def test_an_adopted_domain_compiles_without_a_validated_911_address_and_others_d
     assert [x.code for x in e.value.problems] == ["emergency_location_unvalidated"]
 
 
-def test_a_recorded_greeting_is_named_as_it_is_and_never_spoken():
+def test_a_recorded_greeting_is_named_as_it_is_and_never_spoken(monkeypatch):
     imp = imported()
     b = build(imp.document, {}, imp)            # nothing adopted: the menu built fresh, with the live id
     menu = b.rows["v_ivr_menus"][0]
@@ -229,7 +229,8 @@ def test_a_recorded_greeting_is_named_as_it_is_and_never_spoken():
         def synthesize(self, *_a):
             raise AssertionError("a recording is never spoken")
 
-    assert service.speak(None, Speaker(), None, {"ivr_menus": [{"greeting": "recording:MainMenu.wav"}], "domain": F.DOMAIN}) == 0
+    monkeypatch.setattr(service, "get_speech", lambda: Speaker())
+    assert service.speak({"ivr_menus": [{"greeting": "recording:MainMenu.wav"}], "domain": F.DOMAIN}) is True
 
 
 # ---- the protections version and later changes (column by column) ----

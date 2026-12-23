@@ -86,8 +86,8 @@ def test_the_n11_numbers(client, world, monkeypatch):
         kinds = {}
         for c in published["checks"]:
             kinds.setdefault(c["kind"], []).append(c["number"])
-        assert len(published["checks"]) == 13 and sorted(kinds) == ["emergency, live read", "emergency, read", "inbound", "route"], kinds       # DEPLOY.md E3
-        assert sorted(kinds["emergency, live read"]) == sorted(kinds["emergency, read"]) == ["911", "933", "9911", "9933"]
+        assert len(published["checks"]) == 17 and sorted(kinds) == ["emergency, live read", "emergency, read", "inbound", "route"], kinds       # DEPLOY.md E3
+        assert sorted(kinds["emergency, live read"]) == sorted(kinds["emergency, read"]) == ["8911", "8933", "911", "933", "9911", "9933"]
         assert not [c for c in published["checks"] if any(n in c["number"] for n in N11)]                           # nothing ever calls an N11 number
         return published
 

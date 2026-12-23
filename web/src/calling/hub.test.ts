@@ -114,10 +114,10 @@ describe('the hub', () => {
     const posted = vi.fn(() => ENROLLED('6a9e2f14-3b7c-4d18-a5e0-000000000001'))
     const { hub, phase, calls } = start(f, [LINE], [OWNER], { 'POST /tenants/t1/me/devices': posted })
     await waitFor(() => expect(phase()).toBe('not_enrolled'))
-    await hub.enroll(SLOT)
+    await hub.enroll(SLOT, 'draft-2026-12-22')
     await waitFor(() => expect(phase()).toBe('available'))
     const body = calls.find((c) => c.method === 'POST')!.body as Record<string, unknown>
-    expect(body).toMatchObject({ user_key: 'u-ada', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS', model: 'Chrome on macOS', app_version: '0.1.0' })
+    expect(body).toMatchObject({ emergency_notice: 'draft-2026-12-22', user_key: 'u-ada', key_alg: 'ES256', platform: 'browser', label: 'Chrome on macOS', model: 'Chrome on macOS', app_version: '0.1.0' })
     // Exactly vox-api's EnrollIn and Proof (src/api/devices.test.ts reads them from routes/devices.py): t whole seconds, sig P1363.
     expect(Object.keys(body).sort()).toEqual([...API.KEYS.enrollBody].sort())
     expect(Object.keys(body.proof as object).sort()).toEqual([...API.KEYS.proof].sort())

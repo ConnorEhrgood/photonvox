@@ -15,10 +15,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -35,6 +37,11 @@ PROOF_WINDOW_S = 300
 ENROLL_LABEL = "photonvox-enroll.v1"
 PAIR_LABEL = "photonvox-pair.v1"
 PUSH_LABEL = "photonvox-push.v1"
+SIGN_OUT_LABEL = "photonvox-sign-out.v1"
+REPORT_LABEL = "photonvox-report.v1"
+REPORT_MAX = 8000              # characters of a report's text
+REPORT_EVENTS = 20             # events in one report: the rest is not read
+NOTICE_VERSION_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}"
 PAIRING_MAC_LABEL = b"photonvox-pairing.v1"
 KEY_ALG = "ES256"
 PLATFORMS = ("browser", "desktop", "ios", "android")
@@ -110,6 +117,16 @@ def push_string(device_id: str, kind: str, token_sha: str, t: int) -> str:
     return "\n".join((PUSH_LABEL, device_id, kind, token_sha, str(t)))
 
 
+def sign_out_string(device_id: str, t: int) -> str:
+    return "\n".join((SIGN_OUT_LABEL, device_id, str(t)))
+
+
+def report_string(device_id: str, report: str, t: int) -> str:
+    """Signs every byte of the report's text, which travels as text so that what was signed is what is read. (Half a surrogate pair, which JSON can
+    carry and UTF-8 cannot, is hashed as it is: no phone signs one, so it ends as a signature that does not hold.)"""
+    return "\n".join((REPORT_LABEL, device_id, hashlib.sha256(report.encode("utf-8", "surrogatepass")).hexdigest(), str(t)))
+
+
 def token_sha256(token: str) -> str:
     """The lowercase hex SHA-256 of a push token's UTF-8: what the push string carries in place of the token."""
     return hashlib.sha256(token.encode()).hexdigest()
@@ -140,6 +157,73 @@ def fresh(t: int, now: float) -> bool:
     """A proof's time is within five minutes of ours, either way. Compared without turning `t` into a float, so a time of any size is simply
     not fresh (a float overflows above about 10^308)."""
     return now - PROOF_WINDOW_S <= t <= now + PROOF_WINDOW_S
+
+
+# ---- what a device tells about itself (contract/calling/v1 README "What a device tells vox-api about itself") ----
+
+_EVENT_ID = re.compile(r"[A-Za-z0-9-]{1,40}")
+_WORD = re.compile(r"[a-z][a-z0-9_]{0,39}")          # a code word: never digits (a number dialed), never free text
+_VERSION = re.compile(NOTICE_VERSION_RE)
+_APP_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
+_DIAL_WORDS = ("number", "route", "reason", "outcome")
+
+
+class BadReport(ValueError):
+    """A report that would never be taken, however often it is sent: not JSON, or not a report."""
+
+
+@dataclass(frozen=True)
+class Event:
+    id: str
+    type: str                  # emergency_notice | emergency_dial
+    at: datetime
+    data: Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Report:
+    app_version: Optional[str]                          # None: it does not say, or not in a form we keep
+    events: Tuple[Event, ...]                           # those that are kept, oldest first
+    ring: Optional[Tuple[datetime, Tuple[str, ...]]]    # the newest ring check: when, and what keeps the phone from ringing
+
+
+def _word(value: Any) -> bool:
+    return isinstance(value, str) and _WORD.fullmatch(value) is not None
+
+
+def _at(value: Any, now: datetime) -> datetime:
+    """The phone's own time; ours when it gives none we can read, or one that is later than ours or over a year old (its clock is wrong)."""
+    try:
+        t = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else now
+    except ValueError:
+        return now
+    return t if t.tzinfo is not None and now - timedelta(days=366) <= t <= now else now
+
+
+def read_report(text: str, now: datetime) -> Report:
+    """What a report says, reduced to what is known and safe to keep. Phones update late and early: an event of a type, or with a word, this build does
+    not know is left out, never refused. BadReport only for what is no report at all."""
+    try:
+        body = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise BadReport("the report is not JSON") from e
+    if not isinstance(body, dict) or not isinstance(body.get("events"), list):
+        raise BadReport("the report has no list of events")
+    version = body.get("app_version")
+    events: List[Event] = []
+    ring: Optional[Tuple[datetime, Tuple[str, ...]]] = None
+    for e in body["events"][:REPORT_EVENTS]:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not _EVENT_ID.fullmatch(e["id"]):
+            continue
+        kind, at = e.get("type"), _at(e.get("at"), now)
+        if kind == "emergency_notice" and isinstance(e.get("version"), str) and _VERSION.fullmatch(e["version"]):
+            events.append(Event(e["id"], kind, at, {"version": e["version"]}))
+        elif kind == "emergency_dial":
+            words = {k: e[k] for k in _DIAL_WORDS if _word(e.get(k))}
+            events.append(Event(e["id"], kind, at, {**words, **({"fallback": True} if e.get("fallback") is True else {})}))
+        elif kind == "ring_check" and isinstance(e.get("problems"), list) and (ring is None or at >= ring[0]):
+            ring = (at, tuple(dict.fromkeys(p for p in e["problems"][:20] if _word(p))))
+    return Report(version if isinstance(version, str) and _APP_VERSION.fullmatch(version) else None, tuple(events), ring)
 
 
 # ---- pairing codes --------------------------------------------------------------------------------------------------------------------------

@@ -163,6 +163,24 @@ def test_a_failing_sender_is_tried_again_with_a_growing_wait_then_marked_failed(
     assert o.outbox.send_due(t + timedelta(days=1)) == 0                    # failed is final: the daily summary lists it
 
 
+def test_911_email_outlasts_a_mail_service_that_is_down_for_hours(alerting, engine_db):
+    """Reviewed 2026-12-23: after a quarter of an hour it was given up like any other."""
+    o = alerting
+    owner, _ = engine_db
+    o.run(0, 15)
+    record(owner, o.a, "102", "911", 20, 25)
+    o.run(30, 60)
+    o.box.fail = ConnectionError("no route")
+    t = o.clock.t
+    end = t + timedelta(hours=5)
+    while t < end:
+        assert o.outbox.send_due(t) == 0
+        t = min(m.next_at for m in mails(status="queued"))
+    o.box.fail = None
+    assert o.outbox.send_due(end + timedelta(hours=1)) == 2 and {to for to, _s, _b in o.box.sent} == {"tech@example.com", "ops@photon.test"}
+    assert sum(alerts.retry_wait(n) for n in range(1, alerts.TRIES_911)) == pytest.approx(86400, rel=0.1)
+
+
 def test_a_sender_that_hangs_never_delays_the_collection(alerting):
     o = alerting
     gate, entered = threading.Event(), threading.Event()
@@ -516,6 +534,30 @@ def test_switching_alerts_off_or_to_the_shadow_week_stops_what_is_queued(alertin
     monkeypatch.setattr(settings, "monitor_alerts", "off")                 # the way back: nothing more goes, the retry included
     assert flush(o) == [] and mails(status="queued") == []
     assert {m.reason for m in mails() if m.id in {q.id for q in queued}} == {alerts.OFF}
+
+
+def test_the_shadow_week_sends_911_to_the_address_the_organization_set_and_off_sends_nothing(alerting, engine_db, monkeypatch):
+    """December audit VOX-B-3: in the shadow week a 911 call reached Photon staff only."""
+    o = alerting
+    owner, _ = engine_db
+    monkeypatch.setattr(settings, "monitor_alerts", "staff")
+    with SystemSession() as s:
+        s.add(AlertSetting(tenant_id=uuid.UUID(o.world.a), sites={}, extra_emails=["office@church.test"]))
+        s.commit()
+    o.run(0, 15)
+    record(owner, o.a, "102", "911", 20, 25, billsec=0, cause="NORMAL_TEMPORARY_FAILURE")
+    o.run(30, 60)
+    [(to, subject, body)] = [x for x in flush(o) if x[0] != "ops@photon.test"]
+    assert (to, subject) == ("office@church.test", "PhotonVox: Cedar Works: 911 was called")
+    assert "Olive Office (102) at Main office. The call did not connect." in body and "What to do: 911 was dialed. Check on the caller." in body
+    record(owner, o.a, "101", "911", 80, 85)
+    o.run(75, 120)
+    assert mails(status="queued", audience="partner")
+    monkeypatch.setattr(settings, "monitor_alerts", "off")                 # switched off before it went: it does not go
+    assert flush(o) == [] and not mails(status="queued")
+    record(owner, o.a, "200", "911", 130, 135)
+    o.run(135, 240)
+    assert flush(o) == [] and {m.reason for m in mails(status="skipped", to_address="office@church.test")} == {alerts.OFF}
 
 
 def test_the_staff_daily_summary_is_made_once_a_day(alerting, monkeypatch):

@@ -886,17 +886,17 @@ describe('when the phones do not take it', () => {
     expect(s.published).toBe(s.draft)
   })
 
-  it('does not claim the phones were put back when putting them back failed too', async () => {
+  it.each([['Photon has been told', 'Photon has been told.'], ['contact Photon', 'Contact Photon.']])('does not claim the phones were put back when putting them back failed too (%s)', async (told, words) => {
     const { routes, s } = backend({ ends: 'failed' })
     const versions = routes[`GET ${B}/phone-system/versions`] as () => Version[]
     renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system/versions`]: () => versions().map((v) => (v.state === 'failed'
-      ? { ...v, error: 'publish failed: the engine did not take the change (Photon has been told); putting the previous version back failed too (Photon has been told)' } : v)) } })
+      ? { ...v, error: `publish failed: the engine did not take the change (${told}); putting the previous version back failed too (${told})` } : v)) } })
     const dialog = await openAdd()
     await press(dialog, 'Add user')
     const failed = await within(dialog).findByRole('alert')
-    expect(failed).toHaveTextContent('It didn’t go through, and putting the phones back may not have worked. Photon has been told.')
+    expect(failed).toHaveTextContent(`It didn’t go through, and putting the phones back may not have worked. PhotonVox tries again by itself. ${words}`)
     expect(failed).not.toHaveTextContent('the phones are as they were')
-    expect(failed).toHaveTextContent('The phone system did not take the change. Photon has been told.')
+    expect(failed).toHaveTextContent(`The phone system did not take the change. ${words}`)
     expect(s.draft.users!['u-cy']).toBeDefined()
   })
 
