@@ -4,7 +4,7 @@
 |---|---|---|
 | `911-calls` | closed problems `emergency_call` (911 and 933 dialed) and `app_dialer_failed`; what an app told of 911 dialed in it (`emergency_dial`) | `RETENTION_911_MONTHS` after the call |
 | `911-confirmations` | the 911 notice a person confirmed (`emergency_notice`) | `RETENTION_911_CONFIRMATION_MONTHS` after the person no longer has the line |
-| `911-mail` | alert email that tells of 911 (`exempt`, or about a problem that is) | `RETENTION_911_MONTHS` |
+| `911-mail` | alert email that tells of 911 (`exempt`, or about a problem that is, or that is not there any more) | `RETENTION_911_MONTHS` |
 | `alert-mail` | every other alert email, the daily summary too | `RETENTION_ALERT_MAIL_DAYS` |
 
 **Nothing is deleted unless `RETENTION_DELETE` names the kind** (empty by default: the 911 periods wait for Connor's attorney). Until then the figures are
@@ -68,7 +68,10 @@ def _call(p: MonitorProblem) -> str:
 
 def _kinds() -> List[Kind]:
     P, E, M = MonitorProblem, AppDeviceEvent, AlertMail
-    about_911 = or_(M.exempt, exists().where(P.id == func.any(M.problem_ids), P.kind.in_(sorted(EXEMPT_KINDS))))
+    # About a problem that is gone: only the ones of 911 are ever deleted (below), so it counts as about 911.
+    pid = func.unnest(M.problem_ids).column_valued("pid")
+    lost = select(pid).where(~exists().where(P.id == pid)).correlate(M).exists()
+    about_911 = or_(M.exempt, exists().where(P.id == func.any(M.problem_ids), P.kind.in_(sorted(EXEMPT_KINDS))), lost)
     done = M.status != "queued"
     months = lambda n: f"{n // 12} year{'s' if n != 12 else ''}" if n % 12 == 0 else f"{n} months"  # noqa: E731
     return [

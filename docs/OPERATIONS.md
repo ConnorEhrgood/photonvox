@@ -67,6 +67,8 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
   `staff`: every one to `OPS_ALERT_EMAIL` only, the shadow week; `on`), `POSTMARK_TOKEN` (`on` refuses to start without it),
   `ALERT_MAIL_STREAM` (Postmark's stream for alerts, default `outbound`), `ALERT_PHONE_OR_SITE` (default false: a site's last working
   phone dropping is mailed only by the per-phone alert), `WEB_URL` (the link in alert email, default `https://vox.photonind.com`).
+  `RETENTION_DELETE` and the `RETENTION_…` periods (§12: nothing is deleted by default), `LIVE_911_CHECK` (§13: `report` by default) and
+  `CARRIER_LOW_BALANCE` (dollars at Telnyx under which staff are told, default 15; TELNYX.md, "The balance").
   `MAIL_SINK=file:<folder>` (every email to files) is for development; production refuses it. An instance's monitoring settings are in the
   database: `manage set-monitor <instance> [pinging=…] [trunk=<profile>:<key>,…] [app=…] [required=…] [live-every=…]` and
   `manage set-monitor-db <instance>` (the monitor's own read-only login, `photonvox_ro`, from standard input; `off` goes back).

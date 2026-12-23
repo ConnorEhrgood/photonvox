@@ -119,6 +119,9 @@ def test_a_911_email_is_known_by_its_problem_even_when_both_go_in_one_pass(world
     add(p, mail(world, at=OLD + timedelta(days=1), problem_ids=[pid]))
     deletes("911-calls alert-mail")                                          # 911 email is not named: the email about the call that goes must stay
     assert run() == {"911-calls": 1} and len(left(AlertMail)) == 1
+    assert run(NOW + timedelta(days=1)) == {} and len(left(AlertMail)) == 1             # nor the day after, when its problem is gone
+    with SystemSession() as s:
+        assert {k["key"]: k["stored"] for k in retention.overview(s, NOW)}["911-mail"] == 1
 
 
 def test_the_periods_are_settings(world, deletes, monkeypatch):
