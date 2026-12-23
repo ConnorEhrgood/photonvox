@@ -227,6 +227,7 @@ export type ServiceState = 'in_service' | 'emergency_only' | 'out_of_service' | 
 export type SimState = 'absent' | 'locked' | 'ready' | 'network_locked' | 'unknown'
 
 export interface CellularState {
+  /** There is a phone in the device. False on a Wi-Fi tablet, and on one whose SIM card is for data only: it has a radio, and no phone to call 911 with. */
   hasTelephony: boolean
   serviceState: ServiceState
   airplaneMode: boolean

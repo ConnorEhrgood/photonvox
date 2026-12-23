@@ -29,17 +29,30 @@ export function emergencyNotice(address: string | undefined): string[] {
 /** What 911 does on this phone right now, for the notice screen and Settings. */
 export const EMERGENCY_NOW: Record<EmergencyPath, string> = {
   dialer: "Right now, 911 on this phone opens the phone's own dialer.",
-  photonvox: 'Right now, this phone has no cellular service, so 911 would go over PhotonVox.',
+  photonvox: "Right now, 911 would go over PhotonVox: this device has no cellular service, or its dialer couldn't be opened.",
   none: "Right now, 911 can't be called from this app. Use another phone.",
 }
 
+/** The same for a device with a phone in it, whose own dialer may still find a network when it shows no service (a phone without a SIM card does). */
+export const emergencyNow = (path: EmergencyPath, hasPhone: boolean): string =>
+  path === 'none' && hasPhone ? "Right now, PhotonVox can't call 911: it isn't connected. Try this phone's own dialer, or use another phone." : EMERGENCY_NOW[path]
+
 /** The line above the keypad. Undefined: connected, and 911 opens the phone's dialer, so there is nothing to warn about. */
-export function emergencyBanner(path: EmergencyPath, connected: boolean): string | undefined {
-  if (path === 'photonvox') return "This phone has no cellular service. 911 goes over PhotonVox and sends your site's address, which may not be where you are."
+export function emergencyBanner(path: EmergencyPath, connected: boolean, hasPhone = false): string | undefined {
+  if (path === 'photonvox') return "For now, 911 goes over PhotonVox and sends your site's address, which may not be where you are."
   if (connected) return undefined
-  return path === 'dialer'
-    ? "Not connected to the phone system. 911 still opens this phone's own dialer."
+  if (path === 'dialer') return "Not connected to the phone system. 911 still opens this phone's own dialer."
+  return hasPhone
+    ? "Not connected to the phone system, and this phone shows no cellular service. 911 may not go through. Try this phone's own dialer, or use another phone."
     : "Not connected to the phone system, and this phone has no cellular service. 911 can't be called from it now. Use another phone."
+}
+
+/** On the call screen while an emergency call over PhotonVox has not been answered, on a device with a phone in it; the button opens its dialer. */
+export const EMERGENCY_TRY_DIALER = "If nobody answers, try this phone's own dialer. It can work even when the phone shows no service."
+
+/** After an emergency call PhotonVox could not carry (hub.ts emergencyOver). `number`: 911, or 933 (the address test). */
+export function emergencyFailedText(number: string, hasPhone: boolean): string {
+  return `Your ${number} call over PhotonVox didn't go through. ${hasPhone ? "Use this phone's own dialer, or another phone, now." : `Call ${number} from another phone now.`}`
 }
 
 /** Over an emergency call that PhotonVox carries. `dialerFailed`: the phone's dialer was tried first and could not be opened. */

@@ -94,6 +94,12 @@ export interface SignInView {
  */
 export type EmergencyPath = 'dialer' | 'photonvox' | 'none'
 
+export interface EmergencyFailed {
+  /** 911, 933 or the test number. */
+  number: string
+  at: number
+}
+
 const SIGNED_OUT_IDLE: SignInView = { step: 'idle' }
 
 export interface HubSnapshot {
@@ -129,6 +135,10 @@ export interface HubSnapshot {
   emergencyConfirmed: boolean
   /** The emergency calls PhotonVox carries because the phone's dialer could not be opened. */
   dialerFailedCalls: readonly string[]
+  /** This device has a phone in it: its own dialer can be tried for 911 even where it shows no service (Android looks for any network then). */
+  hasPhone: boolean
+  /** The last emergency call PhotonVox could not carry: it ended before anyone answered, and not by the person. Until it is dismissed or 911 is dialed again. */
+  emergencyFailed: EmergencyFailed | undefined
   /** What keeps an incoming call from being heard on this phone; empty when nothing does (or it could not be read). */
   ringProblems: readonly RingProblem[]
 }
@@ -171,6 +181,8 @@ const NO_CALLS_MS = 1500
 const PUSH_TOKEN_MS = 3000
 const PUSH_POST_MS = 15_000
 const REPORT_POST_MS = 15_000
+/** A second tap on Call this soon after the first is the same 911 call, not another one (no call limit holds an emergency call back). */
+const SAME_TAP_MS = 3000
 const RING_STATE_MS = 2000
 /** vox-api is told how a phone stands when it changes, and at least this often (so that "can ring" is not a year old). */
 const RING_REPORT_MS = 24 * 3600_000
@@ -328,6 +340,9 @@ export class CallingHub {
   /** The last try to open the phone's dialer failed: until one works, 911 is said to go over PhotonVox, because it does (handOff). */
   private dialerBroken = false
   private readonly dialerFailedCalls = new Set<string>()
+  private emergencyFailed: EmergencyFailed | undefined
+  /** The ended emergency calls that were looked at (emergencyOver): each once. */
+  private readonly emergencyOvers = new Set<string>()
   /** Pushed calls another phone of the line answered, as their cancel push said. */
   private readonly answeredElsewhere = new Set<string>()
 
@@ -342,7 +357,7 @@ export class CallingHub {
       phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [], parkedHere: {}, lastPark: undefined,
       presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
       micDenied: false, banner: undefined, busy: false, signIn: SIGNED_OUT_IDLE,
-      emergencyPath: 'dialer', emergencyAddress: undefined, emergencyConfirmed: false, dialerFailedCalls: [], ringProblems: [],
+      emergencyPath: 'dialer', emergencyAddress: undefined, emergencyConfirmed: false, dialerFailedCalls: [], hasPhone: true, emergencyFailed: undefined, ringProblems: [],
     }
   }
 
@@ -375,6 +390,8 @@ export class CallingHub {
       presence: s === undefined ? EMPTY_PRESENCE : s.presence.view(),
       emergencyPath: this.emergencyPath(),
       dialerFailedCalls: [...this.dialerFailedCalls],
+      hasPhone: this.lastCell.hasTelephony,
+      emergencyFailed: this.emergencyFailed,
     }
     for (const l of [...this.listeners]) l()
   }
@@ -656,6 +673,7 @@ export class CallingHub {
       await this.drained(NO_CALLS_MS)
       await this.within(this.reports.flush(), LEAVE_REPORTS_MS)
       if (this.emergencyUp()) return false // dialed in the meantime
+      this.emergencyFailed = undefined
       this.closeSession() // before vox-api is told: the gateway's "signed out" would else read as an admin's doing
       const res = await this.postSelf(s, 'sign-out', (signer, t) => signOutProof(signer, s.paired.deviceId, t), LEAVE_TELL_MS)
       // vox-api's own 404 ("Not found") says that it lists no such device any more, which is as good. A server without the route says "Not Found".
@@ -714,6 +732,7 @@ export class CallingHub {
     this.answeredElsewhere.clear()
     this.early.clear()
     this.dialerFailedCalls.clear()
+    this.emergencyOvers.clear()
     const config = await loadConfig(this.d.bundle.buildConfig, this.native.secureStore).catch(() => this.snap.config)
     this.token = null
     this.publish({
@@ -839,7 +858,8 @@ export class CallingHub {
     const kept = new Set([...calls, ...history].map((c) => c.id))
     for (const m of [this.times, this.notices, this.labels] as Array<Map<string, unknown>>) for (const id of [...m.keys()]) if (!kept.has(id)) m.delete(id)
     for (const id of [...this.extensionCalls]) if (!kept.has(id)) this.extensionCalls.delete(id)
-    for (const id of [...this.dialerFailedCalls]) if (!kept.has(id)) this.dialerFailedCalls.delete(id)
+    for (const h of history) if (h.emergency && !this.emergencyOvers.has(h.id)) this.emergencyOver(h)
+    for (const ids of [this.dialerFailedCalls, this.emergencyOvers]) for (const id of [...ids]) if (!kept.has(id)) ids.delete(id)
     const live = new Set(calls.filter((c) => c.state !== 'ending').map((c) => c.id))
     for (const [consult, original] of [...this.consults]) if (!live.has(consult) || !live.has(original)) this.consults.delete(consult)
     this.publish()
@@ -1272,14 +1292,27 @@ export class CallingHub {
     const device = await this.readDevice(typed)
     const r = route(typed, device, this.routeConfig())
     if (r.action === 'refuse') return { kind: 'refused', reason: 'invalid' }
-    // A caller that must never open the phone's dialer (call back) refuses an emergency number before anything is handed off.
-    if (r.action === 'handoff') return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff(r, typed, device)
+    // A call back never calls an emergency number: not in the phone's dialer, and not over PhotonVox on a phone without service. 112 in Recents was a
+    // colleague's extension, and before the phone system's list has come (right after a start) the OS's word for it would make it a 911 call.
+    if (options.handoff === false && r.kind !== 'ordinary') return { kind: 'refused', reason: 'emergency' }
+    if (r.action === 'handoff') return this.handOff(r, typed, device)
     const s = this.session
     if (s === undefined) {
       // PhotonVox can't carry an emergency call from a phone that is not paired. One with a radio still gets its own dialer, whatever service it
       // reported a moment ago: the network may be back, and nothing else is left to try.
-      if (r.action === 'voip911' && device.hasPhoneRadio && options.handoff !== false) return this.handOff(r, typed, device)
+      if (r.action === 'voip911' && device.hasPhoneRadio) return this.handOff(r, typed, device)
       return { kind: 'refused', reason: 'not_paired' }
+    }
+    if (r.action === 'voip911') {
+      const now = this.d.clock.now()
+      const first = s.engine.list().find((c) =>
+        c.emergency && c.remote.number === r.number && c.state === 'dialing' && now - (this.times.get(c.id)?.startedAt ?? 0) < SAME_TAP_MS)
+      if (first !== undefined) return { kind: 'call', id: first.id }
+      this.emergencyFailed = undefined
+      // The engine takes the line back from every pause but these two: resting while the app is in the back, and waiting between two tries, which can take
+      // 30 seconds after the network came back. That wait is only cut short with no other call here: stopping the client would end one being set up.
+      if (s.client.state === 'waiting' && s.engine.list().length === 0) s.client.stop()
+      if (s.client.state === 'stopped') s.client.start()
     }
     if (r.action === 'voip' && (await this.microphoneDenied())) return { kind: 'refused', reason: 'microphone' }
     delete this.device.osSaysEmergency
@@ -1297,8 +1330,10 @@ export class CallingHub {
     if (asExtension && res.ok && 'call' in res) this.extensionCalls.add(res.call)
     this.publish()
     if (r.action === 'voip911') this.reportDial(r, 'voip911', res.ok ? 'call_placed' : 'refused')
+    // PhotonVox can't even try (this phone was just signed out): its own dialer is all that is left.
+    if (!res.ok && r.action === 'voip911' && device.hasPhoneRadio) return this.handOff(r, typed, device)
     if (!res.ok) return { kind: 'refused', reason: refusal(res.reason) }
-    if ('handoff' in res) return options.handoff === false ? { kind: 'refused', reason: 'emergency' } : this.handOff({ ...r, number: res.handoff }, typed, device)
+    if ('handoff' in res) return this.handOff({ ...r, number: res.handoff }, typed, device)
     return { kind: 'call', id: res.call }
   }
 
@@ -1307,8 +1342,8 @@ export class CallingHub {
    * PhotonVox places the call itself, at once: nobody is left with a sentence instead of a call.
    */
   private async handOff(r: Route, typed: string, device: DeviceState): Promise<DialOutcome> {
-    const now = this.d.clock.now()
     const number = r.number
+    this.emergencyFailed = undefined
     try {
       await this.native.device.openDialer(number)
     } catch {
@@ -1318,11 +1353,7 @@ export class CallingHub {
       this.publish()
       return id === undefined ? { kind: 'refused', reason: 'dialer_failed' } : { kind: 'call', id }
     }
-    this.dialerBroken = false
-    this.reportDial(r, 'handoff', 'dialer_opened')
-    this.handoffs.unshift({ id: `phone-${now}-${this.handoffs.length}`, direction: 'out', number, startedAt: now, outcome: 'phone_dialer', emergency: true })
-    this.publish()
-    this.keepRecents()
+    this.handedOff(r, number)
     return { kind: 'phone', number }
   }
 
@@ -1338,6 +1369,52 @@ export class CallingHub {
     if (!res.ok || !('call' in res)) return undefined
     this.dialerFailedCalls.add(res.call)
     return res.call
+  }
+
+  /**
+   * An emergency call PhotonVox carried is over. When it ended before anyone answered and the person did not hang up (the phone system or its engine is
+   * down, the carrier refused it), nobody is left looking at an empty keypad: it is said in words, and a device with a phone in it opens that phone's own
+   * dialer, unless that is what failed first.
+   */
+  private emergencyOver(h: CallView): void {
+    this.emergencyOvers.add(h.id)
+    if (h.reason === 'hung_up' || h.reason === 'signed_out' || this.times.get(h.id)?.answeredAt !== undefined) return
+    this.emergencyFailed = { number: h.remote.number, at: this.d.clock.now() }
+    if (this.lastCell.hasTelephony && !this.dialerFailedCalls.has(h.id)) void this.openPhone(h.remote.number)
+  }
+
+  dismissEmergencyFailed(): void {
+    this.emergencyFailed = undefined
+    this.publish()
+  }
+
+  /**
+   * The phone's own dialer with an emergency number, whatever service the phone shows: the person's tap while PhotonVox can't get the call through, or
+   * after it failed. A call over PhotonVox that still tries goes on.
+   */
+  async openPhone(number: string): Promise<DialOutcome> {
+    const device = routeDeviceState(this.lastCell)
+    const r = route(number, device, this.routeConfig())
+    if (r.kind === 'ordinary') return { kind: 'refused', reason: 'invalid' }
+    try {
+      await this.native.device.openDialer(number)
+    } catch {
+      this.dialerBroken = true
+      this.reportDial(r, 'handoff', 'dialer_failed')
+      this.publish()
+      return { kind: 'refused', reason: 'dialer_failed' }
+    }
+    this.handedOff(r, number)
+    return { kind: 'phone', number }
+  }
+
+  private handedOff(r: Route, number: string): void {
+    const now = this.d.clock.now()
+    this.dialerBroken = false
+    this.reportDial(r, 'handoff', 'dialer_opened')
+    this.handoffs.unshift({ id: `phone-${now}-${this.handoffs.length}`, direction: 'out', number, startedAt: now, outcome: 'phone_dialer', emergency: true })
+    this.publish()
+    this.keepRecents()
   }
 
   /** Tells vox-api that 911 (or 933, or the test number) was dialed here and what the app did: never the digits, and nothing waits for it. */
@@ -1359,7 +1436,7 @@ export class CallingHub {
   async refreshDevice(): Promise<void> {
     const cell = await this.within(this.native.device.getCellularState(), this.d.deviceTimeoutMs ?? 1000)
     if (cell !== undefined) this.lastCell = cell
-    if (this.emergencyPath() !== this.snap.emergencyPath) this.publish()
+    if (this.emergencyPath() !== this.snap.emergencyPath || this.lastCell.hasTelephony !== this.snap.hasPhone) this.publish()
   }
 
   private async readEmergency(): Promise<Pick<HubSnapshot, 'emergencyConfirmed' | 'emergencyAddress'>> {

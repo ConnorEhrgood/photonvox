@@ -46,7 +46,7 @@ export function DialerScreen({ initial = '', onCalled }: { initial?: string; onC
   }
 
   const connected = snap.link === 'ready'
-  const warning = emergencyBanner(snap.emergencyPath, connected)
+  const warning = emergencyBanner(snap.emergencyPath, connected, snap.hasPhone)
   // A phone can lose its cellular service while this screen is open, and the line above the keypad must stay true.
   useEffect(() => {
     void hub.refreshDevice()

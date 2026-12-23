@@ -9,6 +9,7 @@ import { useHub, usePresenceWatch, useSnapshot } from './calling/HubProvider'
 import type { NativeBundle } from './native/registry'
 import { CallScreen } from './screens/CallScreen'
 import { DialerScreen } from './screens/DialerScreen'
+import { EmergencyFailedBanner } from './screens/EmergencyFailedBanner'
 import { EmergencyNoticeScreen } from './screens/EmergencyNoticeScreen'
 import { PairScreen } from './screens/PairScreen'
 import { PeopleScreen } from './screens/PeopleScreen'
@@ -137,6 +138,7 @@ export function AppShell({ bundle }: { bundle: NativeBundle }): React.JSX.Elemen
       style={[styles.flex, { backgroundColor: t.bg, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right, paddingBottom: tabbed ? 0 : insets.bottom }]}
     >
       <StatusBar barStyle={t.dark ? 'light-content' : 'dark-content'} />
+      {(count === 0 || adding) && <EmergencyFailedBanner />}
       {body}
     </View>
   )

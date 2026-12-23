@@ -9,8 +9,16 @@ about itself"). The server's half of those two requests is separate work: until 
 **What a dial does** is `route()`'s decision, unchanged: with cellular service (or airplane mode) the phone's own dialer opens and the person taps Call;
 without it, or on a device with no phone in it, PhotonVox places the call and the site's registered address is sent.
 
-- **The dialer can't be opened** (a tablet that reports a radio and has no phone app, or a system refusal): PhotonVox places the call at once, with no question
+- **The dialer can't be opened** (a system refusal, or no phone app): PhotonVox places the call at once, with no question
   asked first, and the call screen says why. A phone that is not paired can't do that, so it says to use another phone. The next 911 tries the dialer first again.
+- **A tablet with a SIM card for data only** has a radio and service, and maybe an app that opens for a dial, but no phone. The app asks Android whether the
+  device can make calls (`isVoiceCapable`) and treats such a tablet like one with Wi-Fi only.
+- **PhotonVox can't get the call through.** While it is not answered, a device with a phone in it shows "Open this phone's dialer" on the call screen: a phone
+  without a SIM card shows no service, and can still call 911 on any network in reach. The PhotonVox call goes on trying. If it ends before anyone
+  answered (the phone system's engine is down, the carrier refuses it), the app opens the phone's dialer by itself, once, and a red line over every tab says that the call did
+  not go through, with the ways left. A device with no phone in it gets the line and "Call 911 again".
+- **Recents never calls an emergency number**, whatever the phone's service. A colleague at extension 112 is an emergency number to Android until the phone system's list
+  has come after a start: call back then says to use the dialer.
 - **Not paired, no service, but a radio:** the phone's dialer is opened anyway. PhotonVox can't carry the call, and the network may be back.
 - **The notice before first use.** After pairing or signing in, one screen says what 911 does on this phone, which address is sent and that it may not be where the
   person is. It is confirmed once per person and per version of the text. It never stands in the way: 911 can be called from it, and a call that rings shows as

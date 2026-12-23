@@ -5,7 +5,7 @@
 import React, { useState } from 'react'
 import { ScrollView, StyleSheet } from 'react-native'
 import { useHub, useSnapshot } from '../calling/HubProvider'
-import { EMERGENCY_NOTICE_TITLE, EMERGENCY_NOTICE_VERSION, EMERGENCY_NOW, emergencyNotice, isDraftNotice } from '../emergency/notice'
+import { EMERGENCY_NOTICE_TITLE, EMERGENCY_NOTICE_VERSION, emergencyNotice, emergencyNow, isDraftNotice } from '../emergency/notice'
 import { Banner, Body, Button, Card, H1 } from '../ui/kit'
 import { outcomeText } from '../ui/text'
 
@@ -17,7 +17,7 @@ export function EmergencyText(): React.JSX.Element {
       {emergencyNotice(snap.emergencyAddress).map((p) => (
         <Body key={p}>{p}</Body>
       ))}
-      <Banner tone={snap.emergencyPath === 'dialer' ? 'info' : 'warn'}>{EMERGENCY_NOW[snap.emergencyPath]}</Banner>
+      <Banner tone={snap.emergencyPath === 'dialer' ? 'info' : 'warn'}>{emergencyNow(snap.emergencyPath, snap.hasPhone)}</Banner>
       {isDraftNotice() && <Body sub testID="emergency-draft">{`Draft text, not final (${EMERGENCY_NOTICE_VERSION}).`}</Body>}
     </>
   )

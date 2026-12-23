@@ -124,6 +124,30 @@ class DeviceAndPushTest {
     assertEquals("absent", v.getString("simState"))
   }
 
+  /** December audit, APP-7: a data-only tablet has the radio and service, and perhaps an app that opens for a dial intent, but no phone to call 911 with. */
+  @Test
+  fun aTabletWithARadioForDataOnlyIsADeviceWithoutAPhone() {
+    shadowOf(app.packageManager).setSystemFeature("android.hardware.telephony", true)
+    val tm = shadowOf(app.getSystemService(TelephonyManager::class.java))
+    fun has() = (Recorder().also { PVDeviceModule(TestSupport.reactContext()).getCellularState(it) }.await().value as JavaOnlyMap)
+    assertEquals(true, has().getBoolean("hasTelephony"))
+    tm.setVoiceCapable(false)
+    assertEquals(false, has().getBoolean("hasTelephony"))
+    assertEquals("out_of_service", has().getString("serviceState"))
+  }
+
+  @Test
+  fun aDialerThatFailsInAnyWayIsSaidSoThatPhotonVoxPlacesTheCall() {
+    for ((error, code) in listOf(
+      android.content.ActivityNotFoundException() to "no_dialer", SecurityException() to "dialer_blocked", IllegalStateException() to "dialer_failed",
+    )) {
+      val context = object : com.facebook.react.bridge.BridgeReactContext(app) {
+        override fun startActivity(intent: Intent) = throw error
+      }
+      assertEquals(code, Recorder().also { PVDeviceModule(context).openDialer("911", it) }.await().code)
+    }
+  }
+
   @Test
   fun airplaneModeIsRead() {
     android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 1)

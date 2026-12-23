@@ -8,7 +8,7 @@ import { SIGN_OUT_LABEL } from '@photonvox/calling'
 import { AppShell } from '../src/AppShell'
 import { HubProvider } from '../src/calling/HubProvider'
 import { REPORT_RETRY_MS, Reports } from '../src/calling/reports'
-import { EMERGENCY_NOTICE_TITLE, EMERGENCY_NOTICE_VERSION, EMERGENCY_NOW, emergencyBanner, emergencyCallText, emergencyNotice, isDraftNotice } from '../src/emergency/notice'
+import { EMERGENCY_NOTICE_TITLE, EMERGENCY_NOTICE_VERSION, EMERGENCY_NOW, EMERGENCY_TRY_DIALER, emergencyBanner, emergencyCallText, emergencyFailedText, emergencyNotice, emergencyNow, isDraftNotice } from '../src/emergency/notice'
 import { APP_KEYS } from '../src/pairing/pair'
 import { REFUSAL_TEXT } from '../src/ui/text'
 import { API, DEVICE, harness, uuidN } from './helpers/harness'
@@ -133,16 +133,59 @@ describe('the texts follow what route() does', () => {
     expect(emergencyBanner('dialer', false)).toMatch(dialerLine)
     for (const connected of [true, false]) {
       expect(emergencyBanner('photonvox', connected)).not.toMatch(/dialer/)
-      if (!connected) expect(emergencyBanner('none', connected)).not.toMatch(/dialer/)
+      if (!connected) expect(emergencyBanner('none', connected)).not.toMatch(/use its own dialer|opens this phone's/)
     }
+    // the phone's dialer may also be what failed, so no sentence for `photonvox` blames the cellular service alone
+    expect(emergencyBanner('photonvox', true)).not.toMatch(/no cellular service/)
+    // a phone without a SIM card shows no service, and its own dialer can still call 911: nobody is told that it can't
+    expect(emergencyBanner('none', false, true)).toMatch(/Try this phone's own dialer/)
+    expect(emergencyNow('none', true)).toMatch(/Try this phone's own dialer/)
+    expect(emergencyNow('none', false)).toBe(EMERGENCY_NOW.none)
+  })
+
+  test("while 911 over PhotonVox is not answered, a phone's own dialer is one tap away; not once it is answered, and never on a tablet", async () => {
+    const h = await mounted({ native: { cellular: NO_SERVICE }, script: silent })
+    await act(async () => { await h.hub.dial('911'); await h.settle() })
+    expect(text(EMERGENCY_TRY_DIALER)).toBe(true)
+    await press(h, "Open this phone's dialer")
+    expect(h.b.fake.calls).toContainEqual(['PVDevice.openDialer', '911'])
+    expect(has('Hang up')).toBe(true)
+    screen.unmount()
+    const up = await mounted({ native: { cellular: NO_SERVICE } })
+    await act(async () => {
+      const o = (await up.hub.dial('911')) as { id: string }
+      await up.settle()
+      up.gw.send('answered', { call_id: o.id, sdp: 'v=0 far end' })
+      await up.settle()
+    })
+    expect(text(EMERGENCY_TRY_DIALER)).toBe(false)
+    screen.unmount()
+    const t = await mounted({ native: { cellular: { hasTelephony: false } }, script: silent })
+    await act(async () => { await t.hub.dial('911'); await t.settle() })
+    expect(has('Hang up')).toBe(true)
+    expect(text(EMERGENCY_TRY_DIALER)).toBe(false)
+  })
+
+  test('a 911 call PhotonVox could not carry is said over every tab, with what is left to do', async () => {
+    const h = await mounted({ native: { cellular: { hasTelephony: false } }, script: { answer: (m) => (m.type === 'call' ? { error: 'engine_unavailable' } : undefined) } })
+    await act(async () => { await h.hub.dial('911'); await h.settle() })
+    expect(has('Hang up')).toBe(false)
+    expect(text(emergencyFailedText('911', false))).toBe(true)
+    expect(has("Open this phone's dialer")).toBe(false)
+    await press(h, 'Settings')
+    expect(text(emergencyFailedText('911', false))).toBe(true)
+    await press(h, 'Call 911 again')
+    expect(h.gw.of('call')).toHaveLength(2)
+    await press(h, 'Dismiss')
+    expect(screen.queryByTestId('emergency-failed')).toBeNull()
   })
 
   test('an emergency call over PhotonVox says which address the operator is sent; after a failed dialer also why it is here', async () => {
-    const h = await mounted({ native: { cellular: NO_SERVICE }, report: () => ({ status: 200, json: { emergency_address: ' 12 Main St, Hickory PA ' } }) })
-    expect(h.hub.snapshot().emergencyAddress).toBe('12 Main St, Hickory PA')
+    const h = await mounted({ native: { cellular: NO_SERVICE }, report: () => ({ status: 200, json: { emergency_address: ' 12 Main St, Anytown PA ' } }) })
+    expect(h.hub.snapshot().emergencyAddress).toBe('12 Main St, Anytown PA')
     await act(async () => { await h.hub.dial('911'); await h.settle() })
-    expect(text(emergencyCallText('12 Main St, Hickory PA', false))).toBe(true)
-    expect(emergencyCallText('12 Main St, Hickory PA', false)).toContain('this address: 12 Main St, Hickory PA')
+    expect(text(emergencyCallText('12 Main St, Anytown PA', false))).toBe(true)
+    expect(emergencyCallText('12 Main St, Anytown PA', false)).toContain('this address: 12 Main St, Anytown PA')
     screen.unmount()
     const t = await mounted()
     t.b.fake.failNextDialer()
