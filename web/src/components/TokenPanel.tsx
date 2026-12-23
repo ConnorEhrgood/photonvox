@@ -69,7 +69,9 @@ export function TokenPanel({ kind, label, revokeWords }: { kind: 'entry-tokens' 
         <select id="pv-token-days" className="ph-input" value={days} onChange={(e) => setDays(Number(e.target.value))}>
           {LASTS.map(([words, n]) => <option key={n} value={n}>{words}</option>)}
         </select></div>
-      <button className="ph-btn" disabled={busy || !tokens.data} onClick={() => void make()}>{live.length ? 'Make another token' : 'Make a token'}</button>
+      <div className="ph-actions">
+        <button className="ph-btn" disabled={busy || !tokens.data} onClick={() => void make()}>{live.length ? 'Make another token' : 'Make a token'}</button>
+      </div>
     </>
   )
 }
