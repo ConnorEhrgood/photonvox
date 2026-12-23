@@ -282,7 +282,8 @@ failure too. Only the images before do that: the release's way back, then `manag
 
 API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
 `alembic_version`) and **migration 0028** (what a phone tells about itself: the table `app_device_event`, four columns on `app_device`, the problem
-kind `app_dialer_failed`). Both only add: the version before runs beside them and after them. `scripts/deploy.sh` as always: it migrates first. The
+kind `app_dialer_failed`), **0029** (`app_device_event.line_ended_at`), **0030** (`integration_token.expires_at` and `staff_told`) and **0031** (the problem
+kinds `emergency_read_differs` and `carrier_balance_low`). All only add: the version before runs beside them and after them. `scripts/deploy.sh` as always: it migrates first. The
 gateway and the phone app may come before or after, in any order: each works without the others' new parts.
 
 **Before** (reads only):
@@ -295,18 +296,29 @@ gateway and the phone app may come before or after, in any order: each works wit
 3. Hickory's state: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` (empty lists), and its Overview shows nothing waiting to be published.
    **Then hold it: `PUBLISH_HOLD=$HUEPC` in `.env`** (the section above). Without it the first edit of any user there publishes the new 911 route, at any hour.
 
+4. **New settings, all with a safe default: nothing has to be set.** `RETENTION_*` (nothing is deleted; OPERATIONS.md §12), `LIVE_911_CHECK=report` (§13),
+   `CARRIER_LOW_BALANCE=15` (TELNYX.md, "The balance").
+
 **After the deploy:**
-4. `curl -s https://api.vox.photonind.com/readyz` → `"ok": true`, `"schema"` = `"expected"`, `try_age_s` under 300 five minutes later. The worker's log
+5. `curl -s https://api.vox.photonind.com/readyz` → `"ok": true`, `"schema"` = `"expected"`, `try_age_s` under 300 five minutes later. The worker's log
    has no `ending the worker`; its container is healthy.
-5. A dashboard still shows the call history and voicemail: it now reads an engine through the monitor's login and short limits. If the voicemail card
+6. A dashboard still shows the call history and voicemail: it now reads an engine through the monitor's login and short limits. If the voicemail card
    says it cannot be read, that login lacks the right on `v_voicemail_messages`.
-6. **`manage drift` lists `waiting` rows for every phone system: one dial plan, `photonvox.emergency`, and its details.** That is this release, not a hand
+7. **`manage drift` lists `waiting` rows for every phone system: one dial plan, `photonvox.emergency`, and its details.** That is this release, not a hand
    edit, so the pages keep saying that all is well: the route now also takes 911 and 933 behind an 8 or a 9 and never hides the number (docs/ENGINE.md,
    "911 at every site"). 911 keeps working as it did until the next publish; leaving a system like that for weeks does no harm. Check that `changed` and
    `missing` are empty and nothing but that dial plan waits, then publish each phone system again.
    **Any publish brings it, also a customer's own:** an admin who edits one user sends the whole phone system, this route with it, and so does a failed
    publish when the version before is put back. It is checked there as always (911 is read before and after, and a failure puts the version before back).
    So Hickory's changes are held until its evening (step 3).
+
+8. **Only platform administrators order numbers, give them back to Telnyx or remove a 911 registration now** (the directory's flag, not every member of partner
+   Photon). Platform, Number stock shows Connor the buttons; whoever should have them too gets the flag in PhotonID.
+9. `manage check-911` (reads only): every phone system PhotonVox built with `differs` empty. A phone system that still runs the version before may list 8911, 8933,
+   9911 and 9933 until it is published again (its route takes them only from this release on): no email comes of that, because the read tells staff only
+   after a publish of this release, or after `check-911` found something and kept it. So run it for one phone system at a time, after its publish.
+10. Platform, Records: `911 calls` and the email figures, deletion Off everywhere. Settings, PhotonConsole and PhotonEntry connection: a token made before has
+   "No end date"; make a new one in its place when convenient.
 
 **Hickory, in a quiet hour, with Connor's go** (the hold standing: the publish below needs `-e PUBLISH_HOLD=`, the section above)**:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
 names only `photonvox.emergency` and its details (1 dial plan and 10 of its details changed, 4 details new, on the Hickory-shaped fixture), `forms` changes only
@@ -315,9 +327,9 @@ Overview shows nothing else waiting (or what waits may go along), `manage publis
 twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
 
 **The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
-thing first: the monitor before has no words for the two new kinds of problem. So stop this release's monitor and worker, delete those problems, then
+thing first: the monitor before has no words for the four new kinds of problem. So stop this release's monitor and worker, delete those problems, then
 start the images before: `ssh prod "$VOX stop monitor worker"`, `ssh prod "$VOX exec -T db psql -U photonvox -d photonvox -c \"delete from problem where
-kind in ('change_stuck', 'app_dialer_failed')\""`. **Never `alembic downgrade`:** below 0028 it would drop `app_device_event`, which holds each person's kept
+kind in ('change_stuck', 'app_dialer_failed', 'emergency_read_differs', 'carrier_balance_low')\""`. **Never `alembic downgrade`:** below 0028 it would drop `app_device_event`, which holds each person's kept
 confirmation of the 911 notice (it refuses while the table holds anything). A phone system
 published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
 
