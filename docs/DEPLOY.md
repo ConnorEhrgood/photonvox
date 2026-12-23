@@ -252,10 +252,12 @@ For a release whose next publish changes something on an engine that has to wait
 separated by commas) nobody publishes for until then. It is a setting, so it stands before the version that reads it starts:
 
 ```bash
-ssh prod "cd /opt/photon/vox && cp -p .env .env.bak-\$(date +%Y%m%d) && echo 'PUBLISH_HOLD=$HUEPC' >> .env && grep -c '^PUBLISH_HOLD=' .env"   # 1
+HUEPC=1fe5a7d9-9b71-493c-a0a9-4ce5616a07ba        # in the same shell: with the name unset the line would hold nobody
+ssh prod "cd /opt/photon/vox && cp -p .env .env.bak-\$(date +%Y%m%d) && printf '\nPUBLISH_HOLD=%s\n' '$HUEPC' >> .env && grep -cE '^PUBLISH_HOLD=[0-9a-f-]{36}\$' .env"   # 1
 ```
 
-`scripts/deploy.sh` then asks the new build who is held, prints it, and stops when an entry is not an organization's id or has no phone system. A version
+`scripts/deploy.sh` then asks the new build who is held, prints it, and stops when an entry is not an organization's id or has no phone system, or the line is
+there and holds nobody. With no line at all it only says "nobody's" and goes on. A version
 before this release does not know the setting: going back to it ends the hold (and that version publishes its own, old route). Any time later:
 `ssh prod "$VOX exec -T api python -m app.manage publish-hold"`.
 
@@ -274,9 +276,30 @@ before this release does not know the setting: going back to it ends the hold (a
   somebody who is on the phones can be added (GDMS only).
 
 **The evening:** the dry run (`manage protect $HUEPC 101`), and read what waits in the draft too: it goes along. Then let that one command through, the hold
-still standing for everybody else: `ssh prod "$VOX exec -T -e PUBLISH_HOLD= api python -m app.manage publish $HUEPC '<note>'"`, and `manage drift`.
-**An undo does not bring the release's change back out:** this version builds every version of the phone system its own way, the one it puts back after a
-failure too. Only the images before do that: the release's way back, then `manage republish $HUEPC <version>` there. When all is well, end the hold: `ssh prod "sed -i '/^PUBLISH_HOLD=/d' /opt/photon/vox/.env && $VOX up -d --no-build --no-deps api worker monitor"`.
+still standing for everybody else: `ssh prod "$VOX exec -T -e PUBLISH_HOLD= api python -m app.manage publish $HUEPC '<note>'"` → `"state": "ready"`, and `manage drift`.
+
+**An undo does not bring the release's change back out,** and neither does a publish that failed: this version builds every version of the phone system its own
+way. After a failure `version <n> restored` means the office's changes are off the phones and the release's change is **on** them. "putting the previous version
+back failed too" means that the worker tries it again by itself for a day (the hold does not stop that), with the release's change and without test calls: do not
+leave it at that, run the next command.
+
+**The way back for the engine** is the version from before, for one command; the release and the hold stay as they are (rehearsed 2026-12-23 with both versions'
+code: every row as it was). It needs the images kept under a name of their own on the day of the deploy, because `previous` moves on with the next one:
+
+```bash
+# before the deploy, once:
+ssh prod 'for s in api web; do docker tag $(docker inspect -f "{{.Image}}" photonvox-$s-1) photonvox-$s:before-911; done; docker images | grep before-911'
+# the way back on the evening: the draft again, with the change of the release out of it
+ssh prod "cd /opt/photon/vox && IMAGE_TAG=before-911 docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm --no-deps -T worker \
+  python -m app.manage publish $HUEPC 'the 911 route as before' < /dev/null"        # "ready"
+```
+
+`republish $HUEPC <version>` in its place also takes the office's changes off the phones **and out of the draft**: what they saved has to be entered again.
+`manage drift $HUEPC` then reads as before the evening (`changed` and `missing` empty, the release's rows `waiting`).
+
+**When all is well, end the hold the same evening:** `ssh prod "sed -i '/^PUBLISH_HOLD=/d' /opt/photon/vox/.env && $VOX up -d --no-build --no-deps api worker monitor"`,
+then look at the Overview: what somebody saved after the publish is still in the draft, and nobody sends it by itself. The pages promised that it goes live after the
+maintenance, so publish it. Remove the `before-911` images some weeks later.
 
 ## The December audit's release (written 2026-12-23, for the merge on branch `audit/vox`; NOTHING in it has been run)
 
@@ -295,6 +318,7 @@ gateway and the phone app may come before or after, in any order: each works wit
    And `HTC_E911_EMAIL`: empty, no 911 address change reaches HTC, as before; from now on the worker's log and the staff summary say so.
 3. Hickory's state: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` (empty lists), and its Overview shows nothing waiting to be published.
    **Then hold it: `PUBLISH_HOLD=$HUEPC` in `.env`** (the section above). Without it the first edit of any user there publishes the new 911 route, at any hour.
+   **And keep today's images as `before-911`** (the same section): the way back on Hickory's evening needs them, however many deploys come in between.
 
 4. **New settings, all with a safe default: nothing has to be set.** `RETENTION_*` (nothing is deleted; OPERATIONS.md §12), `LIVE_911_CHECK=report` (§13),
    `CARRIER_LOW_BALANCE=15` (TELNYX.md, "The balance").
@@ -325,6 +349,12 @@ names only `photonvox.emergency` and its details (1 dial plan and 10 of its deta
 8 + 911 and 8 + 933 (and 9 + 911, 9 + 933 if its site had no prefix), and all 12 results of `emergency` are ok. Anything else: stop and read it. Then, if the
 Overview shows nothing else waiting (or what waits may go along), `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
 twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
+
+**What the office at Hickory sees from the deploy on:** on the Overview the maintenance sentence, and a yellow note that PhotonVox doesn't check their numbers' 911
+addresses with the carrier (true before too; new is that it is said). Tell them before they ask.
+
+**While the new version starts, the pages and the API are away** (the old containers are replaced before the migrations run). If a migration fails they stay away until
+the way back that `deploy.sh` prints is run. Calls, 911 and voicemail do not need them.
 
 **The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One
 thing first: the monitor before has no words for the four new kinds of problem. So stop this release's monitor and worker, delete those problems, then
