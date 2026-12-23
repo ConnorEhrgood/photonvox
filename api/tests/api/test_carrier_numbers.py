@@ -11,7 +11,7 @@ from app import crypto
 from app.carrier import telnyx as t
 from app.db import SystemSession
 from app.models import AuditLog, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, Tenant
-from tests.api.conftest import auth
+from tests.api.conftest import auth, pull
 from tests.fake_telnyx import DEFAULT_KEY
 
 N, N2 = "+17243504845", "+17243504846"
@@ -713,3 +713,31 @@ def test_the_operators_registration_refuses_in_words(office, connected, number, 
         _manage("carrier-register-911", "telnyx", number, loc, tfake=connected)
     assert str(e.value) == sentence
     assert row().e911_status == "none"
+
+
+# ---- who may spend, give back and take 911 away (December audit VOX-A-12) ----
+
+def test_only_a_platform_administrator_orders_gives_back_or_removes_a_registration(client, world, office, connected, fake):
+    """`staff` is a platform administrator. `pia` is staff as a member of partner Photon only: everything else of these pages stays hers."""
+    fake.add_person("pia", name="Pia", partners=[{"partner_id": world.photon, "slug": "photon", "role": "owner"}])
+    pull(fake)
+    register(client, office["loc"])
+    make_number(connected, N2)
+    connected.offer("+17245550188")
+    writes = len(connected.writes)
+    refused = {"code": "platform_administrators_only", "detail": "Only a platform administrator can order a number, give one back to Telnyx, or remove a 911 "
+               "registration. Ask one to do it. Nothing was changed."}
+    order = {"number": "+17245550188", "expect_monthly_cents": 100, "expect_upfront_cents": 100}
+    for method, path, body in (("post", "/platform/numbers/order", order), ("post", "/platform/numbers/order", {**order, "adopt": True}),
+                               ("delete", f"/platform/numbers/{N}/e911?confirm={QN}", None), ("delete", f"/platform/numbers/{N2}?confirm={QN2}", None)):
+        r = getattr(client, method)(path, headers=auth("pia"), **({"json": body} if body else {}))
+        assert (r.status_code, r.json()["detail"]) == (403, refused), path
+    assert len(connected.writes) == writes and row().e911_status == "registered" and row(N2) is not None and row("+17245550188") is None
+    # still hers: looking, assigning, registering an address, reading a number again, and taking an HTC number off the list (a record, nothing at a carrier)
+    assert client.get("/platform/numbers", headers=auth("pia")).status_code == 200
+    assert client.post(f"/platform/numbers/{N}/refresh", headers=auth("pia")).status_code == 200
+    assert client.post(f"/platform/numbers/{N}/e911", headers=auth("pia"), json={"location_id": str(office["loc"])}).status_code == 200
+    assert client.put(f"/platform/numbers/{N2}", headers=auth("pia"), json={"tenant_id": world.b}).status_code == 200
+    assert client.put("/platform/numbers/+17245550177", headers=auth("pia"), json={}).status_code == 200
+    assert client.delete("/platform/numbers/+17245550177", headers=auth("pia")).status_code == 204
+    assert staff(client, "delete", f"/platform/numbers/{N}/e911?confirm={QN}").status_code == 200              # the administrator

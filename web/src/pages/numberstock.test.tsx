@@ -8,7 +8,7 @@ import {
   HELD_HTC, HELD_TELNYX_FAILED, HELD_TELNYX_NONE, HELD_TELNYX_ORDER_FAILED, HELD_TELNYX_ORDERING, HELD_TELNYX_PROVISIONING, HELD_TELNYX_REGISTERED,
   HELD_TELNYX_STALE, HELD_TELNYX_STOCK, LOCATIONS, SEARCH_RESULTS, TELNYX_CONNECTED, TELNYX_NOT_CONNECTED,
 } from '../test/carriers'
-import { renderApp } from '../test/helpers'
+import { OWNER, meWith, renderApp } from '../test/helpers'
 import { NumberStockPage } from './NumberStock'
 
 const ORGS = [{ id: 't1', name: 'Cedar Works', status: 'active', plan_key: '', home_region: 'us-east', partner_id: null }]
@@ -17,8 +17,9 @@ const refusal = (status: number, code: string, detail: string, more: Record<stri
 const writes = (calls: { method: string; path: string; body?: unknown }[]) => calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path, c.body])
 const SEARCH = 'GET /platform/carriers/telnyx/numbers/search'
 
-function setup(list: HeldNumber[], routes: Record<string, unknown> = {}, carriers = [TELNYX_CONNECTED]) {
-  return renderApp(<NumberStockPage />, { routes: { 'GET /platform/numbers': () => list, 'GET /platform/organizations': ORGS, 'GET /platform/carriers': carriers, ...routes } })
+const ADMIN = { ...meWith(OWNER), is_staff: true, is_platform_admin: true }
+function setup(list: HeldNumber[], routes: Record<string, unknown> = {}, carriers = [TELNYX_CONNECTED], me = ADMIN) {
+  return renderApp(<NumberStockPage />, { me, routes: { 'GET /platform/numbers': () => list, 'GET /platform/organizations': ORGS, 'GET /platform/carriers': carriers, ...routes } })
 }
 const row = (n: string) => screen.getByText(n).closest('tr')!
 
@@ -341,5 +342,27 @@ describe('carrier words', () => {
   it('formats money and numbers', () => {
     expect([toCents('12.34'), toCents('0.995'), toCents(null), toCents('x')]).toEqual([1234, 100, null, null])
     expect([spaced('+17245550123'), spaced('555')]).toEqual(['+1 724 555 0123', '555'])
+  })
+})
+
+describe('number stock: staff who are not platform administrators', () => {
+  const HINT = 'Only a platform administrator can order a number, give one back to Telnyx, or remove a 911 registration. Ask one to do it.'
+  it('may search, assign and register 911, and read who orders, gives back and removes', async () => {
+    const { calls } = setup([HELD_TELNYX_REGISTERED, HELD_TELNYX_STOCK, HELD_TELNYX_NONE], { [SEARCH]: SEARCH_RESULTS }, [TELNYX_CONNECTED], { ...ADMIN, is_platform_admin: false })
+    expect(await screen.findByText(HINT)).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
+    for (const name of ['Order +17245550123', `Remove 911 registration: ${HELD_TELNYX_REGISTERED.number}`, `Give ${HELD_TELNYX_STOCK.number} back to the carrier`]) {
+      const b = await screen.findByRole('button', { name })
+      expect(b).toBeDisabled()
+      expect(b).toHaveAccessibleDescription(HINT)
+    }
+    expect(screen.getByRole('button', { name: `Register 911 address: ${HELD_TELNYX_NONE.number}` })).toBeEnabled()
+    expect(writes(calls)).toEqual([])
+  })
+
+  it('an administrator reads no such line', async () => {
+    setup([HELD_TELNYX_REGISTERED])
+    expect(await screen.findByRole('button', { name: `Remove 911 registration: ${HELD_TELNYX_REGISTERED.number}` })).toBeEnabled()
+    expect(screen.queryByText(HINT)).toBeNull()
   })
 })

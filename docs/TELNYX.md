@@ -8,7 +8,7 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   Set with `manage carrier-set telnyx < key` (stdin only; proved by reading the balance first). No route takes the key.
 - **Telnyx's side** (connection `photonvox-live-a`, outbound profile, the engine's IP) is made by `engine/telnyx/telnyx_setup.py`; PhotonVox only finds them by name.
 - **Numbers:** `held_number` gains the carrier's id, an order state (ordering, active, failed, releasing), the price paid and the 911 state (none, provisioning,
-  registered, failed; "stale" is computed). Staff order in Platform, Number stock (`POST /platform/numbers/order`: staff only, at the price quoted, never twice).
+  registered, failed; "stale" is computed). A platform administrator orders in Platform, Number stock (`POST /platform/numbers/order`: at the price quoted, never twice).
 - **911:** `POST /platform/numbers/{n}/e911 {location_id}` makes Telnyx's address record from a validated emergency location, turns emergency on, and waits for
   Telnyx to say `active` with that address. Registered means exactly that; a number whose site's address changed afterward reads "stale".
 - **A phone system on Telnyx:** `phone_system_carrier` (its own table, keyed by the ORGANIZATION so it survives the phone system being removed and built again;
@@ -43,7 +43,10 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
     `active`. The email shows the full number (staff only; a customer's alert shows the last four digits).
 
 ## Rules
-- Orders spend Photon's money: staff only, the price re-checked, `ordering` committed before Telnyx is asked, the number is the primary key.
+- **Ordering a number, giving one back to Telnyx, and removing a 911 registration are only for the directory's platform administrators** (December audit
+  VOX-A-12): the other members of partner Photon get 403 `platform_administrators_only`, and the page's buttons are off with the reason. They may still search,
+  assign, register an address and read a number again. The operator's commands on the host (`manage`) are not limited by this.
+- Orders spend Photon's money: the price re-checked, `ordering` committed before Telnyx is asked, the number is the primary key.
 - An order for a number the account already has is refused (`already_on_account`) unless `adopt: true` is sent; a number whose last order failed is refused
   (`held_failed`: give it back, then order again).
 - Adopting a number the account already has (`adopt: true`, or `carrier-number-adopt`) never moves a live number: one with no connection is put on ours, one on

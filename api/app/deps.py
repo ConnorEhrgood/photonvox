@@ -49,7 +49,7 @@ class Who:
     name: str
     email: str
     is_staff: bool              # Photon staff: the platform pages, and seeing across organizations
-    is_platform_admin: bool     # the directory's platform administrator (shown; staff covers what it may do)
+    is_platform_admin: bool     # the directory's platform administrator: Photon staff who may also spend its money and take a 911 registration away
 
     @property
     def label(self) -> str:
@@ -157,6 +157,19 @@ def platform_admin(who: Who = Depends(current_person)) -> Who:
     if not who.is_staff:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Photon staff only")
     return who
+
+
+def administrator(who: Who = Depends(platform_admin)) -> Who:
+    """The directory's platform administrators, not every member of partner Photon: what spends Photon's money, can't be undone, or takes a number's 911
+    registration away (December audit VOX-A-12)."""
+    require_administrator(who)
+    return who
+
+
+def require_administrator(who: Who) -> None:
+    if not who.is_platform_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "platform_administrators_only", "detail": "Only a platform administrator can order a number, "
+                            "give one back to Telnyx, or remove a 911 registration. Ask one to do it. Nothing was changed."})
 
 
 @dataclass(frozen=True)

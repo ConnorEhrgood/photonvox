@@ -1,5 +1,6 @@
 """Platform > Upstreams and Number stock, for a carrier with an API (Telnyx; docs/TELNYX.md): the connection's status, the number search and order,
-and each number's 911. Staff only (`platform_admin`), every route as the system (the sealed key and the numbers' carrier state are the system's own),
+and each number's 911. Staff only (`platform_admin`), and ordering a number or removing its 911 registration only the directory's platform administrators
+(`administrator`, December audit VOX-A-12). Every route as the system (the sealed key and the numbers' carrier state are the system's own),
 every change audited by app/carrier/service.py. No route takes the API key: `manage carrier-set telnyx` reads it on standard input."""
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 from app.carrier import service
 from app.carrier.telnyx import NumberQuery
 from app.db import SystemSession
-from app.deps import Who, platform_admin
+from app.deps import Who, administrator, platform_admin
 from app.document.model import E164
 
 router = APIRouter(prefix="/platform")
@@ -60,7 +61,7 @@ def search(state: str = Query("", pattern=r"^([A-Z]{2})?$"), area_code: str = Qu
 
 
 @router.post("/numbers/order")
-def order(body: OrderIn, response: Response, who: Who = Depends(platform_admin)) -> Dict[str, Any]:
+def order(body: OrderIn, response: Response, who: Who = Depends(administrator)) -> Dict[str, Any]:
     """Buy a number from Telnyx (this spends Photon's money), or take one the account already has. 201 in service, 202 still being processed, 200 the
     number was already held; 409 already_on_account unless `adopt` is sent."""
     if not re.fullmatch(E164, body.number):
@@ -87,7 +88,7 @@ def register_e911(number: str, body: E911In, response: Response, who: Who = Depe
 
 
 @router.delete("/numbers/{number}/e911")
-def remove_e911(number: str, confirm: Optional[str] = Query(None, max_length=20), who: Who = Depends(platform_admin)) -> Dict[str, Any]:
+def remove_e911(number: str, confirm: Optional[str] = Query(None, max_length=20), who: Who = Depends(administrator)) -> Dict[str, Any]:
     """Turn 911 off for the number at Telnyx: only with `?confirm=<the number>` (422 confirm_required otherwise)."""
     with SystemSession() as s:
         return service.deregister_e911(s, _actor(who), number, confirm)

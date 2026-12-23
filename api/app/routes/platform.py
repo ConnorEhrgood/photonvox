@@ -15,7 +15,7 @@ from app.carrier import service as carrier_service
 from app.config import settings
 from app.engine import service, upstreams
 from app.db import SystemSession, get_db
-from app.deps import Who, platform_admin
+from app.deps import Who, platform_admin, require_administrator
 from app.document.model import E164
 from app.netaddr import inside
 from app.models import (AlertMail, CarrierRequest, EmergencyLocation, HeldNumber, InstanceHealth, MonitorProblem, MonitorState, PbxInstance,
@@ -462,12 +462,14 @@ def _in_use(s: Session, tenant_id: uuid.UUID, number: str) -> bool:
 @router.delete("/numbers/{number}", status_code=204)
 def release_number(number: str, confirm: Optional[str] = Query(None, max_length=20), who: Who = Depends(platform_admin)) -> None:
     """Give a number back to the carrier: only once it is assigned to no organization. HTC's: the record only (Hickory is told by hand). A
-    Telnyx number is released at Telnyx first (irreversible; the one-time cost is not refunded), and only with `?confirm=<the number>`."""
+    Telnyx number is released at Telnyx first (irreversible, with whatever 911 registration it still has; the one-time cost is not refunded): only by a
+    platform administrator, and only with `?confirm=<the number>`."""
     with SystemSession() as s:
         n = s.get(HeldNumber, number)
         if n is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
         if n.carrier == carrier_service.PROVIDER:
+            require_administrator(who)
             carrier_service.release_number(s, carrier_service.Actor(who.id, who.label), number, confirm)
             return
         if n.tenant_id is not None:

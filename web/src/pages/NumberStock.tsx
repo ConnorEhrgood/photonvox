@@ -16,13 +16,19 @@ const orderState = (n: HeldNumber) => n.state ?? 'active'
 const e911Of = (n: HeldNumber) => n.e911 ?? { status: 'none' as const, detail: '', location_id: null, address_line: null, at: null }
 const working = (n: HeldNumber) => orderState(n) === 'ordering' || (isTelnyx(n) && e911Of(n).status === 'provisioning')
 
+/** What a member of staff who is not a platform administrator reads, and the state of the buttons that are not theirs. */
+const ADMIN_ONLY = 'Only a platform administrator can order a number, give one back to Telnyx, or remove a 911 registration. Ask one to do it.'
+const adminOnly = (admin: boolean) => (admin ? {} : { disabled: true, 'aria-describedby': 'pv-admin-only' })
+
 interface Ask { title: string; text: string; button: string; run: () => Promise<unknown> }
 
 /** Photon's numbers and which organization each is assigned to (security review C2): a phone system may use only its organization's numbers,
  *  and only Photon staff assign them. A number goes back to the carrier only once it is assigned to nobody. Telnyx numbers are ordered here,
- *  and each needs a 911 address registered with Telnyx before a site can use it as its emergency number. */
+ *  and each needs a 911 address registered with Telnyx before a site can use it as its emergency number. Ordering, giving back to Telnyx and
+ *  removing a 911 registration are a platform administrator's (December audit VOX-A-12); the API refuses them for other staff. */
 export function NumberStockPage() {
-  const { api } = useAuth()
+  const { api, me } = useAuth()
+  const admin = me?.is_platform_admin === true
   const numbers = useLoad(() => api.get<HeldNumber[]>('/platform/numbers'), [api])
   const orgs = useLoad(() => api.get<PlatformOrganization[]>('/platform/organizations'), [api])
   const carriers = useLoad(() => api.get<CarrierStatus[]>('/platform/carriers'), [api])
@@ -55,7 +61,8 @@ export function NumberStockPage() {
           </select></div>
       </div>
       <div className="ph-actions"><button className="ph-btn" disabled={!number.trim()} onClick={() => void assign(toE164(number), org || null).then(() => setNumber(''))}>Save</button></div>
-      <FindNumber connected={telnyx?.connected} loaded={!carriers.loading} onOrder={setOrdering} />
+      <FindNumber connected={telnyx?.connected} loaded={!carriers.loading} admin={admin} onOrder={setOrdering} />
+      {!admin && <p id="pv-admin-only" className="ph-hint">{ADMIN_ONLY}</p>}
       <ErrorText>{error ?? numbers.error}</ErrorText>
       {notice && <p className="ph-hint" role="status">{notice}</p>}
       {numbers.loading && !numbers.data && <Loading what="numbers" />}
@@ -73,7 +80,7 @@ export function NumberStockPage() {
                   <td data-label="911">{isTelnyx(n) ? <E911Cell n={n} /> : <span className="ph-hint">Handled by Hickory</span>}</td>
                   <td data-label="">
                     <div className="ph-actions">
-                      {isTelnyx(n) && <TelnyxActions n={n} register={() => setRegistering(n.number)}
+                      {isTelnyx(n) && <TelnyxActions n={n} admin={admin} register={() => setRegistering(n.number)}
                         check={() => void act(() => api.post(path(n.number, '/refresh')))}
                         remove={() => ask({ title: `Remove 911 registration for ${n.number}?`, button: 'Remove registration',
                           text: 'The number stays with Photon, but it can no longer be a site’s emergency number until it is registered again.',
@@ -81,7 +88,7 @@ export function NumberStockPage() {
                       {n.tenant_id
                         ? <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Back to stock: ${n.number}`} onClick={() => void assign(n.number, null)}>Back to stock</button>
                         : orderState(n) !== 'ordering' && (isTelnyx(n)
-                          ? <button className="ph-btn ph-btn-danger ph-btn-sm" aria-label={`Give ${n.number} back to the carrier`}
+                          ? <button className="ph-btn ph-btn-danger ph-btn-sm" aria-label={`Give ${n.number} back to the carrier`} {...adminOnly(admin)}
                             onClick={() => ask({ title: `Give ${n.number} back?`, button: 'Give back',
                               text: orderState(n) === 'failed' ? 'This takes the failed order off the list.'
                                 : 'This gives the number back to Telnyx. It can not be undone and the one-time cost is not refunded.',
@@ -111,20 +118,20 @@ function E911Cell({ n }: { n: HeldNumber }) {
   return <><StatusBadge tone={b.tone}>{b.label}</StatusBadge> <small className="ph-hint">{b.detail(e.address_line, e.detail)}</small></>
 }
 
-function TelnyxActions({ n, register, check, remove }: { n: HeldNumber; register: () => void; check: () => void; remove: () => void }) {
+function TelnyxActions({ n, admin, register, check, remove }: { n: HeldNumber; admin: boolean; register: () => void; check: () => void; remove: () => void }) {
   const s = e911Of(n).status
   const live = orderState(n) === 'active'
   return (
     <>
       {live && n.tenant_id && ['none', 'failed', 'stale'].includes(s) && <button className="ph-btn ph-btn-sm" aria-label={`Register 911 address: ${n.number}`} onClick={register}>Register 911 address</button>}
-      {live && ['registered', 'failed', 'stale'].includes(s) && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Remove 911 registration: ${n.number}`} onClick={remove}>Remove 911 registration</button>}
+      {live && ['registered', 'failed', 'stale'].includes(s) && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Remove 911 registration: ${n.number}`} {...adminOnly(admin)} onClick={remove}>Remove 911 registration</button>}
       {(s === 'provisioning' || (live && s === 'failed') || orderState(n) === 'ordering') && <button className="ph-btn ph-btn-secondary ph-btn-sm" aria-label={`Check again: ${n.number}`} onClick={check}>Check again</button>}
     </>
   )
 }
 
 /** Search Telnyx's available numbers by place; Order opens the confirm dialog (an order spends Photon's money). */
-function FindNumber({ connected, loaded, onOrder }: { connected: boolean | undefined; loaded: boolean; onOrder: (r: NumberSearchResult) => void }) {
+function FindNumber({ connected, loaded, admin, onOrder }: { connected: boolean | undefined; loaded: boolean; admin: boolean; onOrder: (r: NumberSearchResult) => void }) {
   const { api } = useAuth()
   const [state, setState] = useState('PA')
   const [area, setArea] = useState('')
@@ -177,7 +184,7 @@ function FindNumber({ connected, loaded, onOrder }: { connected: boolean | undef
                   <td data-label="Place">{[r.city, r.state].filter(Boolean).join(', ')}</td>
                   <td data-label="One-time">{money(r.upfront_cents)}</td>
                   <td data-label="Monthly">{money(r.monthly_cents)}</td>
-                  <td data-label=""><button className="ph-btn ph-btn-sm" aria-label={`Order ${r.number}`} onClick={() => onOrder(r)}>Order</button></td>
+                  <td data-label=""><button className="ph-btn ph-btn-sm" aria-label={`Order ${r.number}`} {...adminOnly(admin)} onClick={() => onOrder(r)}>Order</button></td>
                 </tr>
               ))}
             </tbody>
