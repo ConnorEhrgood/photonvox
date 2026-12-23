@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# FreeSWITCH's program files on an engine: keep them, put another build in their place, go back (docs/ENGINE-UPGRADE.md; NEVER run on a real
+# engine yet). Runs ON the engine, as root. The build is made on staging and packed there, so nothing is compiled beside customers' calls.
+#   switch-files.sh pack <folder>                               this engine's program files into <folder>/switch-<version>.tar.gz (read only)
+#   switch-files.sh check <files.tar.gz>                        read only: what is in it, what this engine would miss, calls up now
+#   switch-files.sh install <files.tar.gz> --target <hostname>  check, then: the present files kept in /root/photon-changes/switch-<time>,
+#                                                               FreeSWITCH stopped, the files put in place, FreeSWITCH started. When the SIP
+#                                                               profiles that ran before do not all run again within 90 seconds, it puts the
+#                                                               kept files back by itself and starts those
+#   switch-files.sh back <kept folder> --target <hostname>      the same with the files a run of install kept
+# While FreeSWITCH is down (about half a minute) nobody can call, 911 included, and every call up ends: `install` and `back` refuse while a
+# call is up (--calls-ok goes ahead) and want this machine's own name, so a command meant for staging never stops the live engine.
+# What it moves: the binaries, the modules, libfreeswitch, libks2, and the sofia-sip and spandsp libraries. Never the configuration, the
+# database, the sounds, voicemail or recordings: those are the same for both builds.
+set -euo pipefail
+R=${SWITCH_ROOT:-}                       # engine/tests only
+WAIT=${SWITCH_WAIT:-90}
+KEEPS=$R/root/photon-changes
+umask 022
+usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 2; }
+files() { ( cd "${1:-$R/}" && ls -d usr/bin/{freeswitch,fs_cli,fs_encode,fs_ivrd,fs_tts,gentls_cert,tone2wav} usr/lib/libfreeswitch.so* usr/lib/libks2.so* \
+              usr/lib/freeswitch usr/local/lib/libsofia-sip-ua.so* usr/local/lib/libspandsp.so* 2> /dev/null || true ); }
+copy() { files "$1" | tar -C "$1" -cf - -T - | tar -C "$2" -xpf -; }     # copy <from> <to>: only those files; the folders above them keep their mode
+version() { LD_LIBRARY_PATH="$1/usr/lib:$1/usr/local/lib" "$1/usr/bin/freeswitch" -version 2> /dev/null | sed -n 's/^FreeSWITCH version: //p' | head -n 1 || true; }
+profiles() { fs_cli -x 'sofia status' 2> /dev/null | awk '$2 == "profile" && /RUNNING/ { print $1 }' | sort -u || true; }
+gateways() { fs_cli -x 'sofia status gateway' 2> /dev/null | awk '$1 ~ /::/ && $1 != "Profile::Gateway-Name" { print $1 " " $3 }' | sort || true; }
+count() { fs_cli -x "show $1 count" 2> /dev/null | tr -dc '0-9' || true; }
+CMD=${1:-} ARG=${2:-}; [ $# -ge 2 ] || usage; shift 2
+TARGET='' CALLS_OK=0
+while [ $# -gt 0 ]; do case $1 in --target) TARGET=${2:-}; shift 2 || usage ;; --calls-ok) CALLS_OK=1; shift ;; *) usage ;; esac; done
+W=''; trap '[ -z "$W" ] || rm -rf "$W"' EXIT
+
+look() {   # look <folder holding usr/>: everything this engine needs is in it (or on this machine); prints what is wrong and returns 1
+  local d=$1 bad=0 miss m
+  [ -x "$d/usr/bin/freeswitch" ] && [ -f "$d/usr/lib/freeswitch/mod/mod_sofia.so" ] || { echo "STOP: no FreeSWITCH in $ARG" >&2; return 1; }
+  echo "the new files: $(version "$d")"
+  echo "here now:      $(version "$R")"
+  miss=$(LD_LIBRARY_PATH="$d/usr/lib:$d/usr/local/lib" ldd "$d"/usr/bin/freeswitch "$d"/usr/lib/freeswitch/mod/*.so 2> /dev/null | awk '/not found/ { print $1 }' | sort -u | paste -sd' ' -)
+  [ -z "$miss" ] || { echo "STOP: libraries this machine does not have: $miss (apt-get install --no-install-recommends, docs/ENGINE-UPGRADE.md)" >&2; bad=1; }
+  miss=''
+  for m in $(sed 's/<!--.*-->//' "$R/etc/freeswitch/autoload_configs/modules.conf.xml" | sed -n 's/.*<load module="\([a-z0-9_]*\)".*/\1/p' | sort -u); do
+    [ -f "$d/usr/lib/freeswitch/mod/$m.so" ] || miss="$miss $m"
+  done
+  [ -z "$miss" ] || { echo "STOP: modules this engine loads and the new files do not have:$miss" >&2; bad=1; }
+  return $bad
+}
+mine() {   # the guards of a command that stops FreeSWITCH
+  local h c; h=$(hostname)
+  [ -n "$TARGET" ] || { echo "STOP: --target <hostname> is needed: this stops FreeSWITCH on the machine it runs on, and this one is $h" >&2; exit 2; }
+  [ "$TARGET" = "$h" ] || { echo "STOP: this is $h, not $TARGET; nothing was done" >&2; exit 1; }
+  c=$(count channels)
+  [ "${c:-0}" = 0 ] || [ $CALLS_OK = 1 ] || { echo "STOP: $c channel(s) up; wait, or --calls-ok ends them. Nothing was done" >&2; exit 1; }
+}
+put() {   # put <folder holding usr/>: FreeSWITCH stopped, its files replaced, started; 0 when every profile that ran before runs again
+  local i now
+  systemctl stop freeswitch || true
+  files | ( cd "$R/" && xargs rm -rf )
+  copy "$1" "$R/"
+  ldconfig
+  systemctl start freeswitch || true
+  for ((i = 0; i <= WAIT; i++)); do
+    now=$(profiles)
+    [ -n "$now" ] && [ -z "$(comm -23 <(echo "$BEFORE") <(echo "$now"))" ] && return 0
+    sleep 1
+  done
+  echo "FAIL  after $WAIT seconds these SIP profiles do not run: $(comm -23 <(echo "$BEFORE") <(profiles) | paste -sd' ' -)" >&2
+  return 1
+}
+report() {
+  echo "FreeSWITCH: $(fs_cli -x version | head -n 1)"
+  echo "ok    SIP profiles running: $(profiles | paste -sd' ' -)"
+  if [ "$GW" = "$(gateways)" ]; then echo "ok    gateways as before"; else echo "LOOK  gateways changed (a registering one needs a moment):"; diff <(echo "$GW") <(gateways) || true; fi
+  [ "$(fs_cli -x 'global_getvar xml_disable_dtd' | tr -d '[:space:]')" = true ] && echo "ok    XML DTDs are off" || echo "LOOK  XML DTDs are ON (docs/ENGINE-CHAT-OFF.md)"
+  echo "registrations: $REGS before, $(count registrations) now (phones come back within their registration time)"
+}
+swap() {   # swap <folder holding usr/>: keep, put, and go back when it does not come up
+  BEFORE=$(profiles); GW=$(gateways); REGS=$(count registrations)
+  [ -n "$BEFORE" ] || { echo "STOP: FreeSWITCH does not run here now, so there is nothing to compare with; look at that first" >&2; exit 1; }
+  ( umask 077; mkdir -p "$KEEPS" ); KEEP=$(mktemp -d "$KEEPS/switch-$(date -u +%Y%m%dT%H%M%SZ)-XXX")      # mode 700
+  copy "$R/" "$KEEP"
+  echo "kept: the present files in $KEEP. Way back: $0 back $KEEP --target $TARGET"
+  if put "$1"; then report; return 0; fi
+  echo "putting the kept files back" >&2
+  if put "$KEEP"; then report >&2; echo "FAILED: the old FreeSWITCH runs again; nothing else changed. Its log: /var/log/freeswitch/freeswitch.log" >&2
+  else echo "FAILED, and the old files do not come up either: LOOK NOW (journalctl -u freeswitch). Phones have no service, 911 included" >&2; fi
+  exit 1
+}
+
+case "$CMD" in
+  pack)
+    v=$(version "$R"); [ -n "$v" ] || { echo "STOP: no FreeSWITCH here" >&2; exit 1; }
+    mkdir -p "$ARG"; f=$ARG/switch-$(sed 's/[^0-9.].*//' <<<"$v").tar.gz
+    files | tar -C "$R/" --owner=0 --group=0 -czf "$f" -T -
+    echo "packed: $v"; ( cd "$ARG" && sha256sum "$(basename "$f")" ) ;;
+  check|install)
+    [ -s "$ARG" ] || { echo "STOP: no file $ARG" >&2; exit 1; }
+    [ "$CMD" = check ] || mine
+    mkdir -p "$R/var/tmp"; W=$(mktemp -d "$R/var/tmp/switch-files.XXXXXX"); chmod 755 "$W"
+    tar -C "$W" --no-same-owner -xzf "$ARG"
+    look "$W" || exit 1
+    if [ "$CMD" = check ]; then echo "ok    nothing is missing here; channels up now: $(count channels), registrations: $(count registrations)"; else swap "$W"; fi ;;
+  back)
+    [ -d "$ARG/usr" ] || { echo "STOP: $ARG is not a folder install kept" >&2; exit 1; }
+    mine; look "$ARG" || exit 1; swap "$ARG" ;;
+  *) usage ;;
+esac

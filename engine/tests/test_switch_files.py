@@ -1,0 +1,139 @@
+"""engine/live/switch-files.sh (docs/ENGINE-UPGRADE.md; December audit, VOX-B-1): FreeSWITCH's program files swapped and put back. The
+machine is a folder; FreeSWITCH "runs" when the file at its place is one that starts. No host, no FreeSWITCH."""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "live/switch-files.sh"
+MODULES = '<load module="mod_sofia"/>\n<!-- <load module="mod_verto"/> -->\n<load module="mod_opus"/>\n'
+TOOLS = {
+    "hostname": 'echo fusionpbx-a',
+    "ldconfig": 'true', "sleep": 'true',
+    "ldd": 'cat "$SWITCH_ROOT/ldd" 2> /dev/null; true',
+    # FreeSWITCH runs the build in usr/bin/freeswitch: "broken" ones never bring a profile up, "half" ones only internal.
+    "systemctl": 'echo "$1 $(cat "$SWITCH_ROOT/usr/bin/freeswitch" 2> /dev/null | sed -n "s/^# //p")" >> "$SWITCH_ROOT/log"\n'
+                 '[ "$1" = stop ] && rm -f "$SWITCH_ROOT/up" || cp "$SWITCH_ROOT/usr/bin/freeswitch" "$SWITCH_ROOT/up"',
+    "fs_cli": 'b=$(sed -n "s/^# //p" "$SWITCH_ROOT/up" 2> /dev/null) || exit 1; [ -n "$b" ] && [ "$b" != broken ] || exit 1\n'
+              'case "$2" in\n'
+              '  "sofia status") printf "  internal\\tprofile\\tx\\tRUNNING (0)\\n"; [ "$b" = half ] || printf "  htc\\tprofile\\tx\\tRUNNING (0)\\n" ;;\n'
+              '  "sofia status gateway") echo "Profile::Gateway-Name Data State"; echo "htc::g sip:x NOREG" ;;\n'
+              '  "show channels count") printf "\\n%s total.\\n" "$(cat "$SWITCH_ROOT/channels")" ;;\n'
+              '  "show registrations count") printf "\\n8 total.\\n" ;;\n'
+              '  version) echo "FreeSWITCH Version $b" ;;\n'
+              '  "global_getvar xml_disable_dtd") printf true ;;\nesac',
+}
+
+
+def build(folder: Path, name: str, modules=("mod_sofia", "mod_opus")) -> None:
+    (folder / "usr/bin").mkdir(parents=True)
+    (folder / "usr/lib/freeswitch/mod").mkdir(parents=True)
+    (folder / "usr/local/lib").mkdir(parents=True)
+    exe = folder / "usr/bin/freeswitch"
+    exe.write_text(f'#!/bin/bash\n# {name}\necho "FreeSWITCH version: {name}"\n')
+    exe.chmod(0o755)
+    (folder / "usr/bin/fs_cli").write_text(name)
+    (folder / "usr/lib/libfreeswitch.so.1").write_text(name)
+    (folder / "usr/local/lib/libsofia-sip-ua.so.0").write_text(name)
+    for m in modules:
+        (folder / f"usr/lib/freeswitch/mod/{m}.so").write_text(name)
+
+
+class Machine:
+    def __init__(self, tmp: Path):
+        self.tmp, self.root = tmp, tmp / "engine"
+        build(self.root, "1.11.1-release", ("mod_sofia", "mod_opus", "mod_gone"))
+        (self.root / "etc/freeswitch/autoload_configs").mkdir(parents=True)
+        (self.root / "etc/freeswitch/autoload_configs/modules.conf.xml").write_text(MODULES)
+        (self.root / "channels").write_text("0")
+        (self.root / "up").write_text((self.root / "usr/bin/freeswitch").read_text())
+        (self.root / "usr/bin/other").write_text("not ours")
+        (tmp / "bin").mkdir()
+        for name, body in TOOLS.items():
+            p = tmp / "bin" / name
+            p.write_text("#!/bin/bash\n" + body + "\n")
+            p.chmod(0o755)
+
+    def run(self, *args: str) -> subprocess.CompletedProcess:
+        env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "SWITCH_ROOT": str(self.root), "SWITCH_WAIT": "2"}
+        return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def packed(self, name: str, **kw) -> str:
+        d = self.tmp / f"new-{name}"
+        build(d, name, **kw)
+        f = self.tmp / f"{name}.tar.gz"
+        subprocess.run(["tar", "-C", str(d), "-czf", str(f), "usr"], check=True)
+        return str(f)
+
+    def files(self) -> dict[str, str]:
+        return {str(p.relative_to(self.root)): p.read_text() for p in (self.root / "usr").rglob("*") if p.is_file()}
+
+    def log(self) -> list[str]:
+        p = self.root / "log"
+        return p.read_text().splitlines() if p.exists() else []
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+def test_pack_takes_the_program_files_and_nothing_else(machine):
+    r = machine.run("pack", str(machine.tmp / "out"))
+    assert r.returncode == 0, r.stderr
+    names = subprocess.run(["tar", "-tzf", str(machine.tmp / "out/switch-1.11.1.tar.gz")], capture_output=True, text=True, check=True).stdout.split()
+    assert "usr/bin/freeswitch" in names and "usr/lib/freeswitch/mod/mod_sofia.so" in names and "usr/local/lib/libsofia-sip-ua.so.0" in names
+    assert "usr/bin/other" not in names and not machine.log()
+
+
+def test_install_swaps_the_files_keeps_the_old_ones_and_back_undoes_it(machine):
+    before = machine.files()
+    (machine.root / "usr/bin").chmod(0o711)
+    r = machine.run("install", machine.packed("1.11.5-release"), "--target", "fusionpbx-a")
+    assert (machine.root / "usr/bin").stat().st_mode & 0o777 == 0o711                # the machine's own folders are not touched
+    assert r.returncode == 0, r.stdout + r.stderr
+    after = machine.files()
+    assert after["usr/lib/freeswitch/mod/mod_sofia.so"] == "1.11.5-release" and after["usr/bin/other"] == "not ours"
+    assert "usr/lib/freeswitch/mod/mod_gone.so" not in after                       # no module of the old build is left beside the new ones
+    assert machine.log() == ["stop 1.11.1-release", "start 1.11.5-release"]
+    assert "ok    SIP profiles running: htc internal" in r.stdout and "ok    gateways as before" in r.stdout and "ok    XML DTDs are off" in r.stdout
+    keep = next((machine.root / "root/photon-changes").glob("switch-*"))
+    assert f"back {keep} --target fusionpbx-a" in r.stdout and keep.stat().st_mode & 0o077 == 0
+    r = machine.run("back", str(keep), "--target", "fusionpbx-a")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert machine.files() == before
+
+
+@pytest.mark.parametrize("new", ["broken", "half"])
+def test_a_build_that_does_not_bring_every_profile_up_is_taken_back(machine, new):
+    before = machine.files()
+    r = machine.run("install", machine.packed(new), "--target", "fusionpbx-a")
+    assert r.returncode == 1 and "the old FreeSWITCH runs again" in r.stderr and "do not run: " in r.stderr
+    assert machine.files() == before and machine.log()[-1] == "start 1.11.1-release"
+
+
+def test_it_refuses_before_it_stops_anything(machine):
+    good = machine.packed("1.11.5-release")
+    before = machine.files()
+
+    def refused(want: str, *args: str) -> None:
+        r = machine.run(*args)
+        assert r.returncode != 0 and want in r.stderr, (args, r.stdout, r.stderr)
+        assert not machine.log() and machine.files() == before, args
+    refused("--target <hostname> is needed", "install", good)
+    refused("this is fusionpbx-a, not vox-staging", "install", good, "--target", "vox-staging")
+    refused("no FreeSWITCH in", "install", machine.packed("x", modules=()), "--target", "fusionpbx-a")
+    refused("modules this engine loads and the new files do not have: mod_opus", "install", machine.packed("y", modules=("mod_sofia",)), "--target", "fusionpbx-a")
+    refused("is not a folder install kept", "back", str(machine.tmp), "--target", "fusionpbx-a")
+    (machine.root / "ldd").write_text("\tlibsrtp2.so.1 => not found\n\tlibc.so.6 => /lib/x\n")
+    refused("libraries this machine does not have: libsrtp2.so.1", "install", good, "--target", "fusionpbx-a")
+    refused("libraries this machine does not have: libsrtp2.so.1", "check", good)
+    (machine.root / "ldd").unlink()
+    (machine.root / "channels").write_text("2")
+    refused("2 channel(s) up", "install", good, "--target", "fusionpbx-a")
+    r = machine.run("check", good)
+    assert r.returncode == 0 and "channels up now: 2" in r.stdout and not machine.log()
+    assert machine.run("install", good, "--target", "fusionpbx-a", "--calls-ok").returncode == 0
