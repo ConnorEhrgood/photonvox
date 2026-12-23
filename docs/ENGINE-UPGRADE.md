@@ -1,9 +1,8 @@
 # Upgrading what runs on an engine: FreeSWITCH, coturn, FusionPBX
 
-Written 2026-12-22 for the December audit (VOX-B-1, DEP-2, DEP-4, DEP-6). **Nothing in it has been run on staging or on the live engine.** Each
-command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
-source here, so system updates never touch it. **A trial of 1.11.5 on staging was under way when this was written (2026-12-23), with files of its
-own: write its results into part 1 before anybody uses 1d; where they differ from this page, they win.**
+Written 2026-12-22 for the December audit (VOX-B-1, DEP-2, DEP-4, DEP-6). **Part 1 was run on staging on 2026-12-23
+(results in 1b and 1c); parts 2 and 3 were not, and nothing was run on the live engine.** Each command on CT 600 needs Connor's go, for that command. Until 2026-12-22 no document said how to upgrade any of these, and FreeSWITCH is built from
+source here, so system updates never touch it.
 
 | | Now | Goes to | Why | When |
 |---|---|---|---|---|
@@ -18,8 +17,11 @@ church with a cell phone. A fresh sealed engine backup the same day (`engine/liv
 
 ## 1. FreeSWITCH 1.11.1 to 1.11.5
 
-What it costs: FreeSWITCH stops for about half a minute (the service itself waits 10 seconds before it starts). Every call up ends, and nobody
-can call in that time, 911 included. Desk phones sign in again by themselves; that takes up to their registration time (a few minutes at most).
+What it costs: phones are out for 3 to 4 seconds (measured on staging: 3.4 s until a phone can register, 4.7 s until a call has sound). Every call up
+ends, and nobody can call in that time, 911 included. Phones on UDP need not sign in again. Phones on TCP or TLS must connect again by themselves, and
+until then they are in the list but do not ring. `switch-files.sh` gets there by two things it does for this one restart: 1 second to stop instead of 45
+(an engine that was up for 11 days did not stop within 45) and no 10-second sleep before the start. An ordinary `systemctl restart` took 18 s on an
+engine that had just started, and takes up to a minute on one that was up for days.
 
 ### 1a. Build it, away from any engine
 
@@ -47,8 +49,8 @@ scripts/staging-check.sh                                                        
 S 'bash /root/switch-files.sh install /root/switch-1.11.5.tar.gz --target vox-staging'
 ```
 Expected: `kept: the present files in /root/photon-changes/switch-…` with the way back, then `FreeSWITCH Version 1.11.5…`, every SIP profile
-running, gateways as before, `XML DTDs are off`. When a profile does not come up within 90 seconds it puts the old files back by itself and
-says FAILED. A connection lost meanwhile stops nothing: the run ends as it would have, and what it said is in `log` in the kept folder.
+running, gateways as before, `XML DTDs are off`. When a profile does not come up within 30 seconds it puts the old files back by itself and
+says FAILED (tried on staging with a broken build: phones out for 36 s in all). A connection lost meanwhile stops nothing: the run ends as it would have, and what it said is in `log` in the kept folder.
 
 Then all of it, before anyone thinks about the live engine:
 1. `scripts/staging-check.sh`, `engine/staging/apps-profile.sh verify`, `python3 engine/live/chat-off/textprobe.py` on CT 610: chat is OFF on
@@ -68,6 +70,7 @@ Then all of it, before anyone thinks about the live engine:
 
 | Order | Variable | Value | Closes | What could break |
 |---|---|---|---|---|
+| – | `rtp_secure_media_inbound` | **leave it off** (`false` was the stopgap for 1.11.1) | nothing more on 1.11.5 | tried on staging on 2026-12-23: app calls work with it. A desk phone that offers only encrypted sound is refused with 488; one that offers both falls back to plain sound |
 | 1 | `ice_verify_message_integrity` | `true` | GHSA-rc25-33hp-6mv2 | app calls only. A browser that signs its checks wrongly gets no sound: none is known |
 | 2 | `rtp_dtls_client_cert_verify_mode` | `fingerprint` (never `full`) | GHSA-8ghv-ccjr-4cx9 | app calls only |
 | – | `rtp_auto_adjustment_wait_for_advertised_ms` with `rtp_packet_not_advertised_reject_threshold` | **leave both off** (the advisory's test values are `3000` and `5`) | GHSA-cw2f-3w8g-4x9q | **desk phones behind a router,** as Hickory's are. Such a phone names its private address, and its sound never comes from there. Tried on staging on 2026-12-23: with the first one on, the phone was not heard for the first 3 seconds, in 5 of 5 calls; the second one alone does no harm and does not close the flaw. What helps instead: the firewall passing the audio ports only from the trunks and the customers' buildings |
@@ -95,7 +98,7 @@ between two phones, sound both ways on each; `*97`; the elevator phone (701) reg
 `textprobe.py` says chat is OFF; PhotonVox: `manage drift` for Hickory is empty and the dashboard shows the engine up. The settings of 1c go on
 another evening, in the order staging proved.
 
-**Way back** (any time, also when FreeSWITCH does not run at all; the same half minute): the command `install` printed,
+**Way back** (any time, also when FreeSWITCH does not run at all; the same few seconds): the command `install` printed,
 `CT600 'bash /root/photon-changes/switch-files.sh back /root/photon-changes/switch-<time> --target <hostname>'`. The configuration, the database and the
 three libraries stay as they are: 1.11.1 does not use them. Settings from 1c do nothing on 1.11.1. If neither build comes up, that is a dead
 engine: the restore (ENGINE.md, "Backup and restore"), and the church uses cell phones for 911 until it is back.

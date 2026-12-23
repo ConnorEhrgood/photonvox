@@ -5,17 +5,17 @@
 #   switch-files.sh check <files.tar.gz>                        read only: what is in it, what this engine would miss, calls up now
 #   switch-files.sh install <files.tar.gz> --target <hostname>  check, then: the present files kept in /root/photon-changes/switch-<time>,
 #                                                               FreeSWITCH stopped, the files put in place, FreeSWITCH started. When the SIP
-#                                                               profiles that ran before do not all run again within 90 seconds, it puts the
+#                                                               profiles that ran before do not all run again within 30 seconds, it puts the
 #                                                               kept files back by itself and starts those
 #   switch-files.sh back <kept folder> --target <hostname>      the same with the files a run of install kept
-# While FreeSWITCH is down (about half a minute) nobody can call, 911 included, and every call up ends: `install` and `back` refuse while a
+# While FreeSWITCH is down (3 to 5 seconds; about 40 when it goes back by itself) nobody can call, 911 included, and every call up ends: `install` and `back` refuse while a
 # call is up (--calls-ok goes ahead) and want this machine's own name, so a command meant for staging never stops the live engine.
 # A connection that is lost meanwhile stops nothing: the run ends as it would have, and its words are in the kept folder's `log`.
 # What it moves: the binaries, the modules, libfreeswitch, libks2, and the sofia-sip and spandsp libraries. Never the configuration, the
 # database, the sounds, voicemail or recordings: those are the same for both builds.
 set -euo pipefail
 R=${SWITCH_ROOT:-}                       # engine/tests only
-WAIT=${SWITCH_WAIT:-90}
+WAIT=${SWITCH_WAIT:-30}                  # proven on staging: the profiles run 2 seconds after the start
 KEEPS=$R/root/photon-changes
 umask 022
 usage() { sed -n '4,13p' "$0" | sed 's/^# \{0,3\}//' >&2; exit 2; }
@@ -29,7 +29,15 @@ count() { fs_cli -x "show $1 count" 2> /dev/null | tr -dc '0-9' || true; }
 CMD=${1:-} ARG=${2:-}; [ $# -ge 2 ] || usage; shift 2
 TARGET='' CALLS_OK=0
 while [ $# -gt 0 ]; do case $1 in --target) TARGET=${2:-}; shift 2 || usage ;; --calls-ok) CALLS_OK=1; shift ;; *) usage ;; esac; done
-W=''; trap '[ -z "$W" ] || rm -rf "$W"' EXIT
+DROP=$R/run/systemd/system/freeswitch.service.d
+quick() {   # for this restart only, by a file in /run: 1 s to stop, not 45 (after days up FreeSWITCH does not end by itself and systemd kills it at the
+            # limit anyway), and without the service's 10 s sleep before a start, which is meant for a boot (both measured on staging, 2026-12-22)
+  mkdir -p "$DROP"
+  { echo '[Service]'; echo 'TimeoutStopSec=1s'; echo 'ExecStartPre='; systemctl cat freeswitch 2> /dev/null | grep '^ExecStartPre=' | grep -v '^ExecStartPre=/bin/sleep ' || true; } > "$DROP/photon-switch.conf"
+  systemctl daemon-reload || true
+}
+slow() { [ -e "$DROP/photon-switch.conf" ] || return 0; rm -f "$DROP/photon-switch.conf"; rmdir "$DROP" 2> /dev/null || true; systemctl daemon-reload || true; }
+W=''; trap 'slow; [ -z "$W" ] || rm -rf "$W"' EXIT
 
 look() {   # look <folder holding usr/>: everything this engine needs is in it (or on this machine); prints what is wrong and returns 1
   local d=$1 bad=0 miss m
@@ -57,11 +65,13 @@ quiet() {   # no call up, or --calls-ok
 }
 put() {   # put <folder holding usr/>: FreeSWITCH stopped, its files replaced, started; 0 when every profile that ran before runs again
   local i now
+  quick
   systemctl stop freeswitch || true
   files | ( cd "$R/" && xargs rm -rf )
   copy "$1" "$R/"
   ldconfig
   systemctl start freeswitch || true
+  slow
   for ((i = 0; i <= WAIT; i++)); do
     now=$(profiles)
     [ -n "$now" ] && [ -z "$(comm -23 <(echo "$BEFORE") <(echo "$now"))" ] && return 0

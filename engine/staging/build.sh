@@ -10,8 +10,13 @@ set -eu
 
 INSTALL_REV=1d4100b95f90dfbb2206f681b0774a1925cf906f    # fusionpbx-install.sh, 2026-05-18: the script in use from then until 2026-07-30
 FUSIONPBX_REV=0d7a9866f98cf63b9e1d6f5e8db52fc72f1b6049  # branch 5.5, 2026-07-30: the last commit at version 5.5.12
-FREESWITCH_TAG=v1.11.1                                  # commit c2c59645f6, the build production reports
-PIN_DATE=2026-07-31                                     # libks, spandsp and the optional FusionPBX apps: as they stood before 5.5.13
+FREESWITCH_TAG=v1.11.5                                  # 2026-12-08: the engines' version since the upgrade (docs/ENGINE.md, "Upgrading FreeSWITCH")
+FREESWITCH_COMMIT=4bd5e8085484b876ef69813d75bc73bbebf660cb
+SOFIA_VERSION=1.13.20                                   # 1.11.5 refuses an older one
+SOFIA_COMMIT=32d723dd1877f00ac8fa119b2544a97c460593e2
+SPANDSP_TAG=v3.1.2                                      # 1.11.2 and later need 3.1.1 or newer (libspandsp.so.4)
+SPANDSP_COMMIT=8a1ca58291c9d8bd2f5adf1f86f1e2d56f7b3b0d
+PIN_DATE=2026-07-31                                     # libks and the optional FusionPBX apps: as they stood before 5.5.13
 
 export DEBIAN_FRONTEND=noninteractive
 log() { echo "== $(date -u +%H:%M:%S) $*"; }
@@ -47,7 +52,8 @@ echo 'APT::Install-Recommends "0";' > /etc/apt/apt.conf.d/99-no-recommends
 
 log "fetching the install script at $INSTALL_REV"
 apt-get update
-apt-get install -y --no-install-recommends git ca-certificates
+# The last three: FreeSWITCH no longer carries its own copies of these (1.11.4, 1.11.5), and the pinned install script does not know it yet.
+apt-get install -y --no-install-recommends git ca-certificates libminiupnpc-dev libnatpmp-dev libsrtp2-dev
 cd /usr/src
 [ -d fusionpbx-install.sh ] || git clone -q https://github.com/fusionpbx/fusionpbx-install.sh.git
 cd fusionpbx-install.sh
@@ -57,7 +63,14 @@ r=debian/resources
 log "pinning versions"
 find debian -name '*.sh' -exec sed -i -E 's/\b(apt(-get)?) +(-y +)?install +(-y +)?/\1 install -y --no-install-recommends /' {} +
 sed -i "s/git checkout v\$switch_version/git checkout $FREESWITCH_TAG/" $r/switch/source-release.sh
-sed -i -E "s/^(\s*)cd (libks|spandsp)$/\1cd \2 \&\& git checkout -q \$(git rev-list -1 --before=$PIN_DATE HEAD)/" $r/switch/source-release.sh
+sed -i "s/^sofia_version=[0-9.]*/sofia_version=$SOFIA_VERSION/" $r/config.sh
+sed -i -E "s/^(\s*)cd libks$/\1cd libks \&\& git checkout -q \$(git rev-list -1 --before=$PIN_DATE HEAD)/" $r/switch/source-release.sh
+sed -i -E "s/^(\s*)cd spandsp$/\1cd spandsp \&\& git checkout -q $SPANDSP_TAG/" $r/switch/source-release.sh
+# The upstream tags are not signed: the commit each one names must be the one that was reviewed.
+tag_is() { [ "$(git ls-remote "https://github.com/$1.git" "refs/tags/$2" | cut -f1)" = "$3" ] || { echo "$1 $2 is not commit $3"; exit 1; }; }
+tag_is signalwire/freeswitch "$FREESWITCH_TAG" $FREESWITCH_COMMIT
+tag_is freeswitch/sofia-sip "v$SOFIA_VERSION" $SOFIA_COMMIT
+tag_is freeswitch/spandsp "$SPANDSP_TAG" $SPANDSP_COMMIT
 sed -i "s|^git clone \$branch https://github.com/fusionpbx/fusionpbx.git /var/www/fusionpbx$|& \&\& git -C /var/www/fusionpbx checkout -q $FUSIONPBX_REV|" $r/fusionpbx.sh
 sed -i -E "s|^(\s*git clone https://github.com/fusionpbx/fusionpbx-app-[a-z_]+\.git ([a-z_]+))$|\1 \&\& git -C \2 checkout -q \$(git -C \2 rev-list -1 --before=$PIN_DATE HEAD)|" $r/applications.sh
 # The later script's fix for unprivileged containers (upstream 6794bc1): no realtime scheduling, which an unprivileged LXC refuses.
@@ -68,7 +81,9 @@ echo 'rm -f /usr/share/freeswitch/sounds/*.tar.gz' >> $r/switch/source-sounds.sh
 
 grep -q "checkout $FREESWITCH_TAG" $r/switch/source-release.sh
 grep -q "checkout -q $FUSIONPBX_REV" $r/fusionpbx.sh
-[ "$(grep -c 'rev-list -1 --before' $r/switch/source-release.sh)" = 2 ]
+grep -q "^sofia_version=$SOFIA_VERSION " $r/config.sh
+[ "$(grep -c 'rev-list -1 --before' $r/switch/source-release.sh)" = 1 ]
+[ "$(grep -c "cd spandsp && git checkout -q $SPANDSP_TAG" $r/switch/source-release.sh)" = 1 ]
 grep -q 'systemd-detect-virt' $r/switch/package-systemd.sh
 git diff --stat
 
@@ -102,6 +117,7 @@ dtd=$(fs_cli -x 'global_getvar xml_disable_dtd' | tr -d '[:space:]')
 
 [ "$(nft -s list table inet vox_guard)" = "$guard_before" ] && log "vox_guard unchanged" || log "WARNING: vox_guard changed"
 freeswitch -version
+[ "$(git -C /usr/src/freeswitch-1.11 rev-parse HEAD)" = $FREESWITCH_COMMIT ] || { echo "FreeSWITCH was not built from $FREESWITCH_COMMIT"; exit 1; }
 for s in freeswitch postgresql nginx php8.2-fpm fail2ban event_guard; do echo "$s: $(systemctl is-active $s)"; done
 fs_cli -x 'sofia status' | grep -E 'profile|gateway'
 psql --version

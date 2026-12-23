@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scratch engines on LXC 800: disposable FusionPBX 5.5.12 / FreeSWITCH 1.11.1 containers (engine/scratch/Dockerfile; docs/ENGINE.md).
+# Scratch engines on LXC 800: disposable FusionPBX 5.5.12 / FreeSWITCH 1.11.5 containers (engine/scratch/Dockerfile; docs/ENGINE.md).
 # Run from the runner. Everything lives in /root/vox-scratch on LXC 800; containers are vox-scratch-<name> on the network vox-scratch,
 # labeled com.photonvox.owner=vox-scratch; ports are published on LXC 800's localhost only. Never prunes anything globally; never production.
 #   scratch.sh fetch-switch                       FreeSWITCH's binaries, modules, libraries and 8 kHz sounds from staging (read only there)
@@ -33,9 +33,9 @@ case "${1:-}" in
       usr/bin/gentls_cert usr/bin/tone2wav usr/lib/libfreeswitch.so usr/lib/libfreeswitch.so.1 usr/lib/libfreeswitch.so.1.0.0 usr/lib/libks2.so \
       usr/lib/libks2.so.2 usr/lib/freeswitch $(ls -d usr/local/lib/libsofia-sip-ua.so* usr/local/lib/libspandsp.so*) usr/share/freeswitch/fonts \
       usr/share/freeswitch/grammar $(ls -d usr/share/freeswitch/sounds/en/us/callie/*/8000) usr/share/freeswitch/sounds/music/default/8000' \
-      | R "cat > $DIR/build/freeswitch-1.11.1-staging.tgz && ls -l $DIR/build/freeswitch-1.11.1-staging.tgz" ;;
+      | R "cat > $DIR/build/freeswitch-staging.tgz && ls -l $DIR/build/freeswitch-staging.tgz" ;;
   build)
-    R "test -s $DIR/build/freeswitch-1.11.1-staging.tgz" || { echo "fetch-switch first" >&2; exit 1; }
+    R "test -s $DIR/build/freeswitch-staging.tgz" || { echo "fetch-switch first" >&2; exit 1; }
     tar -C engine/scratch -cf - Dockerfile install.sh entrypoint.sh | R "tar -C $DIR/build -xf -"
     scp -q agent/vox_agent.py "$HOST:$DIR/build/vox_agent.py"
     R "cd $DIR/build && docker build -q --label $LABEL -t $IMAGE ." ;;

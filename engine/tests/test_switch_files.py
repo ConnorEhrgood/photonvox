@@ -16,7 +16,10 @@ TOOLS = {
     "ldconfig": 'true', "sleep": 'true',
     "ldd": 'cat "$SWITCH_ROOT/ldd" 2> /dev/null; true',
     # FreeSWITCH runs the build in usr/bin/freeswitch: "broken" ones never bring a profile up, "half" ones only internal.
-    "systemctl": 'echo "$1 $(cat "$SWITCH_ROOT/usr/bin/freeswitch" 2> /dev/null | sed -n "s/^# //p")" >> "$SWITCH_ROOT/log"\n'
+    # `cat` is the service as FusionPBX's install script writes it; the drop-in of a quick restart is noted as it is at each stop and start.
+    "systemctl": 'case $1 in daemon-reload) exit 0 ;; cat) printf "[Service]\\nExecStartPre=/bin/mkdir -p /run/x\\nExecStartPre=/bin/sleep 10\\nTimeoutSec=45s\\n"; exit 0 ;; esac\n'
+                 'cat "$SWITCH_ROOT/run/systemd/system/freeswitch.service.d/photon-switch.conf" > "$SWITCH_ROOT/dropin.$1" 2> /dev/null\n'
+                 'echo "$1 $(cat "$SWITCH_ROOT/usr/bin/freeswitch" 2> /dev/null | sed -n "s/^# //p")" >> "$SWITCH_ROOT/log"\n'
                  '[ "$1" = stop ] && rm -f "$SWITCH_ROOT/up" || cp "$SWITCH_ROOT/usr/bin/freeswitch" "$SWITCH_ROOT/up"',
     "fs_cli": 'b=$(sed -n "s/^# //p" "$SWITCH_ROOT/up" 2> /dev/null) || exit 1; [ -n "$b" ] && [ "$b" != broken ] || exit 1\n'
               'case "$2" in\n'
@@ -187,3 +190,13 @@ def test_back_works_when_the_new_build_does_not_run(machine):
     r = machine.run("back", str(keep), "--target", "fusionpbx-a")
     assert r.returncode == 0 and "ok    SIP profiles running: htc internal" in r.stdout, r.stdout + r.stderr
     assert machine.files() == before
+
+
+@pytest.mark.parametrize("new", ["1.11.5-release", "broken"])
+def test_the_restart_is_quick_and_only_this_one(machine, new):
+    """The service sleeps 10 s before a start and gives FreeSWITCH 45 s to stop, which an engine that was up for days uses up: a minute without phones."""
+    machine.run("install", machine.packed(new), "--target", "fusionpbx-a")
+    for step in ("stop", "start"):
+        lines = (machine.root / f"dropin.{step}").read_text().splitlines()
+        assert lines == ["[Service]", "TimeoutStopSec=1s", "ExecStartPre=", "ExecStartPre=/bin/mkdir -p /run/x"], step
+    assert not (machine.root / "run/systemd/system/freeswitch.service.d").exists()               # nothing of it is left for the next restart

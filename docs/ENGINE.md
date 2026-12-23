@@ -11,7 +11,7 @@ From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE ย
 |---|---|
 | Debian | 12 (12.14) |
 | FusionPBX | 5.5.12, installed with the FusionPBX install script |
-| FreeSWITCH | 1.11.1 (release build of 2026-05-26) |
+| FreeSWITCH | 1.11.1 (release build of 2026-05-26) until the upgrade to 1.11.5 ("Upgrading FreeSWITCH" below; put the date here once it is done) |
 | PostgreSQL | 18 (18.4, from the PostgreSQL project's Debian repository) |
 | Container | unprivileged LXC, 4 cores, 4 GB memory, 1 GB swap, 32 GB root disk on local LVM |
 | SIP profiles | internal (5060), external (5080), `htc` (5082, the HTC trunk), and their IPv6 twins |
@@ -40,9 +40,11 @@ FreeSWITCH; it refuses a container that already has an install). It is **the Fus
 |---|---|---|
 | fusionpbx-install.sh | `1d4100b` (2026-05-18) | the script from 2026-05-18 to 2026-07-30; production's FusionPBX (5.5.12: 2026-06-25 to 2026-07-30) was installed in that window |
 | FusionPBX | `0d7a986` on branch 5.5 (2026-07-30) | the last commit at version 5.5.12. Production's exact commit is not known (its install has no git metadata the inventory could read) |
-| FreeSWITCH | tag `v1.11.1` (`c2c5964`) | the commit production's build reports |
-| sofia-sip | 1.13.17 | the script's setting at `1d4100b` |
-| libks, spandsp, FusionPBX's optional apps | the last commit before 2026-07-31 | the script clones them at their head; pinned to the same window |
+| FreeSWITCH | tag `v1.11.5` (`4bd5e80`) | the engines' version since the upgrade below. The tags are not signed, so `build.sh` checks each one against its commit |
+| sofia-sip | 1.13.20 (`32d723d`) | 1.11.5 refuses an older one |
+| spandsp | tag `v3.1.2` (`8a1ca58`) | 1.11.2 and later need 3.1.1 or newer (`libspandsp.so.4`) |
+| `libsrtp2-dev`, `libminiupnpc-dev`, `libnatpmp-dev` | Debian's | FreeSWITCH no longer carries its own copies (1.11.4, 1.11.5); the script at `1d4100b` does not install them, `build.sh` does |
+| libks, FusionPBX's optional apps | the last commit before 2026-07-31 | the script clones them at their head; pinned to the same window |
 | PHP | 8.2 (packages.sury.org) | the script's setting at `1d4100b` |
 | PostgreSQL | 18 (apt.postgresql.org) | as production |
 
@@ -60,6 +62,14 @@ Left as the script does it, like production: the iptables rules (legacy iptables
 touch it, and `build.sh` checks the guard is unchanged at the end), fail2ban, FusionPBX's event guard, the SNMP daemon (community `public` on
 every address; its port is closed by the iptables rules, but not to traffic from the host itself over `lo`, which is why A1's TURN relay has a
 drop line: A1-PLAN ยง12.6), the single domain named after the container's address.
+
+### Upgrading FreeSWITCH (staging: 1.11.1 to 1.11.5, 2026-12-23)
+
+The procedure is `docs/ENGINE-UPGRADE.md`, part 1. Never `make install` on a running engine, which is what FusionPBX's install script would do.
+Staging runs 1.11.5 since 2026-12-23. **Phones were out for 3 to 4 seconds**, and as long for the way back; 36 seconds when a build that does not come
+up is taken back by itself. Phones on UDP keep their registration and lamps across a restart; phones on TCP or TLS stay in the list but cannot be
+reached until they connect again. The scratch image takes its FreeSWITCH from staging: `scratch.sh fetch-switch` and `build` again, or its
+proofs run on the old version.
 
 ### Built
 
@@ -242,7 +252,7 @@ write role's grants, the restore drill. `engine/scratch/` (the commands are at t
 
 - **The image** `photonvox-scratch-engine:5.5.12` (1.4 GB): Debian 12, PostgreSQL 18 (PGDG, 18.7), PHP 8.2 (sury), FusionPBX `0d7a986`
   and its four optional apps at the same pins as `engine/staging/build.sh`, the install script's own templates at `1d4100b`, and
-  **FreeSWITCH 1.11.1 copied from staging** (`scratch.sh fetch-switch`: production's build, `c2c5964`; binaries, modules, libraries and
+  **FreeSWITCH copied from staging** (`scratch.sh fetch-switch`: staging's build, 1.11.5, `4bd5e80`; binaries, modules, libraries and
   8 kHz sounds only, no configuration and no secret) instead of compiled. `engine/scratch/install.sh` runs the install script's database and
   finishing steps (schema, the install domain `192.0.2.10`, `--defaults` twice, permissions) while the image is built.
 - **FreeSWITCH must run during the install** (found 2026-12-12): FusionPBX's switch app fills its `switch` settings (storage, voicemail,

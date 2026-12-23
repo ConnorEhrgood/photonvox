@@ -983,7 +983,7 @@ The reports stay out of git (they name domains); these are the findings as count
 
 | Area | Finding |
 |---|---|
-| Versions | FusionPBX 5.5.12 (installed with the FusionPBX install script), FreeSWITCH 1.11.1, PostgreSQL 18, Debian 12; Proxmox VE 9.1 (two nodes) |
+| Versions | FusionPBX 5.5.12 (installed with the FusionPBX install script), FreeSWITCH 1.11.1 (upgrade to 1.11.5 prepared: ENGINE.md, "Upgrading FreeSWITCH"), PostgreSQL 18, Debian 12; Proxmox VE 9.1 (two nodes) |
 | Container | 4 cores, 4 GB memory, 32 GB disk on the node's local LVM (16% used), unprivileged; Proxmox's firewall service is disabled cluster-wide (the container's own iptables, policy DROP, is what protects it) |
 | Domains | 2: the one customer (HUEPC) and Photon's own test domain (empty: no extensions). **HUEPC is the directory organization Hickory Church** (Connor, 2026-11-13; PhotonVox switched on for it the same day): Step 1's adoption links the domain to that organization as monitored-only, and §17 takes it over in place |
 | The customer | 10 extensions (all enabled), 10 voicemail boxes, 5 inbound numbers, 1 IVR menu, 0 ring groups, 0 queues, 0 conferences, 0 fax |

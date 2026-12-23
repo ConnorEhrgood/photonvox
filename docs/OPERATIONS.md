@@ -130,6 +130,7 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
 | A transfer from the app reads "timeout" though it went through later | `confirm-blind-transfer`: FreeSWITCH reports when the target answers, after the gateway's 9 s | Expected (A1-PLAN P6b caveats); the device then hears `bye {transferred}` |
 | `set-gateway … off` is refused | A published user rings `app` or `desk`, or a version is queued or publishing | `off reset-ring` publishes everyone ringing everywhere first; or wait for the publish. To stop app calling at once: `systemctl disable --now vox-gateway` |
 | localhost blocked on the engine (every gateway request dropped) | FusionPBX's event guard blocked 127.0.0.1 after a wrong password | The `photonvox-local` allow (127.0.0.1/32, applied by no profile) must be there: `apps-profile.sh verify`; unblock 127.0.0.1 in the guard's chains |
+| FreeSWITCH must be restarted | (an upgrade, or it hangs) | `systemctl restart freeswitch` with no calls up. It takes 20 s to a minute: the service sleeps 10 s before a start, and an engine that was up for days does not stop within its 45 s limit. Any restart cuts the calls that are up |
 | The gateway restarts in a loop | A setting or credential it refuses (it names the setting, never a value), or a sandbox option the container refuses | `journalctl -u vox-gateway`; `/opt/vox-gateway/vox-gateway -check` with the unit's environment; `install.sh --rollback` |
 
 ## 7. Secrets and rotation

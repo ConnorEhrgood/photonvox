@@ -5,7 +5,7 @@
 #     bash build-switch.sh <out folder>       about 10 minutes on 8 cores; writes <out>/switch-<version>.tar.gz and its SHA-256
 # The compile is the FusionPBX install script's own (debian/resources/switch/source-release.sh at the revision build.sh pins: the same
 # options and the same modules on and off, so an engine finds what it had), with newer sources and the three libraries 1.11.4 and 1.11.5 took
-# out of FreeSWITCH's tree. Each source is a tag that must still name the commit written here.
+# out of FreeSWITCH's tree. mod_say_es_ar is on because the script's own pattern for mod_say_es takes it too, and the engines load it. Each source is a tag that must still name the commit written here.
 set -euo pipefail
 OUT=${1:?usage: build-switch.sh <out folder>}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -45,7 +45,7 @@ for p in "${PINS[@]}"; do
     freeswitch)
       quiet ./bootstrap.sh -j
       for m in mod_callcenter mod_cidlookup mod_memcache mod_nibblebill mod_curl mod_translate; do sed -i "s:^#applications/$m\$:applications/$m:" modules.conf; done
-      sed -i -e 's:^#formats/mod_shout$:formats/mod_shout:' -e 's:^#say/mod_say_es$:say/mod_say_es:' -e 's:^#say/mod_say_fr$:say/mod_say_fr:' \
+      sed -i -e 's:^#formats/mod_shout$:formats/mod_shout:' -e 's:^#say/mod_say_es$:say/mod_say_es:' -e 's:^#say/mod_say_es_ar$:say/mod_say_es_ar:' -e 's:^#say/mod_say_fr$:say/mod_say_fr:' \
         -e 's:^applications/mod_signalwire$:#&:' -e 's:^endpoints/mod_skinny$:#&:' -e 's:^endpoints/mod_verto$:#&:' modules.conf
       cp modules.conf "$OUT/modules.conf"
       quiet ./configure -C --enable-portable-binary --disable-dependency-tracking --enable-debug --prefix=/usr --localstatedir=/var \
