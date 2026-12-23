@@ -50,7 +50,7 @@ The live router lets only HTC, voip.ms and Telnyx reach the SIP ports (our recor
 Rules while doing it:
 - Never `sofia profile <name> restart`, never restart the FreeSWITCH service.
 - One step at a time. If the output is not what is written here, stop and use the way back in (c).
-- Steps 1 and 3 change nothing. Steps 0 and 2 only write files under `/root/photon-changes` (step 2 also makes FusionPBX write its cached `sofia.conf` again). Steps 4 to 9 change the engine: `~/projects/CLAUDE.md` asks for Connor's approval per command through `ssh py`.
+- Steps 1 and 3 change nothing. Steps 0 and 2 only write files under `/root/photon-changes` (step 2 also makes FusionPBX write its cached `sofia.conf` again). Steps 4 to 9 change the engine: Connor approves each command that goes through `ssh py`.
 - The steps themselves were run on staging. The `ssh py` / `pct` wrapping was not, because it reaches the live host. Feeding a step to `bash -s` was tested on staging over ssh.
 
 Set up in the shell you work from:
