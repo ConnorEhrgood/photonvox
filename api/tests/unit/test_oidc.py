@@ -1,4 +1,8 @@
 """Token verification: CRITICAL. A token must be signed by the issuer's key, for us, unexpired, with a subject; and cannot choose its algorithm."""
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -31,6 +35,15 @@ def test_a_valid_token_verifies():
 def test_bad_tokens_are_rejected(bad):
     with pytest.raises(TokenError):
         V.verify(bad())
+
+
+def test_an_id_token_is_not_accepted_as_an_access_token():
+    """(December audit PID-14) Same keys, issuer and audience: only the claims an ID token alone carries tell it apart."""
+    assert V.verify(tok(client_id="app", azp="app", sid="s1"))["sub"] == "u1"
+    for claim in ("nonce", "at_hash", "c_hash"):
+        for value in ("x", ""):
+            with pytest.raises(TokenError, match="ID token"):
+                V.verify(tok(**{claim: value}))
 
 
 def test_alg_none_and_hs256_confusion_are_rejected():
@@ -71,7 +84,96 @@ def test_signing_keys_survive_an_idp_outage_but_never_trust_anything_new():
     with pytest.raises(jwt.PyJWTError):
         keys(make("a"))                                    # the grace ends
     up[0] = True
+    now[0] += oidc.AWAY_S
     assert keys(make("a")) == "KEY-a"                      # and it recovers by itself
+
+
+def kid_token(kid="k1"):
+    return jwt.encode({"sub": "u1", "iss": "https://idp", "aud": "gd", "exp": 9_999_999_999}, KEY, algorithm="RS256", headers={"kid": kid})
+
+
+def test_a_key_withdrawn_at_photonid_is_not_trusted_any_more(monkeypatch):
+    """The key set answers and no longer lists the key: refused, though it was good a moment ago. With PhotonID away, or not itself, the last good key stands."""
+    def key_set(*kids):
+        return {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key())), "kid": k, "use": "sig", "alg": "RS256"} for k in kids]}
+    now, answer = [1000.0], [key_set("k1")]
+    monkeypatch.setattr(oidc, "_verifier", None)
+    monkeypatch.setattr(settings, "oidc_issuer", "https://idp")
+    monkeypatch.setattr(settings, "oidc_audience", "gd")
+
+    def fetch_data(client):
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        if client.jwk_set_cache is not None:
+            client.jwk_set_cache.put(answer[0])
+        return answer[0]
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", fetch_data)
+    monkeypatch.setattr("jwt.jwk_set_cache.time.monotonic", lambda: now[0])
+    v, t = oidc.default_verifier(), kid_token()
+    monkeypatch.setattr(oidc, "_verifier", None)
+    assert v.verify(t)["sub"] == "u1"
+    monkeypatch.setattr(oidc, "AWAY_S", 0)
+    # away; or not itself: an empty key set, an answer that is not JSON, a connection cut off half-way. None of it withdraws a key, or everybody would be refused
+    for not_itself in (jwt.PyJWKClientConnectionError("down"), {"keys": []}, json.JSONDecodeError("no", "<html>", 0), ConnectionResetError()):
+        answer[0] = not_itself
+        now[0] += 3601
+        assert v.verify(t)["sub"] == "u1"
+    answer[0] = key_set("k2")
+    with pytest.raises(TokenError):
+        v.verify(t)
+    answer[0] = jwt.PyJWKClientConnectionError("down")
+    now[0] += 3601
+    with pytest.raises(TokenError):                                        # withdrawn stays withdrawn, also when PhotonID goes away afterward
+        v.verify(t)
+
+
+def test_nobody_waits_for_an_identity_provider_that_says_nothing():
+    """It takes the connection and never answers: one request finds out, everyone else goes on with the last good key, and it is left alone for a while."""
+    now, asked, silent, waiting = [1000.0], [0], threading.Event(), threading.Event()
+
+    def fetch(_t):
+        asked[0] += 1
+        if asked[0] > 1:
+            waiting.set()
+            assert silent.wait(10)
+            raise jwt.PyJWKClientConnectionError("timed out")
+        return "KEY"
+    keys, t = ResilientKeys(fetch, clock=lambda: now[0]), kid_token()
+    assert keys(t) == "KEY"
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(keys, t)
+        assert waiting.wait(10)
+        assert keys(t) == "KEY" and asked[0] == 2                          # (this would hang here until the first one is done, and then ask itself)
+        silent.set()
+        assert first.result() == "KEY"
+    assert keys(t) == "KEY" and asked[0] == 2
+    now[0] += oidc.AWAY_S
+    assert keys(t) == "KEY" and asked[0] == 3
+
+
+def test_without_a_known_key_an_identity_provider_that_is_away_is_asked_once_and_the_rest_are_refused_at_once():
+    """Just after a restart, or with made-up tokens: each of them waited out the timeout in turn."""
+    now, asked, up = [1000.0], [0], [False]
+
+    def fetch(_t):
+        asked[0] += 1
+        if not up[0]:
+            time.sleep(0.05)
+            raise jwt.PyJWKClientConnectionError("timed out")
+        return "KEY"
+    keys, t = ResilientKeys(fetch, clock=lambda: now[0]), kid_token()
+
+    def refused(_=None):
+        with pytest.raises(jwt.PyJWKClientConnectionError):
+            keys(t)
+        return True
+    with ThreadPoolExecutor(20) as pool:
+        assert all(pool.map(refused, range(20))) and asked[0] == 1
+    up[0] = True
+    now[0] += oidc.AWAY_S - 1
+    assert refused() and asked[0] == 1
+    now[0] += 1                                                            # the refusals in between did not put this off
+    assert keys(t) == "KEY" and asked[0] == 2
 
 
 def test_resilient_keys_use_the_real_clock_by_default():
