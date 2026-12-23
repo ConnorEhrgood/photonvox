@@ -57,7 +57,7 @@ t0=$(t) NOW="the database's dump"
 dump_s=$(since "$t0")
 t0=$(t) NOW="the files' archive"
 # tar's exit 1 is "a file changed while it was read" (a voicemail being left): the backup goes on; anything worse stops it.
-( tar -C / --exclude=var/lib/vox-agent/backups --warning=no-file-changed -czf - "${FILES[@]}"; rc=$?; [ $rc -le 1 ] ) | seal "$DIR/files.tar.gz"
+( tar -C / --exclude=var/lib/vox-agent/backups --warning=no-file-changed -czf - "${FILES[@]}" || [ $? = 1 ] ) | seal "$DIR/files.tar.gz"
 files_s=$(since "$t0") NOW=MANIFEST
 
 {

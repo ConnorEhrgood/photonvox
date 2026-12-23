@@ -153,6 +153,16 @@ def test_a_backup_that_breaks_off_never_looks_like_one(box):
     assert r.returncode != 0 and "came out empty" in r.stderr and not box.backups()
 
 
+def test_a_voicemail_left_during_the_backup_does_not_stop_it(box):
+    """tar ends with 1 when a file changed while it was read. `set -e` stopped the subshell there, so a message left at 03:45 meant no backup."""
+    (box.bin / "tar").write_text('#!/bin/bash\n/usr/bin/tar "$@"; rc=$?; [[ "$*" == *" -czf - "* ]] && exit "${TAR_RC:-1}"; exit $rc\n')
+    (box.bin / "tar").chmod(0o755)
+    r = make(box)
+    assert r.returncode == 0 and len(box.backups()) == 1, r.stdout + r.stderr
+    r = make(box, TAR_RC="2")                                             # anything worse than that is no backup
+    assert r.returncode != 0 and "the files' archive" in next((box.root / "root/engine-backups").glob(".partial-*")).read_text() and len(box.backups()) == 1
+
+
 def test_the_pinned_certificate_is_the_suites():
     import re
     mine = re.search(r"CERT_SHA:-([0-9a-f]{64})", (LIVE / "backup_engine.sh").read_text()).group(1)
