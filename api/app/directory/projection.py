@@ -61,6 +61,17 @@ def staff_flags(doc: Doc) -> tuple:
     return is_platform_admin or in_photon, is_platform_admin
 
 
+def _text(value: Any, limit: int) -> str:
+    """A display string cut to what its column holds, without the NUL characters Postgres refuses: the directory stores these unbounded, and one
+    over-long name must not stop the copy for every organization (December audit PID-8)."""
+    return str(value or "").replace("\x00", "")[:limit]
+
+
+def _fits(value: Any, limit: int, fallback: Any) -> Any:
+    """An identifier or an address, which cannot be cut (a cut one is another one): kept when its column can hold it, otherwise `fallback`."""
+    return value if value is None or (len(str(value)) <= limit and "\x00" not in str(value)) else fallback
+
+
 def _scope(scope: Dict[str, Any]) -> tuple:
     """(whole organization?, site ids) from the directory's {"type": "all"} | {"type": "sites", "site_ids": [...]}."""
     if scope.get("type") == "all":
@@ -103,9 +114,9 @@ class DbProjection(Projection):
         if row is None:
             row = Tenant(id=tid)
             self.db.add(row)
-        row.name, row.plan_key, row.home_region = doc["name"], doc.get("plan_key", ""), doc["home_region"]
+        row.name, row.plan_key, row.home_region = _text(doc["name"], 200), _text(doc.get("plan_key"), 60), _fits(doc["home_region"], 40, "us-east")
         # The address (/org/<slug>/): a document from before the directory sent it keeps none until the next pull.
-        row.slug, row.former_slugs = doc.get("slug") or None, sorted(doc.get("former_slugs") or [])
+        row.slug, row.former_slugs = _fits(doc.get("slug") or None, 63, None), sorted(doc.get("former_slugs") or [])
         row.partner_id = _uuid(doc["partner_id"]) if doc.get("partner_id") else None
         row.products = sorted(doc.get("products") or [])
         row.demo = doc.get("demo") is True            # documents from before the directory sent it are not demos
@@ -125,8 +136,9 @@ class DbProjection(Projection):
         if row is None:
             row = Site(id=sid)
             self.db.add(row)
-        row.tenant_id, row.slug, row.name = _uuid(doc["organization_id"]), doc["slug"], doc["name"]
-        row.address, row.timezone = doc.get("address") or "", doc.get("timezone") or "UTC"
+        # (a slug its column cannot hold: the site's id, which is unique too)
+        row.tenant_id, row.slug, row.name = _uuid(doc["organization_id"]), _fits(doc["slug"], 80, str(sid)), _text(doc["name"], 200)
+        row.address, row.timezone = _text(doc.get("address"), 2000), _fits(doc.get("timezone") or "UTC", 64, "UTC")
         row.latitude, row.longitude = doc.get("latitude"), doc.get("longitude")
         row.status = "active" if doc["status"] == "active" else "removed"
         self.db.flush()
@@ -137,7 +149,8 @@ class DbProjection(Projection):
         if row is None:
             row = Person(id=pid)
             self.db.add(row)
-        row.sub, row.name, row.email = doc.get("sub") or None, doc.get("name", ""), doc.get("email", "")
+        # (a `sub` its column cannot hold could never be matched at sign-in, and a cut address is somebody else's: neither is kept)
+        row.sub, row.name, row.email = _fits(doc.get("sub") or None, 200, None), _text(doc.get("name"), 200), _fits(doc.get("email") or "", 320, "")
         row.active = doc["status"] == "active"
         self._set_flags(row, *staff_flags(doc))
         self.db.flush()

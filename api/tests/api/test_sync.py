@@ -232,6 +232,26 @@ def test_bad_documents_are_named(fake, db, doc, word):
     assert not r.ok and word in r.error
 
 
+def test_values_longer_than_our_columns_never_stop_the_copy(fake, db):
+    """December audit PID-8: PhotonID allows a 401-character name, and one such member stopped every later change for every customer, removals
+    included. A name is cut; an identifier or an address that does not fit is left out, never cut into another one."""
+    org = fake.add_org("O" * 300, region="r" * 60)
+    site = fake.add_site(org, "s" * 90, "N" * 300)
+    long = fake.add_person("sub-long", name="A" * 200 + " " + "B" * 200, email="x" * 330 + "@example.com")
+    odd = fake.add_person("s" * 250, name="Nul\x00 Name", email="nul\x00@example.com")
+    leaving = fake.add_person("sub-leaving", name="Leaving")
+    fake.grant(leaving, org, "admin")
+    assert pull(fake).ok
+    fake.revoke(leaving, org)                                             # what comes after it is applied
+    assert pull(fake).ok
+    db.rollback()
+    t, s = db.get(Tenant, uuid.UUID(org)), db.get(Site, uuid.UUID(site))
+    assert (t.name, t.home_region) == ("O" * 200, "us-east") and (s.slug, s.name) == (site, "N" * 200)
+    p, q = db.get(Person, uuid.UUID(long)), db.get(Person, uuid.UUID(odd))
+    assert (p.sub, p.name, p.email) == ("sub-long", "A" * 200, "") and (q.sub, q.name, q.email) == (None, "Nul Name", "")
+    assert db.execute(select(Access)).first() is None
+
+
 def test_only_one_pull_runs_at_a_time(fake, db):
     small(fake)
     from sqlalchemy import text
