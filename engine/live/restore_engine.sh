@@ -68,7 +68,11 @@ if [ "$(pg -d postgres -c "select count(*) from pg_database where datname = 'fus
   echo "saved first: what $HERE has now ($n tables, its configuration) in $OLD"
 fi
 WORK=$(mktemp -d /var/tmp/photonvox-restore.XXXXXX); chmod 711 "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+# A connection lost half way does not stop it (the database would be gone and FreeSWITCH down); what it says is kept in LOG. When it breaks off
+# after the erasing began, it says so and where the way back is.
+ERASING=0 LOG=/var/tmp/photonvox-restore-$(date -u +%Y%m%dT%H%M%SZ).log
+trap 'rc=$?; rm -rf "$WORK"; if [ $rc != 0 ] && [ $ERASING = 1 ]; then echo "BROKE OFF (status $rc): FreeSWITCH is stopped and the database is erased or half restored. NO PHONE WORKS HERE, 911 included. Run the same command again, or put back what was here: ${OLD:-nothing was}" >&2; fi' EXIT
+( umask 077; : > "$LOG" ); trap '' HUP PIPE; exec > >(tee -a "$LOG") 2> >(tee -a "$LOG" >&2)
 T0=$(t); T=$T0
 
 # 1. the parts, unsealed and checked
@@ -104,6 +108,7 @@ for role in $(runuser -u postgres -- pg_restore -f - --schema-only "$WORK/fusion
                                                  create role $role nologin; raise notice 'made role % (no login)', '$role'; end if; end \$\$" ;; esac
 done
 pg -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'fusionpbx' and pid <> pg_backend_pid()" > /dev/null
+ERASING=1
 pg -d postgres -c "drop database if exists fusionpbx"
 ( cd / && runuser -u postgres -- pg_restore -C -d postgres "$WORK/fusionpbx.dump" ) 2> "$WORK/pg_restore.err" || true
 errors=$(grep -c '^pg_restore: error' "$WORK/pg_restore.err" || true)

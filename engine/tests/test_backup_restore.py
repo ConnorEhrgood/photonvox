@@ -43,14 +43,16 @@ class Box:
                         "-out", str(tmp / "cert.pem")], check=True, capture_output=True)
         self.sha = hashlib.sha256((tmp / "cert.pem").read_bytes()).hexdigest()
 
-    def run(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess:
+    def run(self, script: str, *args: str, reader: str = "", **env: str) -> subprocess.CompletedProcess:
+        """Runs the script as root on the machine; `reader`: a command that reads what it says (the exit is the script's)."""
         text = (LIVE / script).read_text().replace("tar -C /", f"tar -C {self.root}/").replace('[ -e "/$p" ]', f'[ -e "{self.root}/$p" ]')
         for d in ("/var/lib/freeswitch", "/var/tmp/photonvox", "/var/cache/fusionpbx", "/etc/fusionpbx/config.conf", "/etc/debian_version", "/etc/freeswitch/vars.xml",
                   "/root/photon-changes", "/var/www/fusionpbx"):
             text = text.replace(" " + d, f" {self.root}{d}").replace("=" + d, f"={self.root}{d}").replace(":=" + d, f":={self.root}{d}")
         p = self.tmp / script
         p.write_text(text)
-        return subprocess.run(["bash", str(p), *args], capture_output=True, text=True, timeout=120,
+        cmd = ["bash", "-c", f'bash "$0" "$@" 2>&1 | {reader}; exit ${{PIPESTATUS[0]}}'] if reader else ["bash"]
+        return subprocess.run([*cmd, str(p), *args], capture_output=True, text=True, timeout=120,
                               env={**os.environ, **self.db.env, "PATH": f"{self.bin}:{os.environ['PATH']}", "BOX": str(self.tmp), **env})
 
     def backups(self) -> list[Path]:
@@ -137,6 +139,22 @@ def test_the_restore_refuses_before_it_stops_or_erases_anything(box):
     (box.bin / "pg_dump").unlink()
     (b / "MANIFEST").unlink()
     refused("has no MANIFEST", "--target", "vox-scratch-drill")
+
+
+def test_a_restore_goes_on_without_its_connection_and_says_when_it_broke_off(box):
+    """Half way through there is no database and no FreeSWITCH: a script that ends with its connection would leave it so without a word."""
+    assert make(box).returncode == 0
+    [b] = box.backups()
+    r = box.run("restore_engine.sh", str(b), "--target", "fusionpbx-a", reader="head -n 3")      # nobody reads after "unsealed and checked"
+    assert r.returncode == 0 and "restored in" not in r.stdout, r.stdout + r.stderr
+    assert box.db("select enabled from v_gateways") == [(False,)] and not list((box.root / "var/tmp").glob("photonvox-restore.*"))
+    [log] = (box.root / "var/tmp").glob("photonvox-restore-*.log")
+    assert "ALL GATEWAYS ARE OFF" in log.read_text() and log.stat().st_mode & 0o077 == 0
+    (box.bin / "pg_restore").write_text('#!/bin/bash\n[[ " $* " == *" -C "* ]] && exit 1\nPATH=${PATH#*:} exec pg_restore "$@"\n')
+    (box.bin / "pg_restore").chmod(0o755)
+    r = box.run("restore_engine.sh", str(b), "--target", "fusionpbx-a")
+    old = sorted((box.root / "root/photon-changes").glob("before-restore-*"))[-1]
+    assert r.returncode != 0 and "BROKE OFF" in r.stderr and "911 included" in r.stderr and str(old) in r.stderr
 
 
 def test_a_backup_that_breaks_off_never_looks_like_one(box):
