@@ -31,8 +31,8 @@ ssh <builder> 'cd /root && bash build-switch.sh /root/out'
 It compiles as the FusionPBX install script did, from tags that must still name the commits written in it: FreeSWITCH v1.11.5, sofia-sip v1.13.20
 (1.11.5 needs that version), spandsp v3.1.2, libks v2.1.0. It writes `switch-1.11.5.tar.gz`, its SHA-256 (write it down), and the packages whose
 libraries it is linked to. **New since 1.11.1, and to be installed on each engine first:** `libsrtp2-1`, `libminiupnpc17`, `libnatpmp1`
-(FreeSWITCH took these three out of its own tree); compare them with the build's `libraries.txt`. **`build-switch.sh` has not been run through yet**
-(2026-12-23: only the pinned commits were checked, against GitHub).
+(FreeSWITCH took these three out of its own tree). Run through on 2026-12-23 on the runner, in a throwaway Debian 12: about 8 minutes. The
+result starts there with a small configuration of its own, a SIP profile and 30 modules; it has not been on an engine.
 
 ### 1b. Staging (CT 610)
 

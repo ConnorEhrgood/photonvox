@@ -27,7 +27,7 @@ log "packages"
 quiet apt-get update
 quiet apt-get install -y --no-install-recommends autoconf automake libtool libtool-bin make cmake g++ git pkg-config yasm nasm gettext uuid-dev \
   libncurses5-dev libjpeg-dev libgdbm-dev libdb-dev libpq-dev liblua5.2-dev libtiff5-dev libperl-dev libcurl4-openssl-dev libsqlite3-dev \
-  libpcre3-dev libspeexdsp-dev libspeex-dev libldns-dev libedit-dev libopus-dev libmemcached-dev libshout3-dev libmpg123-dev libmp3lame-dev \
+  libpcre2-dev libspeexdsp-dev libspeex-dev libldns-dev libedit-dev libopus-dev libmemcached-dev libshout3-dev libmpg123-dev libmp3lame-dev \
   libsndfile1-dev libuv1-dev libvpx-dev libavformat-dev libswscale-dev libavutil-dev libavcodec-dev libswresample-dev libssl-dev zlib1g-dev \
   libsrtp2-dev libminiupnpc-dev libnatpmp-dev
 
@@ -35,7 +35,8 @@ W=/usr/src/switch-build; rm -rf $W; mkdir -p $W; J=-j$(nproc)
 for p in "${PINS[@]}"; do
   read -r name repo tag commit <<<"$p"
   log "$name $tag"
-  quiet git -c advice.detachedHead=false clone -q --depth 1 -b "$tag" "https://github.com/$repo.git" "$W/$name"
+  depth="--depth 1"; [ $name != libks ] || depth=      # libks makes a changelog from its history while it is configured, and fails without one
+  quiet git -c advice.detachedHead=false clone -q $depth -b "$tag" "https://github.com/$repo.git" "$W/$name"
   got=$(git -C "$W/$name" rev-parse HEAD)
   [ "$got" = "$commit" ] || { echo "STOP: $repo's $tag is $got, not the pinned $commit: find out why before anything is built" >&2; exit 1; }
   cd "$W/$name"
