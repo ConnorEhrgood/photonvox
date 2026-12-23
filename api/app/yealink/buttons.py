@@ -1,0 +1,93 @@
+"""A list of buttons, written as a Yealink phone's settings (docs/YEALINK.md, section 5). Pure.
+
+**`Button` is provisional.** The layout itself (which buttons a phone has, who may change them, the page) is the brand-neutral model of
+feature/phone-buttons; when it is merged, whatever it hands a phone maker's writer replaces `Button` here, and `lines` stays the one place that knows how
+Yealink writes a button. Nothing in PhotonVox stores a `Button`.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Dict, List, Sequence, Tuple
+
+from app.yealink.catalog import MODULE_KEYS, Model
+
+Setting = Tuple[str, str]
+VOICEMAIL_CODE = "*97"                  # the caller's own box, on every PhotonVox phone system (docs/GDMS.md, "The voicemail code")
+# kind -> Yealink's key type (V85.1 administrator guide, "Line Key Configuration"). Both keys on the phone and on a key module take these.
+TYPES: Dict[str, int] = {
+    "none": 0, "conference": 1, "forward": 2, "transfer": 3, "hold": 4, "dnd": 5,
+    "voicemail": 12, "dial": 13, "intercom": 13, "line": 15, "watch": 16, "park": 16, "directory": 61,
+}
+WITH_NUMBER = ("dial", "intercom", "watch", "park")
+ON_A_LINE = ("line", "voicemail", "dial", "intercom", "watch", "park", "transfer", "conference", "hold")
+NUMBER = re.compile(r"^(\+?[0-9]{2,15}|\*[0-9]{1,14})$")
+EXTENSION = re.compile(r"^[1-8][0-9]{1,4}$")
+PARK_SLOT = re.compile(r"^59(0[1-9]|[1-9][0-9])$")
+# A key is pressed by accident: a call for help is dialed on the keypad, never kept on a button.
+EMERGENCY = re.compile(r"^[89]?(911|933|988|112)$")
+
+
+class ButtonError(ValueError):
+    """A button this phone can't have; the message is for the person."""
+
+
+@dataclass(frozen=True)
+class Button:
+    kind: str
+    value: str = ""                      # whom or what: an extension (watch, intercom), a number (dial), a parking place 5901-5999 (park)
+    label: str = ""
+    key: int = 0                         # which key, from 1; 0: the next free one, after the phone's own line on key 1
+    module: int = 0                      # 0: the phone's own keys; 1, 2...: that key module
+
+
+def _value(b: Button) -> str:
+    if b.kind == "voicemail":
+        return VOICEMAIL_CODE
+    if b.kind not in WITH_NUMBER:
+        return ""
+    if EMERGENCY.fullmatch(b.value):
+        raise ButtonError("911 can't be put on a button: a button is easily pressed by mistake. It is always dialed on the keypad.")
+    ok = {"watch": EXTENSION, "intercom": EXTENSION, "park": PARK_SLOT, "dial": NUMBER}[b.kind].fullmatch(b.value)
+    if not ok:
+        raise ButtonError(f"“{b.value[:20]}” can't be put on a {b.kind} button.")
+    return {"intercom": "*8" + b.value, "park": "park+*" + b.value}.get(b.kind, b.value)
+
+
+def places(model: Model, module: int) -> List[int]:
+    """The key numbers of the phone itself (0) or of one key module; none when the phone doesn't have it."""
+    if module == 0:
+        return list(range(1, model.keys + 1))
+    return list(range(1, MODULE_KEYS[model.module] + 1)) if 1 <= module <= model.modules else []
+
+
+def capacity(model: Model) -> int:
+    """How many buttons fit, key modules included, besides the phone's own line."""
+    return max(0, sum(len(places(model, m)) for m in range(model.modules + 1)) - 1)
+
+
+def lines(model: Model, buttons: Sequence[Button]) -> List[Setting]:
+    """Every key of the phone, as settings: the phone's own line on key 1, the buttons on theirs, and every key left over switched off (a phone taken over
+    from another provider still has that provider's). A module's keys are written only when a button is on that module or on a later one. ButtonError for a
+    button that doesn't fit; a conference phone has no keys at all."""
+    taken: Dict[Tuple[int, int], Button] = {(0, 1): Button("line")} if model.keys else {}
+    free = [(m, k) for m in range(model.modules + 1) for k in places(model, m)]
+    for b in buttons:
+        if b.kind not in TYPES:
+            raise ButtonError(f"There is no “{b.kind[:20]}” button.")
+        spot = (b.module, b.key) if b.key else next((s for s in free if s not in taken), None)
+        if spot is None or spot not in free:
+            raise ButtonError(f"This phone has no such key{'' if spot is None else f' ({spot[1]})'}: it has room for {capacity(model)} buttons.")
+        if spot in taken:
+            raise ButtonError("Key 1 is the phone's own line." if spot == (0, 1) else f"Two buttons are on key {spot[1]}.")
+        taken[spot] = b
+    used = max((m for m, _k in taken), default=0)
+    out: List[Setting] = []
+    for m, k in free:
+        if m > used:
+            break
+        b = taken.get((m, k), Button("none"))
+        at = f"linekey.{k}" if m == 0 else f"expansion_module.{m}.key.{k}"
+        out += [(f"{at}.type", str(TYPES[b.kind])), (f"{at}.line", "1" if b.kind in ON_A_LINE else ""), (f"{at}.value", _value(b)), (f"{at}.label", b.label),
+                (f"{at}.extension", "")]
+    return out
