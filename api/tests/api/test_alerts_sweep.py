@@ -28,7 +28,7 @@ from sqlalchemy import select, update
 from app import alerts
 from app.config import settings
 from app.db import SystemSession
-from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, MonitorProblem, PbxInstance, PhoneSystem, Site,
+from app.models import (Access, AlertMail, AlertSetting, EmergencyLocation, EmergencyNumber, IntegrationToken, MonitorProblem, PbxInstance, PhoneSystem, Site,
                         SystemStatus, Tenant)
 from app.monitor import outbox as outbox_mod
 from app.routes import alerts as alert_routes
@@ -587,6 +587,47 @@ def test_the_staff_daily_summary_is_made_once_a_day(alerting, monkeypatch):
     with SystemSession() as s:
         rows = s.execute(select(AlertMail).where(AlertMail.event == "digest").order_by(AlertMail.created_at)).scalars().all()
     assert [(r.status, r.reason) for r in rows][1:] == [("skipped", alerts.NOTHING)]
+
+
+def test_the_daily_summary_tells_of_tokens_that_end_or_are_not_used_once_each(alerting, monkeypatch):
+    """December audit VOX-A-13. Told is told only when the summary goes out, and a token somebody uses again is forgotten."""
+    o, day = alerting, 86400
+    o.outbox.digest_day = None
+
+    def token(hint, org=None, ends=300, used=0.0, **kw):
+        t = IntegrationToken(tenant_id=uuid.UUID(org or o.world.a), scope="vox:entry", label="PhotonEntry", token_hash=uuid.uuid4().hex, hint=hint, created_at=at(-200 * day),
+                             last_used_at=at(used * day), expires_at=None if ends is None else at(ends * day), **kw)
+        return t
+    demo = uuid.uuid4()
+    with SystemSession() as s:
+        s.add(Tenant(id=demo, name="Demo", demo=True))
+        s.add_all([token("fine"), token("soon", ends=20), token("idle", used=-100, ends=None), token("gone", ends=5, revoked_at=at(0)), token("demo", org=str(demo), ends=5)])
+        s.commit()
+
+    def digest():
+        with SystemSession() as s:
+            d = s.execute(select(AlertMail).where(AlertMail.event == "digest").order_by(AlertMail.created_at.desc()).limit(1)).scalar_one()
+            return d.status, d.body, {t.hint: t.staff_told for t in s.execute(select(IntegrationToken)).scalars()}
+    monkeypatch.setattr(settings, "ops_alert_email", "")                     # nobody to tell: not told
+    o.run(0, 30)
+    status_, body, told = digest()
+    assert status_ == "skipped" and "Connection tokens of other products to look at: 2\n" in body and set(told.values()) == {""}
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    o.run(day, day)
+    status_, body, told = digest()
+    assert status_ == "queued" and "• Cedar Works: PhotonEntry …soon: ends on" in body and "• Cedar Works: PhotonEntry …idle: not used since" in body
+    assert "Made before tokens had an end date, and still working: 1." in body and not any(h in body for h in ("…fine", "…gone", "…demo"))
+    assert told == {"fine": "", "soon": "ending:30", "idle": "unused:1", "gone": "", "demo": ""}
+    with SystemSession() as s:                                               # the idle one is used again: forgotten, and heard of anew another time
+        s.execute(update(IntegrationToken).where(IntegrationToken.hint == "idle").values(last_used_at=at(2 * day)))
+        s.commit()
+    o.run(2 * day, 2 * day)
+    status_, body, told = digest()
+    assert status_ == "skipped" and "…soon" in body and "…idle" not in body and told["idle"] == ""       # listed, and no reason to send again
+    o.run(14 * day, 14 * day)
+    assert digest()[0] == "queued" and digest()[2]["soon"] == "ending:7"
+    o.run(21 * day, 21 * day)
+    assert digest()[0] == "queued" and "…soon ended on" in digest()[1] and digest()[2]["soon"] == "ended"
 
 
 def test_each_live_read_stores_the_registration_figures_by_photonconsoles_rule(office):

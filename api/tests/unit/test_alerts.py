@@ -511,6 +511,11 @@ def test_the_daily_summary_lists_unconfirmed_911_numbers_unrecognized_phones_and
     assert not anything and "911 numbers PhotonVox does not check with the carrier" in body and "• Hickory Church: 4\n" in body
     _subject, body, anything = alerts.summary([], [], [], T0, unsent=2)
     assert anything and "911 address requests NOT sent, because HTC_E911_EMAIL is not set on this server: 2." in body
+    # Other products' tokens (December audit VOX-A-13): a reason to send only when there is something new.
+    _subject, body, anything = alerts.summary([], [], [], T0, tokens=[("Cedar Works", "PhotonEntry …Zx9q: ends on Jan 4, 2027")], unending=2)
+    assert not anything and "to look at: 1\n• Cedar Works: PhotonEntry …Zx9q: ends on Jan 4, 2027\nMade before tokens had an end date, and still working: 2." in body
+    assert "had an end date" not in alerts.summary([], [], [], T0, tokens=[("Cedar Works", "x")])[1]
+    assert alerts.summary([], [], [], T0, tokens_new=True)[2] and "Connection tokens" not in alerts.summary([], [], [], T0)[1]
 
 
 # ---- the mail module: the alert stream, and the development sink ----

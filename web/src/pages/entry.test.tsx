@@ -8,7 +8,7 @@ import { settingsTabs } from './Hubs'
 
 const B = '/tenants/t1/integrations/entry-tokens'
 const T = (over: Partial<EntryToken> = {}): EntryToken => ({ id: 'k1', label: 'PhotonEntry', scope: 'vox:entry', hint: 'Zx9q', created_at: '2026-11-14T15:00:00Z',
-  revoked_at: null, last_used_at: null, ...over })
+  revoked_at: null, last_used_at: null, expires_at: '2027-12-12T15:00:00Z', warnings: [], ...over })
 
 describe('the PhotonEntry connection', () => {
   it('is a Settings tab for admins and owners, not users', () => {
@@ -50,5 +50,21 @@ describe('the PhotonEntry connection', () => {
     renderApp(<EntryPage />, { me: meWith(OWNER), routes: { [`GET ${B}`]: [T({ revoked_at: '2026-11-14T16:00:00Z' })] } })
     expect(await screen.findByText('Not connected.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Make a token' })).toBeEnabled()
+  })
+
+  it('says when each token ends, warns about the ones to look at, and makes one that ends when chosen', async () => {
+    const made: unknown[] = []
+    const NEW = T({ id: 'n', token: 'pvx_entry_new' })
+    renderApp(<EntryPage />, { me: meWith(OWNER), routes: { [`POST ${B}`]: (body: unknown) => { made.push(body); return NEW }, [`GET ${B}`]: [
+      T({ id: '1', hint: 'fine' }), T({ id: '2', hint: 'old1', expires_at: null, warnings: ['no_end', 'unused'] }),
+      T({ id: '3', hint: 'soon', last_used_at: '2026-01-01T12:00:00Z', warnings: ['ending', 'unused'] }), T({ id: '4', hint: 'gone', warnings: ['ended'] })] } })
+    const item = async (hint: string) => (await screen.findByText(new RegExp(`…${hint}`))).closest('li')!
+    expect(await item('fine')).toHaveTextContent(/ends Dec 12, 2027 Revoke$/)
+    expect(await item('old1')).toHaveTextContent('No end date: it works until you revoke it. A new token in its place ends by itself.Never used, and made 90 days ago or more. Revoke it if nobody needs it.')
+    expect(await item('soon')).toHaveTextContent('Ends soon. Make another token, use it in its place, then revoke this one.Not used for 90 days or more. Revoke it if nobody needs it.')
+    expect(await item('gone')).toHaveTextContent('ended Dec 12, 2027 RevokeEnded: it no longer works. Make another token and revoke this one.')
+    await userEvent.selectOptions(screen.getByLabelText('A new token works for'), '90 days')
+    await userEvent.click(screen.getByRole('button', { name: 'Make another token' }))
+    expect(made).toEqual([{ label: 'PhotonEntry', days: 90 }])
   })
 })

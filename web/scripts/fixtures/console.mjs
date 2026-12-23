@@ -4,7 +4,7 @@
 export function consoleFixtures() {
   const ago = (min) => new Date(Date.now() - min * 60e3).toISOString().replace(/\.\d+Z$/, 'Z')
   const token = (o) => ({ id: 'c1', label: 'PhotonConsole', scope: 'vox:read', hint: 'Qw3r', created_at: ago(60 * 24 * 9), revoked_at: null,
-    last_used_at: ago(2), ...o })
+    last_used_at: ago(2), expires_at: ago(-60 * 24 * 356), warnings: [], ...o })
   const path = '/tenants/t1/integrations/console-tokens'
   return {
     [`GET ${path}`]: [200, [token(), token({ id: 'c0', hint: 'Ab12', created_at: ago(60 * 24 * 40), revoked_at: ago(60 * 24 * 9) })]],

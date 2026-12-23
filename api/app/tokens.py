@@ -2,12 +2,13 @@
 
 An organization's admins make a token for one product, with one scope: PhotonEntry's `vox:entry` (its door stations, with their SIP
 passwords, and who answered a door's call) or PhotonConsole's `vox:read` (the monitoring feed, read only). It is shown once, kept only as a
-SHA-256 hash (`integration_token`, migration 0009) and revocable. CRITICAL (tests/check_critical.py): this decides which organization a
+SHA-256 hash (`integration_token`, migration 0009), revocable, and ends by itself: after a year unless its maker chose otherwise (December
+audit VOX-A-13; the ones made before that have no end and keep working). CRITICAL (tests/check_critical.py): this decides which organization a
 token reads, and that a token of one scope never opens another product's routes.
 
 - `kind_routes(router, kind)`: the organization's routes that make, list and revoke one kind's tokens. Organization-wide (`require`
   without sites): a token reads every site, so a person limited to some sites may not make, list or revoke one (audit VOX-A-5).
-- `token_caller(kind)` / `token_tenant(kind)`: the dependency a product's routes take. 401 for no token, an unknown or a revoked one, and
+- `token_caller(kind)` / `token_tenant(kind)`: the dependency a product's routes take. 401 for no token, an unknown, a revoked or an ended one, and
   one of an organization the directory removed (audit XP-1); 403 for a live token of another scope. The first use each day is audited (audit
   VOX-A-12): a leaked token's use can be seen from PhotonVox's side too.
 """
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import audit
+from app import audit, token_age
 from app.db import SystemSession, get_db
 from app.deps import Ctx, require
 from app.models import IntegrationToken, Tenant, utcnow
@@ -56,11 +57,14 @@ def token_hash(token: str) -> str:
 
 class NewToken(BaseModel):
     label: Optional[str] = Field(None, min_length=1, max_length=100, pattern=r"^[^<>%\x00-\x1f\x7f]+$")
+    days: int = Field(token_age.DEFAULT_DAYS, ge=1, le=token_age.MAX_DAYS)          # how long it works
 
 
 def token_json(t: IntegrationToken) -> Dict[str, Any]:
+    """`warnings` (token_age): what its organization should look at; none on a revoked one."""
     return {"id": str(t.id), "label": t.label, "scope": t.scope, "hint": t.hint, "created_at": t.created_at.isoformat(),
-            "revoked_at": t.revoked_at.isoformat() if t.revoked_at else None, "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
+            "revoked_at": t.revoked_at.isoformat() if t.revoked_at else None, "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
+            "expires_at": t.expires_at.isoformat() if t.expires_at else None, "warnings": [] if t.revoked_at else token_age.warnings(t, utcnow())}
 
 
 def kind_routes(router: APIRouter, kind: Kind) -> None:
@@ -75,13 +79,13 @@ def kind_routes(router: APIRouter, kind: Kind) -> None:
     def make_token(body: NewToken, ctx: Ctx = Depends(manage), db: Session = Depends(get_db)) -> Dict[str, Any]:
         """The token is in this answer only: PhotonVox keeps its hash."""
         token = kind.prefix + secrets.token_urlsafe(32)
-        label = body.label or kind.product
+        label, now = body.label or kind.product, utcnow()
         t = IntegrationToken(tenant_id=ctx.tenant_id, scope=kind.scope, label=label, token_hash=token_hash(token), hint=token[-4:],
-                             created_by=ctx.who.id)
+                             created_by=ctx.who.id, created_at=now, expires_at=now + timedelta(days=body.days))
         db.add(t)
         db.flush()
         audit.record(db, **_who(ctx), action="integration.token_made", target_type="integration_token", target_id=t.id, scope=kind.scope,
-                     label=label)
+                     label=label, expires_at=t.expires_at.isoformat())
         db.commit()
         return {**token_json(t), "token": token}
 
@@ -118,7 +122,7 @@ def token_caller(kind: Kind) -> Callable[..., Caller]:
             raise unauthorized
         with SystemSession() as s:
             t = s.execute(select(IntegrationToken).where(IntegrationToken.token_hash == token_hash(token.strip()))).scalar_one_or_none()
-            if t is None or t.revoked_at is not None:
+            if t is None or t.revoked_at is not None or token_age.ended(t, utcnow()):
                 raise unauthorized
             if t.scope != kind.scope:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, f"This token is not for {kind.product}")

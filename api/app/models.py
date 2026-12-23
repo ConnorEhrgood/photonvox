@@ -390,7 +390,8 @@ class PhoneSystemCarrier(Base):
 
 class IntegrationToken(Base):
     """A per-organization token another Photon product uses to read PhotonVox (scope `vox:entry`: PhotonEntry's door stations, with their SIP
-    passwords, and who answered a door's call). Made by the organization's admins, shown once, kept only as a SHA-256 hash, revocable."""
+    passwords, and who answered a door's call). Made by the organization's admins, shown once, kept only as a SHA-256 hash, revocable, and with an end
+    date (none on the ones made before migration 0030)."""
     __tablename__ = "integration_token"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
@@ -402,6 +403,8 @@ class IntegrationToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    staff_told: Mapped[str] = mapped_column(String(20), default="", server_default="")    # what the daily summary last said of it (token_age.stage)
 
 
 # ---- the PhotonVox app (docs/A1-PLAN.md §7, §8.1; migration 0011) ----

@@ -685,7 +685,8 @@ week; an organization's 911 email also goes to the extra addresses it has set) o
 - **"#" opens the door:** nothing in the door's path takes DTMF (no digit bindings, no call screening, no confirm key on PhotonVox's ring
   groups; `bridge_terminate_key` unset), so the answerer's "#" reaches the intercom as RFC 2833. There is no outside-number outcome yet; when
   one comes, the same rule holds for a trunk leg.
-- **The token:** `vox:entry`, per organization, made by its admins (`vox.entry.manage`), shown once, kept as a SHA-256 hash, revocable.
+- **The token:** `vox:entry`, per organization, made by its admins (`vox.entry.manage`), shown once, kept as a SHA-256 hash, revocable, and it ends by itself (a year,
+  or 90 days or two years when chosen; OPERATIONS.md §7). `vox:read` (below) is the same.
   `GET /integrations/entry/v1/door-stations` (the published doors and their SIP accounts: server = the phone system's SIP domain, username =
   the extension, port/transport/outbound proxy from the engine's `sip_access`), `GET /integrations/entry/v1/door-calls` (who answered: the
   door's dial plan logs when its call starts and, on the answering leg, who answered; vox-agent's read-only `door-calls` reads those lines;

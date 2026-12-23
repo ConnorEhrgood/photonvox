@@ -32,7 +32,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app import alerts, mail
+from app import alerts, mail, token_age
 from app.access import Grant, is_active
 from app.carrier.e911 import address_hash, state_for_staff
 from app.carrier.telnyx import REFUSED_KEY
@@ -44,7 +44,7 @@ from app.document.validate import emergency_caller_id
 from app.emergency import not_checked, unsent
 from app.engine import service
 from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, AuditLog, CarrierConnection, EmergencyLocation, EmergencyNumber,
-                        EndpointStatus, Enrollment, GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem,
+                        EndpointStatus, Enrollment, GatewayPush, HeldNumber, IntegrationToken, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
 from app.phones import enroll
@@ -532,11 +532,21 @@ class Outbox:
             unchecked = [(name, len(not_checked(db, t))) for t, name in db.execute(
                 select(Tenant.id, Tenant.name).join(PhoneSystem, PhoneSystem.tenant_id == Tenant.id)
                 .where(PhoneSystem.published_version.is_not(None), Tenant.demo.is_(False)).order_by(Tenant.name)).all()]
-            subject, body, anything = alerts.summary(numbers, top, failed, now, [(name, n) for name, n in unchecked if n], unsent(db))
+            tokens = db.execute(select(IntegrationToken, Tenant.name).join(Tenant, Tenant.id == IntegrationToken.tenant_id).where(
+                IntegrationToken.revoked_at.is_(None), Tenant.status != "removed", Tenant.demo.is_(False))
+                .order_by(Tenant.name, IntegrationToken.created_at)).all()
+            stages = {t.id: token_age.stage(t, now) for t, _ in tokens}
+            new = any(stages[t.id] and stages[t.id] != t.staff_told for t, _ in tokens)
+            subject, body, anything = alerts.summary(numbers, top, failed, now, [(name, n) for name, n in unchecked if n], unsent(db),
+                                                     [(name, token_age.words(t, now)) for t, name in tokens if stages[t.id]], new,
+                                                     sum(t.expires_at is None for t, _ in tokens))
             reason = (None if anything and settings.monitor_alerts != "off" and settings.ops_alert_email else
                       alerts.NOTHING if not anything else alerts.OFF if settings.monitor_alerts == "off" else alerts.NO_STAFF)
             self._record(db, [alerts.Mail("staff", "digest", (), "skipped" if reason else "queued", subject, body, settings.ops_alert_email,
                                           reason=reason)], now)
+            for t, _ in tokens:                 # told only when the summary goes; one that is used again is forgotten, so staff hear of it anew
+                if reason is None or not stages[t.id]:
+                    t.staff_told = stages[t.id]
             db.commit()
         self.digest_day = day
         return 1

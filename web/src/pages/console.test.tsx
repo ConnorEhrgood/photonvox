@@ -8,7 +8,7 @@ import { settingsTabs } from './Hubs'
 
 const B = '/tenants/t1/integrations/console-tokens'
 const T = (over: Partial<IntegrationToken> = {}): IntegrationToken => ({ id: 'c1', label: 'PhotonConsole', scope: 'vox:read', hint: 'Qw3r',
-  created_at: '2026-12-12T15:00:00Z', revoked_at: null, last_used_at: null, ...over })
+  created_at: '2026-12-12T15:00:00Z', revoked_at: null, last_used_at: null, expires_at: '2027-12-12T15:00:00Z', warnings: [], ...over })
 
 describe('the PhotonConsole connection (STEP5-PLAN WP10)', () => {
   it('is a Settings tab for admins and owners, not users', () => {
@@ -43,7 +43,7 @@ describe('the PhotonConsole connection (STEP5-PLAN WP10)', () => {
     expect(await screen.findByText(/…Zz99/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Make another token' }))
     expect(await screen.findByText('pvx_console_secretsecretQw3r')).toBeInTheDocument()
-    expect(made).toEqual([{ label: 'PhotonConsole' }])
+    expect(made).toEqual([{ label: 'PhotonConsole', days: 365 }])
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     await userEvent.click(screen.getAllByRole('button', { name: 'Revoke' })[0])
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('PhotonConsole stops showing this phone system'))

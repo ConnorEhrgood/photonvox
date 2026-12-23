@@ -49,6 +49,7 @@ CRITICAL = [
     "app/routes/monitor.py",    # which organizations and sites each person's lines cover; staff's view of every organization, audited (WP9)
     "app/retention.py",         # which records of 911 and alert email are deleted, when, and that none is unless a setting names its kind
     "app/tokens.py",            # which organization an integration token reads, and that a token of one scope never opens another's routes (WP10)
+    "app/token_age.py",         # when an integration token has ended, and what is said of one that ends soon or that nobody uses
     "app/monitor/feed.py",      # what PhotonConsole records of an organization's phones: nulls never false or zero, its point keys kept (WP10)
     "app/routes/console.py",    # the PhotonConsole feed: one organization's stored readings only, its timezone, the throttle (WP10)
     "app/carrier/telnyx.py",    # Telnyx's client: what is retried (never a POST), the sentence each failure becomes, the key in no message, "registered" (docs/TELNYX.md)

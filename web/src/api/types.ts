@@ -158,7 +158,10 @@ export interface Version {
 
 /** A connection token another Photon product reads with (api/app/tokens.py): PhotonEntry's (`vox:entry`) or PhotonConsole's (`vox:read`);
  *  `token` only in the answer that made it. */
-export interface IntegrationToken { id: string; label: string; scope: string; hint: string; created_at: string; revoked_at: string | null; last_used_at: string | null; token?: string }
+export interface IntegrationToken { id: string; label: string; scope: string; hint: string; created_at: string; revoked_at: string | null; last_used_at: string | null
+  /** When it stops working; null for one made before tokens had an end date (it keeps working). */
+  expires_at: string | null
+  warnings: ('ended' | 'ending' | 'no_end' | 'unused')[]; token?: string }
 export type EntryToken = IntegrationToken
 
 export interface Template { key: string; name: string; description: string }

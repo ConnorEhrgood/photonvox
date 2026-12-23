@@ -699,12 +699,14 @@ def digest_due(now: datetime, last: Optional[datetime]) -> bool:
 
 
 def summary(numbers: Sequence[Tuple[str, str, str]], agents: Sequence[Tuple[str, int]], failed: Sequence[Tuple[datetime, str, str, str]],
-            now: datetime, unchecked: Sequence[Tuple[str, int]] = (), unsent: int = 0) -> Tuple[str, str, bool]:
+            now: datetime, unchecked: Sequence[Tuple[str, int]] = (), unsent: int = 0, tokens: Sequence[Tuple[str, str]] = (), tokens_new: bool = False,
+            unending: int = 0) -> Tuple[str, str, bool]:
     """(subject, body, anything to report) of the staff daily summary: numbers whose 911 address the carrier has not confirmed
     (organization, number, unconfirmed | requested), User-Agents no table recognizes (with how many phones send them: the vendor list grows
     from evidence, decision 6), and alert emails that failed in the last day (when, to, subject, why). And how many numbers of which
     organizations PhotonVox never compares with the carrier (`unchecked`): said each day, no reason to send by itself. `unsent`: requests to the
-    carrier that wait because no address to send them to is set."""
+    carrier that wait because no address to send them to is set. `tokens`: other products' connection tokens that end, have ended or are not used
+    (organization, words: app/token_age.py), a reason to send only when one is new to staff (`tokens_new`); `unending`: how many have no end date."""
     lines = [f"PhotonVox daily summary, {when(now, 'America/New_York')}.", ""]
     lines.append(f"911 numbers not confirmed by the carrier: {len(numbers)}")
     lines += [f"• {clean(org, 120)}: {num} ({state})" for org, num, state in numbers]
@@ -718,6 +720,10 @@ def summary(numbers: Sequence[Tuple[str, str, str]], agents: Sequence[Tuple[str,
     lines += ["", f"Alert emails that failed in the last day: {len(failed)}"]
     lines += [f"• {when(at, 'America/New_York')} to {clean(to, 120) or '(nobody)'}: {clean(subj, 200)} ({clean(why, 200)})"
               for at, to, subj, why in failed]
-    anything = bool(numbers or agents or failed or unsent)
+    if tokens or unending:
+        lines += ["", f"Connection tokens of other products to look at: {len(tokens)}"] + [f"• {clean(org, 120)}: {clean(what, 200)}" for org, what in tokens]
+        if unending:
+            lines.append(f"Made before tokens had an end date, and still working: {unending}. A new token in their place ends after a year.")
+    anything = bool(numbers or agents or failed or unsent or tokens_new)
     head = f"{len(numbers)} unconfirmed 911 number{'s' if len(numbers) != 1 else ''}" if numbers else "the daily summary"
     return clean(f"PhotonVox (staff): {head}", SUBJECT_MAX), "\n".join(lines) + "\n", anything

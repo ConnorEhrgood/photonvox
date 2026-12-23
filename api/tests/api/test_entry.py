@@ -227,6 +227,38 @@ def test_a_tokens_first_use_each_day_is_audited(client, world):
         assert len(used) == 2 and used[0].actor_source == "token"
 
 
+def test_a_token_ends_after_a_year_or_when_its_maker_said_and_one_made_before_that_goes_on(client, world):
+    """December audit VOX-A-13: a leaked token opened the door stations' SIP passwords until somebody thought of revoking it."""
+    from datetime import datetime, timedelta, timezone
+    url, made = "/integrations/entry/v1/door-stations", f"/tenants/{world.a}/integrations/entry-tokens"
+    now = datetime.now(timezone.utc)
+    t = _token(client, world)
+    assert timedelta(days=364, hours=23) < datetime.fromisoformat(t["expires_at"]) - now < timedelta(days=365, minutes=1) and t["warnings"] == []
+    short = client.post(made, headers=auth("a-admin"), json={"days": 90}).json()
+    assert datetime.fromisoformat(short["expires_at"]) - now < timedelta(days=90, minutes=1)
+    for days in (0, 1096, None, "never"):
+        assert client.post(made, headers=auth("a-admin"), json={"days": days}).status_code == 422
+    listed = lambda: {x["id"]: x["warnings"] for x in client.get(made, headers=auth("a-owner")).json()}  # noqa: E731
+
+    def change(token, **kw):
+        with SystemSession() as s:
+            row = s.get(IntegrationToken, uuid.UUID(token["id"]))
+            for k, v in kw.items():
+                setattr(row, k, v)
+            s.commit()
+    change(t, expires_at=now + timedelta(seconds=60))
+    assert client.get(url, headers=bearer(t["token"])).status_code == 200 and listed()[t["id"]] == ["ending"]
+    change(t, expires_at=now - timedelta(seconds=1))
+    assert client.get(url, headers=bearer(t["token"])).status_code == 401 and listed()[t["id"]] == ["ended"]
+    change(short, expires_at=None, created_at=now - timedelta(days=400))                # one from before: no end, never used
+    assert listed()[short["id"]] == ["no_end", "unused"]
+    assert client.get(url, headers=bearer(short["token"])).status_code == 200 and listed()[short["id"]] == ["no_end"]
+    client.delete(f"{made}/{short['id']}", headers=auth("a-admin"))
+    assert listed()[short["id"]] == []                                                  # revoked: nothing to look at
+    with SystemSession() as s:
+        assert s.execute(select(AuditLog.detail["expires_at"].astext).where(AuditLog.action == "integration.token_made")).scalars().first() == t["expires_at"]
+
+
 def test_door_call_questions_are_limited_per_organization(client, world, monkeypatch):
     """Audit VOX-A-4: each answer reads the engine and its agent."""
     from app.routes import integrations
