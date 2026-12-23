@@ -12,6 +12,7 @@
 --   * `lua` with anything but FusionPBX's own scripts (the list `scripts`: what PhotonVox's dial plans and FusionPBX 5.5.12's standard features run);
 --   * a variable that runs something when the call is answered or ends (`api_on_answer=system …`, `execute_on_…`, `bridge_pre_execute_…`);
 --   * `${system …}` and the like in any column, and a name put together from another variable (`${sys${x}tem …}`);
+--   * any `${…}` in an extension's names, and `&#…;` there, which FreeSWITCH reads as the character it stands for;
 --   * XML that two readers could read differently: not well formed, a DTD, a comment, CDATA, or an element dial plans don't have.
 -- What it does NOT stop: calls to anywhere through the engine's trunks (the role writes routes: that is its work), listening to a call
 -- (`eavesdrop`, `intercept`), a recording into a folder FreeSWITCH may write, whatever a FusionPBX script does with its words, and a command put
@@ -72,6 +73,13 @@ begin
     why := photonvox_expands(r.value);
     if why is not null then return why; end if;
   end loop;
+  -- An extension's names: FusionPBX drops a `$` from them on the way to a call, and FreeSWITCH then reads `&#36;{...}` as `${...}` and runs it (seen on
+  -- staging, 2026-12-23). The `$` is taken out first, since dropping it can make a reference (`&$#36;`). PhotonVox writes neither (app/document/names.py).
+  if tbl = 'v_extensions' then
+    for r in select e.value from jsonb_each_text(n) e where e.key ~ 'name' and o ->> e.key is distinct from e.value loop
+      if r.value ~ '[$][$\\]*[{]' or replace(r.value, '$', '') ~ '&(amp;)*#' then return 'a name the engine would run'; end if;
+    end loop;
+  end if;
   -- What goes into a dial string: an extension's own, a forward, a ring group's member.
   for r in select e.value from jsonb_each_text(n) e where coalesce(e.value, '') <> '' and o ->> e.key is distinct from e.value
              and (tbl = 'v_extensions' and (e.key = 'dial_string' or e.key like 'forward\_%\_destination') or tbl = 'v_ring_groups' and e.key = 'ring_group_forward_destination'

@@ -155,12 +155,18 @@ REFUSED = [
     ("v_destinations", {"destination_actions": json.dumps([{"destination_app": "transfer", "destination_data": "1 XML x"}, {"destination_app": "system", "destination_data": "id"}])}),
     ("v_extensions", {"dial_string": "{api_on_answer='system id'}user/1"}),
     ("v_extensions", {"effective_caller_id_name": "${system id}"}),
+    ("v_extensions", {"effective_caller_id_name": "Ben ${hostname}"}),
+    ("v_extensions", {"effective_caller_id_name": "Ben $\\{hostname}"}),
+    ("v_extensions", {"effective_caller_id_name": "Ben &#36;{hostname}"}),
+    ("v_extensions", {"directory_first_name": "Ben &#x24;{hostname}"}),
+    ("v_extensions", {"directory_first_name": "Ben &$#36;{hostname}"}),
 ]
 ALLOWED = [
     ("v_dialplans", xml(act("set", "effective_caller_id_name=Sound System"), act("set", "effective_caller_id_name=System: Front"), act("set", "effective_caller_id_name=system"))),
     ("v_dialplans", xml(act("transfer", "100 XML system.vox.test"), act("transfer", "100 XML java"))),
     ("v_dialplans", xml(act("set", r"api_on_answer=log NOTICE PhotonVox-door domain=system.vox.test door=200 call=${uuid} answered=\\\${strepoch()}"))),
     ("v_dialplans", xml(act("lua", "app.lua ring_groups"), act("lua", "page.lua"), act("hangup", ""), "<action application='answer'/>")),
+    ("v_extensions", {"effective_caller_id_name": "Smith & Sons #2, A$AP (Front)", "directory_first_name": "Lobby {2}"}),
     ("v_ring_groups", {"ring_group_name": "Sound System", "ring_group_timeout_app": "transfer", "ring_group_timeout_data": "*99100 XML system"}),
     ("v_dialplan_details", {"dialplan_detail_tag": "condition", "dialplan_detail_type": "destination_number", "dialplan_detail_data": "^system$"}),
 ]
