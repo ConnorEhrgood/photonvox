@@ -106,7 +106,7 @@ What an integrator does with it (R1):
 | Task | How long it should take |
 |---|---|
 | A new customer's phone system: organization (from the directory), template, sites with validated emergency addresses, numbers, business hours, main menu, ring groups | **under 10 minutes** for a typical small office, most of it answering a few questions |
-| 30 users with extensions and voicemail | **one paste** (a spreadsheet's rows) and a review screen |
+| 30 users with extensions and voicemail | **one paste** (a spreadsheet's rows) into the people table, which marks what needs attention |
 | Each phone | **one scan and one tap** on site; the phone works on power-up |
 | Change who a number rings, open hours, a holiday | one screen, published in seconds |
 | See whether anything is wrong, for one customer or all of them | one page |
@@ -161,8 +161,10 @@ monitoring. Call queues, conferences, paging and call park are in FusionPBX and 
 
 ### Users
 
-- **Bulk import:** paste rows from a spreadsheet or upload a CSV: name, email (for voicemail), optional extension (else the next free one),
-  site, optional direct number, optional phone MAC. A review screen shows what will be made and every problem before anything is created.
+- **Many at once:** a table with a row per person (the wizard's last step and Users → Import users, `web/src/components/PeopleTable.tsx`): name,
+  extension (the next free one is filled in), email (for voicemail), and direct number and site where there is a choice. Rows pasted from Excel or
+  Google Sheets fill it, with or without a header line. Each field is checked as it is left, beside the field; the API checks again and adds all the
+  rows or none (`strict`). Not built: a CSV upload, and a phone MAC column.
 - **One at a time:** name and site; everything else defaulted.
 - A user is PhotonVox's own record (decision 15). "Invite to sign in" links them to a PhotonID person later (through the directory's
   invitation, once the directory lets products invite: suite §5 phase 2; until then the partner invites in the directory).
