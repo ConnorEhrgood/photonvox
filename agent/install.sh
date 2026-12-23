@@ -53,6 +53,7 @@ python3 -c "import sys, vox_agent as v; v.Config({'VOX_AGENT_SECRET': 'x' * 32, 
 run() {
   ssh -i "$KEY" "$DEST" "WHAT=$1; $(cat <<'REMOTE'
 set -euo pipefail
+trap '' HUP PIPE      # a connection lost half way must not leave a version that does not start
 d=/opt/vox-agent u=/etc/systemd/system/vox-agent.service
 up() {
   local at; at=$(sed -n 's/^VOX_AGENT_BIND=//p' /etc/vox-agent.env | tail -n 1)
@@ -82,7 +83,7 @@ if up; then
   echo "active: vox-agent $(said $d/vox_agent.py)$([ -s $d/vox_agent.py.prev ] && echo "; before it: $(said $d/vox_agent.py.prev) (--rollback)" || true)"
   exit 0
 fi
-echo "FAIL  vox-agent $(said $d/vox_agent.py) did not come up and listen (journalctl -u vox-agent)" >&2
+echo "FAIL  vox-agent $(said $d/vox_agent.py) did not come up and listen (journalctl -u vox-agent)" >&2 || true
 [ $had = 1 ] || exit 1
 mv $d/vox_agent.py $d/vox_agent.py.failed; mv $d/vox_agent.py.was $d/vox_agent.py; mv $d/vox-agent.service.was $u
 [ ! -s /etc/vox-agent.env.before ] || { cat /etc/vox-agent.env.before > /etc/vox-agent.env; rm -f /etc/vox-agent.env.before; }      # its settings too: it may refuse the new ones
