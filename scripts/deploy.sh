@@ -9,9 +9,12 @@
 # OPS-5: the host's commands ended in a pipe, so a failed build still ended in "deployed"). Before anything is changed it keeps:
 #   - the database as it is: /opt/photon/backups/vox-deploy/<UTC time>-<commit that runs now>.dump.enc, sealed to the backup certificate like the
 #     nightly backup (backup-host.sh; the private key is not on the host), the newest five. No dump, no deploy;
-#   - the images that run now, as photonvox-api:previous and photonvox-web:previous (a deploy of the same commit again leaves them alone).
+#   - the images that run now, as photonvox-api:previous and photonvox-web:previous (a deploy of the same commit again leaves them alone, and so does
+#     one after a deploy that failed: only an image whose container is healthy is a way back).
 # After the build it asks the new version whom PUBLISH_HOLD in the host's .env holds (docs/DEPLOY.md, "Holding an organization's changes")
 # and stops when an entry holds nobody, or the line is there and empty: a hold that was mistyped must be found before the version it is meant for starts.
+# While the new version starts the old one is stopped already, during the migrations too (Compose replaces the containers first; seen on LXC 800,
+# 2026-12-23): a migration that fails leaves PhotonVox's pages and API away until the way back is run. Calls go on.
 # Way back, printed when a check fails: the previous images, without the migrate service (it does not know newer migrations; the old code runs
 # on them as long as they only add). A migration that changed data needs the dump too.
 set -euo pipefail
@@ -55,6 +58,7 @@ echo "== the build"
 on <<REMOTE || { echo "NOT deployed: the build failed (above). The version that ran before still runs" >&2; exit 1; }
 for s in api web; do   # the images in use, not the :dev tag, which a deploy that failed later has already moved
   img=\$(docker inspect -f '{{.Image}}' photonvox-\$s-1 2> /dev/null) || continue
+  [ "\$(docker inspect -f '{{.State.Health.Status}}' photonvox-\$s-1 2> /dev/null)" = healthy ] || { echo "\$s is not healthy now: photonvox-\$s:previous stays what it was"; continue; }
   [ "\$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' photonvox-\$s-1)" = "$SHA" ] || docker tag "\$img" photonvox-\$s:previous
 done
 cd $DEST; log=\$(mktemp); trap 'rm -f \$log' EXIT
