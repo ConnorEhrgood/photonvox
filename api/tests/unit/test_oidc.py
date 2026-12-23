@@ -1,9 +1,11 @@
 """Token verification: CRITICAL. A token must be signed by the issuer's key, for us, unexpired, with a subject; and cannot choose its algorithm."""
+import base64
 import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -113,8 +115,11 @@ def test_a_key_withdrawn_at_photonid_is_not_trusted_any_more(monkeypatch):
     monkeypatch.setattr(oidc, "_verifier", None)
     assert v.verify(t)["sub"] == "u1"
     monkeypatch.setattr(oidc, "AWAY_S", 0)
-    # away; or not itself: an empty key set, an answer that is not JSON, a connection cut off half-way. None of it withdraws a key, or everybody would be refused
-    for not_itself in (jwt.PyJWKClientConnectionError("down"), {"keys": []}, json.JSONDecodeError("no", "<html>", 0), ConnectionResetError()):
+    # away; or not itself: a key set that is empty or has none for signing, an answer that is not JSON or no object, a connection cut off half-way. None of it
+    # withdraws a key, or everybody would be refused
+    for_nothing = {"keys": [{**k, "use": "enc"} for k in key_set("k1")["keys"]]}
+    for not_itself in (jwt.PyJWKClientConnectionError("down"), {"keys": []}, for_nothing, json.JSONDecodeError("no", "<html>", 0), ConnectionResetError(),
+                       jwt.PyJWKClientError("The JWKS endpoint did not return a JSON object")):
         answer[0] = not_itself
         now[0] += 3601
         assert v.verify(t)["sub"] == "u1"
@@ -125,6 +130,34 @@ def test_a_key_withdrawn_at_photonid_is_not_trusted_any_more(monkeypatch):
     now[0] += 3601
     with pytest.raises(TokenError):                                        # withdrawn stays withdrawn, also when PhotonID goes away afterward
         v.verify(t)
+
+
+def test_a_token_anybody_can_write_does_not_take_a_key_away_from_everybody():
+    """The key's id is public. One that names it and is rubbish otherwise used to count as "withdrawn": with PhotonID away, everybody was refused from then on."""
+    def part(raw):
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    known, down = SimpleNamespace(key="KEY"), [False]
+
+    class Client(jwt.PyJWKClient):
+        def get_signing_keys(self, refresh=False):
+            if down[0]:
+                raise jwt.PyJWKClientConnectionError("down")
+            return [known]
+
+        def match_kid(self, signing_keys, kid):
+            return known if kid == "k1" else None
+    client, now = Client("https://idp/keys"), [1000.0]
+    good = jwt.encode({"sub": "u1"}, KEY, algorithm="RS256", headers={"kid": "k1"})
+    rubbish = ".".join((part(b'{"alg": "RS256", "kid": "k1"}'), part(b"not json"), part(b"x")))
+    for keys in (oidc.ResilientKeys(lambda t: oidc._signing_key(client, t), clock=lambda: now[0]),
+                 oidc.ResilientKeys(lambda t: client.get_signing_key_from_jwt(t).key, clock=lambda: now[0])):
+        down[0] = False
+        assert keys(good) == "KEY"
+        with pytest.raises(jwt.DecodeError):
+            keys(rubbish)
+        down[0] = True
+        assert keys(good) == "KEY"
+        now[0] += oidc.AWAY_S
 
 
 def test_nobody_waits_for_an_identity_provider_that_says_nothing():

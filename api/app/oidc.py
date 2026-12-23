@@ -92,9 +92,9 @@ class ResilientKeys:
             if known is not None:
                 return known[0]
             raise
-        except jwt.PyJWTError:
+        except jwt.PyJWKClientError:
             self._last.pop(kid, None)                  # withdrawn
-            raise
+            raise                                      # (anything else is wrong with this token alone, which anybody can write: it says nothing about the key)
         finally:
             if alone:                                  # pragma: no branch - one that is not alone returned the last good key above
                 self._asking.release()
@@ -103,11 +103,16 @@ class ResilientKeys:
 
 
 def _signing_key(client: jwt.PyJWKClient, token: str) -> Any:
-    """The key that signed this token. A key set that is empty, or an answer that is none (a maintenance page, a connection cut off half-way), withdraws nothing:
-    PhotonID is not itself, and that counts as not reached. Otherwise one such answer would refuse everybody."""
+    """The key that signed this token. A key set without a single signing key, or an answer that is none (a maintenance page, a connection cut off half-way),
+    withdraws nothing: PhotonID is not itself, and that counts as not reached. Otherwise one such answer would refuse everybody."""
+    has_keys = False
     try:
+        client.get_signing_keys()                      # (from its cache, for an hour)
+        has_keys = True
         return client.get_signing_key_from_jwt(token).key
-    except (jwt.PyJWKSetError, ValueError, OSError) as e:
+    except (jwt.PyJWKClientError, jwt.PyJWKSetError, ValueError, OSError) as e:
+        if has_keys and isinstance(e, jwt.PyJWKClientError):
+            raise                                      # (not among them)
         raise jwt.PyJWKClientConnectionError(f"no usable key set from the identity provider ({type(e).__name__})") from e
 
 
