@@ -307,7 +307,7 @@ def _earlier_adds(db: Session, e: Enrollment, phone: Phone) -> List[Enrollment]:
     return list(db.execute(select(Enrollment).where(Enrollment.phone_id == phone.id, Enrollment.kind == "add", Enrollment.id != e.id)).scalars())
 
 
-def _preexisting(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -> bool:
+def _preexisting(db: Session, e: Enrollment, phone: Phone, device: Optional[Dict[str, Any]]) -> bool:
     """Whether GDMS already had this phone when PhotonVox first came to add it (not adopted, and in no site `gdms adopt` was pointed at): then PhotonVox did not
     put it there, and a Remove must never reset it (the phone may be a live office phone). Carried to every later try for the phone. Asked once per phone: an
     earlier try that got as far as adding the device makes any device found since its own."""
@@ -316,7 +316,17 @@ def _preexisting(db: Session, e: Enrollment, phone: Phone, client: GdmsClient) -
         return True
     if any((x.result or {}).get("device_asked") or "device" in (x.steps or []) for x in earlier):
         return False
-    return any(_bare(d.get("mac", "")) == phone.mac for d in client.device_list(phone.mac))
+    return device is not None
+
+
+def _claimable(db: Session, phone: Phone, device: Dict[str, Any]) -> None:
+    """A phone GDMS already had (stock, or one set up by hand for another customer) is taken only by who holds it (December audit VOX-A-6): the serial number
+    typed from the label is the one GDMS has, and it is in no other organization's GDMS site. A MAC address alone proves nothing. Staff hear of a refusal
+    (the sentence names Photon: monitor/outbox.py `_enrollments`)."""
+    elsewhere = db.execute(select(GdmsSite.id).where(GdmsSite.gdms_site_id == device.get("siteId"), GdmsSite.tenant_id != phone.tenant_id)).first() is not None
+    if elsewhere or rules.normalize_serial(str(device.get("sn") or "")) != phone.serial:
+        raise StepFailed("in_gdms", "This phone is already in Photon's device management, for someone else or under another serial number. Check the "
+                         "serial number against the label. If it is right, contact Photon.", retry=False)
 
 
 def _line(client: GdmsClient, phone: Phone, account_id: int) -> None:
@@ -370,8 +380,12 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
         phone.extension = user.extension
         mark("account")
     if not (e.result or {}).get("device_asked"):
-        e.result = {**(e.result or {}), "device_asked": True, **({"preexisting": True} if _preexisting(db, e, phone, client) else {})}
+        device = next((d for d in client.device_list(phone.mac) if _bare(d.get("mac", "")) == phone.mac), None)
+        preexisting = _preexisting(db, e, phone, device)
+        e.result = {**(e.result or {}), "device_asked": True, **({"preexisting": True} if preexisting else {})}
         db.commit()                 # recorded before the device is added: from here on, a device found in GDMS is the one this enrollment made
+        if preexisting and device is not None:
+            _claimable(db, phone, device)
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
     mark("device")
     if account_id is not None:

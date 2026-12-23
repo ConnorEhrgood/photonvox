@@ -23,7 +23,8 @@ def test_without_an_override_the_context_is_what_it_always_was(client, world, bu
         ctx = service.context(s, ps, i)
     assert ctx.carrier_gate is None and ctx.upstreams == dict(i.routing) == {"national": ["htc"]} and ctx.emergency_gateway == i.emergency_upstream == "htc"
     assert {f.name for f in fields(Context)} == {"domain", "timezones", "upstreams", "emergency_gateway", "validated_locations", "premium_allowed",
-                                                "assigned_numbers", "adopted", "dial_formats", "apps", "carrier_gate", "enforce_carrier", "provider_held", "applied_carrier"}
+                                                "assigned_numbers", "adopted", "dial_formats", "apps", "carrier_gate", "enforce_carrier", "provider_held", "applied_carrier", "unconfirmed_911"}
+    assert ctx.unconfirmed_911 == frozenset()                  # (asked in production only: December audit VOX-A-7)
     plan = compile_plan(Document.model_validate(ps.draft), ctx)
     assert not any("sip_cid_type" in r for r in plan["outbound_routes"]) and plan["outbound_routes"][0]["gateways"] == ["htc"]
 

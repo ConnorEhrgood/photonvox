@@ -384,13 +384,25 @@ def test_a_number_is_given_back_at_telnyx_only_when_unassigned_and_not_in_flight
     assert staff(client, "delete", f"/platform/numbers/{N}?confirm={QN}").status_code == 404
 
 
-def test_a_number_telnyx_no_longer_has_is_released_here_too_and_a_failed_order_needs_no_call(client, world, connected):
+def test_a_number_telnyx_no_longer_has_is_released_here_too_and_a_failed_order_is_looked_for_first(client, world, connected):
     make_number(connected, N)
     del connected.numbers[N]
     assert staff(client, "delete", f"/platform/numbers/{N}?confirm={QN}").status_code == 204 and row() is None
     make_number(connected, N2, state="failed", provider_ref="")
-    before = len(connected.calls)
-    assert staff(client, "delete", f"/platform/numbers/{N2}?confirm={QN2}").status_code == 204 and len(connected.calls) == before
+    connected.numbers.pop(N2, None)
+    writes = len(connected.writes)
+    assert staff(client, "delete", f"/platform/numbers/{N2}?confirm={QN2}").status_code == 204 and len(connected.writes) == writes      # not there: nothing to give back
+
+
+def test_a_failed_order_that_telnyx_finished_after_all_is_given_back_at_telnyx_too(client, world, connected):
+    """December audit VOX-A-8: the row was removed here, and the monthly charge went on."""
+    account = make_number(connected, N, state="failed", provider_ref="")
+    assert N in connected.numbers
+    connected.numbers[N]["connection_id"] = "somebody-elses"
+    r = staff(client, "delete", f"/platform/numbers/{N}?confirm={QN}")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "on_other_connection" and row() is not None and N in connected.numbers
+    connected.numbers[N]["connection_id"] = ""
+    assert staff(client, "delete", f"/platform/numbers/{N}?confirm={QN}").status_code == 204 and row() is None and N not in connected.numbers
 
 
 def test_a_number_still_being_ordered_is_not_given_back(client, world, connected):

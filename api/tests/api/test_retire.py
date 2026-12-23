@@ -18,7 +18,7 @@ from sqlalchemy import select, text
 from app import crypto, manage
 from app.db import SystemSession
 from app.gdms.client import GdmsClient
-from app.models import AuditLog, EngineSecret, Enrollment, GdmsSipAccount, PasswordRotation, Phone
+from app.models import AuditLog, EngineSecret, Enrollment, GdmsSipAccount, GdmsSite, PasswordRotation, Phone
 from app.phones import enroll, operator, retire, rules
 from app.routes import phones as phone_routes
 from tests.api.conftest import auth
@@ -862,6 +862,26 @@ def test_a_device_gdms_already_had_is_not_reset_when_it_is_removed(client, world
     assert "task/add" not in ops(gdms) and not gdms.was_reset(MAC) and engine_password(eng) == old
     r = card(client, base, pid)["enrollment"]["result"]
     assert r["reset"]["code"] == "not_reset" and "did not add this phone" in r["reset"]["text"] and r["credential"]["code"] == "not_enrolled"
+
+
+def test_a_phone_in_gdms_is_not_claimed_by_its_mac_address_alone_nor_out_of_another_customers_site(client, world, ada, gdms):
+    """December audit VOX-A-6: a phone in Photon's GDMS account without a PhotonVox record could be claimed by anyone who knew its MAC address."""
+    base = f"/tenants/{world.a}"
+    forget(ada)
+    lines = json.dumps(gdms.devices[BARE].get("lines"), default=str)
+    r = add(client, base, site=world.a1, sn="20EYZK0J00000000", kind="user", user="u-ada-front")
+    got = card(client, base, r.json()["id"])
+    assert (got["state"], got["error_code"]) == ("failed", "in_gdms") and "contact Photon" in got["error"]
+    assert client.post(f"{base}/phones/{r.json()['id']}/retry", headers=auth("tech")).status_code == 202            # asked again: refused again
+    assert card(client, base, r.json()["id"])["error_code"] == "in_gdms"
+    assert json.dumps(gdms.devices[BARE].get("lines"), default=str) == lines                                       # nothing was put on the phone
+    forget(r.json()["id"])
+    # the right serial number, but the phone sits in another customer's GDMS site
+    with SystemSession() as s:
+        s.add(GdmsSite(tenant_id=uuid.UUID(world.b), connection_id=uuid.uuid4(), gdms_site_id=gdms.devices[BARE]["siteId"], name="Birch Co"))
+        s.commit()
+    r = add(client, base, site=world.a1, kind="user", user="u-ada-front")
+    assert card(client, base, r.json()["id"])["error_code"] == "in_gdms"
 
 
 def test_a_later_try_for_a_phone_that_was_already_in_gdms_is_still_not_ours(client, world, ada, gdms):

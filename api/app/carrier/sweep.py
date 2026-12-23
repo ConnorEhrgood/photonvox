@@ -28,6 +28,7 @@ from app.models import CarrierConnection, HeldNumber, utcnow
 log = logging.getLogger("photonvox.carrier")
 BATCH = 50
 RECHECK_EVERY = timedelta(hours=1)
+LATE_FOR = timedelta(days=1)          # how long an order given up on is still looked for on the account
 PASS_LIMIT_S = 45.0                                      # a pass is over after this long, whatever is left waits for the next one
 CALL_TIMEOUT_S = 8.0                                     # one call to Telnyx, never retried inside the pass
 DOWN_PAUSE = timedelta(minutes=5)                        # after Telnyx did not answer, no pass asks again for this long
@@ -53,8 +54,10 @@ def _due(db: Session, now: datetime) -> list:
                                                      or_(HeldNumber.checked_at.is_(None), HeldNumber.checked_at < now - RECHECK_EVERY))
                             .order_by(HeldNumber.e911_at.nulls_first()).limit(room)).scalars().all() if room > 0 else []
     room -= len(registered)
-    # A number marked failed that Telnyx has (a provider id): read again every hour, so a bad read or a fixed problem heals by itself.
-    failed = db.execute(select(HeldNumber).where(HeldNumber.carrier == service.PROVIDER, HeldNumber.provider_ref != "", HeldNumber.state.in_(("active", "failed")),
+    # A number marked failed that Telnyx has (a provider id): read again every hour, so a bad read or a fixed problem heals by itself. So is an order
+    # given up on, for LATE_FOR: Telnyx may finish it (and bill it) after we stopped waiting.
+    failed = db.execute(select(HeldNumber).where(HeldNumber.carrier == service.PROVIDER, HeldNumber.state.in_(("active", "failed")),
+                                                 or_(HeldNumber.provider_ref != "", HeldNumber.ordered_at > now - LATE_FOR),
                                                  or_(HeldNumber.state == "failed", HeldNumber.e911_status == "failed"),
                                                  or_(HeldNumber.checked_at.is_(None), HeldNumber.checked_at < now - RECHECK_EVERY))
                         .order_by(HeldNumber.checked_at.nulls_first()).limit(room)).scalars().all() if room > 0 else []

@@ -20,8 +20,9 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   The gate is for what is about to be published only (never the drift check, never the put-back). The other way round: a phone system WITHOUT the override
   may not use a Telnyx number as a caller ID, 911 number or direct number (`caller_id_other_carrier`).
 - **The worker** (`app/carrier/sweep.py`, every minute) finishes orders and registrations left waiting, reads each registered number once an hour (a lost
-  registration is audited `number.e911_lost`, and only when two reads in a row say so), reads a number marked failed once an hour so it heals (audited), and fails
-  what waited 30 minutes. It never orders, releases or registers; it may set the connection of a number whose order completed. Its client asks each call once
+  registration is audited `number.e911_lost`, and only when two reads in a row say so), reads a number marked failed once an hour so it heals (audited; for a day also an order it
+  gave up on, since Telnyx may finish and bill it later), and fails what waited 30 minutes. Giving a failed order back asks the account first, and gives the
+  number back at Telnyx too when it is there. It never orders, releases or registers; it may set the connection of a number whose order completed. Its client asks each call once
   (no retry inside a pass, 8 s a call) and starts no call after the pass's 45 seconds. A pass stops at the first answer that says Telnyx is down or the key
   refused; after "not answering" the next passes do nothing for 5 minutes. While the connection holds the refused-key sentence the pass makes one call at most
   every 5 minutes, a `GET /balance` with the key itself: when Telnyx accepts it the sentence is cleared and the pass goes on (`carrier-set` or Check clears it too).

@@ -65,6 +65,28 @@ def test_an_order_telnyx_failed_is_failed_by_the_sweep(client, world, connected)
     assert run() == 1 and row().state == "failed" and row().tenant_id is None
 
 
+def test_an_order_telnyx_finishes_after_it_was_given_up_on_is_found_within_a_day(client, world, connected):
+    """December audit VOX-A-8: a failed row was read again only when it had an id, so a late number was billed and shown as failed."""
+    connected.offer(N)
+    connected.order_pending_reads = 10_000
+    client.post("/platform/numbers/order", headers=auth("staff"), json={"number": N, "expect_monthly_cents": 100, "expect_upfront_cents": 100})
+    t0 = utcnow()
+    assert run(now=t0 + timedelta(minutes=31)) == 1 and row().state == "failed" and row().provider_ref == ""
+    assert run(now=t0 + timedelta(minutes=32)) == 0 and row().state == "failed"                             # looked for once an hour, not every minute
+    calls = len(connected.calls)
+    assert run(now=t0 + timedelta(minutes=33)) == 0 and len(connected.calls) == calls
+    connected.order_pending_reads = 0
+    connected.put_number(N)                                                                                    # Telnyx finished it on its own side
+    assert run(now=t0 + timedelta(hours=2)) == 1
+    n = row()
+    assert (n.state, n.state_detail, n.tenant_id, n.provider_ref) == ("active", "", None, connected.numbers[N]["id"])
+    with SystemSession() as s:                                                                               # a day later nobody looks any more
+        s.get(HeldNumber, N).state, s.get(HeldNumber, N).provider_ref = "failed", ""
+        s.commit()
+    calls = len(connected.calls)
+    assert run(now=t0 + timedelta(hours=25)) == 0 and len(connected.calls) == calls
+
+
 def test_an_order_that_does_not_finish_in_half_an_hour_is_failed_in_words(client, world, connected):
     connected.offer(N)
     connected.order_pending_reads = 10_000
