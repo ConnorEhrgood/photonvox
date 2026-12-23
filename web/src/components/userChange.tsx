@@ -54,7 +54,7 @@ export type View =
   | { kind: 'asking'; others: Others | null; hand: string | null; again: boolean }
   | { kind: 'working'; step: string; offline: boolean }
   | { kind: 'done'; tests: string }
-  | { kind: 'failed'; reason: string; outcome: Outcome }
+  | { kind: 'failed'; reason: string; outcome: Outcome; told: boolean }
   | { kind: 'kept'; text: string; overview: boolean; retry: boolean }
   | { kind: 'lost' }
   | { kind: 'nothing' }
@@ -75,7 +75,8 @@ export function reasonOf(error: string): string {
     const [, n, of, kind, number] = checks
     return `${n} of ${of} test calls did not ring where they should; the first was ${kind === 'inbound' ? 'a call in to' : `the ${kind} call to`} ${phone(number)}.`
   }
-  t = t.replace(/^(publish failed|not publishable|not published):\s*/i, '').replace(/\s*\(Photon has been told\)\.?$/, '. Photon has been told').replace(/\bthe engine\b/g, 'the phone system')
+  t = t.replace(/^(publish failed|not publishable|not published):\s*/i, '').replace(/\s*\(Photon has been told\)\.?$/, '. Photon has been told')
+    .replace(/\s*\(contact Photon\)\.?$/, '. Contact Photon').replace(/\bthe engine\b/g, 'the phone system')
   if (!t) return ''
   return `${t[0].toUpperCase()}${t.slice(1)}`.replace(/\.?$/, '.')
 }
@@ -210,7 +211,7 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
     else if (!version) view = { kind: 'working', step: 'Waiting to hear how it went.', offline }
     else if (version.state === 'queued') view = { kind: 'working', step: 'Waiting its turn to go to the phones.', offline }
     else if (version.state === 'publishing') view = { kind: 'working', step: 'Sending it to the phones and checking it with test calls. This takes a minute or so.', offline }
-    else if (version.state === 'failed') view = { kind: 'failed', reason: reasonOf(version.error), outcome: outcomeOf(version.error) }
+    else if (version.state === 'failed') view = { kind: 'failed', reason: reasonOf(version.error), outcome: outcomeOf(version.error), told: version.error.includes('Photon has been told') }
     else view = { kind: 'done', tests: version.checks.total ? `${version.checks.passed} of ${version.checks.total} test calls passed.` : '' }
   }
   const going = view?.kind === 'working'
@@ -293,7 +294,7 @@ export function ChangeStatus({ uc, variant, overview, onDone }: { uc: UserChange
     actions = <button className="ph-btn ph-btn-ghost" onClick={onDone}>Done</button>
   } else if (view.kind === 'failed') {
     head = <><StatusBadge tone="error">{view.outcome === 'back' ? 'Not on the phones' : 'Not finished'}</StatusBadge> {view.outcome === 'back' ? 'It didn’t go through; the phones are as they were.'
-      : view.outcome === 'stuck' ? 'It didn’t go through, and putting the phones back may not have worked. Photon has been told.'
+      : view.outcome === 'stuck' ? `It didn’t go through, and putting the phones back may not have worked. PhotonVox tries again by itself. ${view.told ? 'Photon has been told.' : 'Contact Photon.'}`
       : 'It may not have gone through, and the phones may hold part of it.'}</>
     body = <>
       {view.reason && <p>{view.reason}</p>}

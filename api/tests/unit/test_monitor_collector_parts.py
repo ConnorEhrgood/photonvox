@@ -19,7 +19,7 @@ from app.config import settings
 from app.document.model import PhoneSystem as Document
 from app.engine.agent import AgentError, AgentTimeout, NoAgentError
 from app.engine.upstreams import gateway_uuid
-from app.models import MonitorState, PbxInstance
+from app.models import MonitorState, SyncState, PbxInstance
 from app.monitor import collector, providers, rules, usage, watchdog
 from app.monitor.classify import MonitorSettings
 from app.monitor.rules import Endpoint, EndpointSpec, GatewayState, InstanceState, Snapshot, System
@@ -403,10 +403,11 @@ def test_door_stations_and_extensions_are_phones_and_desk_and_app_wait_for_their
 # ---- the worker's watchdog ----
 
 class DB:
-    def __init__(self, last=None, engines=()):
+    def __init__(self, last=None, engines=(), copy=SyncState(id=1, last_ok_at=NOW + timedelta(days=30))):
         self.row = MonitorState(id=1, last_cycle_at=last) if last is not None else None
         self.engines = list(engines)                     # (id, name, collected_at) of the active and standby instances
-    def get(self, _model, _id): return self.row
+        self.copy = copy                                 # the directory copy's state: up to date unless a test says otherwise
+    def get(self, model, _id): return self.copy if model is SyncState else self.row
     def execute(self, _stmt): return self
     def all(self): return self.engines
 
@@ -473,6 +474,31 @@ def test_the_watchdog_tells_staff_of_engines_the_monitor_no_longer_completes(mon
     assert [x[1] for x in sent[-2:]] == [watchdog.RESUMED, watchdog.ENGINES_BACK]
     assert sent[-1][2] == "PhotonVox's monitor is completing its rounds of every engine again (engine-a, engine-b, engine-c)."
     assert look(122, [(a, "engine-a", ago(122, 0)), (b, "engine-b", ago(122, 0))]) is None
+
+
+def test_the_watchdog_tells_staff_when_the_directory_copy_stops(monkeypatch):
+    """December audit VOX-A-4: a pull that failed every time left removed people their access, and only a staff page said so."""
+    monkeypatch.setattr(settings, "ops_alert_email", "ops@photon.test")
+    sent: List[tuple] = []
+    state: Dict[str, Any] = {}
+
+    def look(minutes, ok=None, error=None, row=True):
+        t = NOW + timedelta(minutes=minutes)
+        copy = SyncState(id=1, last_ok_at=NOW + timedelta(minutes=ok) if ok is not None else None, last_error=error) if row else None
+        return watchdog.check(DB(t, [], copy), state, t, lambda *a: sent.append(a))
+    assert look(0, ok=-3000) is None                                     # the worker was down for two days: it pulls within its first pass
+    assert look(14, ok=-3000, error="DirectoryError: 401 for https://directory.test") is None
+    assert look(15, ok=-3000, error="DirectoryError: 401 for https://directory.test") == "copy"
+    assert sent[-1][:2] == ("ops@photon.test", watchdog.COPY)
+    assert "a person removed there keeps their access here" in sent[-1][2] and "failed with: DirectoryError." in sent[-1][2]
+    assert "https://directory.test" not in sent[-1][2]                      # the kind of failure only: the whole of it is on Platform
+    assert look(30, ok=-3000) is None and look(75, ok=-3000) == "copy"      # hourly while it lasts
+    assert look(80, ok=79) == "copy back" and sent[-1][1] == watchdog.COPY_BACK and "16:19 UTC" in sent[-1][2]
+    assert look(93, ok=79) is None and look(94, ok=79) == "copy"
+    state.clear()
+    assert look(200, row=False) is None and look(215, row=False) == "copy" and "nothing was recorded" in sent[-1][2]        # never pulled at all
+    monkeypatch.setattr(settings, "directory_url", "")
+    assert look(400, row=False) is None                                     # no directory configured: no copy to watch
 
 
 def test_an_engine_back_in_the_monitors_roles_is_given_its_time_again():

@@ -691,12 +691,11 @@ def test_the_watchdog_sends_its_email_when_the_monitor_stops(office, monkeypatch
 def test_the_worker_looks_at_the_monitor_once_a_minute(monkeypatch):
     looks = []
     monkeypatch.setattr(worker.watchdog, "check", lambda db, state, now: looks.append(now))
-    monkeypatch.setattr(worker, "engine_jobs", lambda *a, **k: None)
     monkeypatch.setattr(worker, "get_directory", lambda: None)
     state, t = {}, [1000.0]
     for advance in (0, 15, 30, 15, 59, 1):
         t[0] += advance
-        worker.tick(state, lambda: t[0])
+        worker.access_jobs(state, t[0])
     assert len(looks) == 3                       # at 1000, 1060 and 1120
 
 

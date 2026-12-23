@@ -28,6 +28,7 @@ from app.db import engine, owner_engine, system_engine
 
 # What each migration adds: its tables, its columns on tables older than it, and its functions.
 ADDED = {
+    "0027": (set(), {("phone_system", "put_back")}, set()),
     "0026": (set(), set(), set()),
     "0025": (set(), {("phone", c) for c in ("paging_allow", "paging_pushed_at", "paging_push_state", "paging_push_detail")}, set()),
     "0024": ({"carrier_connection", "phone_system_carrier"},
@@ -55,6 +56,8 @@ ADDED = {
 CHANGED = {"0023": {("app_device", "ck_app_device_wake")},
            # 0026 allows two more problem kinds (carrier_key_refused, e911_lost).
            "0026": {("problem", "ck_problem_kind")},
+           # 0027 allows one more (change_stuck), and lets vox_system read the revision (/readyz).
+           "0027": {("problem", "ck_problem_kind"), ("alembic_version", "vox_system")},
            # 0024 added three checks on held_number (the downgrade drops them): not a widened rule, so they are listed to be left out of the comparison.
            "0024": {("held_number", "ck_held_number_state"), ("held_number", "ck_held_number_e911_status"), ("held_number", "ck_held_number_e911_provider")}}
 # Numbers held by work on other branches (STEP5-PLAN §7; the BUILD-LOG): A1's 0012-0014 (Step 4's 0017 and Step 5's 0015 and 0016 have
@@ -145,7 +148,7 @@ def test_a_merged_revision_still_follows_the_one_it_followed():
     assert {rev: follows.get(rev) for rev in MERGED} == MERGED
 
 
-@pytest.mark.parametrize("undo", ["0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
+@pytest.mark.parametrize("undo", ["0027", "0026", "0025", "0024", "0023", "0022", "0021", "0020", "0019", "0018", "0016", "0015", "0017", "0011"])
 def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brings_back_the_same_schema(undo, monkeypatch):
     """Undo `undo` and every revision after it in the chain (in chain order, not by number)."""
     monkeypatch.setenv("PGOPTIONS", "-c lock_timeout=20s")       # a connection some test left open fails this test, never hangs the suite
@@ -174,7 +177,8 @@ def test_downgrading_undoes_exactly_what_each_migration_added_and_upgrading_brin
             assert {r for r in rows if (r[0], r[1]) not in changed} == kept, kind
         old = {r[1]: r[2] for r in down["constraints"] if (r[0], r[1]) in changed}
         assert all("none" in d and "fcm" not in d for n, d in old.items() if n == "ck_app_device_wake"), old               # the old rule is back: `wake in ('none')`
-        assert all("e911_lost" not in d and "carrier_key_refused" not in d and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all("change_stuck" not in d and "fraud_breaker" in d for n, d in old.items() if n == "ck_problem_kind"), old
+        assert all(("e911_lost" in d and "carrier_key_refused" in d) is (undo == "0027") for n, d in old.items() if n == "ck_problem_kind"), old
         assert not {c for c in changed if c[0] == "held_number"} & {(r[0], r[1]) for r in down["constraints"]}      # 0024's checks are gone
     finally:
         command.upgrade(_cfg(), "head")

@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
+from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine.service import serves_apps
@@ -63,7 +64,7 @@ def client_for(instance: PbxInstance, make: Make = HttpGateway) -> Any:
         return make(instance.gateway["admin_url"], crypto.unseal(instance.gateway_secret_sealed))
     except Exception as e:  # noqa: BLE001 - a bad stored URL or a secret sealed under a key no longer held
         log.warning("gateway of instance %s: its settings could not be used: %s", instance.name, type(e).__name__)
-        raise GatewayError("the gateway's settings could not be used (Photon has been told)") from e
+        raise GatewayError(f"the gateway's settings could not be used ({settings.photon_told})") from e
 
 
 def _eligible(ps: Optional[PhoneSystem], instance: Optional[PbxInstance]) -> bool:
@@ -398,7 +399,7 @@ def sweep(s: Session, make: Make = HttpGateway, now: Optional[datetime] = None) 
         except Exception:  # noqa: BLE001 - one instance's trouble never stops the others' sweep
             log.exception("the gateway sweep of %s failed", name)
             s.rollback()
-            out.append({"instance": name, "error": "the sweep failed (Photon has been told)"})
+            out.append({"instance": name, "error": "the sweep failed (the worker's log says why)"})
     return out
 
 

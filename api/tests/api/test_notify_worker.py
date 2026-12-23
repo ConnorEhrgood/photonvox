@@ -1,9 +1,10 @@
 """The directory's notice endpoint, the worker's loop, and the start-up guard."""
 import json
+import threading
 import time
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import deps, worker
 from app.db import engine, owner_engine
@@ -89,7 +90,7 @@ def tick(fake, monkeypatch):
     clock, state = Clock(), {}
     def run(advance=0.0):
         clock.t += advance
-        worker.tick(state, clock)
+        worker.access_jobs(state, clock())
     return run
 
 
@@ -133,7 +134,7 @@ def test_a_directory_that_is_down_does_not_stop_the_worker(fake, db, tick):
 
 def test_with_no_directory_the_worker_idles(monkeypatch):
     monkeypatch.setattr(worker, "get_directory", lambda: None)
-    worker.tick({}, Clock())
+    worker.access_jobs({}, 1000.0)
 
 
 def test_a_job_that_raises_is_logged_and_swallowed():
@@ -142,27 +143,96 @@ def test_a_job_that_raises_is_logged_and_swallowed():
     assert worker.run_job("fine job", lambda db: 7) == 7
 
 
-def test_main_beats_a_heart_and_survives_a_tick_that_fails(monkeypatch, tmp_path):
-    beats = tmp_path / "worker.ok"
-    monkeypatch.setattr(worker, "HEARTBEAT_FILE", str(beats))
-    calls = []
+class Ended(BaseException):
+    """What os._exit is in these tests."""
+
+
+def run_main(monkeypatch, looks, look, engines=lambda state, now: None, access=lambda state, now: None):
+    """worker.main with these jobs, `look()` called where the main thread would wait, ended after `looks` of them."""
+    monkeypatch.setattr(worker, "LOOPS", {"engines": engines, "access": access})
+    monkeypatch.setattr(worker, "TICK_S", 0.01)
+    seen = []
+
+    def end(code):
+        raise Ended(code)
+    monkeypatch.setattr(worker.os, "_exit", end)
+    real = time.sleep
+
     def fake_sleep(s):
-        calls.append(s)
-        if len(calls) == 2:
+        if threading.current_thread() is not threading.main_thread():
+            return real(s)
+        seen.append(s)
+        real(0.05)
+        look(len(seen))
+        if len(seen) == looks:
             raise KeyboardInterrupt
     monkeypatch.setattr(worker.time, "sleep", fake_sleep)
-    monkeypatch.setattr(worker, "tick", lambda state: None)
-    with pytest.raises(KeyboardInterrupt):
+    try:
         worker.main()
-    assert beats.exists() and calls == [worker.TICK_S, worker.TICK_S]
+    finally:
+        monkeypatch.setattr(worker.time, "sleep", real)
 
 
-def test_a_heartbeat_file_that_cannot_be_written_is_logged_not_fatal(monkeypatch, tmp_path):
+def test_main_beats_a_heart_while_both_loops_pass(monkeypatch, tmp_path):
+    beats = tmp_path / "worker.ok"
+    monkeypatch.setattr(worker, "HEARTBEAT_FILE", str(beats))
+    passes = {"engines": 0, "access": 0}
+
+    def count(name):
+        def jobs(state, now):
+            passes[name] += 1
+        return jobs
+    with pytest.raises(KeyboardInterrupt):
+        run_main(monkeypatch, 3, lambda n: None, count("engines"), count("access"))
+    assert beats.exists() and passes["engines"] >= 2 and passes["access"] >= 2
+    assert not [t for t in threading.enumerate() if t.name in worker.LOOPS and (t.join(5) or t.is_alive())]            # they end with it
+
+
+def test_an_engine_that_hangs_holds_the_engines_loop_only_and_the_heart_stops(monkeypatch, tmp_path):
+    """December audit VOX-A-5: one loop did everything in turn, so a publish that hung held the sign-outs and the directory copy behind it."""
+    beats = tmp_path / "worker.ok"
+    monkeypatch.setattr(worker, "HEARTBEAT_FILE", str(beats))
+    monkeypatch.setattr(worker, "FRESH_S", 0.1)
+    go, passes = threading.Event(), []
+
+    def hang(state, now):
+        worker.run_job("publish", lambda db: go.wait(20))
+
+    def look(n):
+        if n == 4:
+            beats.unlink(missing_ok=True)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run_main(monkeypatch, 8, look, hang, lambda state, now: passes.append(now))
+        assert len(passes) >= 5 and not beats.exists()               # the container's health check says so
+    finally:
+        go.set()
+
+
+def test_a_job_past_its_loops_limit_ends_the_process_and_so_does_a_loop_that_died(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(worker, "HEARTBEAT_FILE", str(tmp_path / "worker.ok"))
+    monkeypatch.setattr(worker, "LIMIT_S", {"engines": 0.15, "access": 100.0})
+    go = threading.Event()
+    try:
+        with pytest.raises(Ended):
+            run_main(monkeypatch, 50, lambda n: None, lambda state, now: worker.run_job("publish", lambda db: go.wait(20)))
+        assert "publish has run for 0 s in the engines loop: ending the worker" in caplog.text
+    finally:
+        go.set()
+
+    def die(state, now):
+        raise SystemExit
+    caplog.clear()
+    with pytest.raises(Ended):
+        run_main(monkeypatch, 50, lambda n: None, access=die)
+    assert "the access loop has stopped: ending the worker" in caplog.text
+
+
+def test_a_heartbeat_file_that_cannot_be_written_is_logged_not_fatal(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(worker, "HEARTBEAT_FILE", str(tmp_path / "no" / "such" / "dir" / "ok"))
-    monkeypatch.setattr(worker, "tick", lambda state: None)
-    monkeypatch.setattr(worker.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
-        worker.main()
+        run_main(monkeypatch, 3, lambda n: None)
+    assert "could not write the heartbeat file" in caplog.text
 
 
 # ---- the app itself ----
@@ -224,5 +294,29 @@ def test_the_worker_refuses_to_start_on_an_unsafe_production_configuration(monke
         worker.main()
 
 
-def test_readiness_needs_the_database(client, monkeypatch):
-    assert client.get("/readyz").json() == {"ok": True}
+def test_readiness_needs_the_database_at_this_builds_migration_and_says_how_old_the_directory_copy_is(client, fake, db):
+    """December audit VOX-A-9 (a deploy whose migration did not run looked ready) and VOX-A-4 (the copy's age)."""
+    from tests.api.conftest import pull
+    r = client.get("/readyz")
+    head = r.json()["expected"]
+    assert r.status_code == 200 and r.json() == {"ok": True, "schema": head, "expected": head, "directory": {"ok_age_s": None, "try_age_s": None}}
+    assert pull(fake).ok
+    fake.down = True
+    with db.begin():
+        db.execute(text("update sync_state set last_ok_at = now() - interval '20 minutes', last_pull_at = now() - interval '1 minute'"))
+    ages = client.get("/readyz").json()["directory"]
+    assert 1195 <= ages["ok_age_s"] <= 1300 and 55 <= ages["try_age_s"] <= 160
+    try:
+        for schema, status in (("0026", 503), ("9999", 200)):                          # behind this build; a newer one's
+            with owner_engine.begin() as c:
+                c.execute(text("update alembic_version set version_num = :v"), {"v": schema})
+            r = client.get("/readyz")
+            assert (r.status_code, r.json()["ok"], r.json()["schema"], r.json()["expected"]) == (status, status == 200, schema, head)
+        with owner_engine.begin() as c:                                               # a database whose migrations stopped before 0027
+            c.execute(text("revoke select on alembic_version from vox_system"))
+        r = client.get("/readyz")
+        assert r.status_code == 503 and r.json()["schema"] is None
+    finally:
+        with owner_engine.begin() as c:
+            c.execute(text("grant select on alembic_version to vox_system"))
+            c.execute(text("update alembic_version set version_num = :v"), {"v": head})

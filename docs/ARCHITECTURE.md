@@ -199,7 +199,7 @@ the same quality every time.
 | Piece | What it does | Stack |
 |---|---|---|
 | **vox-api** | Directory copy and authorization; customers, phone systems, users, phones, numbers, flows, emergency addresses; the compiler and the engine adapter; GDMS calls; the GDMS push receiver; the Console feed | FastAPI + Postgres 16 |
-| **vox-worker** | Status collection (engines, GDMS), drift checks, the fraud breaker, retries of half-finished enrollments, upstream jobs | same image |
+| **vox-worker** | Two loops: `access` (the directory copy, sign-outs to the gateways, watching the monitor) and `engines` (publishes, GDMS, drift checks, retries of half-finished enrollments, upstream jobs; later the fraud breaker), so an engine that hangs never holds up a sign-out | same image |
 | **vox-web** | The integrator's app (desktop and phone equally first-class, suite §6) with the barcode scanner; the customer admin's small portal | React 19 + Vite + `@photon/ui` |
 | **vox-agent** | On each instance: status, cache flush and reload after a publish, the synthetic test call, the fraud breaker's hang-up | systemd service; successor to `photon-fpbx-shim` |
 | **engine instance** | FusionPBX + FreeSWITCH: calls, voicemail, menus, ring groups | Debian, in an LXC (colo) or a VPS |
@@ -241,10 +241,11 @@ active/active is needed (§16).
   dial plan, or calls drop silently). Every kind of write has a test on a staging instance of the same version, ending in a real SIP call.
 - **Publish is checked**: after writing, vox-agent places a synthetic call through each new inbound route and the 911 route's selection
   (stopping before the call leaves the engine), and PhotonVox shows "Ready" only when they pass. A failed publish restores the previous
-  version of the phone system (PhotonVox keeps every published version).
+  version of the phone system (PhotonVox keeps every published version). If that fails too, the worker tries it again with a growing wait for
+  a day (`phone_system.put_back`, `service.retry_put_backs`), and Photon staff are told (December audit VOX-A-3).
 - **Drift:** the worker compares what FusionPBX holds with `engine_object` hashes every few minutes. A difference (someone edited FusionPBX by
   hand) is shown on the phone system ("changed outside PhotonVox") and replaced by the next publish (decision 5). Objects PhotonVox did not
-  write are left alone and listed.
+  write are left alone and listed. A phone system whose last publish failed is compared too, and keeps saying that it failed.
 - **vox-agent** (one per instance) offers fixed operations only, signed (`X-PhotonVox-Signature: t=…,v1=…`, five minutes' skew, no replays)
   and over mgmtnet: status (version, profiles, gateway states, registrations), cache deletes, gateway rescans, ACL reloads, seeding a new
   domain, the post-publish check's synthetic calls; channels and hanging up a call arrive with monitoring (Step 5). The event socket never
@@ -657,6 +658,7 @@ at `OPS_ALERT_EMAIL`.
 | 911 called; the 911 route down; a 911 address rejected | yes, at once | copied at once |
 | PhotonVox unable to see an engine; a restart that recovers | **never** (phones read "unknown"; customers are never told their phones are down) | yes |
 | Registrations collapsing, or sites of two organizations dropping together (PhotonVox's inferences) | held for the grace, then each site by its own rule in words that blame neither the site nor the engine (STEP5-PLAN WP1, departure (2): for the lead or Connor) | at once |
+| A change that did not go through: a publish or its put-back, a phone's enrollment, pushes to the app's gateway | the page says so | at once |
 | Anything of the demo organization or a simulated engine | shown, never mailed | never mailed |
 
 Acknowledging a problem (with a note), snoozing a site (at most a week) and an engine's maintenance window (staff) hold partners' email,

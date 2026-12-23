@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+import functools
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -11,6 +18,7 @@ from sqlalchemy.exc import DataError
 from app.config import settings
 from app.db import engine, system_engine
 from app.carrier.service import CarrierError
+from app.models import utcnow
 from app.routes import (alerts, carriers, console, dashboard, devices, directory_notify, extensions, integrations, me, monitor, phone_system, phones,
                         platform, summary, tenants)
 
@@ -138,9 +146,31 @@ def healthz():
     return {"ok": True}
 
 
+@functools.lru_cache(maxsize=1)
+def _migrations():
+    """(the newest migration of this build, every one it has): the image carries them (api/Dockerfile)."""
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parent.parent / "alembic"))
+    script = ScriptDirectory.from_config(config)
+    return script.get_current_head(), frozenset(r.revision for r in script.walk_revisions())
+
+
+def _age(t: Optional[datetime]) -> Optional[int]:
+    return int((utcnow() - t).total_seconds()) if t else None
+
+
 @app.get("/readyz")
 def readyz():
-    """Readiness: the database answers and the schema is at the migration this build expects."""
+    """Readiness: the database answers and its schema is at the migration this build expects (December audit VOX-A-9), else 503. A migration this
+    build does not know is a newer deploy's: fine, since migrations only add. And the ages, in seconds, of the directory copy's last good pull and
+    last try (VOX-A-4): the worker tries every five minutes, so a try much older than that says the worker has stopped. They never make it 503."""
     with system_engine.connect() as c:
-        c.execute(text("SELECT 1"))
-    return {"ok": True}
+        # (a database before migration 0027 does not let this login read it, which is an answer too: it is behind)
+        may = c.execute(text("select has_table_privilege('alembic_version', 'select')")).scalar()
+        schema = c.execute(text("select version_num from alembic_version")).scalar() if may else None
+        copy = c.execute(text("select last_ok_at, last_pull_at from sync_state where id = 1")).first()
+    head, known = _migrations()
+    ok = schema == head or (schema is not None and schema not in known)
+    body = {"ok": ok, "schema": schema, "expected": head,
+            "directory": {"ok_age_s": _age(copy.last_ok_at) if copy else None, "try_age_s": _age(copy.last_pull_at) if copy else None}}
+    return body if ok else JSONResponse(body, status_code=503)

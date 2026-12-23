@@ -143,6 +143,14 @@ describe('the overview', () => {
     expect(calls.some((c) => c.path === `${B}/phone-system/versions/1/restore`)).toBe(true)
   })
 
+  it('says when the engine holds something else after a failed publish', async () => {
+    renderApp(<OverviewPage />, { routes: {
+      [`GET ${B}/phone-system`]: PS({ status: 'failed', published_version: 1, drift: { checked_at: 'x', changed: 2, missing: 1, extra: [] } }),
+      [`GET ${B}/phone-system/versions`]: [V(2, 'failed'), V(1, 'ready')], [`GET ${B}/emergency`]: E911,
+    } })
+    expect(await screen.findByRole('status')).toHaveTextContent('What is on the engine is not version 1 (2 changes, 1 removed). Publish again, or go back to version 1. If that fails, contact Photon.')
+  })
+
   it('names the numbers whose 911 address nobody checks with the carrier, with the address PhotonVox has', async () => {
     const at = (id: string, unit: string) => ({ id, site_id: 's1', key: id, status: 'validated' as const, note: '', address: { street: '1 Church St', unit, city: 'Hickory', state: 'PA', zip: '15340' } })
     const page = (not_checked: object[]) => renderApp(<OverviewPage />, { routes: {

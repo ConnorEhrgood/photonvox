@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -14,7 +15,7 @@ from app import crypto, emergency
 from app.config import settings
 from app.db import SystemSession
 from app.engine import fusionpbx, service
-from app.models import CarrierRequest, EmergencyNumber, EngineObject, EngineSecret, PhoneSystem, PhoneSystemVersion
+from app.models import AuditLog, CarrierRequest, EmergencyNumber, EngineObject, EngineSecret, PhoneSystem, PhoneSystemVersion
 from tests.api import fpbx
 from tests.api.conftest import auth
 
@@ -470,6 +471,62 @@ def test_if_putting_the_previous_version_back_fails_too_it_says_so(client, world
     assert v["state"] == "failed" and "putting the previous version back failed too" in v["error"]
 
 
+def test_a_put_back_that_failed_is_tried_again_with_a_growing_wait_until_it_works(client, world, built, connect, agent, eng):
+    """December audit VOX-A-3: nothing tried again, so the engine kept half a version until someone published."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["users"]["u-ben-office"]["name"] = "Ben Renamed"
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = agent.calls.count("cache") + 1            # the publish's clear goes, every one after it fails
+    run(connect)
+    due = ps_row(world).put_back
+    t0 = datetime.fromisoformat(due["since"])
+    assert due["version"] == 2 and due["tries"] == 0 and datetime.fromisoformat(due["next_at"]) - t0 < timedelta(seconds=61)
+
+    def retry(seconds):
+        with SystemSession() as s:
+            return service.retry_put_backs(s, connect, t0 + timedelta(seconds=seconds))
+    before = len(agent.calls)
+    assert retry(30) == 0 and len(agent.calls) == before                 # not yet
+    assert retry(70) == 0 and ps_row(world).put_back["tries"] == 1        # tried: the engine still fails; the next in two minutes
+    assert retry(180) == 0 and ps_row(world).put_back["tries"] == 1
+    assert retry(200) == 0 and ps_row(world).put_back["tries"] == 2
+    agent.fail_cache_after = None
+    assert retry(200 + 230) == 0 and retry(200 + 250) == 1
+    ps = ps_row(world)
+    assert ps.put_back is None and ps.status == "failed" and ps.published_version == 1
+    v2 = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v2["error"].endswith("; version 1 restored") and "failed too" not in v2["error"]
+    with eng.connect() as c:
+        assert c.execute(text("select effective_caller_id_name from v_extensions where extension = '101'")).scalar() == "Ben Office"
+    with SystemSession() as s:
+        assert [a.detail["restored"] for a in s.execute(select(AuditLog).where(AuditLog.action == "phone_system.put_back")).scalars()] == ["version 1 restored"]
+        assert service.check_drift(s, s.get(PhoneSystem, ps.id), connect)["changed"] == []
+    assert retry(10_000) == 0
+
+
+def test_a_put_back_stops_after_a_day_and_gives_way_to_a_newer_version(client, world, built, connect, agent):
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = 1
+    run(connect)                                                          # a first publish: nothing before it, so what it wrote is to be removed
+    t0 = datetime.fromisoformat(ps_row(world).put_back["since"])
+    agent.answers.clear()
+    agent.fail_cache_after = None
+    calls = len(agent.calls)
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(days=1, seconds=1)) == 0 and len(agent.calls) == calls
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))    # queued: its publish settles it, and says so
+    with SystemSession() as s:
+        assert service.retry_put_backs(s, connect, t0 + timedelta(hours=1)) == 0 and len(agent.calls) == calls
+    run(connect)
+    ps = ps_row(world)
+    assert ps.status == "ready" and ps.put_back is None
+
+
 def test_an_organization_without_a_phone_system_is_told_so(client, world):
     r = client.get(f"/tenants/{world.b}/phone-system", headers=auth("b-owner"))
     assert r.status_code == 404 and r.json()["detail"]["code"] == "no_phone_system"
@@ -481,6 +538,33 @@ def test_the_worker_publishes_queued_versions(client, world, built, connect):
     state = {}
     worker.engine_jobs(state, 0.0, connect)
     assert ps_row(world).status == "ready" and "drift" in state
+
+
+def test_the_worker_tries_a_put_back_again(client, world, built, connect, agent):
+    from app import worker
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    agent.answers["19005550100"] = None
+    agent.fail_cache_after = 1
+    worker.engine_jobs({}, 0.0, connect)
+    assert ps_row(world).put_back["tries"] == 0
+    agent.fail_cache_after = None
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        ps.put_back = {**ps.put_back, "next_at": ps.put_back["since"]}
+        s.commit()
+    worker.engine_jobs({}, 0.0, connect)
+    assert ps_row(world).put_back is None
+
+
+def test_a_failures_sentence_says_photon_was_told_only_when_it_is(monkeypatch):
+    """December audit VOX-A-3: customers read "Photon has been told" while alerts were off and nobody was."""
+    from app.gdms import errors
+    for mode, address, words in (("off", "ops@photon.test", "contact Photon"), ("staff", "", "contact Photon"), ("staff", "ops@photon.test", "Photon has been told"),
+                                 ("on", "ops@photon.test", "Photon has been told")):
+        monkeypatch.setattr(settings, "monitor_alerts", mode)
+        monkeypatch.setattr(settings, "ops_alert_email", address)
+        assert service._plain(RuntimeError("x")) == f"publish failed: the engine did not take the change ({words})"
+        assert errors.plain(1) == f"GDMS refused the change ({words})." and errors.plain(40003) == f"GDMS refused PhotonVox's signature ({words})."
 
 
 def test_an_instance_is_reached_through_its_sealed_login_and_its_agent(client, world, built):
@@ -514,6 +598,24 @@ def test_drift_on_a_failed_phone_system_is_recorded_without_changing_its_state(c
         s.commit()
         got = service.check_drift(s, s.get(PhoneSystem, ps.id), connect)
     assert got["changed"] == [] and ps_row(world).status == "failed"
+
+
+def test_a_phone_system_whose_last_publish_failed_is_still_checked_for_hand_edits(client, world, built, connect, agent, eng):
+    """December audit VOX-A-3: the check looked at "ready" and "changed" only, so an edit by hand after a failed publish went unseen."""
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    with SystemSession() as s:
+        assert service.check_all_drift(s, connect) == 0                   # nothing published yet: nothing to compare with
+    run(connect)
+    agent.answers["19005550100"] = None
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    assert ps_row(world).status == "failed" and ps_row(world).drift == {}
+    with eng.begin() as c:
+        c.execute(text("update v_extensions set emergency_caller_id_number = '+17245559999' where extension = '100'"))
+    with SystemSession() as s:
+        assert service.check_all_drift(s, connect) == 1
+    got = client.get(f"{built}/phone-system", headers=auth("tech")).json()
+    assert got["status"] == "failed" and got["drift"]["changed"] == 1
 
 
 def test_a_customers_call_flows_can_be_cloned_by_someone_who_sees_both(client, world, built):
@@ -920,7 +1022,7 @@ def test_numbers_and_carrier_requests_are_shown_only_for_the_sites_a_person_view
     main = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-admin-s1")).json()
     assert [n["number"] for n in main["numbers"]] == [MAIN] and [i["number"] for i in main["requests"][0]["items"]] == [MAIN]
     annex = client.get(f"/tenants/{world.a}/emergency", headers=auth("a-admin-s2")).json()
-    assert annex == {"locations": [], "numbers": [], "requests": []}
+    assert annex == {"locations": [], "numbers": [], "requests": [], "not_checked": []}
 
 
 def test_a_version_left_publishing_by_a_stopped_process_is_recovered(client, world, built, connect):

@@ -21,7 +21,7 @@ import httpx
 import pytest
 from sqlalchemy import select, text
 
-from app import crypto, manage, worker
+from app import crypto, manage, sync as directory_sync, worker
 from app.config import settings
 from app.db import SystemSession
 from app.engine import service
@@ -168,7 +168,7 @@ def test_a_failed_push_stays_due_with_a_plain_sentence_and_the_worker_sends_it(c
     ready.gw.fail_next = [500]
     assert push_due(gateways) == 1
     assert row(ready.ps_id).error == "the gateway refused it (HTTP 500): the fake gateway was told to fail"
-    worker.engine_jobs({}, 0.0, make=gateways)
+    worker.access_jobs({}, 0.0, make=gateways)
     r = row(ready.ps_id)
     assert r.revision == r.pushed_revision and r.error == "" and ready.gw.active(ready.domain) == {device_id: "u-ada-front"}
     assert push_due(gateways) == 0                                                     # nothing due: nothing sent
@@ -296,10 +296,10 @@ def test_a_wrong_secret_or_unusable_settings_are_recorded_not_raised(client, wor
     assert row(ready.ps_id).error == "the gateway refused it (HTTP 401): the request is not signed, or not signed now"
     set_instance(ready, gateway_secret_sealed="not sealed at all")
     push_due(gateways)
-    assert row(ready.ps_id).error == "the gateway's settings could not be used (Photon has been told)"
+    assert row(ready.ps_id).error == "the gateway's settings could not be used (contact Photon)"
     set_instance(ready, gateway={**GATEWAY, "admin_url": "http://203.0.113.9:8782"}, gateway_secret_sealed=crypto.seal(GATEWAY_SECRET))
     push_due(gateways)
-    assert row(ready.ps_id).error == "the gateway's settings could not be used (Photon has been told)"
+    assert row(ready.ps_id).error == "the gateway's settings could not be used (contact Photon)"
 
 
 def test_only_a_phone_system_on_an_engine_with_a_gateway_and_not_taken_over_is_ever_due(client, world, ready, gateways):
@@ -440,20 +440,32 @@ def test_the_sweep_says_when_a_gateway_holds_domains_vox_api_does_not_place_ther
     assert "holds 1 domain(s) vox-api does not place there" in caplog.text
 
 
-def test_the_worker_pushes_first_every_tick_and_sweeps_every_five_minutes(client, world, ready, gateways, monkeypatch):
+def test_the_worker_pushes_every_tick_sweeps_every_five_minutes_and_pushes_again_after_a_publish(client, world, ready, gateways, monkeypatch):
     calls = []
     monkeypatch.setattr(sync, "push_due", lambda db, make, *a, **k: calls.append("push") or 0)
     monkeypatch.setattr(sync, "sweep", lambda db, make, *a, **k: calls.append("sweep") or [])
     monkeypatch.setattr(worker.service, "publish_queued", lambda db, connect: calls.append("publish") or 1)
+    monkeypatch.setattr(worker, "get_directory", lambda: None)
+    worker.engine_jobs({}, 1000.0, make=gateways)
+    assert calls == ["publish", "push"]
     state = {}
-    worker.engine_jobs(state, 1000.0, make=gateways)
-    assert calls[:3] == ["push", "sweep", "publish"] and calls.count("push") == 2         # and again after it published
-    calls.clear()
-    worker.engine_jobs(state, 1100.0, make=gateways)
-    assert "sweep" not in calls and calls[0] == "push"
-    calls.clear()
-    worker.engine_jobs(state, 1300.0, make=gateways)
-    assert calls[:2] == ["push", "sweep"]
+    for now, did in ((1000.0, ["push", "sweep"]), (1100.0, ["push"]), (1300.0, ["push", "sweep"])):
+        calls.clear()
+        worker.access_jobs(state, now, make=gateways)
+        assert calls == did
+
+
+def test_what_the_directory_took_away_reaches_the_gateways_in_the_same_pass(gateways, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sync, "push_due", lambda db, make, *a, **k: calls.append("push") or 0)
+    monkeypatch.setattr(sync, "sweep", lambda db, make, *a, **k: [])
+    monkeypatch.setattr(worker, "get_directory", lambda: "directory")
+    monkeypatch.setattr(worker.sync, "publish_roles", lambda db, directory: False)
+    for applied in (0, 2):
+        monkeypatch.setattr(worker.sync, "pull", lambda db, directory, now: calls.append("pull") or directory_sync.PullResult(ok=True, applied=applied))
+        calls.clear()
+        worker.access_jobs({}, 1000.0, make=gateways)
+        assert calls == ["push", "pull"] + ["push"] * bool(applied)
 
 
 # ---- operator commands ----
@@ -860,7 +872,7 @@ def test_one_phone_system_that_cannot_be_built_never_holds_the_others_up(client,
     assert push_due(gateways) == 2
     assert ready.gw.snapshot(other.domain_name) is not None and ready.domain not in ready.gw.held
     assert row(ready.ps_id).revision > row(ready.ps_id).pushed_revision and "failed before it reached the gateway" in caplog.text
-    assert sweep(gateways) == [{"instance": "colo-a", "error": "the sweep failed (Photon has been told)"}]
+    assert sweep(gateways) == [{"instance": "colo-a", "error": "the sweep failed (the worker's log says why)"}]
 
 
 def test_no_sip_password_reaches_a_log_line_through_pushes_and_sweeps(client, world, ready, gateways, caplog):

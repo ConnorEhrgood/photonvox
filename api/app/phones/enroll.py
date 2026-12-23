@@ -51,7 +51,7 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -59,9 +59,11 @@ from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.compiler.compile import CompileError, compile_plan
+from app.config import settings
 from app.db import SystemSession
 from app.document.model import PhoneSystem as Document
 from app.engine import passwords, service
+from app.engine.agent import AgentError
 from app.gdms import credentials, errors
 from app.gdms.client import Credentials, GdmsClient
 from app.gdms.errors import GdmsError
@@ -172,7 +174,7 @@ def _node(db: Session, client: GdmsClient, conn: GdmsConnection, tenant_id: uuid
             raise
         gid = _find_site(client.site_list(), name[:64], parent)
         if gid is None:
-            raise StepFailed("gdms_site", "GDMS has a site of that name that PhotonVox cannot find (Photon has been told).")
+            raise StepFailed("gdms_site", f"GDMS has a site of that name that PhotonVox cannot find ({settings.photon_told}).")
     db.add(GdmsSite(tenant_id=tenant_id, connection_id=conn.id, site_id=site_id, gdms_site_id=gid, name=name[:80]))
     db.commit()      # recorded at once: a later failure must not forget what GDMS now holds
     return gid
@@ -279,7 +281,7 @@ def _account(db: Session, client: GdmsClient, conn: GdmsConnection, ps: PhoneSys
                     raise
                 again = _find_account(client, ps, extension)
                 if again is None:
-                    raise StepFailed("gdms_account", "GDMS has this extension's account but PhotonVox cannot find it (Photon has been told).")
+                    raise StepFailed("gdms_account", f"GDMS has this extension's account but PhotonVox cannot find it ({settings.photon_told}).")
                 aid = int(again["id"])
                 client.sip_account_edit(aid, server_id, extension, password, name)
         row = GdmsSipAccount(phone_system_id=ps.id, extension=extension, connection_id=conn.id, tenant_id=ps.tenant_id, gdms_account_id=aid,
@@ -747,8 +749,11 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
     for p in phones:
         if p.extension:
             by_system.setdefault(p.phone_system_id, []).append(p)
+    silent: Set[uuid.UUID] = set()             # engines that did not answer: not asked again this round, so one costs the round one wait
     for ps_id, group in by_system.items():
         ps = db.get(PhoneSystem, ps_id)
+        if ps.instance_id in silent:
+            continue
         try:
             eng, agent = connect(db.get(PbxInstance, ps.instance_id))
             try:
@@ -757,6 +762,8 @@ def refresh_status(db: Session, client_factory: ClientFactory = default_client, 
                 eng.dispose()
         except Exception as err:  # noqa: BLE001 - the engine unreadable: the phone's registration stays as last seen
             log.warning("phone status: the engine of %s did not answer: %s", ps_id, type(err).__name__)
+            if not isinstance(err, AgentError):          # (an AgentError is an answer: a refusal about this phone system)
+                silent.add(ps.instance_id)
             continue
         for p in group:
             seen = any(r.get("extension") == p.extension and "grandstream" in str(r.get("agent", "")).lower() for r in regs)

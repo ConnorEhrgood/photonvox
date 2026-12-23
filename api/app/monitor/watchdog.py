@@ -1,4 +1,5 @@
-"""Nothing watches itself alone (docs/STEP5-PLAN.md decision 9): the worker checks the monitor every minute (CHECK_EVERY_S).
+"""Nothing watches itself alone (docs/STEP5-PLAN.md decision 9): the worker checks the monitor, and its own directory copy, every minute
+(CHECK_EVERY_S).
 
 - **The monitor.** It writes `monitor_state.last_cycle_at` after each pass in which a round stored what the rules decided
   (app/monitor/collector.py). When that is more than STALE_AFTER old, or the monitor has never written it while the worker has been
@@ -10,6 +11,10 @@
   STALE_AFTER old (or, with no row, the worker has seen the engine in that role that long), staff get "engines not monitored" naming them:
   once, again hourly or when another joins them, and "every engine is monitored again" once none is left. Not judged while the monitor
   itself is stopped: its own email says so.
+- **The directory copy** (December audit VOX-A-4). Who may do what is decided from PhotonVox's copy of the PhotonID directory. When a pull has not
+  succeeded for COPY_STALE_AFTER (the directory unreachable, its key refused, or one change the copy cannot take, which holds back every change
+  after it), a person removed there keeps their access here and their phone app stays signed in. Staff get "the directory copy has stopped":
+  once, hourly while it lasts, and "the directory copy is up to date again" after. Not judged where no directory is configured.
 
 What the worker remembers of it (when it last told staff, which engines it has seen) lives in its own state, so a restarted worker tells
 staff once more.
@@ -25,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from app import mail
 from app.config import settings
-from app.models import InstanceHealth, MonitorState, PbxInstance
+from app.models import InstanceHealth, MonitorState, PbxInstance, SyncState
 from app.monitor.collector import ACTIVE_ROLES
 
 log = logging.getLogger("photonvox.monitor.watchdog")
@@ -37,6 +42,9 @@ STOPPED = "PhotonVox: monitoring stopped"
 RESUMED = "PhotonVox: monitoring is running again"
 ENGINES = "PhotonVox: engines not monitored"
 ENGINES_BACK = "PhotonVox: every engine is monitored again"
+COPY_STALE_AFTER = timedelta(minutes=15)          # three missed pulls (settings.directory_pull_every_s, 5 minutes)
+COPY = "PhotonVox: the directory copy has stopped"
+COPY_BACK = "PhotonVox: the directory copy is up to date again"
 
 
 def _when(t: Optional[datetime]) -> str:
@@ -44,13 +52,17 @@ def _when(t: Optional[datetime]) -> str:
 
 
 def check(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender = mail.alert) -> Optional[str]:
-    """One look: what staff were told now ("stopped", "resumed", "engines", "engines back", comma-separated when more than one), else None.
-    `state` is the worker's own (it keeps `monitor_watch_since`, when it began watching, `monitor_told_at`, when it last said "stopped", and
-    the engines' `monitor_engines_seen`, `monitor_engines_told_at` and `monitor_engines_told`)."""
+    """One look: what staff were told now ("stopped", "resumed", "engines", "engines back", "copy", "copy back", comma-separated when more than
+    one), else None. `state` is the worker's own (it keeps `monitor_watch_since`, when it began watching, `monitor_told_at`, when it last said
+    "stopped", the engines' `monitor_engines_seen`, `monitor_engines_told_at` and `monitor_engines_told`, and the copy's `copy_watch_since` and
+    `copy_told_at`)."""
     stale, said = _monitor(db, state, now, send)
     told = [said] if said else []
     if not stale:
         said = _engines(db, state, now, send)
+        told += [said] if said else []
+    if settings.directory_url:
+        said = _copy(db, state, now, send)
         told += [said] if said else []
     return ", ".join(told) or None
 
@@ -117,6 +129,33 @@ def _engines(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sende
         state.pop("monitor_engines_told_at", None)
         state.pop("monitor_engines_told", None)
         return "engines back"
+    return None
+
+
+def _copy(db: Session, state: Dict[str, Any], now: datetime, send: mail.Sender) -> Optional[str]:
+    """How long the directory copy has gone without a pull that succeeded (counted from when this worker began, if later: a worker started after
+    a long stop pulls within its first pass), and what staff were told of it now."""
+    row = db.get(SyncState, 1)
+    last = row.last_ok_at if row is not None else None
+    since = state.setdefault("copy_watch_since", now)
+    told = state.get("copy_told_at")
+    if now - max(last or since, since) >= COPY_STALE_AFTER:
+        if told is not None and now - told < REMIND_EVERY:
+            return None
+        kind = (row.last_error or "").split(":")[0] if row is not None else ""
+        body = (f"PhotonVox last brought its copy of the PhotonID directory up to date at {_when(last)}.\n\n"
+                "Until it does again, nothing changed in PhotonID since then counts in PhotonVox: a person removed there keeps their access here and "
+                "their phone app stays signed in, and new people, sites and organizations do not appear.\n\n"
+                f"The last try failed with: {kind or 'nothing was recorded (the worker may not be pulling at all)'}. Platform shows the whole error; "
+                "the worker's log too (docker compose logs --tail 200 worker). If one change cannot be stored, every change after it waits "
+                "behind it. This email is repeated every hour while it lasts.")
+        _tell(COPY, body, send)
+        state["copy_told_at"] = now
+        return "copy"
+    if told is not None:
+        _tell(COPY_BACK, f"PhotonVox brought its copy of the PhotonID directory up to date at {_when(last)}.", send)
+        state.pop("copy_told_at", None)
+        return "copy back"
     return None
 
 

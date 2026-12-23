@@ -374,7 +374,7 @@ def _send(db: Session, ctx: Ctx, p: Phone, factory: enroll.ClientFactory, action
         code = err.code
         p.paging_push_state, p.paging_push_detail = "failed", paging.SAVED_BUT.format(why=paging.words(err))[:300]
     except credentials.CredentialError:
-        p.paging_push_state, p.paging_push_detail = "failed", paging.SAVED_BUT.format(why="PhotonVox cannot use its GDMS connection right now (Photon has been told)")[:300]
+        p.paging_push_state, p.paging_push_detail = "failed", paging.SAVED_BUT.format(why="PhotonVox cannot use its GDMS connection right now (contact Photon)")[:300]
     audit.record(db, **_who(ctx), action=action, target_type="phone", target_id=p.id, mac=p.mac, numbers=len(p.paging_allow or []), push=p.paging_push_state,
                  gdms_code=code)
     db.commit()

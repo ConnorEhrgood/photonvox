@@ -86,6 +86,12 @@ export function OverviewPage() {
           The next publish puts PhotonVox’s version back.
         </div>
       )}
+      {p.status === 'failed' && !!p.published_version && (p.drift.changed > 0 || p.drift.missing > 0) && (
+        <div className="ph-banner ph-banner-warning" role="status">
+          What is on the engine is not version {p.published_version} ({p.drift.changed} change{p.drift.changed === 1 ? '' : 's'}{p.drift.missing ? `, ${p.drift.missing} removed` : ''}).
+          Publish again, or go back to version {p.published_version}. If that fails, contact Photon.
+        </div>
+      )}
       {p.drift.extra.length > 0 && (
         <p className="ph-hint">Added on the engine by hand, and left alone: {p.drift.extra.map((x) => x.label).join(', ')}.</p>
       )}

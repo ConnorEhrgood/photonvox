@@ -796,7 +796,7 @@ def test_a_publish_whose_engine_cannot_be_read_first_fails_with_nothing_written(
         raise RuntimeError("the engine's database did not answer (10.10.0.21, secret-detail)")
     monkeypatch.setattr(service, "emergency_live", broken)
     out = run_("publish", world.a, "the engine is down")
-    assert out["state"] == "failed" and out["error"] == "publish failed: the engine did not take the change (Photon has been told)"
+    assert out["state"] == "failed" and out["error"] == "publish failed: the engine did not take the change (contact Photon)"
     assert "secret-detail" not in out["error"] and snapshot(eng) == before and agent.cleared == cleared
 
 

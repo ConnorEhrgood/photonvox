@@ -111,4 +111,4 @@ def test_the_words_for_a_failed_send_have_no_full_stop_and_a_dead_network_is_not
     one = paging.words(GdmsError(30014, "x"))
     assert one and not one.endswith(".") and "device" in one
     assert paging.SAVED_BUT.format(why=one).startswith("Saved, but the speaker was not updated: ") and paging.SAVED_BUT.format(why=one).endswith(". Try again.")
-    assert paging.words(GdmsError(99999, "x")) == "GDMS refused the change (Photon has been told)"
+    assert paging.words(GdmsError(99999, "x")) == "GDMS refused the change (contact Photon)"

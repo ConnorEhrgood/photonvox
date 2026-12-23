@@ -257,7 +257,7 @@ def test_a_registered_number_whose_sites_address_changed_reads_stale_to_staff_an
     rows = {r["number"]: r for r in staff(client, "get", "/platform/numbers").json()}
     assert rows[N]["e911"]["status"] == "stale" and rows[N]["e911"]["address_line"].endswith("Floor 2, Washington, PA 15301")
     mine = client.get(f"/tenants/{world.a}/numbers", headers=auth("a-admin")).json()
-    assert mine[0]["e911"] == {"state": "needs_attention", "text": "911 for this number needs attention. Photon has been told."}
+    assert mine[0]["e911"] == {"state": "needs_attention", "text": "911 for this number needs attention. Contact Photon."}
     r = register(client, office["loc"])                                                 # registered again at the new address: a new record
     assert r.json()["e911"]["status"] == "registered" and len(connected.posts("/addresses")) == 2
 

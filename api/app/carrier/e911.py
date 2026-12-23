@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, Mapping, Optional
 
 from app.carrier.telnyx import Address
+from app.config import settings
 from app.emergency import address_line
 from app.models import HeldNumber
 
@@ -59,5 +60,5 @@ def customer_view(row: HeldNumber, location_address: Optional[Mapping[str, Any]]
     if status == "provisioning":
         return {"state": "in_progress", "text": "Photon is waiting for the carrier to confirm 911 for this number."}
     if status in ("failed", "stale"):
-        return {"state": "needs_attention", "text": "911 for this number needs attention. Photon has been told."}
+        return {"state": "needs_attention", "text": f"911 for this number needs attention. {settings.photon_told[0].upper()}{settings.photon_told[1:]}."}
     return {"state": "not_set_up", "text": "911 is not set up for this number yet. Photon staff do this before the phone system can be published."}

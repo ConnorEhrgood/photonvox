@@ -88,7 +88,7 @@ HEADLINE = {
     "emergency_call": "911 was called", "emergency_address_invalid": "a 911 address needs fixing", "upstream_down": "a carrier gateway is down",
     "engine_restarted": "an engine restarted", "monitoring_blind": "PhotonVox can't see an engine", "registrations_drop": "registrations fell",
     "fraud_breaker": "the fraud breaker tripped", "carrier_key_refused": "Telnyx refused PhotonVox's key",
-    "e911_lost": "a number's 911 registration is lost",
+    "e911_lost": "a number's 911 registration is lost", "change_stuck": "a change did not go through",
 }
 WHOSE = {"phone": "the phone (its cable or power)", "site": "the site (its internet or power)", "photon": "Photon's",
          "carrier": "the carrier's (Photon is on it)", "config": "a setting in PhotonVox"}

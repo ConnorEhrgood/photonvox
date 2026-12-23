@@ -229,6 +229,48 @@ def test_one_phone_system_that_fails_its_check_is_logged_and_the_others_are_stil
     assert len(seen) == 2 and "engine unreachable" in caplog.text
 
 
+def test_an_engine_that_does_not_answer_is_asked_once_a_round(client, world, built, connect, eng, monkeypatch):
+    """December audit VOX-A-5: each phone system on an engine that hung cost the worker's round a wait of its own, for its hand edits and for its
+    phones' registrations."""
+    import httpx
+    from sqlalchemy.exc import OperationalError
+    from app.engine.agent import AgentError
+    from app.models import Phone
+    from app.phones import enroll
+    assert publish(client, built).status_code == 202
+    b = build_birch(client, world)
+    assert client.post(f"{b}/phone-system/publish", headers=auth("tech")).status_code == 202
+    assert run(connect) == 2
+    asked = []
+
+    def down(db, ps, connect_=service.connect):
+        asked.append(ps.id)
+        raise OperationalError("select 1", {}, Exception("timeout expired"))
+    monkeypatch.setattr(service, "check_drift", down)
+    with SystemSession() as s:
+        assert service.check_all_drift(s, connect) == 0 and len(asked) == 1
+        for ps, site in ((ps_row(world), world.a1), (s.execute(select(PhoneSystem).where(PhoneSystem.tenant_id == world.b)).scalar_one(), world.b1)):
+            s.add(Phone(tenant_id=ps.tenant_id, site_id=site, phone_system_id=ps.id, mac=f"C074AD{len(asked):06d}", serial="S", state="ready", extension="100"))
+            asked.append(None)
+        s.commit()
+
+    class Hung:
+        def __init__(self, error):
+            self.error = error
+
+        def live(self, domain):
+            asked.append(domain)
+            raise self.error
+    # no answer: the engine's other phone systems wait for the next round; an answer that is a refusal is about its own phone system alone
+    for error, times in ((httpx.ReadTimeout("timed out"), 1), (AgentError("vox-agent /v1/live: HTTP 404", 404), 2)):
+        asked.clear()
+        with SystemSession() as s:
+            for p in s.execute(select(Phone)).scalars():
+                p.status_due_at = enroll.utcnow()
+            s.commit()
+            assert enroll.refresh_status(s, connect=lambda i: (eng, Hung(error))) == 2 and len(asked) == times
+
+
 def test_set_routing_before_its_publish_does_not_make_the_running_version_changed(client, world, built, connect, eng, connected):
     """The running version was published on the instance's routes: an override set after it (and not yet published) changes nothing about what runs."""
     assert publish(client, built).status_code == 202 and run(connect) == 1

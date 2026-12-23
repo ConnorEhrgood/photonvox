@@ -200,6 +200,12 @@ class Settings(BaseSettings):
             return "API_URL must be an https:// origin in production"
         return self.alerts_problem()
 
+    @property
+    def photon_told(self) -> str:
+        """What a failure's sentence may say about Photon (December audit VOX-A-3): that it was told only when it really is (the problem the
+        failure opens is emailed to staff: app/monitor/outbox.py `_changes`), else whom to contact."""
+        return "Photon has been told" if self.monitor_alerts != "off" and self.ops_alert_email else "contact Photon"
+
     def alerts_problem(self) -> Optional[str]:
         """A reason the alert settings cannot work, in any environment (the monitor and the worker refuse to start on one), or None."""
         if self.monitor_alerts == "on" and not self.postmark_token and not self.mail_sink:

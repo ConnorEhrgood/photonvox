@@ -109,17 +109,24 @@ def sign(secret: str, method: str, path: str, body: bytes, t: Optional[int] = No
     return f"t={t},n={nonce},v1=" + hmac.new(secret.encode(), f"{t}.{nonce}.{method}.{path}.".encode() + body, hashlib.sha256).hexdigest()
 
 
+AGENT_WAIT_S, AGENT_LONG_S = 90.0, 310.0
+LONG = frozenset({"/v1/backup", "/v1/domain/add", "/v1/domain/remove"})
+
+
 class HttpAgent:
     """vox-agent over HTTP: `{"kind": "http", "url": "http://10.2.1.21:8780"}` in the instance's agent settings, the secret sealed beside it."""
 
     def __init__(self, url: str, secret: str, client: Optional[httpx.Client] = None) -> None:
         self.url, self.secret = url.rstrip("/"), secret
-        # A backup can take minutes on a busy engine (the read); an agent that cannot be reached fails in seconds (audit VOX-B-12).
-        self.client = client or httpx.Client(timeout=httpx.Timeout(310, connect=10))
+        # An agent that cannot be reached fails in seconds (audit VOX-B-12), one that does not answer after AGENT_WAIT_S; only what takes minutes on a
+        # busy engine (LONG: a backup, a domain) is waited for longer (December audit VOX-A-5). A client given (the monitor's) keeps its own limits.
+        self.long = httpx.Timeout(AGENT_LONG_S, connect=10) if client is None else None
+        self.client = client or httpx.Client(timeout=httpx.Timeout(AGENT_WAIT_S, connect=10))
 
     def call(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         data = json.dumps(body).encode() if body is not None else b""
-        r = self.client.request(method, self.url + path, content=data or None,
+        limit = {"timeout": self.long} if self.long is not None and path in LONG else {}
+        r = self.client.request(method, self.url + path, content=data or None, **limit,
                                 headers={"X-PhotonVox-Signature": sign(self.secret, method, path, data), "Content-Type": "application/json"})
         if r.status_code != 200:
             reason = _reason(r)

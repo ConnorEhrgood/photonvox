@@ -22,11 +22,12 @@ import os
 import socket
 import threading
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Callable, Collection, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
@@ -72,6 +73,11 @@ class NoAgent:
         return refuse
 
 
+DB_ARGS: Dict[str, Any] = {"client_encoding": "utf8", "connect_timeout": 10, "options": "-c lock_timeout=5s",
+                           "keepalives": 1, "keepalives_idle": 10, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 30000}
+DB_HOLD_S = 900                         # longer than adding a domain takes (a backup and a domain, 310 s each at most)
+
+
 def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     """The instance's engine database (as PhotonVox's adapter role) and its agent (NoAgent when the instance has none)."""
     from sqlalchemy import create_engine
@@ -79,9 +85,10 @@ def connect(instance: PbxInstance) -> Tuple[Engine, Agent]:
     # No pool: every connection to the engine closes when it is released. The engine's roles allow 4 connections each, and a long-running worker
     # whose engines were never disposed kept idle ones open until garbage collection, filling them (found 2026-11-14: "too many connections").
     # Bounded waits (audit VOX-B-12, VOX-A-4): an unreachable engine fails in seconds and a lock is not waited on for long (the roles carry their own statement_timeout).
-    eng = create_engine(crypto.unseal(instance.database_url_sealed), poolclass=NullPool,
-                        connect_args={"client_encoding": "utf8", "connect_timeout": 10,
-                                      "options": "-c lock_timeout=5s"})
+    # And a link that drops while a query runs ends the wait in about half a minute (keepalives, the TCP user timeout), not TCP's 15 minutes; a
+    # connection still open after DB_HOLD_S is cut, whatever it waits for: one worker writes to every engine (December audit VOX-A-5).
+    eng = _guard(create_engine(crypto.unseal(instance.database_url_sealed), poolclass=NullPool, connect_args=dict(DB_ARGS)),
+                 str(instance.id), None, 0, DB_HOLD_S)
     a = instance.agent or {}
     if a.get("kind") != "http" or not instance.agent_secret_sealed:
         return eng, NoAgent()       # type: ignore[return-value]
@@ -444,7 +451,7 @@ def publish_version(db: Session, version_id: uuid.UUID, connect: Connect = conne
         # (audit VOX-A-3): a version never stays "publishing" while this process lives.
         db.rollback()
         log.warning("publish of %s version %s failed before reaching the engine: %s: %s", ps.id, v.number, type(e).__name__, e)
-        return _fail(db, ps, v, "publish failed: PhotonVox could not prepare it (Photon has been told)", None)
+        return _fail(db, ps, v, f"publish failed: PhotonVox could not prepare it ({settings.photon_told})", None)
 
 
 def lock(db: Session, ps: PhoneSystem) -> PhoneSystem:
@@ -535,7 +542,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     for old in db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")).scalars():
         old.state = "superseded"
     v.state, v.published_at = "ready", utcnow()
-    ps.published_version, ps.status, ps.drift = v.number, "ready", {}
+    ps.published_version, ps.status, ps.drift, ps.put_back = v.number, "ready", {}, None
     _app_devices(db, ps, v, users)
     from app.emergency import sync_numbers, sync_provider_numbers     # 911 registrations follow what is published (decision 31)
     try:
@@ -550,7 +557,7 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
         pass
     except Exception:  # noqa: BLE001 - the engine is published; a 911 bookkeeping error must not leave it "publishing"
         log.exception("911 registrations for %s not updated", ps.id)
-        v.note = (v.note + "; " if v.note else "") + "911 registrations not updated (Photon has been told)"
+        v.note = (v.note + "; " if v.note else "") + f"911 registrations not updated ({settings.photon_told})"
     audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.published",
                  tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number, checks=len(results))
     db.commit()
@@ -584,26 +591,36 @@ def _app_devices(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, users: Opt
                 hooks.after_publish(db, ps, users)
     except Exception:  # noqa: BLE001
         log.exception("the app's devices of %s were not brought up to date after version %s", ps.id, v.number)
-        v.note = ((v.note + "; " if v.note else "") + "app devices not updated (Photon has been told)")[-200:]
+        v.note = ((v.note + "; " if v.note else "") + f"app devices not updated ({settings.photon_told})")[-200:]
+
+
+def _restore(db: Session, ps: PhoneSystem, engine: Tuple[Engine, Agent]) -> str:
+    """The version that runs written to the engine again (or, with none, everything PhotonVox wrote there removed); returns what was done, in
+    the words a failed version's error keeps. Raises whatever the engine does."""
+    previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
+                          .order_by(PhoneSystemVersion.number.desc())).scalars().first()
+    instance = db.get(PbxInstance, ps.instance_id)
+    plan = (compile_plan(Document.model_validate(previous.document), context(db, ps, instance, enforce_gate=False, running=previous))
+            if previous else None)
+    _write(db, ps, instance, plan, *engine)
+    return f"version {previous.number} restored" if previous else "removed what it had written"
 
 
 def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engine: Optional[Tuple[Engine, Agent]]) -> str:
-    previous = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state == "ready")
-                          .order_by(PhoneSystemVersion.number.desc())).scalars().first()
     restored = ""
     if engine is not None:
-        instance = db.get(PbxInstance, ps.instance_id)
         try:
-            plan = (compile_plan(Document.model_validate(previous.document), context(db, ps, instance, enforce_gate=False, running=previous))
-                    if previous else None)
-            _write(db, ps, instance, plan, *engine)
-            restored = f"version {previous.number} restored" if previous else "removed what it had written"
+            restored = _restore(db, ps, engine)
+            ps.put_back = None
         except Exception as e:  # noqa: BLE001
             db.rollback()       # (this also discards anything set on the rows above; the outcome is set below, after it)
             log.warning("restoring %s after a failed publish failed too: %s: %s", ps.id, type(e).__name__, e)
-            restored = "putting the previous version back failed too (Photon has been told)"
+            restored = f"{NOT_PUT_BACK} ({settings.photon_told})"
+            ps.put_back = {"version": v.number, "since": utcnow().isoformat(), "tries": 0,
+                           "next_at": (utcnow() + timedelta(seconds=PUT_BACK_FIRST_S)).isoformat()}
     v.state, v.error, ps.status = "failed", f"{error}; {restored}" if restored else error, "failed"
     if engine is not None:
+        ps.drift = {}                # what the last check found is not what the engine holds now
         # The engine was written and put back: extensions written again have new SIP passwords (app/engine/writer.py), so the gateway's
         # credentials follow (docs/A1-PLAN.md §8.5). The published version, and so its users, did not change.
         _app_devices(db, ps, v, None)
@@ -613,14 +630,58 @@ def _fail(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, error: str, engin
     return "failed"
 
 
+# A put-back that failed (the link dropped halfway, the engine refused) leaves the engine holding what nobody knows (December audit VOX-A-3): the
+# worker tries it again after a minute, two, four... up to an hour, for a day. After that only a person does: an engine someone has since put
+# right by hand is not written days later by itself.
+NOT_PUT_BACK = "putting the previous version back failed too"
+PUT_BACK_FIRST_S, PUT_BACK_MAX_S, PUT_BACK_FOR = 60, 3600, timedelta(days=1)
+
+
+def retry_put_backs(db: Session, connect: Connect = connect, now: Optional[datetime] = None) -> int:
+    """Put back what a failed publish could not (`phone_system.put_back`), for each phone system whose next try has come and that has no newer
+    version waiting (its publish settles it). Returns how many were put back. Commits per phone system."""
+    done = 0
+    for pid in db.execute(select(PhoneSystem.id).where(PhoneSystem.put_back.is_not(None))).scalars().all():
+        at = now or utcnow()
+        ps = lock(db, db.get(PhoneSystem, pid))
+        due = ps.put_back
+        if (not due or datetime.fromisoformat(due["next_at"]) > at or at - datetime.fromisoformat(due["since"]) > PUT_BACK_FOR
+                or busy(db, ps) is not None):
+            db.rollback()
+            continue
+        eng, agent = connect(db.get(PbxInstance, ps.instance_id))
+        try:
+            restored = _restore(db, ps, (eng, agent))
+        except Exception as e:  # noqa: BLE001 - tried again after a longer wait
+            db.rollback()
+            tries = due["tries"] + 1
+            wait = min(PUT_BACK_MAX_S, PUT_BACK_FIRST_S * 2 ** tries)
+            ps.put_back = {**due, "tries": tries, "next_at": (at + timedelta(seconds=wait)).isoformat()}
+            db.commit()
+            log.warning("putting %s back failed again (try %d, the next in %d s): %s: %s", pid, tries, wait, type(e).__name__, e)
+            continue
+        finally:
+            eng.dispose()
+        ps.put_back = None
+        v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == due["version"])).scalar_one()
+        v.error = v.error.split(f"; {NOT_PUT_BACK}")[0] + f"; {restored}"
+        _app_devices(db, ps, v, None)              # as after any put-back: extensions written again have new SIP passwords
+        audit.record(db, actor_id=None, actor_label="PhotonVox", actor_source="direct", action="phone_system.put_back", tenant_id=ps.tenant_id,
+                     target_type="phone_system", target_id=ps.id, version=v.number, restored=restored)
+        db.commit()
+        log.info("%s was put back after version %s failed: %s", pid, v.number, restored)
+        done += 1
+    return done
+
+
 def _plain(e: Exception) -> str:
     """A failed publish in a sentence an integrator can act on, with nothing of the engine's internals."""
     text_ = str(e)
     if isinstance(e, ValueError) and "already answered by another phone system" in text_:
-        return "publish failed: a number is already in use on the engine by another organization (Photon has been told)"
+        return f"publish failed: a number is already in use on the engine by another organization ({settings.photon_told})"
     if isinstance(e, domains.AddError):
-        return "publish failed: the phone system's domain could not be added to the engine (Photon has been told)"
-    return "publish failed: the engine did not take the change (Photon has been told)"
+        return f"publish failed: the phone system's domain could not be added to the engine ({settings.photon_told})"
+    return f"publish failed: the engine did not take the change ({settings.photon_told})"
 
 
 def numbered(db: Session, ps: PhoneSystem, document: Mapping[str, Any]) -> Dict[str, Any]:
@@ -879,7 +940,8 @@ def watch_outside(conn: Any, baseline: Mapping[str, str], domain_uuid: str) -> L
 def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dict[str, Any]:
     """Compare the engine with the running version and record it on the phone system; a change or a missing row marks it "changed" (and, for
     a taken-over domain, a hand-built row changed or removed, or a global dial plan or a recording changed since its baseline; and a standard
-    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change."""
+    dial plan under PhotonVox's ids that differs from the contract). The engine's global listen-in dial plans are listed, not a change. A phone
+    system whose last publish failed is compared too and stays "failed": what was found is in `drift`."""
     v = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == ps.published_version)).scalar_one()
     instance = db.get(PbxInstance, ps.instance_id)
     plan = compile_plan(Document.model_validate(v.document), context(db, ps, instance, enforce_gate=False, running=v))
@@ -906,15 +968,23 @@ def check_drift(db: Session, ps: PhoneSystem, connect: Connect = connect) -> Dic
 
 
 def check_all_drift(db: Session, connect: Connect = connect) -> int:
-    """Check every running phone system; returns how many were checked. One that fails (its engine down, a version that no longer compiles) is
-    logged and skipped, never allowed to stop the checks of the phone systems after it."""
+    """Check every running phone system, one whose last publish failed included (December audit VOX-A-3: hand edits there, 911's route among
+    them, went unseen until the next good publish); returns how many were checked. One that fails (its engine down, a version that no longer compiles) is
+    logged and skipped, never allowed to stop the checks of the phone systems after it. An engine whose database cannot be reached is tried
+    once a round."""
     n = 0
-    for ps in db.execute(select(PhoneSystem).where(PhoneSystem.status.in_(("ready", "changed")))).scalars().all():
-        pid = ps.id
+    silent = set()
+    for ps in db.execute(select(PhoneSystem).where(PhoneSystem.status.in_(("ready", "changed", "failed")),
+                                                   PhoneSystem.published_version.is_not(None))).scalars().all():
+        pid, engine_id = ps.id, ps.instance_id
+        if engine_id in silent:
+            continue
         try:
             check_drift(db, ps, connect)
             n += 1
         except Exception as e:  # noqa: BLE001 - one phone system's failure must not skip the others
             db.rollback()
             log.warning("drift check of %s failed: %s: %s", pid, type(e).__name__, e)
+            if isinstance(e, OperationalError):
+                silent.add(engine_id)
     return n

@@ -198,6 +198,9 @@ class PhoneSystem(Base):
     # A hand-built domain taken over in place (decision 32; app/engine/importer.py): {objects, rows, ids, meanings, extras: {"table:id": hash}}.
     # None for a phone system PhotonVox built itself.
     adoption: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    # A failed publish whose put-back failed too: {version, since, tries, next_at}, tried again by the worker (service.retry_put_backs). None:
+    # nothing to put back.
+    put_back: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (CheckConstraint("status in ('new', 'publishing', 'ready', 'failed', 'changed')", name="ck_phone_system_status"),)
 

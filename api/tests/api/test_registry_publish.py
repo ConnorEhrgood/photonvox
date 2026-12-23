@@ -129,7 +129,7 @@ def test_a_failure_of_the_app_hooks_never_undoes_a_publish(client, world, ready,
         ps = s.get(PhoneSystem, ready.ps_id)
         v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id,
                                                        PhoneSystemVersion.number == ps.published_version)).scalar_one()
-        assert v.state == "ready" and ps.status == "ready" and v.note.endswith("app devices not updated (Photon has been told)")
+        assert v.state == "ready" and ps.status == "ready" and v.note.endswith("app devices not updated (contact Photon)")
     assert "were not brought up to date" in caplog.text
 
 

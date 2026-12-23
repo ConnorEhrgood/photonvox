@@ -1,18 +1,18 @@
 """The alerts' sweep and outbox, in the monitor process (docs/STEP5-PLAN.md §3.7, WP7): app/alerts.py decides, this reads and writes.
 
 - **The sweep** (`Outbox.sweep`, called by the collector after each pass, at most every SWEEP_EVERY_S): it opens and closes the problem of a
-  rejected 911 address that a site uses (emergency_address_invalid, which no cycle owns), reads the problems that may be due (open ones,
-  those recovered lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each organization's recipients
-  (alerts.recipients) and the emails (alerts.mails), and **records them before anything is sent**: the alert_mail rows (queued, or skipped
-  with the reason) and the problems' notices, in one transaction. Once a day it makes Photon staff's daily summary (alerts.summary). It
-  never sends.
+  rejected 911 address that a site uses (emergency_address_invalid, which no cycle owns), Telnyx's two and staff's change_stuck, reads the
+  problems that may be due (open ones, those recovered lately, 911 calls that ended lately), asks alerts.due() what is due now, works out each
+  organization's recipients (alerts.recipients) and the emails (alerts.mails), and **records them before anything is sent**: the alert_mail
+  rows (queued, or skipped with the reason) and the problems' notices, in one transaction. Once a day it makes Photon staff's daily summary
+  (alerts.summary). It never sends.
 - **The sender** (`Outbox.send_due`, on a thread of its own while this monitor holds the lock): every queued email whose time has come is
   sent through mail.alert (the alert stream; MAIL_SINK in development) and committed as sent at once. A failure is tried again after a
   growing wait (alerts.retry_wait: 60 s doubling to an hour), at most TRIES_MAX times, then failed (the daily summary lists it). A person
   whose access has ended meanwhile (to any organization the email is about) is not mailed, and what is queued goes only as the mode now
-  allows (alerts switched off send nothing more; the shadow week, Photon staff's, and 911 email to the addresses an organization set). So a slow or failing mail service never delays
-  the collection, a monitor stopped between recording and sending sends after its restart, once, and a stop between sending and its
-  commit resends one email at most: for alerts a duplicate is better than a loss.
+  allows (alerts switched off send nothing more; the shadow week, Photon staff's, and 911 email to the addresses an organization set). So a
+  slow or failing mail service never delays the collection, a monitor stopped between recording and sending sends after its restart, once,
+  and a stop between sending and its commit resends one email at most: for alerts a duplicate is better than a loss.
 
 Recipients are read as the system (alerts are the platform's to send); what an organization's people read of the outbox is migration
 0016's policies and routes/alerts.py's.
@@ -20,6 +20,7 @@ Recipients are read as the system (alerts are the platform's to send); what an o
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
@@ -40,9 +41,10 @@ from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.emergency import not_checked
-from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, HeldNumber,
-                        MonitorProblem, PbxInstance, Person, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
+from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, Enrollment,
+                        GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
+from app.phones import enroll
 
 log = logging.getLogger("photonvox.monitor.alerts")
 
@@ -54,7 +56,14 @@ AGENTS_MAX = 20                # unrecognized User-Agents listed in the daily su
 GONE = "Not sent: the person no longer has access to PhotonVox."
 NO_TOKEN = "Not sent: no Postmark token on this server."
 SHADOWED = "Not sent: alerts were switched to the shadow week (MONITOR_ALERTS=staff) before it went."
+STUCK_AFTER = timedelta(hours=1)          # an enrollment not done by then is told to staff (its own tries end within minutes, a removal's wait too)
+GATEWAY_AFTER = timedelta(minutes=10)     # and pushes to a gateway that fail for this long
 Clock = Callable[[], datetime]
+
+
+def _untold(text: str) -> str:
+    """A failure's sentence for staff: without what it tells the customer about Photon (settings.photon_told), and without its full stop."""
+    return re.sub(r"\s*\((?:Photon has been told|contact Photon)\)", "", alerts.clean(text, 300)).rstrip(". ")
 
 
 def item(row: Any) -> alerts.Item:
@@ -84,6 +93,7 @@ class Outbox:
         self.addresses_at: Optional[datetime] = None
         self.digest_day: Optional[str] = None
         self.docs: Dict[Tuple[str, int], Document] = {}
+        self.failing: Dict[uuid.UUID, datetime] = {}      # instance -> since when its gateway's pushes are seen failing
         self.thread: Optional[threading.Thread] = None
 
     # ---- the sweep ----
@@ -105,6 +115,7 @@ class Outbox:
             self.addresses_at = now
             self._addresses(now)
             self._carrier(now)
+            self._changes(now)
         with self.sessions() as db:
             rows = self._candidates(db, now)
             items = [item(r) for r in rows]
@@ -356,6 +367,85 @@ class Outbox:
         if doc is not None and site_id in doc.sites:
             keys.add(doc.sites[site_id].emergency_location)
         return keys
+
+    # ---- changes that did not go through (change_stuck: no cycle owns them either) ----
+
+    def _changes(self, now: datetime) -> None:
+        """Open and close staff's problems about changes that did not go through (December audit VOX-A-3): until then only a page and a log line
+        said so, while the customer read that Photon had been told. One per subject while it lasts:
+        - `publish:<phone system>`: its last publish failed (and whether the version before is back on the engine), or the version that runs could
+          not bring 911's records or the app's devices up to date (its note says which);
+        - `enrollment:<phone>`: a removal that failed, an add that failed after every try or with a sentence that names Photon (one about the
+          label is the customer's to put right), or either still not done after STUCK_AFTER;
+        - `gateway:<instance>`: pushes to its gateway failing for GATEWAY_AFTER (a sign-out waits there).
+        Never for the demo organization, nor one the directory suspended or removed (nothing is published for it)."""
+        with self.sessions() as db:
+            served = {t.id: t.name for t in db.execute(select(Tenant).where(Tenant.status == "active", Tenant.demo.is_(False))).scalars()}
+            systems = {p.id: p for p in db.execute(select(PhoneSystem)).scalars() if p.tenant_id in served}
+            wants = self._publishes(db, served, systems, now) + self._enrollments(db, served, systems, now) + self._pushes(db, systems, now)
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind == "change_stuck", MonitorProblem.closed_at.is_(None))).scalars().all()
+            t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)
+            changed = [store.problem_updates(p) for p in t.kept + t.cleared + t.closed]
+            if changed:
+                db.execute(update(MonitorProblem), changed)
+            if t.opened:
+                db.execute(pg_insert(MonitorProblem).values([store.problem_columns(p) for p in t.opened]))
+            db.commit()
+
+    @staticmethod
+    def _publishes(db: Session, served: Mapping[uuid.UUID, str], systems: Mapping[uuid.UUID, PhoneSystem], now: datetime) -> List[rules.Want]:
+        out = []
+        for ps in systems.values():
+            q = select(PhoneSystemVersion.number, PhoneSystemVersion.error, PhoneSystemVersion.note, PhoneSystemVersion.created_at).where(
+                PhoneSystemVersion.phone_system_id == ps.id)
+            org, said = alerts.clean(served[ps.tenant_id], 120), None
+            if ps.status == "failed" or ps.put_back:
+                v = db.execute(q.where(PhoneSystemVersion.state == "failed").order_by(PhoneSystemVersion.number.desc()).limit(1)).first()
+                if v is not None:
+                    said = f"{org}: version {v.number} did not go to the phones: {_untold(v.error)}."
+                    if ps.put_back:
+                        said += (" What the engine holds now is not known. PhotonVox tries to put the version before it back by itself for a day "
+                                 "(a publish or an undo settles it too).")
+            else:
+                v = db.execute(q.where(PhoneSystemVersion.number == ps.published_version,
+                                       PhoneSystemVersion.note.contains("not updated"))).first() if ps.published_version is not None else None
+                if v is not None:
+                    said = f"{org}: version {v.number} is on the phones, but not everything followed it: {_untold(v.note)}. Publish again."
+            if v is not None and said is not None:
+                out.append(rules.Want("change_stuck", f"publish:{ps.id}", said, min(v.created_at, now), tenant_id=str(ps.tenant_id),
+                                      instance_id=str(ps.instance_id), data={"version": v.number, "put_back": bool(ps.put_back)}))
+        return out
+
+    @staticmethod
+    def _enrollments(db: Session, served: Mapping[uuid.UUID, str], systems: Mapping[uuid.UUID, PhoneSystem], now: datetime) -> List[rules.Want]:
+        last: Dict[uuid.UUID, Tuple[Enrollment, Phone]] = {}                # each phone's newest enrollment
+        for e, p in db.execute(select(Enrollment, Phone).join(Phone, Phone.id == Enrollment.phone_id).where(Phone.state != "removed")
+                               .order_by(Enrollment.created_at)).all():
+            last[p.id] = (e, p)
+        out = []
+        for e, p in last.values():
+            stuck = e.state == "queued" and now - e.created_at > STUCK_AFTER
+            failed = e.state == "failed" and (e.kind == "remove" or e.attempts >= enroll.MAX_ATTEMPTS or re.search(r"\bPhoton\b", e.error))
+            if (stuck or failed) and p.tenant_id in served and p.phone_system_id in systems:
+                what = "Removing" if e.kind == "remove" else "Adding"
+                why = _untold(e.error) or ("no reason was kept" if failed else "it has not finished and PhotonVox keeps trying")
+                out.append(rules.Want("change_stuck", f"enrollment:{p.id}", f"{alerts.clean(served[p.tenant_id], 120)}: {what} the phone {p.mac} did not "
+                                      f"go through: {why}.", min(e.created_at, now), tenant_id=str(p.tenant_id), site_id=str(p.site_id),
+                                      instance_id=str(systems[p.phone_system_id].instance_id), data={"enrollment": str(e.id), "code": e.error_code}))
+        return out
+
+    def _pushes(self, db: Session, systems: Mapping[uuid.UUID, PhoneSystem], now: datetime) -> List[rules.Want]:
+        """Failing since this monitor first saw it so (memory: a restart counts again): a single push that fails and goes 15 s later says nothing."""
+        names = {i.id: i.name for i in db.execute(select(PbxInstance).where(PbxInstance.gateway.is_not(None))).scalars()}
+        failing: Dict[uuid.UUID, List[GatewayPush]] = {}
+        for g in db.execute(select(GatewayPush).where(GatewayPush.error != "").order_by(GatewayPush.phone_system_id)).scalars():
+            if g.phone_system_id in systems and g.instance_id in names:
+                failing.setdefault(g.instance_id, []).append(g)
+        self.failing = {i: self.failing.get(i, now) for i in failing}
+        return [rules.Want("change_stuck", f"gateway:{i}", f"{names[i]}: the app's gateway has not taken the latest changes of {len(gs)} phone "
+                           f"system{'s' if len(gs) != 1 else ''} (a sign-out waits there too): {_untold(gs[0].error)}.", self.failing[i], instance_id=str(i),
+                           data={"phone_systems": len(gs)}) for i, gs in sorted(failing.items(), key=lambda kv: names[kv[0]])
+                if now - self.failing[i] >= GATEWAY_AFTER]
 
     # ---- the staff daily summary ----
 

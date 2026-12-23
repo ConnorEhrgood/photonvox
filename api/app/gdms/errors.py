@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
+from app.config import settings
+
 
 class GdmsError(Exception):
     """GDMS refused (a `retCode` other than 0, or a device's own `errorMsg` in a batch), or could not be reached (`code` None).
@@ -41,7 +43,7 @@ UNREACHABLE = "PhotonVox can't reach GDMS right now. It will try again."
 def plain(code: Optional[int]) -> str:
     if code is None:
         return UNREACHABLE
-    return KNOWN.get(code, (GENERIC, False))[0]
+    return KNOWN.get(code, (GENERIC, False))[0].replace("Photon has been told", settings.photon_told)
 
 
 def transient(code: Optional[int]) -> bool:
