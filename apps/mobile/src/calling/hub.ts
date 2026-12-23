@@ -35,7 +35,7 @@ import { INPUT_MESSAGES, parsePairInput, splitPins } from '../pairing/link'
 import { EMERGENCY_NOTICE_VERSION } from '../emergency/notice'
 import { noticeLine } from './noticeText'
 import { Reports } from './reports'
-import { ringProblems } from './ring'
+import { isLater, ringProblems } from './ring'
 import type { RingProblem } from './ring'
 import type { NetworkMonitor, NetworkState } from './network'
 import { routeConfig } from './routeConfig'
@@ -141,6 +141,8 @@ export interface HubSnapshot {
   emergencyFailed: EmergencyFailed | undefined
   /** What keeps an incoming call from being heard on this phone; empty when nothing does (or it could not be read). */
   ringProblems: readonly RingProblem[]
+  /** The person said "Not now" to the one that is no fault today (ring.ts isLater): Settings alone says it from then on. */
+  unusedLater: boolean
 }
 
 export type Refusal = 'invalid' | 'too_many' | 'offline' | 'not_supported' | 'microphone' | 'emergency' | 'not_paired' | 'dialer_failed'
@@ -357,7 +359,7 @@ export class CallingHub {
       phase: 'loading', config: undefined, line: undefined, link: 'off', calls: [], times: {}, consults: {}, notices: {}, recents: [], parkedHere: {}, lastPark: undefined,
       presence: EMPTY_PRESENCE, audio: { current: 'earpiece', available: ['earpiece', 'speaker'] }, tone: 'off', stayConnected: false,
       micDenied: false, banner: undefined, busy: false, signIn: SIGNED_OUT_IDLE,
-      emergencyPath: 'dialer', emergencyAddress: undefined, emergencyConfirmed: false, dialerFailedCalls: [], hasPhone: true, emergencyFailed: undefined, ringProblems: [],
+      emergencyPath: 'dialer', emergencyAddress: undefined, emergencyConfirmed: false, dialerFailedCalls: [], hasPhone: true, emergencyFailed: undefined, ringProblems: [], unusedLater: false,
     }
   }
 
@@ -434,7 +436,8 @@ export class CallingHub {
     const stay = (await this.native.secureStore.get(APP_KEYS.stayConnected).catch(() => null)) === '1'
     const found = await readPaired(this.native.secureStore, this.keyStore).catch(() => null)
     this.kept = await this.readRecents()
-    this.snap = { ...this.snap, config, stayConnected: stay, ...(await this.readEmergency()) }
+    const unusedLater = (await this.native.secureStore.get(APP_KEYS.unusedLater).catch(() => null)) === '1'
+    this.snap = { ...this.snap, config, stayConnected: stay, unusedLater, ...(await this.readEmergency()) }
     if (found === null) {
       void this.refreshDevice()
       return this.publish({ phase: 'unpaired' })
@@ -737,7 +740,7 @@ export class CallingHub {
     this.token = null
     this.publish({
       phase: 'unpaired', line: undefined, config, stayConnected: false, tone: 'off', signIn: SIGNED_OUT_IDLE,
-      emergencyAddress: undefined, emergencyConfirmed: false, ringProblems: [],
+      emergencyAddress: undefined, emergencyConfirmed: false, ringProblems: [], unusedLater: false,
       banner: failures.length > 0 ? { kind: 'wipe_failed', text: `Signed out, but this phone could not erase everything (${failures.join(', ')}). Try Sign out again.` } : banner,
     })
   }
@@ -1640,7 +1643,13 @@ export class CallingHub {
     if (s !== this.session) return
     const problems = ringProblems({ state, stayWanted: this.snap.stayConnected, pushRegistered })
     if (problems.join() !== this.snap.ringProblems.join()) this.publish({ ringProblems: problems })
-    await this.reportRing(problems)
+    await this.reportRing(problems.filter((p) => !isLater(p)))
+  }
+
+  /** "Not now" to the pause of unused apps: it is not shown above the keypad again. */
+  async unusedNotNow(): Promise<void> {
+    this.publish({ unusedLater: true })
+    await this.native.secureStore.set(APP_KEYS.unusedLater, '1').catch(() => undefined) // it is asked again at the next start
   }
 
   private async reportRing(problems: RingProblem[]): Promise<void> {

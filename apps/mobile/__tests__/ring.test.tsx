@@ -5,7 +5,7 @@ import { AppState, Linking } from 'react-native'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import { AppShell } from '../src/AppShell'
 import { HubProvider } from '../src/calling/HubProvider'
-import { isSilent, ringProblems } from '../src/calling/ring'
+import { isLater, isSilent, ringProblems } from '../src/calling/ring'
 import type { RingState } from '../src/native/contract'
 import { APP_KEYS } from '../src/pairing/pair'
 import { ringText } from '../src/ui/RingCheck'
@@ -14,7 +14,7 @@ import type { Harness, Options } from './helpers/harness'
 
 const TOKEN = 'TESTONLY-token-0123456789'
 const PUSH: Options = { native: { pushToken: TOKEN, buildConfig: { firebaseConfigured: true } } }
-const OK: RingState = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok', stayConnected: false }
+const OK: RingState = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok', stayConnected: false, pauseIfUnused: 'off' }
 
 async function mounted(options: Options = PUSH): Promise<Harness> {
   const h = await harness(options)
@@ -27,6 +27,7 @@ const press = async (h: Harness, name: string | RegExp): Promise<void> => {
   await act(async () => h.settle())
 }
 const text = (t: string | RegExp): boolean => screen.queryByText(t) !== null
+const has = (name: string): boolean => screen.queryByRole('button', { name }) !== null
 const checks = (h: Harness) => h.reports.flatMap((r) => r.events).filter((e) => e.type === 'ring_check').map((e) => e.problems)
 /** What React Native tells the app when it comes back to the front. */
 const toFront = async (h: Harness): Promise<void> => {
@@ -52,6 +53,7 @@ describe('ringProblems', () => {
     expect(of({ fullScreenIntent: 'denied' })).toEqual(['full_screen'])
     expect(of({}, true)).toEqual(['stay_connected'])
     expect(of({}, false, false)).toEqual(['push'])
+    expect(of({ pauseIfUnused: 'on' })).toEqual(['unused'])
   })
   test('the channel says nothing while notifications are off; "Stay connected" that runs makes up for a missing push address', () => {
     expect(of({ notifications: 'denied', channel: 'off' })).toEqual(['notifications'])
@@ -59,7 +61,7 @@ describe('ringProblems', () => {
     expect(of({ stayConnected: false }, true, false)).toEqual(['stay_connected', 'push'])
   })
   test('every problem has a sentence and a button, and only silence is red', () => {
-    for (const p of ['notifications', 'channel', 'background', 'full_screen', 'stay_connected', 'push'] as const) {
+    for (const p of ['notifications', 'channel', 'background', 'full_screen', 'stay_connected', 'push', 'unused'] as const) {
       for (const firebase of [true, false]) {
         expect(ringText(p, firebase).text).toMatch(/\.$/)
         expect(ringText(p, firebase).button).not.toBe('')
@@ -107,6 +109,30 @@ describe('on the phone', () => {
     }
     await press(h, 'Open the app settings')
     expect(text(/That didn't work/)).toBe(true)
+  })
+
+  test('Android pauses an app nobody uses for months: said above the keypad until "Not now", in Settings until it is off, and never reported as a fault', async () => {
+    const h = await mounted({ native: { ...PUSH.native } })
+    h.b.fake.ringState.pauseIfUnused = 'on'
+    await toFront(h)
+    const line = /Android stops the app and calls no longer ring/
+    expect(text(line)).toBe(true)
+    await press(h, 'Open the app settings')
+    expect(h.b.fake.ringSettings).toEqual(['unused'])
+    await press(h, 'Not now')
+    expect(text(line)).toBe(false)
+    expect(h.b.fake.store.get(APP_KEYS.unusedLater)).toBe('1') // for the next start too
+    h.b.fake.ringState.notifications = 'denied' // a real fault is not put off with it
+    await toFront(h)
+    expect(text(/Notifications are off/)).toBe(true)
+    await press(h, 'Settings')
+    expect(text(line)).toBe(true)
+    expect(has('Not now')).toBe(false)
+    h.b.fake.ringState.pauseIfUnused = 'off'
+    await toFront(h)
+    expect(text(line)).toBe(false)
+    expect(checks(h)).toEqual([[], ['notifications']]) // an admin's list does not say "may not ring" for every phone
+    expect((['push', 'unused'] as const).map(isLater)).toEqual([false, true])
   })
 
   test('permissions refused at pairing are said at once, not found out from callers', async () => {

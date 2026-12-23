@@ -134,7 +134,7 @@ setAudioRoute(route: 'earpiece'|'speaker'|'bluetooth'): Promise<void>           
 getAudioRoutes(): Promise<{current: AudioRoute, available: AudioRoute[]}>
 setRingback(on: boolean): Promise<void>      // the local ringback tone of an outgoing call (section 12)
 requestPermissions(): Promise<{microphone, notifications, fullScreenIntent, phoneState: 'granted'|'denied'}>
-getRingState(): Promise<{notifications, channel, fullScreenIntent, background, stayConnected}>; openRingSettings(what): Promise<void>; clearMissedCalls(): Promise<void>  // A3-RINGING-AND-911.md
+getRingState(): Promise<{notifications, channel, fullScreenIntent, background, stayConnected, pauseIfUnused}>; openRingSettings(what): Promise<void>; clearMissedCalls(): Promise<void>  // A3-RINGING-AND-911.md
 ```
 Events: `answer {callId}`, `reject {callId}`, `disconnect {callId}`, `hold {callId}`, `unhold {callId}`, `mute {muted}`,
 `audioRoute {current, available}`. For a self-managed account Telecom draws no UI: it hands the app the incoming-call notification, and the

@@ -4,7 +4,7 @@
 import type { RingState } from '../native/contract'
 
 /** In the order the person should fix them: the first three mean silence. The words are the report's too (contract/calling/v1 README). */
-export type RingProblem = 'notifications' | 'channel' | 'background' | 'full_screen' | 'stay_connected' | 'push'
+export type RingProblem = 'notifications' | 'channel' | 'background' | 'full_screen' | 'stay_connected' | 'push' | 'unused'
 
 export interface RingInput {
   state: RingState
@@ -23,8 +23,12 @@ export function ringProblems({ state, stayWanted, pushRegistered }: RingInput): 
   if (stayWanted && !state.stayConnected) out.push('stay_connected')
   // Without a push address only an open connection can ring this phone: the app in front, or "Stay connected".
   if (!pushRegistered && !(stayWanted && state.stayConnected)) out.push('push')
+  if (state.pauseIfUnused === 'on') out.push('unused')
   return out
 }
+
+/** Not a fault today, but one that comes after months in which nobody called or opened the app: said to the person, never reported as "can't ring". */
+export const isLater = (p: RingProblem): boolean => p === 'unused'
 
 /** A call makes no sound at all (red), as against one that is easy to miss or rings only while the app is open. */
 export const isSilent = (p: RingProblem): boolean => p === 'notifications' || p === 'channel' || p === 'background'

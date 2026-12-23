@@ -44,7 +44,7 @@ class RingStateTest {
   fun aPhoneWithEverythingOnCanRing() {
     shadowOf(nm).setNotificationsEnabled(true)
     val s = read()
-    assertEquals(setOf("notifications", "channel", "fullScreenIntent", "background", "stayConnected"), s.keys)
+    assertEquals(setOf("notifications", "channel", "fullScreenIntent", "background", "stayConnected", "pauseIfUnused"), s.keys)
     assertEquals("granted", s["notifications"])
     assertEquals("ok", s["channel"])
     assertEquals("ok", s["background"])
@@ -82,11 +82,27 @@ class RingStateTest {
     assertEquals(false, read()["stayConnected"])
   }
 
+  /** Android pauses an app nobody used for months: no push, so no call. Only the person can switch that off, app by app. */
+  @Test
+  fun thePauseOfUnusedAppsIsSeenUntilThePersonSwitchesItOff() {
+    shadowOf(app.packageManager).setAutoRevokeWhitelisted(false)
+    assertEquals("on", read()["pauseIfUnused"])
+    shadowOf(app.packageManager).setAutoRevokeWhitelisted(true)
+    assertEquals("off", read()["pauseIfUnused"])
+  }
+
+  @Test
+  @Config(sdk = [29])
+  fun beforeAndroid11ThereIsNoSuchPause() {
+    assertEquals("off", read()["pauseIfUnused"])
+  }
+
   @Test
   fun eachSettingOpensItsPageAndFallsBackToTheAppsOwn() {
     val actions = mapOf(
       "notifications" to Settings.ACTION_APP_NOTIFICATION_SETTINGS, "channel" to Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
       "full_screen" to Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, "background" to Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+      "unused" to Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
     )
     val m = PVTelecomModule(TestSupport.reactContext())
     for ((what, action) in actions) {

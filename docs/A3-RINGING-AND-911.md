@@ -58,6 +58,14 @@ line and a button, above the keypad and in Settings (`src/calling/ring.ts`, `src
 | `full_screen` | No full-screen notifications: on a locked phone a call is a small notification | That permission's page (Android 14 and later) |
 | `stay_connected` | The switch is on, but Android isn't running the service | Starts it again |
 | `push` | vox-api has no push address for this phone, so only an open connection can ring it | With Firebase: makes and registers a new address. Without: turns on Stay connected |
+| `unused` | Android's pause of unused apps is on for this app, as it is for every new app: not a fault today (below) | The app's settings page |
+
+**The pause of unused apps.** Android 11 and later take the permissions of an app away when it was not used for some months. From Android 12 on the app is also
+stopped: no push reaches it, so no call rings. What counts as use (Android's documentation and source, December 2026): opening the app, tapping its notification,
+answering, and every call the app hands to Telecom, because the system then starts a part of the app, answered or not. A push alone does not count, and neither does
+"Stay connected". So a phone that gets a call now and then is safe, and one that nobody calls or opens for about three months is not, and its next call does not ring. Android 16
+spares calling apps by itself only when they may also read the call log, which this app does not ask for. The line above the keypad can be put off with "Not now";
+Settings shows it until the switch is off. It is not reported to vox-api.
 
 The first three (red) mean silence. The result is reported to vox-api when it changes and once a day, so that an admin can see that a phone can't ring. If vox-api
 answers that it holds no push address (Firebase dropped it), the app makes a new one by itself.

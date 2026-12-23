@@ -142,10 +142,12 @@ export interface RingState {
   background: 'ok' | 'restricted'
   /** "Stay connected" is in force: its foreground service was not refused. */
   stayConnected: boolean
+  /** `on`: Android stops this app when it was not used for some months (Android 11 and later, until the person switches it off for the app). */
+  pauseIfUnused: 'on' | 'off'
 }
 
 /** What `openRingSettings` has a settings page for. */
-export type RingSetting = 'notifications' | 'channel' | 'full_screen' | 'background'
+export type RingSetting = 'notifications' | 'channel' | 'full_screen' | 'background' | 'unused'
 
 export interface PVTelecom {
   /** Registers the self-managed PhoneAccount. Idempotent; call at start. */

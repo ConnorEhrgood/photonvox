@@ -25,6 +25,8 @@ export const APP_KEYS = {
   emergencyAddress: 'emergency_address',
   /** `{problems, at}`: the "can this phone ring" result vox-api was last told (src/calling/ring.ts). */
   ringReported: 'ring_reported',
+  /** '1' once the person said "Not now" to switching off Android's pause of unused apps (Settings goes on saying it). */
+  unusedLater: 'unused_later',
   /** The calls Recents lists (the newest 100), so that a missed call is still there after a restart. */
   recents: 'recents',
   /** What waits to be told to vox-api (src/calling/reports.ts). */

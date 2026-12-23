@@ -22,6 +22,17 @@ object RingState {
     else -> "ok"
   }
 
+  /**
+   * Android 11 and later take an app's permissions away when it was not used for some months, and from Android 12 on they also stop it: no push, no
+   * notification, so no call (docs/A3-RINGING-AND-911.md section 3). A call that Telecom hands to this app counts as use, a push alone does not.
+   * `off`: the person switched that off for this app.
+   */
+  private fun pauseIfUnused(context: Context): String = when {
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> "off"
+    try { context.packageManager.isAutoRevokeWhitelisted } catch (e: Exception) { true } -> "off" // a phone that can't say claims nothing
+    else -> "on"
+  }
+
   fun read(context: Context, canUseFullScreenIntent: Boolean): Map<String, Any?> {
     val nm = context.getSystemService(NotificationManager::class.java)
     // Made here if no call has rung yet, so that it has a state to read and a page in the phone's settings.
@@ -33,6 +44,7 @@ object RingState {
       "fullScreenIntent" to PermissionPlan.state(canUseFullScreenIntent),
       "background" to if (Build.VERSION.SDK_INT >= 28 && am.isBackgroundRestricted) "restricted" else "ok",
       "stayConnected" to ForegroundController.isStaying(),
+      "pauseIfUnused" to pauseIfUnused(context),
     )
   }
 
@@ -53,7 +65,7 @@ object RingState {
       } else {
         listOf(app)
       }
-      "background" -> listOf(app)
+      "background", "unused" -> listOf(app) // the switch for `unused` is on this page (Android 11: under Permissions)
       else -> null
     }
   }

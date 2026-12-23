@@ -135,7 +135,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
   // --- telecom
   const telecomCalls: FakeControl['telecomCalls'] = new Map()
   const telecomPermissions: TelecomPermissions = { microphone: 'granted', notifications: 'granted', fullScreenIntent: 'granted', phoneState: 'granted' }
-  const ringState: FakeControl['ringState'] = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok' }
+  const ringState: FakeControl['ringState'] = { notifications: 'granted', channel: 'ok', fullScreenIntent: 'granted', background: 'ok', pauseIfUnused: 'off' }
   const ringSettings: RingSetting[] = []
   let routes: AudioRoutes = options.routes ?? { current: 'earpiece', available: ['earpiece', 'speaker'] }
   const foreground = { running: false, title: '', text: '' }

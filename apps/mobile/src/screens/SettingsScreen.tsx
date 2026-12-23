@@ -76,7 +76,7 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
       {snap.ringProblems.length > 0 && (
         <Card>
           <Text style={[styles.h2, { color: t.text }]}>Can this phone ring?</Text>
-          <RingCheck />
+          <RingCheck all />
         </Card>
       )}
 
