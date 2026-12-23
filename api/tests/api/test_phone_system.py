@@ -652,6 +652,19 @@ def test_the_worker_publishes_queued_versions(client, world, built, connect):
     assert ps_row(world).status == "ready" and "drift" in state
 
 
+def test_a_long_queue_is_published_in_passes(client, world, built, connect, monkeypatch):
+    """Reviewed 2026-12-23: every queued version was one job, and the worker ends itself when one job has run for an hour."""
+    with SystemSession() as s:
+        ps = s.get(PhoneSystem, ps_row(world).id)
+        for note in ("one", "two"):
+            service.queue(s, ps, ps.draft, None, "test", note)
+            s.flush()
+        s.commit()
+    monkeypatch.setattr(service, "PUBLISH_PASS_S", -1)
+    assert [run(connect), run(connect), run(connect)] == [1, 1, 0]
+    assert ps_row(world).published_version == 2
+
+
 def test_the_worker_tries_a_put_back_again(client, world, built, connect, agent):
     from app import worker
     client.post(f"{built}/phone-system/publish", headers=auth("tech"))

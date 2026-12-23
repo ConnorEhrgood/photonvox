@@ -21,6 +21,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -784,10 +785,16 @@ def recover_interrupted(db: Session, older_than_s: float = INTERRUPTED_AFTER_S, 
     return len(found)
 
 
+PUBLISH_PASS_S = 20 * 60           # no new version is begun after this long: the rest waits for the worker's next pass, seconds later
+
+
 def publish_queued(db: Session, connect: Connect = connect) -> int:
-    """The worker's job: publish queued versions, oldest first (a phone system's versions in order)."""
-    done = 0
+    """The worker's job: publish queued versions, oldest first (a phone system's versions in order). A long queue (every phone system published again
+    after a release) goes in passes, so the job never nears the limit past which the worker ends itself (app/worker.py LIMIT_S), in the middle of one."""
+    done, started = 0, time.monotonic()
     for vid in db.execute(select(PhoneSystemVersion.id).where(PhoneSystemVersion.state == "queued").order_by(PhoneSystemVersion.created_at)).scalars().all():
+        if done and time.monotonic() - started > PUBLISH_PASS_S:
+            break
         v = db.get(PhoneSystemVersion, vid)
         tenant = db.get(Tenant, v.tenant_id)
         if tenant is None or tenant.status != "active":
