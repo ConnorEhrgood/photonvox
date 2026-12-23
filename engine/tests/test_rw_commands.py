@@ -127,6 +127,12 @@ REFUSED = [
     ("v_dialplans", xml(act("bridge", "{api_on_answer='bgapi system id'}sofia/gateway/x/1"))),
     ("v_dialplans", xml(act("transfer", "'system:id' inline"))),
     ("v_dialplans", xml(act("execute_extension", "answer,sleep:1 inline"))),
+    ("v_dialplans", xml(act("set", "a=api_hangup"), act("set", "${a}_hook=lua ~os.execute('x')"))),              # in two steps
+    ("v_dialplans", xml(act("export", "nolocal:${a}=lua ~x"))),
+    ("v_dialplans", xml(act("set", "${sip_h_X-Any}"))),
+    ("v_dialplans", xml(act("multiset", "a=1 ${b}=lua"))),
+    ("v_dialplans", xml(act("set", "a=lua:~os.execute('x') inline"), act("transfer", "${a} XML x"))),
+    ("v_dialplans", xml(act("set", "transfer_after_bridge=system:id:inline"))),
     ("v_dialplans", xml(act("bind_digit_action", "x,*1,exec:system,id"))),
     ("v_dialplans", xml(act("bind_digit_action", "x,*1,api:lua,~os.execute('x')"))),
     ("v_dialplans", xml(act("bind_meta_app", "1 b s system::id"))),

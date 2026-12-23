@@ -14,8 +14,8 @@
 --   * `${system …}` and the like in any column, and a name put together from another variable (`${sys${x}tem …}`);
 --   * XML that two readers could read differently: not well formed, a DTD, a comment, CDATA, or an element dial plans don't have.
 -- What it does NOT stop: calls to anywhere through the engine's trunks (the role writes routes: that is its work), listening to a call
--- (`eavesdrop`, `intercept`), a recording into a folder FreeSWITCH may write, and whatever a FusionPBX script does with its words. It is a second
--- lock, not a reason to leave the first one open.
+-- (`eavesdrop`, `intercept`), a recording into a folder FreeSWITCH may write, whatever a FusionPBX script does with its words, and a command put
+-- together from pieces in several variables, or taken from a call's own headers. It is a second lock, not a reason to leave the first one open.
 create function photonvox_run_words() returns text language sql immutable as $f$
   select '(?:(?:bg_?)?(?:system|spawn\w*)|lua|luarun|js|jsrun|jsapi|javascript|v8|python3?|pyrun|perl|perlrun|managed\w*|java|basic|erlang\w*|'
       || 'socket|httapi|curl\w*|shell_stream|expand|bgapi|fsctl|load|unload|reload\w*|global_setvar|set_global|limit_execute|limit_hash_execute|'
@@ -50,6 +50,12 @@ begin
     return 'a command when the call is answered or ends';
   end if;
   -- `set` gives a variable its value and `log` writes a line: a word like System in a name is only a word there.
+  -- But the name set may not come out of a variable (`${a}_hook=lua …` after `a=api_hangup`), and no value may hold an inline command for a
+  -- later action to run (`a=lua:~… inline`, then `transfer ${a}`).
+  if a in ('set', 'export', 'multiset', 'unset') then
+    if v ~ '^[^=]*\$' or a = 'multiset' and v ~ '\$[^=[:space:]]*=' then return 'a variable''s name made from another variable'; end if;
+    if v ~* ('\m' || runs || ':[^[:space:]]') then return 'a command kept in a variable'; end if;
+  end if;
   if a in ('set', 'export', 'multiset', 'unset', 'log') then return null; end if;
   if v ~* ('[:=]''?' || runs || '\M') or v ~* ('\m' || runs || ':') then return 'a command behind ' || coalesce(a, 'a dial string'); end if;
   if a in ('transfer', 'execute_extension') and v ~* '\sinline(?:\s|$)' then return 'a dial plan written into a transfer'; end if;
