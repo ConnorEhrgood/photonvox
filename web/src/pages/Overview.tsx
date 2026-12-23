@@ -70,7 +70,7 @@ export function OverviewPage() {
       <PageHeader title={current!.name}>
         {build && !p.adopted && <button className="ph-btn ph-btn-secondary" onClick={() => setWizard(true)}>{empty ? 'Set up from a template' : 'Start again from a template'}</button>}
         {build && !empty && (
-          <button className="ph-btn" disabled={busy || pub.busy || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
+          <button className="ph-btn" disabled={busy || pub.busy || !!p.held || p.problems.length > 0 || inFlight} onClick={() => void pub.publish()}>Publish</button>
         )}
       </PageHeader>
       <ErrorText>{error ?? pub.error}</ErrorText>
@@ -80,6 +80,7 @@ export function OverviewPage() {
         <dt>Numbers</dt><dd>{Object.keys(p.draft.numbers ?? {}).length}</dd>
         <dt>Engine</dt><dd className="ph-hint">{p.domain}</dd>
       </dl>
+      {p.held && <div className="ph-banner ph-banner-info" role="status">{p.held}</div>}
       {p.status === 'changed' && (
         <div className="ph-banner ph-banner-warning" role="status">
           Someone changed this phone system on the engine by hand ({p.drift.changed} change{p.drift.changed === 1 ? '' : 's'}{p.drift.missing ? `, ${p.drift.missing} removed` : ''}).
@@ -119,7 +120,7 @@ export function OverviewPage() {
           </ul>
         </section>
       )}
-      <Versions versions={versions.data ?? []} build={build} busy={busy || !!inFlight}
+      <Versions versions={versions.data ?? []} build={build && !p.held} busy={busy || !!inFlight}
         restore={(n) => void act(() => api.post(`${base}/phone-system/versions/${n}/restore`))} />
       {wizard && <SetupWizard onClose={() => setWizard(false)} onDone={async () => { setWizard(false); await ps.reload() }} />}
     </>

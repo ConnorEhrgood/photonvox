@@ -42,7 +42,8 @@ from app.document import calls
 from app.document.model import PhoneSystem as Document
 from app.document.validate import emergency_caller_id
 from app.emergency import not_checked, unsent
-from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, CarrierConnection, EmergencyLocation, EmergencyNumber,
+from app.engine import service
+from app.models import (Access, AlertMail, AlertSetting, AppDevice, AppDeviceEvent, AuditLog, CarrierConnection, EmergencyLocation, EmergencyNumber,
                         EndpointStatus, Enrollment, GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem,
                         PhoneSystemVersion, Site, Tenant, utcnow)
 from app.monitor import pane, rules, store
@@ -378,6 +379,7 @@ class Outbox:
         said so, while the customer read that Photon had been told. One per subject while it lasts:
         - `publish:<phone system>`: its last publish failed (and whether the version before is back on the engine), or the version that runs could
           not bring 911's records or the app's devices up to date (its note says which);
+        - `held:<phone system>`: a change waits because staff hold the organization's changes (PUBLISH_HOLD): staff look whether it can wait;
         - `enrollment:<phone>`: a removal that failed, an add that failed after every try or with a sentence that names Photon (one about the
           label is the customer's to put right), or either still not done after STUCK_AFTER;
         - `gateway:<instance>`: pushes to its gateway failing for GATEWAY_AFTER (a sign-out waits there).
@@ -417,7 +419,21 @@ class Outbox:
             if v is not None and said is not None:
                 out.append(rules.Want("change_stuck", f"publish:{ps.id}", said, min(v.created_at, now), tenant_id=str(ps.tenant_id),
                                       instance_id=str(ps.instance_id), data={"version": v.number, "put_back": bool(ps.put_back)}))
+            since = Outbox._waiting(db, ps) if service.held(ps) else None
+            if since is not None:
+                out.append(rules.Want("change_stuck", f"held:{ps.id}", f"{org}: a change is saved and waits, because staff hold this phone system's changes "
+                                      "(PUBLISH_HOLD). Look whether it can wait: a wrong 911 address, for example, can't.", min(since, now),
+                                      tenant_id=str(ps.tenant_id), instance_id=str(ps.instance_id)))
         return out
+
+    @staticmethod
+    def _waiting(db: Session, ps: PhoneSystem) -> Optional[datetime]:
+        """Since when a held phone system has a change waiting: its draft saved, or a publish refused, after its last publish (which took along what
+        waited before it). The web app does not send a publish it knows is held, so the draft is what tells."""
+        ran = db.execute(select(func.max(PhoneSystemVersion.published_at)).where(PhoneSystemVersion.phone_system_id == ps.id)).scalar() or ps.created_at
+        refused = db.execute(select(func.min(AuditLog.at)).where(AuditLog.tenant_id == ps.tenant_id, AuditLog.action == "phone_system.publish_held",
+                                                                 AuditLog.at > ran)).scalar()
+        return min((t for t in (refused, ps.draft_updated_at) if t is not None and t > ran), default=None)
 
     @staticmethod
     def _enrollments(db: Session, served: Mapping[uuid.UUID, str], systems: Mapping[uuid.UUID, PhoneSystem], now: datetime) -> List[rules.Want]:

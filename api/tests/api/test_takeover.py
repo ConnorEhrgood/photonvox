@@ -2,10 +2,13 @@
 its own shape (tests/takeover_fixture.py): adopt, publish (nothing written), hand edits found on adopted and hand-built rows, and the refusals."""
 import json
 import os
+import uuid
 
 import pytest
 from sqlalchemy import create_engine, select, text
 
+from app import manage, worker
+from app.config import settings
 from app.db import SystemSession
 from app.engine import service
 from app.engine.fusionpbx import KEYS
@@ -646,10 +649,9 @@ def _stamp():
         return s.execute(select(PhoneSystem)).scalar_one().draft_updated_at
 
 
-def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside_it_still_shows(client, world, instance, eng, monkeypatch):
-    """Reviewed 2026-12-23. The church's 911 route as the release before the December audit wrote it, read by this one: nobody changed it by hand, the
-    page does not say so, and a hand edit of that very route is not hidden by it."""
-    run_, _enabled, _agent = _protected_world(client, world, instance, eng, monkeypatch)
+def _as_the_release_before_left_it(client, world, instance, eng, monkeypatch):
+    """_protected_world, its 911 route published as the release before the December audit wrote it (a 9 in front only, *67 not cancelled)."""
+    run_, _enabled, agent = _protected_world(client, world, instance, eng, monkeypatch)
     run_("protect-apply", world.a, "--outside-prefix", "9", "Emergency-911")
     now, read, live = service.compile_plan, service.fusionpbx.emergency_read, service.emergency_live
 
@@ -666,7 +668,13 @@ def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside
     monkeypatch.setattr(service, "compile_plan", now)
     monkeypatch.setattr(service.fusionpbx, "emergency_read", read)
     monkeypatch.setattr(service, "emergency_live", live)
+    return run_, agent
 
+
+def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside_it_still_shows(client, world, instance, eng, monkeypatch):
+    """Reviewed 2026-12-23. The church's 911 route as the release before the December audit wrote it, read by this one: nobody changed it by hand, the
+    page does not say so, and a hand edit of that very route is not hidden by it."""
+    run_, _agent = _as_the_release_before_left_it(client, world, instance, eng, monkeypatch)
     page = lambda: client.get(f"/tenants/{world.a}/phone-system", headers=auth("a-admin")).json()       # noqa: E731
     found = run_("drift", world.a)
     assert found["changed"] == [] and found["missing"] == [] and page()["status"] == "ready" and page()["drift"]["changed"] == 0
@@ -688,6 +696,52 @@ def test_what_a_new_release_builds_differently_is_not_a_hand_edit_and_one_beside
         c.execute(text("delete from v_dialplan_details where dialplan_uuid = :u and dialplan_detail_data = 'privacy=no'"), {"u": route})
     found = run_("drift", world.a)
     assert len(found["missing"]) == 1 and "waiting" not in found and page()["status"] == "changed"
+
+
+def test_nothing_reaches_a_held_churchs_engine_until_staff_let_it_through(client, world, instance, eng, monkeypatch):
+    """PUBLISH_HOLD after this release: any publish would bring its 911 route (15 rows wait), so nobody publishes, whoever asks: a customer's edit, an undo,
+    a version the release before had queued already, the worker by itself, an operator's command. The rows are compared whole."""
+    run_, agent = _as_the_release_before_left_it(client, world, instance, eng, monkeypatch)
+    monkeypatch.setattr(settings, "publish_hold", f" {str(world.a).upper()}, {uuid.uuid4()}")
+    base, before, cleared = f"/tenants/{world.a}/phone-system", snapshot(eng), len(agent.cleared)
+    page = lambda: client.get(base, headers=auth("a-owner")).json()       # noqa: E731
+    first = page()
+    assert first["held"] == service.HELD and first["status"] == "ready"
+    [key, *_] = first["draft"]["users"]
+    first["draft"]["users"][key]["name"] = "Renamed By The Church"
+    assert client.put(f"{base}/draft", headers=auth("a-owner"), json={"document": first["draft"]}).status_code == 200
+    r = client.post(f"{base}/publish", headers=auth("a-owner"))
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "held", "detail": service.HELD}
+    r = client.post(f"{base}/versions/1/restore", headers=auth("a-owner"))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "held" and "Nothing was changed" in r.json()["detail"]["detail"]
+    now = page()
+    assert now["draft"]["users"][key]["name"] == "Renamed By The Church" and now["unpublished"]["users"] == [key]      # saved, and the undo left it
+    with SystemSession() as s:
+        asked = s.execute(select(AuditLog).where(AuditLog.action == "phone_system.publish_held")).scalars().all()
+        assert [a.target_id for a in asked] == [first["id"]] * 2
+        number = service.queue(s, s.execute(select(PhoneSystem)).scalar_one(), now["draft"], None, "the release before").number
+        s.commit()
+    worker.engine_jobs({}, 0.0, lambda i: (eng, agent))                                    # a whole pass of the worker's engine jobs
+    with SystemSession() as s:
+        v = s.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.number == number)).scalar_one()
+        ps = s.execute(select(PhoneSystem)).scalar_one()
+        assert (v.state, v.error) == ("failed", f"not published: {service.HELD}")
+        assert ps.status == "ready" and ps.published_version < number and ps.put_back is None
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and found["missing"] == [] and len(found["waiting"]) == 15 and page()["status"] == "ready"
+    commands = {"publish": ("x",), "republish": ("1", "x"), "unpublish": (now["domain"],), "reset-phone-system": (now["domain"],), "add-domain": (),
+                "remove-domain": (), "add-standard-features": (), "remove-standard-features": ()}
+    assert set(commands) == set(manage.ENGINE_WRITES)
+    for command, rest in commands.items():
+        with pytest.raises(SystemExit, match="PUBLISH_HOLD"):
+            run_(command, world.a, *rest)
+    assert run_("protect", world.a, "101")["would_write"]                                  # the dry run only reads
+    assert snapshot(eng) == before and len(agent.cleared) == cleared
+
+    monkeypatch.setattr(settings, "publish_hold", "")                                      # the approved evening: what waited goes with the release's route
+    assert run_("publish", world.a, "the evening Connor approved")["state"] == "ready"
+    found = run_("drift", world.a)
+    assert found["changed"] == [] and "waiting" not in found and snapshot(eng) != before and page()["held"] is None
 
 
 def test_a_readoption_keeps_the_protections_the_prefix_and_what_was_retired(client, world, instance, eng, monkeypatch):

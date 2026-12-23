@@ -431,9 +431,12 @@ def original_extension(ps: PhoneSystem, extension: str) -> bool:
 
 
 def user_removal_problem(db: Session, ps: PhoneSystem, phone: Phone, doc: Optional[Document], instance: Optional[PbxInstance] = None) -> str:
-    """Why the document without this phone's user cannot be published, or "" (a ring group that names them, a menu or a number that rings them)."""
+    """Why the document without this phone's user cannot be published, or "" (a ring group that names them, a menu or a number that rings them, or
+    staff's hold: then the phone alone can still go, and the password it holds with it)."""
     if doc is None or phone.user_key not in doc.users:
         return ""
+    if service.held(ps):
+        return "Photon is preparing maintenance on this phone system. Remove the phone alone now; the user can go after the maintenance."
     live = doc.model_dump(mode="json")
     new = Document.model_validate({**live, "users": {k: v for k, v in live["users"].items() if k != phone.user_key}})
     try:

@@ -30,6 +30,12 @@ decision 32), where no browser sign-in is involved. Secrets come on standard inp
                                                                                     over in place or one add-domain did not add
     publish <organization id> <note>                                                queue the draft and publish it now (the worker's own code)
     republish <organization id> <version number> <note>                             an earlier version again (the undo), as the draft too
+    publish-hold                                                                    whose phone systems PUBLISH_HOLD holds (docs/DEPLOY.md, "Holding an
+                                                                                    organization's changes"); exit 1 when an entry is not an
+                                                                                    organization's id or names one without a phone system.
+                                                                                    Held: nobody publishes, and the commands here that write to
+                                                                                    that phone system's engine are refused. For one command
+                                                                                    on the approved evening: `exec -T -e PUBLISH_HOLD= api …`
     drift <organization id>                                                         compare the engine with what is published
     set-format <instance name> <upstream key>=<e164|nanp10>                         how an upstream wants North American numbers
     readopt <organization id>                                                       prove the takeover again with this build's importer (no engine write)
@@ -230,6 +236,9 @@ from app.models import (AppDevice, AppDeviceEvent, Base, CarrierRequest, Emergen
 from app.monitor.classify import LIVE_EVERY_MAX_S, LIVE_EVERY_MIN_S, PROFILE, MonitorSettings
 
 OPERATOR = "operator (app.manage)"
+# The commands whose first argument is an organization and that write to its phone system's engine: refused while PUBLISH_HOLD holds it.
+# (`gdms manage-phones --apply` asks by itself; its --undo puts a password back and is never held; `gdms remove-phone` works as the Remove button does.)
+ENGINE_WRITES = ("publish", "republish", "unpublish", "reset-phone-system", "add-domain", "remove-domain", "add-standard-features", "remove-standard-features")
 SIP_HOST = re.compile(r"^[A-Za-z0-9.-]{1,200}(:[0-9]{1,5})?$")
 # set-monitor's settings -> pbx_instance.monitor's keys (app/monitor/classify.py MonitorSettings)
 MONITOR_KEYS = {"pinging": "pinging_profiles", "trunk": "trunk_profiles", "app": "app_profiles", "required": "required_profiles",
@@ -333,6 +342,22 @@ def _ps(s, tenant: str) -> PhoneSystem:
     if ps is None:
         raise SystemExit("this organization has no phone system")
     return ps
+
+
+def _not_held(ps: PhoneSystem) -> None:
+    if service.held(ps):
+        raise SystemExit("refused: PUBLISH_HOLD holds this organization's phone system, so nothing was written to its engine. On the approved evening, let "
+                         "this one command through: docker compose … exec -T -e PUBLISH_HOLD= api python -m app.manage …")
+
+
+def _publish_hold(s) -> Tuple[Dict[str, Any], int]:
+    """Who is held. Columns by name, never the whole row: scripts/deploy.sh asks before the migrations of the version it brings have run."""
+    wanted = sorted(settings.held_organizations, key=str)
+    found = {r.tenant_id: {"organization": str(r.tenant_id), "name": r.name, "domain": r.domain_name, "running_version": r.published_version}
+             for r in s.execute(select(PhoneSystem.tenant_id, Tenant.name, PhoneSystem.domain_name, PhoneSystem.published_version)
+                                .join(Tenant, Tenant.id == PhoneSystem.tenant_id).where(PhoneSystem.tenant_id.in_(wanted)))}
+    problem, missing = settings.publish_hold_problem(), [str(t) for t in wanted if t not in found]
+    return {"held": [found[t] for t in wanted if t in found], "no_phone_system": missing, "problem": problem}, 1 if missing or problem else 0
 
 
 def _not_busy(s, ps: PhoneSystem) -> None:
@@ -719,6 +744,7 @@ def _manage_phones(s, args: List[str], out: Any, client: Any, connect: service.C
     if mode == "--dry-run":
         report, ok = convert.dry_run(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, **kw), True
     elif mode == "--apply":
+        _not_held(ps)
         report = convert.apply(s, ps, ext, elevator="--elevator" in flags, wait_s=wait, reboot="--reboot" in flags, other_line="--other-line-ready" in flags,
                                operator=OPERATOR, **kw)
         ok = report["state"] == "done"
@@ -828,6 +854,8 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
     make = make or HttpGateway
     rc = 0
     with SystemSession() as s:
+        if cmd in ENGINE_WRITES and args:
+            _not_held(_ps(s, args[0]))
         if cmd == "add-instance":
             name, host, gw = args[:3]
             if args[3:] not in ([], ["simulated"]):
@@ -1074,6 +1102,9 @@ def main(argv: List[str], stdin=sys.stdin, out=sys.stdout, connect: service.Conn
                          tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, rows=len(baseline))
             s.commit()
             json.dump({"rows": len(baseline), **{t: sum(k.startswith(t + ":") for k in baseline) for t in service.OUTSIDE}}, out)
+        elif cmd == "publish-hold" and not args:
+            res, rc = _publish_hold(s)
+            json.dump(res, out, indent=1)
         elif cmd == "drift":
             ps = _ps(s, args[0])
             json.dump(service.check_drift(s, ps, connect), out, indent=1, default=str)

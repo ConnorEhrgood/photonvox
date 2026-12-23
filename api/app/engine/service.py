@@ -490,10 +490,29 @@ def remove(db: Session, ps: PhoneSystem, instance: PbxInstance, connect: Connect
         eng.dispose()
 
 
+HELD = ("Photon is preparing maintenance on this phone system. Your changes are saved and go live after it. Until then the phones keep working as they "
+        "do now. If a change can't wait (a wrong 911 address, for example), contact Photon.")
+
+
+def held(ps: PhoneSystem) -> bool:
+    """Whether staff hold this organization's changes (PUBLISH_HOLD, app/config.py). It stops every publish, whoever asks (the API refuses to queue one;
+    `publish_version` refuses one that is queued already, by the version before this one too), and the operator's commands that write to the engine
+    (app/manage.py ENGINE_WRITES). It does not stop what keeps a customer safe: a put-back that is due (only a publish that was let through leaves
+    one), a removed phone's new password (app/phones/retire.py), an app device's sign-out, reads and the monitor."""
+    return ps.tenant_id in settings.held_organizations
+
+
 def publish_version(db: Session, version_id: uuid.UUID, connect: Connect = connect) -> str:
     """Publish one queued version; returns its final state. Commits as it goes, so a crash leaves an honest record."""
     v = db.get(PhoneSystemVersion, version_id)
     ps = db.get(PhoneSystem, v.phone_system_id)
+    if held(ps):
+        # Nothing is built, read or written. The phone system's own state stays as it was: what runs is untouched, and the draft holds the change.
+        v.state, v.error = "failed", f"not published: {HELD}"
+        audit.record(db, actor_id=v.created_by, actor_label=v.created_by_label or "PhotonVox", actor_source="direct", action="phone_system.publish_held",
+                     tenant_id=ps.tenant_id, target_type="phone_system", target_id=ps.id, version=v.number)
+        db.commit()
+        return "failed"
     v.state, ps.status = "publishing", "publishing"
     db.commit()
     try:

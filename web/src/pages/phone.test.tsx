@@ -176,6 +176,17 @@ describe('the overview', () => {
     expect(screen.getByText(/left alone: 555/)).toBeInTheDocument()
   })
 
+  it('during Photon’s maintenance it says so, and offers neither Publish nor an earlier version', async () => {
+    renderApp(<OverviewPage />, { routes: {
+      [`GET ${B}/phone-system`]: PS({ published_version: 2, held: 'Photon is preparing maintenance on this phone system.' }),
+      [`GET ${B}/phone-system/versions`]: [V(2, 'ready'), V(1, 'superseded')], [`GET ${B}/emergency`]: E911,
+    } })
+    expect(await screen.findByRole('status')).toHaveTextContent('Photon is preparing maintenance on this phone system.')
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
+    expect(await screen.findByText('Version 1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Go back to version/ })).toBeNull()
+  })
+
   it('a person who cannot build sees it without the buttons, and errors are shown', async () => {
     renderApp(<OverviewPage />, { me: meWith({ ...OWNER, capabilities: ['vox.phone_system.view'] }), routes: { [`GET ${B}/phone-system`]: NONE.clone() } })
     expect(await screen.findByText('Your partner or an administrator sets it up.')).toBeInTheDocument()

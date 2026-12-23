@@ -117,6 +117,8 @@ def _summary(db: Session, ps: PhoneSystem) -> Dict[str, Any]:
             "adopted": ps.adoption is not None,
             # The engine serves the PhotonVox app (it has a gateway): only then is where calls ring a choice (D10; A1 lands dormant, §1).
             "apps": service.serves_apps(instance),
+            # Staff hold this organization's changes until a maintenance: the sentence to show, and nothing can be published meanwhile. Null: not held.
+            "held": service.HELD if service.held(ps) else None,
             "published_version": ps.published_version, "draft": draft, "draft_updated_at": ps.draft_updated_at.isoformat(),
             "unpublished": _unpublished(db, ps),
             "problems": _problems(db, ps, doc),
@@ -372,6 +374,7 @@ def publish_draft(body: Optional[PublishIn] = None, ctx: Ctx = Depends(require(B
     if body is not None and body.based_on is not None and body.based_on != ps.draft_updated_at.isoformat():
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "draft_changed", "detail": "The phone system was changed by someone else a moment ago. "
                             "Nothing was published: look at what is waiting, then publish again."})
+    not_held(db, ctx, ps)
     return _queue(db, ctx, ps, ps.draft, "", connect)
 
 
@@ -379,6 +382,18 @@ def _free(db: Session, ps: PhoneSystem) -> None:
     busy = service.busy(db, ps)
     if busy:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": f"Version {busy.number} is still being published."})
+
+
+HELD_RESTORE = ("Photon is preparing maintenance on this phone system, so an earlier version can't go to the phones now. Nothing was changed. If it can't "
+                "wait, contact Photon.")
+
+
+def not_held(db: Session, ctx: Ctx, ps: PhoneSystem, sentence: str = service.HELD) -> None:
+    """Refused while staff hold this organization's changes, in words, and recorded: staff read that somebody is waiting (monitor/outbox.py)."""
+    if service.held(ps):
+        audit.record(db, **_who(ctx), action="phone_system.publish_held", target_type="phone_system", target_id=ps.id)
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "held", "detail": sentence})
 
 
 def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], note: str, connect: service.Connect) -> Dict[str, Any]:
@@ -440,6 +455,7 @@ def restore(number: int, ctx: Ctx = Depends(require(BUILD, sites=True)), db: Ses
     old = db.execute(select(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.number == number)).scalar_one_or_none()
     if old is None or old.state not in ("ready", "superseded"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_version", "detail": f"There is no published version {number}."})
+    not_held(db, ctx, ps, HELD_RESTORE)
     # The undo brings back the earlier version's phone system, never its protections: those stay as the live version has them (VOX-A-1).
     live = _live(db, ps)
     document = {**old.document, "protections": _stored(live.document if live else ps.draft)}

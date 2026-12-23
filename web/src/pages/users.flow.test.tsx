@@ -22,7 +22,7 @@ const doc = (over: Partial<Draft> = {}): Draft => ({
 
 /** The API as far as these pages see it: a draft, the version on the phones, versions, and what Remove is told. A publish is queued, then runs on the next look. */
 function backend(o: { draft?: Draft; published?: Draft | null; problems?: PhoneSystemSummary['problems']; removal?: Record<string, UserRemoval>; versions?: Version[]; ends?: Version['state'];
-  status?: PhoneSystemSummary['status']; drift?: Partial<PhoneSystemSummary['drift']>; error?: string } = {}) {
+  status?: PhoneSystemSummary['status']; drift?: Partial<PhoneSystemSummary['drift']>; error?: string; held?: string } = {}) {
   const s = { draft: o.draft ?? doc(), published: o.published === undefined ? doc() : o.published, versions: o.versions ?? [V(1, 'ready')], queued: false, ends: o.ends ?? 'ready', stamp: 0 }
   const users = (d: Draft | null) => d?.users ?? {}
   const unpublished = () => {
@@ -34,7 +34,7 @@ function backend(o: { draft?: Draft; published?: Draft | null; problems?: PhoneS
     return { changed: JSON.stringify(s.draft) !== JSON.stringify(s.published), other, users: Object.keys(s.draft.users ?? {}).filter((k) => JSON.stringify(was[k]) !== JSON.stringify(s.draft.users![k])),
       added: Object.keys(s.draft.users ?? {}).filter((k) => !(k in was)), removed: Object.entries(was).filter(([k]) => !(k in (s.draft.users ?? {}))).map(([key, u]) => ({ key, name: u.name, extension: u.extension })) }
   }
-  const summary = (): PhoneSystemSummary => ({ id: 'ps1', status: o.status ?? 'ready', domain: 'x.sip.photoninfra.xyz', instance: 'colo-a', published_version: s.published ? 1 : null, adopted: false, apps: false, draft: s.draft,
+  const summary = (): PhoneSystemSummary => ({ id: 'ps1', status: o.status ?? 'ready', domain: 'x.sip.photoninfra.xyz', instance: 'colo-a', published_version: s.published ? 1 : null, adopted: false, apps: false, held: o.held ?? null, draft: s.draft,
     draft_updated_at: `2026-12-13T12:00:${String(s.stamp).padStart(2, '0')}Z`, unpublished: unpublished(), problems: o.problems ?? [], drift: { checked_at: null, changed: 0, missing: 0, extra: [], ...o.drift } })
   const routes = {
     [`GET ${B}/phone-system`]: () => summary(),
@@ -293,6 +293,41 @@ describe('what is not on the phones yet', () => {
     expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
   })
 
+  it('during Photon’s maintenance a change is saved and said to go live after it: nothing is asked, sent or offered, on a page that already has changes waiting', async () => {
+    const HELD = 'Photon is preparing maintenance on this phone system. Your changes are saved and go live after it.'
+    const { routes, s } = backend({ held: HELD, draft: doc({ users: { ...doc().users, 'u-old': { name: 'Old Hand', site: 's1', extension: '150' } } }) })
+    const { calls } = renderApp(<UsersPage />, { routes })
+    expect(await screen.findByRole('note')).toHaveTextContent(`Not yet on the phones. 1 user added. ${HELD}`)
+    expect(screen.getByRole('note')).not.toHaveTextContent('Publish sends them')
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Add user' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add user' })
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'Cy')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add user' }))
+    const kept = await within(dialog).findByRole('alert')
+    expect(kept).toHaveTextContent('Cy is saved, but it is not on the phones yet.')
+    expect(kept).toHaveTextContent(HELD)
+    expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()
+    expect(s.draft.users!['u-cy']).toBeDefined()
+    expect(calls.some((c) => c.path === `${B}/phone-system/publish`)).toBe(false)
+  })
+
+  it('a maintenance that began after the page loaded is said in the same words, with no button that cannot work', async () => {
+    const HELD = 'Photon is preparing maintenance on this phone system.'
+    const o: Parameters<typeof backend>[0] = {}
+    const { routes, s } = backend(o)
+    const { calls } = renderApp(<UsersPage />, { routes })
+    await userEvent.click(await screen.findByRole('button', { name: 'Add user' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add user' })
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'Cy')
+    o.held = HELD
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add user' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(`not on the phones yet.${HELD}`)
+    expect(within(dialog).queryByRole('button', { name: 'Publish now' })).toBeNull()
+    expect(s.draft.users!['u-cy']).toBeDefined()
+    expect(calls.some((c) => c.path === `${B}/phone-system/publish`)).toBe(false)
+  })
+
   it('does nothing about an API that does not say what waits', async () => {
     const { routes } = backend()
     renderApp(<UsersPage />, { routes: { ...routes, [`GET ${B}/phone-system`]: () => { const { unpublished: _u, ...rest } = (routes[`GET ${B}/phone-system`] as () => PhoneSystemSummary)(); return rest } } })
@@ -464,6 +499,7 @@ describe('the publish pieces', () => {
     const ps = { problems: [], inFlight: false } as unknown as PhoneSystemSummary
     expect(whyNotPublishable(ps, false)).toBeNull()
     expect(whyNotPublishable(ps, true)).toBe('A version is being published now.')
+    expect(whyNotPublishable({ ...ps, held: 'Photon is preparing maintenance.' }, true)).toBe('Photon is preparing maintenance.')
     expect(whyNotPublishable({ ...ps, problems: [{ path: 'a', code: 'x', message: 'One.' }] }, false)).toBe('One thing needs fixing first: One.')
     const { rerender } = renderApp(<PublishStatus version={null} />, { routes: {}, bare: true })
     expect(screen.queryByRole('status')).toBeNull()

@@ -43,7 +43,8 @@ project; its folder follows, e.g. for A1's package P4: `VOX_TEST_PROJECT=photonv
 (setting `VOX_TEST_DIR=/root/vox-test/p4` as well is the same). A test run and a smoke run must not use the same project at the same time.
 Each test run carries an id in its `run.done`: if another run took the folder meanwhile, the run fails rather than report the other's
 result. The smoke passes only when it ends with `smoke: every check passed`. The smoke's ports come from the project's name (API
-18200–19198, web the next port) and are checked free before it starts.
+18200–19198, web the next port) and are checked free before it starts. `remote-test.sh` waits 45 minutes for its run (`VOX_TEST_WAIT`,
+seconds): the whole suite passed 20 minutes beside other runs on 2026-12-23.
 
 ## The shell and the directory client are vendored
 

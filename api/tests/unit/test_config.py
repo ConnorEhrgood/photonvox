@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from app.config import Settings
@@ -44,6 +46,15 @@ def test_lists_are_split_and_trimmed():
 def test_the_app_client_ids_are_split_and_trimmed():
     assert Settings(oidc_app_client_ids=" a, ,b ").app_client_ids == ["a", "b"]
     assert Settings().app_client_ids == [] and Settings(oidc_app_client_ids=" , ").app_client_ids == []
+
+
+def test_the_publish_hold_names_organizations_and_a_bad_entry_stops_the_start():
+    a, b = "0c4d2a9e-7b36-4f8a-a1d5-3e9b7c6f2d40", "6A9E2F14-3B7C-4D18-A5E0-9C4B2D7F1E36"
+    s = Settings(**GOOD, publish_hold=f" {a},{b}  {a} ,")
+    assert s.held_organizations == {uuid.UUID(a), uuid.UUID(b)} and s.publish_hold_problem() is None and s.production_safe() is None
+    assert Settings(**GOOD).held_organizations == frozenset() and Settings(**GOOD).publish_hold_problem() is None
+    bad = Settings(**GOOD, publish_hold=f"{a}, hickory")          # it would hold nobody of that name and say nothing
+    assert "'hickory' is not one" in bad.production_safe() and bad.held_organizations == {uuid.UUID(a)}
 
 
 def test_the_product_key_is_vox():

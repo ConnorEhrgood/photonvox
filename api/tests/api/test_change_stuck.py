@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 
 from app.config import settings
 from app.db import SystemSession
-from app.models import AppDevice, AppDeviceEvent, Enrollment, GatewayPush, MonitorProblem, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant
+from app.models import AppDevice, AppDeviceEvent, AuditLog, Enrollment, GatewayPush, MonitorProblem, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Tenant
 from app.monitor import outbox as outbox_mod
 from app.phones import enroll
 from tests.api.test_alerts_sweep import Box, alerting, flush, mails  # noqa: F401
@@ -67,6 +67,45 @@ def test_what_a_good_publish_could_not_finish_is_told_too(alerting):
     o.run(0, 60)
     [p] = stuck()
     assert p.words == f"Cedar Works: version {o.a.published_version} is on the phones, but not everything followed it: 911 registrations not updated. Publish again."
+
+
+def test_a_change_that_waits_for_staffs_hold_is_told_to_staff_until_something_is_published(alerting, monkeypatch):
+    """PUBLISH_HOLD: the customer read that the change is saved and waits; staff hear of it, because it may be one that cannot wait. The web app does not
+    even send the publish, so a saved draft is enough."""
+    o = alerting
+
+    def refused(t):
+        with SystemSession() as s:
+            s.add(AuditLog(tenant_id=o.a.tenant_id, action="phone_system.publish_held", target_type="phone_system", target_id=str(o.a.id), at=at(t)))
+            s.commit()
+
+    def times(published=None, saved=None):
+        with SystemSession() as s:
+            if published is not None:
+                s.execute(update(PhoneSystemVersion).where(PhoneSystemVersion.phone_system_id == o.a.id).values(published_at=at(published)))
+            if saved is not None:
+                s.execute(update(PhoneSystem).where(PhoneSystem.id == o.a.id).values(draft_updated_at=at(saved)))
+            s.commit()
+    times(published=-900, saved=-950)
+    refused(-1000)                                                            # before the version that runs: it went out with that one
+    monkeypatch.setattr(settings, "publish_hold", str(o.a.tenant_id))
+    o.run(0, 60)
+    assert stuck() == []
+    times(saved=70)
+    o.run(90, 200)
+    [p] = stuck()
+    assert (p.subject, p.audience, p.since) == (f"held:{o.a.id}", "staff", at(70))
+    assert p.words.startswith("Cedar Works: a change is saved and waits, because staff hold") and "911 address" in p.words
+    assert len(flush(o)) == 1
+    times(published=210)                                                      # staff's publish on the approved evening, the hold still on
+    o.run(300, 700)
+    assert stuck() == []
+    refused(710)                                                              # an undo, say: nothing is saved, somebody waits all the same
+    o.run(720, 800)
+    assert [p.since for p in stuck()] == [at(710)]
+    monkeypatch.setattr(settings, "publish_hold", "")                         # the hold lifted: the customer can publish again
+    o.run(900, 1300)
+    assert stuck() == []
 
 
 def test_a_demo_or_suspended_organizations_failures_open_nothing(alerting):

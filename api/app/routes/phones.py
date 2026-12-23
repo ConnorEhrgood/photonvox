@@ -31,6 +31,7 @@ from app.gdms.client import colon
 from app.gdms.errors import GdmsError
 from app.models import (EmergencyLocation, Enrollment, GdmsConnection, PbxInstance, Phone, PhoneSystem, PhoneSystemVersion, Site, utcnow)
 from app.phones import enroll, paging, retire, rules
+from app.routes.phone_system import not_held
 from app.routes.platform import get_connect
 from app.routes.tenants import visible_sites
 
@@ -431,12 +432,18 @@ class EnrollIn(BaseModel):
     location_confirmed: bool = False
 
 
+HELD_NEW_USER = ("Photon is preparing maintenance on this phone system, so a new user can't go to the phones now. Nothing was saved. Add them on the Users "
+                 "page: that is saved, and goes live after the maintenance. Then add their phone. A phone for someone who is already on the phones can "
+                 "be added now.")
+
+
 def _new_user(db: Session, ctx: Ctx, f: _Site, body: EnrollIn) -> Tuple[str, str, int]:
     """Add the new user to the published phone system and queue that version (and to the draft, so the builder shows them). Returns the
     user's key, extension and the version to wait for."""
     a = body.assign
     if not a.name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "no_name", "detail": "Give the new user a name."})
+    not_held(db, ctx, f.ps, HELD_NEW_USER)
     draft = _draft(f.ps)
     if a.extension:
         if not EXT.fullmatch(a.extension) or a.extension in RESERVED:

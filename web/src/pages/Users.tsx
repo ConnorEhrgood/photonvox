@@ -116,7 +116,7 @@ export function UsersPage() {
       <ErrorText>{pub.error}</ErrorText>
       {!dialog && uc.view && <ChangeStatus uc={uc} variant="banner" overview={path('/phone-system')} onDone={uc.reset} />}
       <PublishStatus version={uc.owns(pub.last) ? null : pub.last} onDismiss={pub.dismiss} />
-      {ps.data && waiting?.changed && !pub.last && !uc.working && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} overview={path('/phone-system')} />}
+      {ps.data && waiting?.changed && !pub.last && !uc.working && <NotYet waiting={waiting} canBuild={canBuild} whyNot={whyNot} held={ps.data.held ?? null} overview={path('/phone-system')} />}
       {ps.loading && !ps.data && <Loading what="users" />}
       {!ps.loading && ps.data === null && <div className="ph-empty"><p>This customer has no phone system yet. Set it up from the Overview.</p></div>}
       {ps.data && users.length === 0 && (
@@ -194,14 +194,14 @@ export function UsersPage() {
 }
 
 /** The banner over the list while the draft holds changes the phones do not have: what they are, and how to send them. */
-function NotYet({ waiting, canBuild, whyNot, overview }: { waiting: Unpublished; canBuild: boolean; whyNot: string | null; overview: string }) {
+function NotYet({ waiting, canBuild, whyNot, held, overview }: { waiting: Unpublished; canBuild: boolean; whyNot: string | null; held: string | null; overview: string }) {
   const parts = [waiting.added.length && `${plural(waiting.added.length, 'user')} added`, waiting.users.length - waiting.added.length > 0 && `${plural(waiting.users.length - waiting.added.length, 'user')} changed`,
     waiting.removed.length && `${plural(waiting.removed.length, 'user')} removed`, alsoSent({ ...waiting, users: [], removed: [] })].filter(Boolean)
   return (
     <div className="ph-banner ph-banner-info pv-notyet-banner" role="note">
       <strong>Not yet on the phones.</strong> {parts.length ? `${parts.join(', ').replace(/^./, (c) => c.toUpperCase())}.` : 'Changes to the phone system are waiting.'}{' '}
-      {canBuild ? 'Publish sends them to the phones.' : 'Someone who can build the phone system publishes them.'}
-      {canBuild && whyNot && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open the Overview</Link></span></>}
+      {held ?? (canBuild ? 'Publish sends them to the phones.' : 'Someone who can build the phone system publishes them.')}
+      {canBuild && whyNot && !held && <> <span className="ph-hint">It can’t be published yet. {whyNot} <Link to={overview}>Open the Overview</Link></span></>}
     </div>
   )
 }

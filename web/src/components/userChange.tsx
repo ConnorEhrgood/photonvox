@@ -112,7 +112,7 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
   /** Publishes what was just saved, unless it cannot be published now, naming the draft as it was saved so a change made meanwhile is not sent unseen. */
   const publishNow = async (spec: ChangeSpec, summary: PhoneSystemSummary): Promise<void> => {
     const why = whyNotPublishable(summary, latest.current.pub.inFlight)
-    if (why) { setFlow({ stage: 'kept', spec, text: `It can’t be published yet. ${why}`, overview: true, retry: !summary.problems.length }); return }
+    if (why) { setFlow({ stage: 'kept', spec, text: summary.held ? why : `It can’t be published yet. ${why}`, overview: !summary.held, retry: !summary.held && !summary.problems.length }); return }
     setFlow({ stage: 'sending', spec })
     const sent = await latest.current.pub.publish({ basedOn: summary.draft_updated_at, quiet: true })
     if ('version' in sent) { setFlow({ stage: 'sent', spec, number: sent.version.number }); return }
@@ -162,7 +162,8 @@ export function useUserChange(ps: Loaded<PhoneSystemSummary | null>, pub: Return
     const none: Asked = { items: [], hand: false }
     // A version already going to the phones: this saves and waits. Problems found on the page as it was are not a reason to hold: the change may be what fixes them, so
     // the publish decides on the phone system as it is after the save (`publishNow`).
-    if (latest.current.pub.inFlight) await run(spec, none, { text: `It can’t be published yet. ${whyNotPublishable(p, true)}`, overview: true, retry: true })
+    if (p.held) await run(spec, none, { text: p.held, overview: false, retry: false })           // Photon's maintenance: saved, and nothing to ask or to send now
+    else if (latest.current.pub.inFlight) await run(spec, none, { text: `It can’t be published yet. ${whyNotPublishable(p, true)}`, overview: true, retry: true })
     else if (!p.unpublished) await run(spec, none, { text: 'It goes to the phones when you publish.', overview: false, retry: true })
     else if (!ask(spec, p, spec.verb === 'edit', false)) await run(spec, none, null)
   }

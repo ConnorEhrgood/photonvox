@@ -245,7 +245,40 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
   Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
   (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
 
-## The December audit's release (written 2026-12-23 on branch `audit/vox-web`; NOTHING in it has been run)
+## Holding an organization's changes (`PUBLISH_HOLD`; December audit, 2026-12-23)
+
+For a release whose next publish changes something on an engine that has to wait for a planned evening. A deploy never writes to an engine, but
+**any publish after it takes the release's change along**, a customer's small edit too. `PUBLISH_HOLD` in the host's `.env` lists the organizations (ids,
+separated by commas) nobody publishes for until then. It is a setting, so it stands before the version that reads it starts:
+
+```bash
+ssh prod "cd /opt/photon/vox && cp -p .env .env.bak-\$(date +%Y%m%d) && echo 'PUBLISH_HOLD=$HUEPC' >> .env && grep -c '^PUBLISH_HOLD=' .env"   # 1
+```
+
+`scripts/deploy.sh` then asks the new build who is held, prints it, and stops when an entry is not an organization's id or has no phone system. A version
+before this release does not know the setting: going back to it ends the hold (and that version publishes its own, old route). Any time later:
+`ssh prod "$VOX exec -T api python -m app.manage publish-hold"`.
+
+**While it stands**
+- The customer's pages say: "Photon is preparing maintenance on this phone system. Your changes are saved and go live after it. ... If a change can't wait (a
+  wrong 911 address, for example), contact Photon." Edits are saved into the draft; Publish and going back to a version are off; adding a user together
+  with a phone, or removing a phone together with its user, is refused in words.
+- Staff get "a change did not go through" once a change waits (with `MONITOR_ALERTS` `staff` or `on`; else it is only on the staff page).
+- A version that was queued before the deploy is not published. It reads "Failed: not published: Photon is preparing maintenance ..."; its change is in
+  the draft.
+- The operator's commands that write to that engine for the organization are refused: `publish`, `republish`, `unpublish`, `reset-phone-system`, `add-domain`,
+  `remove-domain`, `add-standard-features`, `remove-standard-features`, `gdms manage-phones --apply`. Dry runs, `drift` and `protect-apply` (it only marks the
+  next publish) work.
+- **Not held, on purpose:** a removed phone's password still stops working at once (one extension's password on the engine, nothing else); an app device's
+  sign-out; `gdms manage-phones --undo`; putting back a version after a publish that was let through and failed; reads, the monitor and 911 email. A phone for
+  somebody who is on the phones can be added (GDMS only).
+
+**The evening:** the dry run (`manage protect $HUEPC 101`), and read what waits in the draft too: it goes along. Then let that one command through, the hold
+still standing for everybody else: `ssh prod "$VOX exec -T -e PUBLISH_HOLD= api python -m app.manage publish $HUEPC '<note>'"`, and `manage drift`.
+**An undo does not bring the release's change back out:** this version builds every version of the phone system its own way, the one it puts back after a
+failure too. Only the images before do that: the release's way back, then `manage republish $HUEPC <version>` there. When all is well, end the hold: `ssh prod "sed -i '/^PUBLISH_HOLD=/d' /opt/photon/vox/.env && $VOX up -d --no-build --no-deps api worker monitor"`.
+
+## The December audit's release (written 2026-12-23, for the merge on branch `audit/vox`; NOTHING in it has been run)
 
 API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
 `alembic_version`) and **migration 0028** (what a phone tells about itself: the table `app_device_event`, four columns on `app_device`, the problem
@@ -258,7 +291,9 @@ gateway and the phone app may come before or after, in any order: each works wit
    `MONITOR_ALERTS` is, and customers read "contact Photon" instead of "Photon has been told" while alerts are off or no address is set.
 2. If `MONITOR_ALERTS` is `staff`: from this release on, 911 email also goes to the extra addresses an organization has set (Settings, Alerts). Look
    which have one. With `off` nothing new is sent to any customer.
+   And `HTC_E911_EMAIL`: empty, no 911 address change reaches HTC, as before; from now on the worker's log and the staff summary say so.
 3. Hickory's state: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` (empty lists), and its Overview shows nothing waiting to be published.
+   **Then hold it: `PUBLISH_HOLD=$HUEPC` in `.env`** (the section above). Without it the first edit of any user there publishes the new 911 route, at any hour.
 
 **After the deploy:**
 4. `curl -s https://api.vox.photonind.com/readyz` → `"ok": true`, `"schema"` = `"expected"`, `try_age_s` under 300 five minutes later. The worker's log
@@ -271,12 +306,12 @@ gateway and the phone app may come before or after, in any order: each works wit
    `missing` are empty and nothing but that dial plan waits, then publish each phone system again.
    **Any publish brings it, also a customer's own:** an admin who edits one user sends the whole phone system, this route with it, and so does a failed
    publish when the version before is put back. It is checked there as always (911 is read before and after, and a failure puts the version before back).
-   So if Hickory's is to go first in a quiet hour, do it soon after the deploy, and ask its admins to wait with changes until then.
+   So Hickory's changes are held until its evening (step 3).
 
-**Hickory, in a quiet hour, with Connor's go:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
+**Hickory, in a quiet hour, with Connor's go** (the hold standing: the publish below needs `-e PUBLISH_HOLD=`, the section above)**:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
 names only `photonvox.emergency` and its details (1 dial plan and 10 of its details changed, 4 details new, on the Hickory-shaped fixture), `forms` changes only
 8 + 911 and 8 + 933 (and 9 + 911, 9 + 933 if its site had no prefix), and all 12 results of `emergency` are ok. Anything else: stop and read it. Then, if the
-Overview shows nothing else waiting, `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
+Overview shows nothing else waiting (or what waits may go along), `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
 twelve times. Then `manage drift $HUEPC`: empty again, nothing `waiting`. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
 
 **The way back:** the images before, without `migrate` (step 3 of the runbook above: the migrations stay, the version before runs with them). One

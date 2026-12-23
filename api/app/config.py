@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-from typing import Dict, List, Literal, Optional
+import uuid
+from typing import Dict, FrozenSet, List, Literal, Optional
 from urllib.parse import urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -87,6 +88,10 @@ class Settings(BaseSettings):
     # carrier confirmed its 911 address (`manage confirm-911`; December audit VOX-A-7). Unset: in production only, so a development stack needs no
     # carrier. false: staff's override for the whole installation, as before the audit.
     e911_confirm_first: Optional[bool] = None
+    # Organizations (ids, separated by commas or spaces) whose phone systems are not published to until staff take them off this list: for a release
+    # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
+    # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.
+    publish_hold: str = ""
     # Photon staff's address for monitoring (docs/STEP5-PLAN.md §3.7): the worker's "monitoring stopped" email (app/monitor/watchdog.py)
     # and every staff alert (app/alerts.py). Empty: nothing is sent to staff; the worker logs it, and the alerts are recorded as not sent.
     ops_alert_email: str = ""
@@ -174,6 +179,26 @@ class Settings(BaseSettings):
             return problem
         return None
 
+    @property
+    def held_organizations(self) -> FrozenSet[uuid.UUID]:
+        """PUBLISH_HOLD's organizations; an entry that is not an id is left out (`publish_hold_problem` names it)."""
+        out = set()
+        for entry in self.publish_hold.replace(",", " ").split():
+            try:
+                out.add(uuid.UUID(entry))
+            except ValueError:
+                pass
+        return frozenset(out)
+
+    def publish_hold_problem(self) -> Optional[str]:
+        """A reason PUBLISH_HOLD cannot be used, or None. One bad entry stops the start: left out, it would hold nobody and say nothing."""
+        for entry in self.publish_hold.replace(",", " ").split():
+            try:
+                uuid.UUID(entry)
+            except ValueError:
+                return f"PUBLISH_HOLD lists organization ids, separated by commas or spaces: {entry[:60]!r} is not one"
+        return None
+
     def production_safe(self) -> Optional[str]:
         """A reason this configuration is unsafe in production, or None."""
         if self.environment != "production":
@@ -198,8 +223,8 @@ class Settings(BaseSettings):
             return "CORS_ORIGINS must contain only https:// origins in production"
         if self.mail_sink:
             return "MAIL_SINK must be empty in production (it writes email to files instead of sending it)"
-        if self.api_url_problem() or self.gateway_pins_problem():
-            return self.api_url_problem() or self.gateway_pins_problem()
+        if self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem():
+            return self.api_url_problem() or self.gateway_pins_problem() or self.publish_hold_problem()
         if self.api_url and not self.api_url.startswith("https://"):
             return "API_URL must be an https:// origin in production"
         return self.alerts_problem()

@@ -129,6 +129,8 @@ export interface PhoneSystemSummary {
   domain: string
   instance: string
   published_version: number | null
+  /** Photon staff hold this organization's changes until a maintenance: the sentence to show; nothing can be published meanwhile. Null or absent: not held. */
+  held?: string | null
   /** Taken over in place (decision 32): where calls ring can't be changed there yet (docs/A1-PLAN.md D11). */
   adopted: boolean
   /** The engine serves the PhotonVox app (its instance has a gateway): only then is where calls ring a choice (D10; A1 lands dormant). */

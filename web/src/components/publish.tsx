@@ -43,6 +43,7 @@ export function usePublish(base: string, ps: Loaded<PhoneSystemSummary | null>, 
 
 /** Whether the phone system can be published now, and the reason when it can't (said in words, never by a button that does nothing). */
 export function whyNotPublishable(p: PhoneSystemSummary, inFlight: boolean): string | null {
+  if (p.held) return p.held
   if (inFlight) return 'A version is being published now.'
   if (p.problems.length > 0) return `${p.problems.length === 1 ? 'One thing needs' : `${p.problems.length} things need`} fixing first: ${p.problems[0].message}`
   return null
