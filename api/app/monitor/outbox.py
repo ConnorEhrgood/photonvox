@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from app import alerts, mail, token_age
 from app.access import Grant, is_active
+from app.carrier import balance
 from app.carrier.e911 import address_hash, state_for_staff
 from app.carrier.telnyx import REFUSED_KEY
 from app.config import settings
@@ -307,7 +308,8 @@ class Outbox:
     # ---- Telnyx (carrier_key_refused, e911_lost: no cycle owns them either) ----
 
     def _carrier(self, now: datetime) -> None:
-        """Open and close staff's two Telnyx problems (docs/TELNYX.md): the key is refused (the connection holds the refused-key sentence, which the
+        """Open and close staff's three Telnyx problems (docs/TELNYX.md): the balance is low (app/carrier/balance.py: the worker reads it
+        every hour), the key is refused (the connection holds the refused-key sentence, which the
         worker's sweep clears when Telnyx accepts the key again), and a number a published phone system uses for 911 is not registered any more.
         Each is one problem per subject while it lasts: staff are told once at its start (alerts.due), and once when it has been good for
         RECOVER_AFTER. The words name the organization and the number, never the key or the address."""
@@ -318,7 +320,13 @@ class Outbox:
                 wants.append(rules.Want("carrier_key_refused", "carrier:telnyx",
                                         "Telnyx refused PhotonVox's key. Numbers can not be ordered or registered and 911 registrations can not be "
                                         "checked until a new key is set (manage carrier-set telnyx).", min(conn.updated_at, now)))
-            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("carrier_key_refused", "e911_lost")),
+            low = balance.low_since(conn.last_balance, conn.last_ok_at) if conn is not None else None
+            if low is not None:
+                wants.append(rules.Want("carrier_balance_low", "balance:telnyx", f"The balance at Telnyx is ${balance.available(conn.last_balance):.2f}, under "
+                                        f"${settings.carrier_low_balance:.2f}. Telnyx should have refilled it by itself before that, so the refill has probably failed: "
+                                        "look at the payment method and the refill setting in Telnyx's portal. When it is used up, calls over Telnyx can stop, 911 "
+                                        "included.", min(low, now)))
+            open_rows = db.execute(select(MonitorProblem).where(MonitorProblem.kind.in_(("carrier_key_refused", "carrier_balance_low", "e911_lost")),
                                                                 MonitorProblem.closed_at.is_(None))).scalars().all()
             wants += self._lost_911(db, {r.subject for r in open_rows if r.kind == "e911_lost"}, now)
             t = rules.track([store.problem_from_row(r) for r in open_rows], wants, now)

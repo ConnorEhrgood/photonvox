@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # whose next publish changes something on the engine that has to wait for a planned evening (docs/DEPLOY.md, "Holding an organization's changes").
     # A setting, not a row: it is in the host's .env before the version that reads it starts. app/engine/service.py `held` says what it stops.
     publish_hold: str = ""
+    # Photon staff are told when the balance at Telnyx is under this many dollars (docs/TELNYX.md, "The balance"; December audit OPS-10). Telnyx refills it by
+    # itself before that, so it means that the refill failed: keep it under the point where Telnyx refills. 0: never told, and not read by itself.
+    carrier_low_balance: float = 15.0
     # Photon staff's address for monitoring (docs/STEP5-PLAN.md §3.7): the worker's "monitoring stopped" email (app/monitor/watchdog.py)
     # and every staff alert (app/alerts.py). Empty: nothing is sent to staff; the worker logs it, and the alerts are recorded as not sent.
     ops_alert_email: str = ""

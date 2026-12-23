@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import type { CarrierStatus } from '../api/types'
 import { ErrorText, Loading, PageHeader, StatusBadge } from '../components/ui'
-import { LOW_BALANCE_CENTS, carrierError, toCents } from '../lib/carrier'
+import { carrierError, money, toCents } from '../lib/carrier'
 import { timeIn } from '../lib/format'
 import { useLoad } from '../lib/useLoad'
 
@@ -41,7 +41,7 @@ export function UpstreamsPage() {
 
 function TelnyxCard({ t, busy, error, check }: { t: CarrierStatus; busy: boolean; error: string | null; check: () => Promise<void> }) {
   const available = toCents(t.balance?.available_credit)
-  const low = t.connected && available !== null && available < LOW_BALANCE_CENTS
+  const low = t.connected && available !== null && available < t.low_balance_cents
   const refused = /refused/i.test(t.last_error)
   return (
     <section className="ph-card pv-platform-card" aria-labelledby="upstream-telnyx">
@@ -59,7 +59,8 @@ function TelnyxCard({ t, busy, error, check }: { t: CarrierStatus; busy: boolean
           {t.last_error && <p className="ph-error">{t.last_error}</p>}
           <dl className="ph-kv">
             <dt>Balance</dt>
-            <dd>{t.balance ? `$${t.balance.available_credit} available` : 'Not read yet'}{t.checked_at && <span className="ph-hint"> (checked {timeIn(t.checked_at)})</span>}</dd>
+            <dd>{t.balance ? `$${t.balance.available_credit} available` : 'Not read yet'}{t.checked_at && <span className="ph-hint"> (checked {timeIn(t.checked_at)})</span>}
+              {low && <span className="pv-problem-warning"> Under {money(t.low_balance_cents)}: Telnyx should have refilled it by itself. Look at the payment method and the refill setting in Telnyx’s portal.</span>}</dd>
             <dt>Connection</dt><dd>{t.connection_name} <span className="ph-hint">{t.connection_id}</span></dd>
             <dt>Outbound profile</dt><dd>{t.profile_name} <span className="ph-hint">{t.profile_id}</span></dd>
             <dt>Engine address</dt><dd>{t.engine ? `${t.engine.address}:${t.engine.port}` : 'Not recorded'}</dd>

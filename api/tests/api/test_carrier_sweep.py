@@ -84,7 +84,7 @@ def test_an_order_telnyx_finishes_after_it_was_given_up_on_is_found_within_a_day
         s.get(HeldNumber, N).state, s.get(HeldNumber, N).provider_ref = "failed", ""
         s.commit()
     calls = len(connected.calls)
-    assert run(now=t0 + timedelta(hours=25)) == 0 and len(connected.calls) == calls
+    assert run(now=t0 + timedelta(hours=25)) == 0 and [c["path"] for c in connected.calls[calls:]] == ["/balance"]
 
 
 def test_an_order_that_does_not_finish_in_half_an_hour_is_failed_in_words(client, world, connected):
@@ -362,3 +362,73 @@ def test_a_refusal_that_is_about_one_row_does_not_stop_the_pass(client, world, c
     connected.fail_next("GET /phone_numbers", status=422, title="Bad number")      # Telnyx's answer about one number: the next rows still wait their turn
     assert run() == 2
     assert sorted(n.state for n in [row(N), row(N2), row("+17243504847")]) == ["active", "active", "ordering"]
+
+
+# ---- the prepaid balance (December audit OPS-10) ----
+
+def connection():
+    with SystemSession() as s:
+        return s.execute(select(CarrierConnection)).scalar_one()
+
+
+def usd(x):
+    return {"balance": x, "available_credit": x, "currency": "USD"}
+
+
+def test_the_balance_is_read_once_an_hour_and_every_five_minutes_while_it_is_low(client, world, connected):
+    t0 = connection().last_ok_at
+    at = lambda m: t0 + timedelta(minutes=m)  # noqa: E731
+    reads = lambda: [(c["method"], c["path"]) for c in connected.calls]  # noqa: E731
+    run(now=at(59))
+    assert reads() == []
+    connected.balance = usd("22.10")
+    run(now=at(60))
+    assert reads() == [("GET", "/balance")] and connection().last_balance == usd("22.10") and connection().last_ok_at == at(60)
+    connected.balance = usd("14.20")
+    run(now=at(119))
+    run(now=at(120))
+    assert len(reads()) == 2 and connection().last_balance == {**usd("14.20"), "low_since": at(120).isoformat()}
+    run(now=at(124))
+    assert len(reads()) == 2
+    run(now=at(125))                                             # low: looked at again soon
+    assert len(reads()) == 3 and connection().last_balance["low_since"] == at(120).isoformat()
+    connected.balance = usd("24.20")                             # refilled
+    run(now=at(130))
+    run(now=at(140))
+    assert len(reads()) == 4 and connection().last_balance == usd("24.20") and connected.writes == []
+
+
+def test_a_balance_that_can_not_be_read_is_asked_for_again_after_five_minutes_and_the_key_or_an_outage_is_kept(client, world, connected, caplog):
+    t = connection().last_ok_at + timedelta(hours=2)
+    at = lambda m: t + timedelta(minutes=m)  # noqa: E731
+    connected.fail_next("GET /balance", status=403, title="No")             # about this call only
+    run(now=t)
+    run(now=at(4))
+    assert len(connected.calls) == 1 and connection().last_error == "" and "the balance: carrier_error" in caplog.text
+    connected.fail_next("GET /balance", status=503)
+    run(now=at(5))
+    assert len(connected.calls) == 2 and connection().last_error.startswith("Telnyx is not answering") and sweep._state["paused_until"] == at(10)
+    connected.fail_next("GET /balance", status=401, code="10009")
+    run(now=at(10))
+    assert connection().last_error == sweep.REFUSED_KEY and len(connected.calls) == 3
+    run(now=at(14))
+    assert len(connected.calls) == 3                                        # a refused key: the probe's own five minutes
+    run(now=at(15))
+    assert connection().last_error == "" and connection().last_balance == usd("50.00")
+
+
+def test_the_balance_is_read_after_the_numbers_and_not_at_all_when_telnyx_is_down_or_the_alert_is_off(client, world, connected, monkeypatch):
+    three_waiting(world, connected)
+    later = utcnow() + timedelta(hours=2)
+    connected.fail_next("GET /phone_numbers", status=503)
+    run(now=later)
+    assert [c["path"] for c in connected.calls] == ["/phone_numbers"]
+    sweep.reset()
+    run(now=later)
+    assert connected.calls[1]["path"] == "/phone_numbers" and connected.calls[-1]["path"] == "/balance"
+    from app.config import settings
+    monkeypatch.setattr(settings, "carrier_low_balance", 0)
+    calls = len(connected.calls)
+    sweep.reset()
+    run(now=later + timedelta(hours=9))
+    assert "/balance" not in [c["path"] for c in connected.calls[calls:]]

@@ -5,12 +5,12 @@ import type { CarrierStatus, E911Location, HeldNumber, NumberSearch } from '../a
 export const TELNYX_CONNECTED: CarrierStatus = {
   provider: 'telnyx', connected: true, gateway_key: 'telnyx', connection_id: '3119451161250235727', connection_name: 'photonvox-live-a',
   profile_id: '3119451117939852620', profile_name: 'photonvox-live-a', engine: { address: '192.234.34.66', port: 5080 },
-  balance: { balance: '52.34', available_credit: '52.34', currency: 'USD' }, checked_at: '2026-12-21T15:00:00+00:00', last_error: '',
+  balance: { balance: '52.34', available_credit: '52.34', currency: 'USD' }, low_balance_cents: 1500, checked_at: '2026-12-21T15:00:00+00:00', last_error: '',
   numbers: { active: 1, ordering: 0, e911_registered: 0 }, instances: [{ name: 'live-a', gateway_present: true }],
 }
 export const TELNYX_NOT_CONNECTED: CarrierStatus = {
   provider: 'telnyx', connected: false, gateway_key: 'telnyx', connection_id: null, connection_name: null, profile_id: null, profile_name: null,
-  engine: null, balance: null, checked_at: null, last_error: '', numbers: { active: 0, ordering: 0, e911_registered: 0 }, instances: [],
+  engine: null, balance: null, low_balance_cents: 1500, checked_at: null, last_error: '', numbers: { active: 0, ordering: 0, e911_registered: 0 }, instances: [],
 }
 export const TELNYX_REFUSED: CarrierStatus = { ...TELNYX_CONNECTED, last_error: 'Telnyx refused PhotonVox’s key. Photon has been told.' }
 

@@ -76,7 +76,7 @@ def test_the_status_shows_the_connection_the_balance_the_numbers_and_each_engine
     assert got["connected"] and got["connection_id"] == CONNECTION_ID and got["profile_name"] == "photonvox-live-a" and got["gateway_key"] == "telnyx"
     assert got["engine"] == {"address": "192.234.34.66", "port": 5080} and got["numbers"] == {"active": 1, "ordering": 1, "e911_registered": 1}
     assert got["instances"] == [{"name": "live-a", "gateway_present": True}, {"name": "staging", "gateway_present": False}, {"name": "up", "gateway_present": True}]
-    assert got["balance"] is None and got["checked_at"] is None and got["last_error"] == ""
+    assert got["balance"] is None and got["checked_at"] and got["low_balance_cents"] == 1500 and got["last_error"] == ""
     assert DEFAULT_KEY not in r.text and "sealed" not in r.text and telnyx_calls(connected) == 0       # a page load spends no request
 
 
@@ -99,6 +99,7 @@ def test_check_reads_the_balance_and_keeps_it(client, world, connected):
     connected.balance = {"balance": "12.34", "available_credit": "12.34", "currency": "USD"}
     r = staff(client, "post", "/platform/carriers/telnyx/check")
     assert r.status_code == 200 and r.json()["balance"] == {"balance": "12.34", "available_credit": "12.34", "currency": "USD"}
+    assert connection().last_balance["low_since"]                       # under CARRIER_LOW_BALANCE: kept for the alert, not shown
     assert r.json()["checked_at"] and r.json()["last_error"] == ""
     assert [(c["method"], c["path"]) for c in connected.calls] == [("GET", "/balance")]
     assert [a.action for a in audits("carrier.checked")] == ["carrier.checked"] and DEFAULT_KEY not in json.dumps([a.detail for a in audits()])

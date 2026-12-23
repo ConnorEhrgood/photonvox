@@ -10,19 +10,20 @@ stops at the first answer that says Telnyx is not answering or has refused the k
 after Telnyx did not answer, the next passes do nothing for five minutes. While the connection holds the refused-key sentence, the pass makes no call
 but one: a GET /balance with the key itself, at most every five minutes, which clears the sentence (and the pass goes on) when Telnyx accepts the key
 again. A row Telnyx answered about with a refusal that is not about the key (a 4xx) still ages: an order or a registration waiting longer than the give-up
-time is failed, and the row is marked read so a registered or failed row waits its hour."""
+time is failed, and the row is marked read so a registered or failed row waits its hour. Last, once an hour, the prepaid balance is read (`_read_balance`)."""
 from __future__ import annotations
 
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.carrier import service
+from app.carrier import balance, service
 from app.carrier.telnyx import REFUSED_KEY, TelnyxClient, TelnyxError
+from app.config import settings
 from app.models import CarrierConnection, HeldNumber, utcnow
 
 log = logging.getLogger("photonvox.carrier")
@@ -32,16 +33,17 @@ LATE_FOR = timedelta(days=1)          # how long an order given up on is still l
 PASS_LIMIT_S = 45.0                                      # a pass is over after this long, whatever is left waits for the next one
 CALL_TIMEOUT_S = 8.0                                     # one call to Telnyx, never retried inside the pass
 DOWN_PAUSE = timedelta(minutes=5)                        # after Telnyx did not answer, no pass asks again for this long
+LOW_EVERY = timedelta(minutes=5)                         # while the balance is low, or could not be read: at most one read this often
 PROBE_EVERY = timedelta(minutes=5)                       # while the key is refused: at most one GET /balance this often
 STOP_ON = ("carrier_unreachable", "carrier_refused")     # an answer that says every row after it would fail the same way
 
 # What the worker's one process remembers between passes (nothing is lost by a restart: the first pass simply asks again).
-_state: Dict[str, Optional[datetime]] = {"paused_until": None, "probed_at": None}
+_state: Dict[str, Optional[datetime]] = {"paused_until": None, "probed_at": None, "balance_at": None}
 
 
 def reset() -> None:
-    """Forget the pause and the last probe (tests; a restart does the same)."""
-    _state.update(paused_until=None, probed_at=None)
+    """Forget the pause, the last probe and the last look at the balance (tests; a restart does the same)."""
+    _state.update(paused_until=None, probed_at=None, balance_at=None)
 
 
 def _due(db: Session, now: datetime) -> list:
@@ -85,11 +87,11 @@ def _unlatch(db: Session, conn: CarrierConnection, factory: Optional[Callable[[s
     client = service.make_client(conn, factory)
     client.retries, client.timeout_s = 0, CALL_TIMEOUT_S
     try:
-        balance = client.balance()
+        read = client.balance()
     except TelnyxError as e:
         log.warning("carrier sweep: the key probe failed: %s", "key refused" if e.key_refused else "no answer" if e.transient else "refused")
         return False
-    conn.last_balance, conn.last_ok_at, conn.last_error = balance.as_dict(), utcnow(), ""
+    service.keep_balance(conn, read, utcnow())
     db.commit()
     log.warning("carrier sweep: Telnyx accepts the key again")
     return True
@@ -104,16 +106,48 @@ def run(db: Session, factory: Optional[Callable[[str], TelnyxClient]] = None, no
         return 0
     if conn.last_error == REFUSED_KEY and not _unlatch(db, conn, factory, now):
         return 0
+    moved, go_on = _numbers(db, conn, factory, now, clock)
+    if go_on:
+        _read_balance(db, conn, factory, now)
+    return moved
+
+
+def _read_balance(db: Session, conn: CarrierConnection, factory: Optional[Callable[[str], TelnyxClient]], now: datetime) -> None:
+    """The prepaid balance once an hour, and every five minutes while it is low (December audit OPS-10): the alerts' sweep tells staff
+    (app/monitor/outbox.py `_carrier`). After the numbers, whose 911 comes first. Only a GET."""
+    every = LOW_EVERY if balance.is_low(conn.last_balance) else RECHECK_EVERY
+    asked = _state["balance_at"]
+    if (settings.carrier_low_balance <= 0 or (conn.last_ok_at is not None and now - conn.last_ok_at < every)
+            or (asked is not None and now - asked < LOW_EVERY)):
+        return
+    _state["balance_at"] = now
+    client = service.make_client(conn, factory)
+    client.retries, client.timeout_s = 0, CALL_TIMEOUT_S
+    try:
+        service.keep_balance(conn, client.balance(), now)
+        db.commit()
+    except TelnyxError as e:
+        code = service.failure(db, conn, e).body["code"]
+        log.warning("carrier sweep: the balance: %s", code)
+        if code == "carrier_unreachable":
+            _state["paused_until"] = now + DOWN_PAUSE
+        elif code == "carrier_refused":
+            _state["probed_at"] = now
+
+
+def _numbers(db: Session, conn: CarrierConnection, factory: Optional[Callable[[str], TelnyxClient]], now: datetime,
+             clock: Callable[[], float]) -> Tuple[int, bool]:
+    """The numbers that wait or are due: how many moved, and whether Telnyx can be asked for more in this pass."""
     rows = _due(db, now)
     if not rows:
-        return 0
+        return 0, True
     client = service.make_client(conn, factory)
     started, moved = clock(), 0
     client.retries, client.timeout_s, client.clock, client.deadline = 0, CALL_TIMEOUT_S, clock, started + PASS_LIMIT_S
     for row in rows:
         if clock() - started > PASS_LIMIT_S:
             log.warning("carrier sweep: out of time; the rest waits for the next pass")
-            break
+            return moved, False
         before, number = (row.state, row.e911_status), row.number
         try:
             service.refresh(db, service.SYSTEM, number, client, conn)
@@ -122,13 +156,13 @@ def run(db: Session, factory: Optional[Callable[[str], TelnyxClient]] = None, no
             code = e.body["code"]
             log.warning("carrier sweep: %s: %s", number, code)
             if code == "out_of_time":
-                break
+                return moved, False
             if code == "carrier_unreachable":
                 _state["paused_until"] = now + DOWN_PAUSE
             elif code == "carrier_refused":          # that answer is itself the latest proof about the key: the next probe is five minutes on
                 _state["probed_at"] = now
             if code in STOP_ON:
-                break
+                return moved, False
             if _aged(db, row, now):                 # Telnyx's refusal is about this row: it still ages, and waits its turn before it is read again
                 moved += 1
             continue
@@ -138,7 +172,7 @@ def run(db: Session, factory: Optional[Callable[[str], TelnyxClient]] = None, no
             continue
         if (row.state, row.e911_status) != before or _give_up(db, row, now):
             moved += 1
-    return moved
+    return moved, True
 
 
 def _aged(db: Session, row: HeldNumber, now: datetime) -> bool:

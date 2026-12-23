@@ -63,7 +63,7 @@ def carrier_set(s: Session, key: str, connection_name: str, profile_name: str, e
     conn.connection_id, conn.connection_name, conn.profile_id, conn.profile_name = connection.id, connection.name, profile.id, profile.name
     if engine is not None:
         conn.engine_address, conn.engine_port = address, port
-    conn.last_balance, conn.last_ok_at, conn.last_error = balance.as_dict(), utcnow(), ""
+    service.keep_balance(conn, balance, utcnow())
     s.flush()
     _audit(s, "carrier.connected", None, "carrier", service.PROVIDER, provider=service.PROVIDER, connection_id=connection.id, profile_id=profile.id)
     s.commit()

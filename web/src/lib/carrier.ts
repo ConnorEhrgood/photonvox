@@ -10,9 +10,6 @@ export const toCents = (s: string | null | undefined): number | null => {
   const n = s ? Number.parseFloat(s) : NaN
   return Number.isFinite(n) ? Math.round(n * 100) : null
 }
-/** The balance below which the Upstreams page warns (a number order or a month of calls could run it out). */
-export const LOW_BALANCE_CENTS = 2000
-
 export const NOT_CONNECTED = 'Telnyx is not connected. An operator sets the key with manage carrier-set telnyx.'
 const STREET_PREFIX = 'Telnyx can not use this address for 911: '
 

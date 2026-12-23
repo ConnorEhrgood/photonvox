@@ -49,12 +49,13 @@ describe('Platform > Upstreams (Telnyx)', () => {
     expect(screen.queryByText('Key refused')).toBeNull()
   })
 
-  it('warns of a low balance, and not of a balance of exactly $20.00', async () => {
-    const { unmount } = renderApp(<UpstreamsPage />, { routes: withCarrier({ ...TELNYX_CONNECTED, balance: { balance: '19.99', available_credit: '19.99', currency: 'USD' } }) })
+  it('warns of a low balance, and not of a balance of exactly the setting', async () => {
+    const { unmount } = renderApp(<UpstreamsPage />, { routes: withCarrier({ ...TELNYX_CONNECTED, balance: { balance: '14.99', available_credit: '14.99', currency: 'USD' } }) })
     expect(await screen.findByText('Low balance')).toBeInTheDocument()
+    expect(screen.getByText(/Under \$15\.00: Telnyx should have refilled it by itself\./)).toBeInTheDocument()
     unmount()
-    renderApp(<UpstreamsPage />, { routes: withCarrier({ ...TELNYX_CONNECTED, balance: { balance: '20.00', available_credit: '20.00', currency: 'USD' } }) })
-    await screen.findByText(/\$20\.00 available/)
+    renderApp(<UpstreamsPage />, { routes: withCarrier({ ...TELNYX_CONNECTED, balance: { balance: '15.00', available_credit: '15.00', currency: 'USD' } }) })
+    await screen.findByText(/\$15\.00 available/)
     expect(screen.queryByText('Low balance')).toBeNull()
   })
 

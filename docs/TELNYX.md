@@ -29,14 +29,20 @@ Hickory's way is unchanged: an email, confirmed by hand. Nothing here is on prod
   Only a 401 or Telnyx's code 10009 says the key is refused; a 403 is that one call's refusal. A row that fails in a way of its own is logged by the exception's
   type only, rolled back and skipped; a refusal about one row (a 4xx) still ages it (a waiting order or registration is failed after 30 minutes) and marks it read.
   A refused key and a lost 911 registration also reach Photon staff by email (next item); the audit log (`number.e911_lost`) and the Upstreams card still show them.
+- **The balance** (`app/carrier/balance.py`; December audit OPS-10): Telnyx refills it by itself (10 dollars when it falls below 20; set up at Telnyx on
+  2026-12-23, PhotonVox never pays anything). The sweep reads it once an hour, after the numbers, and every 5 minutes while it is under `CARRIER_LOW_BALANCE`
+  (15 dollars; 0 switches the reading and the alert off). Under that at two reads means that the refill failed, and staff are told (next item). Keep the
+  setting under the point where Telnyx refills, or every refill is an alarm.
 - **Staff alerts** (`app/monitor/outbox.py` `_carrier`, migration 0026): through the alerts' own problem rows and outbox, the way a rejected 911 address is,
-  not a system of their own. Every minute the monitor's sweep opens, keeps and clears two staff problems; `app/alerts.py` decides who is told and when (the
+  not a system of their own. Every minute the monitor's sweep opens, keeps and clears three staff problems; `app/alerts.py` decides who is told and when (the
   one-problem-per-subject index, the start and recovery notices and the hold before an announcement is repeated are the existing ones), and the outbox
   sends to `OPS_ALERT_EMAIL` (`MONITOR_ALERTS` off or the shadow week apply as for every alert). Each is one plain sentence naming the organization and the
   number; never the key or the street.
   - `carrier_key_refused` (subject `carrier:telnyx`): the connection holds the refused-key sentence. One email when it starts; it clears when the worker's
     sweep clears the sentence (Telnyx accepts the key again, or `carrier-set`), and one "back to normal" follows once it has stayed clear for 5 minutes.
     An email is not repeated inside the hour after a recovery (`alerts.REANNOUNCE_AFTER`).
+  - `carrier_balance_low` (subject `balance:telnyx`, migration 0031): the balance was under `CARRIER_LOW_BALANCE` at two reads. One email, and one when it is
+    refilled. Look at the payment method and the refill setting in Telnyx's portal. When the balance is used up, calls over Telnyx can stop, 911 included.
   - `e911_lost` (subject `number:<number>`): a Telnyx number that a published phone system uses for 911 (a site's 911 number, or a user's caller ID) is not
     `registered`: Telnyx lost or refused it, its site's address changed after it was registered (`stale`), or Telnyx no longer has the number. Like 911
     itself it has no hold or ceiling. A number being registered again (`provisioning`) is no new problem, but keeps one that is open until Telnyx says

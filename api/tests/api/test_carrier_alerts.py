@@ -111,6 +111,34 @@ def test_a_key_refused_again_inside_the_hour_after_it_was_cleared_is_not_announc
 
 # ---- a lost 911 registration ----
 
+def test_a_low_balance_is_one_staff_email_once_two_reads_say_so_and_one_more_when_it_is_refilled(alerting):
+    """December audit OPS-10: Telnyx refills by itself, so under the setting the refill failed. A dip that is refilled in minutes is told to nobody."""
+    o = alerting
+    telnyx_key("")
+
+    def kept(dollars, since, read):
+        with SystemSession() as s:
+            b = {"balance": dollars, "available_credit": dollars, "currency": "USD"}
+            s.execute(update(CarrierConnection).values(last_balance={**b, **({"low_since": at(since).isoformat()} if since is not None else {})}, last_ok_at=at(read)))
+            s.commit()
+    kept("14.50", -10, -10)
+    o.run(0, 60)
+    assert problems(kind="carrier_balance_low") == []
+    kept("9.05", -10, 290)
+    o.run(300, 420)
+    [p] = problems(kind="carrier_balance_low")
+    assert (p.subject, p.audience, p.tenant_id, p.since) == ("balance:telnyx", "staff", None, at(-10))
+    assert p.words.startswith("The balance at Telnyx is $9.05, under $15.00. Telnyx should have refilled it by itself before that") and "911 included" in p.words
+    [(to, subject, _body)] = flush(o)
+    assert (to, subject) == ("ops@photon.test", "PhotonVox (staff): the platform: the Telnyx balance is low")
+    kept("8.00", -10, 590)
+    o.run(600, 900)
+    assert flush(o) == []                                                    # told once
+    kept("28.00", None, 900)
+    o.run(915, 1400)
+    assert problems(kind="carrier_balance_low") == [] and [s for _t, s, _b in flush(o)] == ["PhotonVox (staff): the platform: back to normal"]
+
+
 def test_a_number_a_published_phone_system_uses_for_911_that_stops_being_registered_is_one_email_naming_the_organization_and_the_number(alerting):
     o = alerting
     registered(o.world)

@@ -544,7 +544,9 @@ export interface HeldNumber {
 export interface CarrierStatus {
   provider: 'telnyx'; connected: boolean; gateway_key: string; connection_id: string | null; connection_name: string | null
   profile_id: string | null; profile_name: string | null; engine: { address: string; port: number } | null
-  balance: { balance: string; available_credit: string; currency: string } | null; checked_at: string | null; last_error: string
+  balance: { balance: string; available_credit: string; currency: string } | null
+  /** Under this Photon staff are told (CARRIER_LOW_BALANCE); 0: never. */
+  low_balance_cents: number; checked_at: string | null; last_error: string
   numbers: { active: number; ordering: number; e911_registered: number }; instances: { name: string; gateway_present: boolean }[]
 }
 export interface NumberSearchResult {

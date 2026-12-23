@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
@@ -24,9 +24,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
-from app.carrier import e911
+from app.carrier import balance as balances, e911
 from app.emergency import address_line, refresh_provider_number
-from app.carrier.telnyx import REFUSED_KEY, AccountNumber, Address, EmergencyState, NumberQuery, TelnyxClient, TelnyxError, is_registered
+from app.carrier.telnyx import REFUSED_KEY, AccountNumber, Address, Balance, EmergencyState, NumberQuery, TelnyxClient, TelnyxError, is_registered
+from app.config import settings
 from app.models import (CarrierConnection, EmergencyLocation, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
 
 PROVIDER = "telnyx"
@@ -90,20 +91,31 @@ def failure(s: Session, conn: CarrierConnection, e: TelnyxError) -> CarrierError
     return CarrierError(502, "carrier_unreachable" if e.transient else "carrier_error", e.message)
 
 
+def keep_balance(conn: CarrierConnection, read: Balance, at: datetime) -> None:
+    """A balance just read: it proves the key too, so an error kept from before is gone."""
+    conn.last_balance, conn.last_ok_at, conn.last_error = balances.keep(read.as_dict(), conn.last_balance, at), at, ""
+
+
 # ---- the status page ----
+
+def _low_cents() -> int:
+    """Under how many cents the page warns (CARRIER_LOW_BALANCE)."""
+    return round(settings.carrier_low_balance * 100)
+
 
 def status(s: Session, provider: str = PROVIDER) -> Dict[str, Any]:
     """The carrier as Platform shows it: no Telnyx call, no key."""
     conn = s.execute(select(CarrierConnection).where(CarrierConnection.provider == provider)).scalar_one_or_none()
     if conn is None:
         return {"provider": provider, "connected": False, "gateway_key": PROVIDER, "connection_id": None, "connection_name": None, "profile_id": None,
-                "profile_name": None, "engine": None, "balance": None, "checked_at": None, "last_error": "",
+                "profile_name": None, "engine": None, "balance": None, "low_balance_cents": _low_cents(), "checked_at": None, "last_error": "",
                 "numbers": {"active": 0, "ordering": 0, "e911_registered": 0}, "instances": []}
     held = s.execute(select(HeldNumber).where(HeldNumber.carrier == provider)).scalars().all()
     instances = s.execute(select(PbxInstance).order_by(PbxInstance.name)).scalars().all()
     return {"provider": provider, "connected": True, "gateway_key": conn.gateway_key, "connection_id": conn.connection_id,
             "connection_name": conn.connection_name, "profile_id": conn.profile_id, "profile_name": conn.profile_name,
-            "engine": {"address": conn.engine_address, "port": conn.engine_port}, "balance": dict(conn.last_balance or {}) or None,
+            "engine": {"address": conn.engine_address, "port": conn.engine_port},
+            "balance": {k: v for k, v in (conn.last_balance or {}).items() if k != "low_since"} or None, "low_balance_cents": _low_cents(),
             "checked_at": conn.last_ok_at.isoformat() if conn.last_ok_at else None, "last_error": conn.last_error,
             "numbers": {"active": sum(n.state == "active" for n in held), "ordering": sum(n.state == "ordering" for n in held),
                         "e911_registered": sum(n.e911_status == "registered" for n in held)},
@@ -118,7 +130,7 @@ def check(s: Session, who: Actor, factory: Optional[Callable[[str], TelnyxClient
         balance = make_client(conn, factory).balance()
     except TelnyxError as e:
         raise failure(s, conn, e)
-    conn.last_balance, conn.last_ok_at, conn.last_error = balance.as_dict(), utcnow(), ""
+    keep_balance(conn, balance, utcnow())
     audit.record(s, actor_id=who.id, actor_label=who.label, actor_source="platform", action="carrier.checked", target_type="carrier", target_id=PROVIDER)
     s.commit()
     return status(s)

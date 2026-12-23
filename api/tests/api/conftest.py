@@ -165,11 +165,11 @@ def telnyx(monkeypatch):
 def connected(telnyx):
     """Photon's Telnyx connection, as `manage carrier-set telnyx` leaves it, sealed with the fake's key."""
     from app import crypto
-    from app.models import CarrierConnection
+    from app.models import CarrierConnection, utcnow
     from tests.fake_telnyx import CONNECTION_ID, CONNECTION_NAME, PROFILE_ID, PROFILE_NAME
     with SystemSession() as s:
         s.add(CarrierConnection(provider="telnyx", api_key_sealed=crypto.seal(telnyx.key), gateway_key="telnyx", connection_id=CONNECTION_ID,
                                 connection_name=CONNECTION_NAME, profile_id=PROFILE_ID, profile_name=PROFILE_NAME, engine_address="192.234.34.66",
-                                engine_port=5080))
+                                engine_port=5080, last_ok_at=utcnow()))          # (the balance was just read: the sweep reads it again in an hour)
         s.commit()
     return telnyx
