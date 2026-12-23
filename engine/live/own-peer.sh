@@ -9,7 +9,7 @@
 #                                     Backups beside the files (.bak-own-peer-<time>). A second run changes nothing. No restart, no call is touched
 #   own-peer.sh undo                  takes exactly those lines out again
 #   own-peer.sh retire                a week later: PhotonVox's database logins are refused from 10.2.1.5 (its pg_hba lines for it go). Not without
-#                                     the lines for 10.2.1.6. Undo of this one: the backup of pg_hba.conf it names
+#                                     the lines for 10.2.1.6, and not while nothing comes from there. Undo of this one: the backup of pg_hba.conf it names
 # The firewall lines for 10.2.1.5 on 8781 and 8782 stay: a1-firewall.sh finds its place by them, and the hub refuses that way once PhotonConsole's
 # grants for them are gone. gate-1c.sh and gate-rw.sh `undo` remove the new pg_hba lines too (they remove every line of their role).
 set -euo pipefail
@@ -31,6 +31,7 @@ OLD_RULE="^-A INPUT -s ${OLD//./\\.}/32 -i wg-mgmt .*-j ACCEPT\$"
 OLD_HBA="^[[:space:]]*host[[:space:]]+[^[:space:]]+[[:space:]]+photonvox[a-z_]*[[:space:]]+${OLD//./\\.}/32[[:space:]]"
 NEW_HBA="^[[:space:]]*host[[:space:]]+[^[:space:]]+[[:space:]]+photonvox[a-z_]*[[:space:]]+${NEW//./\\.}/32[[:space:]]"
 live() { iptables -S INPUT | grep -F -- "--comment $NOTE " || true; }
+packets() { iptables -v -S INPUT | sed -nE "s/.* --comment $NOTE .*-c ([0-9]+) [0-9]+.*/\1/p" | head -n 1; }     # that came by our firewall line so far
 
 swap() {   # swap <file> <new file>: the new text into the file (same owner and mode), the old one beside it
   if cmp -s "$1" "$2"; then rm -f "$2"; return 0; fi
@@ -78,6 +79,8 @@ case $CMD in
     fi
     check ;;
   undo)
+    ! grep -qE "$NEW_HBA" "$HBA" || grep -qE "$OLD_HBA" "$HBA" \
+      || stop "PhotonVox may log in from $NEW only ('retire' ran), so this would shut it out. First put back the pg_hba.conf that 'retire' kept; nothing changed"
     while IFS= read -r l; do
       [ -n "$l" ] || continue
       read -ra words <<< "${l#-A INPUT }"; iptables -D INPUT "${words[@]}"; echo "live: taken out"
@@ -89,6 +92,10 @@ case $CMD in
     [ -n "$(live)" ] && [ "$(grep -cE "$NEW_HBA" "$HBA")" -ge "$(grep -cE "$OLD_HBA" "$HBA")" ] || stop "$NEW is not let in everywhere yet ('apply' first); nothing changed"
     used=$(pg -c "select count(*) from pg_stat_activity where client_addr = '$OLD' and usename like 'photonvox%'")
     [ "$used" = 0 ] || stop "PhotonVox is logged in from $OLD right now ($used): it does not use its own address yet; nothing changed"
+    # PhotonVox logs in anew for every look and is gone again, so nobody being there right now proves little. That packets come from the new address does.
+    before=$(packets); now=$before; echo "waiting for something from $NEW (up to 90 seconds) ..."
+    for _ in $(seq 45); do [ "${now:-0}" -gt "${before:-0}" ] && break; sleep 2; now=$(packets); done
+    [ "${now:-0}" -gt "${before:-0}" ] || stop "nothing came from $NEW in 90 seconds: PhotonVox does not use its own address. Nothing changed"
     grep -vE "$OLD_HBA" "$HBA" > "$HBA.new"; swap "$HBA" "$HBA.new"; reload
     check ;;
 esac

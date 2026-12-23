@@ -104,10 +104,23 @@ def test_a_pg_hba_postgres_cannot_read_is_put_back(ct600):
 def test_retire_only_when_the_new_address_is_in(ct600):
     assert "not let in everywhere yet" in ct600("retire")[1] and ct600.hba.read_text() == HBA
     ct600("apply", "5432,8781,8782")
+    before = ct600.hba.read_text()
+    code, out = ct600("retire")                  # let in, but PhotonVox still comes from the old address, and is not logged in at this moment
+    assert code == 1 and "nothing came from 10.2.1.6" in out and ct600.hba.read_text() == before
+    ct600.engine.change(traffic=True)
     code, out = ct600("retire")
     assert code == 0, out
     assert rows(ct600, "10.2.1.5") == ["photon_ro"] and rows(ct600, "10.2.1.6") == ["photonvox_ro", "photonvox_rw"]
     assert rows(ct600, "10.10.0.80") == ["photonvox_ro"] and AGENT_LINE in live(ct600)
+
+
+def test_undo_after_retire_does_not_shut_photonvox_out(ct600):
+    ct600("apply", "5432,8781,8782")
+    ct600.engine.change(traffic=True)
+    assert ct600("retire")[0] == 0
+    before = ct600.hba.read_text(), ct600.rules.read_text(), live(ct600)
+    code, out = ct600("undo")
+    assert code == 1 and "would shut it out" in out and (ct600.hba.read_text(), ct600.rules.read_text(), live(ct600)) == before
 
 
 def test_staging_has_one_line_for_both_ports(ct600):

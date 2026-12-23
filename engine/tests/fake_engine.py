@@ -321,6 +321,11 @@ def iptables(args: list[str]) -> int:
         chains = s.setdefault("iptables_nat", {"PREROUTING": [], "INPUT": [], "OUTPUT": [], "POSTROUTING": []})
     else:
         chains = s["iptables"]
+    counted = args[:1] == ["-v"]                # -v -S: with the packets each rule has seen, which grow from look to look while state["traffic"] is set
+    if counted:
+        args = args[1:]
+        s["packets"] = s.get("packets", 7) + bool(s.get("traffic"))
+        save(s)
     op, chain, rest = (args + [None, None])[0], (args + [None, None])[1], args[2:]
     if op == "-S":
         for c in ([chain] if chain else list(chains)):
@@ -329,7 +334,7 @@ def iptables(args: list[str]) -> int:
                 return 1
             print(f"-P {c} ACCEPT" if nat else f"-P {c} DROP" if c == "INPUT" else f"-N {c}")
             for r in chains[c]:
-                print(r)
+                print(r.replace(" -j ", f" -c {s['packets']} 420 -j ") if counted else r)
         return 0
     if op == "-C":
         return 0 if f"-A {chain} " + " ".join(rest) in chains[chain] else 1
