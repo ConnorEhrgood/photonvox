@@ -1,0 +1,15 @@
+<!-- Merged in only when the build names a redirect host (-Pphotonvox.oidcRedirectHost=HOST, app/build.gradle; docs/A3-SIGNIN.md section 6; December
+     audit, APP-16). autoVerify: Android asks https://HOST/.well-known/assetlinks.json whether this app, signed with this key, may have the link, and
+     then gives it to this app alone. Unverified, the link opens in the browser and the sign-in stops there: it never falls to another app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="com.photonind.vox.MainActivity">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${pvRedirectHost}" android:path="/android/auth/callback" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

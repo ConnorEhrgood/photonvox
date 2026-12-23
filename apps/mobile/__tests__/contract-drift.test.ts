@@ -45,7 +45,7 @@ describe('the Kotlin modules match contract.ts', () => {
   test('PVDevice exports buildConfig as its constants', () => {
     const src = kotlin('PVDevice')
     expect(src).toContain('override fun getConstants()')
-    for (const key of ['apiOrigin', 'gatewayUrl', 'gatewaySpkiPins', 'firebaseConfigured', 'debug', 'versionName', 'versionCode', 'commit', 'oidcIssuer', 'oidcClientId', 'oidcProject']) {
+    for (const key of ['apiOrigin', 'gatewayUrl', 'gatewaySpkiPins', 'firebaseConfigured', 'debug', 'versionName', 'versionCode', 'commit', 'oidcIssuer', 'oidcClientId', 'oidcProject', 'oidcRedirectHost']) {
       expect(src).toContain(`"${key}" to`)
     }
   })

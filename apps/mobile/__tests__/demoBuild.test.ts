@@ -73,6 +73,10 @@ describe('build-demo-apk.sh', () => {
     expect(r.status).toBe(0)
     expect(r.stdout).toContain('-Pphotonvox.oidcIssuer=https://id.photonind.com -Pphotonvox.oidcClientId=123456789012345678 -Pphotonvox.oidcProject=399485154214543363')
     expect(r.stderr).toContain('PhotonID sign-in via id.photonind.com')
+    expect(r.stdout).not.toContain('oidcRedirectHost')
+    const link = run('--dry-run', '--pins', PIN, '--oidc-issuer', 'https://id.photonind.com', '--oidc-client-id', '123456789012345678', '--oidc-project', '399485154214543363', '--oidc-redirect-host', 'app.vox.example')
+    expect(link.stdout).toContain('-Pphotonvox.oidcRedirectHost=app.vox.example')
+    expect(run('--dry-run', '--pins', PIN, '--oidc-redirect-host', 'app.vox.example').status).toBe(1) // not without the sign-in
     expect(r.stdout + r.stderr).not.toContain(PIN)
   })
 

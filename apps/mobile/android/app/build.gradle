@@ -13,6 +13,8 @@ if (firebaseConfigured) {
 def pvProp = { String name -> (project.findProperty(name) ?: "").toString().trim() }
 // The gateway's pins: -Pphotonvox.gatewayPins (the demo script's name) or -Pphotonvox.gatewaySpkiPins (the contract's), comma separated.
 def pvPins = pvProp("photonvox.gatewayPins") ?: pvProp("photonvox.gatewaySpkiPins")
+def pvRedirectHost = pvProp("photonvox.oidcRedirectHost").toLowerCase()
+if (pvRedirectHost && !(pvRedirectHost ==~ /[a-z0-9-]+(\.[a-z0-9-]+)+/)) throw new GradleException("photonvox.oidcRedirectHost must be a host name such as app.example.com")
 def pvAbis = (project.findProperty("reactNativeArchitectures") ?: "arm64-v8a").toString().split(",").collect { it.trim() }.findAll { it }
 def pvQuote = { String v -> '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' }
 
@@ -170,6 +172,9 @@ android {
         buildConfigField "String", "PV_OIDC_ISSUER", pvQuote(pvProp("photonvox.oidcIssuer"))
         buildConfigField "String", "PV_OIDC_CLIENT_ID", pvQuote(pvProp("photonvox.oidcClientId"))
         buildConfigField "String", "PV_OIDC_PROJECT", pvQuote(pvProp("photonvox.oidcProject"))
+        // The host of the verified link the browser comes back through (docs/A3-SIGNIN.md section 6); empty: the app's own scheme.
+        buildConfigField "String", "PV_OIDC_REDIRECT_HOST", pvQuote(pvRedirectHost)
+        manifestPlaceholders = [pvRedirectHost: pvRedirectHost]
         buildConfigField "boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString()
         // Only the ABIs the app builds (gradle.properties reactNativeArchitectures): react-native-webrtc's AAR carries every ABI.
         ndk { abiFilters.addAll(pvAbis) }
@@ -213,6 +218,12 @@ android {
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
+    }
+}
+
+if (pvRedirectHost) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/applink/AndroidManifest.xml")
     }
 }
 

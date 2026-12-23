@@ -4,7 +4,7 @@
 # certificate's SHA-256 (public). Never a password, a pin or a token.
 #
 #   usage:  apps/mobile/scripts/build-release-apk.sh --api-origin https://HOST --gateway-url wss://HOST/v1/device (--pins PIN,PIN[,PIN] | --no-pins)
-#                    --keystore FILE --password-file FILE [--key-alias NAME] [--oidc-issuer URL --oidc-client-id ID --oidc-project ID]
+#                    --keystore FILE --password-file FILE [--key-alias NAME] [--oidc-issuer URL --oidc-client-id ID --oidc-project ID [--oidc-redirect-host HOST]]
 #                    [--without-push] [--draft-911-text] [--target-sdk N] [--out FILE] [--dry-run]
 #           apps/mobile/scripts/build-release-apk.sh --check-apk FILE       only checks a finished APK: the same checks the build ends with
 #   --pins       the gateway certificate's key AND a spare key's pin (two or more): with one pin, a certificate with a new key cuts off every phone
@@ -18,7 +18,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 mobile=$(dirname "$here")
 api="" gateway="" pins="" no_pins=0 keystore="" password_file="" alias_name=photonvox push=1 draft=0 out="" target=36 dry=0 check=""
-oidc_issuer="" oidc_client="" oidc_project=""
+oidc_issuer="" oidc_client="" oidc_project="" oidc_redirect=""
 die() { echo "build-release-apk: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --oidc-issuer) oidc_issuer=${2:?}; shift 2;;
     --oidc-client-id) oidc_client=${2:?}; shift 2;;
     --oidc-project) oidc_project=${2:?}; shift 2;;
+    --oidc-redirect-host) oidc_redirect=${2:?}; shift 2;;
     --without-push) push=0; shift;;
     --draft-911-text) draft=1; shift;;
     --target-sdk) target=${2:?}; shift 2;;
@@ -85,6 +86,7 @@ if [ -n "$oidc_issuer$oidc_client$oidc_project" ]; then
   [[ $oidc_client =~ ^[0-9]{10,24}$ ]] || die "--oidc-client-id must be the digits Zitadel shows (10 to 24)"
   [[ $oidc_project =~ ^[0-9]{10,24}$ ]] || die "--oidc-project must be the project's digits (10 to 24)"
 fi
+[ -z "$oidc_redirect" ] || { [ -n "$oidc_issuer" ] && [[ $oidc_redirect =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; } || die "--oidc-redirect-host must be a host name in lower case, together with the other --oidc options"
 pins=${pins//sha256\//}
 if [ "$no_pins" = 1 ]; then
   [ -z "$pins" ] || die "--pins and --no-pins exclude each other"
@@ -118,7 +120,7 @@ want=$(TZ=UTC git -C "$repo" log -1 --date=format-local:%y%j%H%M --format=%cd)
 [ -n "$out" ] || out="$mobile/dist/photonvox-$want.apk"
 echo "release of commit $commit (version code $want) for API ${api#*://} and gateway ${gateway#*://}, $pin_text, targetSdk $target" >&2
 if [ "$dry" = 1 ]; then
-  echo "dry run: assembleRelease -Pphotonvox.apiOrigin=$api -Pphotonvox.gatewayUrl=$gateway -PpvTargetSdk=$target${oidc_issuer:+ -Pphotonvox.oidcIssuer=$oidc_issuer -Pphotonvox.oidcClientId=$oidc_client -Pphotonvox.oidcProject=$oidc_project} -> $out"
+  echo "dry run: assembleRelease -Pphotonvox.apiOrigin=$api -Pphotonvox.gatewayUrl=$gateway -PpvTargetSdk=$target${oidc_issuer:+ -Pphotonvox.oidcIssuer=$oidc_issuer -Pphotonvox.oidcClientId=$oidc_client -Pphotonvox.oidcProject=$oidc_project}${oidc_redirect:+ -Pphotonvox.oidcRedirectHost=$oidc_redirect} -> $out"
   exit 0
 fi
 toolchain
@@ -133,6 +135,7 @@ rm -rf "$mobile/android/app/build" # nothing left over from a demo build
 args=(-q assembleRelease "-Pphotonvox.apiOrigin=$api" "-Pphotonvox.gatewayUrl=$gateway" "-Pphotonvox.gatewayPins=$pins" "-PpvTargetSdk=$target"
   "-Pphotonvox.releaseKeystore=$keystore" "-Pphotonvox.releasePasswordFile=$password_file" "-Pphotonvox.releaseKeyAlias=$alias_name")
 [ -z "$oidc_issuer" ] || args+=("-Pphotonvox.oidcIssuer=$oidc_issuer" "-Pphotonvox.oidcClientId=$oidc_client" "-Pphotonvox.oidcProject=$oidc_project")
+[ -z "$oidc_redirect" ] || args+=("-Pphotonvox.oidcRedirectHost=$oidc_redirect")
 if ! { ./gradlew --offline "${args[@]}" > "$log" 2>&1 || ./gradlew "${args[@]}" > "$log" 2>&1; }; then
   tail -40 "$log" >&2
   die "the Gradle build failed"

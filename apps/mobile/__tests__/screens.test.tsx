@@ -128,6 +128,25 @@ describe('Pair with PhotonID sign-in', () => {
     expect(field).toThrow() // the Pair screen is gone
   })
 
+  test('a build with a verified link signs in through it, and an answer through the old scheme does nothing', async () => {
+    const server = signInServer()
+    const h = await mounted({ paired: false, debug: false, fetchImpl: server.fetch, native: { buildConfig: { ...OIDC_BUILD, oidcRedirectHost: 'app.vox.example' } } })
+    await press(h, 'Sign in')
+    const asked = new URL(h.b.fake.browserUrls[0] as string).searchParams
+    expect(asked.get('redirect_uri')).toBe('https://app.vox.example/android/auth/callback')
+    const deliver = async (url: string) => {
+      await act(async () => {
+        urlListener()({ url })
+        await h.settle()
+      })
+      await act(async () => h.clock.advance(10))
+    }
+    await deliver(callbackFor(h.b.fake.browserUrls))
+    expect(h.hub.snapshot()).toMatchObject({ phase: 'unpaired', signIn: { step: 'browser' } })
+    await deliver(callbackFor(h.b.fake.browserUrls).replace('com.photonind.vox:/auth/callback', 'https://app.vox.example/android/auth/callback'))
+    expect(h.hub.snapshot().phase).toBe('paired')
+  })
+
   test('the redirect does not reach the Pair field', async () => {
     const h = await mountedSignIn()
     await press(h, 'Sign in')
@@ -834,6 +853,13 @@ describe('Settings', () => {
     expect(screen.getByText('Version 9.9.9 (99), debug build')).toBeTruthy()
     expect(screen.getByText('Commit 1a2b3c4d5e-dirty')).toBeTruthy()
     expect(screen.getByText('Server: https://api.vox.example')).toBeTruthy()
+  })
+
+  test('a release build has no developer settings', async () => {
+    const h = await mounted({ debug: false })
+    await press(h, 'Settings')
+    expect(has('Run diagnostics')).toBe(true)
+    expect(has('Developer settings')).toBe(false)
   })
 
   test('Stay connected starts and stops the foreground service', async () => {

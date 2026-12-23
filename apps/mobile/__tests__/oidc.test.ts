@@ -55,6 +55,30 @@ describe('originOf and isCallback', () => {
   })
 })
 
+describe('the verified link (December audit, APP-16)', () => {
+  const LINK = 'https://app.vox.example/android/auth/callback'
+  const cfg = { ...CFG, redirect: LINK }
+
+  test('it is what PhotonID is asked for and what the code is traded with', () => {
+    expect(new URL(authorizeUrl(cfg, EP, 's', 'c')).searchParams.get('redirect_uri')).toBe(LINK)
+    expect(tokenBody(cfg, 'code', 'v')).toContain(`redirect_uri=${encodeURIComponent(LINK)}`)
+    expect(new URL(authorizeUrl(CFG, EP, 's', 'c')).searchParams.get('redirect_uri')).toBe('com.photonind.vox:/auth/callback')
+  })
+
+  test("only that link brings an answer back, not the scheme another app can claim, and the other way round", () => {
+    expect(isCallback(`${LINK}?code=a&state=s`, LINK)).toBe(true)
+    expect(isCallback('https://APP.vox.example/android/auth/callback?code=a', LINK)).toBe(true) // a host has no case
+    for (const no of [
+      'com.photonind.vox:/auth/callback?code=a&state=s', 'http://app.vox.example/android/auth/callback?code=a', 'https://app.vox.example.evil.example/android/auth/callback?code=a',
+      'https://app.vox.example/android/auth/callback/x?code=a', 'https://app.vox.example/android/AUTH/callback?code=a', 'https://app.vox.example?x=/android/auth/callback', '',
+    ]) expect(isCallback(no, LINK)).toBe(false)
+    expect(isCallback(`${LINK}?code=a`)).toBe(false)
+    expect(parseCallback(`${LINK}?code=a&state=s#x`, 's', LINK)).toEqual({ code: 'a' })
+    expect(() => parseCallback('com.photonind.vox:/auth/callback?code=a&state=s', 's', LINK)).toThrow(SignInError)
+    expect(() => parseCallback(LINK, 's', LINK)).toThrow(SignInError)
+  })
+})
+
 describe('discover', () => {
   test('reads the endpoints, asks the issuer\'s own well-known address, and times out with an abort signal', async () => {
     const { f, seen } = fetcher({ json: DOC })

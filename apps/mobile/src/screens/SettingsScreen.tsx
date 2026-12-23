@@ -99,8 +99,8 @@ export function SettingsScreen({ bundle, pending, onPendingDone }: { bundle: Nat
         <Body>{`Version ${config?.versionName ?? '...'} (${config?.versionCode ?? '...'}), ${config?.debug === true ? 'debug' : 'release'} build`}</Body>
         {config !== undefined && config.commit !== '' && <Body sub>{`Commit ${config.commit}`}</Body>}
         <Body sub>{`Server: ${config?.apiOrigin !== undefined && config.apiOrigin !== '' ? config.apiOrigin : 'not set'}`}</Body>
-        {!dev && <Button label="Developer settings" kind="quiet" onPress={() => setDev(true)} />}
-        {dev && config !== undefined && (
+        {!dev && config?.debug === true && <Button label="Developer settings" kind="quiet" onPress={() => setDev(true)} />}
+        {dev && config?.debug === true && (
           <DevSettings
             config={config}
             build={bundle.buildConfig}

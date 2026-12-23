@@ -9,8 +9,13 @@ import type { SignInFailure } from '../ui/text'
 export type { SignInFailure } from '../ui/text'
 export { SIGNIN_MESSAGES } from '../ui/text'
 
-/** Where PhotonID hands the browser back to the app (registered on the PhotonVox Android client; one slash, no host). */
+/**
+ * Where PhotonID hands the browser back to the app when the build names no verified link (registered on the PhotonVox Android client; one slash, no
+ * host). Any app on the phone can claim this scheme too: PKCE makes a stolen answer useless, but not a sign-in another app starts as PhotonVox. A
+ * build with `photonvox.oidcRedirectHost` uses an https link instead, which Android gives to this app alone (December audit, APP-16).
+ */
 export const REDIRECT_URI = 'com.photonind.vox:/auth/callback'
+const redirectOf = (cfg: SignInConfig): string => cfg.redirect ?? REDIRECT_URI
 
 export class SignInError extends Error {
   override readonly name = 'SignInError'
@@ -82,7 +87,7 @@ export function authorizeUrl(cfg: SignInConfig, endpoints: Endpoints, state: str
   const q: Array<[string, string]> = [
     ['response_type', 'code'],
     ['client_id', cfg.clientId],
-    ['redirect_uri', REDIRECT_URI],
+    ['redirect_uri', redirectOf(cfg)],
     ['scope', `openid urn:zitadel:iam:org:project:id:${cfg.project}:aud`],
     ['state', state],
     ['code_challenge', challenge],
@@ -93,8 +98,15 @@ export function authorizeUrl(cfg: SignInConfig, endpoints: Endpoints, state: str
   return `${endpoints.authorization}${sep}${q.map(([k, v]) => `${enc(k)}=${enc(v)}`).join('&')}`
 }
 
-/** Whether `url` is the sign-in's redirect (the app's own scheme and path), whatever its query says. */
-export const isCallback = (url: string): boolean => /^com\.photonind\.vox:(?:\/|\/\/\/)auth\/callback(?:\?|#|$)/iu.test(url)
+/**
+ * Whether `url` is the sign-in's redirect, whatever its query says. A build with a verified link takes that link only: an answer through the scheme any
+ * app can use is then nobody's.
+ */
+export function isCallback(url: string, redirect: string = REDIRECT_URI): boolean {
+  if (redirect === REDIRECT_URI) return /^com\.photonind\.vox:(?:\/|\/\/\/)auth\/callback(?:\?|#|$)/iu.test(url)
+  const m = /^(https:\/\/[^/?#]+)(\/[^?#]*)?(?:\?|#|$)/iu.exec(url)
+  return m !== null && `${(m[1] as string).toLowerCase()}${m[2] ?? ''}` === redirect
+}
 
 function decode(v: string): string | null {
   try {
@@ -105,8 +117,8 @@ function decode(v: string): string | null {
 }
 
 /** The query of the callback as a map; null when a name repeats or an escape is bad. Hermes' URL class is incomplete, so this is by hand. */
-function queryOf(url: string): Map<string, string> | null {
-  const m = /^com\.photonind\.vox:(?:\/|\/\/\/)auth\/callback\?([^#]*)(?:#.*)?$/iu.exec(url)
+function queryOf(url: string, redirect: string): Map<string, string> | null {
+  const m = isCallback(url, redirect) ? /^[^?#]*\?([^#]*)(?:#.*)?$/u.exec(url) : null
   if (m === null) return null
   const out = new Map<string, string>()
   for (const part of (m[1] as string).split('&')) {
@@ -124,8 +136,8 @@ function queryOf(url: string): Map<string, string> | null {
  * The authorization code in the callback, after the checks: the state is the one this sign-in made (compared first, before anything in the
  * answer is believed), and an `error` is told apart as cancelled or denied. Throws SignInError for everything else.
  */
-export function parseCallback(url: string, expectedState: string): { code: string } {
-  const q = queryOf(url)
+export function parseCallback(url: string, expectedState: string, redirect: string = REDIRECT_URI): { code: string } {
+  const q = queryOf(url, redirect)
   if (q === null) throw new SignInError('bad_callback')
   if (q.get('state') !== expectedState) throw new SignInError('state_mismatch')
   const error = q.get('error')
@@ -142,7 +154,7 @@ export function parseCallback(url: string, expectedState: string): { code: strin
 /** The form body of the token request. */
 export function tokenBody(cfg: SignInConfig, code: string, verifier: string): string {
   return [
-    ['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', REDIRECT_URI], ['client_id', cfg.clientId], ['code_verifier', verifier],
+    ['grant_type', 'authorization_code'], ['code', code], ['redirect_uri', redirectOf(cfg)], ['client_id', cfg.clientId], ['code_verifier', verifier],
   ].map(([k, v]) => `${enc(k as string)}=${enc(v as string)}`).join('&')
 }
 

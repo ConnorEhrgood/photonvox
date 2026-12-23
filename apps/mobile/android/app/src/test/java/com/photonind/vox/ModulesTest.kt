@@ -58,7 +58,7 @@ class ModulesTest {
     val constants = PVDeviceModule(TestSupport.reactContext()).constants!!
     @Suppress("UNCHECKED_CAST")
     val build = constants["buildConfig"] as Map<String, Any>
-    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode", "commit", "oidcIssuer", "oidcClientId", "oidcProject"), build.keys)
+    assertEquals(setOf("apiOrigin", "gatewayUrl", "gatewaySpkiPins", "firebaseConfigured", "debug", "versionName", "versionCode", "commit", "oidcIssuer", "oidcClientId", "oidcProject", "oidcRedirectHost"), build.keys)
     assertEquals(BuildConfig.FIREBASE_CONFIGURED, build["firebaseConfigured"])
     assertEquals("0.1.0", build["versionName"])
     // The code and the commit come from git (app/build.gradle), so two builds of different code differ. This checkout always has both.

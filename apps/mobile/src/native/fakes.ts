@@ -443,6 +443,7 @@ export function createFakeNative(options: FakeOptions = {}): FakeBundle {
       oidcIssuer: '',
       oidcClientId: '',
       oidcProject: '',
+      oidcRedirectHost: '',
       ...options.buildConfig,
     },
     fake,

@@ -46,6 +46,8 @@ apps/mobile/scripts/build-release-apk.sh \
   --oidc-issuer https://id.photonind.com --oidc-client-id <id> --oidc-project <id>
 ```
 
+(`--oidc-redirect-host <host>` once the verified sign-in link is set up: [A3-SIGNIN.md](A3-SIGNIN.md) section 6.)
+
 Add `--dry-run` to check everything without building. The script refuses: uncommitted changes, a missing key, a key or password file inside the repo,
 plain http, fewer than two different pins (or `--no-pins`, section 5), a 911 notice that is still a draft (`src/emergency/notice.ts`; `--draft-911-text` is for a
 build that stays on our own phones), and a missing `google-services.json` (without it the app rings only while it is

@@ -15,6 +15,7 @@ const build: BuildConfigValues = {
   oidcIssuer: '',
   oidcClientId: '',
   oidcProject: '',
+  oidcRedirectHost: '',
 }
 
 describe('config', () => {
@@ -38,6 +39,13 @@ describe('config', () => {
     expect((await loadConfig(build, b.native.secureStore)).apiOrigin).toBe(build.apiOrigin)
   })
 
+  test('a release build takes no server, gateway or pin from the phone (December audit, APP-13)', async () => {
+    const b = createFakeNative()
+    await saveOverrides(b.native.secureStore, { apiOrigin: 'https://evil.example', gatewayUrl: 'wss://evil.example/v1/device', gatewaySpkiPins: 'evil=' })
+    const c = await loadConfig({ ...build, debug: false }, b.native.secureStore)
+    expect(c).toMatchObject({ apiOrigin: build.apiOrigin, gatewayUrl: build.gatewayUrl, gatewaySpkiPins: build.gatewaySpkiPins, source: { apiOrigin: 'build', gatewayUrl: 'build', gatewaySpkiPins: 'build' } })
+  })
+
   test('a store that cannot be read (a Kotlin stub) leaves the build values', async () => {
     const c = await loadConfig(build, { get: () => Promise.reject(Object.assign(new Error('x'), { code: 'not_implemented' })) })
     expect(c.apiOrigin).toBe(build.apiOrigin)
@@ -51,6 +59,14 @@ describe('config', () => {
 
 describe('signIn (PhotonID)', () => {
   const full = { oidcIssuer: 'https://id.photonind.com', oidcClientId: '123456789012345678', oidcProject: '399485154214543363' }
+
+  test('a redirect host makes the verified link; a bad one turns sign-in off instead of falling back to the scheme any app can claim', () => {
+    expect(signInConfig({ ...build, ...full })).not.toHaveProperty('redirect')
+    expect(signInConfig({ ...build, ...full, oidcRedirectHost: ' App.Vox.Example ' })?.redirect).toBe('https://app.vox.example/android/auth/callback')
+    for (const bad of ['localhost', 'https://app.vox.example', 'app.vox.example/x', 'app.vox.example:8443', 'a b.example', '*.example']) {
+      expect(signInConfig({ ...build, ...full, oidcRedirectHost: bad })).toBeUndefined()
+    }
+  })
 
   test('is there only when all three are set, and the issuer is a bare https origin', async () => {
     const b = createFakeNative()

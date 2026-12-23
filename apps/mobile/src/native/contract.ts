@@ -224,6 +224,8 @@ export interface BuildConfigValues {
   oidcIssuer: string
   oidcClientId: string
   oidcProject: string
+  /** The Photon host of the verified link PhotonID hands the browser back through (docs/A3-SIGNIN.md section 6); '' = the app's own scheme. */
+  oidcRedirectHost: string
 }
 
 export interface PVDevice {

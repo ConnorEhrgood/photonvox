@@ -168,7 +168,7 @@ openBrowser(url: string): Promise<void>       // ACTION_VIEW, BROWSABLE; only an
 ```
 Kotlin: `getCellularState(promise)`, `isEmergencyNumber(number: String, promise)`, `openDialer(number: String, promise)`, `getModel(promise)`,
 `getOsVersion(promise)`, `getAppVersion(promise)`, `requestUnlock(promise)`, `randomBytes(count: Int, promise)`, `openBrowser(url: String, promise)`. **Constants** (the one exception to "every call is a Promise"): `NativeModules.PVDevice.buildConfig`
-is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, commit, oidcIssuer, oidcClientId, oidcProject}` from BuildConfig, and works in
+is `{apiOrigin, gatewayUrl, gatewaySpkiPins: string[], firebaseConfigured, debug, versionName, versionCode, commit, oidcIssuer, oidcClientId, oidcProject, oidcRedirectHost}` from BuildConfig, and works in
 the M0 stub. `adapters.ts` `routeDeviceState(cell, osSaysEmergency?)` makes the calling package's `DeviceState` (`power_off` reads `radio_off`;
 an unknown SIM reads `absent`, which never blocks a handoff).
 
@@ -217,9 +217,9 @@ empty property means "not set", never a guessed default.
   key, kept outside the repo, or not made at all; the version code and commit come from git: [ANDROID-RELEASE.md](ANDROID-RELEASE.md) (also pins and the certificate's renewal).
 - Permissions (the Firebase variant was built once with a made-up `google-services.json` to prove it compiles; the real file has not been
   seen): INTERNET, ACCESS_NETWORK_STATE, WAKE_LOCK, VIBRATE, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS, BLUETOOTH_CONNECT, MANAGE_OWN_CALLS,
-  POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`). **No CALL_PHONE.**
-  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it). React Native adds SYSTEM_ALERT_WINDOW and
-  ACCESS_LOCAL_NETWORK (Android 17's local-network access, for a LAN dev server) to **debug builds only**; the release APK has neither.
+  POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT, READ_PHONE_STATE, FOREGROUND_SERVICE (+ `_MICROPHONE`, `_PHONE_CALL`), RECEIVE_BOOT_COMPLETED. **No CALL_PHONE.**
+  `telephony`, `microphone` and `camera` features are `required="false"` (tablets install it). React Native adds
+  ACCESS_LOCAL_NETWORK (Android 17's local-network access, for a LAN dev server) to **debug builds only**; the release APK lacks it. SYSTEM_ALERT_WINDOW is removed everywhere.
 
 ## 5. Tests without an emulator
 

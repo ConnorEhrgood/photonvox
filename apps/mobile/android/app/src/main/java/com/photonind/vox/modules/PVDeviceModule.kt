@@ -53,6 +53,7 @@ class PVDeviceModule(
       "oidcIssuer" to BuildConfig.PV_OIDC_ISSUER,
       "oidcClientId" to BuildConfig.PV_OIDC_CLIENT_ID,
       "oidcProject" to BuildConfig.PV_OIDC_PROJECT,
+      "oidcRedirectHost" to BuildConfig.PV_OIDC_REDIRECT_HOST,
     ),
   )
 
