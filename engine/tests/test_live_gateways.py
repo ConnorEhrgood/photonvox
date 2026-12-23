@@ -116,3 +116,63 @@ def test_telnyx_undo_keeps_a_copy_and_refuses_while_calls_go_through_it(box):
     kept = json.loads(bak.read_text())
     assert kept["gateways"][0]["gateway"] == "telnyx" and "password" not in kept["gateways"][0] and len(kept["nodes"]) == 2
     assert bak.stat().st_mode & 0o077 == 0
+
+
+def test_a_buildings_address_is_listed_for_the_guard_and_for_no_sip_profile(engine, tmp_path):
+    """VOX-B-4: one failed sign-in blocks an address, and a building's phones share one. The list the guard reads is never one a profile applies."""
+    (engine.rbin / "runuser").write_text('#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
+    (engine.rbin / "hostname").write_text("#!/bin/bash\necho fusionpbx\n")
+    for n in ("runuser", "hostname"):
+        (engine.rbin / n).chmod(0o755)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+
+    def run(*args):
+        r = subprocess.run(["bash", str(REPO / "engine/live/site-allow.sh"), *args], capture_output=True, text=True, timeout=30,
+                           env={**engine.env, "PATH": f"{engine.rbin}:{engine.env['PATH']}", "CACHE_DIR": str(cache)})
+        return r.returncode, r.stdout + r.stderr
+    nodes = lambda: engine.db("select a.access_control_name, a.access_control_default, n.node_type, n.node_cidr, n.node_description from v_access_control_nodes n "   # noqa: E731
+                              "join v_access_controls a using (access_control_uuid) where a.access_control_name = 'photonvox-sites'")
+    for args, want in [(("add", "203.0.113.7", "Church", "--target", "vox-staging"), "this is fusionpbx, not vox-staging"), (("add", "203.0.113.0/24", "Church", "--target", "fusionpbx"), "no range"),
+                       (("add", "10.10.0.80", "Church", "--target", "fusionpbx"), "not a public address"), (("add", "0.0.0.0", "x", "--target", "fusionpbx"), "not a public address"),
+                       (("add", "203.0.113.7", "x'; drop", "--target", "fusionpbx"), "without quotes"), (("add", "203.0.113.7"), "usage")]:
+        code, out = run(*args)
+        assert code != 0 and want in out and not nodes(), (args, out)
+    before = engine.db("select count(*) from v_access_control_nodes")[0][0]
+    for _ in range(2):
+        code, out = run("add", "203.0.113.7", "Church, main router", "--target", "fusionpbx")
+        assert code == 0 and "ok    203.0.113.7 (Church, main router) is not blocked" in out and "1 building(s)" in out, out
+    assert nodes() == [("photonvox-sites", "deny", "allow", "203.0.113.7/32", "Church, main router")]
+    assert engine.db("select count(*) from v_access_control_nodes")[0][0] == before + 1 and not engine.calls("fs_cli")        # providers is untouched
+    s = engine.state()
+    s["iptables"]["sip-auth-fail"].append("-A sip-auth-fail -s 203.0.113.7/32 -j DROP")
+    engine.write_state(s)
+    code, out = run("check")
+    assert code == 1 and "203.0.113.7 (Church, main router) IS BLOCKED" in out and "iptables -D sip-auth-fail -s 203.0.113.7/32 -j DROP" in out
+    assert "ok    203.0.113.9 (not listed) is not blocked" in run("check", "203.0.113.9")[1]
+    engine.db("update v_sip_profile_settings set sip_profile_setting_value = 'photonvox-sites' where sip_profile_setting_name = 'apply-inbound-acl' "
+              "and sip_profile_uuid = (select sip_profile_uuid from v_sip_profiles where sip_profile_name = 'external')")
+    code, out = run("check")
+    assert code == 1 and "external (apply-inbound-acl) applies photonvox-sites" in out
+    assert run("add", "203.0.113.8", "Another", "--target", "fusionpbx")[0] == 1 and len(nodes()) == 1
+    engine.db("update v_sip_profile_settings set sip_profile_setting_value = 'providers' where sip_profile_setting_value = 'photonvox-sites'")
+    s["iptables"]["sip-auth-fail"].clear()
+    engine.write_state(s)
+    (cache / "switch.allowed.203.0.113.7").write_text("true")
+    code, out = run("remove", "203.0.113.7", "--target", "fusionpbx")
+    assert code == 0 and not nodes() and not list(cache.iterdir()), out
+
+
+def test_the_hickory_evenings_are_one_phone_first_and_name_what_exists():
+    """VOX-B-4: the plan said all six phones in one night, and the event guard was in neither runbook."""
+    import re
+    deploy = (REPO / "docs/DEPLOY.md").read_text()
+    [section] = re.findall(r"^### The Hickory evenings, in order.*?(?=^\*\*Before the first one:\*\*)", deploy, re.M | re.S)
+    for want in ("One phone on the first evening", "at least a day later", "the main office (100) last", "Never the elevator (701)", "911 included", "cell phone", "sealed backup",
+                 "never\n   `providers`", "is not blocked", "`*97`", "Never 911, 9911, 988"):
+        assert want in section, want
+    for f in set(re.findall(r"photon-changes/([a-z-]+\.sh)", section)):
+        assert (REPO / "engine/live" / f).exists(), f
+    for doc in set(re.findall(r"`(docs/[A-Z0-9-]+\.md)`", section)):
+        assert (REPO / doc).exists(), doc
+    assert "take 100 and the rest on later evenings" not in deploy

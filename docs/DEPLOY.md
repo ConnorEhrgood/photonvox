@@ -1033,6 +1033,51 @@ given; with a dry run that shows exactly what would change; verified and, when t
 "Hickory fully managed", stage 2; the checks and the states: `api/app/phones/convert.py`. **Nothing was proved against the real GDMS** (see "What is unproven" there): the first extension is the proof, and
 the command is built to find out safely.
 
+### The Hickory evenings, in order (December audit 2026-12-22, VOX-B-4). NOT run. Where anything else in this file says another order, this one holds
+
+**One phone on the first evening. The others at least a day later, one at a time, the main office (100) last. Never the elevator (701).** The change was never
+tried on the real Grandstream service, so the first phone is the test. While a phone changes over it stays registered and rings, but **a call from it is refused, 911 included**:
+about 15 seconds if it works, up to 3 minutes if it doesn't (then the old password is put back by itself).
+
+| | First evening (about 45 minutes) | Second evening |
+|---|---|---|
+| Which | one of 101 to 105: a phone nobody waits on | the rest of 101 to 105, one run each, then 100 |
+| When | a weekday after the office closed; never Saturday night or Sunday morning | the same, at least a day later, and only if the first phone was registered all that time |
+| Who is at the church | someone with a **cell phone** (911 goes through that one meanwhile), who can see the desk phone and unplug it | the same |
+
+Not on either evening: the FreeSWITCH upgrade (`docs/ENGINE-UPGRADE.md`) or any other change. If a phone misbehaves, nobody could say why.
+
+**Days before.** Connor: the date, who is there, and yes to the password function (H4). Hickory's admins are told: **Remove on a changed-over phone resets it and can't be
+undone**; it then has to be set up as a new phone. The card "if the desk phone is dead, dial 911 from a cell phone" is up (`docs/911-SECOND-WAY-OUT.md`, 3).
+
+**The first evening, before the phone** (every command on CT 600 with Connor's go; `CT600() { ssh py "pct exec 600 -- bash -c $(printf %q "$1")"; }`, `HN` the engine's own hostname):
+1. **A fresh sealed backup**, copied off the engine (P9 above). No backup, no evening.
+2. **The protective settings.** Two of the audit's three have been on since 2026-12-22 (text messages, DTDs): look with `python3 /root/photon-changes/chat-off-kit/textprobe.py`, chat OFF on every
+   profile. The third (`rtp_secure_media_inbound=false`) only if it has passed on staging by then, with sound on desk phones and in the app; otherwise leave it.
+3. **The church's public address on the guard's list.** FusionPBX's event guard blocks an address after one failed sign-in, unless a phone there is signed in at that moment or the address is on
+   an access list. The church's phones share one address: one phone left with an old password could cut off all of them, 911 included. The list is one that no SIP profile uses, **never
+   `providers`** (that one skips the password).
+   ```bash
+   CT600 'fs_cli -x "show registrations as json"' | python3 -c 'import collections, json, sys; print(collections.Counter(r["network_ip"] for r in json.load(sys.stdin).get("rows", []) if "huepc" in r["realm"]))'
+   CT600 "bash /root/photon-changes/site-allow.sh check"                                        # read only: the list, that no profile applies it, nothing blocked
+   CT600 "bash /root/photon-changes/site-allow.sh add <that address> 'Hickory Church' --target $HN"
+   ```
+   More than one address in the first line, or a private one: stop and find out how the church is connected.
+4. **H4, the password function** ("Before the first one", below), then `manage drift $HUEPC` all empty.
+5. **S1, the dry run** for the chosen extension: thirteen checks `ok`.
+
+**The phone:** S2, one extension. Then, **after every phone**, before the next one or before anyone leaves:
+- its line is lit; a call **to** it and a call **from** it, to an ordinary number, both with sound;
+- the voicemail key reaches `*97` (the Grandstream edit may drop it: `~/keys/gdms-tools/set_vm.py N`);
+- `CT600 "bash /root/photon-changes/site-allow.sh check"`: the church's address **is not blocked**. If it says `IS BLOCKED`, run the line it prints, then look for the phone with the wrong password;
+- `manage drift $HUEPC` all empty, and all seven phones still registered.
+- A **933** test once HTC has confirmed that 933 works, never before. **Never 911, 9911, 988 or an N11 code.**
+
+**A phone that did not come back:** the command puts the old password back and says `restored`; read its table below. Then the guard first (`site-allow.sh check`), then unplug the phone and plug it in
+again. If it is still dark, `--undo`, and the evening ends there. The other phones are not touched by any of this.
+
+**The day after:** the phone was registered all night (Phones page, or `show registrations`), and it survived one restart (unplug it once). Only then the second evening. `--finalize` after a few days.
+
 **Before the first one:**
 
 - Stage 1 is deployed (H2 above; that deploy already ran migration **0019**, one new table, system only, and put the command on the server). H4 **is required now**: the engine's one password-reading function (`gate-ext-password.sh apply`), because
@@ -1044,7 +1089,7 @@ the command is built to find out safely.
   **Someone on site with another line to call 911 with** (a mobile): for the seconds the rotation takes, **a call placed from the phone being converted is refused, 911 included** (see S2). Never run it
   at a time when 911 from that phone could matter (someone alone in the building with only that phone). **Run it in `tmux`** (or `screen`) on the runner: a dropped SSH connection is caught and
   the old password put back before the command ends, but a session that survives is better than a restore. Choose
-  the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. Take the others on later evenings, **one per run, and look at the phone each time**.
+  the first extension for what a mistake costs: a desk phone nobody is waiting on, not the main office line, not 701. The others come on a later evening, **one per run, and look at the phone each time** (the order: "The Hickory evenings", above).
 
 **S1 (read) The dry run** for extension `N`:
 `… manage gdms manage-phones $HUEPC --extension N --dry-run`
@@ -1108,7 +1153,7 @@ must still answer no rows except for phones converted by this branch's `manage-p
    (expect role 1, managed list 1, function 0), then `... apply ...` (eight `ok` lines, no FAIL), then `manage drift $HUEPC` (all empty). Undo: `gate-ext-password.sh undo`. It is one `create function` in one transaction: no restart, no phone touched.
 2. The deploy of this branch (migration 0022 through the usual steps) so the page knows the mark, then `manage gdms adopt $HUEPC 836356 <site id>` read only: all seven phones matched.
 3. A quiet window (a weekday evening after the office closes), the phone's screen visible to someone on site, and someone on site with **another line (a mobile) to call 911 with**. Run in `tmux`. Pick a desk phone nobody is waiting on for the first one
-   (101 to 105); take 100 and the rest on later evenings, one per run.
+   (101 to 105); the rest at least a day later, one per run, 100 last, 701 never ("The Hickory evenings, in order", above: it also puts the church's address on the guard's list first).
 
 **What the phone does**: the line blips for about 5 seconds (up to the bound, 180 s, if the phone is slow to apply the push): it stays registered and still rings, but a call placed **from** it (911 included) is refused until it applies the new
 password. The phone is **not reset** by the conversion. If it does not come back, the old password is put back by itself and the command exits 1.
