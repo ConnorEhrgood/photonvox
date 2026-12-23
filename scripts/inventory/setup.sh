@@ -52,7 +52,9 @@ secretish() { grep -qiE 'pass|secret|key|token|pin$|pin_|credential|cookie|salt'
 settings() {
   [ -r "$R$1" ] || return 1
   sed -E 's/^[[:space:]]+//; /^(#|;|$)/d' "$R$1" | while IFS= read -r l; do
-    n=${l%%=*}; if [ "$n" = "$l" ]; then printf '%s\t(present)\n' "$l"; elif secretish "$n" || [ "$n" = user ]; then printf '%s\t(set)\n' "$n"; else printf '%s\t%s\n' "$n" "${l#*=}"; fi
+    n=${l%%=*}; if [ "$n" = "$l" ]; then printf '%s\t(present)\n' "$l"; elif secretish "$n" || [ "$n" = user ]; then printf '%s\t(set)\n' "$n"
+    elif [ "$n" = VOX_AGENT_DOMAINS ]; then printf '%s\t%s\n' "$n" "$(tr ',' '\n' <<<"${l#*=}" | while read -r x; do [ -z "$x" ] || printf %s "$x" | md5sum | cut -c1-8; done | paste -sd, -)"      # customers' names, as in `domain`
+    else printf '%s\t%s\n' "$n" "${l#*=}"; fi
   done
 }
 sums() { ( cd "$R/" 2>/dev/null && for f in "$@"; do [ -f "$f" ] && printf '%s\t%s\n' "/$f" "$(sha256sum "$f" | cut -c1-16)"; done; true ); }
@@ -107,7 +109,8 @@ val freeswitch.stock_default_user bash -c "grep -rlE '<user id=\"default\"' '$R/
 rows profile sql "select p.sip_profile_name || '.' || s.sip_profile_setting_name, case when s.sip_profile_setting_name ~* '$SECRET_SQL' then '(set)' else coalesce(s.sip_profile_setting_value, '') end from v_sip_profile_settings s join v_sip_profiles p using (sip_profile_uuid) where s.sip_profile_setting_enabled is true and p.sip_profile_enabled is true"
 rows variable sql "select var_name, case when var_name ~* '$SECRET_SQL' then '(set)' else coalesce(var_value, '') end from v_vars where var_enabled is true"
 rows gateway sql "select g.gateway, 'profile=' || coalesce(g.profile, '') || ' enabled=' || g.enabled || ' register=' || g.register || ' ping=' || coalesce(g.ping::text, 'none') || ' domain=' || coalesce(left(md5(d.domain_name), 8), '(global)') || ' ' || coalesce(g.description, '') from v_gateways g left join v_domains d on d.domain_uuid = g.domain_uuid"
-rows access_list sql "select a.access_control_name || '.' || coalesce(n.node_cidr, n.node_domain, '(empty)'), coalesce(n.node_type, a.access_control_default) || ' ' || coalesce(n.node_description, '') from v_access_controls a left join v_access_control_nodes n using (access_control_uuid)"
+# photonvox-sites holds customers' buildings (site-allow.sh): whose, as the md5 only.
+rows access_list sql "select a.access_control_name || '.' || coalesce(n.node_cidr, n.node_domain, '(empty)'), coalesce(n.node_type, a.access_control_default) || ' ' || case when a.access_control_name = 'photonvox-sites' then left(md5(coalesce(n.node_description, '')), 8) else coalesce(n.node_description, '') end from v_access_controls a left join v_access_control_nodes n using (access_control_uuid)"
 rows global_dialplan sql "select coalesce(dialplan_name, '?') || '.' || dialplan_uuid, 'order=' || coalesce(dialplan_order::text, '') || ' context=' || coalesce(dialplan_context, '') from v_dialplans where domain_uuid is null and dialplan_enabled is true"
 # By the first 8 digits of the name's md5: reports that name customers' domains stay out of git (docs/ENGINE.md), and this one goes in.
 rows domain sql "select left(md5(domain_name), 8), 'enabled=' || domain_enabled from v_domains"

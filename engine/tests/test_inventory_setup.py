@@ -2,6 +2,7 @@
 comparison. The machine is a folder and conftest.py's PostgreSQL; the real engine is never read by a test."""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SETUP, COMPARE = REPO / "scripts/inventory/setup.sh", REPO / "scripts/inventory/compare.sh"
-AGENT = "VOX_AGENT_SECRET=canary-agent\nVOX_AGENT_BIND=10.10.0.21:8781\n# a comment\nVOX_AGENT_OPERATIONS=status,live\n"
+AGENT = "VOX_AGENT_SECRET=canary-agent\nVOX_AGENT_BIND=10.10.0.21:8781\n# a comment\nVOX_AGENT_OPERATIONS=status,live\nVOX_AGENT_DOMAINS=spike.vox.test,customer.example\n"
 RULES = ["-P INPUT DROP", "-A INPUT -s 10.2.1.5/32 -p tcp --dport 8781 -j ACCEPT", "-A INPUT -i lo -j ACCEPT", "-A INPUT -d 203.0.113.9/32 -j DROP"]
 STATUS = "  Name\t Type\tData\tState\n internal\tprofile\tsip:x\tRUNNING (3)\n htc\tprofile\tsip:y\tRUNNING (0)\n"
 
@@ -57,6 +58,7 @@ class Machine:
                            env={**os.environ, **self.db.env, "PATH": f"{self.bin}:{os.environ['PATH']}", "SETUP_ROOT": str(self.root)})
         assert r.returncode == 0, r.stderr
         assert "canary" not in r.stdout + r.stderr and "203.0.113" not in r.stdout
+        assert "customer.example" not in r.stdout and "Customer Church" not in r.stdout and "spike.vox.test" not in r.stdout       # the report goes into git, and customers' domains don't
         p = self.tmp / name
         p.write_text(r.stdout)
         return p
@@ -74,6 +76,9 @@ def machine(tmp_path, db):
         db("create table v_destinations (destination_uuid uuid, destination_type text)")
     db("alter table v_dialplans add column dialplan_order numeric, add column dialplan_enabled boolean")
     db("alter table v_access_control_nodes add column node_domain text")
+    db("insert into v_access_controls (access_control_uuid, access_control_name, access_control_default) values ('5b1d0000-0000-4000-8000-0000000000c1', 'photonvox-sites', 'deny')")
+    db("insert into v_access_control_nodes (access_control_node_uuid, access_control_uuid, node_type, node_cidr, node_description) values "
+       "(gen_random_uuid(), '5b1d0000-0000-4000-8000-0000000000c1', 'allow', '203.0.113.7/32', 'Customer Church')")
     return Machine(tmp_path, db)
 
 
@@ -81,10 +86,11 @@ def test_the_same_machine_gives_the_same_report_and_every_change_is_named(machin
     first = machine.report("a")
     text = first.read_text()
     for want in ("version.fusionpbx: 5.5.12", "version.vox_agent: 0.6.0", "vox-agent.env.VOX_AGENT_SECRET: (set)", "vox-agent.env.VOX_AGENT_OPERATIONS: status,live",
+                 "vox-agent.env.VOX_AGENT_DOMAINS: " + ",".join(hashlib.md5(d.encode()).hexdigest()[:8] for d in ("spike.vox.test", "customer.example")),
                  "coturn.conf.external-ip: <public>/10.10.0.21", "coturn.conf.no-cli: (present)", "coturn.conf.user: (set)", "vox-gateway.credential.turn-secret: ",
                  "profile.internal.enable-chat: false", "profile.internal.tls-passphrase: (set)", "freeswitch.xml_disable_dtd: true", "freeswitch.profile.htc: RUNNING",
                  "freeswitch.stock_default_user: none", "fax.servers: 0", "gateway.sipp-upstream: ", "firewall.input.004: -A INPUT -d <public>/32 -j DROP",
-                 "listen.tcp_10.10.0.21:8781: python3", "fail2ban.sshd: jail", "file./opt/vox-agent/vox_agent.py: "):
+                 "listen.tcp_10.10.0.21:8781: python3", "fail2ban.sshd: jail", "access_list.photonvox-sites.<public>/32: allow ", "file./opt/vox-agent/vox_agent.py: "):
         assert want in text, (want, text)
     assert "!not read" not in text and "freeswitch.module.mod_verto" not in text and text.splitlines()[-1].startswith("end: ")
     code, out = compare(machine.report("b"), first)                      # calls come and go (ss above answers another audio port each time)
