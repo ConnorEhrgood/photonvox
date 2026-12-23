@@ -371,7 +371,11 @@ async function waitSignedOut(timeoutMs: number): Promise<Result> {
 
 async function analyze(stream: MediaStream, seconds: number): Promise<Record<string, unknown>> {
   const ac = new AudioContext()
-  await ac.resume().catch(() => undefined)
+  await Promise.race([ac.resume().catch(() => undefined), sleep(1500)])
+  if (ac.state !== 'running') {          // Firefox on a machine without a sound card: its AudioContext never starts, its MediaRecorder does
+    void ac.close().catch(() => undefined)
+    return analyzeDecoded(stream, seconds)
+  }
   const an = ac.createAnalyser()
   an.fftSize = 4096
   ac.createMediaStreamSource(stream).connect(an)
@@ -395,6 +399,38 @@ async function analyze(stream: MediaStream, seconds: number): Promise<Record<str
     }
   }
   await ac.close()
+  return summary(peaks, tones)
+}
+
+/** The same figures from what the browser decoded: kept in memory for these seconds, read, and gone. Tones only, like everything here. */
+async function analyzeDecoded(stream: MediaStream, seconds: number): Promise<Record<string, unknown>> {
+  const rec = new MediaRecorder(stream)
+  const parts: Blob[] = []
+  rec.ondataavailable = (e) => { parts.push(e.data) }
+  const done = new Promise<void>((resolve) => { rec.onstop = () => resolve() })
+  rec.start()
+  await sleep(seconds * 1000)
+  rec.stop()
+  await done
+  const rate = 48000
+  const pcm = (await new OfflineAudioContext(1, rate, rate).decodeAudioData(await new Blob(parts).arrayBuffer())).getChannelData(0)
+  const peaks: number[] = []
+  const tones = new Map<number, number>()
+  for (let at = 0; at + 4800 <= pcm.length; at += 4800) {
+    let m = 0
+    let up = 0
+    for (let i = at + 1; i < at + 4800; i++) {
+      const v = pcm[i] ?? 0
+      m = Math.max(m, Math.abs(v))
+      if ((pcm[i - 1] ?? 0) < 0 && v >= 0) up++
+    }
+    peaks.push(m)
+    if (m > 0.01) tones.set(up * 10, (tones.get(up * 10) ?? 0) + 1)
+  }
+  return summary(peaks, tones)
+}
+
+function summary(peaks: number[], tones: Map<number, number>): Record<string, unknown> {
   // Gaps: runs of 3 or more silent windows (300 ms) after the first audible one, while the far end should be sending (a looped tone).
   let gaps = 0
   let run = 0
@@ -426,7 +462,7 @@ async function transport(pc: RTCPeerConnection): Promise<Record<string, unknown>
     if (r['type'] === 'transport') {
       out['dtls'] = r['dtlsState']
       out['srtp'] = r['srtpCipher']
-      const pair = by.get(r['selectedCandidatePairId'] as string)
+      const pair = by.get(r['selectedCandidatePairId'] as string) ?? [...by.values()].find((x) => x['type'] === 'candidate-pair' && x['selected'] === true)
       const local = pair ? by.get(pair['localCandidateId'] as string) : undefined
       const remote = pair ? by.get(pair['remoteCandidateId'] as string) : undefined
       if (local && remote) {

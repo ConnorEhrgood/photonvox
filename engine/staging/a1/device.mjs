@@ -21,7 +21,10 @@
 // Options: --api <url> (vox-api, default http://10.10.0.80:8113) | --pin <SPKI pin> (default: ~/.config/photonvox/gateway-<host>.pin, which
 //   gateway/install.sh writes) | --ca <PEM> (the pin of that certificate) | --media browser|fake | --relay[=udp|tcp|tls] | --keep-key |
 //   --timeout <seconds> | --origin <url> (default http://localhost:5183, in the gateway's VOX_GATEWAY_ORIGINS) | --proxy <url> | --again
-//   (pair again, forgetting this profile's device) | --events | --chrome <path>
+//   (pair again, forgetting this profile's device) | --events | --chrome <path> | --browser chromium|firefox|webkit (Playwright's own build of
+//   that version, taken with PLAYWRIGHT_BROWSERS_PATH; a profile belongs to one browser. Firefox and WebKit take the gateway's test
+//   certificate by ignoreHTTPSErrors, which TURN over TLS does not follow: --relay=tls is Chromium's alone. WebKit is Safari's engine with the
+//   same WebRTC library, on Linux: near Safari, not Safari)
 // Each command prints one JSON line (states, reasons, counts, codec names, candidate types, audio levels; never a code, a key, SDP, an
 // address or a TURN credential). The exit code is 0 when every command did what it was asked, 1 otherwise, 2 for a refusal or bad usage.
 //
@@ -110,7 +113,7 @@ function checkCommand(cmd, args) {
 // ---- the command line ----
 
 function parse(argv) {
-  const o = { api: 'http://10.10.0.80:8113', media: 'browser', origin: 'http://localhost:5183', timeout: 30, keepKey: false, again: false,
+  const o = { api: 'http://10.10.0.80:8113', media: 'browser', browser: 'chromium', origin: 'http://localhost:5183', timeout: 30, keepKey: false, again: false,
               events: false }
   const rest = []
   for (let i = 0; i < argv.length; i++) {
@@ -128,9 +131,11 @@ function parse(argv) {
     else if (a === '--again') o.again = true
     else if (a === '--events') o.events = true
     else if (a === '--chrome') o.chrome = val()
+    else if (a === '--browser') o.browser = val()
     else if (a.startsWith('--')) throw new Refused(`unknown option ${a}`)
     else rest.push(a)
   }
+  if (!['chromium', 'firefox', 'webkit'].includes(o.browser)) throw new Refused('--browser chromium, firefox or webkit')
   if (!['browser', 'fake'].includes(o.media)) throw new Refused('--media browser or fake')
   if (o.relay !== undefined && !['any', 'udp', 'tcp', 'tls'].includes(o.relay)) throw new Refused('--relay, --relay=udp, tcp or tls')
   if (!(o.timeout >= 1 && o.timeout <= 600)) throw new Refused('--timeout: 1 to 600 seconds')
@@ -216,9 +221,9 @@ export function pinOf(pem) {
 
 async function browser(o, profile, pin) {
   const need = createRequire(join(WEB, 'package.json'))
-  let chromium
+  let kind
   try {
-    chromium = need('playwright-core').chromium
+    kind = need('playwright-core')[o.browser]
   } catch {
     throw new Refused(`web/ has no node_modules (playwright-core): run npm ci in ${WEB}`)
   }
@@ -231,14 +236,37 @@ async function browser(o, profile, pin) {
   if (pin) args.push(`--ignore-certificate-errors-spki-list=${pin}`)
   if (o.proxy) args.push(`--proxy-server=${o.proxy}`, '--proxy-bypass-list=<-loopback>')
   mkdirSync(profile, { recursive: true, mode: 0o700 })
-  const ctx = await chromium.launchPersistentContext(join(profile, 'chrome'), { executablePath: chrome(o), headless: true, args })
-  await ctx.grantPermissions(['microphone'], { origin: o.origin })
+  const ctx = o.browser === 'chromium'
+    ? await kind.launchPersistentContext(join(profile, 'chrome'), { executablePath: chrome(o), headless: true, args })
+    // Firefox's fake microphone is a steady tone; its addresses are given as they are, as after a user's yes to the microphone.
+    : await kind.launchPersistentContext(join(profile, o.browser), { headless: true, ignoreHTTPSErrors: true, ...(o.browser === 'firefox'
+      ? { firefoxUserPrefs: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true, 'media.autoplay.default': 0,
+                              'media.peerconnection.ice.obfuscate_host_addresses': false } } : {}) })
+  if (o.browser !== 'firefox') await ctx.grantPermissions(['microphone'], { origin: o.origin })
   // The page is served by Playwright at the origin the gateway allows (a secure context: http://localhost is one), never by a server.
   await ctx.route(`${o.origin}/**`, (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/device.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(bundle, 'utf8') })
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>A1 device</title><script src="/device.js"></script>' })
   })
+  // WebKit gives no way to take a test certificate for a WebSocket, so its signaling goes through this process, which takes the gateway's by its pin alone.
+  // What it says (its descriptions) and its sound are WebKit's own.
+  if (o.browser === 'webkit') {
+    const { ws: NodeSocket } = need(join(WEB, 'node_modules/playwright-core/lib/utilsBundle.js'))
+    await ctx.routeWebSocket(/^wss:/u, (side) => {
+      const up = new NodeSocket(side.url(), 'photonvox.calling.v1', { origin: o.origin, rejectUnauthorized: false })
+      const waiting = []
+      up.on('upgrade', (res) => {
+        if (!(pin ?? '').split(',').includes(pinOf(res.socket.getPeerCertificate().raw))) up.terminate()
+      })
+      up.on('open', () => { for (const m of waiting.splice(0)) up.send(m) })
+      up.on('message', (m, binary) => side.send(binary ? m : m.toString()))
+      up.on('close', (code, why) => { void side.close({ code: code >= 3000 || code === 1000 ? code : 1000, reason: why.toString() }).catch(() => undefined) })
+      up.on('error', () => { void side.close({ code: 3000 }).catch(() => undefined) })
+      side.onMessage((m) => { if (up.readyState === 1) up.send(m); else waiting.push(m) })
+      side.onClose(() => up.close())
+    })
+  }
   const page = ctx.pages()[0] ?? await ctx.newPage()
   page.on('console', (m) => { if (m.type() === 'error' && process.env.A1_DEBUG) process.stderr.write(`[page] ${m.text().slice(0, 300)}\n`) })
   await page.goto(`${o.origin}/`)
@@ -307,7 +335,7 @@ async function pair(o, dir, { run, version }, name, enroll) {
   const t = Math.floor(Date.now() / 1000)
   const p = enroll ? await run('enroll-proof', { tenant: enroll.tenant, user: enroll.user, t }) : await run('proof', { code, t })
   if (!p.ok) return { ok: false, error: enroll ? 'the enroll proof was not made' : 'that is not a pairing code' }
-  const device = { public_key: k.public_key, key_alg: 'ES256', platform: 'browser', model: 'headless Chromium (A1 harness)', app_version: version,
+  const device = { public_key: k.public_key, key_alg: 'ES256', platform: 'browser', model: `headless ${o.browser === 'chromium' ? 'Chromium' : o.browser} (A1 harness)`, app_version: version,
                    label: `A1 harness ${name}`, proof: { t: p.t, sig: p.sig } }
   const api = o.api.replace(/\/$/u, '')
   let r
