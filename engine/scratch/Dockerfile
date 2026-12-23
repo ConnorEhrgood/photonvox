@@ -6,7 +6,7 @@
 # FreeSWITCH is not compiled here: its binaries, modules and libraries come from staging (FreeSWITCH 1.11.5, 4bd5e80),
 # copied by `engine/scratch/scratch.sh fetch-switch` (8 kHz sounds only; no configuration, no secret). /etc/freeswitch is made from
 # FusionPBX's template, as the install script does. Never a carrier: the container has no gateway, and its SIP ports are not published.
-FROM debian:12
+FROM debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 
 ARG INSTALL_REV=1d4100b95f90dfbb2206f681b0774a1925cf906f
 ARG FUSIONPBX_REV=0d7a9866f98cf63b9e1d6f5e8db52fc72f1b6049

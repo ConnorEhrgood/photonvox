@@ -32,6 +32,11 @@ sections below still say "GATE A1a" for the live engine, that gate was passed on
   a plain redeploy** once a newer migration ran: the old commit's `migrate` fails on a database it does not know; fix forward, or start the
   old images without `migrate` (DEPLOY.md step 3). Never `alembic downgrade` to undo a step: the chain is 0010 → 0011 (A1) → 0017 (Step 4)
   → 0015 (Step 5) and on, so a downgrade also drops later steps' tables.
+- **What a build contains** (December audit VOX-A-10): every image is named by digest and every Python package by version and hash
+  (`api/requirements.lock`, `requirements-dev.lock` for the tests; the web has `package-lock.json`), so a commit built again gives the same packages, or
+  fails. After a change to `api/requirements*.txt` run `scripts/relock.sh` and commit the locks (`tests/unit/test_pins.py` fails otherwise). `--upgrade`
+  takes the newest of everything not pinned there. The images that ran before stay on the host as `photonvox-api:previous` and `photonvox-web:previous`
+  (`deploy.sh`): the way back needs no build.
 - **A1 lands dormant:** with no gateway set on an instance (`manage set-gateway`), no line is callable, the softphone does not show, and
   `ring` stays at everywhere (A1-PLAN §1). The web image offers the softphone only for the gateway origins it was built with
   (`VITE_GATEWAY_ORIGINS`, empty by default).

@@ -2,7 +2,7 @@
 # ships in the final image. The context is the repo root (docker-compose.yml), so the build can read @photonvox/calling's source beside web/
 # (docs/A1-PLAN.md D17, option B); the root .dockerignore lets in only web/ and packages/calling/src. The design system is vendored into
 # web/src/ (photon-ui's scripts/sync-vendored.mjs).
-FROM node:22.23.3-slim AS build
+FROM node:22.23.3-slim@sha256:3ed98443660ff48413b5af19ecefce3b9d50845a901a43420d47cc63a9fddbe9 AS build
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -26,7 +26,7 @@ ENV VITE_API_URL=$VITE_API_URL VITE_OIDC_ISSUER=$VITE_OIDC_ISSUER VITE_OIDC_CLIE
     VITE_GATEWAY_ORIGINS=$VITE_GATEWAY_ORIGINS
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.29.3-alpine
+FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
 ARG VITE_API_URL
 ARG VITE_OIDC_ISSUER
 ARG VITE_DIRECTORY_API_URL=https://api.account.photonind.com
