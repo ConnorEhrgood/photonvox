@@ -391,8 +391,8 @@ def _add(db: Session, e: Enrollment, phone: Phone, conn: GdmsConnection, client:
         if preexisting:
             e.result = {**(e.result or {}), "preexisting": True}
             db.commit()             # recorded first, whatever is decided now: a Remove never resets it, nor deletes it when it was refused (`refused`)
-            if device is not None:
-                _claimable(db, phone, device)
+        if preexisting and device is not None:
+            _claimable(db, phone, device)
         e.result = {**(e.result or {}), "device_asked": True}
         db.commit()                 # recorded before the device is added: from here on, a device found in GDMS is the one this enrollment made
     _device(client, phone, site_gid, f"{user.extension} {user.name}" if user is not None else f"Unassigned {phone.mac[-6:]}")
