@@ -83,6 +83,8 @@ class Person(Base):
     # and Photon staff = those administrators and every member, in any role, of partner Photon. `is_staff` is what the platform pages check.
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_staff: Mapped[bool] = mapped_column(Boolean, default=False)
+    # When they were signed out everywhere, from the directory: a token from a sign-in before this is refused (app/deps.py). It only moves on.
+    signed_out_before: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class Access(Base):

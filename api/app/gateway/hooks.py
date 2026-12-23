@@ -4,6 +4,7 @@ call, and marks their phone systems due for their gateway (sync.bump).
 | Cause | Called from | Reason |
 |---|---|---|
 | A person removed, or made inactive | the directory projection (`remove("person")`, `upsert_person`) | `person_removed` |
+| A person signed out everywhere (a lost phone, a stolen account: photonid docs/DIRECTORY.md, 6a) | the projection (`upsert_person`, when the moment moves) | `signed_out`; only their own devices: their links stay, and so do devices paired with an admin's code |
 | A person's access to an organization removed (also a role this build does not know, which is no access) | the projection | `access_removed` |
 | An organization removed (no longer entitled, or archived) | the projection | `org_removed`; its waiting pairing codes canceled |
 | A user gone from the newly published version | `engine/service._publish` (after_publish) | `user_removed`; their waiting codes canceled |
@@ -66,16 +67,25 @@ def _person_ended(s: Session, person_id: uuid.UUID, reason: str, tenant_id: Opti
     touched = end_lines(s, [(p, k) for p, k in links], reason, DIRECTORY)
     # Their own devices on lines no longer linked to them (an admin moved the link and something missed them): only theirs, never the line's.
     mine = [AppDevice.person_id == person_id] + ([AppDevice.tenant_id == tenant_id] if tenant_id is not None else [])
+    sync.bump_all(s, touched | _own_devices_ended(s, mine, reason))
+
+
+def _own_devices_ended(s: Session, mine: List[Any], reason: str) -> Set[uuid.UUID]:
     for p, k in sorted(set(s.execute(select(AppDevice.phone_system_id, AppDevice.user_key).where(AppDevice.revoked_at.is_(None), *mine)).all()),
                        key=lambda x: (str(x[0]), x[1])):
         line_lock(s, p, k)                        # the line first, then its rows, as the routes take them
-    touched |= sync.revoke(s, _active(s, *mine), reason, DIRECTORY, DIRECTORY)
-    sync.bump_all(s, touched)
+    return sync.revoke(s, _active(s, *mine), reason, DIRECTORY, DIRECTORY)
 
 
 def person_removed(s: Session, person_id: uuid.UUID) -> None:
     """The person is removed or inactive: their links end everywhere, with every device on those lines, and their own devices."""
     _person_ended(s, person_id, "person_removed", None)
+
+
+def person_signed_out(s: Session, person_id: uuid.UUID) -> None:
+    """The person was signed out everywhere: their own devices, browsers and phones alike, are signed out as if they had done it themselves. Their links stay, so they
+    enroll again as soon as they have signed in. A device enrolled since, before we heard of it, goes too: it may be the thief's."""
+    sync.bump_all(s, _own_devices_ended(s, [AppDevice.person_id == person_id], "signed_out"))
 
 
 def access_removed(s: Session, person_id: uuid.UUID, tenant_id: uuid.UUID) -> None:

@@ -16,7 +16,7 @@ from app.models import Access, Person, Tenant, utcnow
 from app.oidc import TokenError, TokenVerifier, default_verifier
 from app.sync import DirectoryFactory, resolve
 from app.throttle import Throttle
-from photonid_directory_client import DirectoryClient, DirectoryError
+from photonid_directory_client import DirectoryClient, DirectoryError, is_signed_out
 from photonid_directory_client.projection import Projection
 
 
@@ -147,6 +147,10 @@ def _person(claims: Dict[str, Any], db: Session, directory: Optional[DirectoryFa
             raise _no_access()
     if not person.active:
         raise _no_access()
+    if is_signed_out(claims, person.signed_out_before):
+        # Signed out everywhere (a lost phone, a stolen account). PhotonID goes on renewing the tokens of a browser or phone that was signed in, so it is the time of
+        # the sign-in that counts, not the token's (photonid docs/DIRECTORY.md, 6a).
+        raise _unauthorized("You were signed out. Sign in again.")
     staff = bool(person.is_staff)          # from the directory only (decided 2026-11-13; the PLATFORM_ADMIN_SUBS fallback was removed 2026-11-14)
     rls.as_person(db, person.id, staff)
     return Who(person.id, sub, person.name, person.email, staff, bool(person.is_platform_admin))

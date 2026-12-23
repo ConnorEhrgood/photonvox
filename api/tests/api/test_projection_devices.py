@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -19,6 +20,7 @@ from app.models import AppDevice, PairingCode, PhoneUserLink
 from tests.api.conftest import pull
 from tests.api.test_devices import Dev, audit_rows, enroll, link, make_code, pair, ready   # noqa: F401 - ready is a fixture
 from tests.api.test_phone_system import agent, built, connect, eng, run   # noqa: F401 - fixtures
+from tests.api.test_signed_out import now, signed_in
 
 
 def state(device_id):
@@ -187,3 +189,28 @@ def test_an_organization_removal_and_a_pairing_on_one_of_its_lines_never_deadloc
     assert failures == [] and links() == set()
     with SystemSession() as s:
         assert s.get(PairingCode, uuid.UUID(waiting["id"])).canceled_at is not None
+
+
+# ---- signed out everywhere ---------------------------------------------------------------------------------------------------------------------
+
+def test_somebody_signed_out_everywhere_loses_their_own_devices_and_nothing_else(client, world, fake, ready, gateways):
+    """A lost phone (photonid docs/DIRECTORY.md, 6a): it must stop ringing. Their link stays, so they enroll again as soon as they have signed in; the device an administrator
+    paired on that line is no sign-in of theirs."""
+    mine, paired, bens = three_lines(client, world)
+    push(gateways)
+    fake.ref.sign_out(fake.people[world.people["a-user"]])
+    assert pull(fake).ok
+    assert (state(mine), state(paired), state(bens)) == ("signed_out", "active", "active")
+    assert links() == {("u-ada-front", world.people["a-user"]), ("u-ben-office", world.people["a-admin"])}
+    [revoked] = [r for r in audit_rows("device.revoked") if r.target_id == mine]
+    assert (revoked.actor_person_id, revoked.actor_label, revoked.actor_source, revoked.detail["reason"]) == (None, "directory", "directory", "signed_out")
+    assert push(gateways)                                                          # the gateway is told, and hangs up on it
+    # With the token of before they can't enroll again; having signed in anew, they can.
+    enroll_with = lambda headers: client.post(f"/tenants/{world.a}/me/devices", headers=headers, json=Dev().enroll(world.a, "u-ada-front"))      # noqa: E731
+    assert enroll_with(signed_in("a-user", now() - timedelta(hours=1), renewed=now())).status_code == 401
+    again = enroll_with(signed_in("a-user", now())).json()["device_id"]
+    # The same person's document again (a change of name) does nothing more; the next sign-out does.
+    fake.ref.put("person", world.people["a-user"], {**fake.ref.rows[("person", world.people["a-user"])]["data"], "name": "Ada F."})
+    assert pull(fake).ok and state(again) == "active"
+    fake.ref.sign_out(fake.people[world.people["a-user"]])
+    assert pull(fake).ok and state(again) == "signed_out"

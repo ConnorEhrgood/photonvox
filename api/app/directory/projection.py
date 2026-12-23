@@ -25,7 +25,7 @@ from app import audit
 from app.gateway import hooks, sync as gateway
 from app.models import Access, IntegrationToken, Person, Site, SyncState, Tenant, utcnow
 from app.roles import ROLES
-from photonid_directory_client.projection import Doc, Projection
+from photonid_directory_client.projection import Doc, Projection, signed_out_before
 
 
 class BadDocument(Exception):
@@ -153,9 +153,12 @@ class DbProjection(Projection):
         row.sub, row.name, row.email = _fits(doc.get("sub") or None, 200, None), _text(doc.get("name"), 200), _fits(doc.get("email") or "", 320, "")
         row.active = doc["status"] == "active"
         self._set_flags(row, *staff_flags(doc))
+        before, row.signed_out_before = row.signed_out_before, signed_out_before(doc, row.signed_out_before)
         self.db.flush()
         if not row.active:
             hooks.person_removed(self.db, pid)        # their links end and their devices are signed out (idempotent)
+        elif row.signed_out_before != before:
+            hooks.person_signed_out(self.db, pid)     # a lost phone stops ringing, and can call nobody
 
     def _set_flags(self, row: Person, is_staff: bool, is_platform_admin: bool) -> None:
         """Staff and platform admin come from the directory only. A change is audited: it widens or narrows what someone may do across every
