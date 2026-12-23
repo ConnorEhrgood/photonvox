@@ -70,11 +70,18 @@ def _loops(doc: PhoneSystem) -> List[Problem]:
     return out
 
 
+def emergency_caller_id(doc: PhoneSystem, user_key: str) -> str:
+    """What a 911 call from this user shows: their own number only when it belongs to their own site, else the site's emergency number (December
+    audit VOX-B-13). A number is registered at the 911 address of the site it belongs to, so one of another site would send help there."""
+    u = doc.users[user_key]
+    own = doc.numbers.get(u.caller_id) if u.caller_id else None
+    return u.caller_id if own is not None and own.site == u.site else doc.sites[u.site].emergency_number      # type: ignore[return-value]
+
+
 def _called_back(doc: PhoneSystem) -> Set[str]:
-    """The users whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back the number a 911 call showed: a user's own
-    caller ID, else the site's emergency number (the compiler's `emergency_caller_id_number`; every site's emergency number counts, as the number
-    registered at its 911 address)."""
-    callbacks = {s.emergency_number for s in doc.sites.values()} | {u.caller_id for u in doc.users.values() if u.caller_id}
+    """The users whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back the number a 911 call showed
+    (`emergency_caller_id`; every site's emergency number counts, as the number registered at its 911 address)."""
+    callbacks = {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k, u in doc.users.items() if u.site in doc.sites}
     out: Set[str] = set()
     for num in callbacks & set(doc.numbers):
         n = doc.numbers[num]

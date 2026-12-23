@@ -16,7 +16,7 @@ from typing import AbstractSet, Any, Dict, FrozenSet, List, Mapping, Optional
 from app.compiler import blocking, classes
 from app.document import calls
 from app.document.model import PhoneSystem, Target, ToGroup, ToMenu, ToUser
-from app.document.validate import Problem, problems
+from app.document.validate import Problem, emergency_caller_id, problems
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,7 @@ def carrier_problems(doc: PhoneSystem, ctx: Context) -> List[Problem]:
             if u.caller_id not in g.held:
                 out.append(Problem(f"users.{uid}.caller_id", "caller_id_not_carrier", not_ours))
                 continue
-            reason = _e911_reason(g, u.caller_id, site_hash)
+            reason = _e911_reason(g, u.caller_id, site_hash) if emergency_caller_id(doc, uid) == u.caller_id else None      # (else 911 shows the site's)
             if reason:
                 out.append(Problem(f"users.{uid}.caller_id", "e911_not_registered", reason))
     return out
@@ -196,8 +196,7 @@ def compile_plan(doc: PhoneSystem, ctx: Context) -> Dict[str, Any]:
         extensions.append({
             "extension": u.extension, "user": uid, "name": u.name, "site": u.site, "email": u.email,
             "caller_id_number": u.direct_number if u.show == "direct" else (u.caller_id or site.caller_id),
-            # What a 911 call from this extension shows: the user's own number when set (its 911 address on file), else the site's emergency number.
-            "emergency_caller_id_number": u.caller_id or site.emergency_number,
+            "emergency_caller_id_number": emergency_caller_id(doc, uid),
             "toll_allow": toll_allow,
             "unreachable": f"voicemail:{u.extension}" if site.unreachable == "voicemail" else "hangup",
             **({} if u.voicemail else {"voicemail": False}),       # only when off, so the plans of documents that never say stay as they were

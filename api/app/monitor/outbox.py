@@ -40,6 +40,7 @@ from app.config import settings
 from app.db import SystemSession
 from app.document import calls
 from app.document.model import PhoneSystem as Document
+from app.document.validate import emergency_caller_id
 from app.emergency import not_checked
 from app.models import (Access, AlertMail, AlertSetting, CarrierConnection, EmergencyLocation, EmergencyNumber, EndpointStatus, Enrollment,
                         GatewayPush, HeldNumber, MonitorProblem, PbxInstance, Person, Phone, PhoneSystem, PhoneSystemVersion, Site, Tenant, utcnow)
@@ -353,7 +354,7 @@ class Outbox:
 
     @staticmethod
     def _uses_for_911(doc: Document, number: str) -> bool:
-        return any(s.emergency_number == number for s in doc.sites.values()) or any(u.caller_id == number for u in doc.users.values())
+        return any(s.emergency_number == number for s in doc.sites.values()) or any(emergency_caller_id(doc, k) == number for k in doc.users)
 
     def _keys_in_use(self, db: Session, ps: Optional[PhoneSystem], site_id: str) -> Set[str]:
         """The emergency address keys a site uses: in the published document (what 911 calls use now) and in the draft (an address being

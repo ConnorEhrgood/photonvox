@@ -70,6 +70,17 @@ def test_a_911_call_shows_the_sites_emergency_number_even_for_a_user_who_shows_a
     assert route(plan(), "emergency")["caller_id"] == "emergency_caller_id_number"
 
 
+def test_911_shows_a_users_own_number_only_when_it_belongs_to_their_own_site():
+    """December audit VOX-B-13: a number is registered at the 911 address of its own site, so another site's would send help to that site."""
+    d = copy.deepcopy(SAMPLE)
+    d["users"]["u-ada"]["caller_id"] = "+17245550123"               # a number of her own site
+    d["users"]["u-ben"]["caller_id"] = "+17245550110"               # the annex's, and he sits in the main office
+    d["users"]["u-cy"]["caller_id"] = "+17245550100"                # the main office's, and he sits in the annex
+    exts = {x.get("user"): x for x in plan(d)["extensions"]}
+    assert [(exts[u]["caller_id_number"], exts[u]["emergency_caller_id_number"]) for u in ("u-ada", "u-ben", "u-cy")] == [
+        ("+17245550123", "+17245550123"), ("+17245550110", "+17245550100"), ("+17245550100", "+17245550110")]      # what other calls show is unchanged
+
+
 def test_911_stays_when_every_outside_call_is_switched_off():
     d = copy.deepcopy(SAMPLE)
     d["calling"] = {"national": False, "toll_free": False, "international": [], "spend_limit_usd": 0}
