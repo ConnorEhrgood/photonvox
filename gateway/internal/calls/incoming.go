@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/protocol"
+	"github.com/ConnorEhrgood/photonvox/gateway/internal/push"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/registry"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/session"
 	"github.com/ConnorEhrgood/photonvox/gateway/internal/sipua"
@@ -101,7 +102,7 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 			e.logCall("not answered", "call_ended", c, "sip_status", d.code)
 			e.canceled.Add(1)
 			if d.reply == nil { // the gateway's stop, not the device's own decline: a device woken for it is told it ended
-				e.cancelPush(c, false)
+				e.cancelPush(c, false, "") // no reason: the caller may still be ringing other phones
 			}
 			e.end(c)
 			return
@@ -133,17 +134,17 @@ func (e *Engine) ring(c *call, in *sipua.Incoming) {
 			dlg.Bye(ctx)
 		}
 	case reason := <-in.Canceled():
-		why := "caller_gone"
+		why, pushed := "caller_gone", push.Gone
 		if causeIs200(reason) {
-			why = "answered_elsewhere"
+			why, pushed = "answered_elsewhere", push.Answered
 		}
 		e.logCall("canceled", "call_ended", c, "reason", why)
-		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: why}))
+		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: why}), pushed)
 		e.canceled.Add(1)
 		e.end(c)
 	case <-timer.C:
 		in.Respond(408, "Request Timeout")
-		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: "timeout"}))
+		e.cancelPush(c, e.tell(c, protocol.CancelNotice{CallID: c.id, Reason: "timeout"}), push.Gone)
 		e.canceled.Add(1)
 		e.end(c)
 	}

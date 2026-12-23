@@ -559,14 +559,14 @@ func TestACallPushIsAHighPriorityDataMessageWithTheCallAsItsCollapseKey(t *testi
 
 func TestACancelPushReplacesTheCallsMessageAndStaysAMinute(t *testing.T) {
 	r, _ := newRig(t, nil)
-	if err := r.Cancel(context.Background(), target(testToken), callID); err != nil {
+	if err := r.Cancel(context.Background(), target(testToken), callID, push.Answered); err != nil {
 		t.Fatal(err)
 	}
 	_, sends := r.f.requests()
 	var got map[string]map[string]any
 	json.Unmarshal(sends[0].Body, &got)
 	android := got["message"]["android"].(map[string]any)
-	if fmt.Sprint(got["message"]["data"]) != fmt.Sprint(map[string]any{"t": "cancel", "c": callID}) || android["collapse_key"] != callID ||
+	if fmt.Sprint(got["message"]["data"]) != fmt.Sprint(map[string]any{"t": "cancel", "c": callID, "r": "answered"}) || android["collapse_key"] != callID ||
 		android["priority"] != "HIGH" || android["ttl"] != "60s" {
 		t.Fatalf("%v", got)
 	}
@@ -762,7 +762,7 @@ func TestATokenFCMNoLongerKnowsIsDroppedAndOnlyThatToken(t *testing.T) {
 			// Once dropped, nothing more is sent for it, and a cancel for it is no push.
 			before, _ := r.f.requests()
 			_ = before
-			if err := r.Cancel(context.Background(), target(testToken), callID); err != push.ErrNoPush {
+			if err := r.Cancel(context.Background(), target(testToken), callID, push.Gone); err != push.ErrNoPush {
 				t.Fatalf("%v", err)
 			}
 			if _, sends := r.f.requests(); len(sends) != 1 || strings.Contains(logs.String(), testToken) {
@@ -840,7 +840,7 @@ func TestOnlyAnFCMTargetWithATokenCanBePushed(t *testing.T) {
 	r, _ := newRig(t, nil)
 	for _, tg := range []push.Target{{Device: device}, {Device: device, Push: registry.Push{Kind: "apns", Token: registry.NewPushToken(testToken)}},
 		{Device: device, Push: registry.Push{Kind: "fcm"}}} {
-		if r.Can(tg) || r.Ring(context.Background(), tg, ring()) != push.ErrNoPush || r.Cancel(context.Background(), tg, callID) != push.ErrNoPush {
+		if r.Can(tg) || r.Ring(context.Background(), tg, ring()) != push.ErrNoPush || r.Cancel(context.Background(), tg, callID, push.Gone) != push.ErrNoPush {
 			t.Fatalf("%+v", tg)
 		}
 	}

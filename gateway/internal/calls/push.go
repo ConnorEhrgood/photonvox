@@ -27,7 +27,8 @@ import (
 //     answered: Reason SIP;cause=200), or for the ring to run out (Timings.Ring, which FreeSWITCH's own call_timeout normally beats);
 //  5. a call that ends before the device answered it sends the device a cancel push when no session was told (a device that had not connected
 //     yet, or whose socket had gone), so the app can dismiss what the push showed. The cancel waits for the call push's request, so it can never
-//     overtake it, and it replaces the call push in the push service (the same collapse key) when that was not delivered yet.
+//     overtake it, and it replaces the call push in the push service (the same collapse key) when that was not delivered yet. It says why: gone,
+//     or answered on another phone or app.
 //
 // A device without a token, or whose token the push service no longer knows, or a gateway with no push credential, keeps the A1 behavior: 480 to
 // FreeSWITCH when the device is not connected (D16).
@@ -147,9 +148,9 @@ func (e *Engine) pushRing(c *call) {
 	}
 }
 
-// cancelPush tells the device a ringing call it was woken for ended before it answered. told: a session already heard it. The cancel waits for
-// the call push's request to finish, and is sent only if that push was accepted.
-func (e *Engine) cancelPush(c *call, told bool) {
+// cancelPush tells the device a ringing call it was woken for ended before it answered, and why ("" when that is not known). told: a session
+// already heard it. The cancel waits for the call push's request to finish, and is sent only if that push was accepted.
+func (e *Engine) cancelPush(c *call, told bool, why push.Reason) {
 	if told || !c.pushed {
 		return
 	}
@@ -160,7 +161,7 @@ func (e *Engine) cancelPush(c *call, told bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
 		defer cancel()
-		if err := e.d.Pusher.Cancel(ctx, c.push, c.id); err != nil && !errors.Is(err, push.ErrNoPush) {
+		if err := e.d.Pusher.Cancel(ctx, c.push, c.id, why); err != nil && !errors.Is(err, push.ErrNoPush) {
 			return // the sender has logged it
 		}
 	}()

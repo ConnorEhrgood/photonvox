@@ -255,8 +255,8 @@ func TestTheCallerHangingUpBeforeTheAppConnectsSendsACancelPushAfterTheCallPush(
 	o.Cancel(false) // the caller hung up
 	msgs := f.wait(2)
 	call, cancel := msgs[0], msgs[1]
-	if call.data["t"] != "call" || cancel.data["t"] != "cancel" || cancel.data["c"] != call.data["c"] || len(cancel.data) != 2 ||
-		cancel.collapse != call.collapse || cancel.token != tokenA || cancel.priority != "HIGH" {
+	if call.data["t"] != "call" || cancel.data["t"] != "cancel" || cancel.data["c"] != call.data["c"] || cancel.data["r"] != "gone" ||
+		len(cancel.data) != 3 || cancel.collapse != call.collapse || cancel.token != tokenA || cancel.priority != "HIGH" {
 		t.Fatalf("%+v", msgs)
 	}
 	if err := o.Wait(5 * time.Second); err != nil {
@@ -291,10 +291,50 @@ func TestAnotherRegistrationAnsweringFirstSendsACancelPushToo(t *testing.T) {
 	f.wait(1)
 	o.Cancel(true) // the desk phone answered: Reason SIP;cause=200
 	msgs := f.wait(2)
-	if msgs[1].data["t"] != "cancel" || msgs[1].data["c"] != msgs[0].data["c"] {
+	if msgs[1].data["t"] != "cancel" || msgs[1].data["c"] != msgs[0].data["c"] || msgs[1].data["r"] != "answered" {
 		t.Fatalf("%+v", msgs)
 	}
 	b.eventually("the call ended", func() bool { return b.engine.PushStatus().Unclaimed == 1 })
+}
+
+// One person, two phones with the app: taken on the open one, the closed one is told it was answered, never that it was missed.
+func TestACallTakenOnAnotherDeviceSaysAnsweredToTheOneThatSleeps(t *testing.T) {
+	f := newFakeFCM(t)
+	b := newBed(t, withFCM(f))
+	open, asleep := b.add("u-ada", domainA), b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	d := b.connect(open)
+	b.registered(open, 2)
+	o := b.originate(open)
+	r := b.next(d, "ring").Body.(protocol.Ring)
+	call := f.wait(1)[0]
+	if a, err := d.Request(context.Background(), protocol.Answer{CallID: r.CallID, SDP: fakedevice.SDP("")}); err != nil || !a.OK {
+		t.Fatalf("%v %+v", err, a)
+	}
+	<-o.Answered()
+	msgs := f.wait(2)
+	if c := msgs[1]; c.token != tokenA || c.data["t"] != "cancel" || c.data["c"] != call.data["c"] || c.data["r"] != "answered" {
+		t.Fatalf("%+v", msgs)
+	}
+	b.eventually("the sleeping device's call ended", func() bool { return len(b.engine.Calls(asleep.id)) == 0 })
+	f.quiet(2)
+}
+
+func TestARingThatRunsOutSaysGone(t *testing.T) {
+	f := newFakeFCM(t)
+	tm := fast().timings
+	tm.Ring = 300 * time.Millisecond
+	b := newBed(t, withFCM(f), func(o *bedOptions) { o.timings = tm })
+	l := b.sleeper("u-ada", domainA, tokenA)
+	b.push(domainA)
+	b.registered(l, 1)
+	o := b.originate(l)
+	if msgs := f.wait(2); msgs[1].data["t"] != "cancel" || msgs[1].data["r"] != "gone" {
+		t.Fatalf("%+v", msgs)
+	}
+	if err := o.Wait(5 * time.Second); err != nil || !o.Forks[0].Saw(408) {
+		t.Fatalf("%v %d", err, o.Forks[0].Status())
+	}
 }
 
 func TestACallTheAppAlreadyHoldsIsToldOverTheSocketAndNeedsNoCancelPush(t *testing.T) {
@@ -579,9 +619,9 @@ func TestSigningADeviceOutEndsItsHeldCallAndItsRegistration(t *testing.T) {
 	l.state = "signed_out"
 	b.push(domainA)
 	b.registered(l, 0)
-	msgs := f.wait(2) // the held call ended: the app is told by push
-	if msgs[1].data["t"] != "cancel" {
-		t.Fatalf("%+v", msgs)
+	msgs := f.wait(2) // the held call ended: the app is told by push, with no reason (the caller may still ring other phones)
+	if r, said := msgs[1].data["r"]; msgs[1].data["t"] != "cancel" || said {
+		t.Fatalf("%q %+v", r, msgs)
 	}
 	if err := o.Wait(5 * time.Second); err != nil || !o.Forks[0].Saw(480) {
 		t.Fatalf("%v %d", err, o.Forks[0].Status())

@@ -17,7 +17,7 @@ func TestNoPushWakesNothing(t *testing.T) {
 	if err := p.Ring(context.Background(), target, Call{ID: "c"}); !errors.Is(err, ErrNoPush) {
 		t.Fatalf("%v", err)
 	}
-	if err := p.Cancel(context.Background(), target, "c"); !errors.Is(err, ErrNoPush) {
+	if err := p.Cancel(context.Background(), target, "c", Gone); !errors.Is(err, ErrNoPush) {
 		t.Fatalf("%v", err)
 	}
 	if p.Stats() != (Stats{}) {
@@ -35,7 +35,13 @@ func TestTheDataOfACallAndOfACancelIsExactlyWhatTheNativeSideReads(t *testing.T)
 	if got, want := c.Data(), map[string]string{"t": "call", "c": c.ID, "n": "+15551234567"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("a caller with no name: %v", got)
 	}
-	if got, want := CancelData("x"), map[string]string{"t": "cancel", "c": "x"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("%v", got)
+	for why, want := range map[Reason]map[string]string{
+		"":       {"t": "cancel", "c": "x"}, // not known: no `r`, as before 2026-12-23
+		Gone:     {"t": "cancel", "c": "x", "r": "gone"},
+		Answered: {"t": "cancel", "c": "x", "r": "answered"},
+	} {
+		if got := CancelData("x", why); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%q: %v", why, got)
+		}
 	}
 }

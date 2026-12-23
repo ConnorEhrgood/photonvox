@@ -67,7 +67,7 @@ and renewed in the background (`Run`), so no push waits for one. The message is
 | 200 | counted `sent` (or `canceled`) |
 | 5xx, 429, no answer | retried after 200 ms, then 600 ms (a `Retry-After` is honored up to 2 s, longer is not waited for); then `failed` |
 | 401 | one new access token at once (never a loop), then retried; a second 401 is `failed` |
-| 404 `UNREGISTERED` / `NOT_FOUND` | the token is dropped **in memory** (`invalid_tokens`): the device is unregistered from FreeSWITCH and nothing more is sent for that token until the registry carries another. It is not reported to vox-api (**TODO**: a `push_invalid` report or sweep; until then a restart or a new snapshot with the same token tries it once more) |
+| 404 `UNREGISTERED` / `NOT_FOUND` | the token is dropped **in memory** (`invalid_tokens`): the device is unregistered from FreeSWITCH and nothing more is sent for that token until the registry carries another. `GET /v1/devices/unwakeable` names the device (contract/gateway/v1); a restart or a new snapshot with the same token tries it once more |
 | 400, 403, other | rejected at once, not retried, the token kept |
 
 **Calls** (`internal/calls/push.go`). A device with `wake: fcm` and a token FCM still knows is kept registered with FreeSWITCH with **no
@@ -76,7 +76,8 @@ is held (ringing, in the device's call table, with FreeSWITCH's offer); the push
 milliseconds (a test holds it to 200 ms); the call waits for the device to connect and claim it, FreeSWITCH's CANCEL, or `Timings.Ring` (120 s,
 FreeSWITCH's call_timeout beats it). When the device connects, `Attach` claims every held call and sends `ring` for each after `ready`
 (`ready.calls` never lists them). A caller that hangs up, another registration that answers (Reason `SIP;cause=200`), a ring that runs out,
-or a device signed out ends the held call; **a cancel push** (`t: cancel`, the same collapse key, so it replaces an undelivered call push) is
+or a device signed out ends the held call; **a cancel push** (`t: cancel`, `c`, and `r`: `gone` when the caller hung up or the ring ran out, `answered` when another phone or app took it, left
+out when the gateway gave the call up itself; the same collapse key, so it replaces an undelivered call push) is
 sent when no session was told (the device had not connected, or its socket had gone), after the call push's request has finished, so it can
 never overtake it, and only if that push was accepted. A device that declines gets no cancel push. A device that cannot be woken (no token, no
 credential, a token FCM dropped, a revoked session) keeps the A1 answer: 480.
