@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROPOSAL for GATE A1a (docs/DEPLOY.md, "Proposed for GATE A1a"; written by A1's P12 on 2026-12-12, NEVER run): the read-only checks on
+# GATE A1a (docs/DEPLOY.md; written by A1's P12 on 2026-12-12, first run 2026-12-20): the read-only checks on
 # the live engine (CT 600) before anything of A1 is installed there, and after each step. Runs ON CT 600 from /root/photon-changes. It reads
 # and prints; it changes nothing (no iptables write, no SQL write, no fs_cli command that changes state, no file written).
 #   a1-check.sh

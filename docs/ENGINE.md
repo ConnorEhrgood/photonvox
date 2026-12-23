@@ -5,7 +5,7 @@ reports themselves (they name domains) stay out of git.
 
 ## Production: instance A (LXC 600 on Proxmox `py`, HTC's central office)
 
-From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE §17a):
+From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE §17a); what PhotonVox has put on it since is in `docs/LIVE-A.md`:
 
 | | |
 |---|---|
@@ -17,7 +17,7 @@ From the read-only inventory of 2026-11-13 (`scripts/inventory/`, ARCHITECTURE �
 | SIP profiles | internal (5060), external (5080), `htc` (5082, the HTC trunk), and their IPv6 twins |
 | NAT | FreeSWITCH autonat for SIP and RTP |
 | Protection | fail2ban, FusionPBX's event guard, iptables policy DROP. Since 2026-12-22 SIP text messages are off on every profile and XML DTDs are off (`docs/ENGINE-CHAT-OFF.md`), a stopgap until FreeSWITCH 1.11.5 |
-| The PhotonVox app (A1) | **Nothing installed** (no `apps` profile, vox-gateway or coturn; vox-agent without the gateway's secret). GATE A1a: the proposal and its read-only checks are in DEPLOY.md, "Proposed for GATE A1a" (`engine/live/a1-check.sh` first) |
+| The PhotonVox app (A1), Telnyx, vox-agent | installed since 2026-12-20: the `apps` profile, vox-gateway, coturn, the `telnyx` trunk, vox-agent 0.6.0. **What, which version, from which file: `docs/LIVE-A.md`** |
 
 ## Staging: `vox-staging` (Proxmox CT 610, 10.10.0.60)
 

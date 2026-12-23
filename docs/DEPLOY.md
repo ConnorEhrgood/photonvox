@@ -5,7 +5,12 @@ Prepared 2026-11-13 and **deployed the same evening with Connor's go-ahead** (se
 colo. GATE 1c and the write role were applied on 2026-11-13/14 and PhotonVox writes to the live engine: see "The live engine" below
 (the sections after this one describe the first deploy as it was planned and done).
 
-## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; NOTHING in it has been run)
+## Connor's runbook: everything for production, in one order (written 2026-12-12 for `main` at e69aea2; steps 0-16 RUN 2026-12-12 and 13)
+
+**State on 2026-12-22, from our notes:** steps 0 to 16 were run on the evening of 2026-12-12 (deploy 28cf04e, the write role's scope, agent 0.5.0, one
+sealed backup by hand, both changes for Hickory, the listen-in codes off). Step 18 (the nightly engine backup) is not installed. The demo's steps were
+done another way on 2026-12-21, on Photon Industries. Step 32 has not been run: no Hickory phone is converted. What is on the engine now:
+`docs/LIVE-A.md`. The text below is as it was written before the evening.
 
 This is the one sequence to follow. It strings together the sections below (P1-P9, E1-E3, G1-G2, H4-H6, Step 4's steps 1-14), which
 keep the long explanations. Every step names its purpose, its command, what to expect, its undo, whether it is read-only, and when:
@@ -261,7 +266,7 @@ holds (Telnyx's with their 911 registration), its carrier override (Telnyx's rou
 them again from the number's registration). Not touched: GDMS (a SIP server made there for the old domain stays; the reset makes no GDMS call). Undo:
 none for the phone system itself (the document is gone with it); `audit_log` keeps the record.
 
-## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; NOTHING in it has been run). Connor's go for each
+## Step 5's checkpoints A, B and C (written 2026-12-12 by STEP5-PLAN WP11; A went out with the deploy of 2026-12-12; B and C are not in our notes). Connor's go for each
 
 Step 5 (the monitoring pane, alerts, the PhotonConsole feed) is merged on `lead` and ships with the next deploy of `main`. Its three
 checkpoints (STEP5-PLAN §4 and §9 #1) are therefore one deploy and two later switches. The runbook's shell (`VOX`, `HUEPC`) applies, plus
@@ -343,14 +348,14 @@ on the same page (the next poll gets 401); PhotonConsole's old poller keeps work
 
 ## The live engine (FusionPBX on CT 600, 10.10.0.21), since 2026-11-14
 
-Updated 2026-11-21 (audit VOX-B-19). PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
+**What is installed, with versions and dates: `docs/LIVE-A.md`.** Updated 2026-11-21 (audit VOX-B-19) and 2026-12-22. PhotonVox manages one adopted customer domain (HUEPC) on the production FusionPBX, with the protections
 version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it away:
 
 | What | Where | Can |
 |---|---|---|
 | `photonvox_ro` (GATE 1c, `engine/live/gate-1c.sql`) | Postgres on CT 600, `pg_hba` from 10.2.1.5 only | read 15 tables, column by column, every domain (no SIP passwords, PINs or gateway logins) |
-| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql`, revised 2026-12-12 for adding domains and proved on a scratch engine, is the fix: not applied, steps below) |
-| vox-agent (eccbea08, 2026-12-10) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing only FusionPBX's cache (`engine/live/vox-agent-live.conf`) | `status`, `cache/delete`, `check`, `live`, HUEPC's domain only (`engine/live/vox-agent-live.env`) |
+| `photonvox_rw` (`engine/live/gate-rw.sql`) | the same, from 10.2.1.5 only; the instance `live-a` logs in with it | insert, update and delete on nine tables, **every domain**: PhotonVox scopes each statement to its domain, the role does not (audit VOX-B-1; `engine/live/gate-rw-scope.sql`, revised 2026-12-12 for adding domains and proved on a scratch engine, is the fix: applied 2026-12-12) |
+| vox-agent (0.6.0 since 2026-12-20; `docs/LIVE-A.md`) | CT 600, 10.10.0.21:8781 (iptables: from 10.2.1.5 on wg-mgmt only), as www-data, writing FusionPBX's cache, and new domains' recordings folders (`engine/live/vox-agent-live.conf`, `vox-agent-live-add-domains.conf`) | `status`, `cache/delete`, `check`, `live`, `backup`, `domain/add`, `domain/remove`, `sound`; HUEPC's domain and those it added (`engine/live/vox-agent-live.env`) |
 
 - **Credentials:** sealed in PhotonVox's database (`SECRETS_KEY`). Copies of record with Connor. The runner still had plaintext copies in
   `~/.config/photonvox/` on 2026-11-17 (audit VOX-B-13): to delete or rotate.
@@ -359,7 +364,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
   the managed domains (`VOX_AGENT_DOMAINS`, to add with HUEPC's domain name). Since 2026-11-27 it also has the `live` reading (the
   dashboard's phones online and calls in progress; add `live` to `VOX_AGENT_OPERATIONS`) and its check calls leave no call record
   (until it is installed, each publish leaves one or two records; the dashboard leaves them out from the next deploy).
-  Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; not installed anywhere) only adds read-only facts to `status` and `live` for the monitor and
+  Agent 0.3.0 (Step 5 WP3, `agent/CHANGES`; 0.6.0 is installed since 2026-12-20) only adds read-only facts to `status` and `live` for the monitor and
   needs no new line in `/etc/vox-agent.env`. It goes on CT 600 only with Connor's go-ahead (STEP5-PLAN §9 #4), after staging (§6 S4).
 - **SIP text messages and XML DTDs are off since 2026-12-22** (every SIP profile, no restart; `docs/ENGINE-CHAT-OFF.md` has the procedure, the way
   back and what it does not close). A SIP profile added on this engine has text messages ON until its row is written.
@@ -370,7 +375,7 @@ version live (BUILD-LOG 2026-11-14). What it can do there, and how to take it aw
 - **Deploys** wait until no version is queued or being published before the worker is recreated (`scripts/deploy.sh`); a version a
   stopped worker left "publishing" is marked failed after 20 minutes, or at once with `app.manage recover <org>`.
 
-## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, on main since the merge with s4/enroll; NOT enabled on live-a)
+## Adding a domain to an engine (built 2026-12-12, branch engine/domain-add, enabled on live-a since 2026-12-21, docs/LIVE-A.md)
 
 A new customer's FusionPBX domain is added by PhotonVox itself, for that domain only (docs/ENGINE.md, "A new domain"). FusionPBX's
 `upgrade.php --defaults` is never run again: on a copy of HUEPC it switched on eavesdrop and intercept there and changed 38 of its rows.
@@ -407,7 +412,7 @@ planned (a dump, the domain's row by hand, `--defaults` for every domain, HUEPC'
 backup, writes the domain's standard rows for that domain only, checks every other domain and tells the agent. Its rollback: `manage
 unpublish <org> <domain>`, then `manage remove-domain <org>`.
 
-## Production steps (prepared 2026-12-12; NONE run). Connor's go per command.
+## Production steps (prepared 2026-12-12; RUN that evening, but the nightly backup). Connor's go per command.
 
 Each command runs from the runner in `~/projects/photonvox` (on `main`). Reads first; then the scoped write
 role; then vox-agent 0.4.0 with adding off; then the switch; then the engine backup. HUEPC's drift must read 0 after each step.
@@ -557,7 +562,7 @@ neither machine), or Connor's go for an unsealed one-off moved straight to a scr
 backup, sealed the same way and kept with the others): the suite's OPERATIONS O1. The rebuild onto a Proxmox container for Step 2's
 "rebuild onto the staging LXC": staging serves the demo, so a container of its own is Connor's to make (ARCHITECTURE §16).
 
-## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; NONE run). Connor's go per command.
+## HUEPC: the 911 route, the engine's listen-in codes, and the standard features (prepared 2026-12-12, revised after the review; RUN 2026-12-12 and 13, 411 left off). Connor's go per command.
 
 Connor approved two changes on 2026-12-12 (docs/ENGINE.md, "HUEPC: the 911 route and the standard features"). The review that followed
 found what changes the plan: **the hand-built Emergency-911 is skipped on a call's first hunt but takes 911 and 9911 on any transfer within
@@ -819,7 +824,7 @@ restored copy).
 - New domains no longer get eavesdrop, the intercepts and the other 6 (`manage add-domain`, since this branch): the document's eavesdrop
   and intercept switches then have nothing to switch there, and FusionPBX's per-extension recording does not work there.
 
-## Step 4's demo on the live engine: the production steps (prepared 2026-12-12, NOT run; its domain added with `manage add-domain`)
+## Step 4's demo on the live engine: the production steps (prepared 2026-12-12; done another way on 2026-12-21, on Telnyx: docs/TELNYX.md, docs/LIVE-A.md)
 
 The demo (Connor, 2026-12-12): a real Photon organization on **live-a (CT 600)** with a real HTC number; scan a boxed GRP2602G at
 vox.photonind.com, pick a user, Add; the phone provisions from GDMS, registers and calls. Staging is not used (it has no public SIP path).
@@ -893,7 +898,7 @@ per command). Order matters.
 **Not needed for the demo:** an mgmtnet change (5432 and 8781 are granted), Google's text-to-speech (no menu in the demo). The write role
 change (P5) and vox-agent 0.4.0 (P6, which carries 0.3.0's read-only facts too) are needed now: adding the domain goes through them.
 
-## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; NOTHING in it has been run). Connor's go per command.
+## Hickory fully managed, stage 1: the add user/phone demo (written 2026-12-13 by `hickory/full-management`; deployed 2026-12-13, Hickory's phones adopted; the add-and-remove demo was made on another organization). Connor's go per command.
 
 Connor (2026-12-13): "Let's do option 3 so I can demo an add user/phone flow", and: the demo phone "will not sit anywhere, really. It'll get
 enrolled and then removed." Stage 1 is what the demo needs and is safe on its own: **deploying it changes nothing on any live phone, extension or
@@ -1019,7 +1024,7 @@ else while it is enrolled, use a demo site with its own validated address instea
 **What stage 1 does not do:** it leaves the seven adopted phones and ten extensions exactly as they are (every row, every GDMS account and device).
 Taking over their passwords is stage 2, below ("Hickory fully managed, stage 2"), per extension, only on Connor's go.
 
-## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOTHING in it has been run). Connor's go per extension.
+## Hickory fully managed, stage 2: taking over the SIP passwords of Hickory's ten extensions, one at a time (written 2026-12-13; NOT run by 2026-12-22, nothing converted). Connor's go per extension.
 
 Stage 2 makes an existing, hand-built extension **managed**: PhotonVox changes its SIP password itself (the engine's, then GDMS's), the phone re-registers with it, and the phone is no longer
 "adopted", so remove, reassign and replace work on it through the normal flow. **It is the one step in this whole feature that changes what a live phone holds**, so it is: an operator command
@@ -1079,7 +1084,7 @@ re-registers once. It changes no dial plan, number, voicemail box, PIN or other 
 differs, that column). **The Elevator** (701, an HT801): do not convert it as part of the demo. If Connor decides to, run the dry run with `--elevator`, in a quiet hour with someone at the elevator's phone,
 and keep `--undo` ready.
 
-### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOTHING in it has been run). Connor's go per command.
+### Converting one Hickory phone so staff can manage it (2026-12-17, branch `hickory/normal-tenant`; NOT run by 2026-12-22). Connor's go per command.
 
 Why: every adopted phone shows "This phone was set up before PhotonVox took over. Photon needs to take it over once before it can be changed here. Ask Photon." A phone converted by the steps below is PhotonVox's own: Phones > Remove
 resets it and changes the extension's password, and it shows no "Not taken over yet" badge (docs/GDMS.md section 4c, docs/ENGINE.md "Stage 2, result"). **Deploying this branch converts nothing**: migration **0022**
@@ -1118,7 +1123,11 @@ phone must be set up again (a new Add phones) if it is wanted back. (A removal t
 **The Elevator** (701): `--elevator` is the operator's choice and the web never removes it. The operator's own `gdms remove-phone` refuses it too unless `--elevator` is given (it then deletes the device in GDMS and nothing else: no reset, no new password).
 Rollback of the deploy: the column is harmless; a fix-forward, as for any deploy past a migration.
 
-## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; NOTHING in it has been run). Connor's go per command.
+## Proposed for GATE A1a: the PhotonVox app on live-a (written 2026-12-12 by A1's P12; RUN 2026-12-20 and 21). Connor's go per command.
+
+**State on 2026-12-22:** A0 and A2 to A8 are done, with agent 0.6.0 and the public name **`live-a.gw.photonind.com`** (not the one proposed below); A1 was
+skipped, nothing listened. Calls work both ways, in the browser and on Android. The relay-only calls of A9 are not in our notes: make them at the next visit.
+What is installed: `docs/LIVE-A.md`. The text below is as it was written before.
 
 GATE A1a puts the app's calling on the live engine (CT 600, 10.10.0.21): the `apps` profile, coturn, vox-gateway and the agent's gateway
 secret (A1-PLAN §16). It changes nothing for HUEPC: HUEPC was taken over in place, so its lines are never app lines (D11); the first app line

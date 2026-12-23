@@ -1,7 +1,7 @@
 -- PhotonVox's write role held to its own domains in the database itself (audit VOX-B-1), and allowed to add new domains and nothing more
 -- (docs/DEPLOY.md, "Adding a domain"). Revised 2026-12-12 for adding domains (branch engine/domain-add); proved on a scratch engine (FusionPBX
--- 5.5.12, PostgreSQL 18, the live engine's roles: engine/scratch/grants-proof.sh). NOT APPLIED on CT 600: engine/live/gate-rw-scope.sh
--- apply, with Connor's go. Run by that script as postgres, which sets :'domain' (HUEPC's domain_uuid, read by name).
+-- 5.5.12, PostgreSQL 18, the live engine's roles: engine/scratch/grants-proof.sh). APPLIED on CT 600 2026-12-12 (docs/LIVE-A.md) with
+-- engine/live/gate-rw-scope.sh apply; another engine needs Connor's go. Run by that script as postgres, which sets :'domain' (HUEPC's domain_uuid, read by name).
 --
 -- After it, photonvox_rw (engine/live/gate-rw.sql) may:
 --   * read what photonvox_ro reads, as before (every domain: the writer's check that no other domain answers a number, and the add-domain

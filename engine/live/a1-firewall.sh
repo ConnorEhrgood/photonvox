@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROPOSAL for GATE A1a (docs/DEPLOY.md, "Proposed for GATE A1a"; written by A1's P12 on 2026-12-12, NEVER run): A1's firewall lines on the
+# GATE A1a (docs/DEPLOY.md; written by A1's P12 on 2026-12-12, RUN on CT 600 2026-12-20, docs/LIVE-A.md): A1's firewall lines on the
 # live engine (CT 600, 10.10.0.21). Runs ON CT 600 from /root/photon-changes (copied there through py, as gate-1c.sh is); each command
 # needs Connor's go.
 #   a1-firewall.sh check                  read only: the anchor, which A1 lines are live and which are in rules.v4 (and any photonvox-a1-*

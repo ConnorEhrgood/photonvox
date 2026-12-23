@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PROPOSAL for GATE A1a (docs/DEPLOY.md, "Proposed for GATE A1a"; written by A1's P12 on 2026-12-12, NEVER run): the `apps` sofia profile
+# GATE A1a (docs/DEPLOY.md; written by A1's P12 on 2026-12-12, RUN on CT 600 2026-12-20, docs/LIVE-A.md): the `apps` sofia profile
 # on the live engine (CT 600). Runs ON CT 600 from /root/photon-changes, with engine/apps_profile.py and engine/apps-profile.sql.tmpl copied
 # beside it (DEPLOY.md's copy step); each command needs Connor's go. It is engine/staging/apps-profile.sh (proven on CT 610 in L1, 2026-12-12)
 # run on the engine itself, with the production render and without any restart:

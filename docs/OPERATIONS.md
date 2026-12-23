@@ -6,10 +6,10 @@ that run on an engine: **vox-gateway** (§9) and **coturn** (§10), and Step 5's
 2026-12-12 (A1-PLAN P12); the exact production steps stay in [DEPLOY.md](DEPLOY.md), the engines in [ENGINE.md](ENGINE.md), the design in
 [ARCHITECTURE.md](ARCHITECTURE.md), [A1-PLAN.md](A1-PLAN.md) and [STEP5-PLAN.md](STEP5-PLAN.md).
 
-**State on 2026-12-12:** PhotonVox's cloud runs in production; the PhotonVox app's calling (A1) runs on **staging only** (CT 610). No engine
-in production has a vox-gateway or coturn: §9 and §10 describe staging today and production after GATE A1a (DEPLOY.md, "Proposed for GATE
-A1a"). Step 5's monitor and alerts (§11) are built on `lead` (2026-12-12) and not deployed: §11 describes them as they run after
-DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpoint B (alerts sent).
+**State on 2026-12-22, from our notes:** the cloud, Step 5's monitor and the app's calling run in production. The live engine has vox-gateway, coturn, the
+`apps` profile and the Telnyx trunk since 2026-12-20: [LIVE-A.md](LIVE-A.md) says what is installed there, which version, and from which file. Where the
+sections below still say "GATE A1a" for the live engine, that gate was passed on 2026-12-20 and 21. Alerts are recorded and not sent until checkpoint B
+(DEPLOY.md).
 
 ---
 
@@ -19,10 +19,10 @@ DEPLOY.md's checkpoint A (the monitor, alerts recorded but not sent) and checkpo
 |---|---|---|
 | vox-api, worker, monitor, web, database | The Vultr host `photon-infra-a` (`ssh prod`), `/opt/photon/vox`, Compose project `photonvox` (`docker-compose.yml` + `docker-compose.prod.yml`) | Behind the shared Caddy (`vox.photonind.com`, `api.vox.photonind.com`); DEPLOY.md "Where it runs" |
 | FusionPBX + FreeSWITCH (the engines) | The colo: **live-a** = CT 600 (10.10.0.21, production, HUEPC's phones and 911); **staging** = CT 610 (10.10.0.60) | Reached from the host over mgmtnet (overlay 10.2.1.5); ENGINE.md |
-| vox-agent | On each engine: CT 600 10.10.0.21:8781, CT 610 10.10.0.60:8780 | Signed operations only; CT 600's are `status, cache/delete, check, live` |
-| **vox-gateway** (A1) | **CT 610 only**: devices on 10.10.0.60:8443 (TLS), admin API on 10.10.0.60:8782 (LXC 800's dev vox-api only) | §9. Production: GATE A1a |
-| **coturn** (A1) | **CT 610 only**: 10.10.0.60:3478 (UDP, TCP), 5349 (TLS); relay ports 49152-49407 | §10. Production: GATE A1a |
-| The `apps` sofia profile (A1) | **CT 610 only**: 127.0.0.1:5190 (SIP), 127.0.0.1:5191 (WS) | Never off the host; A1-PLAN §12.1 |
+| vox-agent | On each engine: CT 600 10.10.0.21:8781, CT 610 10.10.0.60:8780 | Signed operations only; each engine allows its own list (CT 600's: [LIVE-A.md](LIVE-A.md)) |
+| **vox-gateway** (A1) | CT 600: devices on `live-a.gw.photonind.com:8443` (10.10.0.21:8443), admin API on 10.10.0.21:8782 (10.2.1.5 only). CT 610: 10.10.0.60:8443 and 10.10.0.60:8782 (LXC 800's dev vox-api only) | §9 |
+| **coturn** (A1) | Both engines, on their own address: 3478 (UDP, TCP), 5349 (TLS); relay ports 49152-49407 | §10 |
+| The `apps` sofia profile (A1) | Both engines: 127.0.0.1:5190 (SIP), 127.0.0.1:5191 (WS) | Never off the host; A1-PLAN §12.1 |
 | The demo | Organization `demo` on CT 610 (production publishes to it as instance `demo-sim`), its simulator on LXC 800 | **A FreeSWITCH restart on CT 610 takes the production demo down** (DEMO.md) |
 
 ## 2. Deploy and roll back
