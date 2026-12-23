@@ -54,17 +54,17 @@ def test_the_enroll_and_pair_strings_are_the_vectors_byte_for_byte(v):
     assert made.split("\n")[0] == VECTORS["labels"][v["label"]] == {"enroll": devices.ENROLL_LABEL, "pair": devices.PAIR_LABEL}[v["label"]]
 
 
-def test_the_sign_out_string_is_the_contracts():
-    """contract/calling/v1 `sign_out` (December audit APP-4): what the Android app signs when its person signs out."""
-    assert devices.sign_out_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", 1765900000) == "photonvox-sign-out.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n1765900000"
+@pytest.mark.parametrize("v", [v for v in VECTORS["signatures"] if v["label"] == "sign_out"], ids=lambda v: v["name"])
+def test_the_sign_out_string_is_the_vectors_byte_for_byte(v):
+    """December audit APP-4: what the Android app signs (packages/calling self.ts, held to the same vectors) when its person signs out."""
+    assert devices.sign_out_string(v["fields"]["device_id"], v["fields"]["t"]) == v["string"]
 
 
 def test_the_report_string_signs_the_sha256_of_the_texts_every_byte():
-    """contract/calling/v1 `report`: this text and this hash are the contract's vector (branch audit/vox-app)."""
-    text = ('{"v":1,"platform":"android","app_version":"0.1.0","events":[{"id":"e1","at":"2026-12-15T14:03:11.402Z","type":"emergency_dial",'
-            '"number":"emergency","route":"handoff","reason":"cellular","outcome":"dialer_opened"}]}')
-    assert devices.report_string("6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36", text, 1765900000) == (
-        "photonvox-report.v1\n6a9e2f14-3b7c-4d18-a5e0-9c4b2d7f1e36\n820644058d6369795b119ec0617b130d5ad46136c6ea371fd41382faaeef0137\n1765900000")
+    text = VECTORS["report"]
+    for v in [v for v in VECTORS["signatures"] if v["label"] == "report"]:
+        assert devices.report_string(v["fields"]["device_id"], text, v["fields"]["t"]) == v["string"]
+    assert devices.report_string(v["fields"]["device_id"], text + " ", v["fields"]["t"]) != v["string"]
     r = devices.read_report(text, NOW)
     [e] = r.events
     assert (e.id, e.type, e.at.isoformat(), r.app_version, r.ring) == ("e1", "emergency_dial", "2026-12-15T14:03:11.402000+00:00", "0.1.0", None)
