@@ -29,7 +29,7 @@ case "$*" in
   "network inspect"*) ;;
   "container inspect"*) [ -e "$H/run/${3}" ] ;;
   "inspect -f {{.Image}}"*) cat "$H/run/$4" ;;
-  "inspect -f {{.State.Health.Status}}"*) cat "$H/health" 2> /dev/null || echo healthy ;;
+  "inspect -f {{.State.Health.Status}}"*) if [[ $4 == *-web-1 ]]; then echo healthy; else cat "$H/health" 2> /dev/null || echo healthy; fi ;;
   "image inspect"*) [ -e "$H/tags/$3" ] ;;
   "inspect -f {{index"*) [ -e "$H/run/${*: -1}" ] || exit 1; label "$(cat "$H/run/${*: -1}")" ;;
   "tag "*) echo "$2" > "$H/tags/${3//\//_}" ;;
@@ -93,9 +93,10 @@ is "a line that holds nobody stops the deploy" [ "$code" != 0 ]; is "  and says 
 host; echo "PUBLISH_HOLD=x" >> "$H/opt/photon/vox/.env"; deploy
 is "  asked of the new build, before it starts" [ "$(grep -n 'publish-hold' "$H/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n ' up -d' "$H/calls" | tail -1 | cut -d: -f1)" ]
 
-host; echo starting > "$H/health"; echo img-good > "$H/tags/photonvox-api:previous"; deploy          # after a deploy that failed: what is there never ran
-is "a container that is not healthy" [ "$code" = 0 ]; is "  never takes the place of the way back" [ "$(cat "$H/tags/photonvox-api:previous")" = img-good ]
-is "  and it says so" says "photonvox-api:previous stays what it was"; is "  but where there is none it is kept" [ "$(cat "$H/tags/photonvox-web:previous")" = img-old ]
+host; echo starting > "$H/health"; for s in api web; do echo img-good > "$H/tags/photonvox-$s:previous"; done; deploy      # migrations that failed: the API never ran, the web does
+is "an API that is not healthy" [ "$code" = 0 ]; is "  never takes the place of the way back" [ "$(sort -u "$H/tags/photonvox-api:previous" "$H/tags/photonvox-web:previous")" = img-good ]
+is "  and it says so" says "photonvox-api:previous stays what it was"; host; echo starting > "$H/health"; deploy
+is "  but where there is none it is kept" [ "$(ls "$H/tags" | wc -l)" = 2 ]
 
 host first; deploy
 is "a first deploy has nothing to back up" [ "$code" = 0 ]; is "  and says so" says "nothing to back up"
