@@ -240,6 +240,38 @@ in "Step 4's demo on the live engine" below; these are its steps in this runbook
   Registered; call the number; call out. Undo: Remove on the card (deletes the device in GDMS). Optional afterwards: GDMS's push
   (`… manage gdms push https://api.vox.photonind.com`, Connor's go; undo: `gdms push` again or remove the subscription in GDMS).
 
+## The December audit's release (written 2026-12-23 on branch `audit/vox-web`; NOTHING in it has been run)
+
+API, worker, monitor and web app together, with **migration 0027** (`phone_system.put_back`, the problem kind `change_stuck`, a read right on
+`alembic_version`). The migration only adds: the version before runs beside it and after it. `scripts/deploy.sh` as always: it migrates first.
+
+**Before** (reads only):
+1. The settings the new behavior depends on, set or not (never their value): `for k in MONITOR_ALERTS OPS_ALERT_EMAIL HTC_E911_EMAIL; do ssh prod
+   "grep -c '^$k=.' /opt/photon/vox/.env"; done`. `OPS_ALERT_EMAIL` should be set: staff are now emailed when the directory copy stops, whatever
+   `MONITOR_ALERTS` is, and customers read "contact Photon" instead of "Photon has been told" while alerts are off or no address is set.
+2. If `MONITOR_ALERTS` is `staff`: from this release on, 911 email also goes to the extra addresses an organization has set (Settings, Alerts). Look
+   which have one. With `off` nothing new is sent to any customer.
+3. Hickory's state: `ssh prod "$VOX exec -T api python -m app.manage drift $HUEPC"` (empty lists), and its Overview shows nothing waiting to be published.
+
+**After the deploy:**
+4. `curl -s https://api.vox.photonind.com/readyz` → `"ok": true`, `"schema"` = `"expected"`, `try_age_s` under 300 five minutes later. The worker's log
+   has no `ending the worker`; its container is healthy.
+5. A dashboard still shows the call history and voicemail: it now reads an engine through the monitor's login and short limits. If the voicemail card
+   says it cannot be read, that login lacks the right on `v_voicemail_messages`.
+6. **Every phone system reads "changed" within five minutes, for one dial plan, `photonvox.emergency`.** That is this release, not a hand edit: the
+   route now also takes 911 and 933 behind an 8 or a 9 and never hides the number (docs/ENGINE.md, "911 at every site"). 911 keeps working as it did
+   until the next publish. Check that nothing else is listed (`manage drift`), then publish each phone system again.
+
+**Hickory, in a quiet hour, with Connor's go:** first the dry run, `ssh prod "$VOX exec -T api python -m app.manage protect $HUEPC 101"`: `would_write`
+names only `photonvox.emergency` and its details (1 dial plan and 10 of its details changed, 4 details new, on the Hickory-shaped fixture), `forms` changes only
+8 + 911 and 8 + 933 (and 9 + 911, 9 + 933 if its site had no prefix), and all 12 results of `emergency` are ok. Anything else: stop and read it. Then, if the
+Overview shows nothing else waiting, `manage publish $HUEPC "911 behind an 8 or a 9; the number never hidden"` → `ready`, every check ok, 911 read
+twelve times. Then `manage drift $HUEPC`: empty again. Nothing is dialed. A call from Hickory to `*67` and an ordinary number still hides the number.
+
+**The way back:** the images before, as for any release. Then, before its monitor runs for long: `ssh prod "$VOX exec -T api alembic downgrade 0026"` with
+this release's image first (it deletes the `change_stuck` problems, for which the monitor before has no words, and the column). A phone system
+published by this release reads "changed" under the version before, again for `photonvox.emergency` alone, until it is published once more.
+
 ## Starting over: an organization back to "no phone system" (`manage reset-phone-system`; for a customer demo on live-a)
 
 For a real organization whose phone system PhotonVox built (never Hickory's, which is taken over in place; never the demo, which has `demo remove`) and
