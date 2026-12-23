@@ -10,6 +10,7 @@
 #   switch-files.sh back <kept folder> --target <hostname>      the same with the files a run of install kept
 # While FreeSWITCH is down (about half a minute) nobody can call, 911 included, and every call up ends: `install` and `back` refuse while a
 # call is up (--calls-ok goes ahead) and want this machine's own name, so a command meant for staging never stops the live engine.
+# A connection that is lost meanwhile stops nothing: the run ends as it would have, and its words are in the kept folder's `log`.
 # What it moves: the binaries, the modules, libfreeswitch, libks2, and the sofia-sip and spandsp libraries. Never the configuration, the
 # database, the sounds, voicemail or recordings: those are the same for both builds.
 set -euo pipefail
@@ -45,10 +46,13 @@ look() {   # look <folder holding usr/>: everything this engine needs is in it (
   return $bad
 }
 mine() {   # the guards of a command that stops FreeSWITCH
-  local h c; h=$(hostname)
+  local h; h=$(hostname)
   [ -n "$TARGET" ] || { echo "STOP: --target <hostname> is needed: this stops FreeSWITCH on the machine it runs on, and this one is $h" >&2; exit 2; }
   [ "$TARGET" = "$h" ] || { echo "STOP: this is $h, not $TARGET; nothing was done" >&2; exit 1; }
-  c=$(count channels)
+  quiet
+}
+quiet() {   # no call up, or --calls-ok
+  local c; c=$(count channels)
   [ "${c:-0}" = 0 ] || [ $CALLS_OK = 1 ] || { echo "STOP: $c channel(s) up; wait, or --calls-ok ends them. Nothing was done" >&2; exit 1; }
 }
 put() {   # put <folder holding usr/>: FreeSWITCH stopped, its files replaced, started; 0 when every profile that ran before runs again
@@ -75,9 +79,16 @@ report() {
 }
 swap() {   # swap <folder holding usr/>: keep, put, and go back when it does not come up
   BEFORE=$(profiles); GW=$(gateways); REGS=$(count registrations)
+  # `back` is for the day the new build does not run: then the profiles to wait for are the ones that ran when its files were kept.
+  [ -n "$BEFORE" ] || [ "$CMD" != back ] || { BEFORE=$(cat "$ARG/profiles" 2> /dev/null || true); [ -z "$BEFORE" ] || echo "FreeSWITCH does not run here now: going back all the same"; }
   [ -n "$BEFORE" ] || { echo "STOP: FreeSWITCH does not run here now, so there is nothing to compare with; look at that first" >&2; exit 1; }
   ( umask 077; mkdir -p "$KEEPS" ); KEEP=$(mktemp -d "$KEEPS/switch-$(date -u +%Y%m%dT%H%M%SZ)-XXX")      # mode 700
-  copy "$R/" "$KEEP"
+  copy "$R/" "$KEEP"; echo "$BEFORE" > "$KEEP/profiles"
+  ( quiet ) || { rm -rf "$KEEP"; exit 1; }       # again: unpacking and keeping took a while, and a call (a 911 call) may have begun
+  # From here on nothing stops it half way: with the files gone and FreeSWITCH down, a script that ends with its connection would leave the
+  # engine without phones. It goes on, goes back by itself when it must, and what it says is in $KEEP/log too.
+  trap '' HUP INT TERM PIPE
+  exec > >(tee -a "$KEEP/log") 2> >(tee -a "$KEEP/log" >&2)
   echo "kept: the present files in $KEEP. Way back: $0 back $KEEP --target $TARGET"
   if put "$1"; then report; return 0; fi
   echo "putting the kept files back" >&2

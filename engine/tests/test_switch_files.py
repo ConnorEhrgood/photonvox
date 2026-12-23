@@ -3,6 +3,7 @@ machine is a folder; FreeSWITCH "runs" when the file at its place is one that st
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 from pathlib import Path
 
@@ -137,3 +138,52 @@ def test_it_refuses_before_it_stops_anything(machine):
     r = machine.run("check", good)
     assert r.returncode == 0 and "channels up now: 2" in r.stdout and not machine.log()
     assert machine.run("install", good, "--target", "fusionpbx-a", "--calls-ok").returncode == 0
+
+
+def drop(machine, *args, hangup: bool) -> None:
+    """The command over a connection that is lost as soon as the present files are kept: nobody reads what it says after that, and a terminal's
+    end hangs up on it as well."""
+    env = {**os.environ, "PATH": f"{machine.tmp / 'bin'}:{os.environ['PATH']}", "SWITCH_ROOT": str(machine.root), "SWITCH_WAIT": "2"}
+    p = subprocess.Popen(["bash", str(SCRIPT), *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    for line in p.stdout:
+        if line.startswith("kept: "):
+            break
+    p.stdout.close()
+    if hangup:
+        os.killpg(p.pid, signal.SIGHUP)
+    p.wait(60)
+
+
+@pytest.mark.parametrize("hangup", [False, True])
+def test_a_lost_connection_does_not_stop_it_half_way(machine, hangup):
+    """Between the stop and the start there is no FreeSWITCH on the engine: a script that dies there leaves the church without phones, 911 included."""
+    before = machine.files()
+    drop(machine, "install", machine.packed("broken"), "--target", "fusionpbx-a", hangup=hangup)
+    assert machine.files() == before and machine.log()[-1] == "start 1.11.1-release"
+    [keep] = (machine.root / "root/photon-changes").glob("switch-*")
+    assert "FAILED: the old FreeSWITCH runs again" in (keep / "log").read_text()              # and what it said is still there to read
+    drop(machine, "install", machine.packed("1.11.5-release"), "--target", "fusionpbx-a", hangup=hangup)
+    assert machine.files()["usr/bin/fs_cli"] == "1.11.5-release" and machine.log()[-1] == "start 1.11.5-release"
+
+
+def test_a_call_that_starts_while_the_files_are_unpacked_is_not_cut(machine):
+    """Unpacking, looking and keeping take a while. A 911 call that began meanwhile must not end with the swap."""
+    good, before = machine.packed("1.11.5-release"), machine.files()
+    (machine.tmp / "bin/ldd").write_text('#!/bin/bash\necho 1 > "$SWITCH_ROOT/channels"\n')      # `look` runs it, after the first count of calls
+    r = machine.run("install", good, "--target", "fusionpbx-a")
+    assert r.returncode == 1 and "1 channel(s) up" in r.stderr and "Nothing was done" in r.stderr and not machine.log() and machine.files() == before
+    assert not list((machine.root / "root/photon-changes").glob("switch-*"))
+    assert machine.run("install", good, "--target", "fusionpbx-a", "--calls-ok").returncode == 0
+
+
+def test_back_works_when_the_new_build_does_not_run(machine):
+    """The way back is for the morning the new build has crashed: it may not ask for a FreeSWITCH that runs."""
+    before = machine.files()
+    assert machine.run("install", machine.packed("1.11.5-release"), "--target", "fusionpbx-a").returncode == 0
+    [keep] = (machine.root / "root/photon-changes").glob("switch-*")
+    (machine.root / "up").unlink()
+    r = machine.run("install", machine.packed("1.11.6-release"), "--target", "fusionpbx-a")
+    assert r.returncode == 1 and "FreeSWITCH does not run here now" in r.stderr                 # another build on a dead engine: look first
+    r = machine.run("back", str(keep), "--target", "fusionpbx-a")
+    assert r.returncode == 0 and "ok    SIP profiles running: htc internal" in r.stdout, r.stdout + r.stderr
+    assert machine.files() == before
