@@ -70,7 +70,8 @@ The name (`versionName` in `app/build.gradle`) is raised by hand.
 The Gradle download is checked against its published SHA-256 (`gradle-wrapper.properties`). When Gradle is upgraded, take the new value from
 `https://services.gradle.org/distributions/<file>.sha256`.
 
-`.github/workflows/softphone.yml` runs the calling engine's tests, the app's tests and the Android build on every push that touches them.
+`.github/workflows/softphone.yml` runs the calling engine's tests, the app's tests and the Android build. It starts by hand only (Actions, Softphone, Run
+workflow); Connor decides whether it also runs on every push.
 
 ## 5. The gateway's certificate and the phones' pins
 

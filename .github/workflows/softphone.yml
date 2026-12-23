@@ -1,13 +1,15 @@
-# The softphone on every push that touches it: the calling engine (call state, 911 routing) and the app's own tests, then the Android build with its
-# JVM tests and the proof that a release is refused without the release key. The same steps as `make test-calling` and `make test-mobile`.
+# The softphone, started by hand (Actions, Softphone, Run workflow): the calling engine (call state, 911 routing) and the app's own tests, then the
+# Android build with its JVM tests and the proof that a release is refused without the release key. The same steps as `make test-calling` and
+# `make test-mobile`.
 # No key, no Firebase file and no secret is used here, and nothing is published (docs/ANDROID-RELEASE.md).
 #
 # Actions are pinned to full commit SHAs, the ones photon-app uses.
 name: Softphone
 
+# By hand only: Connor decides whether it also runs on every push (each push would use the account's Actions minutes, as this repository is private). To switch that on:
+#   push:
+#     paths: ["apps/mobile/**", "packages/calling/**", "contract/**", "gateway/**", "docs/A3-ANDROID.md", ".github/workflows/softphone.yml"]
 on:
-  push:
-    paths: ["apps/mobile/**", "packages/calling/**", "contract/**", "gateway/**", "docs/A3-ANDROID.md", ".github/workflows/softphone.yml"]
   workflow_dispatch:
 
 permissions:
