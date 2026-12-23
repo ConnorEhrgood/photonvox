@@ -654,7 +654,7 @@ or changed §10.5–10.6 and §10.10:
   vox-api lets 112, 1911 to 7911 and 1933 to 7933 be extensions, so with the broad match a signed-out device on a call to one of them kept
   the call, its session and its TURN credentials as long as it liked. Such a call still bypasses the limits and the drain refusal (§10.7).
   At the end of a drain every other call is hung up with `bye {shutdown}`, then every device is unregistered.
-- **gobwas/ws v1.5.0.** govulncheck found GO-2026-6940 (an unbounded allocation from a peer-declared frame length) reachable through
+- **gobwas/ws v1.5.0** (v1.6.1 since 2026-12-23, December audit DEP-9). govulncheck found GO-2026-6940 (an unbounded allocation from a peer-declared frame length) reachable through
   sipgo's WS transport in v1.3.2, sipgo's own requirement. The module now requires v1.5.0 (released 2026-11-03), and govulncheck is clean.
 - **fakefs** is sipgo's own WS server on a loopback listener, not an `httptest` server: sipgo serves a `net.Listener`. It matches an ACK by
   CSeq and its own To tag, never by Call-ID alone, so the ACK of a 407 does not pass for the ACK of the 200 that follows it (review,

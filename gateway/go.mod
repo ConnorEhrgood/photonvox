@@ -5,13 +5,14 @@ go 1.27
 
 // The versions spike 2b proved (docs/SPIKES.md §2b). coder/websocket serves the devices (internal/session, P5); sipgo is the SIP user
 // agent towards FreeSWITCH (internal/sipua, P6). gobwas/ws is sipgo's WebSocket transport, raised by P6 from sipgo's v1.3.2 to v1.5.0 for
-// GO-2026-6940 (an unbounded allocation from a peer-declared frame length; govulncheck found it reachable); sipua also names its dialer, so
+// GO-2026-6940 (an unbounded allocation from a peer-declared frame length; govulncheck found it reachable), and to v1.6.1 on 2026-12-23 (December audit
+// DEP-9: GO-2026-7150, in compression, which is not used); sipua also names its dialer, so
 // it sees the connection to FreeSWITCH drop. google/uuid makes call ids (sipgo's own choice). icholy/digest answers FreeSWITCH's
 // challenges inside sipgo, and checks them in internal/fakefs (tests and vox-gateway-testbed only).
 require (
 	github.com/coder/websocket v1.8.16
 	github.com/emiago/sipgo v1.7.5
-	github.com/gobwas/ws v1.5.0
+	github.com/gobwas/ws v1.6.1
 	github.com/google/uuid v1.6.0
 	github.com/icholy/digest v1.2.0
 	// Tests only (docs/A1-PLAN.md P1, §17 item 15): internal/protocol's contract tests check contract/*/v1 with an independent JSON Schema
