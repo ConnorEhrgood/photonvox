@@ -375,10 +375,14 @@ def publish_draft(body: Optional[PublishIn] = None, ctx: Ctx = Depends(require(B
     return _queue(db, ctx, ps, ps.draft, "", connect)
 
 
-def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], note: str, connect: service.Connect) -> Dict[str, Any]:
+def _free(db: Session, ps: PhoneSystem) -> None:
     busy = service.busy(db, ps)
     if busy:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "busy", "detail": f"Version {busy.number} is still being published."})
+
+
+def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], note: str, connect: service.Connect) -> Dict[str, Any]:
+    _free(db, ps)
     doc = _document(document)
     _within_sites(db, ctx, ps, doc)
     try:
@@ -386,8 +390,10 @@ def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], not
     except CompileError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "not_publishable", "detail": str(e),
                             "problems": [{"path": p.path, "code": p.code, "message": p.message} for p in e.problems]})
+    db.commit()                 # (only reads so far) no database connection is held while a new greeting is spoken, which can take a while
     if not service.speak(plan):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "speech_unavailable", "detail": f"Not published: {service.NOT_SPOKEN}."})
+    _free(db, ps)               # asked again: another publish may have been queued meanwhile
     # A user the document drops is deleted from the phones with their voicemail box: not under a phone, not over messages (the worker asks again).
     refused = service.dropped_refusal(db, ps, doc, connect, _instance(ps))
     if refused:

@@ -904,6 +904,25 @@ def test_a_speech_service_that_is_down_refuses_the_publish_in_words_before_anyth
     assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready" and len(up.spoken) == 2
     with SystemSession() as s:
         assert len(s.execute(select(SpeechAudio)).scalars().all()) == 1
+    # While a greeting is spoken no database connection is held, and a publish queued meanwhile still comes first.
+    from app.db import engine
+    held = []
+
+    class Slow(FakeSpeech):
+        def synthesize(self, text, voice):
+            held.append(engine.pool.checkedout())
+            with SystemSession() as s:
+                service.queue(s, s.get(PhoneSystem, ps_row(world).id), ps_row(world).draft, None, "someone else")
+                s.commit()
+            return super().synthesize(text, voice)
+    d = client.get(f"{built}/phone-system", headers=auth("tech")).json()["draft"]
+    d["menus"]["main"]["greeting"] = "Thank you for calling. Press 1 for the office."
+    client.put(f"{built}/phone-system/draft", headers=auth("tech"), json={"document": d})
+    monkeypatch.setattr(service, "get_speech", lambda: Slow())
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "busy" and held == [0]
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    run(connect)
     # Down again: nothing new to say, so nothing is asked of it.
     monkeypatch.setattr(service, "get_speech", lambda: down)
     n = len(down.spoken)
