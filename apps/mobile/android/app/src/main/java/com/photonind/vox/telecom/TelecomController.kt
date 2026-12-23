@@ -47,6 +47,10 @@ class TelecomController private constructor(private val app: Context) {
   private val main = Handler(Looper.getMainLooper())
   private val unclaimed = ConcurrentHashMap.newKeySet<String>()
   private val answeredUnclaimed = ConcurrentHashMap.newKeySet<String>()
+  /** Pushed calls left to JS because it was running, newest last: nothing rings before JS has the call, so one it never gets would leave no trace. */
+  private val leftToJs = object : LinkedHashMap<String, CallInfo>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CallInfo>?) = size > 32
+  }
   /** MainActivity's hook: called (on any thread) when a call is added to or removed from the process. */
   @Volatile var onCallsChanged: (() -> Unit)? = null
   /** Tests only: the tone the ringback plays. */
@@ -82,6 +86,7 @@ class TelecomController private constructor(private val app: Context) {
    */
   fun reportIncoming(info: CallInfo, fromPush: Boolean): Boolean {
     if (!fromPush) unclaimed.remove(info.callId)
+    takeLeftToJs(info.callId) // it rings here now
     if (!registry.markPending(info)) return false
     ForegroundController.callStarted(app)
     changed()
@@ -103,6 +108,12 @@ class TelecomController private constructor(private val app: Context) {
     }
     return true
   }
+
+  fun leaveToJs(info: CallInfo) {
+    synchronized(leftToJs) { leftToJs[info.callId] = info }
+  }
+
+  private fun takeLeftToJs(callId: String): CallInfo? = synchronized(leftToJs) { leftToJs.remove(callId) }
 
   /** startOutgoing was given an emergency number: it is never placed (see [CallAddress.refusesPlaceCall]). */
   class EmergencyNumberRefused : IllegalArgumentException("an emergency number is never placed through Telecom")
@@ -163,16 +174,20 @@ class TelecomController private constructor(private val app: Context) {
       if (reason == "missed" && !taken && rings(c)) missedCalls.show(c.info, certain = true)
       finish(c, EndReasons.cause(reason))
     }
+    if (known) return
+    // JS was up and never got the call (no connection in time, or the caller gave up first): it did not ring, and this is all the person will see of it.
+    val never = takeLeftToJs(callId)
+    if (never != null && reason == "missed") missedCalls.show(never, certain = false)
     // The cancel push ended it here first and could not say why it stopped ringing; now it is known.
-    if (!known && reason == "answered_elsewhere") missedCalls.clear(callId)
+    if (reason == "answered_elsewhere") missedCalls.clear(callId)
   }
 
   private fun rings(c: PhotonConnection): Boolean = c.incoming && c.state == Connection.STATE_RINGING
 
   /**
    * A cancel push: the caller hung up, or another device answered. Ends the call only while it is still ringing here (a call already
-   * answered and running is the engine's to end, and a late push must not cut it off). Nothing happens for an unknown call, except that a
-   * trace an answered call left (`why` came later than the call's end) goes.
+   * answered and running is the engine's to end, and a late push must not cut it off). For an unknown call: a trace an answered call left
+   * (`why` came later than the call's end) goes, and a call JS was still connecting for ([leaveToJs]) leaves one.
    */
   fun cancelRinging(callId: String, why: CancelReason = CancelReason.UNKNOWN) {
     unclaimed.remove(callId)
@@ -183,7 +198,10 @@ class TelecomController private constructor(private val app: Context) {
         finish(c, EndReasons.cause(if (why == CancelReason.ANSWERED) "answered_elsewhere" else "remote"))
       }
     }
-    if (!known && why == CancelReason.ANSWERED) missedCalls.clear(callId)
+    if (known) return
+    val never = takeLeftToJs(callId)
+    if (why == CancelReason.ANSWERED) missedCalls.clear(callId)
+    else if (never != null) missedCalls.show(never, certain = why == CancelReason.GONE)
   }
 
   /** What the app says about the microphone. The engine mutes the track; Telecom only needs to know for the system UI's sake. */

@@ -75,7 +75,8 @@ tests. To check on a real one: turn on Stay connected, update the app, lock the 
 ## 5. Missed calls
 
 A call that rang here and ended without an answer leaves a quiet notification, "Missed call from ...", one per call; opening Recents takes them away. It is posted by the
-native side, so it also comes when the app was not running. A call that stops ringing by a cancel push may have been answered on another phone. The push says which
+native side, so it also comes when the app was not running, and for a call that never got to an app that was (its line rests in the background: nothing rings until it is up, and
+the caller may have given up by then). A call that stops ringing by a cancel push may have been answered on another phone. The push says which
 with `r` (`gone` or `answered`); from a gateway that doesn't send it, the notification says only "Call from ... It is no longer ringing."
 
 Recents keeps the last 100 calls on the phone, encrypted with everything else in PVSecureStore, and signing out erases them. A pushed call the app never got to take over is listed

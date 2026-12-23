@@ -72,6 +72,7 @@ object PushHandler {
     }
     if (jsWasRunning) {
       // JS decides (call waiting, do not disturb, the engine's own rules) and reports the call itself; until it has, keep the process.
+      TelecomController.get(context).leaveToJs(call)
       ForegroundController.pin(context, PIN_MS)
       return
     }

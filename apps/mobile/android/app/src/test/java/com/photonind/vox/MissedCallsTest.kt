@@ -130,6 +130,36 @@ class MissedCallsTest {
     assertNull(trace("x2"))
   }
 
+  /** The app is up but its line rests (no "Stay connected"): JS connects for the push, and nothing rings before it has the call. */
+  @Test
+  fun aCallThatNeverGotToAnAppThatWasRunningLeavesATraceToo() {
+    val js = Any()
+    EventHub.attach(js) { _, _ -> }
+    fun pushed(id: String) = PushHandler.onMessage(app, mapOf("t" to "call", "c" to id, "n" to "201", "name" to "Ada Park"))
+    fun cancelled(id: String, vararg why: Pair<String, String>) = PushHandler.onMessage(app, mapOf("t" to "cancel", "c" to id, *why))
+    pushed("early") // the caller gave up while JS was connecting
+    assertEquals(0, controller.registry.size())
+    assertNull(trace("early"))
+    cancelled("early", "r" to "gone")
+    assertEquals("Missed call from Ada Park", trace("early")!!.title())
+    controller.missedCalls.clear("early")
+    controller.endCall("early", "missed") // JS gives up too, a little later: said once
+    assertNull(trace("early"))
+    pushed("offline") // JS never got a connection, and no cancel came
+    controller.endCall("offline", "missed")
+    assertEquals("Call from Ada Park", trace("offline")!!.title()) // perhaps the desk phone took it
+    pushed("desk")
+    cancelled("desk", "r" to "answered")
+    controller.endCall("desk", "answered_elsewhere")
+    assertNull(trace("desk"))
+    pushed("rang") // JS got it and reported it: from here on the call's own rules
+    rings(CallInfo("rang", "201", "Ada Park"))
+    controller.endCall("rang", "rejected")
+    controller.endCall("rang", "missed")
+    assertNull(trace("rang"))
+    EventHub.detach(js)
+  }
+
   @Test
   fun aPushedCallNobodyClaimsIsMissedToo() {
     PushHandler.onMessage(app, mapOf("t" to "call", "c" to "u1", "n" to "201", "name" to "Ada"))
