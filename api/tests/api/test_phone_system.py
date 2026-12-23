@@ -791,6 +791,46 @@ def test_the_old_order_is_what_vox_agent_refused_in_production(client, world, bu
     assert "add" not in agent.calls and not any(isinstance(c, tuple) for c in agent.calls)
 
 
+def test_a_speech_service_that_is_down_refuses_the_publish_in_words_before_anything_is_queued_or_touched(client, world, built, connect, agent, eng, monkeypatch):
+    """December audit VOX-A-14: the whole version failed on the engine and was put back, with every other change in it."""
+    from app.models import SpeechAudio
+    from app.speech.google import SpeechError
+
+    class Down(FakeSpeech):
+        def synthesize(self, text, voice):
+            super().synthesize(text, voice)
+            raise SpeechError("text-to-speech: HTTP 503")
+    down, up = Down(), FakeSpeech()
+    client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
+                json={"template": "front-desk-menu", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": USERS})
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    r = client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    assert r.status_code == 503 and r.json()["detail"] == {"code": "speech_unavailable", "detail": "Not published: a new greeting could not be spoken right "
+                                                             "now. Nothing on the phones was touched. Try again in a few minutes."}
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json() == [] and ps_row(world).status == "new"
+    # Queued while it worked, and the kept audio is gone when the worker comes to it (an operator's command queues without asking too).
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and len(up.spoken) == 1
+    with SystemSession() as s:
+        s.execute(text("delete from speech_audio"))
+        s.commit()
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    run(connect)
+    v = client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]
+    assert v["state"] == "failed" and v["error"].startswith("not publishable: a new greeting could not be spoken right now") and agent.calls == []
+    # Back: spoken when it is queued, and not again by the worker.
+    monkeypatch.setattr(service, "get_speech", lambda: up)
+    client.post(f"{built}/phone-system/publish", headers=auth("tech"))
+    run(connect)
+    assert client.get(f"{built}/phone-system/versions", headers=auth("tech")).json()[0]["state"] == "ready" and len(up.spoken) == 2
+    with SystemSession() as s:
+        assert len(s.execute(select(SpeechAudio)).scalars().all()) == 1
+    # Down again: nothing new to say, so nothing is asked of it.
+    monkeypatch.setattr(service, "get_speech", lambda: down)
+    n = len(down.spoken)
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202 and len(down.spoken) == n
+
+
 def test_without_a_provider_menus_publish_without_a_greeting(client, world, built, connect, eng):
     client.post(f"{built}/phone-system/draft/template", headers=auth("tech"),
                 json={"template": "front-desk-menu", "site_id": world.a1, "location": "main", "main_number": MAIN, "users": USERS})

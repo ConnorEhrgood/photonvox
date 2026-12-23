@@ -382,10 +382,12 @@ def _queue(db: Session, ctx: Ctx, ps: PhoneSystem, document: Dict[str, Any], not
     doc = _document(document)
     _within_sites(db, ctx, ps, doc)
     try:
-        compile_plan(doc, service.context(db, ps, _instance(ps)))
+        plan = compile_plan(doc, service.context(db, ps, _instance(ps)))
     except CompileError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"code": "not_publishable", "detail": str(e),
                             "problems": [{"path": p.path, "code": p.code, "message": p.message} for p in e.problems]})
+    if not service.speak(plan):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "speech_unavailable", "detail": f"Not published: {service.NOT_SPOKEN}."})
     # A user the document drops is deleted from the phones with their voicemail box: not under a phone, not over messages (the worker asks again).
     refused = service.dropped_refusal(db, ps, doc, connect, _instance(ps))
     if refused:

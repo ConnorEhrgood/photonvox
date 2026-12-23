@@ -359,7 +359,9 @@ Integrators set these through screens, never as JSON; the document is what Photo
 A menu's greeting is text in the document, with one voice per phone system. At publish the worker has each greeting spoken (`app/speech`:
 a provider interface, Google's implementation, 16 kHz WAV with the telephony audio profile), keeps the audio in PhotonVox keyed by a hash of
 voice and text (the same words in the same voice are paid for once, and survive a move to another engine), and vox-agent writes the file into
-the domain's recordings on the engine before the menu that names it is written; the engine plays a file and never calls Google. Without a
+the domain's recordings on the engine before the menu that names it is written; the engine plays a file and never calls Google. A new greeting
+is spoken when the version is queued: if Google does not answer, the publish is refused in words, with nothing queued and the engine untouched
+(December audit VOX-A-14). Without a
 key configured, menus publish without a spoken greeting. A recorded greeting (when recordings arrive) is played instead. Built and proven on
 staging with a stand-in provider (2026-11-13); Google itself waits for the key below.
 

@@ -26,12 +26,14 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Collection, ContextManager, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
 from app.config import settings
+from app.db import SystemSession
 from app.compiler.compile import CompileError, Context, compile_plan
 from app.document.model import PhoneSystem as Document, keep_box_numbers, with_box_numbers
 from app.engine import defaults, domains, fusionpbx, instance as instance_settings, live911, publish, upstreams, writer
@@ -363,21 +365,41 @@ def target(ps: PhoneSystem, instance: PbxInstance, speech_on: bool = False) -> f
     return fusionpbx.Target(str(ps.id), str(ps.domain_uuid), gateways, speech_on, adoption(ps))
 
 
-def speak(db: Session, provider: Speech, agent: Agent, plan: Mapping[str, Any]) -> int:
-    """Every greeting of the plan spoken (from the cache when the same words were spoken in the same voice before) and written to the engine.
-    Returns how many were new (paid for)."""
-    voice, new = plan.get("voice", DEFAULT_VOICE), 0
-    for m in plan["ivr_menus"]:
-        if m["greeting"].startswith("recording:"):
-            continue                    # a recording already on the engine: nothing to speak
-        key = audio_key(m["greeting"], voice)
-        cached = db.get(SpeechAudio, key)
-        if cached is None:
-            cached = SpeechAudio(key=key, voice=voice, characters=len(m["greeting"]), audio=provider.synthesize(m["greeting"], voice))
-            db.add(cached)
-            new += 1
-        agent.put_sound(plan["domain"], file_name(m["greeting"], voice), cached.audio)
-    return new
+NOT_SPOKEN = "a new greeting could not be spoken right now. Nothing on the phones was touched. Try again in a few minutes"
+
+
+def _greetings(plan: Mapping[str, Any]) -> Tuple[str, List[str]]:
+    """(the voice, the texts to speak): a recording already on the engine is not spoken."""
+    return plan.get("voice", DEFAULT_VOICE), [m["greeting"] for m in plan["ivr_menus"] if not m["greeting"].startswith("recording:")]
+
+
+def speak(plan: Mapping[str, Any]) -> bool:
+    """Every greeting of the plan spoken and kept, so the publish that follows only copies files: asked before a version is queued and again before
+    the engine is touched (December audit VOX-A-14: a speech service that was down failed a publish halfway, with every other change in it). In a
+    session of its own: the same words in the same voice are paid for once, whatever becomes of the publish. False when one could not be spoken."""
+    provider = get_speech()
+    voice, texts = _greetings(plan)
+    if provider is None:
+        return True
+    with SystemSession() as s:
+        try:
+            for text_ in texts:
+                key = audio_key(text_, voice)
+                if s.get(SpeechAudio, key) is None:
+                    s.execute(pg_insert(SpeechAudio).values(key=key, voice=voice, characters=len(text_), audio=provider.synthesize(text_, voice))
+                              .on_conflict_do_nothing(index_elements=["key"]))
+                    s.commit()
+        except Exception as e:  # noqa: BLE001 - the provider, its key or the way to it
+            log.warning("a greeting could not be spoken: %s: %s", type(e).__name__, e)
+            return False
+    return True
+
+
+def _put_greetings(db: Session, agent: Agent, plan: Mapping[str, Any]) -> None:
+    """The greetings' files on the engine, from what `speak` kept."""
+    voice, texts = _greetings(plan)
+    for text_ in texts:
+        agent.put_sound(plan["domain"], file_name(text_, voice), db.get(SpeechAudio, audio_key(text_, voice)).audio)
 
 
 def manifest(db: Session, ps: PhoneSystem) -> List[Dict[str, str]]:
@@ -412,8 +434,10 @@ def _write(db: Session, ps: PhoneSystem, instance: PbxInstance, plan: Optional[M
     provider = get_speech()
     t = target(ps, instance, provider is not None)
     if plan is not None and provider is not None and plan["ivr_menus"]:
+        if not speak(plan):                            # (kept already, but for a put-back or an operator's command on an empty cache)
+            raise RuntimeError("a greeting could not be spoken")
         publish.ensure_domain(eng, agent, plan, t)
-        speak(db, provider, agent, plan)
+        _put_greetings(db, agent, plan)
 
     def written(res: writer.Result) -> None:
         # Recorded and committed the moment the engine has it, before the cache clear can fail (audit VOX-B-5).
@@ -500,6 +524,8 @@ def _publish(db: Session, ps: PhoneSystem, v: PhoneSystemVersion, connect: Conne
     refused = dropped_refusal(db, ps, Document.model_validate(v.document), connect, instance)
     if refused:
         return _fail(db, ps, v, f"not publishable: {refused[2]}", None)
+    if not speak(plan):
+        return _fail(db, ps, v, f"not publishable: {NOT_SPOKEN}", None)
     eng, agent = connect(instance)
     guarded = bool(plan.get("adopted") and plan.get("protected"))
     if guarded:
