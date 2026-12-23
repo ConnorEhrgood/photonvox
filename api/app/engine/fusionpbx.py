@@ -45,10 +45,26 @@ MENU_TRIES = 3
 FEATURE_APPS = {"eavesdrop": ("e944af7e-8fcc-429b-a32f-0dcdce1585d8",),
                 "intercept": ("2b7b2f82-edfe-4339-8cc5-7d0cf36e1e68", "15332e83-12f5-44d3-8472-633736eb4b9b")}
 CONTINUE_ON_FAIL = "1,2,3,6,18,21,27,28,31,34,38,41,42,44,58,88,111,403,501,602,607,809"
+# The second way out for 911 (docs/911-SECOND-WAY-OUT.md; read in FreeSWITCH 1.11.1's and 1.11.5's source). What the first carrier's leg may end with for
+# the call to go on to the second carrier, by name, since FreeSWITCH changed the numbers of some of them in 1.11: it said nothing in time; no answer at
+# all, or the carrier's own timeout (408, 504); a 5xx, or a 4xx that says "not this call, not here" (400, 405, 406, 413 to 416, 420, 423, 480, 484, 488); no
+# route (404, 410, 482, 483, 485, 604); no line free (503 with its reason); a gateway that is down, missing or on a stopped profile.
+# NOT among them, so the call ends there: busy (486, 600), refused (401, 402, 403, 407, 603, 607, 608) and rung out: somebody took the call and said no.
+MOVE_ON = ("PROGRESS_TIMEOUT", "RECOVERY_ON_TIMER_EXPIRE", "NO_USER_RESPONSE", "SUBSCRIBER_ABSENT",
+           "NORMAL_TEMPORARY_FAILURE", "NETWORK_OUT_OF_ORDER", "DESTINATION_OUT_OF_ORDER", "SERVICE_UNAVAILABLE", "SERVICE_NOT_IMPLEMENTED", "INTERWORKING",
+           "NORMAL_UNSPECIFIED", "PROTOCOL_ERROR", "INCOMPATIBLE_DESTINATION", "BEARERCAPABILITY_NOTAVAIL",
+           "NO_ROUTE_DESTINATION", "NO_ROUTE_TRANSIT_NET", "UNALLOCATED_NUMBER", "NUMBER_CHANGED", "INVALID_NUMBER_FORMAT", "EXCHANGE_ROUTING_ERROR",
+           "NORMAL_CIRCUIT_CONGESTION", "SWITCH_CONGESTION", "REQUESTED_CHAN_UNAVAIL", "CHANNEL_UNACCEPTABLE",
+           "GATEWAY_DOWN", "INVALID_GATEWAY", "INVALID_PROFILE", "SYSTEM_SHUTDOWN")
+# Never after ringing or sound: the moment the carrier's leg rings (180, 182, 183), sends sound or is answered, FreeSWITCH runs this on it, and the
+# caller's own channel no longer goes on after any failure but the one that can only come from silence. (Not `false`: a "ringing" that crosses with our
+# giving up would then end the call with neither carrier. FreeSWITCH gives up on silence only while the leg has not rung.)
+HEARD = ("api_on_ring", "api_on_media")
+HEARD_DATA = "uuid_setvar ${uuid} continue_on_fail PROGRESS_TIMEOUT"
 HANGUP = "photonvox-hangup"     # where "unreachable: none" forwards: a one-line dial plan that hangs up
 
 # FusionPBX's route orders run 100–300 (after its standard dial plans, before call forwarding's loop guard).
-ORDER = {"synthetic": 1, "door": 2, "emergency": 100, "block": 105, "service": 110, "information": 115, "directory": 116, "national": 120, "toll_free": 130, "international": 140, "group": 101, "menu": 101, "page": 101,
+ORDER = {"synthetic": 1, "door": 2, "emergency_backup": 99, "emergency": 100, "block": 105, "service": 110, "information": 115, "directory": 116, "national": 120, "toll_free": 130, "international": 140, "group": 101, "menu": 101, "page": 101,
          "hangup": 102, "hours": 300, "inbound": 100}
 # Tables, parents before children: the writer inserts in this order and deletes in reverse.
 AUDIT = ("insert_date", "insert_user", "update_date", "update_user")     # FusionPBX's own bookkeeping columns: never written by PhotonVox
@@ -266,8 +282,8 @@ def emergency_numbers(plan: Mapping[str, Any]) -> List[str]:
     return [p + code for p in dict.fromkeys(["", *HABIT_PREFIXES, *plan["outside_prefixes"]]) for code in ("911", "933")]
 
 
-def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequence[str]) -> List[Tuple[str, Any, str]]:
-    """Kept hand-built dial plans (Adoption.kept) that are enabled, ordered before the emergency route, and take one of these numbers by
+def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequence[str], before: int = ORDER["emergency"]) -> List[Tuple[str, Any, str]]:
+    """Kept hand-built dial plans (Adoption.kept) that are enabled, ordered before the emergency route (`before`), and take one of these numbers by
     their destination conditions: (name, order, number). One of them takes that call on any transfer within the domain (redial *870, *67,
     a speed dial, a blind transfer), whatever it tests besides: on the first hunt FusionPBX's ${user_exists} is still empty before order
     10, on a re-hunt it holds the last number's value (docs/ENGINE.md, "What actually carries 911 on HUEPC")."""
@@ -275,7 +291,7 @@ def kept_before_emergency(kept: Mapping[str, Mapping[str, Any]], numbers: Sequen
     for k, r in sorted(kept.items()):
         if not k.startswith("v_dialplans:") or str(r.get("dialplan_enabled")).lower() not in ("true", "t", "1"):
             continue
-        if int(r.get("dialplan_order") or 0) >= ORDER["emergency"]:
+        if int(r.get("dialplan_order") or 0) >= before:
             continue
         try:
             took = [n for n in numbers if answers(r.get("dialplan_xml") or "", n)]
@@ -321,11 +337,27 @@ def emergency_read(plan: Mapping[str, Any], target: Target) -> List[Dict[str, An
         got = f"emergency {','.join(map(str, gws))} {m.group(1)}" if m else f"route {took}" if took else None
         out.append({"kind": "emergency, read", "number": n, "expect": [f"emergency {','.join(map(str, gws))} {code}"],
                     "got": got if emergency.get("clear_privacy") else f"{got}, and the caller's number can be hidden", "ok": ok})
+    backups = plan.get("emergency_backups", [])
+    for r in backups:
+        out += [_backup_read(r, n, emergency, blocked, target) for n in emergency_numbers(plan)]
     kept = target.adoption.kept if target.adoption else {}
-    for name, order, n in kept_before_emergency(kept, emergency_numbers(plan)):
+    for name, order, n in kept_before_emergency(kept, emergency_numbers(plan), ORDER["emergency_backup" if backups else "emergency"]):
         out.append({"kind": "emergency, read", "number": n, "expect": ["only the emergency route"],
                     "got": f"kept dial plan {name} (order {order}) before it, on a transfer", "ok": False})
     return out
+
+
+def _backup_read(r: Mapping[str, Any], n: str, emergency: Mapping[str, Any], blocked: Sequence[str], target: Target) -> Dict[str, Any]:
+    """One number dialed on phones with a second way out, read in the plan as `emergency_read` reads the others: taken as the emergency route takes it,
+    through two gateways this engine has, each showing a number of its own, one of the two being what these phones showed all along."""
+    code, m = n[-3:], re.search(r["pattern"], n)
+    legs = [(target.gateways.get(leg["gateway"]), leg["caller_id"]) for leg in r["legs"]]
+    said = " then ".join(f"{g} as {cid}" for g, cid in legs)
+    ok = (m is not None and m.group(1) == code and r["pattern"] == emergency["pattern"] and len(legs) == 2 and all(g for g, _ in legs) and legs[0][0] != legs[1][0]
+          and legs[0][1] != legs[1][1] and r["for"] in (legs[0][1], legs[1][1]) and r["answer_within_s"] > 0 and bool(r.get("clear_privacy"))
+          and not any(re.search(b, n) for b in blocked))
+    return {"kind": "emergency, second way read", "number": n, "expect": [f"two carriers, each with its own number, for phones that show {r['for']}"],
+            "got": f"{said}, {m.group(1)}" if m else None, "ok": ok}
 
 
 class _Builder:
@@ -425,6 +457,8 @@ class _Builder:
             self.direction()
             self.hangup()
             self.synthetic()
+            for r in self.p.get("emergency_backups", []):
+                self.emergency_backup(r)
             for r in self.p["outbound_routes"]:
                 self.block(r) if r.get("reject") else self.route(r)
         elif any(v == "hangup" for x in self.p["extensions"] for v in (x.get("calls") or {}).values()):
@@ -640,6 +674,39 @@ class _Builder:
                     + [("anti-action", a, d, None, 1) for a, d in probe])
         self.dialplan("route:" + key, f"photonvox.{key}", order, OUTBOUND_APP, body, details=details)
 
+    def emergency_backup(self, r: Mapping[str, Any]) -> None:
+        """911 for the phones that show one number (`for`, their emergency caller ID on the engine), with a second way out: the first carrier, and when it
+        does not take the call, the second, each shown its own number and neither ever a hidden one. Right before the emergency route, which these calls
+        reach too should this one not match (a phone whose caller ID is empty or was changed by hand on the engine).
+        The first carrier has `answer_within_s` to say anything (`leg_progress_timeout`: ringing, sound or an answer; "100 Trying", which only says that
+        the request arrived, does not count); the second has all the time it needs, since nothing comes after it. MOVE_ON and HEARD say when the call goes
+        on. What the call ends with then is the second carrier's own word (`continue_on_fail=false`), and the call record names the gateway tried last."""
+        first, second = r["legs"]
+        conds = [("${user_exists}", "false"), ("${emergency_caller_id_number}", "^" + re.escape(r["for"]) + "$"), ("destination_number", r["pattern"])]
+        actions = [("export", "call_direction=outbound", True), ("unset", "call_timeout", False), ("set", "hangup_after_bridge=true", False),
+                   ("set", "effective_caller_id_name=${emergency_caller_id_name}", False),
+                   ("unset", "sip_h_Privacy", False), ("unset", "origination_privacy", False), ("set", "privacy=no", False), ("privacy", "no", False),
+                   ("set", "inherit_codec=true", False), ("set", "ignore_display_updates=true", False), ("set", "callee_id_number=$1", False),
+                   ("set", f"photonvox_dial={r['send']}", False)]
+        way = lambda leg: [("set", f"effective_caller_id_number={leg['caller_id']}"),              # noqa: E731
+                           ("set", f"sip_cid_type={leg['sip_cid_type']}") if leg["sip_cid_type"] else ("unset", "sip_cid_type")]
+        out = lambda leg: ("bridge", f"sofia/gateway/{self.t.gateways[leg['gateway']]}/${{photonvox_dial}}")      # noqa: E731
+        ways = [*way(first), ("set", "continue_on_fail=" + ",".join(MOVE_ON)), ("export", f"nolocal:leg_progress_timeout={r['answer_within_s']}"),
+                *[("export", f"nolocal:{when}={HEARD_DATA}") for when in HEARD], out(first),
+                ("log", f"WARNING PhotonVox-911 domain={self.domain} call=${{uuid}} first=${{originate_disposition}}: going out the second way"),
+                ("unset", "nolocal:leg_progress_timeout"), ("set", "continue_on_fail=false"), *way(second), out(second)]
+        gws = ",".join(self.t.gateways[leg["gateway"]] for leg in r["legs"])
+        probe = [("log", f"NOTICE PhotonVox-synthetic token=${{photonvox_token}} route={r['key']} gateways={gws} dial=${{photonvox_dial}}"),
+                 ("hangup", "NORMAL_CLEARING")]
+        body = ("".join(f"\t<condition field={quoteattr(f)} expression={quoteattr(e)}/>\n" for f, e in conds[:-1])
+                + f"\t<condition field={quoteattr(conds[-1][0])} expression={quoteattr(conds[-1][1])}>\n" + "".join(_act(a, d, i) for a, d, i in actions)
+                + '\t</condition>\n\t<condition field="${photonvox_synthetic}" expression="^$">\n' + "".join(_act(a, d) for a, d in ways)
+                + "".join(_act(a, d, anti=True) for a, d in probe) + "\t</condition>\n")
+        details = ([("condition", f, e, None) for f, e in conds] + [("action", a, d, i or None) for a, d, i in actions]
+                   + [("condition", "${photonvox_synthetic}", "^$", None, 1)] + [("action", a, d, None, 1) for a, d in ways]
+                   + [("anti-action", a, d, None, 1) for a, d in probe])
+        self.dialplan("route:" + r["key"], f"photonvox.{r['key']}", ORDER["emergency_backup"], OUTBOUND_APP, body, details=details)
+
     def block(self, r: Mapping[str, Any]) -> None:
         """One condition per category (the first match names the block), behind an optional exception gate."""
         body = ""
@@ -784,7 +851,7 @@ class _Builder:
 
 # Every number a door may dial except an emergency one (911 or 933, with an 8 or 9 in front or not): those go on to the emergency route.
 DOOR_NOT_EMERGENCY = r"^(?![89]?(?:911|933)$)"
-# The one command a PhotonVox dial plan has the engine run on an event: a door call's answering leg logs who it is (checked in check_xml).
+# The commands a PhotonVox dial plan has the engine run on an event: HEARD above, and a door call's answering leg logs who it is (both checked in check_xml).
 DOOR_ANSWERED = re.compile(r"^api_on_answer=log NOTICE PhotonVox-door domain=[a-z0-9.-]+ door=[1-8][0-9]{1,4} call=\$\{uuid\} "
                            r"answered=\\\\\\\$\{strepoch\(\)\} callee=\\\\\\\$\{callee_id_number\}$")
 
@@ -812,8 +879,9 @@ def check_xml(xml: str) -> None:
             raise ValueError("the only Lua a PhotonVox dial plan runs is FusionPBX's ring groups and paging")
         if app in ("set", "export"):
             var = el.get("data", "").split("=", 1)[0].removeprefix("nolocal:")
-            if re.match(r"^(api_|execute_on_|exec_after_bridge|bridge_pre_execute)", var) and not DOOR_ANSWERED.fullmatch(el.get("data", "")):
-                raise ValueError(f"a PhotonVox dial plan never sets {var!r} (it would run a command), except the door's own answer log")
+            if (re.match(r"^(api_|execute_on_|exec_after_bridge|bridge_pre_execute)", var) and not DOOR_ANSWERED.fullmatch(el.get("data", ""))
+                    and (app, el.get("data")) not in {("export", f"nolocal:{when}={HEARD_DATA}") for when in HEARD}):
+                raise ValueError(f"a PhotonVox dial plan never sets {var!r} (it would run a command), except the door's own answer log and 911's own ear")
         if app == "bridge" and not re.fullmatch(r"^sofia/gateway/[0-9a-f-]{36}/\$\{photonvox_dial\}$", el.get("data", "")):
             raise ValueError("a PhotonVox dial plan bridges only to an upstream gateway")
 

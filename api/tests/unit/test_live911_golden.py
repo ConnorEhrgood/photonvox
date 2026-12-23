@@ -44,7 +44,7 @@ def engine(name, plan, **more):
 
 
 def read(name, plan, **more):
-    gateways = g.TELNYX_GATEWAYS if name == "telnyx-office" else g.GATEWAYS
+    gateways = g.TELNYX_GATEWAYS if name in ("telnyx-office", "second-way-office") else g.GATEWAYS
     return compare.emergency_live(engine(name, plan, **more), g.DOMAIN_UUID, plan["domain"], plan, gateways)
 
 

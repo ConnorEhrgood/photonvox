@@ -2,7 +2,7 @@
   "$defs": {
     "Blocking": {
       "additionalProperties": false,
-      "description": "The organization's Call blocking page (§15a, decision 29). Photon's default list blocks international (except the countries switched on\nin `Calling.international`), premium, the high-cost North American codes and satellite ranges; this says what the organization changes.",
+      "description": "The organization's Call blocking page (\u00a715a, decision 29). Photon's default list blocks international (except the countries switched on\nin `Calling.international`), premium, the high-cost North American codes and satellite ranges; this says what the organization changes.",
       "properties": {
         "allow": {
           "items": {
@@ -173,7 +173,7 @@
     },
     "Calling": {
       "additionalProperties": false,
-      "description": "What outside calls the organization may make (§15). Emergency, 988, 711 and 311 are always allowed and are not listed here.",
+      "description": "What outside calls the organization may make (\u00a715). Emergency, 988, 711 and 311 are always allowed and are not listed here.",
       "properties": {
         "national": {
           "default": true,
@@ -284,6 +284,33 @@
         "open"
       ],
       "title": "Door",
+      "type": "object"
+    },
+    "EmergencyBackup": {
+      "additionalProperties": false,
+      "description": "A second way out for 911 (docs/911-SECOND-WAY-OUT.md, part 2): when the first carrier does not take the call, it goes out through `carrier`,\nshowing `number`, one of that carrier's own numbers, registered with it for 911 at the site's address. So the 911 center sees the right address, and\nits call back comes in over the second carrier. Any two carriers, in either order. Photon staff set it (app/document/policy.py `keep_backups`); what\nit must prove before a publish is the compiler's (`backup_problems`).",
+      "properties": {
+        "carrier": {
+          "pattern": "^[a-z0-9-]{1,40}$",
+          "title": "Carrier",
+          "type": "string"
+        },
+        "number": {
+          "pattern": "^\\+1[2-9][0-9]{2}[2-9][0-9]{6}$",
+          "title": "Number",
+          "type": "string"
+        },
+        "leads": {
+          "default": false,
+          "title": "Leads",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "carrier",
+        "number"
+      ],
+      "title": "EmergencyBackup",
       "type": "object"
     },
     "Features": {
@@ -582,8 +609,19 @@
     },
     "Site": {
       "additionalProperties": false,
-      "description": "Per site: its 911 (the emergency location and the number registered at it, both locked: §11), what its calls show, its hours.",
+      "description": "Per site: its 911 (the emergency location and the number registered at it, both locked: \u00a711, and its second way out if it has one), what its\ncalls show, its hours.",
       "properties": {
+        "emergency_backup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmergencyBackup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "emergency_location": {
           "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$",
           "title": "Emergency Location",
@@ -736,6 +774,17 @@
     "User": {
       "additionalProperties": false,
       "properties": {
+        "emergency_backup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmergencyBackup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "maxLength": 100,
           "minLength": 1,

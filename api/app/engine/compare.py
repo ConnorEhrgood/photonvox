@@ -16,7 +16,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from app.engine.fusionpbx import AUDIT, KEYS, TABLES, Build, Secret, emergency_numbers
+from app.engine.fusionpbx import AUDIT, HEARD, HEARD_DATA, KEYS, MOVE_ON, TABLES, Build, Secret, emergency_numbers
 
 Rows = Mapping[str, Mapping[str, Any]]          # "table:id" -> row
 
@@ -187,9 +187,9 @@ GLOBAL_CONTEXTS = ("global", "${domain_name}")
 CALL_DIRECTION_ORDER = 22
 
 
-def _cond_value(field: str, number: str, caller: str, toll_allow: str, known: bool = True) -> str:
+def _cond_value(field: str, number: str, caller: str, toll_allow: str, known: bool = True, emergency_id: str = "") -> str:
     return {"destination_number": number, "caller_id_number": caller, "${user_exists}": "false" if known else "", "${call_direction}": "",
-            "${toll_allow}": toll_allow, "${photonvox_synthetic}": "", "${loopback_leg}": ""}.get(field, "")
+            "${toll_allow}": toll_allow, "${photonvox_synthetic}": "", "${loopback_leg}": "", "${emergency_caller_id_number}": emergency_id}.get(field, "")
 
 
 # Digits no emergency number looks like: a condition on destination_number that also holds for one of these is about every number, not about
@@ -217,19 +217,20 @@ def _modeled(field: str, order: int) -> bool:
     """Whether `_cond_value` knows what FreeSWITCH holds in this field when a dial plan of this order is reached: the fields it names, and
     ${call_direction} for a dial plan ordered before the one that sets it. Any other field (a SIP header, a variable some earlier dial plan or
     the carrier's leg set) it reads as empty, which for an `outbound` reading is a guess."""
-    return field in ("destination_number", "caller_id_number", "${user_exists}", "${toll_allow}", "${photonvox_synthetic}", "${loopback_leg}") or (
+    return field in ("destination_number", "caller_id_number", "${user_exists}", "${toll_allow}", "${photonvox_synthetic}", "${loopback_leg}",
+                     "${emergency_caller_id_number}") or (
         field == "${call_direction}" and order <= CALL_DIRECTION_ORDER)
 
 
 def _evaluate(xml: str, number: str, caller: str, toll_allow: str, known: bool = True, raw: bool = False,
-              assumed: Optional[List[str]] = None, order: int = 0) -> Optional[str]:
+              assumed: Optional[List[str]] = None, order: int = 0, emergency_id: str = "", steps: Optional[List[str]] = None) -> Optional[str]:
     """What one FusionPBX dial plan (extension XML) does with a call out, or None when it does not take it: conditions in order, a failing one
     ends the extension unless break="never"; break="on-true" ends it at the first that holds (the block route's categories). A bridge reads
     "bridge gateway/…/<number sent>", or with `raw` the gateway as the row names it.
     With `assumed` (a list, for the emergency read) the reading errs toward taking the call, as fusionpbx.answers() does, for a dial plan that
     is about this number (`_names`): a condition on a field this model cannot value (`_modeled`) holds, its field appended to `assumed`, and
     a dial plan that continues is read like any other (it carries the call when it has a bridge, a transfer, a hangup or a respond). A dial
-    plan about no number in particular is read as before."""
+    plan about no number in particular is read as before. `steps`: a list that gets everything the dial plan does with the call, in order."""
     import xml.etree.ElementTree as ET
     try:
         ext = ET.fromstring(xml)
@@ -251,7 +252,7 @@ def _evaluate(xml: str, number: str, caller: str, toll_allow: str, known: bool =
             assumed.append(field or "")
         else:
             try:
-                m = re.search(expr or "", _cond_value(field or "", number, caller, toll_allow, known))
+                m = re.search(expr or "", _cond_value(field or "", number, caller, toll_allow, known, emergency_id))
             except re.error:
                 m = None
             ok = m is not None
@@ -272,6 +273,8 @@ def _evaluate(xml: str, number: str, caller: str, toll_allow: str, known: bool =
     if not effect:
         return None
     e = effect[0]
+    if steps is not None:
+        steps.extend(done)
     if e.startswith("bridge") and not raw:
         return "bridge " + re.sub(r"sofia/gateway/[0-9a-f-]{36}/", "gateway/…/", e.split(" ", 1)[1])
     return e
@@ -286,13 +289,14 @@ def _plans(rows: Rows, domain_uuid: str, domain_name: str) -> List[Mapping[str, 
                   key=lambda r: (int(r.get("dialplan_order") or 0), r.get("dialplan_name") or ""))
 
 
-def _toll_allow(rows: Rows, domain_uuid: str, caller: str) -> str:
+def _caller(rows: Rows, domain_uuid: str, caller: str) -> Tuple[str, str]:
+    """What the engine's directory puts on a call of this extension, as far as a dial plan of PhotonVox's asks: its call classes, its 911 number."""
     ext = next((r for k, r in rows.items() if k.startswith("v_extensions:") and r.get("extension") == caller and r.get("domain_uuid") == domain_uuid), {})
-    return ext.get("toll_allow") or ""
+    return ext.get("toll_allow") or "", ext.get("emergency_caller_id_number") or ""
 
 
 def takes(plans: List[Mapping[str, Any]], number: str, caller: str, toll_allow: str, transfer: bool, raw: bool = False,
-          assumed: Optional[List[str]] = None) -> Optional[Tuple[str, Any, str]]:
+          assumed: Optional[List[str]] = None, emergency_id: str = "", steps: Optional[List[str]] = None) -> Optional[Tuple[str, Any, str]]:
     """The first of these dial plans that takes a call out to `number`: (its name, its order, what it does); None when none does. One ordered
     before FusionPBX's global user_exists sees ${user_exists} empty, as FreeSWITCH does on a call's first hunt; on a `transfer` within the
     domain it holds the last number's value (USER_EXISTS_ORDER). With `assumed` the reading errs toward taking (`_evaluate`), and the
@@ -300,7 +304,7 @@ def takes(plans: List[Mapping[str, Any]], number: str, caller: str, toll_allow: 
     for p in plans:
         order = int(p.get("dialplan_order") or 0)
         mine: Optional[List[str]] = None if assumed is None else []
-        got = _evaluate(p.get("dialplan_xml") or "", number, caller, toll_allow, transfer or order > USER_EXISTS_ORDER, raw, mine, order)
+        got = _evaluate(p.get("dialplan_xml") or "", number, caller, toll_allow, transfer or order > USER_EXISTS_ORDER, raw, mine, order, emergency_id, steps)
         if got:
             if assumed is not None and mine:
                 assumed.extend(f"{p.get('dialplan_name')} (order {p.get('dialplan_order')}): {f}" for f in dict.fromkeys(mine))
@@ -313,10 +317,10 @@ def outbound(rows: Rows, domain_uuid: str, domain_name: str, caller: str, number
     from the domain's enabled dial plans and the engine's global ones among `rows`, in their order (one ordered before FusionPBX's global
     user_exists sees ${user_exists} empty, as FreeSWITCH does on the call's first hunt). Where a transfer within the domain would land the
     same number elsewhere (${user_exists} then "false": see USER_EXISTS_ORDER), that is said too. Read only."""
-    plans, toll = _plans(rows, domain_uuid, domain_name), _toll_allow(rows, domain_uuid, caller)
+    plans, (toll, shows) = _plans(rows, domain_uuid, domain_name), _caller(rows, domain_uuid, caller)
 
     def first(n: str, transfer: bool) -> str:
-        got = takes(plans, n, caller, toll, transfer)
+        got = takes(plans, n, caller, toll, transfer, emergency_id=shows)
         return f"{got[0]} (order {got[1]}): {got[2]}" if got else "no route (the call fails)"
 
     out: Dict[str, str] = {}
@@ -334,31 +338,61 @@ def forms_diff(before: Mapping[str, str], after: Mapping[str, str]) -> Dict[str,
     return {"forms": len(before), "changed": changed, "unchanged": {n: before[n] for n in before if n not in changed}}
 
 
+def _both_ways(steps: List[str], r: Mapping[str, Any], gateways: Mapping[str, str], code: str) -> bool:
+    """Whether a dial plan does with a 911 call what the plan's second way out says: the two bridges, in order, and at each what the call then shows, may
+    go on after and is held to; the caller's number hidden at neither. Whatever else was set in between counts as it stands at the bridge."""
+    now: Dict[str, str] = {}
+    ways = []
+    for step in steps:
+        app, _, data = step.partition(" ")
+        if app in ("set", "export"):
+            now[data.partition("=")[0]] = data.partition("=")[2]
+        elif app == "unset":
+            now[data] = ""
+        elif app == "privacy":
+            now["(privacy)"] = data
+        elif app == "bridge":
+            ways.append((data, now.get("effective_caller_id_number"), now.get("continue_on_fail"), now.get("nolocal:leg_progress_timeout") or None,
+                         now.get("sip_h_Privacy"), now.get("(privacy)")))
+            ear = all(now.get(f"nolocal:{when}") == HEARD_DATA for when in HEARD)
+    want = [(f"sofia/gateway/{gateways.get(leg['gateway'])}/{code}", leg["caller_id"], "false" if i else ",".join(MOVE_ON), None if i else str(r["answer_within_s"]), "", "no")
+            for i, leg in enumerate(r["legs"])]
+    return ways == want and ear
+
+
 def emergency_live(rows: Rows, domain_uuid: str, domain_name: str, plan: Mapping[str, Any], gateways: Mapping[str, str]) -> List[Dict[str, Any]]:
     """911 and 933 as the engine's own dial plans would take them, from every extension of the domain, on a call's first hunt and on any
     transfer within the domain: every form people dial (the number alone, or behind an 8 or a 9, at every site) must be taken by
-    photonvox.emergency, and by nothing before it, sending exactly the emergency number. Read only, never called. One result per number, in
+    photonvox.emergency, and by nothing before it, sending exactly the emergency number; for an extension whose 911 number has a second way out, by that
+    number's own route, whose two ways must be the plan's (`_both_ways`). Read only, never called. One result per number, in
     the checks' shape (kind "emergency, live read").
     What `fusionpbx.emergency_read` cannot see: a hand-built dial plan ordered before the emergency route (docs/ENGINE.md, "What actually
     carries 911 on HUEPC"). It errs toward finding a dial plan that takes the call (`takes` with `assumed`): a condition on a field this model
     cannot value counts as holding, and the failure says so; and a domain with no enabled extension fails every form, since no caller was
     read."""
     emergency = next(r for r in plan["outbound_routes"] if r["key"] == "emergency")
+    backups = {r["for"]: r for r in plan.get("emergency_backups", [])}
     gw = gateways.get(emergency["gateways"][0])
     plans = _plans(rows, domain_uuid, domain_name)
-    callers = sorted(((r["extension"], r.get("toll_allow") or "") for k, r in rows.items() if k.startswith("v_extensions:")
+    callers = sorted(((r["extension"], r.get("toll_allow") or "", r.get("emergency_caller_id_number") or "") for k, r in rows.items() if k.startswith("v_extensions:")
                       and r.get("domain_uuid") == domain_uuid and r.get("enabled") in (True, "true", "t") and r.get("extension")))
     out: List[Dict[str, Any]] = []
     for n in emergency_numbers(plan):
         problem = "" if callers else "no enabled extension in the domain: no caller was read"
-        for caller, toll in callers:
+        for caller, toll, shows in callers:
+            backup = backups.get(shows)
             for transfer in (False, True):
                 notes: List[str] = []
-                got = takes(plans, n, caller, toll, transfer, raw=True, assumed=notes)
-                right = got is not None and got[0] == "photonvox.emergency" and got[2] == f"bridge sofia/gateway/{gw}/{n[-3:]}"
+                steps: List[str] = []
+                got = takes(plans, n, caller, toll, transfer, raw=True, assumed=notes, emergency_id=shows, steps=steps)
+                if backup is None:
+                    right = got is not None and got[0] == "photonvox.emergency" and got[2] == f"bridge sofia/gateway/{gw}/{n[-3:]}"
+                else:
+                    right = got is not None and got[0] == f"photonvox.{backup['key']}" and _both_ways(steps, backup, gateways, n[-3:])
                 if not right and not problem:
                     problem = (f"extension {caller}{', on a transfer' if transfer else ''}: "
                                + (f"{got[0]} (order {got[1]}): {re.sub(r'sofia/gateway/[0-9a-f-]{36}/', 'gateway/…/', got[2])}" if got else "no dial plan")
+                               + (", without the second way out the plan gives it" if backup is not None else "")
                                + (f" (read as taking the call, on conditions this read cannot value: {'; '.join(notes)})" if notes else ""))
         out.append({"kind": "emergency, live read", "number": n, "expect": ["only the emergency route (photonvox.emergency)"],
                     "got": problem or "only the emergency route (photonvox.emergency)", "ok": not problem})

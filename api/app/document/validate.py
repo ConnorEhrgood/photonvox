@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import AbstractSet, Dict, List, Mapping, Optional, Set, Tuple
 
 from app.document import calls
-from app.document.model import CallRules, Outcome, PhoneSystem, Target, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail
+from app.document.model import CallRules, EmergencyBackup, Outcome, PhoneSystem, Target, ToGroup, ToHangup, ToMenu, ToUser, ToVoicemail
 
 # N11 service codes and 933 (address read-back): never extensions. 911 is among them.
 SERVICE_CODES = frozenset({"211", "311", "411", "511", "611", "711", "811", "911", "933", "988"})
@@ -78,10 +78,72 @@ def emergency_caller_id(doc: PhoneSystem, user_key: str) -> str:
     return u.caller_id if own is not None and own.site == u.site else doc.sites[u.site].emergency_number      # type: ignore[return-value]
 
 
+# ---- the second way out for 911 (docs/911-SECOND-WAY-OUT.md, part 2) ----
+
+@dataclass(frozen=True)
+class Line:
+    """Phones whose 911 calls show the same number: a site's, or one line with a number of its own (an elevator)."""
+    path: str                               # where its second way out is set: "sites.<id>" or "users.<key>"
+    site: str
+    number: str                             # what its 911 calls show, over the first carrier
+    name: str                               # the line's name and extension; empty for the site's phones
+    backup: Optional[EmergencyBackup]
+
+
+def emergency_lines(doc: PhoneSystem) -> List[Line]:
+    """Every number this phone system's 911 calls show, with the second way out set for it: each site's, then each line's of its own."""
+    out = [Line(f"sites.{sid}", sid, s.emergency_number, "", s.emergency_backup) for sid, s in sorted(doc.sites.items())]
+    return out + [Line(f"users.{uid}", u.site, emergency_caller_id(doc, uid), f"{u.name} ({u.extension})", u.emergency_backup)
+                  for uid, u in sorted(doc.users.items()) if u.site in doc.sites and emergency_caller_id(doc, uid) != doc.sites[u.site].emergency_number]
+
+
+def _rings(doc: PhoneSystem, number: str) -> Tuple[object, ...]:
+    """Where a number's calls go and when: what must be the same for a call back over either carrier."""
+    n = doc.numbers[number]
+    return (n.site, n.open, n.closed, (n.hours or (doc.sites[n.site].hours if n.site in doc.sites else None)) if n.closed is not None else None)
+
+
+def _backup_problems(doc: PhoneSystem) -> List[Problem]:
+    """What the document itself must hold for a second way out: a number of the organization's own that no 911 call shows first, ringing exactly
+    what the first one rings. (That the carrier holds it and has it registered at the site's address is the compiler's: `backup_problems`.)"""
+    out: List[Problem] = []
+    lines = emergency_lines(doc)
+    first = {ln.number for ln in lines}
+    chosen: Dict[str, EmergencyBackup] = {}
+    serves: Dict[str, str] = {}
+    for ln in lines:
+        if ln.backup is None:
+            continue
+        p = f"{ln.path}.emergency_backup"
+        number = ln.backup.number
+        if chosen.setdefault(ln.number, ln.backup) != ln.backup:
+            out.append(Problem(p, "backup_conflict", f"911 calls that show {ln.number} have two different second ways out. They can have only one."))
+        if serves.setdefault(number, ln.number) != ln.number:
+            out.append(Problem(p, "backup_shared", f"{number} is already the second way out of {serves[number]}. Each 911 number needs one of its own, so a call back "
+                               "rings the right phones."))
+        if number in first:
+            out.append(Problem(p, "backup_is_first", f"{number} is a number 911 calls already show over the first carrier. The second way out needs a number of its own."))
+        if number not in doc.numbers:
+            out.append(Problem(p, "not_held", f"{number}, the number of the second way out for 911, must be one of the organization's numbers, so a 911 call back rings someone."))
+        elif ln.number in doc.numbers:
+            if doc.numbers[ln.number].site != ln.site:
+                out.append(Problem(p, "backup_other_site", f"{ln.number}, the 911 number here, belongs to another site. Fix that before 911 gets a second way out."))
+            elif _rings(doc, number) != _rings(doc, ln.number):
+                out.append(Problem(p, "backup_callback", f"911 may call back {number}, the number of the second way out, so it must ring the same place at the same "
+                                   f"hours as {ln.number}. Set both the same (Numbers)."))
+    has_own = {ln.path for ln in lines}
+    for uid, u in sorted(doc.users.items()):
+        if u.emergency_backup is not None and u.site in doc.sites and f"users.{uid}" not in has_own:
+            out.append(Problem(f"users.{uid}.emergency_backup", "backup_not_own", f"{u.name}'s 911 calls show the site's number, so the site's second way out is theirs too. "
+                               "Take this one out."))
+    return out
+
+
 def _called_back(doc: PhoneSystem) -> Set[str]:
     """The users whom a 911 call-back number rings directly (all day, or open or closed). A PSAP calls back the number a 911 call showed
-    (`emergency_caller_id`; every site's emergency number counts, as the number registered at its 911 address)."""
-    callbacks = {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k, u in doc.users.items() if u.site in doc.sites}
+    (`emergency_caller_id`; every site's emergency number counts, as the number registered at its 911 address), or the second way out's."""
+    lines = emergency_lines(doc)
+    callbacks = {ln.number for ln in lines} | {ln.backup.number for ln in lines if ln.backup}
     out: Set[str] = set()
     for num in callbacks & set(doc.numbers):
         n = doc.numbers[num]
@@ -393,4 +455,5 @@ def problems(doc: PhoneSystem, validated_locations: Mapping[str, AbstractSet[str
     out.extend(_rule_problems(doc))
     out.extend(_rule_loops(doc))
     out.extend(_callback_problems(doc))
+    out.extend(_backup_problems(doc))
     return sorted(out)

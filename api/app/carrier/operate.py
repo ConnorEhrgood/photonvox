@@ -15,10 +15,11 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app import audit, crypto
-from app.carrier import service
+from app.carrier import carrier, service
 from app.carrier.telnyx import TelnyxClient, TelnyxError
 from app.compiler.compile import CompileError, compile_plan
 from app.document.model import PhoneSystem as Document
+from app.emergency import published, second_ways
 from app.engine import service as engine_service, upstreams
 from app.models import CarrierConnection, HeldNumber, PbxInstance, PhoneSystem, PhoneSystemCarrier, Tenant, utcnow
 
@@ -142,8 +143,11 @@ def set_own_gateway(s: Session, name: str, key: str, gateway_id: Optional[str], 
             raise SystemExit(f"{name} has no own gateway {key!r}")
         users = [f"{p.tenant_id} (routing)" for p in s.execute(select(PhoneSystemCarrier)).scalars()
                  if key in {g for v in p.routing.values() for g in v} | {p.emergency_gateway}]
+        users += [f"{p.tenant_id} (911's second way out)" for p in s.execute(select(PhoneSystem).where(PhoneSystem.instance_id == i.id)).scalars()
+                  if key in {carrier(c).gateway for d in (p.draft or {}, published(s, p)) for c in second_ways(d).values()}]
         if key in {g for v in (i.routing or {}).values() for g in v} or i.emergency_upstream == key or users:
-            raise SystemExit(f"{key!r} is still named by the instance's routing or 911 upstream, or by a phone system's carrier override; change those first")
+            raise SystemExit(f"{key!r} is still named by the instance's routing or 911 upstream, by a phone system's carrier override, or by a second way out for 911 "
+                             f"({', '.join(users) or 'the instance'}); change those first")
         del own[key]
         i.own_gateways = own
         _audit(s, "instance.own_gateway_removed", None, "pbx_instance", i.id, instance=name, key=key)

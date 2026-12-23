@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 E164 = r"^\+1[2-9][0-9]{2}[2-9][0-9]{6}$"          # North American numbers only in R1
 NAME = r"^[a-z0-9][a-z0-9_-]{0,39}$"
@@ -88,8 +88,31 @@ class Hours(Strict):
         return week
 
 
-class Site(Strict):
-    """Per site: its 911 (the emergency location and the number registered at it, both locked: §11), what its calls show, its hours."""
+class EmergencyBackup(Strict):
+    """A second way out for 911 (docs/911-SECOND-WAY-OUT.md, part 2): when the first carrier does not take the call, it goes out through `carrier`,
+    showing `number`, one of that carrier's own numbers, registered with it for 911 at the site's address. So the 911 center sees the right address, and
+    its call back comes in over the second carrier. Any two carriers, in either order. Photon staff set it (app/document/policy.py `keep_backups`); what
+    it must prove before a publish is the compiler's (`backup_problems`)."""
+    carrier: str = Field(pattern=r"^[a-z0-9-]{1,40}$")
+    number: str = Field(pattern=E164)
+    # The order turned around: 911 leaves this way first, and the way the site always had comes second. For the days a site's own number moves from one
+    # carrier to another, and while the first carrier is known to be in trouble (every 911 call would wait for it first).
+    leads: bool = False
+
+
+class WithBackup(Strict):
+    """A site, or a line with a 911 number of its own. Left out of what is stored while nobody set one: a document without a second way out is
+    written exactly as it was before there was one, so an older PhotonVox still reads it."""
+    emergency_backup: Optional[EmergencyBackup] = None
+
+    @model_serializer(mode="wrap")
+    def _unset_is_unsaid(self, handler: Any) -> Dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if k != "emergency_backup" or v is not None}
+
+
+class Site(WithBackup):
+    """Per site: its 911 (the emergency location and the number registered at it, both locked: §11, and its second way out if it has one), what its
+    calls show, its hours."""
     emergency_location: Key
     emergency_number: str = Field(pattern=E164)
     caller_id: str = Field(pattern=E164)
@@ -135,7 +158,8 @@ class Group(Strict):
     then: Optional[Target] = None
 
 
-class User(Strict):
+class User(WithBackup):
+    # (`emergency_backup` only for a line whose 911 calls show a number of its own, `caller_id` below: every other line has its site's)
     name: Label
     site: SiteId
     extension: str = Field(pattern=r"^[1-8][0-9]{1,4}$")
