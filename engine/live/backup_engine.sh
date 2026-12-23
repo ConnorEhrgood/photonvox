@@ -34,6 +34,7 @@ NAME="engine-$(hostname -s)-$STAMP" DIR="$OUT/.partial-engine-$(hostname -s)-$ST
 umask 077
 mkdir -p "$OUT"; find "$OUT" -maxdepth 1 -name '.partial-engine-*' -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 mkdir "$DIR"
+trap 'exit 1' HUP INT TERM       # ended from outside (a lost connection, a shutdown): without this the note below was not written (staging, 2026-12-23)
 trap 'rc=$?; if [ $rc != 0 ] && [ -d "$DIR" ]; then rm -rf "$DIR"; echo "$(date -u +%FT%TZ) broke off with status $rc while making: ${NOW:-the folder}" > "$DIR-FAILED"; echo "FAILED: no backup was made ($DIR-FAILED)" >&2; fi' EXIT
 # seal <file>: its standard input into the file, or into sealed pieces of it. Less than 1000 bytes is no database and no archive.
 seal() {

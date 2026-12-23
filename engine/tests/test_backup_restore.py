@@ -6,6 +6,8 @@ import hashlib
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -170,6 +172,26 @@ def test_a_backup_that_breaks_off_never_looks_like_one(box):
     (box.bin / "pg_dump").write_text("#!/bin/bash\nexit 0\n")             # says all is well and writes nothing
     r = make(box)
     assert r.returncode != 0 and "came out empty" in r.stderr and not box.backups()
+
+
+def test_a_backup_ended_from_outside_says_so(box):
+    real = shutil.which("pg_dump")
+    (box.bin / "pg_dump").write_text(f'#!/bin/bash\ntouch "$BOX/dumping"; /bin/sleep 1; exec {real} "$@"\n')
+    (box.bin / "pg_dump").chmod(0o755)
+
+    def end() -> None:
+        for _ in range(600):
+            if (box.tmp / "dumping").exists():
+                break
+            time.sleep(0.02)
+        subprocess.run(["pkill", "-TERM", "-f", f"^bash {box.tmp / 'backup_engine.sh'}"], check=True)
+    t = threading.Thread(target=end)
+    t.start()
+    r = make(box)
+    t.join()
+    assert r.returncode != 0 and not box.backups(), r.stdout + r.stderr
+    [note] = (box.root / "root/engine-backups").glob(".partial-*")
+    assert note.name.endswith("-FAILED") and "the database's dump" in note.read_text()
 
 
 def test_a_voicemail_left_during_the_backup_does_not_stop_it(box):
