@@ -479,6 +479,19 @@ def test_a_number_already_used_for_911_is_published_again_and_undone_without_ask
     assert client.post(f"{base}/versions/1/restore", headers=auth("tech")).status_code == 202          # its 911 number was used by version 1
 
 
+def test_a_version_from_before_a_rule_was_tightened_does_not_stop_the_page_or_a_publish(client, world, built, connect, monkeypatch):
+    """Reviewed 2026-12-23: every published version was read as today's document, so one that is not valid any more was a 500 on every page of it."""
+    ps = ps_row(world)
+    with SystemSession() as s:
+        s.add(PhoneSystemVersion(tenant_id=ps.tenant_id, phone_system_id=ps.id, number=1, state="superseded",
+                                 document={"sites": {world.a1: {"emergency_number": MAIN, "a_key_long_gone": 1}}, "users": {"u": {}}}))
+        s.commit()
+    monkeypatch.setattr(settings, "environment", "production")
+    r = client.get(f"{built}/phone-system", headers=auth("tech"))
+    assert r.status_code == 200 and r.json()["problems"] == []                     # and it did use the number for 911
+    assert client.post(f"{built}/phone-system/publish", headers=auth("tech")).status_code == 202
+
+
 def test_requests_that_cannot_be_sent_are_said_in_the_log_once_an_hour(client, world, built, connect, monkeypatch, caplog):
     client.post(f"/tenants/{world.a}/phone-system/publish", headers=auth("tech"))
     run(connect)

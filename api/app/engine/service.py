@@ -357,10 +357,17 @@ def _unconfirmed_911(db: Session, ps: PhoneSystem, held: Collection[Any]) -> Fro
                                                                     EmergencyNumber.confirmed_location_id.is_not(None))).scalars())
     left = {n for n, carrier in held if carrier not in PROVIDER_CARRIERS} - confirmed
     if left:
-        for raw in db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id,
-                                                                        PhoneSystemVersion.state.in_(("ready", "superseded")))).scalars():
-            doc = Document.model_validate(raw)
-            left -= {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k in doc.users}
+        # Newest first, and only as far as needed. A version from before a rule of the document was tightened is read as it is stored: it must not stop
+        # this phone system's pages and publishes.
+        for raw in db.execute(select(PhoneSystemVersion.document).where(PhoneSystemVersion.phone_system_id == ps.id, PhoneSystemVersion.state.in_(
+                ("ready", "superseded"))).order_by(PhoneSystemVersion.number.desc())).scalars():
+            try:
+                doc = Document.model_validate(raw)
+                left -= {s.emergency_number for s in doc.sites.values()} | {emergency_caller_id(doc, k) for k in doc.users}
+            except (ValueError, KeyError):
+                left -= {x.get("emergency_number") for x in (raw.get("sites") or {}).values()} | {x.get("caller_id") for x in (raw.get("users") or {}).values()}
+            if not left:
+                break
     return frozenset(left)
 
 
