@@ -56,13 +56,14 @@ const (
 // UDPContact is the Contact fakefs puts in its INVITEs and 2xx: FreeSWITCH's UDP address, which the gateway must never follow.
 const UDPContact = "sip:mod_sofia@10.10.0.60:5060;transport=udp"
 
-// SDP is fakefs's WebRTC SDP (an offer in its INVITEs, an answer in its 200s).
+// SDP is fakefs's WebRTC SDP (an offer in its INVITEs, an answer in its 200s). Its transport is the word FreeSWITCH's own offers have (1.11.5, seen
+// on staging; 1.11.1's source says the same): RTP/SAVPF, though the audio is DTLS-SRTP.
 func SDP(direction string) string {
 	if direction == "" {
 		direction = "sendrecv"
 	}
 	return "v=0\r\no=FreeSWITCH 1765000000 1765000001 IN IP4 10.10.0.60\r\ns=FreeSWITCH\r\nc=IN IP4 10.10.0.60\r\nt=0 0\r\n" +
-		"m=audio 16384 UDP/TLS/RTP/SAVPF 111 101\r\na=rtpmap:111 opus/48000/2\r\na=rtpmap:101 telephone-event/8000\r\n" +
+		"m=audio 16384 RTP/SAVPF 111 101\r\na=rtpmap:111 opus/48000/2\r\na=rtpmap:101 telephone-event/8000\r\n" +
 		"a=fingerprint:sha-256 " + FingerprintCanary + "\r\na=setup:actpass\r\na=ice-ufrag:fakefsufrag\r\na=ice-pwd:" + IcePwdCanary + "\r\n" +
 		"a=candidate:1 1 udp 2130706431 10.10.0.60 16384 typ host " + CandidateCanary + "\r\na=rtcp-mux\r\na=" + direction + "\r\n"
 }

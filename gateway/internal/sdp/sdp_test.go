@@ -12,7 +12,9 @@ import (
 // The descriptions in testdata: chrome-*.sdp are what Chromium (headless shell 1248) made on 2026-12-22 with @photonvox/calling's settings
 // (bundlePolicy balanced, rtcpMuxPolicy require), its addresses replaced by documentation ones; firefox-*.sdp are what Firefox 142 made on
 // 2026-12-23 with the same (its addresses are its own random .local names). Two peers of each talked to each other through Clean: connected,
-// with sound, held. safari and android are written after that browser's and react-native-webrtc's form, not captured.
+// with sound, held. *-answer-engine.sdp are the answers of Chromium (headless shell 1248) and Firefox 159 to FreeSWITCH 1.11.5's own offer, as
+// staging's engine got them on 2026-12-23 (addresses and ICE names replaced): FreeSWITCH offers RTP/SAVPF, and an answer repeats it. webkit-* are the
+// same from WebKit 27.2 (Playwright's build for Linux: Safari's engine and WebRTC library, not Safari itself), 2026-12-23. safari and android are written after that browser's and react-native-webrtc's form, not captured.
 func read(t testing.TB, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name+".sdp"))
@@ -33,7 +35,7 @@ func left(l string) bool {
 // A real app's description keeps everything FreeSWITCH reads, for each browser and platform.
 func TestRealDescriptionsPass(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.sdp")
-	if err != nil || len(files) != 10 {
+	if err != nil || len(files) != 14 {
 		t.Fatalf("%d descriptions, %v", len(files), err)
 	}
 	for _, f := range files {
@@ -87,6 +89,20 @@ func TestTheLeastDescription(t *testing.T) {
 		if got, err := Clean(in); err != nil || got != want {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
+	}
+}
+
+// The answer to FreeSWITCH's offer keeps the offer's word for the transport, and the checks that make it an encrypted call hold for it too.
+func TestTheEnginesWordForTheTransport(t *testing.T) {
+	engine := strings.Replace(small, "UDP/TLS/RTP/SAVPF", "RTP/SAVPF", 1)
+	if got, err := Clean(engine); err != nil || !strings.Contains(got, "\r\nm=audio 9 RTP/SAVPF 111\r\n") {
+		t.Fatalf("%q, %v", got, err)
+	}
+	if _, err := Clean(strings.Replace(engine, "a=fingerprint", "a=nofingerprint", 1)); !errors.Is(err, ErrFingerprint) {
+		t.Errorf("no fingerprint: %v", err)
+	}
+	if _, err := Clean(engine + "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:\r\n"); !errors.Is(err, ErrCrypto) {
+		t.Errorf("a=crypto: %v", err)
 	}
 }
 
@@ -213,7 +229,7 @@ func FuzzClean(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if strings.Count(out, "\r\nm=") != 1 || !strings.Contains(out, "\r\nm=audio ") || !strings.Contains(out, " UDP/TLS/RTP/SAVPF ") ||
+		if strings.Count(out, "\r\nm=") != 1 || !strings.Contains(out, "\r\nm=audio ") || !strings.Contains(out, "RTP/SAVPF ") ||
 			strings.Contains(strings.ToLower(out), "a=crypto") {
 			t.Fatalf("%q", out)
 		}

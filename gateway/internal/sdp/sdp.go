@@ -35,12 +35,17 @@ const (
 	ErrForm        = Error("form")        // not an SDP, or too many or too long lines
 	ErrOrigin      = Error("origin")      // no o= line that can be read
 	ErrMedia       = Error("media")       // not exactly one m=audio line with a port and formats
-	ErrTransport   = Error("transport")   // the audio is not UDP/TLS/RTP/SAVPF (DTLS-SRTP)
+	ErrTransport   = Error("transport")   // the audio is not over one of transports
 	ErrCrypto      = Error("crypto")      // a=crypto (keys in the description, which our apps never use)
 	ErrFingerprint = Error("fingerprint") // no DTLS fingerprint that can be read
 	ErrICE         = Error("ice")         // no ICE user name and password that can be read
 	ErrCodec       = Error("codec")       // no audio codec the phone system knows
 )
+
+// transports are the two names of the one transport our apps use, DTLS-SRTP. An app's own offer says UDP/TLS/RTP/SAVPF. FreeSWITCH's offer says
+// RTP/SAVPF, with a fingerprint, and an app's answer repeats the offer's word (RFC 8829, 5.3.1). With the first one alone every answer to an incoming
+// call was refused (staging, 2026-12-23). The description that goes on names the one the device gave. A fingerprint is asked for either way.
+var transports = map[string]bool{"UDP/TLS/RTP/SAVPF": true, "RTP/SAVPF": true}
 
 // Reason is err's fixed word, for the log.
 func Reason(err error) string {
@@ -126,7 +131,7 @@ func Clean(in string) (string, error) {
 		return "", ErrForm
 	}
 	session, media := newSection(), (*section)(nil)
-	var origin, port string
+	var origin, port, proto string
 	var formats []string
 	for _, l := range lines[1:] {
 		l = strings.TrimSuffix(l, "\r")
@@ -149,7 +154,7 @@ func Clean(in string) (string, error) {
 				return "", ErrMedia
 			}
 			var err error
-			if port, formats, err = audio(value); err != nil {
+			if port, proto, formats, err = audio(value); err != nil {
 				return "", err
 			}
 			media = newSection()
@@ -169,31 +174,31 @@ func Clean(in string) (string, error) {
 	case media == nil:
 		return "", ErrMedia
 	}
-	return rebuild(origin, port, formats, session, media)
+	return rebuild(origin, port, proto, formats, session, media)
 }
 
-// audio reads the m= line: the audio's port and formats.
-func audio(value string) (port string, formats []string, err error) {
+// audio reads the m= line: the audio's port, transport and formats.
+func audio(value string) (port, proto string, formats []string, err error) {
 	f := strings.Split(value, " ")
 	if len(f) < 4 || len(f) > 3+maxFormats || f[0] != "audio" {
-		return "", nil, ErrMedia
+		return "", "", nil, ErrMedia
 	}
-	if f[2] != "UDP/TLS/RTP/SAVPF" {
-		return "", nil, ErrTransport
+	if !transports[f[2]] {
+		return "", "", nil, ErrTransport
 	}
 	if n, err := strconv.ParseUint(f[1], 10, 16); err != nil || n == 0 {
-		return "", nil, ErrMedia
+		return "", "", nil, ErrMedia
 	}
 	seen := map[string]bool{}
 	for _, pt := range f[3:] {
 		if n, _ := strconv.Atoi(pt); !reFormats.MatchString(pt) || n > 127 {
-			return "", nil, ErrMedia
+			return "", "", nil, ErrMedia
 		}
 		if !seen[pt] {
 			seen[pt], formats = true, append(formats, pt)
 		}
 	}
-	return f[1], formats, nil
+	return f[1], f[2], formats, nil
 }
 
 // attribute reads one a= line. Only a=crypto is refused here; one that cannot be read is left out.
@@ -280,7 +285,7 @@ func portOK(s string) bool {
 }
 
 // rebuild writes the description: the media's own value where there is one, else the session's (Firefox gives its fingerprint there).
-func rebuild(origin, port string, formats []string, session, media *section) (string, error) {
+func rebuild(origin, port, proto string, formats []string, session, media *section) (string, error) {
 	either := func(m, s string) string {
 		if m != "" {
 			return m
@@ -320,7 +325,7 @@ func rebuild(origin, port string, formats []string, session, media *section) (st
 	for _, l := range session.others {
 		line("a=", l)
 	}
-	line("m=audio ", port, " UDP/TLS/RTP/SAVPF ", strings.Join(pts, " "))
+	line("m=audio ", port, " ", proto, " ", strings.Join(pts, " "))
 	line("c=", either(either(media.conn, session.conn), "IN IP4 0.0.0.0"))
 	for _, c := range media.candidates {
 		line("a=candidate:", c)

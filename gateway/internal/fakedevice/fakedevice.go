@@ -40,6 +40,17 @@ func SDP(direction string) string {
 		direction + "\r\n"
 }
 
+// AnswerSDP is the fake device's answer to an offer. As every browser's, it repeats the transport the offer names (RFC 8829, 5.3.1).
+func AnswerSDP(offer, direction string) string {
+	answer := strings.Replace(SDP(direction), "a=setup:actpass", "a=setup:active", 1)
+	if _, m, ok := strings.Cut(offer, "\r\nm=audio "); ok {
+		if f := strings.Fields(m); len(f) > 1 {
+			answer = strings.Replace(answer, "UDP/TLS/RTP/SAVPF", f[1], 1)
+		}
+	}
+	return answer
+}
+
 // The fake device's SDP canaries.
 const (
 	FingerprintCanary = "DE:F1:CE:CA:FA:12:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"

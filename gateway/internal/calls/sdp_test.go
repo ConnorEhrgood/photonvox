@@ -118,7 +118,7 @@ func TestEveryAppsDescriptionReachesTheEmergencyRoute(t *testing.T) {
 	b.push(domainA)
 	d := b.connect(ada)
 	b.registered(ada, 1)
-	for _, name := range []string{"chrome-offer", "chrome-recvonly", "firefox-offer", "safari-offer", "android-offer"} {
+	for _, name := range []string{"chrome-offer", "chrome-recvonly", "firefox-offer", "webkit-offer", "safari-offer", "android-offer"} {
 		text, err := os.ReadFile("../sdp/testdata/" + name + ".sdp")
 		if err != nil {
 			t.Fatal(err)
@@ -133,6 +133,40 @@ func TestEveryAppsDescriptionReachesTheEmergencyRoute(t *testing.T) {
 		}
 		if a, err := d.Request(context.Background(), protocol.Bye{CallID: id}); err != nil || !a.OK {
 			t.Fatalf("%s: %v %+v", name, err, a.Error)
+		}
+	}
+}
+
+// An answer repeats the transport of FreeSWITCH's offer, which is not the word the device's own offers have. Refusing it made every incoming call to
+// an app fail on staging (2026-12-23), and nothing here showed it: the fakes offered what a browser offers.
+func TestAnAnswerInTheEnginesOwnFormIsTaken(t *testing.T) {
+	b := newBed(t)
+	ada := b.add("u-ada", domainA)
+	b.push(domainA)
+	d := b.connect(ada)
+	b.registered(ada, 1)
+	for _, name := range []string{"chrome-answer-engine", "firefox-answer-engine", "webkit-answer-engine", ""} {
+		og, ring := b.ring(d, ada, fakefs.OriginateOptions{})
+		if !strings.Contains(ring.SDP, "\r\nm=audio 16384 RTP/SAVPF ") {
+			t.Fatalf("fakefs does not offer as FreeSWITCH does: %q", ring.SDP)
+		}
+		answer := fakedevice.AnswerSDP(ring.SDP, "")
+		if name != "" {
+			text, err := os.ReadFile("../sdp/testdata/" + name + ".sdp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer = string(text)
+		}
+		if a, err := d.Request(context.Background(), protocol.Answer{CallID: ring.CallID, SDP: answer}); err != nil || !a.OK {
+			t.Fatalf("%s: %v %+v", name, err, a.Error)
+		}
+		select {
+		case leg := <-og.Answered():
+			leg.Bye()
+			b.next(d, "bye")
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: not answered", name)
 		}
 	}
 }
